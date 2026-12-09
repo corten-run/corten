@@ -361,7 +361,10 @@ const fakeSystemctl = [
   "      exit 0",
   "    fi",
   '    case "$3" in',
-  '      LoadState) [ -z "$FAKE_LOAD_FAIL" ] || exit 1; echo "${FAKE_LOAD-loaded}" ;;',
+  '      LoadState) [ -z "$FAKE_LOAD_FAIL" ] || exit 1; if [ -n "$FAKE_RETIREMENT" ]; then if [ -e "$FAKE_REMOTE/systemd/$5" ] || [ -L "$FAKE_REMOTE/systemd/$5" ]; then echo loaded; else echo not-found; fi; else echo "${FAKE_LOAD-loaded}"; fi ;;',
+  '      FragmentPath) if [ -e "$FAKE_REMOTE/systemd/$5" ] || [ -L "$FAKE_REMOTE/systemd/$5" ]; then echo "$FAKE_REMOTE/systemd/$5"; fi ;;',
+  '      DropInPaths) printf "%s\\n" "$FAKE_DROP_INS" ;;',
+  '      NeedDaemonReload) echo "${FAKE_NEEDS_RELOAD-no}" ;;',
   '      ActiveState) [ -z "$FAKE_STATE_FAIL" ] || exit 1; flip; state ;;',
   '      ControlGroup) [ -z "$FAKE_CG_FAIL" ] || exit 1; echo "${FAKE_CG-}" ;;',
   "    esac ;;",
@@ -940,6 +943,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       // that ran while the results were packed (the systemctl stand-in then reads it active).
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_START_IN_DOWNLOAD" ]; then : > "$FAKE_START_IN_DOWNLOAD"; fi ;; esac',
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_ARCHIVE_CD_FAIL" ]; then cd "$FAKE_REMOTE" || exit 1; if [ -d bench/bench/live ]; then mv bench/bench/live bench/bench/moved-live || exit 1; fi; fi ;; esac',
+      'case "$last" in *"unproved() { exit 79; }"*) export FAKE_RETIREMENT=1 ;; esac',
       // FAKE_DROP: a step whose script holds that text runs there, and then every reply is lost.
       'if [ -n "$FAKE_DROP" ]; then case "$last" in *"$FAKE_DROP"*) bash -c "$script" >/dev/null 2>&1; echo "Connection to 203.0.113.9 closed by remote host." >&2; exit 255 ;; esac; fi',
       'p="$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; if [ -n "$FAKE_RESTORE_FINISH" ] && grep -qx "t finished $FAKE_PROGRESS_AFTER_COPY" "$p"; then case "$last" in *"tail -n 1 -- "*) bash -c "$script"; rc=$?; printf "t finished %s\\n" "$FAKE_RESTORE_FINISH" > "$p"; exit "$rc" ;; esac; fi',
@@ -1466,6 +1470,12 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       const { argv, options } = prepare({ collect: true, fast: true, log: suite === "browser" ? "browser suite done\n" : done });
       argv.push("--suite", suite);
       options.env.FAKE_DOCTL_LIST = `4242 corten-bench-${suite}-r1 203.0.113.9`;
+      const guard = join(remote, "lock", "start-round.sh");
+      mkdirSync(dirname(guard), { recursive: true });
+      writeFileSync(guard, launchGuard({ token: "original-launch" }));
+      const fragment = join(remote, "systemd", "corten-bench-r1.service");
+      const dir = suite === "live" ? "live" : "fullstack";
+      writeFileSync(fragment, unit({ description: `corten benchmark round r1 (${suite})`, script: "/bench/round-r1.sh", log: `/bench/bench/${dir}/results-r1.log`, atBoot: false, hours: 5 }));
       for (const app of [suite === "live" ? "live" : "fullstack", ...(suite === "browser" ? ["browser"] : [])]) {
         const dir = join(remote, "bench", "bench", app);
         const result = join(dir, "results", "r1");
@@ -1476,7 +1486,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       }
       const result = suite === "live" ? join(tree, "bench", "live", "results", "r1") : join(fullstack, "results", ".suites", suite, "r1");
       const outputs = suite === "browser" ? [result, join(tree, "bench", "browser", "results", "r1")] : [result];
-      return { argv, options, outputs };
+      return { argv, options, outputs, fragment, guard };
     };
     for (const suite of /** @type {const} */ (["live", "harden", "browser"])) {
       await t.test(`${suite} saves a diagnostic archive but publishes nothing when the last copy loses custody`, () => {
@@ -1548,8 +1558,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.equal((r.stdout.match(/archive kept at /g) ?? []).length, 2);
     });
     await t.test("an ended boot-enabled legacy unit can be downloaded but not automatically deleted", () => {
-      const { argv, options, outputs } = prepareSuiteCollection("live");
-      const fragment = join(remote, "systemd", "corten-bench-r1.service");
+      const { argv, options, outputs, fragment } = prepareSuiteCollection("live");
       writeFileSync(fragment, "[Service]\nExecStart=/bin/bash /bench/round-r1.sh\n[Install]\nWantedBy=multi-user.target\n");
       options.env.FAKE_ENABLED = "enabled";
       const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
@@ -1559,6 +1568,19 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.match(r.stdout, /could not prove the installed unit is fenced from a boot start/);
       assert.ok(!r.units.some((u) => /^(disable|stop) /.test(u)), r.units.join("\n"));
     });
+    for (const change of ["guard", "unit", "drop-in", "unloaded change"]) {
+      await t.test(`automatic deletion refuses an otherwise ended unit with a changed ${change}`, () => {
+        const { argv, options, outputs, fragment, guard } = prepareSuiteCollection("live");
+        if (change === "guard") writeFileSync(guard, readFileSync(guard, "utf8").replace('owner=$(readlink', 'false || owner=$(readlink'));
+        if (change === "unit") writeFileSync(fragment, readFileSync(fragment, "utf8").replace("Environment=HOME=/root", "Environment=HOME=/root\nExecStartPre=/bin/true"));
+        if (change === "drop-in") options.env.FAKE_DROP_INS = "/etc/systemd/system/corten-bench-r1.service.d/override.conf";
+        if (change === "unloaded change") options.env.FAKE_NEEDS_RELOAD = "yes";
+        const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+        assert.equal(r.status, 3, r.stdout + r.stderr);
+        assert.ok(!r.deleted && existsSync(join(outputs[0], "marker.txt")));
+        assert.match(r.stdout, /could not prove the installed unit is fenced from a boot start/);
+      });
+    }
     await t.test("an unacknowledged delete reports failure and retains the collector's custody", () => {
       const { argv, options, outputs } = prepareSuiteCollection("live");
       options.env.FAKE_DELETE_ALWAYS_FAIL = "1";

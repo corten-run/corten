@@ -623,6 +623,41 @@ export const collectionFence = (lock, token, unitName) => [
 ].join("\n");
 
 /**
+ * The reservation is effective across a reboot only for a unit whose installed start
+ * goes through the guard. A legacy or modified unit may be collected, but not deleted.
+ * @param {string} token held launch or collection reservation
+ * @param {string} unitName
+ * @param {Parameters<typeof unit>[0]} expected
+ */
+export const retirementFence = (token, unitName, expected) => {
+  const service = quote(`${unitName}.service`);
+  const fragment = quote(`/etc/systemd/system/${unitName}.service`);
+  const guard = quote(launchGuardPath);
+  const body = createHash("sha256").update(unit({ ...expected, hours: 1 / 3600 })).digest("hex");
+  const guardedBody = createHash("sha256").update(launchGuard({ token: "CORTEN_BOOT_OWNER" })).digest("hex");
+  return [
+    'unproved() { exit 79; }',
+    `reload=$(systemctl show -p NeedDaemonReload --value ${service}) && [ "$reload" = no ] || unproved`,
+    `load=$(systemctl show -p LoadState --value ${service}) || unproved`,
+    `path=$(systemctl show -p FragmentPath --value ${service}) || unproved`,
+    `dropins=$(systemctl show -p DropInPaths --value ${service}) && [ -z "$dropins" ] || unproved`,
+    `case "$load" in`,
+    `  not-found) [ -z "$path" ] && [ ! -e ${fragment} ] && [ ! -L ${fragment} ] || unproved ;;`,
+    `  loaded)`,
+    `    [ "$path" = ${fragment} ] && [ -f ${fragment} ] && [ ! -L ${fragment} ] || unproved`,
+    // The saved budget can differ (for example, because of the number of passes).
+    `    installed=$(set -o pipefail; sed -E 's/^RuntimeMaxSec=[1-9][0-9]*$/RuntimeMaxSec=1/' ${fragment} | sha256sum) && [ "${"${installed%% *}"}" = ${body} ] || unproved`,
+    `    [ -f ${guard} ] && [ ! -L ${guard} ] || unproved`,
+    `    owner=$(sed -nE 's/^  expected_owner=([A-Za-z0-9._-]+)$/\\1/p' ${guard}) || unproved`,
+    `    case "$owner" in ''|*[!a-zA-Z0-9._-]*) unproved ;; esac`,
+    `    [ "$owner" != ${quote(token)} ] || unproved`,
+    `    start=$(set -o pipefail; sed -E 's/^  expected_owner=[A-Za-z0-9._-]+$/  expected_owner=CORTEN_BOOT_OWNER/' ${guard} | sha256sum) && [ "${"${start%% *}"}" = ${guardedBody} ] || unproved ;;`,
+    `  *) unproved ;;`,
+    `esac`,
+  ].join("\n");
+};
+
+/**
  * Releases the launch lock if `token` holds it (and the clear marker it left), then fails unless
  * the lock is no longer `token`'s. Another launch's lock is left as it is.
  * @param {string} lock
@@ -864,6 +899,7 @@ export const quote = (/** @type {string} */ text) => `'${text.replaceAll("'", "'
  * @param {{ token: string, progressDir?: string, gate?: string, notify?: string }} options
  */
 export function launchGuard({ token, progressDir = "/bench/bench/fullstack", gate = checkoutGate, notify = "/usr/bin/systemd-notify" }) {
+  if (!/^[A-Za-z0-9._-]+$/.test(token)) throw new Error("invalid standalone launch owner");
   const lock = quote(launchLock(gate));
   const check = [
     `import { hostCountError, readCountProgress } from ${JSON.stringify(`${gate}/count-progress.mjs`)};`,
@@ -876,7 +912,8 @@ export function launchGuard({ token, progressDir = "/bench/bench/fullstack", gat
     legacyLaunchFence(launchLock(gate)),
     `if [ -L ${lock} ]; then`,
     `  owner=$(readlink -- ${lock}) || exit 4`,
-    `  [ "$owner" = ${quote(token)} ] || { echo "standalone start refused: another launch owns the checkout" >&2; exit 4; }`,
+    `  expected_owner=${token}`,
+    '  [ "$owner" = "$expected_owner" ] || { echo "standalone start refused: another launch owns the checkout" >&2; exit 4; }',
     `elif [ -e ${lock} ]; then echo "standalone start refused: launch lock is not a link" >&2; exit 4; fi`,
     `if ! snapshot=$(bash -c ${quote(countProgressSnapshot(progressDir))}); then echo "standalone start refused: cannot read the count journals" >&2; exit 4; fi`,
     `printf '%s\\n' "$snapshot" | node --input-type=module -e ${quote(check)}`,

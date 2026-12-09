@@ -62,7 +62,7 @@ import { checkCountCollection, countFinish, COUNT_OUTPUT, COUNT_RECEIPT, syncDir
 import { ARCHIVE, pack } from "./pack.mjs";
 import { live } from "../live/apps.mjs";
 import { passesOf } from "./passes.mjs";
-import { browserSuite, clearAfterCustody, collectionFence, countProgressPath, fixtureError, hostOnlyFile, hoursFor, launchGuard, launchGuardPath, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { browserSuite, clearAfterCustody, collectionFence, countProgressPath, fixtureError, hostOnlyFile, hoursFor, launchGuard, launchGuardPath, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, retirementFence, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -215,7 +215,7 @@ const destroy = () => {
     let deleted = false;
     for (let i = 0; i < 3 && !deleted; i += 1) {
       if (i) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, minute);
-      if (!stillEnded(watchedEnd, i ? "the failed deletion" : "the final pre-delete check")) {
+      if (!stillEnded(watchedEnd, i ? "the failed deletion" : "the final pre-delete check", true)) {
         mayDestroy = false;
         process.exitCode = 3;
         return;
@@ -283,6 +283,11 @@ const answers = async (/** @type {number} */ tries) => {
 const write = (/** @type {string} */ path, /** @type {string} */ text) => `echo ${Buffer.from(text).toString("base64")} | base64 -d > ${path}`;
 
 const log = `${suiteDir}/results-${round}.log`;
+const roundScript = `/bench/round-${round}.sh`;
+const unitOptions = () => ({
+  description: `corten benchmark round ${round} (${suite})`, script: roundScript, log, atBoot: suite === "fullstack",
+  hours: suite === "fullstack" ? hoursFor(passes) : suite === "harden" ? 5 : 3,
+});
 const progressName = `results-${round}.progress`;
 const watchProgress = `${suiteDir}/${progressName}`;
 // Keep the last line's bytes (including its newline) and read status distinct. A failed tail
@@ -400,13 +405,18 @@ const downloadAll = async (/** @type {string} */ label, publish = false) => {
 };
 // The ended unit snapshot and (Fullstack only) comparable progress read, or null if either
 // could not be confirmed.
-const readEnded = (allowUnreadableProgress = false) => {
-  const script = `${unitSnapshot(unitName)}\nbefore=$(snap) || exit 1\n${suite === "fullstack" ? progressRead : ""}after=$(snap) || exit 1\nprintf '%s\\n%s\\n' "$before" "$after"`;
+const readEnded = (allowUnreadableProgress = false, forDelete = false) => {
+  if (forDelete && !collectionToken) return null;
+  const bootProof = forDelete && collectionToken ? retirementFence(collectionToken, unitName, unitOptions()) + "\n" : "";
+  const script = `${unitSnapshot(unitName)}\nbefore=$(snap) || exit 1\n${bootProof}${suite === "fullstack" ? progressRead : ""}after=$(snap) || exit 1\nprintf '%s\\n%s\\n' "$before" "$after"`;
   const options = { quiet: true, allowFail: true };
   const r = collectionToken
     ? remote(`${collectionFence(lock, collectionToken, unitName)}\n${script}`, 2, options)
     : ssh(script, options);
-  if (r.status !== 0) return null;
+  if (r.status !== 0) {
+    if (forDelete && r.status === 79) console.log("could not prove the installed unit is fenced from a boot start; automatic deletion refused");
+    return null;
+  }
   const lines = String(r.stdout ?? "").replaceAll("\r", "").split("\n");
   const progress = suite === "fullstack" ? progressRecord(lines.shift()) : null;
   if (suite === "fullstack" && progress === null && !allowUnreadableProgress) return null;
@@ -418,18 +428,18 @@ const sameEnd = (/** @type {End | null} */ a, /** @type {End | null} */ b) =>
 // After watch sees a Fullstack end, every subsequent observation, including error recovery
 // and the final deletion check, must confirm that same finish and snapshot. Once lost, a
 // later matching read cannot restore the original collector's permission.
-const endedNow = () => {
+const endedNow = (forDelete = false) => {
   if (lostEnd) return null;
-  const seen = readEnded();
+  const seen = readEnded(false, forDelete);
   if (watchedEnd && !sameEnd(watchedEnd, seen)) { lostEnd = true; return null; }
   return seen;
 };
 // How to delete a droplet this run created and leaves, once its round has ended.
-const deleteHint = () => dropletId && !keep ? ` (droplet ${dropletId}: once round ${round} has ended there, collect it with node bench/fullstack/droplet.mjs ${round} --collect${suite === "fullstack" ? "" : ` --suite ${suite}`}, which deletes it, or delete it with doctl compute droplet delete ${dropletId} --force)` : "";
+const deleteHint = () => dropletId && !keep ? ` (droplet ${dropletId}: once round ${round} has ended there, retry collection with node bench/fullstack/droplet.mjs ${round} --collect${suite === "fullstack" ? "" : ` --suite ${suite}`}; if automatic deletion is refused, verify and retire that exact host separately)` : "";
 // Whether the round still reads as `seen`, its original end, after `what` was read
 // from the droplet: the droplet is destroyed only then. Otherwise it is left, and this says why.
-const stillEnded = (/** @type {End | null} */ seen, /** @type {string} */ what) => {
-  const now = seen === null ? null : endedNow();
+const stillEnded = (/** @type {End | null} */ seen, /** @type {string} */ what, forDelete = false) => {
+  const now = seen === null ? null : endedNow(forDelete);
   if (sameEnd(now, seen)) return true;
   console.log(`${unitName} on the droplet at ${host} could not be confirmed ended after ${what}, as it read before (inactive or failed with no job queued, in two snapshots that agree, the same as before): ${now === null ? "it is not ended now, or could not be read" : "it changed since"}, so the droplet is left as it is${deleteHint()}`);
   return false;
@@ -659,16 +669,15 @@ const launch = async () => {
       // Each app's phases run against a freshly started app; the step needs no load generator.
       harden: `node harden.mjs ${only ? only.join(",") : "all"} ${round} && echo all done`,
     }[suite];
-    const script = `/bench/round-${round}.sh`;
     await custodyStep(() => retry(3, () => remote(owns + "\n" + [
       // This source belongs to the controller; --from must not use the resumed checkout's guard.
       write(countProgressPath, readFileSync(join(here, "count-progress.mjs"), "utf8")),
       write(launchGuardPath, launchGuard({ token })),
       // The matched tier's edge has cores 4-9, so its round needs 16 vCPUs, or k6 gets too few.
-      write(script, `cd ${suiteDir}\n${edged ? 'if [ "$(nproc)" -lt 16 ]; then echo "round failed: the matched tier needs 16 vCPUs (the edge on 4-9, k6 on 10 and up), this host has $(nproc)"; exit 1; fi\n' : ""}export ${env}\n${command}\n`),
+      write(roundScript, `cd ${suiteDir}\n${edged ? 'if [ "$(nproc)" -lt 16 ]; then echo "round failed: the matched tier needs 16 vCPUs (the edge on 4-9, k6 on 10 and up), this host has $(nproc)"; exit 1; fi\n' : ""}export ${env}\n${command}\n`),
       // The full comparison's calls have their own limits and its builds a budget (round.mjs: they
       // fit in hoursFor(passes) together); the unit's limit is a backstop. live and browser take about an hour.
-      write(`/etc/systemd/system/${unitName}.service`, unit({ description: `corten benchmark round ${round} (${suite})`, script, log, atBoot: suite === "fullstack", hours: suite === "fullstack" ? hoursFor(passes) : suite === "harden" ? 5 : 3 })),
+      write(`/etc/systemd/system/${unitName}.service`, unit(unitOptions())),
       // A new round starts a new log; one going on from a step keeps it.
       from ? `touch ${log}` : `: > ${log}`,
       "systemctl daemon-reload",

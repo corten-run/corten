@@ -1480,8 +1480,8 @@ three runs:
    launch is running (`rm` it on the droplet). Do not `--collect` such a round until its unit is
    running, or no start job for it is queued and it is inactive or failed: `--collect` waits for
    a queued job, but a start still waiting its turn at the droplet's flock is not yet queued and
-   reads as a stopped round, and `--collect` then downloads partial results and destroys the
-   droplet. The watch (`--collect`, or a launch that waits) takes a round as ended, and downloads
+   reads as a stopped round, and `--collect` can then download partial results. The watch
+   (`--collect`, or a launch that waits) takes a round as ended, and downloads
    from its droplet, only when two snapshots of its unit, each its state and queued job from one
    query, one taken before the log is read and one after, agree and read inactive or failed with
    no job queued. Before packaging anything, collection takes the same host reservation as launch
@@ -1489,6 +1489,11 @@ three runs:
    or inability to confirm the checkout gate is free refuses collection. The reservation stays
    held through the archive and each deletion attempt. A failed or unacknowledged DELETE leaves
    the reservation for operator reconciliation rather than reopening the host for a new launch.
+   Before each DELETE, the installed service must either be absent or use the generated start
+   guard with a different owner from the held reservation. This is what blocks a boot start
+   between the last check and the DELETE. An old direct-start service or an unproved
+   systemd configuration can still yield diagnostic results, but automatic deletion is refused.
+   Verify that exact host's custody and retire it separately.
    Each downloaded archive must unpack with the round directory, even when only retaining
    diagnostics. A failed archive or transfer leaves the host for a new collect; a malformed
    Browser archive cannot authorize deletion after the other archive succeeds.
@@ -1536,7 +1541,9 @@ three runs:
    the `--stall` interval (15 minutes by default). None reboots the host: a lost reply does not
    prove it hung or that this controller still holds it. After an ordinary pre-start failure,
    deleting a created host still requires the original launch reservation and an ended unit at
-   each attempt. An unacknowledged deletion leaves the reservation and reports failure.
+   each attempt, plus the same boot fence. A host without a readable Fullstack checkout does not
+   prove progress absence and is retained rather than automatically deleted. An unacknowledged
+   deletion leaves the reservation and reports failure.
    If the unit restarts, the step it was in is skipped
    (in the build step, only the app that was building; the full comparison only: `--suite live`
    and `--suite browser` start no further), named in `run.log` and in `summary.json`
