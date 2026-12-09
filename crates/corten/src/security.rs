@@ -1999,9 +1999,10 @@ fn host_lines(headers: &HeaderMap) -> (Option<&HeaderValue>, bool) {
 /// target, two things are refused with a `400`, which the same section lets a server answer an
 /// invalid request-line with: a byte outside ASCII, which no URI holds (RFC 3986 2; a client
 /// sends it percent-encoded), and `*` with a method other than `OPTIONS`, the one it is for
-/// (3.2.4). A `CONNECT` to a host and port is answered `501` without an endpoint once both hosts
-/// are each one, whichever they name ([`Asked::Tunnel`]). What else the parse lets through that no URI holds (a `|`, a `%` before
-/// no hex) and a target that is a host alone with a method other than `CONNECT` (3.2.3) are
+/// (3.2.4). A wire `CONNECT` needs an authority-form target (3.2.3). A `CONNECT` to a host and
+/// port is answered `501` without an endpoint once both hosts are each one, whichever they name
+/// ([`Asked::Tunnel`]). What else the parse lets through that no URI holds (a `|`, a `%` before
+/// no hex) and a target that is a host alone with a method other than `CONNECT` are
 /// answered as before. The `Host` is read once for these and for the names, so a request the
 /// app answers costs a look at whether any name has two lines, a look at whether its target is
 /// ASCII, and the read of its `Host`.
@@ -2022,6 +2023,9 @@ fn read<'h>(req: &Request, lines: impl FnOnce() -> (Option<&'h HeaderValue>, boo
     // Keep the path-form check inline on unstaged routes; the choice of authority must agree with `request_host`.
     match (req.uri().authority(), host) {
         (None, host) => {
+            if wire_connect(req) {
+                return Asked::Malformed;
+            }
             // A target with no authority is a path and query or `*`, whole.
             if !req.uri().path_and_query().is_some_and(|target| ordinary(target.as_str().as_bytes())) {
                 if let Some(asked) = unordinary(req) {
@@ -2036,6 +2040,12 @@ fn read<'h>(req: &Request, lines: impl FnOnce() -> (Option<&'h HeaderValue>, boo
         }
         (Some(target), host) => targeted(target.as_str(), host, req, hosts),
     }
+}
+
+/// The server's original CONNECT, not a request an app builds or a layer rewrites to CONNECT.
+#[inline]
+fn wire_connect(req: &Request) -> bool {
+    *req.method() == Method::CONNECT && req.extensions().get::<crate::access::WireConnect>().is_some()
 }
 
 /// Whether a path and query has nothing [`unordinary`] refuses: it is ASCII, and not `*`, which
@@ -2094,6 +2104,8 @@ fn malformed(req: &Request) -> Asked {
 enum Refused {
     /// More than one `Host` line.
     Lines,
+    /// A wire CONNECT whose target is not authority form.
+    TunnelTarget,
     /// `*` with a method other than `OPTIONS`.
     Star,
     /// A target with a byte outside ASCII.
@@ -2115,6 +2127,7 @@ impl Refused {
         let last = Refused::TunnelPort;
         match last {
             Refused::Lines
+            | Refused::TunnelTarget
             | Refused::Star
             | Refused::Unencoded
             | Refused::Unnamed
@@ -2137,6 +2150,7 @@ impl Refused {
         let target = req.uri().path_and_query().map_or("", |target| target.as_str());
         match (hosts.next(), hosts.next()) {
             (_, Some(_)) => Refused::Lines,
+            _ if (req.uri().authority().is_none() || req.uri().scheme().is_some()) && wire_connect(req) => Refused::TunnelTarget,
             _ if target == "*" && *req.method() != Method::OPTIONS => Refused::Star,
             _ if !target.is_ascii() => Refused::Unencoded,
             (None, _) if req.extensions().get::<Unnamed>().is_some() => Refused::Unnamed,
@@ -2171,6 +2185,7 @@ impl Refused {
             Refused::Lines => {
                 format!("it has {} Host lines, and HTTP allows one", req.headers().get_all(header::HOST).iter().count())
             }
+            Refused::TunnelTarget => "its CONNECT request-target must be a host and port alone".to_owned(),
             Refused::Star => "its request-target is *, which is for OPTIONS alone".to_owned(),
             Refused::Unencoded => "its request-target has a byte outside ASCII, which a client sends percent-encoded".to_owned(),
             Refused::Unnamed => {
@@ -2279,6 +2294,9 @@ fn unnamed(req: &Request) -> Asked {
 fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Option<&[String]>) -> Asked {
     let tunnel = *req.method() == Method::CONNECT && req.uri().scheme().is_none();
     if !tunnel {
+        if wire_connect(req) {
+            return Asked::Malformed;
+        }
         if let Some(asked) = unordinary(req) {
             return asked;
         }

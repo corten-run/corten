@@ -55,8 +55,8 @@ while it is open, so a route that accepts them ends idle ones (closing one that 
 for a set time, and pinging one that only listens so its pongs count) and bounds how many it
 keeps, or idle sockets take the cap from every other request. A `CONNECT` to a host and port is
 answered `501 Not Implemented` unless the app registers a [CONNECT handler](#connect-tunnels).
-A `CONNECT` to a path is routed but cannot open a tunnel: a `2xx` or `101`
-becomes `501 Not Implemented`. All CONNECT refusals close the connection. A clock of
+A `CONNECT` with a path or absolute URL gets `400 Bad Request` before a route handler runs.
+All CONNECT refusals close the connection. A clock of
 the server's own checks the header timeout a few times a
 second, so a connection closes within a tenth of the timeout of it (at most a second either way). It applies to `serve`, `serve_on` and `serve_wrapped` alike (where a TLS handshake's time counts toward it), on
 every listener. `App::send_timeout` (60 seconds unless set, nginx's `send_timeout`) bounds what
@@ -584,9 +584,12 @@ above for `Host` and a target's host (a missing or invalid `Host`, or a target t
 and port, is the `400`), must name a port from 0 to 65535 (`CONNECT shop.example` and
 `CONNECT shop.example:` are the `400`, as RFC 9110 9.3.6 asks). Without a [CONNECT handler](#connect-tunnels)
 it gets `501 Not Implemented`, whatever host it names. With one, the app authorizes the target
-and port; neither the `Host` line nor the target must be one of the app's names. A `CONNECT` to a path is routed as any request is. Of what else the parse
-lets through that no URI holds, a `|` or a `%` before no hex digits, and a host alone with a
-method other than `CONNECT`, nothing is refused.
+and port; neither the `Host` line nor the target must be one of the app's names. A `CONNECT`
+that Corten reads from a connection must use a host and port alone as its target. A path,
+absolute URL or `*` gets `400` before a route handler runs. This CONNECT target rule does not
+apply to requests constructed in process and sent directly to the router. Of what else the
+parse lets through that no URI holds, a `|` or a `%` before no hex digits, and a host alone
+with a method other than `CONNECT`, nothing is refused.
 
 A CONNECT refusal closes. After a `400` or `421` for an ordinary request, the connection stays
 open when the server knows where the request
@@ -3115,7 +3118,9 @@ These 400s are for a switch that is otherwise valid: a 101 that does not carry t
 
 ### CONNECT tunnels
 
-`App::connect(handler)` serves an HTTP/1.1 `CONNECT host:port`. Without it a well-formed authority-form request gets `501`; an invalid `Host` or target gets `400`.
+`App::connect(handler)` serves an HTTP/1.1 `CONNECT host:port`. Without it a well-formed
+authority-form request gets `501`; an invalid `Host` or target, including a path or absolute
+URL in place of the authority, gets `400` before a route handler runs.
 `Host` must occur once and have valid syntax, but neither it nor the target is checked against
 [the app's host names](#host-names). The handler can receive any syntactically valid target,
 including IP literals, loopback and link-local addresses. Put proxy authentication at app scope

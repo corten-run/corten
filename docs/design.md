@@ -11829,7 +11829,10 @@ rules something out.
     runs after the usual checks and app middleware, not through a path or prefix's policy. It
     always uses document mode, even when middleware rewrites the method. The app authorizes
     the caller and exact destination itself. Without an opt-in, a well-formed authority-form
-    request gets `501`; incorrect syntax or nonempty framing is refused before the handler.
+    request gets `501`. On the wire, a CONNECT target must be a host and port alone
+    (RFC 9110 9.3.6 and RFC 9112 3.2.3). A path, absolute URL or `*` gets `400` at
+    the host and target check, before a route handler runs. Incorrect syntax or nonempty
+    framing never reaches the tunnel handler.
     Only the admitted request's final `2xx` hands over the socket, without HTTP content or
     framing headers. Corten proves the boundary and flushes before handing over the buffered
     suffix and watched socket. The test reference holds hyper's upgrade until success. A `101`

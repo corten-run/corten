@@ -1890,12 +1890,18 @@ async fn connect_cannot_switch_with_101_or_with_a_success_before_the_endpoint() 
             .connect(|_req| async { StatusCode::SWITCHING_PROTOCOLS })
             .middleware(ShortCircuit);
         let server = Server::start(app, own, None);
-        for (target, fields) in [("relay.example:443", ""), ("relay.example:443", "X-Short-Circuit: yes\r\n"), ("/switch", "")] {
+        for (target, fields, status) in
+            [("relay.example:443", "", 501), ("relay.example:443", "X-Short-Circuit: yes\r\n", 501), ("/switch", "", 400)]
+        {
             let mut client = server.client();
             client.write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\n").as_bytes()).await.unwrap();
             let answer = head(&mut client).await;
-            assert!(answer.starts_with("HTTP/1.1 501 ") && answer.contains("connection: close\r\n"), "own={own}: {answer}");
-            assert!(tail(&mut client).await.is_empty());
+            assert!(
+                answer.starts_with(&format!("HTTP/1.1 {status} ")) && answer.contains("connection: close\r\n"),
+                "own={own}: {answer}"
+            );
+            let body = tail(&mut client).await;
+            assert_eq!(body.as_slice(), if status == 400 { b"Bad request.".as_slice() } else { b"".as_slice() });
         }
         server.stop().await;
     }
@@ -1911,7 +1917,7 @@ async fn only_http11_authority_form_reaches_a_registered_tunnel_endpoint() {
             async { StatusCode::NO_CONTENT }
         });
         let server = Server::start(app, own, None);
-        for (target, version, status) in [("localhost:443", "1.0", 501), ("http://localhost/missing", "1.1", 404)] {
+        for (target, version, status) in [("localhost:443", "1.0", 501), ("http://localhost/missing", "1.1", 400)] {
             let mut client = server.client();
             client.write_all(format!("CONNECT {target} HTTP/{version}\r\nHost: localhost\r\n\r\n").as_bytes()).await.unwrap();
             let answer = head(&mut client).await;
@@ -1955,7 +1961,8 @@ async fn connect_target_forms_with_and_without_a_body() {
         ));
         let server = Server::start(app, own, None);
         // A valid authority without an endpoint is 501. Other target forms never reach a handler.
-        for (target, refused) in [("localhost:443", "501"), ("/tunnel", "400"), ("http://localhost/tunnel", "400"), ("*", "400")] {
+        for (target, refused) in [("localhost:443", "501"), ("/tunnel", "400"), ("http://localhost/tunnel", "400"), ("*", "400")]
+        {
             for (fields, body) in [("", ""), ("Content-Length: 4\r\n", "body")] {
                 let mut client = server.client();
                 let request = format!("CONNECT {target} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\n{body}{SENTINEL}");
@@ -1963,7 +1970,11 @@ async fn connect_target_forms_with_and_without_a_body() {
                 let answer = head(&mut client).await;
                 let rest = tail(&mut client).await;
                 assert!(answer.starts_with(&format!("HTTP/1.1 {refused} ")), "own={own}, {target}: {answer}");
-                assert!(!rest.ends_with(b"sentinel answer"), "own={own}: {rest:?}");
+                assert_eq!(
+                    rest.as_slice(),
+                    if refused == "400" { b"Bad request.".as_slice() } else { b"Not implemented.".as_slice() }
+                );
+                assert!(!answer.contains("\r\nallow:"), "own={own}, {target}: {answer}");
                 assert!(bodies.try_recv().is_err());
                 assert!(answer.contains("connection: close\r\n"), "{answer}");
             }
@@ -1989,9 +2000,9 @@ async fn connect_after_http10_keep_alive_stays_on_the_selected_connection() {
         assert_eq!(&body, b"sentinel answer");
         client.write_all(b"CONNECT /tunnel HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
         let answer = head(&mut client).await;
-        assert!(answer.starts_with("HTTP/1.1 501 "), "{answer}");
-        assert!(answer.contains("content-length: 0\r\n") && answer.contains("connection: close\r\n"), "{answer}");
-        assert!(tail(&mut client).await.is_empty());
+        assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+        assert!(answer.contains("connection: close\r\n"), "{answer}");
+        assert_eq!(tail(&mut client).await, b"Bad request.");
         server.stop().await;
     }
 }
@@ -2003,27 +2014,35 @@ async fn unadmitted_connect_success_and_refusal_both_close() {
     #[cfg(feature = "log")]
     let _logging = log_to(&lines);
     for buffered in [false, true] {
-        let app = routes(
-            Table::new()
-                .route(
-                    "/tunnel",
-                    crate::router::any(|mut req: Request<Body>| async move {
-                        assert!(hyper::upgrade::on(&mut req).await.is_err());
-                        (StatusCode::CREATED, [("x-success", "not sent")], "not sent")
-                    }),
-                )
-                .route("/refuse", crate::router::any(|| async { (StatusCode::FORBIDDEN, "declined") })),
-        );
+        // An app-wide layer may answer before the host check. Its success cannot
+        // open a tunnel without admission, even for a valid authority form.
+        let app = routes(Table::new()).layer(tower::layer::layer_fn(|_| {
+            tower::service_fn(|mut req: Request<Body>| async move {
+                assert!(hyper::upgrade::on(&mut req).await.is_err());
+                let res = if req.uri().port_u16() == Some(443) {
+                    (StatusCode::CREATED, [("x-success", "not sent")], "not sent").into_response()
+                } else {
+                    (StatusCode::FORBIDDEN, "declined").into_response()
+                };
+                Ok::<_, std::convert::Infallible>(res)
+            })
+        }));
         let server = Server::start(app, true, buffered.then(|| Arc::new(Flush::default())));
         let mut client = server.client();
-        client.write_all(format!("CONNECT /tunnel HTTP/1.1\r\nHost: localhost\r\n\r\n{SENTINEL}").as_bytes()).await.unwrap();
+        client
+            .write_all(format!("CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n{SENTINEL}").as_bytes())
+            .await
+            .unwrap();
         let refused = head(&mut client).await;
         assert!(refused.starts_with("HTTP/1.1 501 ") && refused.contains("connection: close\r\n"), "{refused}");
         assert!(refused.contains("cache-control: private, no-store\r\n"));
         assert!(!refused.contains("x-success:"));
         assert!(tail(&mut client).await.is_empty());
         let mut client = server.client();
-        client.write_all(format!("CONNECT /refuse HTTP/1.1\r\nHost: localhost\r\n\r\n{SENTINEL}").as_bytes()).await.unwrap();
+        client
+            .write_all(format!("CONNECT localhost:444 HTTP/1.1\r\nHost: localhost\r\n\r\n{SENTINEL}").as_bytes())
+            .await
+            .unwrap();
         let answer = head(&mut client).await;
         assert!(answer.starts_with("HTTP/1.1 403 ") && answer.contains("connection: close\r\n"), "{answer}");
         assert_eq!(tail(&mut client).await, b"declined");
@@ -2058,15 +2077,16 @@ async fn access_logging_counts_the_final_status_once() {
         ("/unfinished", ask("/unfinished", "echo", "Content-Length: 4\r\n"), 400),
         ("/continued", ask("/continued", "echo", "Content-Length: 4\r\nExpect: 100-continue\r\n"), 400),
         ("/invalid", ask("/invalid", "echo", ""), 500),
-        ("/tunnel", "CONNECT /tunnel HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned(), 501),
+        ("/tunnel", "CONNECT /tunnel HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned(), 400),
         ("/committed", ask("/committed", "echo", ""), 101),
     ];
-    for (_, request, status) in &requests {
+    for (path, request, status) in &requests {
         let mut client = server.client();
         client.write_all(request.as_bytes()).await.unwrap();
         let answer = head(&mut client).await;
         assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{answer}");
-        assert!(tail(&mut client).await.is_empty());
+        let body = tail(&mut client).await;
+        assert_eq!(body.as_slice(), if *path == "/tunnel" { b"Bad request.".as_slice() } else { b"".as_slice() });
     }
     server.stop().await;
     let lines = lines.0.lock().unwrap();
@@ -2076,7 +2096,8 @@ async fn access_logging_counts_the_final_status_once() {
     for (path, _, status) in requests {
         let field = format!("path=\"{path}\"");
         let line = log.lines().find(|line| line.contains(&field)).unwrap_or_else(|| panic!("no {field} in {log}"));
-        assert!(line.contains(&format!("status={status} bytes=0")), "{line}");
+        let bytes = if path == "/tunnel" { "Bad request.".len() } else { 0 };
+        assert!(line.contains(&format!("status={status} bytes={bytes}")), "{line}");
     }
 }
 
@@ -2675,13 +2696,14 @@ async fn a_switch_is_checked_before_its_request_end_and_a_connect_before_both() 
             let bare = crate::router::any(|| async {
                 (StatusCode::SWITCHING_PROTOCOLS, [("connection", "upgrade"), ("upgrade", "echo")], "")
             });
-            let app =
-                routes(Table::new().route("/bare", bare)).layer(tower::util::MapResponseLayer::new(move |mut res: Response| {
+            let app = routes(Table::new().route("/bare", bare)).connect(|_| async { StatusCode::SWITCHING_PROTOCOLS }).layer(
+                tower::util::MapResponseLayer::new(move |mut res: Response| {
                     *res.extensions_mut() = marker.clone();
                     res
-                }));
+                }),
+            );
             let server = Server::start(app, own, None);
-            let connect = "CONNECT /bare HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned();
+            let connect = "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned();
             for (request, status) in [(ask("/bare", "echo", WAITING), 500), (connect, 501)] {
                 let mut client = server.client();
                 client.write_all(request.as_bytes()).await.unwrap();
@@ -2945,7 +2967,7 @@ async fn a_switch_behind_a_body_still_being_read_starts_after_that_body_and_its_
 async fn a_refused_switch_or_a_connect_as_the_sixteenth_answer_goes_in_order_and_closes() {
     use crate::h1::PARSED;
     use std::sync::atomic::AtomicUsize;
-    let connect = "CONNECT /tunnel HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned();
+    let connect = "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned();
     for (refused, status) in [(ask("/bad", "echo", ""), 500), (connect, 501)] {
         let flush = Arc::new(Flush::default());
         flush.set(1);
@@ -2963,12 +2985,10 @@ async fn a_refused_switch_or_a_connect_as_the_sixteenth_answer_goes_in_order_and
         let bad = get(|upgrade: Upgrade| async move {
             upgrade.switch(HeaderMap::new(), |_, _| async {}).header(header::UPGRADE, HeaderValue::from_static("not-offered"))
         });
-        let table = Table::new()
-            .route("/count", count)
-            .route("/bad", bad)
-            .route("/tunnel", crate::router::any(|| async { StatusCode::CREATED }));
+        let table = Table::new().route("/count", count).route("/bad", bad);
         PARSED.set(0);
-        let server = Server::start(routes(table), true, Some(flush.clone()));
+        let app = routes(table).connect(|_| async { StatusCode::SWITCHING_PROTOCOLS });
+        let server = Server::start(app, true, Some(flush.clone()));
         let mut client = server.client();
         let sent = "GET /count HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(15) + &refused + SENTINEL;
         client.write_all(sent.as_bytes()).await.unwrap();
