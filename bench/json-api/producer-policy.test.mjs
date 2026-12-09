@@ -14,6 +14,11 @@ import { settleJsonRun } from "./run.mjs";
 import { result } from "./test-fixtures.mjs";
 import { timedSummarySchema } from "./timed-outcomes.mjs";
 
+const repo = fileURLToPath(new URL("../../", import.meta.url));
+const preSocketPolicyCommit = "75e3f87042f86971302f5db8dab6b75d6d0218f0";
+const predecessorSource = (name) => execFileSync("git", ["-C", repo, "cat-file", "blob", `${preSocketPolicyCommit}:bench/json-api/${name}`],
+  { env: fixtureGitEnv(), timeout: 5000, stdio: ["ignore", "pipe", "pipe"] });
+
 test("terminal receipt ENOSPC cannot skip owned cleanup or disposal", async () => {
   const events = [], failures = [];
   const disk = Object.assign(new Error("no space left"), { code: "ENOSPC" });
@@ -110,7 +115,9 @@ test("strict JSON replay reads the producer policy and blobs from the exact comm
   const unmarked = structuredClone(producer);
   delete unmarked.appUpstreamSockets;
   delete unmarked.sources["contract.mjs"];
-  unmarked.sources["run.mjs"] = "51666369108b3e4db5c1d8e155ed0444334c25b9ecc297ffbfea194e6de7aca8";
+  unmarked.sources["run.mjs"] = sha256(predecessorSource("run.mjs"));
+  assert.throws(() => verifyProducer(unmarked), /timed producer source\/I\/O\/caps differ from verifier/);
+  unmarked.sources["load-resource-proof.mjs"] = sha256(predecessorSource("load-resource-proof.mjs"));
   verifyProducer(unmarked); // Valid predecessor, but never interchangeable with its successor.
   assert.throws(() => verifyProducerAtCommit(unmarked, measured, root), /differs from measured commit: run\.mjs/);
   writeFileSync(join(dirname(path), "process.mjs"), "different command process source\n");
@@ -133,7 +140,6 @@ test("strict JSON replay reads the producer policy and blobs from the exact comm
 });
 
 test("strict scheduled replay accepts the measured predecessor and refuses its runner on a changed app contract", async (t) => {
-  const repo = fileURLToPath(new URL("../../", import.meta.url));
   const root = mkdtempSync(join(tmpdir(), "json-producer-app-contract-"));
   t.after(() => {
     assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep));
@@ -143,11 +149,10 @@ test("strict scheduled replay accepts the measured predecessor and refuses its r
   mkdirSync(dir, { recursive: true }); mkdirSync(noHooks);
   const git = (where, ...args) => execFileSync("git", ["-C", where, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
     "-c", "commit.gpgsign=false", "-c", `core.hooksPath=${noHooks}`, ...args], { env: fixtureGitEnv(), timeout: 5000, stdio: ["ignore", "pipe", "pipe"] });
-  const pin = "75e3f87042f86971302f5db8dab6b75d6d0218f0";
   const historic = structuredClone(producerProvenance(scheduledProducerSchema));
   delete historic.appUpstreamSockets; delete historic.sources["contract.mjs"];
   for (const name of [...Object.keys(historic.sources), "contract.mjs", "production.mjs"]) {
-    const bytes = git(repo, "cat-file", "blob", `${pin}:bench/json-api/${name}`);
+    const bytes = predecessorSource(name);
     writeFileSync(join(dir, name), bytes);
     if (Object.hasOwn(historic.sources, name)) historic.sources[name] = sha256(bytes);
   }
