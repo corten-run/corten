@@ -1131,7 +1131,7 @@ const contradictsPreWireIcon = (event) => ["Network.requestWillBeSentExtraInfo",
 export const nativeNetworkEvent = (row) => (typeof row?.event === "string" && row.event.startsWith("Network."))
   || row?.event === "native-response-body" || row?.event === "native-document-body";
 
-function canceledBrowserIcons(journal, requests, home) {
+function canceledBrowserIcons(journal, requests, home, routes) {
   const candidates = new Map(), contradicted = new Set(), bound = new Map();
   for (const { dispatch: d, response, terminal: t } of requests) {
     if (d.frame === journal.target?.target && d.scheme === "http:" && d.path === "/favicon.ico"
@@ -1172,6 +1172,13 @@ function canceledBrowserIcons(journal, requests, home) {
       else if (home?.document === committed && defaultIconForDocument(e, home.doc)
         && clock?.dispatchedAfter(e, home.landing.receivedAt) && canceled.receivedAt <= home.doc.historyHome.seenAt)
         bound.set(e, home.doc);
+      // An HTML Fetch can change the live document URL without a new commit.
+      // The icon must follow that response and stop before its own parser read.
+      else if (routes.filter(({ doc, document, request, svelteKitHistory, hotwireHistory }) =>
+        !svelteKitHistory && !hotwireHistory && doc.path !== "/" && document === committed && defaultIconForDocument(e, doc)
+        && request.terminal.at <= e.at && request.terminal.receivedAt <= e.receivedAt
+        && e.receivedAt <= canceled.receivedAt && canceled.receivedAt <= doc.observedAt).length === 1)
+        bound.set(e, null);
     } else if (contradictsPreWireIcon(e.event)) contradicted.add(e.request);
   }
   for (const d of bound.keys()) if (contradicted.has(d.request)) bound.delete(d);
@@ -1212,9 +1219,9 @@ export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
   }
   for (const request of extras.keys()) if (!chains.has(request)) reasons.push("Orphan native network-stack dispatch receipt");
   const coverage = networkCoverage(journal, requests, [], routeReads, historyHomes);
-  const home = !coverage.length && Array.isArray(journal.observationFailures) && !journal.observationFailures.length
-    && historyHomes.length === 1 ? historyHomes[0] : null;
-  const icons = canceledBrowserIcons(journal, requests, home);
+  const completeCoverage = !coverage.length && Array.isArray(journal.observationFailures) && !journal.observationFailures.length;
+  const home = completeCoverage && historyHomes.length === 1 ? historyHomes[0] : null;
+  const icons = canceledBrowserIcons(journal, requests, home, completeCoverage ? routeReads : []);
   const clock = events.find((e) => e.event === "native-clock-sample" && e.phase === "initial-native-clock"), endClock = events.find((e) => e.event === "native-clock-sample" && e.phase === "terminal-native-clock");
   for (const [request, chain] of chains) {
     const stack = extras.get(request) ?? [];

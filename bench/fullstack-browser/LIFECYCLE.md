@@ -139,6 +139,10 @@ its digest to the dispatch and commit. No raw URL is retained. The native dispat
 the start of exactly one original action or cleanup window and the matching document response;
 the cancellation must be received within that window. The attempt must match that phase's
 observed document and loader. An outgoing item cannot supply Home's icon even after the click.
+For a same-document item route, the existing HTML Fetch and parser proof can bind the
+changed URL to the original commit and live context. The native icon dispatch must be
+after that Fetch finishes, and its cancellation must be received by the route's parser
+read. The original action window and all HTTP-stack contradiction checks still apply.
 For Leptos same-document Home, the existing parser and history proof can bind the live Home
 URL to the original HTTP commit. The icon's document digest, frame and loader must match that
 transition on the continuously live default context. Its earliest possible native dispatch

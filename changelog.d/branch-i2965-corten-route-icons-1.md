@@ -1,0 +1,1 @@
+Fullstack Browser accounts for canceled default-icon attempts on proved same-document item routes without counting them as HTTP requests or changing cleanup deadlines. ([#2965 Fullstack Browser needs applicable cleanup evidence after a document replacement](https://github.com/corten-run/corten/issues/2965))
