@@ -904,7 +904,8 @@ rules something out.
    [the app guide](guide/app.md#cortens-own-connection) gives further refusals of a head. These
    refusals never reach the app and carry none of its headers, and a client still sending the rest
    of a head may see the connection reset instead, since the connection drains only briefly before
-   it closes. The limit bounds memory and also bounds a chunked body's trailers.
+   it closes. The byte limit bounds the head itself, and also a chunked body's trailers; the
+   header count has no setting of its own.
    `App::max_request_head` raises it for an app whose requests carry more. In the original
    measurements on hyper at 32 KiB, 4,000 unfinished heads took card-market (one CPU, 1 GiB) from
    3.4 to 225 MiB, about 57 KiB a connection, since its read buffer grew past the head it held, and
@@ -917,8 +918,10 @@ rules something out.
    `App::max_connections` stays unbounded unless set, as Kestrel's is: Corten cannot tell how much
    memory the process has to spare or how many connections its traffic needs, and a cap chosen for
    one host refuses real visitors on a larger one or does not protect a smaller one. The guide gives
-   what each connection may hold and the peak repeated floods reach, so an app exposed directly sets
-   it from its container's memory; a proxy in front bounds connections and heads before they reach
+   [the connection budget](guide/app.md#connection-budget), including a read buffer grown for
+   an earlier request body. The historical hyper head measurements compare allocator behavior,
+   not the memory budget of Corten's own connection. An app exposed directly sets the cap from
+   its container's memory; a proxy in front bounds connections and heads before they reach
    the app. The process's file-descriptor limit is not a memory budget and includes the app's own
    files and outbound sockets. The starter does not choose a cap without a deployment budget
    ([#2603 Decide whether serve caps connections by default: slow readers and undeadlined bodies are bounded only by max_connections](https://github.com/corten-run/corten/issues/2603)).

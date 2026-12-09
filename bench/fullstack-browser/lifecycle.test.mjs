@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once, EventEmitter } from "node:events";
 import { chromium } from "@playwright/test";
 import { hotwireHiddenClockRegistration, hotwireHomeTimers, hotwireObserverSha256, hotwireRegistrationSet, hotwireTurboStartupFrames, nativeNetworkRequests, PlatformLifecycle, validatePlatformRetirement } from "./lifecycle.mjs";
@@ -11,6 +11,53 @@ import { hotwireResourceObserverSource, installResourceObserver, ResourceAudit }
 import { nativeDOM, observeNetwork } from "./observe.mjs";
 import { reconcileNativeNetwork } from "./ledger.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
+import { launchNativeChromium } from "./run.mjs";
+import { requireMarkedHomeAtSeal } from "./document-navigation.mjs";
+
+test("Next marked Home refuses a native same-document excursion before seal", { timeout: 15000 }, async (t) => {
+  const server = createServer((_req, res) => {
+    res.setHeader("content-type", "text/html");
+    res.end("<!doctype html><main>Home</main>");
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const origin = `http://127.0.0.1:${server.address().port}`, url = origin + "/?marketplace-cleanup=1";
+  for (const detour of [false, true]) {
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    try {
+      await context.addInitScript(installResourceObserver);
+      const page = await context.newPage(), cdp = await context.newCDPSession(page);
+      const journal = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(),
+        { javaScriptEnabled: true, nextDocumentResources: true, replacementHome: true });
+      await journal.enable(); await journal.enableDomains(); await journal.startObservation(); journal.markApplicationStart();
+      const audit = new ResourceAudit(page, cdp, true, journal);
+      await page.goto(origin + "/marketplace/en-US/item_1");
+      await page.goto(url);
+      const { realm } = await audit.checkpoint();
+      const landing = journal.events.find((r) => r.event === "Network.requestWillBeSent" && r.type === "Document"
+        && r.urlSha256 === createHash("sha256").update(url).digest("hex"));
+      const binding = journal.realms.get(realm);
+      assert.equal(landing?.replacementHome, true);
+      assert.ok(binding);
+      if (detour) {
+        const observed = [];
+        cdp.on("Page.navigatedWithinDocument", (row) => observed.push(row.url));
+        await page.evaluate(() => {
+          const home = location.href;
+          history.replaceState(null, "", "/away");
+          history.replaceState(null, "", home);
+        });
+        assert.deepEqual(observed, [origin + "/away", url]);
+      }
+      const saved = await journal.finishObservation({ observationMs: 10 });
+      assert.equal(page.url(), url);
+      if (detour) assert.throws(() => requireMarkedHomeAtSeal(saved, binding, landing, "next-pages"), /Next marked Home did not remain/);
+      else assert.doesNotThrow(() => requireMarkedHomeAtSeal(saved, binding, landing, "next-pages"));
+    } finally { await context.close(); }
+  }
+});
 
 test("target discovery records only its acknowledged native command boundary", async () => {
   const page = new EventEmitter(), targets = new EventEmitter(), calls = [];
@@ -20,7 +67,8 @@ test("target discovery records only its acknowledged native command boundary", a
   const before = performance.now(); await journal.enable(); const after = performance.now();
   const receipts = journal.snapshot().events.filter((e) => e.event === "Target.setDiscoverTargets");
   assert.equal(receipts.length, 1);
-  assert.deepEqual(calls, [{ method: "Target.setDiscoverTargets", params: { discover: true } }]);
+  assert.deepEqual(calls, [{ method: "Browser.getBrowserCommandLine", params: undefined },
+    { method: "Target.setDiscoverTargets", params: { discover: true } }]);
   assert.deepEqual(receipts[0].params, { discover: true }); assert.deepEqual(receipts[0].result, {});
   assert.ok(before <= receipts[0].startedAt && receipts[0].startedAt <= receipts[0].receivedAt && receipts[0].receivedAt <= after);
   assert.equal(journal.snapshot().coverage.browserTargetDiscovery, true);
@@ -30,6 +78,37 @@ test("target discovery records only its acknowledged native command boundary", a
   assert.equal(failed.snapshot().coverage.browserTargetDiscovery, false);
   assert.equal(failed.snapshot().events.some((e) => e.event === "Target.setDiscoverTargets"), false);
   assert.equal(failed.snapshot().observationFailures.at(-1)?.phase, "target-discovery");
+});
+
+test("the startup cache observation records only the required setting", async (t) => {
+  const disable = "--disable-back-forward-cache";
+  for (const [name, args, expected] of [
+    ["disable switch", [disable, "--unrelated=not-evidence"], true],
+    ["missing switch", ["--unrelated=not-evidence"], false],
+    ["positional value", ["--", disable], false],
+    ["enabling switch", [disable, "--enable-back-forward-cache"], false],
+    ["enabling feature", [disable, "--enable-features=Other,BackForwardCache"], false],
+    ["enabling trial", [disable, "--enable-features=BackForwardCache<Trial"], false],
+    ["enabling feature parameters", [disable, "--enable-features=*BackForwardCache:param/value"], false],
+    ["unrelated feature", [disable, "--enable-features=BackForwardCacheMetrics"], true],
+    ["unavailable command", null, undefined],
+  ]) await t.test(name, async () => {
+    const page = new EventEmitter(), targets = new EventEmitter();
+    page.send = async () => ({ targetInfo: { targetId: "page", browserContextId: "context", type: "page" }, metrics: [] });
+    targets.send = async (method) => {
+      if (method === "Target.setDiscoverTargets") return {};
+      if (method === "Target.getTargets") return { targetInfos: [] };
+      if (method === "Browser.getBrowserCommandLine" && args) return { arguments: ["not-evidence", ...args] };
+      throw new Error("not-evidence");
+    };
+    const journal = new PlatformLifecycle(page, targets);
+    await journal.enable(); await journal.startObservation();
+    const saved = journal.snapshot(), row = saved.events.find((e) => e.event === "browser-bfcache-policy");
+    assert.equal(row?.disabled, expected);
+    if (row) assert.deepEqual(row, { event: "browser-bfcache-policy", target: "page", context: "context",
+      startedAt: row.startedAt, receivedAt: row.receivedAt, disabled: expected });
+    assert.doesNotMatch(JSON.stringify(saved), /not-evidence|--/);
+  });
 });
 
 test("Hotwire Home records exact prefetch evidence and a bounded history address", async () => {
@@ -443,6 +522,82 @@ test("only the specific unique-context protocol rejection is terminal evidence",
   const cdp = new EventEmitter(); cdp.send = async () => new Promise(() => {});
   const journal = new PlatformLifecycle(cdp); journal.realms.set("old", { uniqueId: "observed-native-unique-id" });
   assert.equal((await journal.probeRealm("old", 5)).outcome, "probe-timeout");
+});
+
+test("real document replacement can hide a cached old realm from CDP", { timeout: 60000 }, async (t) => {
+  const server = createServer((req, res) => {
+    res.setHeader("content-type", "text/html");
+    res.end(`<!doctype html><link rel="icon" href="data:,"><header><a href="/after">Away</a></header>
+      <article class="marketplace"><h1>Native document</h1></article>
+      <script>window.addEventListener("pageshow", (event) => { window.restored = event.persisted; });</script>`);
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  const base = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
+  for (const cache of [false, true]) await t.test(cache ? "cached" : "destroyed", async (t) => {
+    // Use the same full executable with one control that actually restores the old realm.
+    const browser = cache ? await chromium.launch({ headless: true, executablePath: chromium.executablePath(),
+      ignoreDefaultArgs: ["--disable-back-forward-cache"], args: ["--enable-automation", "--enable-features=BackForwardCache"] })
+      : (await launchNativeChromium(chromium)).browser;
+    t.after(() => browser.close());
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    await context.addInitScript(installResourceObserver);
+    const page = await context.newPage();
+    // Let Chromium initialize its browser UI before starting the target journal.
+    await page.goto(base + "/warmup");
+    const cdp = await context.newCDPSession(page);
+    const journal = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: true });
+    try {
+      await journal.enable(); await journal.enableDomains(); await journal.startObservation(); journal.markApplicationStart();
+      const audit = new ResourceAudit(page, cdp, true, journal);
+      const observe = async (path) => {
+        const sample = await audit.checkpoint();
+        await journal.recordDocument({ observer: randomUUID(), scope: sample.scope, url: { path }, native: await page.evaluate(nativeDOM) }, sample);
+        return sample;
+      };
+      await page.goto(base + "/before");
+      const before = await observe("/before"), retiredAt = performance.now();
+      await page.getByRole("link", { name: "Away" }).click();
+      const after = await observe("/after"), retired = audit.retired(before, after);
+      assert.notEqual(after.realm, before.realm);
+      assert.equal(retired.owned, null);
+      assert.equal(retired.probeAvailable, false);
+      const options = { realm: before.realm, retiredAt, observationMs: 25 };
+      const sealed = await journal.finishObservation({ observationMs: options.observationMs, realms: [before.realm] });
+      await page.goBack({ waitUntil: "commit", timeout: 5000 });
+      await page.waitForFunction((persisted) => window.restored === persisted, cache, { timeout: 5000 });
+      assert.equal(await page.evaluate(() => window.restored), cache, "Check actual BFCache restoration independently of the CDP observer");
+      assert.equal((await audit.checkpoint()).realm === before.realm, cache);
+      const proof = validatePlatformRetirement(sealed, options);
+      assert.equal(proof.destruction?.event, "Runtime.executionContextsCleared");
+      assert.equal(proof.terminalProbe?.outcome, "context-not-found");
+      const policy = sealed.events.find((row) => row.event === "browser-bfcache-policy");
+      assert.equal(policy?.disabled, !cache);
+      if (cache) {
+        assert.equal(proof.outcome, "unknown");
+        assert.match(proof.reasons.join("; "), /disabled back-forward cache absent/);
+      } else {
+        assert.equal(proof.outcome, "proved", proof.reasons.join("; "));
+      }
+      for (const [name, mutate] of [
+        ["missing", (events, i) => events.splice(i, 1)],
+        ["from another target", (events, i) => { events[i].target = "another-page"; }],
+        ["from another context", (events, i) => { events[i].context = "another-context"; }],
+        ["too late", (events, i) => { events.push(events.splice(i, 1)[0]); }],
+        ["timed out", (events, i) => { events[i].startedAt = events[i].receivedAt - 1001; }],
+        ["duplicate", (events, i) => events.splice(i, 0, { ...events[i] })],
+      ]) {
+        const changed = structuredClone(sealed);
+        mutate(changed.events, changed.events.findIndex((row) => row.event === "browser-bfcache-policy"));
+        const replayed = validatePlatformRetirement(changed, options);
+        assert.equal(replayed.outcome, "unknown", name);
+        assert.match(replayed.reasons.join("; "), /disabled back-forward cache absent/, name);
+      }
+    } finally {
+      await journal.close();
+      await context.close();
+    }
+  });
 });
 
 test("CDP correlates real realms/frames/worker targets and WebSocket closure without claiming cleanup", { timeout: 30000 }, async () => {

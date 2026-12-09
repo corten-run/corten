@@ -277,7 +277,9 @@ test("pass: the change's bound under +1% and the A/A resolved in both readings",
 });
 
 test("an undeclared workload keeps the fixture's resolution, schedule and reports byte for byte", () => {
-  const res = results({ change: (c, i) => (c === "aa-plain" ? (i - 3) / 1000 : 0.002 + i / 1000) });
+  // Keep the original compiler label in this byte fixture when the runnable example advances.
+  const res = results({ edit: (p) => { p.probe.toolchain = "1.100.0"; },
+    change: (c, i) => (c === "aa-plain" ? (i - 3) / 1000 : 0.002 + i / 1000) });
   const r = report(res), sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
   const legacy = join(res, "plan", "mask.sed");
   assert.equal(existsSync(legacy), false, "a new plan writes only the JSON mask");

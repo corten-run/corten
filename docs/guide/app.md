@@ -116,8 +116,15 @@ its `101` or a tunnel after a `2xx` to `CONNECT`, counts until its route drops t
 counts until it closes. A relayed switch's connection to its upstream is not counted itself;
 there is at most one per client connection, which is. Other connections the app opens itself (to
 a database, an API) are not counted.
-Together they bound what clients that never
-finish a request can hold: 4,000 connections each holding a head just under 32 KiB took
+The head limit bounds the request line and headers, not all memory held by a connection.
+On Corten's HTTP/1 connection, budget for a read buffer of 256 KiB or
+the configured head limit, whichever is larger, per waiting connection, plus other memory
+such as TLS buffers and allocator overhead. The buffer can keep room grown for a previous
+body while waiting for the rest of the next head. The next header timeout runs after the
+preceding answer flushes. The buffer can already be retained while that answer is waiting
+for room to send, so the header timeout alone does not bound the full retention time.
+
+In the earlier hyper measurement, 4,000 connections each holding a head just under 32 KiB took
 card-market from 3.4 to 225 MiB (measured, about 57 KiB a connection), and it was still at
 211 MiB after they closed. That is glibc's allocator (Debian's, the Dockerfile's base) keeping
 memory the app freed, and each further flood grows what it keeps. Eight floods of 4,000 30 KiB
@@ -134,17 +141,19 @@ The same floods driven by `bench/fullstack/flood-memory.mjs` (three runs each, t
 tunables did not stop it: two arenas or one left 382 to 452 MiB, and a 16 KiB mmap threshold 177 to
 184 MiB, still climbing 20 MiB a flood. jemalloc as it comes left 118 to 139 MiB, since it returns
 memory only while the app allocates (more than the earlier run's 45 MiB 35 seconds after the last
-flood, taken by `docker stats` on a build of `e751d127`, for a cause not found; the sizing below
-uses this run);
+flood, taken by `docker stats` on a build of `e751d127`, for a cause not found);
 with its background thread
 (`MALLOC_CONF=background_thread:true`) the same app idle went back to 7 to 11 MiB
 ([#1011 Design Choice 23's jemalloc default rests on one flood run each and CPU rounds on a shared desktop; brotli and glibc's own tunables were never measured](https://github.com/corten-run/corten/issues/1011)).
-So an app that faces clients directly sets `max_connections` from its container's memory with
-room to spare, sized from the peak repeated floods reach rather than the first: 187 to 197 MiB for
-4,000 here with the background thread, about 48 KiB a connection (sampled a second before each
-flood's hold ended). An app with WebSockets or tunnels counts the ones it keeps open within the
-same cap, each holding what its route keeps for it (a WebSocket library's read and write
-buffers, which these floods did not measure), so it sizes the cap from that too, with room left
+With the background thread, repeated hyper head floods reached 187 to 197 MiB for 4,000
+connections, about 48 KiB each (sampled a second before each flood's hold ended). That
+compares allocator behavior on the old path; it is not a sizing figure for Corten's own connection.
+An app that faces clients directly sets `max_connections` from its container's memory with
+room to spare and measures peak memory under its own traffic, not just the first peak.
+Use the read-buffer budget above. An app with WebSockets or tunnels counts the ones it
+keeps open within the same cap, each holding what its route keeps for it (a WebSocket
+library's read and write buffers, which these floods did not measure), so it sizes the cap
+from that too, with room left
 for the platform's health probes: they wait behind a full cap like any other connection, and a
 platform restarts an app whose liveness probe keeps timing out. Past the cap,
 connections wait in each listener's queue (up to 511 from `corten::listeners` on Linux). By how
@@ -287,10 +296,12 @@ as TLS), so a handler that reads slowly holds its client back, and a body no han
 the server what came with its head. The connection has no body-read timeout of its own. A slow
 body is bounded by the
 request deadline and any limits the reader sets, but a background task that keeps the body
-unread after the answer can keep the connection open without a body-read deadline. A body its
-handler left unfinished is read past only where that takes no waiting, two more pieces of
-it at the most and no more than 24 KiB; otherwise the connection is closed behind the answer,
-apart from the bounded read while a closing answer waits (item 8 below).
+unread after the answer can keep the connection open without a body-read deadline. When the
+app drops the reader of an unfinished body, Corten's own connection checks for its end
+without waiting. It keeps the connection only if it finds the end within two pieces and
+24 KiB. The last socket read or decoder step can go past this reuse threshold (item 5
+below). If the connection is not kept, it stops parsing the body; any read while the
+answer waits is a separate drain (item 8 below).
 
 The [request-cost kit](../../bench/request-cost/README.md#the-cases) includes native cases to
 help evaluate the connection. Its `post-own` row is a request with a body, and `get-handed-own`
@@ -330,9 +341,10 @@ limits and [host checks](#host-names) apply. The details are:
 4. An answer whose body fails before any of it had to be sent is not sent at all; preceding
    answers are sent and the connection closes. If the head and some of the body already went
    out, the answer is cut short.
-5. After a handler drops an unread body, the connection attempts to finish it without waiting,
-   within at most two reads and 24 KiB past the point where the handler left it. If it cannot
-   finish, it closes behind the answer instead of parsing a new head.
+5. After a handler drops an unread body, the connection checks for its end without waiting.
+   It keeps the connection only if it finds the end within two pieces and 24 KiB; 24 KiB is a
+   threshold, not a cap on what the last socket read brings or the last decoder step consumes.
+   Otherwise it closes behind the answer instead of parsing a new head.
 6. Pipelining clients that read nothing can hold socket buffer space. Limit how many
    connections can hold it with `max_connections` and how long stalled writes can wait with
    `send_timeout`. [Choice 78](../design.md#choice-own-http1) records the flood measurement.
@@ -375,12 +387,13 @@ limits and [host checks](#host-names) apply. The details are:
    stream that must end. Corten's own live streams and feeds write a keep-alive every
    15 seconds, so they find a departed viewer by those writes 15 to 30 seconds later.
 
-   An upload its handler gave up on is read past within the bound in item 5; if it does
-   not end there, nothing more is parsed, and while the answer waits the connection reads
-   and drops at most 24 KiB more as it comes, to see the client's end. That is 55,808 bytes
-   read in all for a short head and a large body sent at once. On reaching that limit it
-   stops reading and starts the same bound, with no FIN seen, since a FIN behind that input
-   could not be seen otherwise. So a client still sending such an upload, whose answer takes
+   If an upload its handler gave up on does not end in Corten's reuse check (item 5), no
+   more of it is parsed. While the answer waits, Corten can read and discard up to 24 KiB
+   of additional input to see the client's end. The test with a short head and a large body
+   sent at once reads 55,808 bytes in all; that total depends on what the preceding reads
+   brought in. On reaching the discard limit Corten stops reading and starts the same bound,
+   with no FIN seen, since a FIN behind that input could not be seen otherwise. So a client
+   still sending such an upload, whose answer takes
    longer than the bound after that, gets the `503` (or a cut answer) rather than the
    handler's answer, even though it is still there. That `503` is a best effort: the
    connection closes right behind it with the rest of the upload unread, which can turn the
