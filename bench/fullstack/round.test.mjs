@@ -2373,8 +2373,12 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
   try {
     const checkout = resolve(import.meta.dirname, "../..");
     const extract = join(root, "extracted");
+    const temp = join(root, "scratch");
+    mkdirSync(temp);
     const source = join(import.meta.dirname, "build.mjs");
     for (const file of [...importClosure(source),
+      ...importClosure(join(import.meta.dirname, "docker-rebuild.mjs")),
+      join(import.meta.dirname, "apps/fastapi/Dockerfile"),
       join(import.meta.dirname, "apps/fastapi/templates/item.html"),
       join(import.meta.dirname, "apps/fastapi/.dockerignore"),
       join(import.meta.dirname, "apps/gin/Dockerfile"),
@@ -2402,13 +2406,25 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     const globalConfig = join(root, "global-config");
     writeFileSync(globalAttributes, "bench/fullstack/apps/gin/Dockerfile export-ignore\n");
     git(["config", "--file", globalConfig, "core.attributesFile", globalAttributes]);
-    // Load the real CLI, with only Docker replaced: nothing can build or remove a real image.
+    // Load the real CLI with fake Docker: nothing can build or remove a real image.
     const fakeDocker = "data:text/javascript;base64," + Buffer.from(`
       import { createHash } from "node:crypto";
       import { appendFileSync, existsSync, readFileSync } from "node:fs";
-      import { dirname, join } from "node:path";
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { basename, dirname, join } from "node:path";
       import { spawn, spawnSync } from "node:child_process";
       import { mock } from "node:test";
+      const rmSync = fs.rmSync;
+      if (process.env.BUILD_LOST_IMAGE) {
+        fs.rmSync = (path, options) => {
+          rmSync(path, options);
+          if (basename(path).startsWith("corten-build-recipes-")) {
+            throw new Error("fixture recipe cleanup failure");
+          }
+        };
+        syncBuiltinESMExports();
+      }
       mock.module("node:child_process", { exports: { spawn, spawnSync(command, args, options) {
         if (command === "tar" && Object.keys(options.env).some(key => key.toUpperCase() === "TAR_OPTIONS")) {
           throw new Error("Extraction inherited TAR_OPTIONS");
@@ -2417,8 +2433,26 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
           appendFileSync(process.env.BUILD_TRACE, "tar scratch: " + dirname(args.at(-1)) + "\\n");
           return { status: 2, stdout: "", stderr: "fixture extraction failure" };
         }
+        if (command === process.execPath && basename(args[0]) === "docker-rebuild.mjs") {
+          return spawnSync(command, ["--experimental-test-module-mocks", "--import", process.env.BUILD_FAKE, ...args], options);
+        }
         if (command !== "docker") return spawnSync(command, args, options);
         appendFileSync(process.env.BUILD_TRACE, args[0] + "\\n");
+        if (process.env.BUILD_INFO_FAIL && args[0] === "info") {
+          if (options.timeout !== 30_000 || options.killSignal !== "SIGKILL") throw new Error("docker info needs its own bound");
+          return { status: null, error: new Error("fixture docker info deadline"), stdout: "", stderr: "" };
+        }
+        if (process.env.BUILD_LOST_IMAGE && args[0] === "build") {
+          return { status: null, signal: "SIGTERM", stdout: "", stderr: "" };
+        }
+        if (args[0] === "buildx") {
+          const id = args[1] === "create" ? args[args.indexOf("--name") + 1] : args.at(-1);
+          appendFileSync(process.env.BUILD_TRACE, args[1] + " " + id + "\\n");
+          const refused = args[1] === "build" || (args[1] === "rm" && process.env.BUILD_REBUILD_MODE === "rebuild-uncertain") ||
+            (args[1] === "create" && process.env.BUILD_REBUILD_MODE === "rebuild-unacknowledged");
+          return { status: refused ? 1 : 0, stdout: "", stderr: refused ? "fixture buildx failure" : "" };
+        }
+        if (args[0] === "exec") return { status: 0, stdout: "usage_usec 1\\n", stderr: "" };
         if (process.env.BUILD_SWITCH_TO && args[0] === "build" && args.some(arg => arg.startsWith("bb-express:src-"))) {
           const view = readFileSync(join(args.at(-1), "views/item.ejs"), "utf8");
           appendFileSync(process.env.BUILD_TRACE, "context from " + /fixture-context-[AB]/.exec(view)?.[0] + "\\n");
@@ -2466,10 +2500,27 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         cwd: directory, encoding: "utf8", timeout: 15_000,
         env: { ...gitEnv, GIT_CONFIG_GLOBAL: globalConfig, GIT_ATTR_SOURCE: "HEAD",
           BENCH_TIER: "defaults", BENCH_EDGE: "", BENCH_APPS: "corten,fastapi,express",
-          BENCH_BUILD_CPUS: cores, BENCH_BUILD_SCALE: "", BENCH_DOCKER_REBUILD_APPS: "", BUILD_TRACE: trace,
-          TAR_OPTIONS: "--exclude=item.html", BUILD_TAR_FAIL: failTar ? "1" : "", BUILD_SWITCH_TO: switchTo },
+          BENCH_BUILD_CPUS: cores, BENCH_BUILD_SCALE: "", BUILD_TRACE: trace, BUILD_FAKE: fakeDocker,
+          BENCH_DOCKER_REBUILD_APPS: round.startsWith("rebuild-") ? "fastapi" : "",
+          BUILD_REBUILD_MODE: round, BUILD_INFO_FAIL: round === "info-timeout" ? "1" : "",
+          TMPDIR: temp, TEMP: temp, TMP: temp,
+          TAR_OPTIONS: "--exclude=item.html", BUILD_TAR_FAIL: failTar ? "1" : "", BUILD_SWITCH_TO: switchTo,
+          BUILD_LOST_IMAGE: round === "lost-image" ? "1" : "" },
       });
     };
+    const interrupted = run("fastapi", "0-3", root, false, "lost-image");
+    assert.equal(interrupted.status, 4, interrupted.stderr);
+    assert.match(interrupted.stderr, /unconfirmed/);
+    assert.match(interrupted.stderr, /Could not remove the staged build recipes/);
+    assert.doesNotMatch(readFileSync(trace, "utf8"), /^(?:create|start)$/m);
+    const interruptedMark = join(root, "bench/fullstack/results/lost-image", PENDING_DIRECT_BUILD);
+    assert.ok(existsSync(interruptedMark), "keep custody when the client did not confirm completion");
+    rmSync(interruptedMark); // The interrupted build was a mock, with no real Docker work to reconcile.
+    const infoFailed = run("fastapi", "0-3", root, false, "info-timeout");
+    assert.equal(infoFailed.status, 1, infoFailed.stderr);
+    assert.match(infoFailed.stderr, /Could not read Docker host NCPU/);
+    assert.equal(readFileSync(trace, "utf8"), "info\n");
+    assert.ok(!existsSync(join(root, "bench/fullstack/results/info-timeout", PENDING_DIRECT_BUILD)));
     writeFileSync(join(root, "bench/fullstack/apps/fastapi/templates/untracked-note.txt"), "local notes\n");
     writeFileSync(join(root, "bench/fullstack/apps/gin/untracked-tool-note.txt"), "local stage notes\n");
     const first = run("fastapi");
@@ -2599,6 +2650,21 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     assert.match(observed, /context from fixture-context-A/);
     assert.match(observed, /recipe from fixture-recipe-A/);
     assert.doesNotMatch(observed, /fixture-(?:context|recipe)-B/);
+    for (const [round, expected, removed] of /** @type {const} */ ([
+      ["rebuild-settled", 0, true], ["rebuild-uncertain", 4, true], ["rebuild-unacknowledged", 4, false],
+    ])) {
+      const rebuild = run("fastapi", "0-3", root, false, round);
+      assert.equal(rebuild.status, expected, rebuild.stderr);
+      const calls = readFileSync(trace, "utf8");
+      const id = /^create (bb-dr-fastapi-[a-f0-9-]+)$/m.exec(calls)?.[1];
+      assert.ok(id, calls);
+      assert.deepEqual(calls.match(/^rm bb-dr-.+$/gm) ?? [], removed ? [`rm ${id}`] : [], "remove only the acknowledged builder");
+      assert.equal(existsSync(join(root, "bench/fullstack/results", round, PENDING_DIRECT_BUILD)), expected === 4);
+      if (expected === 4) {
+        assert.match(rebuild.stderr, /Docker rebuild builder custody unconfirmed/);
+        assert.match(rebuild.stderr, /Docker rebuild custody unconfirmed for fastapi/);
+      }
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -3299,14 +3365,30 @@ test("standalone Browser stops at a refused first phase and takes fresh build cu
   const trace = join(checkout, "calls");
   try {
     rmdirSync(lock);
-    for (const dir of [dirname(marker), join(checkout, "bench/browser"), join(checkout, ".cargo")]) {
+    for (const dir of [dirname(marker), join(checkout, "bench/browser")]) {
       mkdirSync(dir, { recursive: true });
     }
-    writeFileSync(join(checkout, ".cargo/env"), ":\n");
+    writeFileSync(join(checkout, "cargo"), "#!/bin/bash\nexit 99\n", { mode: 0o700 });
+    writeFileSync(join(checkout, "first-phase.mjs"), `
+      const { runSteps } = await import(${JSON.stringify(new URL("./round.mjs", import.meta.url).href)});
+      try {
+        await runSteps(["browser"], [["browser", 1, "browser.mjs"]], {
+          call: async (_, [file]) => file === "browser.mjs"
+            ? { code: +process.env.FIRST_EXIT || null, stopped: process.env.FIRST_STOP || null }
+            : { code: 0, stopped: null },
+          progress: () => {}, skip: () => {}, reset: () => {}, build: async () => {},
+          open: async () => null, close: () => {}, strictBrowser: true, linux: true,
+          clock: () => 0, summary: ["summarize.mjs"], done: () => {},
+        });
+      } catch (e) {
+        console.error(e.message);
+        process.exitCode = 1;
+      }
+    `);
     writeFileSync(join(checkout, "node"), `#!/bin/bash
 if [ "$PWD" = "$FIXTURE_ROOT" ]; then
   printf 'first: %s\\n' "$*" >>"$FIXTURE_TRACE"
-  if [ -n "$FIRST_EXIT" ]; then exit "$FIRST_EXIT"; fi
+  if [ -n "$FIRST_EXIT$FIRST_STOP" ]; then exec "$REAL_NODE" "$HOME/first-phase.mjs"; fi
   if [ -n "$TAKE_AFTER_FIRST" ]; then mkdir -- "$FIXTURE_LOCK"; fi
   if [ -n "$MARK_AFTER_FIRST" ]; then printf pending >"$FIXTURE_MARKER"; fi
 else
@@ -3318,11 +3400,17 @@ fi
       writeFileSync(trace, "");
       return spawnSync("/bin/bash", ["-c", standaloneBrowserCommand(checkout, "r7")], {
         cwd: root, env: { HOME: checkout, PATH: `${checkout}:/usr/bin:/bin`, FIXTURE_ROOT: root, FIXTURE_LOCK: lock,
-          FIXTURE_MARKER: marker, FIXTURE_TRACE: trace, ...extras }, encoding: "utf8", timeout: 5_000,
+          FIXTURE_MARKER: marker, FIXTURE_TRACE: trace, REAL_NODE: process.execPath, ...extras }, encoding: "utf8", timeout: 5_000,
       });
     };
     const first = "first: run-all.mjs r7 10 browser browser\n";
-    assert.equal(run({ FIRST_EXIT: "1" }).status, 1);
+    const failed = run({ FIRST_EXIT: "23" });
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.match(failed.stderr, /browser.mjs exited with 23/);
+    assert.equal(readFileSync(trace, "utf8"), first);
+    const stopped = run({ FIRST_STOP: "fixture browser deadline" });
+    assert.equal(stopped.status, 1, stopped.stderr);
+    assert.match(stopped.stderr, /fixture browser deadline/);
     assert.equal(readFileSync(trace, "utf8"), first);
     const busy = run({ TAKE_AFTER_FIRST: "1" });
     assert.equal(busy.status, 4, busy.stderr);
@@ -3341,6 +3429,13 @@ fi
     assert.equal(positive.status, 0, positive.stderr);
     assert.equal(readFileSync(trace, "utf8"), first + "second: run-all.mjs r7\n");
     assert.equal(existsSync(lock), false);
+    mkdirSync(join(checkout, ".cargo"));
+    mkdirSync(join(checkout, "rust-bin"));
+    renameSync(join(checkout, "cargo"), join(checkout, "rust-bin/cargo"));
+    writeFileSync(join(checkout, ".cargo/env"), 'export PATH="$HOME/rust-bin:/usr/bin:/bin:$PATH"\n');
+    const fromRustup = run({ PATH: checkout });
+    assert.equal(fromRustup.status, 0, fromRustup.stderr);
+    assert.equal(readFileSync(trace, "utf8"), first + "second: run-all.mjs r7\n");
   } finally {
     if (existsSync(lock)) rmdirSync(lock);
     rmSync(checkout, { recursive: true, force: true });

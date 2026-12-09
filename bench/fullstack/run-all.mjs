@@ -316,6 +316,7 @@ try {
     build: async (stepStarted) => { await buildStep(all, built, { minutes: () => (Date.now() - stepStarted) / minute, call, progress, skip, reset: () => { if (unattended) reset(); } }); },
     open: async (step) => (step === "browser" ? startEveryApp() : null),
     close: (step) => { if (step === "browser") stopEveryApp(); },
+    strictBrowser: from === "browser" && until === "browser",
     linux: process.platform === "linux",
     clock: () => Date.now(),
     summary: ["summarize.mjs", round],

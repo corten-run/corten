@@ -953,13 +953,14 @@ export function countHalt({ stopped, code }) {
  *   build: (started: number) => Promise<void>,
  *   open: (step: string) => Promise<string | null>,
  *   close: (step: string) => void,
+ *   strictBrowser?: boolean,
  *   linux: boolean,
  *   clock: () => number,
  *   summary: string[],
  *   done: () => void,
  * }} effects
  */
-export async function runSteps(list, all, { call, progress, skip, reset, build, open, close, linux, clock, summary, done }) {
+export async function runSteps(list, all, { call, progress, skip, reset, build, open, close, strictBrowser = false, linux, clock, summary, done }) {
   for (const step of list) {
     if (step === "count" && !linux) continue;
     progress(`start ${step}`);
@@ -967,6 +968,10 @@ export async function runSteps(list, all, { call, progress, skip, reset, build, 
     // browser.mjs is skipped (parity, look and bytes reach the apps directly).
     const edgeFailed = await open(step);
     if (edgeFailed) skip(step, `browser.mjs: ${edgeFailed}`);
+    if (step === "browser" && strictBrowser && edgeFailed) {
+      close(step);
+      throw new Error(`browser.mjs could not start: ${edgeFailed}`);
+    }
     if (step === "build") await build(clock());
     else for (const [, limit, ...args] of all.filter(([s, , script]) => s === step && !(edgeFailed && script === "browser.mjs"))) {
       const result = await call(limit, args);
@@ -979,6 +984,10 @@ export async function runSteps(list, all, { call, progress, skip, reset, build, 
       }
       leftRunning(step, result, skip);
       if (step === "count" && result.code !== 0) throw new Error(`count.mjs exited with ${result.code}; the round stopped in its count step`);
+      if (step === "browser" && strictBrowser && (result.stopped || result.code !== 0)) {
+        close(step);
+        throw new Error(result.stopped ?? `${args[0]} exited with ${result.code}; the standalone browser phase failed`);
+      }
       if (result.stopped) {
         skip(step, result.stopped);
         reset();

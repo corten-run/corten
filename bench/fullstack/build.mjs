@@ -58,6 +58,17 @@ try {
   console.error(e.message);
   process.exitCode = HALT_BUILD_EXIT;
 } finally {
-  try { if (staged !== undefined) rmSync(staged, { recursive: true, force: true }); }
-  finally { if (custody !== undefined) rmdirSync(custody); }
+  try {
+    try { if (staged !== undefined) rmSync(staged, { recursive: true, force: true }); }
+    catch (e) {
+      if (process.exitCode !== HALT_BUILD_EXIT) throw e;
+      console.error("Could not remove the staged build recipes");
+    }
+  } finally {
+    try { if (custody !== undefined) rmdirSync(custody); }
+    catch (e) {
+      if (process.exitCode !== HALT_BUILD_EXIT) throw e;
+      console.error("Could not release the standalone build checkout lock");
+    }
+  }
 }

@@ -121,8 +121,12 @@ function releaseBuild(/** @type {string} */ pending, /** @type {string} */ token
 // The entry point has bound the recipes to this source. The remaining fields are comparisons of
 // build settings, not a host evidence seal.
 function readInputs(/** @type {ReturnType<typeof import("./build-source.mjs").readBuildSource>} */ { commit, uploadSha256 }) {
-  const info = (/** @type {string} */ field) =>
-    spawnSync("docker", ["info", "--format", `{{.${field}}}`], { encoding: "utf8" }).stdout.trim();
+  const info = (/** @type {string} */ field) => {
+    const result = spawnSync("docker", ["info", "--format", `{{.${field}}}`],
+      { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" });
+    if (result.status !== 0 || result.error) throw new Error(`Could not read Docker host ${field}`);
+    return result.stdout.trim();
+  };
   const hostCores = Number(info("NCPU"));
   const cores = process.env.BENCH_BUILD_CPUS ?? `0-${Math.min(4, hostCores || 4) - 1}`;
   const hostMemory = Number(info("MemTotal"));
@@ -450,7 +454,10 @@ function build(/** @type {string} */ name, /** @type {string} */ source, /** @ty
   // apps in BENCH_DOCKER_REBUILD_APPS (default the anchors, corten and axum-maud), and
   // rust-analyzer's latency for the Rust apps.
   // An app whose own build failed would fail these too.
-  if (!entry.failed && dockerRebuildApps.includes(name)) spawnSync(process.execPath, [join(here, "docker-rebuild.mjs"), round, name, String(runs)], { stdio: "inherit" });
+  if (!entry.failed && dockerRebuildApps.includes(name)) {
+    const result = spawnSync(process.execPath, [join(here, "docker-rebuild.mjs"), round, name, String(runs)], { stdio: "inherit" });
+    if (result.status !== 0 || result.error) throw new UnconfirmedBuildWork(`Docker rebuild custody unconfirmed for ${name}`);
+  }
   if (!entry.failed && r.ra) spawnSync(process.execPath, [join(here, "rust-analyzer.mjs"), round, name], { stdio: "inherit" });
 }
 // Called only after the entry point has bound the loaded recipes to the held checkout.

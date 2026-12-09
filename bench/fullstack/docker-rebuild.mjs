@@ -23,6 +23,7 @@
 // checkout's working tree, with the edit made in the copy; each entry records the commit and
 // whether the tree had changes. Results merge into results/<round>/docker-rebuild.json.
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -41,7 +42,7 @@ const minute = 60_000;
 // script's app, not the call: a build may take 20 minutes, anything else 10. An app's seven builds
 // together could still pass it at worst, which stops the call as any other.
 const run = (/** @type {string} */ cmd, /** @type {string[]} */ args, timeout = 10 * minute) =>
-  spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout });
+  spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout, killSignal: "SIGKILL" });
 const must = (/** @type {string[]} */ args, timeout = 10 * minute) => {
   const r = run("docker", args, timeout);
   if (r.status !== 0) throw new Error(`docker ${args.slice(0, 3).join(" ")}: ${(r.stdout + r.stderr || r.error?.message || "").trim().slice(-3000)}`);
@@ -65,12 +66,6 @@ const scratch = mkdtempSync(join(tmpdir(), "corten-docker-rebuild-"));
 // What the root's .dockerignore leaves out anyway, and what is large and never in a context.
 const skip = new Set([".git", "node_modules", "target", "tmp", "results"]);
 
-/** A new builder pinned to the build cores; its container is `buildx_buildkit_<name>0`. */
-const builder = (/** @type {string} */ name) => {
-  run("docker", ["buildx", "rm", "-f", name]);
-  must(["buildx", "create", "--name", name, "--driver", "docker-container", "--driver-opt", `cpuset-cpus=${cores}`, "--driver-opt", `memory=${memoryCap}`, "--bootstrap"]);
-  return name;
-};
 const usec = (/** @type {string} */ name) => {
   const stat = must(["exec", `buildx_buildkit_${name}0`, "cat", "/sys/fs/cgroup/cpu.stat"]);
   const m = /^usage_usec (\d+)$/m.exec(stat);
@@ -94,8 +89,25 @@ const summary = (/** @type {{ ms: number, cpuS: number, ran: number, compiled?: 
 const buildx = run("docker", ["buildx", "version"]).stdout.trim();
 for (const name of apps) {
   const r = recipes[name];
-  const kept = `bb-dr-${name}`;
-  const fresh = `bb-dr-${name}-fresh`;
+  /** @type {string | null} */
+  let active = null;
+  /** @type {string | null} */
+  let unconfirmed = null;
+  const builder = () => {
+    const id = `bb-dr-${name}-${randomUUID()}`;
+    unconfirmed = id;
+    must(["buildx", "create", "--name", id, "--driver", "docker-container", "--driver-opt", `cpuset-cpus=${cores}`, "--driver-opt", `memory=${memoryCap}`, "--bootstrap"]);
+    active = id;
+    unconfirmed = null;
+    return id;
+  };
+  const remove = () => {
+    if (active === null) return;
+    unconfirmed = active;
+    active = null;
+    must(["buildx", "rm", "-f", unconfirmed]);
+    unconfirmed = null;
+  };
   const ctx = join(scratch, name);
   const cache = join(scratch, `${name}-cache`);
   const relContext = contextOf(name);
@@ -118,7 +130,7 @@ for (const name of apps) {
       if (original.split(from).length !== 2) throw new Error(`${name}: ${r.edit} does not have exactly one ${from}`);
       writeFileSync(editFile, original.replace(from, to));
     };
-    builder(kept);
+    const kept = builder();
     keep("cold", build(kept, context, dockerfile, ["--cache-to", `type=local,dest=${cache},mode=max`], false));
     console.log(name, "cold", JSON.stringify(entry.cold));
     const keptRuns = [];
@@ -128,25 +140,31 @@ for (const name of apps) {
       console.log(name, `kept ${i}`, JSON.stringify(keptRuns.at(-1)));
       keep("kept", summary(keptRuns));
     }
-    run("docker", ["buildx", "rm", "-f", kept]);
+    remove();
     const importedRuns = [];
     for (let i = 1; i <= runs; i += 1) {
       at(runs + i);
-      builder(fresh);
+      const fresh = builder();
       importedRuns.push(build(fresh, context, dockerfile, ["--cache-from", `type=local,src=${cache}`], true));
       console.log(name, `imported ${i}`, JSON.stringify(importedRuns.at(-1)));
       keep("imported", summary(importedRuns));
-      run("docker", ["buildx", "rm", "-f", fresh]);
+      remove();
     }
     keep("complete", true);
   } catch (e) {
     keep("error", e instanceof Error ? e.message : String(e));
     console.log(`${name} failed: ${entry.error}`);
   } finally {
-    run("docker", ["buildx", "rm", "-f", kept]);
-    run("docker", ["buildx", "rm", "-f", fresh]);
-    rmSync(ctx, { recursive: true, force: true });
-    rmSync(cache, { recursive: true, force: true });
+    try { remove(); }
+    catch (e) { console.error(e instanceof Error ? e.message : String(e)); }
+    if (unconfirmed !== null) {
+      console.error(`Docker rebuild builder custody unconfirmed: ${unconfirmed}; kept ${scratch}`);
+      process.exitCode = 1;
+    } else {
+      rmSync(ctx, { recursive: true, force: true });
+      rmSync(cache, { recursive: true, force: true });
+    }
   }
+  if (process.exitCode) break;
 }
-rmSync(scratch, { recursive: true, force: true });
+if (!process.exitCode) rmSync(scratch, { recursive: true, force: true });

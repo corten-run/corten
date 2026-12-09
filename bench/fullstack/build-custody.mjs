@@ -101,5 +101,6 @@ export function standaloneBrowserCommand(/** @type {string} */ checkout, /** @ty
     noPendingDirectBuild(posix.join(checkout, "bench/fullstack/results")),
     `cd ${quote(posix.join(checkout, "bench/browser"))} && node run-all.mjs ${quote(round)}`,
   ].join("\n"));
-  return `. "$HOME/.cargo/env" && node run-all.mjs ${quote(round)} 10 ${browserSuite.from} ${browserSuite.until} && ${second}`;
+  return `{ command -v cargo >/dev/null || . "$HOME/.cargo/env"; } &&
+    command -v cargo >/dev/null && node run-all.mjs ${quote(round)} 10 ${browserSuite.from} ${browserSuite.until} && ${second}`;
 }
