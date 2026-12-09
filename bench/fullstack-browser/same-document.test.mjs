@@ -265,6 +265,11 @@ test("a pre-wire default icon can belong to an observed same-document route", ()
     ["different icon", ({ dispatch }) => { dispatch.urlSha256 = hash("other.ico"); }],
     ["before Fetch completion on the native clock", ({ dispatch, fetchEnd }) => { dispatch.at = fetchEnd.at - 0.001; }],
     ["before Fetch completion on receipt", ({ dispatch, fetchEnd }) => { dispatch.receivedAt = fetchEnd.receivedAt - 1; }],
+    ["a timestamp tie recorded before Fetch completion", ({ journal, dispatch, fetchEnd }) => {
+      dispatch.at = fetchEnd.at;
+      dispatch.receivedAt = fetchEnd.receivedAt;
+      journal.events = [dispatch, ...journal.events.filter((r) => r !== dispatch)];
+    }],
     ["after the route checkpoint", ({ terminal, route }) => { terminal.receivedAt = route.observedAt + 1; }],
     ["wire receipt", ({ journal, dispatch }) => { journal.events.push({ ...dispatch, event: "Network.requestWillBeSentExtraInfo" }); }],
     ["no bounded Fetch body", ({ journal }) => { journal.events = journal.events.filter((r) => r.event !== "native-response-body" || r.request !== "request-2"); }],

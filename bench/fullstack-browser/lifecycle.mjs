@@ -1176,7 +1176,7 @@ function canceledBrowserIcons(journal, requests, home, routes) {
       // The icon must follow that response and stop before its own parser read.
       else if (routes.filter(({ doc, document, request, svelteKitHistory, hotwireHistory }) =>
         !svelteKitHistory && !hotwireHistory && doc.path !== "/" && document === committed && defaultIconForDocument(e, doc)
-        && request.terminal.at <= e.at && request.terminal.receivedAt <= e.receivedAt
+        && request.terminal.at < e.at && request.terminal.receivedAt < e.receivedAt
         && e.receivedAt <= canceled.receivedAt && canceled.receivedAt <= doc.observedAt).length === 1)
         bound.set(e, null);
     } else if (contradictsPreWireIcon(e.event)) contradicted.add(e.request);
