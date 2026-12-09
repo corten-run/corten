@@ -1430,24 +1430,25 @@ three runs:
    a hidden path or an unreadable directory refuses instead of standing for an empty inventory.
    A unit not confirmed stopped so is refused, as the clear's refusal is below: the
    launch downloads nothing and leaves the droplet, even one it created.
-   It refuses the launch if any journal shows a count step that started in this boot and did not
+   It refuses the launch if any journal shows a count or build step that started in this boot and did not
    end, or if a journal is unreadable, ends in a cut line, or exceeds the bounded inventory read.
    The final check compares a SHA-256 digest of the same inventory. The refusal preserves the
    host and its journals. Such a round goes on from a new droplet, or, for a
-   count step that started in this boot, after a reboot. From that check until the round's unit
+   count or build step that started in this boot, after a reboot. A pending direct or attended
+   build marker still needs reconciliation on the original Docker host. From that check until the round's unit
    has acknowledged readiness, the launch holds `/var/lib/corten-bench/launch.lock` on the droplet, a
    link `ln -sT` makes only when nothing is at that path, and which must then read as this
    launch's: another launch for any round or suite refuses while it is held (or while anything
    else is there). Every later step that changes the droplet, the unit's start included, first checks it
-   is still this launch's and runs one at a time with the others (but the upload, which only writes
-   `/bench/src.tgz` for a step that does to unpack), and the clear runs in one step with a second
+   is still this launch's and runs one at a time with the others. The upload writes only to a private
+   staging directory beside the checkout. The install runs under build custody with a second
    check that must read as the first did and only reads (it disables and stops nothing), so a unit
    that started again since refuses. The final check and clear also take an exclusive lock on
    the shared state directory `/var/lib/corten-bench`, outside the checkout. New standalone units
    take that same lock before opening their script and hold it until exit: a round cannot start
    between the last journal read and the clear, and a clear cannot run while a unit holds the lock.
    Under that lock, a guard installed outside `/bench` from the controller's source checks for a
-   conflicting launch and rereads all count journals before notifying systemd it is ready. An old
+   conflicting launch and rereads all progress journals before notifying systemd it is ready. An old
    checkout resumed with `--from` cannot substitute its own guard. A refused guard starts no
    workload and does not acknowledge readiness. Use a current controller for all launches on the
    same host; older controllers do not share this launch reservation. A retained
@@ -1926,16 +1927,86 @@ three runs:
     finished (`complete` is false until every measured step has run; Corten's diagnostics come
     after it). To add or remeasure an app in the same standalone round, keep the recorded build
     inputs the same: checkout commit or launcher upload hash, tier/edge, repeat count, CPU sets,
-    memory cap, storage driver and optional build loops. Start a new name if those differ or the
-    old rows do not record them.
-    Old rows remain readable. A checkout must have no tracked edits. `build.mjs` uses Git and
+    memory cap, storage driver, step-image receipt format and optional build loops. Start a new
+    name if those differ or the old rows do not record them.
+    Each new measured step records the full local Docker image ID it consumed and, if the
+    step committed an image, the ID it produced. Dependent steps use those IDs without
+    resolving the temporary tags again or pulling a replacement. Appending a build or summarizing
+    a round rejects invalid marked image links; summaries can still read unmarked historical rows.
+    The source build gets a fresh
+    tag just for its own inspect; the runner uses Docker's local image ID from that inspect, not
+    the possibly different digest printed by Buildx. Once Docker returns a full
+    container ID, the build uses it for every operation on that container, including cleanup.
+    If Docker fails to acknowledge creation with a full ID, both runners stop rather than trying
+    the name. The untimed mold setup starts from the same exact dependency image as the default
+    builds; the saved comparison binds its setup's input and output IDs to those dependencies
+    and the mold clean build. The build worker runs successful, exact-ID probes of both linkers
+    before recording that comparison.
+    The deadline kills the attached Docker client; the runner then removes the container by its
+    full ID. If removal is not confirmed, the failed step is not saved as measured, the ID is
+    reported, and the standalone runner and unattended round both stop rather than trying the
+    next app. A failed tools or source image build also stops the round: the client's failure
+    does not show that the daemon's builder stopped, and the runner does not remove tags in its place.
+    A direct or attended build writes `.build-pending` in the round's results directory before
+    changing Docker. It keeps the marker if the client is lost or its cleanup is unconfirmed.
+    A build or round runner accepts a single directory name, never a path. A build, round reset
+    or droplet relaunch refuses a pending marker in any round directly under the checkout's results,
+    rather than using a completed result or a reboot of the client as proof about Docker. A lock
+    beside the checkout excludes competing local builds, round runners and remote replacement of
+    the source. Standalone collection takes its host reservation first and then refuses a live
+    build lock or a pending marker in any round. A new direct build on that checkout refuses
+    the collection reservation before touching Docker; the collector retains it through deletion.
+    Failed-launch cleanup switches to that reservation without releasing its launch lock first
+    and cannot send a deletion unless that handoff is acknowledged.
+    A build reads its source identity only after it has custody. In a Git checkout it
+    loads the worker, recipes and its two diagnostic scripts from the same recorded commit as the
+    archived Docker contexts. Switching branches in place cannot substitute a different script,
+    recipe or diagnostic context; the results still go to the invoking checkout.
+    An uploaded checkout still loads its own recipes, and refuses before calling Docker or saving a
+    result if its directory or upload stamp changes while loading them.
+    A managed child consumes its own single-use handoff from the owning runner, not a shared
+    slot or its progress line. The runner needs confirmation on that same handoff before it can
+    advance: either the build ended and cleanup was confirmed, or no Docker mutation started.
+    An unexplained child exit keeps custody and stops the round before any reset or next build.
+    On a standalone Browser droplet, the second Browser runner starts only if the Fullstack
+    Browser phase succeeded, and takes the same lock and checks pending builds before it runs.
+    Refusing custody leaves the progress journal unchanged. A Linux reboot releases the live
+    exclusion but is not proof about a direct build. This does not coordinate other checkouts
+    sharing Docker. After a crash, reconcile the work on its original Docker host before
+    clearing its marker or the sibling `<checkout>.fullstack-custody-<boot-id>` directory
+    (`local` instead of a boot ID on other platforms). Never clear a live worker's custody.
+    An unattended deadline or signal
+    also stops the round before reset: reaping the
+    client does not prove that a daemon-side build container ended. The unattended build step
+    records its boot ID before any app starts. Restarting or relaunching checks all of the host's
+    Fullstack round journals and refuses an unfinished build step unless the recorded and
+    current boot IDs prove a reboot.
+    With a missing boot ID, start on a different host. These are IDs from Docker's local
+    image store, not downloadable registry
+    digests or a receipt for the network, cache, or base image used to create them.
+    Historical rows without the IDs remain readable;
+    start a new build round to record them. The separate Docker/BuildKit rebuild and
+    language-server probes retain their own inputs. When run directly, each uses the working
+    tree but takes the same checkout lock and writes a pending marker before changing Docker.
+    A failed Docker rebuild with confirmed
+    builder removal leaves the saved app build intact. If builder creation or removal
+    is unconfirmed, stop the round and keep the builder name and scratch directory for
+    reconciliation on the original host. Likewise, an unconfirmed rust-analyzer build, start,
+    or container removal stops later work without discarding the app's saved build result.
+    A checkout must have no tracked edits. `build.mjs` uses Git and
     `tar` to stage its Docker contexts from the named commit before measuring anything. Local
     untracked files, Git attributes outside the commit, and inherited tar options cannot change
     those contexts; each uses its own committed `.dockerignore`. Start a new
-    round to use this source rule instead of adding to older local-checkout rows. The separate
-    warm Docker-build and editor diagnostics are not part of this snapshot. The full-stack launcher
-    hashes a fresh upload once before unpacking it. On a reused host, `--from` requires that
-    stamp and uses the existing extracted files without uploading the caller's current tree.
+    round to use this source rule instead of adding to older local-checkout rows. Managed warm
+    Docker-build and editor diagnostics also use the archived source; a direct invocation uses
+    the working tree and refuses a failed Git read. With no Git metadata it records the tree's
+    state as unknown. The full-stack launcher
+    uploads into a private directory beside the checkout. Under build custody it hashes and
+    unpacks the archive there, checks that the unit and progress are still unchanged, and moves
+    the complete tree and its stamp into place. A failed upload or extraction leaves the old
+    checkout in place. An interrupted replacement can leave a private staging directory; keep it
+    until the installed checkout is confirmed. On a reused host, `--from` requires the existing
+    stamp and uses those extracted files without uploading the caller's current tree.
     On that path conformance records the image commit as unknown, not the caller's commit.
     Other suites do not accept `--from`. Use a new round for new source.
     A standalone archive without a stamp can start a build
@@ -1948,9 +2019,9 @@ three runs:
     times slower, roughly, so a round should take less: the Docker build took 25.4 minutes for
     Corten and 12.0 for axum + Maud, and rust-analyzer's ready and timed probes 0.5 to 3.7 minutes
     an app with the experimental diagnostics on, as a round runs it (its container's setup and the
-    untimed requests not counted). A stopped or crashed build skips
-    its app alone, a droplet restart in the step goes on with the next app, and past the budget the
-    apps not built are named in `skipped.txt`.
+    untimed requests not counted). An ordinary build error skips its app alone; a forced stop or
+    unconfirmed Docker cleanup stops the round. A droplet reboot in the step goes on with the
+    next app, and past the budget the apps not built are named in `skipped.txt`.
 
 ### The matched tier
 

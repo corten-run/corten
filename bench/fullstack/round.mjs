@@ -8,7 +8,7 @@ import { posix } from "node:path";
 import { HALT_EXIT } from "./count-perf.mjs";
 import { hostCountError, journalBudget, journalName, readCountProgress, steps } from "./count-progress.mjs";
 
-export { countRestartError, hostCountError, readCountProgress, steps } from "./count-progress.mjs";
+export { buildRestartError, countRestartError, hostCountError, journalOwnsBuild, readCountProgress, steps, unfinishedBuildStart } from "./count-progress.mjs";
 
 /**
  * How long the build step may run, all apps together (minutes): it starts no app's build past this,
@@ -23,12 +23,20 @@ export { countRestartError, hostCountError, readCountProgress, steps } from "./c
  */
 export const buildBudgetMinutes = 240;
 
+/** build.mjs could not confirm container creation or removal. Do not reset or continue. */
+export const HALT_BUILD_EXIT = 4;
+
 /**
  * The apps that compile to native code build first, so a budget that runs out drops the
  * interpreted apps, whose builds are short and change little, rather than the stacks Corten is
  * most like.
  */
 export const compiledFirst = ["corten", "leptos", "topcoat", "axum-maud", "gin", "drogon"];
+
+/** A round that names a direct child of results on every supported filesystem. */
+export const roundDirectory = (/** @type {string} */ round) =>
+  /^[A-Za-z0-9]/.test(round) && !/[^A-Za-z0-9_-]/.test(round) &&
+  !/^(?:aux|con|nul|prn|com[0-9]|lpt[0-9])$/i.test(round);
 
 /**
  * Why a round's name does not fit its tier, or null. A full round of the defaults tier is r<n>,
@@ -335,6 +343,29 @@ export const countProgressSnapshot = (directory) => [
   `[ -z "$rows" ] || printf '%s\\n' "$rows"`,
   `printf 'end progress\\n'`,
 ].join("\n");
+
+export const JOURNALED_BUILD_ARG = "--journaled-build";
+export const PENDING_DIRECT_BUILD = ".build-pending";
+export const FULLSTACK_BOOT_ID = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
+export const STANDALONE_CHECKOUT = "/bench";
+export const COLLECTION_OWNER_PREFIX = "collect-";
+export const buildCustodyPrefix = (/** @type {string} */ checkout) => `${checkout}.fullstack-custody-`;
+
+/** A launch can replace the checkout, so preserve unresolved direct custody in every round.
+ * @param {string} results absolute Fullstack results directory on the droplet
+ * @param {string} refusal
+ */
+export const noPendingDirectBuild = (results, refusal = "build container custody is unresolved; nothing is cleared") =>
+  `(root=${quote(results)}
+  [ ! -L "$root" ] && { [ ! -e "$root" ] || [ -d "$root" ]; } || exit 4
+  shopt -s dotglob nullglob
+  for entry in "$root"/*; do
+    [ ! -L "$entry" ] || exit 4
+    [ ! -d "$entry" ] || {
+      marker="$entry/${PENDING_DIRECT_BUILD}"
+      [ ! -e "$marker" ] && [ ! -L "$marker" ]
+    } || exit 4
+  done) || { echo ${quote(refusal)} >&2; exit 4; }`;
 
 /**
  * What is read of a round's unit to tell whether it has ended, in one `systemctl show` (one
@@ -679,6 +710,18 @@ export const ownsLaunch = (lock, token) => [
   legacyLaunchFence(lock),
 ].join("\n");
 
+/** Replace an owned reservation without opening the host to a new launch. Run under the remote flock. */
+export const handoffToCollection = (/** @type {string} */ lock, /** @type {string} */ token, /** @type {string} */ next) => {
+  const staging = quote(`${lock}.${next}`);
+  return [
+    ": corten-bench launch to collection handoff",
+    ownsLaunch(lock, token),
+    `ln -sT -- ${quote(next)} ${staging} || exit 4`,
+    `mv -fT -- ${staging} ${quote(lock)} || { rm -f -- ${staging}; exit 4; }`,
+    ownsLaunch(lock, next),
+  ].join("\n");
+};
+
 // A peer installed or loaded for this checkout might not use the current host gate.
 const peerUnitFence = (/** @type {string} */ service, /** @type {string} */ unitDir) => [
   `peers=$(find ${quote(unitDir)} -mindepth 1 -maxdepth 1 -name 'corten-bench-*.service' ! -name ${service} -printf x -quit) || refuse "other installed benchmark units could not be checked"`,
@@ -702,6 +745,13 @@ export const collectionFence = (lock, token, unitName) => [
   // Once the new token is installed, a generated unit cannot pass its start guard.
   // A unit that already passed it would still hold the checkout gate.
   `flock -nx ${quote(posix.dirname(lock))} true || refuse "a unit may still hold the checkout gate"`,
+  // Direct builds take the boot-scoped lock before checking the collection owner.
+  // Once we hold that owner, only an already admitted build can still do work.
+  `IFS= read -r build_boot </proc/sys/kernel/random/boot_id && [[ "$build_boot" =~ ^${FULLSTACK_BOOT_ID}$ ]] || refuse "could not confirm the build custody boot ID"`,
+  `build_lock=${quote(buildCustodyPrefix(STANDALONE_CHECKOUT))}"$build_boot"`,
+  `[ ! -e "$build_lock" ] && [ ! -L "$build_lock" ] || refuse "a Fullstack build may still hold checkout custody"`,
+  noPendingDirectBuild(`${STANDALONE_CHECKOUT}/bench/fullstack/results`,
+    "standalone collection refused: build container custody is unresolved; nothing is downloaded or deleted"),
   ...peerUnitFence(quote(`${unitName}.service`), "/etc/systemd/system"),
 ].join("\n");
 
@@ -761,10 +811,11 @@ export const releaseLaunch = (lock, token) => [
  * that failed for any other reason refuses (exit 4, as a lock no longer held does) and clears
  * nothing; a clear that fails exits 1. A step tried again after it cleared (its connection
  * dropped) finds its own marker beside the lock and does not clear again; releaseLaunch removes
- * the marker.
- * @param {{ lock: string, token: string, custody: string, expected: string, clear: string }} step
+ * the marker. Optional `prepare` may set up private staging before the second observation, but
+ * must not change the checkout or anything the observation reads.
+ * @param {{ lock: string, token: string, custody: string, expected: string, prepare?: string, clear: string }} step
  */
-export const clearAfterCustody = ({ lock, token, custody, expected, clear }) => {
+export const clearAfterCustody = ({ lock, token, custody, expected, prepare, clear }) => {
   const marker = quote(`${lock}.cleared`);
   // A command substitution drops trailing line breaks, from both sides alike.
   // Send a digest rather than the inventory back in an SSH argument.
@@ -775,6 +826,7 @@ export const clearAfterCustody = ({ lock, token, custody, expected, clear }) => 
     // Lock the state directory, not a file under /bench which the clear could unlink.
     `exec 9<${quote(posix.dirname(lock))} || exit 4`,
     `flock -nx 9 || { echo "the shared benchmark checkout is in use or its lock could not be acquired, so nothing is cleared" >&2; exit 4; }`,
+    ...(prepare ? [`{ ${prepare}; } || exit 1`] : []),
     `now=$(bash -c ${quote(custody)}) || { echo "the round's unit could not be confirmed stopped and disabled, as the launch's custody check read it, at its clear (above), so nothing is cleared" >&2; exit 4; }`,
     `actual=$(printf '%s' "$now" | sha256sum) || { echo "could not hash the custody observation, so nothing is cleared" >&2; exit 4; }`,
     `[ "\${actual%% *}" = ${quote(want)} ] || { echo "the round's unit or progress journal inventory changed between the launch's custody check and its clear, so nothing is cleared" >&2; exit 4; }`,
@@ -786,7 +838,7 @@ export const clearAfterCustody = ({ lock, token, custody, expected, clear }) => 
 
 /**
  * Why a round may not start again on a droplet it ran on, read from relaunchCustody's output, or
- * null. Refuse an unfinished count from any round in this boot, or an unreadable observation.
+ * null. Refuse an unfinished count or build from any round in this boot, or an unreadable observation.
  * @param {string} output
  */
 export function relaunchError(output) {
@@ -830,9 +882,10 @@ export const buildsLeft = (all, built) => all.filter(([step]) => step === "build
  * `buildBudgetMinutes`, when it skips the rest, naming them. A call stopped at its limit, or one
  * whose build.mjs exited with an error (build.mjs records an app's failed step itself and exits 0,
  * so an error exit means it could not), skips that app alone and asks for `reset` (a clean slate:
- * the containers and images it left); the next app's build goes on. A call left running after its
- * stop or whose output was released (superviseCall's `live`) stops the round instead (leftRunning):
- * no clean slate and no next build. `built` gets each app as its
+ * the containers and images it left); the next app's build goes on. A call with unconfirmed
+ * container custody, stopped by the supervisor, killed by a signal, or left running or with
+ * output released (superviseCall's `live`) stops the round instead: a local exit cannot prove
+ * the daemon-side containers ended. No clean slate and no next build. `built` gets each app as its
  * build starts, after `progress` has recorded it, so a restart during it skips that app. The
  * effects are run-all.mjs's, passed in, so round.test.mjs runs this loop itself.
  * @param {ReturnType<typeof calls>} all
@@ -859,11 +912,14 @@ export async function buildStep(all, built, { minutes, call, progress, skip, res
     const result = await call(limit, args);
     leftRunning("build", result, skip);
     const { stopped, code } = result;
-    if (stopped) {
-      skip("build", `${stopped} (${app}; the next app's build goes on)`);
-      reset();
-    } else if (code !== 0) {
-      skip("build", `build.mjs ${code === null ? "was killed by a signal" : `exited with ${code}`} for ${app}, so its results may be missing; the next app's build goes on`);
+    if (code === HALT_BUILD_EXIT || stopped || code === null) {
+      const why = code === HALT_BUILD_EXIT ? `build.mjs stopped on unresolved custody for ${app}`
+        : `${stopped ?? "build.mjs was killed by a signal"} before container cleanup was confirmed for ${app}`;
+      skip("build", `${why}, so the round stops here and nothing more runs on this host`);
+      throw new Error(why);
+    }
+    if (code !== 0) {
+      skip("build", `build.mjs exited with ${code} for ${app}, so its results may be missing; the next app's build goes on`);
       reset();
     }
   }
@@ -921,13 +977,14 @@ export function countHalt({ stopped, code }) {
  *   build: (started: number) => Promise<void>,
  *   open: (step: string) => Promise<string | null>,
  *   close: (step: string) => void,
+ *   strictBrowser?: boolean,
  *   linux: boolean,
  *   clock: () => number,
  *   summary: string[],
  *   done: () => void,
  * }} effects
  */
-export async function runSteps(list, all, { call, progress, skip, reset, build, open, close, linux, clock, summary, done }) {
+export async function runSteps(list, all, { call, progress, skip, reset, build, open, close, strictBrowser = false, linux, clock, summary, done }) {
   for (const step of list) {
     if (step === "count" && !linux) continue;
     progress(`start ${step}`);
@@ -935,6 +992,10 @@ export async function runSteps(list, all, { call, progress, skip, reset, build, 
     // browser.mjs is skipped (parity, look and bytes reach the apps directly).
     const edgeFailed = await open(step);
     if (edgeFailed) skip(step, `browser.mjs: ${edgeFailed}`);
+    if (step === "browser" && strictBrowser && edgeFailed) {
+      close(step);
+      throw new Error(`browser.mjs could not start: ${edgeFailed}`);
+    }
     if (step === "build") await build(clock());
     else for (const [, limit, ...args] of all.filter(([s, , script]) => s === step && !(edgeFailed && script === "browser.mjs"))) {
       const result = await call(limit, args);
@@ -947,6 +1008,10 @@ export async function runSteps(list, all, { call, progress, skip, reset, build, 
       }
       leftRunning(step, result, skip);
       if (step === "count" && result.code !== 0) throw new Error(`count.mjs exited with ${result.code}; the round stopped in its count step`);
+      if (step === "browser" && strictBrowser && (result.stopped || result.code !== 0)) {
+        close(step);
+        throw new Error(result.stopped ?? `${args[0]} exited with ${result.code}; the standalone browser phase failed`);
+      }
       if (result.stopped) {
         skip(step, result.stopped);
         reset();

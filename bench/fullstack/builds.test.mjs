@@ -1,21 +1,45 @@
 // Tests for builds.mjs: node --test bench/fullstack/builds.test.mjs (npm run check runs it).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { availableParallelism, tmpdir } from "node:os";
 import { dirname } from "node:path";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { parse as parseYaml } from "yaml";
 import { allApps } from "./apps.mjs";
-import { buildRow, cargoBuilds, changeOf, contextOf, copyFilter, crateCost, dockerfileOf, oomKills, compiledIn, ranARun, ranSteps, readStep, rebuildTimeoutMs, recipes, runChange, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
-import { calls, compiledFirst, idleMinutes } from "./round.mjs";
+import { acceptBuild, offerBuild, ROUND_BUILD_ARG, ROUND_BUILD_TICKET, settleBuild, takeBuildCustody, withBuildCustody } from "./build-custody.mjs";
+import { buildWorkerFiles } from "./build-source.mjs";
+import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, copyFilter, crateCost, dockerfileOf, oomKills, compiledIn, ranARun, ranSteps, readStep, rebuildTimeoutMs, recipes, runChange, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen, verifySavedBuildImages } from "./builds.mjs";
+import { JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, buildStep, calls, compiledFirst, idleMinutes } from "./round.mjs";
 import { imageBuildTimeoutMs as catalogBuildTimeoutMs } from "../catalog/contract.mjs";
 import { imageBuildTimeoutMs as marketplaceBuildTimeoutMs } from "../marketplace/run-contract.mjs";
 import { nativeDeployment } from "../mixed-production/source-audit.mjs";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
+
+test("a marked mold comparison proves the setup, clean build and rebuild image chain", () => {
+  const id = (/** @type {string} */ digit) => "sha256:" + digit.repeat(64);
+  const rows = { "axum-maud": {
+    inputs: { stepImages: "docker-image-id/v1", runs: 1 }, complete: false,
+    deps: { inputImageId: id("1"), outputImageId: id("2") },
+    mold: {
+      setup: { inputImageId: id("2"), outputImageId: id("3") },
+      clean: { inputImageId: id("3"), outputImageId: id("4") },
+      rebuild: { runs: [{ inputImageId: id("4") }] },
+    },
+  } };
+  assert.equal(verifySavedBuildImages(rows), rows);
+  for (const which of /** @type {const} */ (["setup", "clean"])) {
+    const altered = structuredClone(rows);
+    altered["axum-maud"].mold[which].inputImageId = id("5");
+    assert.throws(() => verifySavedBuildImages(altered), /saved build image receipts are invalid/);
+  }
+  const unlinked = { "axum-maud": { ...rows["axum-maud"], mold: { ...rows["axum-maud"].mold, setup: undefined } } };
+  assert.throws(() => verifySavedBuildImages(unlinked), /saved build image receipts are invalid/);
+});
 
 const rustDockerfiles = [
   "bench/fullstack/apps/axum-maud/Dockerfile",
@@ -602,7 +626,7 @@ function checkSpringProofStep(/** @type {{ run: string }} */ step) {
 function rebuildCallUses(/** @type {string} */ source) {
   const calls = source.split('must(["buildx", "build",');
   return calls.length === 2 && (source.match(/"build"/g) ?? []).length === 1 &&
-    source.includes('const r = run("docker", args, timeout);') && source.includes('spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout });') &&
+    source.includes('const r = run("docker", args, timeout);') && source.includes('spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout, killSignal: "SIGKILL" });') &&
     /^[^;]*?, \.\.\.extra, context\], rebuildTimeoutMs\);/.test(calls[1]);
 }
 
@@ -744,10 +768,20 @@ function rebuildParentMinutes(/** @type {ReturnType<typeof calls>} */ list, /** 
  */
 function measuredStepSeconds(/** @type {string} */ source, /** @type {number} */ imageSeconds) {
   assert.equal(source.split("const hour = 3_600_000;").length, 2, "build.mjs's hour moved");
-  assert.equal(source.split('spawnSync("docker", args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout: options.timeout ?? hour, input: options.input });').length, 2,
+  assert.equal(source.split('spawnSync("docker", args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout: options.timeout ?? hour, killSignal, input: options.input });').length, 2,
     "build.mjs's docker wrapper does not pass on the timeout it is given");
   const starts = [...source.matchAll(/docker\(\["start", "-a", container\], \{ timeout: (\d+) \* (hour|60_000) \}\);/g)];
-  assert.ok(starts.length === 1 && (source.match(/"start"/g) ?? []).length === 1, "build.mjs starts its measured steps other than in its one bounded call");
+  // The only other starts are bounded, untimed setup and linker identification.
+  const mold = /function moldImage\([^\n]+\) \{\s*return withBuildContainer\(name, deps, "apt-get update -qq && apt-get install -y -qq mold > \/dev\/null", pinned, \(id\) => \{\s*must\(\["start", "-a", id\], \{ timeout: hour \}\);/;
+  const moldSetup = mold.exec(source)?.[0];
+  assert.ok(moldSetup, "build.mjs's untimed mold setup does not use its own bounded start");
+  const readLinker = /function linker\([^\n]+\) \{\s*const command = "set -e; files=\$\(find [^\n]+\n\s*const out = withBuildContainer\(name, image, command, \[\], \(id\) => must\(\["start", "-a", id\], \{ timeout: 30_000 \}\)\);/;
+  const linkerProbe = readLinker.exec(source)?.[0];
+  assert.ok(linkerProbe, "build.mjs's untimed linker probe does not use its own bounded start");
+  const signal = 'const killSignal = args[0] === "start" || args[0] === "rm" || args[0] === "build" ? "SIGKILL" : "SIGTERM";';
+  assert.equal(source.split(signal).length, 2, "build.mjs no longer kills an attached client or bounded removal at its deadline");
+  assert.ok(starts.length === 1 && (source.replace(moldSetup, "").replace(linkerProbe, "").replace(signal, "").match(/"start"/g) ?? []).length === 1,
+    "build.mjs starts its measured steps other than in its one bounded call");
   const seconds = Number(starts[0][1]) * (starts[0][2] === "hour" ? 3600 : 60);
   assert.ok(imageSeconds <= seconds, "build.mjs's measured step stops before the image's Maven runs can");
   return seconds;
@@ -844,9 +878,12 @@ test("Spring bounds each Maven run inside the image build or step that contains 
   // The build-cost recipe runs quiet Maven with no bound of its own, so when build.mjs is run directly
   // only its two-hour deadline on each measured step stops it; that is longer than the image's Maven
   // runs are allowed.
-  const buildCost = readFileSync(join(repo, "bench/fullstack/build.mjs"), "utf8");
+  const buildCost = readFileSync(join(repo, "bench/fullstack/build-worker.mjs"), "utf8");
   assert.equal(measuredStepSeconds(buildCost, image), 2 * 3600);
   assert.throws(() => measuredStepSeconds(buildCost.replace("{ timeout: 2 * hour }", "{ timeout: 15 * 60_000 }"), image), /stops before the image's Maven runs can/);
+  assert.throws(() => measuredStepSeconds(buildCost.replace('must(["start", "-a", id], { timeout: hour });', 'must(["start", "-a", id]);'), image), /untimed mold setup/);
+  assert.throws(() => measuredStepSeconds(buildCost.replace('must(["start", "-a", id], { timeout: hour });',
+    'must(["start", "-a", id], { timeout: hour }); must(["start", "-a", id]);'), image), /one bounded call/);
   assert.throws(() => measuredStepSeconds(buildCost.replace("timeout: options.timeout ?? hour,", "timeout: Math.min(options.timeout ?? hour, 15 * 60_000),"), image), /does not pass on/);
   assert.ok(!buildCallUses(catalogRunner.replace('await docker(["build",', 'await docker(["image", "build", "."], { timeout: 15 * 60 * 1000 });\n        await docker(["build",')), "accepted a docker image build call");
   assert.ok(!buildCallUses(catalogRunner.replace('const docker = (args, opts) => command("docker", args, opts);', 'const docker = (args, opts) => command("docker", args, { ...opts, timeout: 15 * 60 * 1000 });')), "accepted a clamped docker wrapper");
@@ -1313,6 +1350,454 @@ test("build.mjs's table has a row for an app with no build step, a built app and
     "| gin | deps 2.5 s | build 2.5 s, 3.1 CPU-s, 120 MiB | clean 5.0 s, 6.2 CPU-s | rebuild 2.5 s, 3.1 CPU-s |  |");
   assert.equal(buildRow("leptos", { failed: "exit 1\nmore", deps: step }), "| leptos | FAILED: exit 1 |");
   assert.equal(buildRow("nuxt", { deps: step, complete: false }), "| nuxt | FAILED: stopped before it finished |");
+});
+
+test("only one canonical Docker image ID can bind a build step", () => {
+  const id = `sha256:${"a".repeat(64)}`;
+  assert.equal(buildImageId(`${id}\r\n`), id);
+  for (const value of ["", "bb-gin:src", id.slice(0, 19), `${id}\n${id}`, id.toUpperCase(), "PRIVATE-IMAGE-CANARY"]) {
+    assert.throws(() => buildImageId(value), { message: "Docker did not return a full build image ID" });
+  }
+});
+
+test("a stale child cannot consume a replacement Fullstack build handoff", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "corten-build-handoff-"));
+  const checkout = join(root, "checkout");
+  const saved = process.env[ROUND_BUILD_TICKET];
+  try {
+    const lock = takeBuildCustody(checkout);
+    const ticket = offerBuild(lock, "race", "gin");
+    process.env[ROUND_BUILD_TICKET] = ticket;
+    /** @type {string | undefined} */
+    let replacement;
+    const read = fs.readFileSync;
+    const pauseAfterRead = t.mock.method(fs, "readFileSync", (...args) => {
+      const value = Reflect.apply(read, fs, args);
+      if (!replacement && String(args[0]).startsWith(lock + sep)) {
+        unlinkSync(join(lock, `build-${ticket}`));
+        replacement = offerBuild(lock, "race", "gin");
+      }
+      return value;
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => acceptBuild(checkout, "race", "gin"), /no unused handoff/);
+    } finally {
+      pauseAfterRead.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.ok(replacement, "the runner settled and issued a new grant after the old child read its grant");
+    process.env[ROUND_BUILD_TICKET] = replacement;
+    const finish = acceptBuild(checkout, "race", "gin");
+    assert.throws(() => acceptBuild(checkout, "race", "gin"), /no unused handoff/);
+    assert.throws(() => settleBuild(lock, replacement, "race", "gin"), /custody was not confirmed/);
+    finish();
+    assert.throws(() => settleBuild(lock, replacement, "race", "corten"), /custody was not confirmed/);
+    settleBuild(lock, replacement, "race", "gin");
+    rmdirSync(lock);
+  } finally {
+    if (saved === undefined) delete process.env[ROUND_BUILD_TICKET];
+    else process.env[ROUND_BUILD_TICKET] = saved;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function copyBuildCLI(/** @type {string} */ root) {
+  const files = ["bench/fullstack/build.mjs", ...buildWorkerFiles];
+  for (const file of files) {
+    const target = join(root, file);
+    mkdirSync(dirname(target), { recursive: true });
+    cpSync(join(repo, file), target);
+  }
+}
+
+test("standalone build refuses a replaced checkout after loading its recipes", {
+  skip: process.platform === "win32" ? "the fake Docker command uses a POSIX executable shim" : false,
+}, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "corten-build-source-race-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const checkout = join(root, "checkout"), replacement = join(root, "replacement"), retired = join(root, "retired");
+  const suite = "bench/fullstack";
+  copyBuildCLI(checkout);
+  mkdirSync(join(replacement, suite), { recursive: true });
+  writeFileSync(join(checkout, suite, ".build-source"), "1".repeat(64));
+  writeFileSync(join(replacement, suite, ".build-source"), "2".repeat(64));
+  const recipe = join(checkout, suite, "builds.mjs");
+  writeFileSync(recipe, readFileSync(recipe, "utf8") + `
+    import { renameSync as swapFixtureTree } from "node:fs";
+    swapFixtureTree(${JSON.stringify(checkout)}, ${JSON.stringify(retired)});
+    swapFixtureTree(${JSON.stringify(replacement)}, ${JSON.stringify(checkout)});
+  `);
+  const trace = join(root, "docker-attempted");
+  writeFileSync(join(root, "docker"), '#!/bin/sh\nprintf attempted >"$BUILD_TEST_TRACE"\nexit 97\n', { mode: 0o700 });
+  const run = spawnSync(process.execPath, [join(checkout, suite, "build.mjs"), "source-race", "gin", "1"], {
+    cwd: root, env: { ...process.env, PATH: `${root}:${process.env.PATH}`, BUILD_TEST_TRACE: trace, BENCH_TIER: "defaults" },
+    encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(readFileSync(join(checkout, suite, ".build-source"), "utf8"), "2".repeat(64), "the fixture replaced the checkout");
+  assert.equal(existsSync(trace), false, "a worker with stale recipes must not call Docker");
+  assert.equal(existsSync(join(checkout, suite, "results")), false);
+  assert.equal(run.status, 4, run.stderr);
+  assert.match(run.stderr, /build checkout was replaced/);
+});
+
+test("standalone build steps consume the exact images emitted by their predecessors", {
+  skip: process.platform === "win32" ? "the fake Docker command uses a POSIX executable shim" : false,
+}, async () => {
+  const root = mkdtempSync(join(tmpdir(), "corten-build-images-"));
+  /** @type {string | undefined} */
+  let held;
+  try {
+    copyBuildCLI(root);
+    const fullstack = join(root, "bench/fullstack"), app = join(fullstack, "apps/gin");
+    cpSync(join(repo, "bench/fullstack/rust-analyzer.mjs"), join(fullstack, "rust-analyzer.mjs"));
+    mkdirSync(app, { recursive: true });
+    writeFileSync(join(app, "views.templ"), changeOf("gin").from);
+    const rustApp = join(fullstack, "apps/axum-maud/src");
+    mkdirSync(rustApp, { recursive: true });
+    writeFileSync(join(rustApp, "pages.rs"), changeOf("axum-maud").from);
+    writeFileSync(join(fullstack, ".build-source"), "0".repeat(64));
+    const trace = join(root, "trace.jsonl");
+    writeFileSync(join(root, "docker"), `#!/usr/bin/env node
+const fs = require("node:fs"), a = process.argv.slice(2);
+const id = (digit) => "sha256:" + digit.repeat(64);
+const cid = () => fs.readFileSync(process.env.BUILD_TEST_TRACE, "utf8").split("\\n").length.toString(16).padStart(64, "0");
+fs.appendFileSync(process.env.BUILD_TEST_TRACE, JSON.stringify(a) + "\\n");
+if (a[0] === "info") console.log(a[2].includes("NCPU") ? 4 : a[2].includes("MemTotal") ? 17179869184 : "overlayfs");
+if (a[0] === "build") {
+  if (process.env.BUILD_TEST_PENDING && !fs.existsSync(process.env.BUILD_TEST_PENDING)) {
+    console.error("no pending marker before Docker build");
+    process.exit(41);
+  }
+  if (process.env.LOST_IMAGE_BUILD) process.kill(process.pid, "SIGTERM");
+  // The mutable deps tag resolves to a different image when used by a later Dockerfile.
+  // Older Buildx can print a config digest the containerd store cannot use as an image ID.
+  console.log(a.includes("--target") ? id("9") : id("f"));
+}
+if (a[0] === "image" && a[1] === "inspect") console.log(process.env.BAD_BUILD ? "PRIVATE-IMAGE-CANARY" : id("1"));
+if (a[0] === "create" && a.includes(id("f"))) { console.error("no such runnable image"); process.exit(1); }
+if (a[0] === "create" && process.env.LOST_CREATE) process.exit(19);
+if (a[0] === "create") {
+  if (process.env.BAD_CONTAINER !== "empty") console.log(process.env.BAD_CONTAINER ? "PRIVATE-CONTAINER-CANARY" : cid());
+}
+if (a[0] === "commit") {
+  // Resolving a reused name after create commits the replacement, not the created container.
+  const [container, tag] = a.slice(-2);
+  console.log(id(!/^[a-f0-9]{64}$/.test(container) ? "f"
+    : { deps: "2", built: "3", dev: "4", tested: "5", checked: "6", mold: "7", "mold-dev": "8" }[tag.split(":")[1]]));
+}
+if (a[0] === "start" && process.env.BAD_START) { console.error("original attached-start failure"); process.exit(1); }
+if (a[0] === "start") {
+  const command = JSON.parse(fs.readFileSync(process.env.BUILD_TEST_TRACE, "utf8").split("\\n")[parseInt(a[2], 16) - 2]);
+  if (command.at(-1).includes("readelf")) {
+    console.log(command.includes(id("8")) ? "mold" : "Linker: LLD");
+    process.exit(process.env.BAD_LINKER ? 19 : 0);
+  }
+}
+if (a[0] === "start" && process.env.STALL_MARKER) {
+  fs.writeFileSync(process.env.STALL_MARKER, "attached");
+  process.on("SIGTERM", () => fs.writeFileSync(process.env.STALL_MARKER, "forwarded SIGTERM"));
+  setTimeout(() => fs.writeFileSync(process.env.STALL_MARKER, "remained attached"), 2_500);
+} else if (a[0] === "start") console.log("BENCH ms 2\\nBENCH cpuUsec 100000\\nBENCH anonPeakBytes 1048576\\n   Compiling itempage v1.0");
+if (a[0] === "rm" && process.env.BAD_REMOVE) { console.error("removal refused"); process.exit(1); }
+if (a[0] === "container") console.log(512);
+if (a[0] === "run") console.log(process.env.BAD_RA_START ? "fixture no ID" : "a".repeat(64));
+if (a[0] === "exec") { console.error("fixture rust-analyzer setup failed"); process.exit(1); }
+if (a[0] === "rm" && process.env.BAD_RA_REMOVE && /^(?:bb-ra-|a{64}$)/.test(a.at(-1))) process.exit(1);
+`, { mode: 0o700 });
+    const env = { ...process.env, PATH: `${root}:${dirname(process.execPath)}:${process.env.PATH}`,
+      BUILD_TEST_TRACE: trace, BAD_BUILD: "", BENCH_TIER: "defaults", BENCH_EDGE: "", BENCH_APPS: "corten",
+      BENCH_BUILD_CPUS: "0-3", BENCH_BUILD_SCALE: "", BENCH_DOCKER_REBUILD_APPS: "" };
+    const shortenStart = "data:text/javascript;base64," + Buffer.from(`
+      import { spawn, spawnSync } from "node:child_process";
+      import { mock } from "node:test";
+      mock.module("node:child_process", { exports: { spawn, spawnSync(binary, args, options) {
+        const start = binary === "docker" && args[0] === "start";
+        return spawnSync(binary, args, start ? { ...options, timeout: 800 } : options);
+      } } });
+    `).toString("base64");
+    const run = (round, env, appName = "gin", status = 0) => {
+      writeFileSync(trace, "");
+      const mockStart = env.STALL_MARKER ? ["--experimental-test-module-mocks", "--import", shortenStart] : [];
+      const child = spawnSync(process.execPath, [...mockStart, join(fullstack, "build.mjs"), round, appName, "1"],
+        { cwd: root, env: { ...env, BUILD_TEST_PENDING: join(fullstack, "results", round, PENDING_DIRECT_BUILD) },
+          encoding: "utf8", timeout: 20_000 });
+      assert.equal(child.status, status, child.stderr);
+      const calls = readFileSync(trace, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      const rows = JSON.parse(readFileSync(join(fullstack, "results", round, "build.json"), "utf8"));
+      return { calls, row: rows[appName.split(",")[0]], rows, output: child.stdout, status: child.status };
+    };
+    const existing = join(fullstack, "results", "existing");
+    mkdirSync(existing, { recursive: true });
+    const existingPending = join(existing, PENDING_DIRECT_BUILD);
+    writeFileSync(existingPending, "unconfirmed prior build\n");
+    for (const [round, diagnostic] of /** @type {const} */ ([
+      ["nested/elsewhere", /round must be a single directory name/],
+      ["nested\\elsewhere", /round must be a single directory name/],
+      ["../elsewhere", /round must be a single directory name/],
+      ["NUL", /round must be a single directory name/],
+      ["ordinary", /build container custody is unresolved/],
+    ])) {
+      writeFileSync(trace, "");
+      const child = spawnSync(process.execPath, [join(fullstack, "build.mjs"), round, "gin", "1"],
+        { cwd: root, env: { ...env, BUILD_TEST_PENDING: join(fullstack, "results", round, PENDING_DIRECT_BUILD) },
+          encoding: "utf8", timeout: 20_000 });
+      assert.equal(child.error, undefined);
+      assert.notEqual(child.status, 0);
+      assert.match(child.stderr, diagnostic, round);
+      assert.equal(readFileSync(trace, "utf8"), "", String(round));
+      assert.equal(readFileSync(existingPending, "utf8"), "unconfirmed prior build\n");
+    }
+    assert.deepEqual(readdirSync(join(fullstack, "results")), ["existing"]);
+    unlinkSync(existingPending);
+    const { calls, row } = run("positive", env), id = (digit) => `sha256:${digit.repeat(64)}`;
+    assert.equal(row.complete, true);
+    assert.equal(existsSync(join(fullstack, "results", "positive", PENDING_DIRECT_BUILD)), false);
+    const sourceTag = calls.find((a) => a[0] === "build" && a.includes("-f"))?.find((a) => a.startsWith("bb-gin:src-"));
+    assert.ok(sourceTag && /^bb-gin:src-[a-f0-9-]+$/.test(sourceTag));
+    assert.deepEqual(calls.filter((a) => a[0] === "image" && a[1] === "inspect").map((a) => a.at(-1)), [sourceTag]);
+    assert.equal(row.inputs.stepImages, "docker-image-id/v1");
+    assert.deepEqual(calls.filter(([verb]) => verb === "create").map((a) => [a[1], a[a.indexOf("bash") - 1]]),
+      ["1", "2", "3", "2", "4"].map((digit) => ["--pull=never", id(digit)]));
+    assert.deepEqual([row.deps.inputImageId, row.deps.outputImageId, row.build.outputImageId,
+      row.rebuild.runs[0].inputImageId, row.dev.rebuild.runs[0].inputImageId],
+      ["1", "2", "3", "3", "4"].map(id));
+    const created = calls.flatMap(([verb], i) => verb === "create" ? [(i + 2).toString(16).padStart(64, "0")] : []);
+    assert.deepEqual(calls.filter(([verb]) => verb === "start").map((a) => a[2]), created);
+    assert.deepEqual(calls.filter(([verb]) => verb === "rm").map((a) => a.at(-1)), created);
+    for (const a of calls) {
+      if (a[0] === "container") assert.ok(created.includes(a.at(-1)));
+      if (a[0] === "commit") assert.ok(created.includes(a.at(-2)));
+      if (a[0] === "cp") assert.ok(a.slice(1).some((v) => created.includes(v.split(":")[0])));
+    }
+    for (const [kind, extra] of [["malformed", { BAD_CONTAINER: "1" }], ["empty", { BAD_CONTAINER: "empty" }], ["lost", { LOST_CREATE: "1" }]]) {
+      const failedRound = `${kind}-container`;
+      const uncertain = run(failedRound, { ...env, ...extra }, "gin,axum-maud", 4);
+      assert.deepEqual(Object.keys(uncertain.rows), ["gin"]);
+      assert.equal(uncertain.row.complete, false);
+      assert.match(uncertain.row.failed, /container creation unconfirmed: bb-gin-deps/);
+      assert.equal(uncertain.calls.filter(([verb]) => verb === "create").length, 1);
+      assert.ok(!uncertain.calls.some(([verb]) => ["start", "rm", "commit"].includes(verb)));
+      assert.ok(!JSON.stringify(uncertain.row).includes("PRIVATE-CONTAINER-CANARY"));
+      const pending = join(fullstack, "results", failedRound, PENDING_DIRECT_BUILD);
+      assert.match(readFileSync(pending, "utf8"), /^direct-build\/v1 [a-f0-9-]{36}\n$/);
+      // Each case simulates a separate daemon failure.
+      unlinkSync(pending);
+    }
+    const scale = { ...env, BENCH_BUILD_SCALE: "0-1", BENCH_BUILD_SCALE_APPS: "axum-maud" };
+    const molded = run("mold", scale, "axum-maud");
+    assert.equal(molded.row.complete, true);
+    const prep = molded.calls.find((a) => a[0] === "create" && a.at(-1).includes("apt-get install"));
+    assert.equal(prep?.[prep.indexOf("bash") - 1], id("2"));
+    assert.deepEqual(molded.row.mold.setup, { inputImageId: id("2"), outputImageId: id("7") });
+    assert.equal(molded.row.mold.clean.inputImageId, id("7"));
+    assert.equal(molded.row.mold.rebuild.runs[0].inputImageId, id("8"));
+    assert.deepEqual(molded.row.linkers, { dev: "lld", mold: "mold" });
+    const partial = run("partial-linker", { ...scale, BAD_LINKER: "1" }, "axum-maud");
+    assert.equal(partial.row.complete, true, "the optional probe does not discard completed ordinary builds");
+    assert.equal(partial.row.linkers, undefined, "a failed probe cannot classify its partial stdout");
+    assert.equal(partial.row.mold, undefined);
+    assert.match(partial.row.scaleFailed, /^docker start -a/);
+    const linkerCreate = partial.calls.findIndex(([verb, ...args]) => verb === "create" && args.at(-1).includes("readelf"));
+    assert.ok(linkerCreate >= 0);
+    const linkerId = (linkerCreate + 2).toString(16).padStart(64, "0");
+    assert.deepEqual(partial.calls.slice(linkerCreate + 1, linkerCreate + 3), [["start", "-a", linkerId], ["rm", "-f", "-v", linkerId]]);
+    const marker = join(root, "attached");
+    const stalled = run("stalled-client", { ...env, STALL_MARKER: marker });
+    assert.equal(readFileSync(marker, "utf8"), "attached", "Docker was killed, not left waiting after SIGTERM");
+    const start = stalled.calls.find((a) => a[0] === "start");
+    assert.deepEqual(stalled.calls.filter(([verb]) => verb === "rm"), [["rm", "-f", "-v", start?.at(-1)]]);
+    assert.match(stalled.row.failed, /ETIMEDOUT/);
+    assert.equal(stalled.row.deps, undefined);
+    const lostImage = run("lost-image-build", { ...env, LOST_IMAGE_BUILD: "1" }, "gin,axum-maud", 4);
+    assert.deepEqual(Object.keys(lostImage.rows), ["gin"], "do not start the next app after an unacknowledged image build");
+    assert.match(lostImage.row.failed, /Docker image build completion unconfirmed/);
+    assert.equal(lostImage.row.deps, undefined);
+    assert.equal(lostImage.calls.filter(([verb]) => verb === "build").length, 1);
+    assert.equal(lostImage.calls.at(-1)?.[0], "build", "no Docker cleanup while the builder may still be running");
+    const imageMarker = join(fullstack, "results", "lost-image-build", PENDING_DIRECT_BUILD);
+    assert.match(readFileSync(imageMarker, "utf8"), /^direct-build\/v1 [0-9a-f-]{36}\n$/);
+    unlinkSync(imageMarker);
+    const invalid = join(fullstack, "results", "invalid-marked");
+    mkdirSync(invalid);
+    const invalidFile = join(invalid, "build.json");
+    const invalidText = JSON.stringify({ gin: { ...row, build: { ...row.build, inputImageId: id("5") } } });
+    writeFileSync(invalidFile, invalidText);
+    writeFileSync(trace, "");
+    const refused = spawnSync(process.execPath, [join(fullstack, "build.mjs"), "invalid-marked", "gin", "1"], {
+      cwd: root, env, encoding: "utf8", timeout: 20_000,
+    });
+    assert.equal(refused.status, 1, refused.stdout);
+    assert.match(refused.stderr, /saved build image receipts are invalid/i);
+    assert.deepEqual(readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line)[0]), ["info", "info", "info"]);
+    assert.equal(readFileSync(invalidFile, "utf8"), invalidText);
+    assert.ok(!existsSync(join(invalid, PENDING_DIRECT_BUILD)), "no build was started");
+    const ragged = join(fullstack, "results/ragged");
+    mkdirSync(ragged);
+    writeFileSync(join(ragged, "build.json"), JSON.stringify({ gin: row }));
+    const stopped = run("ragged", { ...env, LOST_IMAGE_BUILD: "1" }, "axum-maud,gin", 4);
+    const raggedMarker = join(ragged, PENDING_DIRECT_BUILD);
+    assert.ok(existsSync(raggedMarker));
+    assert.deepEqual(Object.keys(stopped.rows), ["gin", "axum-maud"]);
+    let callsAfter = 0;
+    await assert.rejects(buildStep([["build", 1, "build.mjs", "ragged", "gin"], ["build", 1, "build.mjs", "ragged", "axum-maud"]], [], {
+      minutes: () => 0, progress: () => {}, skip: () => {},
+      call: async () => { callsAfter += 1; return { code: stopped.status, stopped: null }; },
+      reset: () => assert.fail("do not reset following unconfirmed Docker work"),
+    }), /stopped on unresolved custody/);
+    assert.equal(callsAfter, 1);
+    unlinkSync(raggedMarker); // Synthetic lost image build.
+    for (const [kind, refused] of /** @type {const} */ ([["removed", false], ["not-removed", true], ["unbound", true]])) {
+      const round = `ra-cleanup-${kind}`;
+      const diagnostic = run(round, { ...env, BAD_RA_REMOVE: kind === "not-removed" ? "1" : "", BAD_RA_START: kind === "unbound" ? "1" : "" },
+        "axum-maud,gin", refused ? 4 : 0);
+      assert.equal(diagnostic.row.complete, true, "diagnostic failure cannot discard the measured build");
+      assert.equal(Object.hasOwn(diagnostic.rows, "gin"), !refused);
+      const started = diagnostic.calls.findIndex(([verb]) => verb === "run");
+      assert.ok(started >= 0, "exercise the actual diagnostic's start");
+      if (kind === "unbound") assert.equal(diagnostic.calls.length, started + 1, "do not guess a container target");
+      else assert.deepEqual(diagnostic.calls.slice(started + 1, started + 3).map(a => [a[0], a[0] === "rm" ? a.at(-1) : a[1]]),
+        [["exec", "a".repeat(64)], ["rm", "a".repeat(64)]]);
+      const raMarker = join(fullstack, "results", round, PENDING_DIRECT_BUILD);
+      assert.equal(existsSync(raMarker), refused);
+      if (kind === "not-removed") {
+        assert.equal(diagnostic.calls.at(-1)?.[0], "rm", "do not delete images or start another build");
+      }
+      if (refused) unlinkSync(raMarker); // Synthetic rust-analyzer container.
+    }
+    for (const failsFirst of [false, true]) {
+      const pending = run(`cleanup-${failsFirst}`, { ...env, BAD_REMOVE: "1", BAD_START: failsFirst ? "1" : "" }, "gin,axum-maud", 4);
+      assert.deepEqual(Object.keys(pending.rows), ["gin"], "no later app starts after cleanup is unconfirmed");
+      assert.equal(pending.row.complete, false);
+      assert.equal(pending.row.deps, undefined, "do not publish a step whose cleanup failed");
+      const removed = pending.calls.find((a) => a[0] === "rm")?.at(-1);
+      assert.ok(removed && /^[a-f0-9]{64}$/.test(removed));
+      assert.ok(pending.row.failed.includes(removed));
+      assert.match(pending.row.failed, /cleanup unconfirmed/);
+      if (failsFirst) assert.match(pending.row.failed, /original attached-start failure/);
+      const marker = join(fullstack, "results", `cleanup-${failsFirst}`, PENDING_DIRECT_BUILD);
+      const token = readFileSync(marker, "utf8");
+      assert.match(token, /^direct-build\/v1 [0-9a-f-]{36}\n$/);
+      writeFileSync(trace, "");
+      const retry = spawnSync(process.execPath, [join(fullstack, "build.mjs"), `cleanup-${failsFirst}`, "axum-maud", "1"],
+        { cwd: root, env, encoding: "utf8", timeout: 20_000 });
+      assert.equal(retry.status, 4, retry.stderr);
+      assert.match(retry.stderr, /build container custody is unresolved/);
+      assert.equal(readFileSync(trace, "utf8"), "", "no Docker calls on a refused retry");
+      assert.deepEqual(JSON.parse(readFileSync(join(fullstack, "results", `cleanup-${failsFirst}`, "build.json"), "utf8")), pending.rows);
+      assert.equal(readFileSync(marker, "utf8"), token);
+      writeFileSync(trace, "");
+      const other = `unrelated-${failsFirst}`;
+      const differentRound = spawnSync(process.execPath, [join(fullstack, "build.mjs"), other, "gin", "1"],
+        { cwd: root, env, encoding: "utf8", timeout: 20_000 });
+      assert.equal(differentRound.status, 4, differentRound.stderr);
+      assert.match(differentRound.stderr, /build container custody is unresolved/);
+      assert.equal(readFileSync(trace, "utf8"), "", "another round cannot call Docker");
+      assert.equal(existsSync(join(fullstack, "results", other)), false);
+      assert.equal(readFileSync(marker, "utf8"), token);
+      unlinkSync(marker);
+    }
+    const stamp = join(fullstack, ".build-source");
+    if (process.platform === "linux") {
+      const journal = join(fullstack, "results-managed.progress");
+      const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+      const invoke = (/** @type {string[]} */ extra = [], /** @type {string | undefined} */ ticket = undefined) => {
+        writeFileSync(trace, "");
+        return spawnSync(process.execPath, [join(fullstack, "build.mjs"), "managed", "gin", "1", ...extra],
+          { cwd: root, env: ticket === undefined ? env : { ...env, [ROUND_BUILD_TICKET]: ticket }, encoding: "utf8", timeout: 20_000 });
+      };
+      const recorded = `t start build ${boot}\nt build gin\n`;
+      for (const progress of ["", recorded.trimEnd(), recorded.replace("build gin", "build axum-maud")]) {
+        writeFileSync(journal, progress);
+        const child = invoke([JOURNALED_BUILD_ARG]);
+        assert.equal(child.status, 4, child.stderr);
+        assert.match(child.stderr, /not bound to this boot's unattended journal/);
+      }
+      writeFileSync(journal, recorded);
+      assert.match(invoke().stderr, /build container custody is unresolved/);
+      const withoutTicket = invoke([JOURNALED_BUILD_ARG]);
+      assert.equal(withoutTicket.status, 4, withoutTicket.stderr);
+      assert.match(withoutTicket.stderr, /no unused handoff/);
+      held = takeBuildCustody(root);
+      writeFileSync(stamp, "incomplete replacement");
+      const direct = invoke();
+      assert.equal(direct.status, 4, direct.stderr);
+      assert.match(direct.stderr, /another Fullstack process holds custody/);
+      assert.doesNotMatch(direct.stderr, /Invalid build source upload stamp/);
+      assert.equal(readFileSync(trace, "utf8"), "");
+      assert.ok(!existsSync(join(fullstack, "results", "managed", "build.json")));
+      const clear = spawnSync("bash", ["-c", withBuildCustody(root, "printf cleared")], { encoding: "utf8", timeout: 5_000 });
+      assert.equal(clear.status, 4, clear.stderr);
+      assert.equal(clear.stdout, "");
+      const sourceHash = "1".repeat(64);
+      writeFileSync(stamp, sourceHash);
+      const ticket = offerBuild(held, "managed", "gin");
+      const child = invoke([JOURNALED_BUILD_ARG], ticket);
+      assert.equal(child.status, 0, child.stderr);
+      const result = join(fullstack, "results", "managed", "build.json");
+      const saved = readFileSync(result, "utf8");
+      assert.equal(JSON.parse(saved).gin.complete, true);
+      assert.equal(JSON.parse(saved).gin.inputs.uploadSha256, sourceHash);
+      const duplicate = invoke([JOURNALED_BUILD_ARG], ticket);
+      assert.equal(duplicate.status, 4, duplicate.stderr);
+      assert.match(duplicate.stderr, /no unused handoff/);
+      assert.ok(!readFileSync(trace, "utf8").includes('"build"'));
+      assert.equal(readFileSync(result, "utf8"), saved);
+      settleBuild(held, ticket, "managed", "gin");
+      rmdirSync(held);
+      held = undefined;
+      assert.equal(existsSync(join(fullstack, "results", "managed", PENDING_DIRECT_BUILD)), false);
+      unlinkSync(journal);
+    }
+    held = takeBuildCustody(root);
+    const attended = (/** @type {string} */ round, /** @type {boolean} */ badRemove) => {
+      const ticket = offerBuild(held ?? assert.fail("missing live custody"), round, "gin");
+      const marker = join(fullstack, "results", round, PENDING_DIRECT_BUILD);
+      writeFileSync(trace, "");
+      const child = spawnSync(process.execPath, [join(fullstack, "build.mjs"), round, "gin", "1", ROUND_BUILD_ARG], {
+        cwd: root, env: { ...env, BAD_REMOVE: badRemove ? "1" : "", BUILD_TEST_PENDING: marker, [ROUND_BUILD_TICKET]: ticket },
+        encoding: "utf8", timeout: 20_000,
+      });
+      return { child, marker, ticket };
+    };
+    const settled = attended("attended-settled", false);
+    assert.equal(settled.child.status, 0, settled.child.stderr);
+    assert.equal(JSON.parse(readFileSync(join(fullstack, "results", "attended-settled", "build.json"), "utf8")).gin.complete, true,
+      "the attended worker has its pending marker when Docker starts and can complete normally");
+    assert.equal(existsSync(settled.marker), false, "known cleanup clears the attended marker");
+    settleBuild(held, settled.ticket, "attended-settled", "gin");
+    const lost = attended("attended-uncertain", true);
+    assert.equal(lost.child.status, 4, lost.child.stderr);
+    assert.throws(() => settleBuild(held, lost.ticket, "attended-uncertain", "gin"), /custody was not confirmed/);
+    assert.match(readFileSync(lost.marker, "utf8"), /^direct-build\/v1 [0-9a-f-]{36}\n$/);
+    renameSync(held, join(root, "previous-boot-lock")); // A new client boot uses a different live lock.
+    held = undefined;
+    writeFileSync(trace, "");
+    const afterReboot = spawnSync(process.execPath, [join(fullstack, "build.mjs"), "post-reboot", "gin", "1"],
+      { cwd: root, env, encoding: "utf8", timeout: 20_000 });
+    assert.equal(afterReboot.status, 4, afterReboot.stderr);
+    assert.match(afterReboot.stderr, /build container custody is unresolved/);
+    assert.equal(readFileSync(trace, "utf8"), "", "a remote Docker daemon may have survived");
+    unlinkSync(lost.marker);
+    writeFileSync(stamp, "0".repeat(64));
+    const refusal = run("malformed", { ...env, BAD_BUILD: "1" });
+    assert.equal(refusal.row.complete, false);
+    assert.ok(!refusal.calls.some(([verb]) => verb === "create" || verb === "start"));
+    assert.ok(!JSON.stringify(refusal.row).includes("PRIVATE-IMAGE-CANARY") && !refusal.output.includes("PRIVATE-IMAGE-CANARY"));
+    delete row.inputs.stepImages;
+    const legacy = join(fullstack, "results/positive/build.json");
+    const original = JSON.stringify({ gin: row });
+    writeFileSync(legacy, original);
+    writeFileSync(trace, "");
+    const old = spawnSync(process.execPath, [join(fullstack, "build.mjs"), "positive", "gin", "1"], { cwd: root, env, encoding: "utf8", timeout: 20_000 });
+    assert.equal(old.status, 1);
+    assert.match(old.stderr, /The saved round has missing or different build inputs/);
+    assert.ok(!readFileSync(trace, "utf8").includes('"build"'));
+    assert.equal(readFileSync(legacy, "utf8"), original);
+  } finally {
+    if (held !== undefined) rmSync(held, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a context is copied whatever its own directory is named, without the entries it skips", () => {

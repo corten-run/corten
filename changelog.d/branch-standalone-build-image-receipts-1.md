@@ -1,0 +1,1 @@
+- Standalone Fullstack build evidence records the Docker image used by each measured step, and rebuilds reuse the exact image produced by the earlier step. [#1321 Benchmark groups: retain cold, efficiency, build, instruction and browser evidence by capability](https://github.com/corten-run/corten/issues/1321)
