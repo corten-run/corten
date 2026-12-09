@@ -373,6 +373,25 @@ mod small_brotli {
                 assert!(s.output.capacity() <= 2 * LIMIT + 503);
             });
         }
+
+        #[test]
+        fn only_a_fast_brotli_body_within_the_limit_takes_the_scratch() {
+            // Each case on a fresh thread, whose scratch starts empty.
+            let uses_scratch = |coding: Coding, len: usize, level: Level| {
+                std::thread::spawn(move || {
+                    super::super::encode(coding, &vec![b'a'; len], level);
+                    SCRATCH.with_borrow(|s| !s.output.is_empty())
+                })
+                .join()
+                .unwrap()
+            };
+            assert!(uses_scratch(Coding::Brotli, 1, Level::Fast));
+            assert!(uses_scratch(Coding::Brotli, LIMIT, Level::Fast));
+            assert!(!uses_scratch(Coding::Brotli, 0, Level::Fast));
+            assert!(!uses_scratch(Coding::Brotli, LIMIT + 1, Level::Fast));
+            assert!(!uses_scratch(Coding::Brotli, 4096, Level::Best));
+            assert!(!uses_scratch(Coding::Gzip, 4096, Level::Fast));
+        }
     }
 }
 
@@ -1383,7 +1402,7 @@ mod tests {
     #[test]
     fn small_brotli_answers_match_fresh_streams_and_decode_independently() {
         let mut seed = 17_u32;
-        for len in [16384, 4095, 1, 1024, 8193, 65536, 1025, 4096, 16383, 1023, 4097, 16385, 0] {
+        for len in [16384, 4095, 1, 1024, 8191, 8192, 8193, 65536, 1025, 4096, 16383, 1023, 4097, 16385, 0] {
             let random: Vec<u8> = (0..len)
                 .map(|_| {
                     seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);

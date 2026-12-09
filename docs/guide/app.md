@@ -172,8 +172,10 @@ container's memory when responses run to hundreds of KB. jemalloc's own rule, up
 each size a thread, allows 57 MiB a thread at the most; no run here came near that and none was
 built to reach it.
 
-For whole responses of at most 16 KiB compressed per request with Brotli, Corten keeps scratch
-on the thread that did the work regardless of the allocator. Budget about 177 KiB per thread
+When Corten compresses a whole response body of at most 16 KiB (its size before encoding) with
+Brotli for the request at hand (a dynamic answer, or a held value or file whose stored encodings
+are not ready yet; bodies under the 1 KiB compression minimum are sent as they are), it keeps
+scratch on the thread that did the work regardless of the allocator. Budget about 177 KiB per thread
 that serves those bodies, not per open connection (180,727 requested bytes at `a59d0b1656`,
 not resident memory). A new encoder starts every response; the thread releases its scratch
 when it exits. Larger bodies still use the allocator as before.
