@@ -616,6 +616,8 @@ mod tests {
     use super::{Running, emptied, there};
     #[cfg(target_os = "linux")]
     use std::net::SocketAddr;
+    #[cfg(unix)]
+    use std::process::{Child, Command, Stdio};
     use std::{
         ffi::OsString,
         net::{Ipv4Addr, Ipv6Addr, TcpListener},
@@ -741,8 +743,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_copy_that_exits_while_its_port_is_looked_at_is_not_taken_for_what_accepted() {
-        let mut copy =
-            Running(Command::new("sh").args(["-c", "read -r line; exit 3"]).stdin(std::process::Stdio::piped()).spawn().unwrap());
+        let mut copy = Running(Command::new("sh").args(["-c", "read -r line; exit 3"]).stdin(Stdio::piped()).spawn().unwrap());
         let accepted_late = |_, child: &mut Child| {
             assert!(child.try_wait().unwrap().is_none(), "the copy must enter the port check alive");
             drop(child.stdin.take().unwrap());
