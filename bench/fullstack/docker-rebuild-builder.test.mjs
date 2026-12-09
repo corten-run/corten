@@ -32,71 +32,145 @@ test("bounds a rebuild client that handles SIGTERM without exiting", { skip: pro
   assert.ok(performance.now() - start < 3500, "returned before the fixture's own deadline");
 });
 
-test("kept and imported builds get separate builders and never remove before creation", () => {
-  const calls = [];
-  const docker = (args) => calls.push(args);
-  const run = (name) => { calls.push(["build", name]); return name; };
-  const kept = withRebuildBuilder(docker, "1-4", 123, run);
-  const imported = withRebuildBuilder(docker, "1-4", 123, run);
-  assert.notEqual(kept, imported);
-  assert.deepEqual(calls, [kept, imported].flatMap((name) => [
-    ["buildx", "create", "--name", name, "--driver", "docker-container", "--driver-opt", "cpuset-cpus=1-4", "--driver-opt", "memory=123"],
-    ["buildx", "inspect", "--bootstrap", name],
-    ["build", name],
-    ["buildx", "rm", "-f", name],
-  ]));
-});
+const id = "a".repeat(64), foreign = "b".repeat(64);
 
-test("an unacknowledged creation never bootstraps, builds, or removes by name", () => {
-  const calls = [];
-  const collision = new Error("builder exists");
-  assert.throws(() => withRebuildBuilder((args) => {
+function engine(hooks = {}) {
+  const calls = [], state = { name: "", containerName: "", volumeName: "", volume: null, node: null, owner: "" };
+  const docker = (args, timeout) => {
     calls.push(args);
-    throw collision;
-  }, "1-4", 123, () => assert.fail("unconfirmed builder ran")), (error) => {
-    assert.match(error.message, /creation unconfirmed; no removal attempted/);
-    assert.equal(error.cause, collision);
-    return true;
-  });
-  assert.deepEqual(calls.map((args) => args[1]), ["create"]);
+    const [kind, action] = args, key = `${kind} ${action}`;
+    if (kind !== "buildx") assert.equal(timeout, 30_000);
+    if (hooks[key]) return hooks[key](state, args);
+    switch (key) {
+      case "buildx create": {
+        state.name = args[3];
+        state.containerName = `/buildx_buildkit_${state.name}0`;
+        state.volumeName = `${state.containerName.slice(1)}_state`;
+        state.owner = args.at(-1).split("=")[1];
+        assert.deepEqual(args.slice(2), ["--name", state.name, "--driver", "docker-container",
+          "--driver-opt", "cpuset-cpus=1-4", "--driver-opt", "memory=123", "--driver-opt", `env.CORTEN_REBUILD_OWNER=${state.owner}`]);
+        return state.name;
+      }
+      case "volume create":
+        assert.deepEqual(args.slice(2), ["--driver", "local", "--label", `org.corten.rebuild.owner=${state.owner}`, state.volumeName]);
+        state.volume = { Name: state.volumeName, Driver: "local", Scope: "local", CreatedAt: "2026-12-09T03:00:00Z", Labels: { "org.corten.rebuild.owner": state.owner } };
+        return state.volumeName;
+      case "buildx inspect":
+        assert.deepEqual(args.slice(2), ["--bootstrap", state.name]);
+        state.node = { Id: id, Name: state.containerName, State: { Running: true },
+          Config: { Env: [`CORTEN_REBUILD_OWNER=${state.owner}`] },
+          Mounts: [{ Destination: "/var/lib/buildkit", Type: "volume", Name: state.volumeName }] };
+        return "";
+      case "container ls": {
+        const filter = args[args.indexOf("--filter") + 1];
+        if (!state.node) return "";
+        return filter === `id=${state.node.Id}` || filter === `name=^${state.node.Name}$` ? state.node.Id : "";
+      }
+      case "volume ls":
+        return state.volume ? state.volumeName : "";
+      case "volume inspect":
+        assert.equal(args.at(-1), state.volumeName);
+        return JSON.stringify(state.volume);
+      case "container inspect":
+        assert.equal(args.at(-1), state.node.Id);
+        return JSON.stringify(state.node);
+      case "container rm":
+        assert.deepEqual(args.slice(2), ["--force", "--volumes", id]);
+        state.node = null;
+        return id;
+      case "volume rm":
+        assert.deepEqual(args.slice(2), [state.volumeName]);
+        state.volume = null;
+        return state.volumeName;
+      default: return assert.fail(`unexpected command ${key}`);
+    }
+  };
+  return { calls, state, with: (run) => withRebuildBuilder(docker, "1-4", 123, run) };
+}
+const removals = (calls) => calls.filter((args) => args[1] === "rm").map((args) => args[0]);
+const forbiddenBuild = () => assert.fail("builder did not prove its ownership");
+
+test("kept and imported builds get separate registrations, owned nodes and state volumes", () => {
+  const positive = () => {
+    const f = engine();
+    const name = f.with((builder) => {
+      assert.equal(builder.id, id);
+      builder.verify();
+      return builder.name;
+    });
+    assert.equal(f.state.node, null);
+    assert.equal(f.state.volume, null);
+    assert.deepEqual(removals(f.calls), ["container", "volume"]);
+    return name;
+  };
+  assert.notEqual(positive(), positive());
 });
 
-test("a failed bootstrap still removes its acknowledged builder", () => {
-  const calls = [];
-  const denied = new Error("bootstrap timed out");
-  assert.throws(() => withRebuildBuilder((args) => {
-    calls.push(args);
-    if (args[1] === "inspect") throw denied;
-  }, "1-4", 123, () => assert.fail("builder did not boot")), (error) => {
-    assert.match(error.message, /bootstrap failed/);
-    assert.equal(error.cause, denied);
-    return true;
-  });
-  assert.deepEqual(calls.map((args) => args[1]), ["create", "inspect", "rm"]);
-  assert.equal(calls[1].at(-1), calls[0][3]);
-  assert.equal(calls[2].at(-1), calls[0][3]);
+test("a name collision or unacknowledged registration never bootstraps or deletes", () => {
+  const collision = engine({ "container ls": () => foreign });
+  assert.throws(() => collision.with(forbiddenBuild), /creation unconfirmed/);
+  assert.deepEqual(collision.calls.map((args) => args.slice(0, 2)), [["container", "ls"]]);
+  const missing = engine({ "buildx create": () => { throw new Error("registration timed out"); } });
+  assert.throws(() => missing.with(forbiddenBuild), /creation unconfirmed/);
+  assert.deepEqual(removals(missing.calls), []);
+  assert.equal(missing.calls.at(-1)[1], "create");
 });
 
-test("failed removal prevents a successful return and preserves an earlier failure when present", () => {
+test("unconfirmed bootstrap retains daemon resources for operator cleanup", () => {
+  const f = engine({ "buildx inspect": () => { throw new Error("bootstrap timed out"); } });
+  assert.throws(() => f.with(forbiddenBuild), /daemon resources retained/);
+  assert.ok(f.state.volume);
+  assert.deepEqual(removals(f.calls), []);
+});
+
+test("wrong mount or marker refuses the build and never deletes a daemon resource", () => {
+  for (const changes of [{ Config: { Env: ["CORTEN_REBUILD_OWNER=unrelated"] } }, { Mounts: [] }]) {
+    const f = engine({ "container inspect": ({ node }) => JSON.stringify({ ...node, ...changes }) });
+    assert.throws(() => f.with(forbiddenBuild), /ownership unconfirmed/);
+    assert.deepEqual(removals(f.calls), []);
+  }
+});
+
+test("uses no replacement container for measurement or cleanup", () => {
+  const f = engine();
+  assert.throws(() => f.with((builder) => {
+    f.state.node.Id = foreign;
+    builder.verify();
+  }), { message: /^builder container changed; .*removal unconfirmed/ });
+  assert.deepEqual(removals(f.calls), []);
+  assert.equal(f.state.node.Id, foreign);
+  assert.ok(f.state.volume);
+});
+
+test("a missing node does not hide retained state, and a rebound state is not removed", () => {
+  const owned = engine();
+  owned.with(() => { owned.state.node = null; });
+  assert.deepEqual(removals(owned.calls), ["volume"]);
+  const changed = engine();
+  assert.throws(() => changed.with(() => {
+    changed.state.node = null;
+    changed.state.volume.Labels = {};
+  }), /removal unconfirmed/);
+  assert.deepEqual(removals(changed.calls), []);
+  const renamed = engine();
+  assert.throws(() => renamed.with(() => { renamed.state.node.Name = "/renamed"; }), /removal unconfirmed/);
+  assert.deepEqual(removals(renamed.calls), []);
+});
+
+test("an unconfirmed daemon removal prevents success and preserves the first failure", () => {
   const primary = new Error("build failed");
   const refusal = new Error("remove timed out");
-  for (const failed of [false, true]) {
-    assert.throws(() => withRebuildBuilder((args) => {
-      if (args[1] === "rm") throw refusal;
-    }, "1-4", 123, () => {
-      if (failed) throw primary;
-      return "passed";
-    }), (error) => {
-      assert.match(error.message, /removal unconfirmed/);
-      if (failed) {
-        assert.match(error.message, /^build failed;/);
-        assert.equal(error.cause, primary);
-        assert.equal(error.errors[0], primary);
-        assert.equal(error.errors[1].cause, refusal);
-      } else {
-        assert.equal(error.cause, refusal);
-      }
-      return true;
-    });
+  const f = engine({ "container rm": () => { throw refusal; } });
+  assert.throws(() => f.with(() => { throw primary; }), (error) => {
+    assert.match(error.message, /^build failed; .*removal unconfirmed/);
+    assert.equal(error.cause, primary);
+    assert.equal(error.errors[0], primary);
+    assert.equal(error.errors[1].cause.cause, refusal);
+    return true;
+  });
+  for (const key of ["container rm", "volume rm"]) {
+    const stillPresent = engine({ [key]: () => "acknowledged" });
+    assert.throws(() => stillPresent.with(() => "passed"), /removal unconfirmed/);
+    assert.ok(stillPresent.state.volume);
   }
 });

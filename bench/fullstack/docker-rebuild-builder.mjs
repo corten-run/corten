@@ -1,9 +1,10 @@
+import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 
 /** @param {string} command @param {string[]} args @param {number} timeout */
-export function runRebuildCommand(command, args, timeout) {
-  const result = spawnSync(command, args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout, killSignal: "SIGKILL" });
+export function runRebuildCommand(command, args, timeout, env = process.env) {
+  const result = spawnSync(command, args, { env, encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout, killSignal: "SIGKILL" });
   const { error, status, signal, stdout, stderr } = result;
   // The client can exit zero while its descendant still holds an output pipe.
   if (error || status !== 0 || signal) {
@@ -14,35 +15,113 @@ export function runRebuildCommand(command, args, timeout) {
   return { stdout, stderr };
 }
 
-/** Bootstrap and remove only a builder whose creation this invocation confirmed.
+/** @typedef {(args: string[], timeout?: number) => string} Docker */
+
+const ownerKey = "org.corten.rebuild.owner";
+const ownerEnv = "CORTEN_REBUILD_OWNER";
+const fullId = /^[0-9a-f]{64}$/;
+const rows = (/** @type {string} */ output) => output.trim().split(/\r?\n/).filter(Boolean);
+const resourceTimeout = 30_000;
+/** @param {Docker} docker @param {string[]} args */
+const resource = (docker, args) => {
+  try { return docker(args, resourceTimeout); }
+  catch (cause) { throw new Error(`builder ${args[0]} ${args[1]} unconfirmed`, { cause }); }
+};
+const inspect = (/** @type {Docker} */ docker, /** @type {string} */ kind, /** @type {string} */ key) => {
+  const output = resource(docker, [kind, "inspect", "--format", "{{json .}}", key]);
+  try { return JSON.parse(output); } catch { throw new Error(`invalid builder ${kind} inspection`); }
+};
+
+/** Use a private Buildx store. Never ask Buildx to delete by daemon name.
  * @template T
- * @param {(args: string[]) => unknown} docker
+ * @param {Docker} docker
  * @param {string} cores
  * @param {number} memoryCap
- * @param {(name: string) => T} run */
+ * @param {(builder: {name: string, id: string, verify: () => void}) => T} run */
 export function withRebuildBuilder(docker, cores, memoryCap, run) {
-  const name = `bb-dr-${randomUUID()}`;
+  const token = randomUUID(), name = `bb-dr-${token}`;
+  const container = `buildx_buildkit_${name}0`, volume = `${container}_state`;
+  const namedContainer = () => {
+    const found = rows(resource(docker, ["container", "ls", "--all", "--no-trunc", "--filter", `name=^/${container}$`, "--format", "{{.ID}}"]));
+    assert.ok(found.length <= 1 && found.every((id) => fullId.test(id)), "uncertain builder container listing");
+    return found[0];
+  };
+  const containerExists = (/** @type {string} */ id) => {
+    const found = rows(resource(docker, ["container", "ls", "--all", "--no-trunc", "--filter", `id=${id}`, "--format", "{{.ID}}"]));
+    assert.ok(found.length <= 1 && found.every((value) => value === id), "uncertain builder ID listing");
+    return found.length !== 0;
+  };
+  const volumeExists = () => {
+    const found = rows(resource(docker, ["volume", "ls", "--filter", `name=^${volume}$`, "--format", "{{.Name}}"]));
+    assert.ok(found.length <= 1 && found.every((value) => value === volume), "uncertain builder state listing");
+    return found.length !== 0;
+  };
+  const ownedVolume = () => {
+    const info = inspect(docker, "volume", volume);
+    assert.ok(info?.Name === volume && info.Driver === "local" && info.Scope === "local" &&
+      info.Labels?.[ownerKey] === token && typeof info.CreatedAt === "string" && info.CreatedAt.length > 0,
+    "builder state volume ownership unconfirmed");
+    return info.CreatedAt;
+  };
+  const ownedContainer = (/** @type {string} */ id, /** @type {boolean} */ running) => {
+    const info = inspect(docker, "container", id);
+    const marks = info?.Config?.Env;
+    const mounts = info?.Mounts;
+    assert.ok(info?.Id === id && info.Name === `/${container}` && Array.isArray(marks) &&
+      marks.filter((value) => typeof value === "string" && value.startsWith(`${ownerEnv}=`)).length === 1 && marks.includes(`${ownerEnv}=${token}`) &&
+      Array.isArray(mounts) && mounts.filter((mount) => mount?.Destination === "/var/lib/buildkit").length === 1 &&
+      mounts.some((mount) => mount?.Destination === "/var/lib/buildkit" && mount.Type === "volume" && mount.Name === volume) &&
+      (!running || info.State?.Running === true), "builder container ownership unconfirmed");
+  };
+
   try {
+    assert.ok(!namedContainer() && !volumeExists(), "builder resources already exist");
     docker(["buildx", "create", "--name", name, "--driver", "docker-container",
-      "--driver-opt", `cpuset-cpus=${cores}`, "--driver-opt", `memory=${memoryCap}`]);
+      "--driver-opt", `cpuset-cpus=${cores}`, "--driver-opt", `memory=${memoryCap}`, "--driver-opt", `env.${ownerEnv}=${token}`]);
   } catch (cause) {
     throw new Error(`BuildKit builder ${name}: creation unconfirmed; no removal attempted`, { cause });
   }
 
-  let failure;
+  let failure, id, createdAt;
   try {
     try {
+      resource(docker, ["volume", "create", "--driver", "local", "--label", `${ownerKey}=${token}`, volume]);
+      createdAt = ownedVolume();
       docker(["buildx", "inspect", "--bootstrap", name]);
+      const found = namedContainer();
+      assert.ok(found, "builder did not produce its named container");
+      ownedContainer(found, true);
+      assert.ok(ownedVolume() === createdAt, "builder state volume changed");
+      id = found;
     } catch (cause) {
-      throw new Error(`BuildKit builder ${name}: bootstrap failed`, { cause });
+      throw new Error(`BuildKit builder ${name}: bootstrap or ownership unconfirmed; daemon resources retained`, { cause });
     }
-    return run(name);
+    return run({ name, id, verify() {
+      assert.ok(namedContainer() === id, "builder container changed");
+      ownedContainer(id, true);
+      assert.ok(ownedVolume() === createdAt, "builder state volume changed");
+    } });
   } catch (error) {
     failure = { error };
     throw error;
   } finally {
-    try {
-      docker(["buildx", "rm", "-f", name]);
+    // A failed bootstrap can finish late. We did not bind an ID, so no daemon mutation is safe.
+    if (id) try {
+      const current = namedContainer();
+      if (current) {
+        assert.ok(current === id, "builder container changed");
+        ownedContainer(id, false);
+        assert.ok(ownedVolume() === createdAt, "builder state volume changed");
+        resource(docker, ["container", "rm", "--force", "--volumes", id]);
+      }
+      assert.ok(!containerExists(id) && !namedContainer(), "builder container removal unconfirmed");
+      if (volumeExists()) {
+        assert.ok(ownedVolume() === createdAt, "builder state volume changed");
+        // Docker volumes have no ID or conditional remove. Use the fresh ownership check and
+        // never force removal: a mount acquired in the meantime makes the daemon refuse it.
+        resource(docker, ["volume", "rm", volume]);
+      }
+      assert.ok(!volumeExists(), "builder state removal unconfirmed");
     } catch (cause) {
       const cleanup = new Error(`BuildKit builder ${name}: removal unconfirmed`, { cause });
       if (!failure) throw cleanup;

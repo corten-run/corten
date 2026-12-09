@@ -601,8 +601,8 @@ function checkSpringProofStep(/** @type {{ run: string }} */ step) {
 /** Whether docker-rebuild.mjs measures images in one buildx call, bounded by builds.mjs's rebuildTimeoutMs. */
 function rebuildCallUses(/** @type {string} */ source) {
   const calls = source.split('must(["buildx", "build",');
-  return calls.length === 2 && (source.match(/"build"/g) ?? []).length === 1 &&
-    source.includes('const r = run("docker", args, timeout);') && source.includes('runRebuildCommand(cmd, args, timeout);') &&
+  return calls.length === 2 && (source.match(/\[\s*"buildx"\s*,\s*"build"/g) ?? []).length === 1 &&
+    source.includes('runRebuildCommand("docker", args, timeout, env);') &&
     /^[^;]*?, \.\.\.extra, context\], rebuildTimeoutMs\);/.test(calls[1]);
 }
 

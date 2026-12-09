@@ -42,10 +42,6 @@ const minute = 60_000;
 // together could still pass it at worst, which stops the call as any other.
 const run = (/** @type {string} */ cmd, /** @type {string[]} */ args, timeout = 10 * minute) =>
   runRebuildCommand(cmd, args, timeout);
-const must = (/** @type {string[]} */ args, timeout = 10 * minute) => {
-  const r = run("docker", args, timeout);
-  return r.stdout + r.stderr;
-};
 const hostCores = Number(run("docker", ["info", "--format", "{{.NCPU}}"]).stdout.trim());
 const cores = process.env.BENCH_BUILD_CPUS ?? `0-${Math.min(4, hostCores || 4) - 1}`;
 const hostMemory = Number(run("docker", ["info", "--format", "{{.MemTotal}}"]).stdout.trim());
@@ -64,19 +60,42 @@ const scratch = mkdtempSync(join(tmpdir(), "corten-docker-rebuild-"));
 // What the root's .dockerignore leaves out anyway, and what is large and never in a context.
 const skip = new Set([".git", "node_modules", "target", "tmp", "results"]);
 
-const usec = (/** @type {string} */ name) => {
-  const stat = must(["exec", `buildx_buildkit_${name}0`, "cat", "/sys/fs/cgroup/cpu.stat"]);
+/** @typedef {import("./docker-rebuild-builder.mjs").Docker} Docker
+ * @typedef {{name: string, id: string, verify: () => void}} Builder */
+
+/** @param {(builder: Builder, docker: Docker) => void} work */
+const rebuildWith = (work) => {
+  const config = mkdtempSync(join(scratch, "buildx-"));
+  try {
+    const env = { ...process.env, BUILDX_CONFIG: config };
+    const docker = (/** @type {string[]} */ args, timeout = 10 * minute) => {
+      const { stdout, stderr } = runRebuildCommand("docker", args, timeout, env);
+      // Keep both streams of plain build progress, but parse only stdout from Engine queries.
+      return args[0] === "buildx" && args[1] === "build" ? stdout + stderr : stdout;
+    };
+    withRebuildBuilder(docker, cores, memoryCap, (builder) => work(builder, docker));
+  } finally {
+    rmSync(config, { recursive: true, force: true });
+  }
+};
+
+/** @param {Docker} docker @param {string} id */
+const usec = (docker, id) => {
+  const stat = docker(["exec", id, "cat", "/sys/fs/cgroup/cpu.stat"]);
   const m = /^usage_usec (\d+)$/m.exec(stat);
   if (!m) throw new Error(`no usage_usec in the builder's cpu.stat: ${stat}`);
   return Number(m[1]);
 };
-/** One measured build of `dockerfile` in `context` on `name`, with extra buildx arguments. */
-const build = (/** @type {string} */ name, /** @type {string} */ context, /** @type {string} */ dockerfile, /** @type {string[]} */ extra, /** @type {boolean} */ mustRun) => {
-  const c = usec(name);
+/** One measured build of `dockerfile` in `context`, with extra buildx arguments.
+ * @param {Builder} builder @param {Docker} must @param {string} context @param {string} dockerfile
+ * @param {string[]} extra @param {boolean} mustRun */
+const build = ({ name, id, verify }, must, context, dockerfile, extra, mustRun) => {
+  verify();
+  const c = usec(must, id);
   const s = Date.now();
   const output = must(["buildx", "build", "--builder", name, "--progress", "plain", "--output", "type=cacheonly", "-f", dockerfile, ...extra, context], rebuildTimeoutMs);
   const ms = Date.now() - s;
-  const cpuS = +((usec(name) - c) / 1e6).toFixed(1);
+  const cpuS = +((usec(must, id) - c) / 1e6).toFixed(1);
   const ran = ranSteps(output);
   if (mustRun && !ranARun(ran)) throw new Error(`a build after the edit ran no RUN step (it ran: ${ran.join("; ") || "nothing"})`);
   const compiled = compiledIn(output);
@@ -109,13 +128,13 @@ for (const name of apps) {
       if (original.split(from).length !== 2) throw new Error(`${name}: ${r.edit} does not have exactly one ${from}`);
       writeFileSync(editFile, original.replace(from, to));
     };
-    withRebuildBuilder(must, cores, memoryCap, (kept) => {
-      keep("cold", build(kept, context, dockerfile, ["--cache-to", `type=local,dest=${cache},mode=max`], false));
+    rebuildWith((kept, docker) => {
+      keep("cold", build(kept, docker, context, dockerfile, ["--cache-to", `type=local,dest=${cache},mode=max`], false));
       console.log(name, "cold", JSON.stringify(entry.cold));
       const keptRuns = [];
       for (let i = 1; i <= runs; i += 1) {
         at(i);
-        keptRuns.push(build(kept, context, dockerfile, [], true));
+        keptRuns.push(build(kept, docker, context, dockerfile, [], true));
         console.log(name, `kept ${i}`, JSON.stringify(keptRuns.at(-1)));
         keep("kept", summary(keptRuns));
       }
@@ -123,8 +142,8 @@ for (const name of apps) {
     const importedRuns = [];
     for (let i = 1; i <= runs; i += 1) {
       at(runs + i);
-      withRebuildBuilder(must, cores, memoryCap, (fresh) => {
-        importedRuns.push(build(fresh, context, dockerfile, ["--cache-from", `type=local,src=${cache}`], true));
+      rebuildWith((fresh, docker) => {
+        importedRuns.push(build(fresh, docker, context, dockerfile, ["--cache-from", `type=local,src=${cache}`], true));
         console.log(name, `imported ${i}`, JSON.stringify(importedRuns.at(-1)));
         keep("imported", summary(importedRuns));
       });
