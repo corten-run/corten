@@ -1682,7 +1682,9 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
 
 /** A nav link the runtime keeps `aria-current` on (`Req::nav`). */
 const NAV = "a[href][data-nav]";
-const CURRENT_NAV = `${NAV}[aria-current="page"]`;
+// A value selector can read the wrong attribute when two namespaces use the same local name.
+const MARKED_NAV = `${NAV}[aria-current]`;
+const ARIA_CURRENT = "aria-current";
 const PAGE_MARK = ' aria-current="page"';
 const HTML_NS = "http://www.w3.org/1999/xhtml";
 // The serializer can omit descendants of these elements, even when a patch inserted them.
@@ -1690,6 +1692,10 @@ const OMITTED_CHILDREN = "template,area,base,basefont,bgsound,br,col,embed,frame
 
 /** @param {string | null} ns */
 const navNamespace = (ns) => ns === HTML_NS || ns === "http://www.w3.org/2000/svg";
+
+/** @param {Element} link */
+const navPageMark = (link) => navNamespace(link.namespaceURI) &&
+  elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT) === "page";
 
 /**
  * An element's markup as the server drew it, comparable between this document and a page parsed
@@ -1713,19 +1719,19 @@ function withoutNavMark(el) {
   const first = html.indexOf(PAGE_MARK);
   if (first < 0 || !html.includes(' data-nav="')) return html;
   if (html.indexOf(PAGE_MARK, first + PAGE_MARK.length) === -1) {
-    const link = queryOne(el, CURRENT_NAV) ?? (matchesOf(el, CURRENT_NAV) ? el : null);
+    const link = queryOne(el, MARKED_NAV) ?? (matchesOf(el, MARKED_NAV) ? el : null);
     if (!link) return html;
     // A serialized enrolled link accounts for the only occurrence; no second serialization needed.
-    if (navNamespace(link.namespaceURI) && (link === el || !closestOf(link, OMITTED_CHILDREN))) {
+    if (navPageMark(link) && (link === el || !closestOf(link, OMITTED_CHILDREN))) {
       return html.slice(0, first) + html.slice(first + PAGE_MARK.length);
     }
   }
   // Each serialized enrolled link contributes one occurrence. More occurrences than links
   // mean there is a mark or text to keep, and the string alone cannot say which.
   const advance = (/** @type {number} */ at) => html.indexOf(PAGE_MARK, at + PAGE_MARK.length);
-  let next = matchesOf(el, CURRENT_NAV) && navNamespace(el.namespaceURI) ? advance(first) : first;
-  for (const link of queryAll(el, CURRENT_NAV)) {
-    if (!navNamespace(link.namespaceURI)) continue;
+  let next = matchesOf(el, MARKED_NAV) && navPageMark(el) ? advance(first) : first;
+  for (const link of queryAll(el, MARKED_NAV)) {
+    if (!navPageMark(link)) continue;
     if (next < 0 || closestOf(link, OMITTED_CHILDREN)) return withoutAmbiguousNavMark(el);
     next = advance(next);
   }
@@ -1736,8 +1742,8 @@ function withoutNavMark(el) {
 function withoutAmbiguousNavMark(el) {
   // A form named "implementation" can shadow the live document's getter.
   const copy = (comparisonDocument ??= Reflect.get(Document.prototype, "implementation", document).createHTMLDocument()).importNode(el, true);
-  if (matchesOf(copy, CURRENT_NAV) && navNamespace(copy.namespaceURI)) elementOwn.removeAttributeNS.call(copy, null, "aria-current");
-  for (const link of queryAll(copy, CURRENT_NAV)) if (navNamespace(link.namespaceURI)) elementOwn.removeAttributeNS.call(link, null, "aria-current");
+  if (matchesOf(copy, MARKED_NAV) && navPageMark(copy)) elementOwn.removeAttributeNS.call(copy, null, ARIA_CURRENT);
+  for (const link of queryAll(copy, MARKED_NAV)) if (navPageMark(link)) elementOwn.removeAttributeNS.call(link, null, ARIA_CURRENT);
   return outerOf(copy);
 }
 /**
@@ -2288,12 +2294,13 @@ function markCurrent(kept = []) {
   /** Each link to bring into view, and the rows to leave as they are for it. @type {[Element, Element[]][]} */
   const made = [];
   for (const [link, group, depth] of links) {
+    const current = elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT);
     if (depth >= 0 && depth === deepest.get(group)) {
-      if (link.getAttribute("aria-current") !== "page") {
-        link.setAttribute("aria-current", "page");
+      if (current !== "page") {
+        elementOwn.setAttributeNS.call(link, null, ARIA_CURRENT, "page");
         made.push([link, []]);
       } else if (!seenNav.has(link)) made.push([link, kept]);
-    } else if (link.hasAttribute("aria-current")) link.removeAttribute("aria-current");
+    } else if (current !== null) elementOwn.removeAttributeNS.call(link, null, ARIA_CURRENT);
     seenNav.add(link);
   }
   // In the next frame, once the page is laid out.

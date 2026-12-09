@@ -45,20 +45,22 @@ export async function svgNavigation(browser, report = check, bundle) {
           </main><script src="/namespace.js"></script>` });
       if (path === "/namespace.js") return route.fulfill({ contentType: "text/javascript", body: `
         const ns = "urn:test:nav", name = "aria-current";
-        window.navNamespaceCopies = {};
+        window.navNamespaceReads = {};
         for (const link of document.querySelectorAll("a[data-nav]")) {
+          if (location.search === "?other") link.setAttribute("href", "/home");
           link.setAttributeNS(ns, name, "step");
-          link.setAttributeNS(null, name, "page");
-          window.navNamespaceCopies[link.id] = { eligible: link.matches('[aria-current="page"]'), reads: [] };
+          if (location.search !== "?unmarked") link.setAttributeNS(null, name, "page");
+          window.navNamespaceReads[link.id] = [];
         }
         const outer = Object.getOwnPropertyDescriptor(Element.prototype, "outerHTML");
         Object.defineProperty(Element.prototype, "outerHTML", { ...outer, get() {
+          const html = outer.get.call(this);
           if (this.id === "html-mark" || this.id === "svg-region") {
             const link = this.id === "html-mark" ? this : this.querySelector("a");
-            window.navNamespaceCopies[link.id].reads.push({ copy: this.ownerDocument !== document,
+            window.navNamespaceReads[link.id].push({ copy: this.ownerDocument !== document, html,
               attrs: [link.getAttributeNS(ns, name), link.getAttributeNS(null, name)] });
           }
-          return outer.get.call(this);
+          return html;
         } });` });
       if (path === "/favicon.ico") return route.fulfill({ status: 204 });
       if (path === "/adopt") return route.fulfill({ contentType: "text/html", headers: csp,
@@ -225,16 +227,31 @@ export async function svgNavigation(browser, report = check, bundle) {
         seen.invalid === 0 && !errors.length, JSON.stringify({ seen, errors }));
     }
     errors.length = 0;
+    const readNamespace = () => page.evaluate(() => {
+      const reads = /** @type {Record<string, { copy: boolean, html: string, attrs: (string | null)[] }[]>} */ (
+        /** @type {any} */ (window).navNamespaceReads);
+      return Object.fromEntries(Object.entries(reads).map(([id, list]) => {
+        const link = document.getElementById(id);
+        return [id, { reads: list, afterRanking: [link?.getAttributeNS("urn:test:nav", "aria-current"),
+          link?.getAttributeNS(null, "aria-current")] }];
+      }));
+    });
     await page.goto(`${origin}/namespace`);
-    const copies = await page.evaluate(() => /** @type {any} */ (window).navNamespaceCopies);
+    const marked = await readNamespace();
+    await page.goto(`${origin}/namespace?unmarked`);
+    const unmarked = await readNamespace();
+    await page.goto(`${origin}/namespace?other`);
+    const other = await readNamespace();
     for (const kind of ["html", "svg"]) {
-      const { eligible, reads } = copies[`${kind}-mark`];
-      const copiesOnly = reads.filter((/** @type {{ copy: boolean }} */ read) => read.copy);
-      // An engine that does not match the unqualified selector with duplicate local names leaves both marks in the comparison.
-      report(`retained ${kind} nav comparison preserves namespaced marks`,
-        reads[0]?.copy === false && JSON.stringify(reads[0].attrs) === '["step","page"]' &&
-        JSON.stringify(copiesOnly.map((/** @type {{ attrs: unknown }} */ read) => read.attrs)) === (eligible ? '[["step",null]]' : '[]') &&
-        !errors.length, JSON.stringify({ eligible, reads, errors }));
+      const withMark = marked[`${kind}-mark`], withoutMark = unmarked[`${kind}-mark`];
+      const stripped = withMark.reads.find((read) => read.copy);
+      report(`retained ${kind} nav compares equally with or without the runtime mark`,
+        withMark.reads[0]?.copy === false && JSON.stringify(withMark.reads[0].attrs) === '["step","page"]' &&
+        withoutMark.reads[0]?.copy === false && JSON.stringify(withoutMark.reads[0].attrs) === '["step",null]' &&
+        stripped?.html === withoutMark.reads[0]?.html && JSON.stringify(stripped?.attrs) === '["step",null]' &&
+        [withMark, withoutMark].every(({ afterRanking }) => JSON.stringify(afterRanking) === '["step","page"]') &&
+        JSON.stringify(other[`${kind}-mark`].afterRanking) === '["step",null]' &&
+        !errors.length, JSON.stringify({ withMark, withoutMark, other: other[`${kind}-mark`], errors }));
     }
   } finally {
     await page.context().close();
