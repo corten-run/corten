@@ -2728,7 +2728,7 @@ rules something out.
     map does not change. The private native server can instead write a buffered API answer's
     fixed policy lines directly from bytes compiled from that same slice; `Cache-Control` stays
     in the map for compression. Public routers, outer layers, access logging and `corten dev`
-    keep the ordinary path. So do a CORS scope, a request that offers a coding, any method other
+    keep the ordinary path. So do a CORS scope, a request that accepts a coding this build compresses with, any method other
     than `GET` or `POST`, any status other than `200`, an answer that read the `Caller`, drew a
     submit key or carries a cache mark, an answer whose headers before the policy is added are
     anything but none or a single `Content-Type`, and ineligible bodies. The eligibility gate is
