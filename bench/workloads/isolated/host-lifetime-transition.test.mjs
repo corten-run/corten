@@ -404,6 +404,50 @@ test("a just-started container with a canonical start time is rechecked", async 
   assert.equal(f.terminal.dockerStartupRechecks.count, 1);
 });
 
+test("a slow first capture can still recheck a fresh startup name within the sample window", async (t) => {
+  const { f, run, faults, observed } = await transition(t, { name: (read, fx, state) => {
+    if (read === 4) fx.clock = state.began + 280;
+    return renamed(read);
+  } });
+  assert.deepEqual(observed.gaps, []);
+  assert.equal(observed.participants.length, 1);
+  assert.equal(faults, 0);
+  assert.equal(run.inspections, 4);
+  assert.deepEqual(f.terminal.dockerStartupRechecks, {
+    count: 1, first: { stage: "process-name-close", code: "ERR_ASSERTION", attempts: 2 },
+  });
+});
+
+test("a rename at the end of the sample window cannot start a recheck", async (t) => {
+  const { f, run, faults, observed } = await transition(t, { startedAt: (at) => new Date(at + 40).toISOString(),
+    name: (read, fx, state) => {
+      if (read === 4) fx.clock = state.began + 1000;
+      return renamed(read);
+    } });
+  assert.deepEqual(observed.gaps, [id]);
+  assert.equal(observed.participants.length, 0);
+  assert.equal(faults, 1);
+  assert.deepEqual(f.terminal.firstDockerGap, { stage: "process-name-close", code: "ERR_ASSERTION" });
+  assert.equal(run.inspections, 2);
+});
+
+test("an executable change in a slow first capture retains its original retry budget", async (t) => {
+  const { f, run, faults, observed } = await transition(t, { name: (read, fx, state) => {
+    if (read === 3) {
+      fx.clock = state.began + 280;
+      fx.nextPid = 5000;
+    }
+    return read <= 3 ? "docker-entrypoi" : "node";
+  } });
+  assert.deepEqual(observed.gaps, [id]);
+  assert.equal(observed.participants.length, 0);
+  assert.equal(faults, 1);
+  assert.deepEqual(f.terminal.firstDockerGap, {
+    stage: "kernel-census", operation: "executable-recheck-inode", code: "ERR_ASSERTION",
+  });
+  assert.equal(run.inspections, 2);
+});
+
 test("an impossible calendar start time is not startup evidence", async (t) => {
   // Date.parse reads 2026-02-29 as March 1, 100 ms before this wall clock.
   const { f, run, faults, observed } = await transition(t, nearMarch("2026-02-29T00:00:00.000Z"));
@@ -416,17 +460,17 @@ test("an impossible calendar start time is not startup evidence", async (t) => {
 
 test("a retry pause that wakes past the budget starts no new attempt", async (t) => {
   const { f, run, faults, observed } = await transition(t, { name: (read, fx, state) => {
-    if (read === 4) { // The first attempt's closing read fails 249 ms into the capture.
+    if (read === 4) { // The first attempt closes at 249 ms; retry may start until 499 ms.
       fx.clock = state.began + 249;
-      Atomics.wait.mock.mockImplementationOnce((_array, _index, _value, ms) => { fx.clock += ms + 1; return "timed-out"; });
+      Atomics.wait.mock.mockImplementationOnce((_array, _index, _value, ms) => { fx.clock += ms + 250; return "timed-out"; });
     }
     return renamed(read);
   } });
-  assert.equal(f.clock - run.began >= 251, true);
+  assert.equal(f.clock - run.began >= 500, true);
   assert.deepEqual(observed.gaps, [id]); assert.equal(observed.participants.length, 0);
   assert.equal(faults, 1);
   assert.deepEqual(f.terminal.firstDockerGap, { stage: "process-name-close", code: "ERR_ASSERTION" });
-  assert.equal(run.inspections, 2, "created, then one running open; no attempt starts at 251 ms");
+  assert.equal(run.inspections, 2, "created, then one running open; no attempt starts at 500 ms");
   assert.equal(Object.hasOwn(f.terminal, "dockerStartupRechecks"), false);
 });
 
@@ -443,10 +487,10 @@ test("a rejected retry pins no executable for its replacement process", async (t
 
 const once = { noRetry: true };
 for (const [label, mode, expected] of [
-  // Each attempt costs one 10 ms inspection and a 1 ms pause: the 23rd starts
-  // at 242 ms and fails at 252 ms, so no 24th starts.
+  // Each attempt costs one 10 ms inspection and a 1 ms pause: the 24th starts
+  // at 253 ms and fails at 263 ms, after the 260 ms retry cutoff.
   ["a container that never settles stays a bounded gap",
-    { attempts: 23, name: (read) => "n" + Math.floor(read / 4) }, { stage: "process-name-close", code: "ERR_ASSERTION" }],
+    { attempts: 24, name: (read) => "n" + Math.floor(read / 4) }, { stage: "process-name-close", code: "ERR_ASSERTION" }],
   ["a retried PID that differs is a gap",
     { attempts: 2, name: renamed, retry: (run) => { run.pid = 5001; } }, { stage: "startup-recheck", code: "ERR_ASSERTION" }],
   ["a reused PID with a new start time is a gap",
