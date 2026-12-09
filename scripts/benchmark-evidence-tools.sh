@@ -25,8 +25,8 @@ canonical_base() {
 }
 
 recipe_hashes() {
-  sha256sum -- "$recipe" scripts/benchmark-evidence-apt.sh scripts/benchmark-evidence-git.sh \
-    scripts/benchmark-evidence-tools.sh package-lock.json .dockerignore
+  sha256sum -- "$recipe" "$recipe.dockerignore" bench/fullstack/apps/aspnet-aot/apt-update.sh \
+    scripts/benchmark-evidence-git.sh scripts/benchmark-evidence-tools.sh package-lock.json
 }
 
 input_key() {
