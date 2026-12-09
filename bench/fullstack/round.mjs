@@ -565,6 +565,83 @@ export const takeLaunch = (lock, token) => [
   "fi",
 ].join("\n");
 
+const resumeLogMarker = "--- corten-bench standalone resume ---";
+const resumeLogBoundary = `\n${resumeLogMarker}\n`;
+
+/** Fence the old log before enabling a resumed unit, which may first start at boot. */
+export const fenceResumeLog = (/** @type {string} */ lock, /** @type {string} */ token, /** @type {string} */ log) => [
+  "{",
+  ownsLaunch(lock, token),
+  `(printf %s ${quote(resumeLogBoundary)} >> ${quote(log)} && sync -d -- ${quote(log)}) || { echo "could not save the resume log boundary; the unit is not enabled" >&2; exit 4; }`,
+  ownsLaunch(lock, token),
+  "}",
+].join("\n");
+
+export const logPreviewRows = 32;
+/** Runs on the standalone host. It must not close over anything in this module. */
+async function reportRoundLog(/** @type {string} */ marker, /** @type {number} */ limit) {
+  const { createHash } = await import("node:crypto");
+  const { StringDecoder } = await import("node:string_decoder");
+  const hash = createHash("sha256");
+  const decoder = new StringDecoder("utf8");
+  const preview = /** @type {string[]} */ ([]);
+  let done = false, failed = false, rows = 0, first = true;
+  const width = 512, overlap = "round failed".length - 1;
+  let prefix = "", suffix = "", oversized = false, lineDone = false, lineFailed = false;
+  const piece = (/** @type {string} */ raw) => {
+    const text = raw.replaceAll("\r", "");
+    const room = width - prefix.length;
+    oversized ||= text.length > room;
+    prefix += text.slice(0, room);
+    const scan = suffix + text;
+    lineDone ||= scan.includes("all done");
+    lineFailed ||= scan.includes("round failed");
+    suffix = scan.slice(-overlap);
+  };
+  const line = (/** @type {boolean} */ terminated) => {
+    const boundary = !first && terminated && !oversized && prefix === marker;
+    first = false;
+    if (boundary) {
+      done = failed = false;
+      rows = 0;
+    } else {
+      done ||= lineDone;
+      failed ||= lineFailed;
+      if (lineDone || lineFailed || /^\d{4}-|step failed|step \S+ skipped|browser suite|^\|/.test(prefix)) {
+        preview[rows++ % limit] = prefix;
+      }
+    }
+    prefix = suffix = "";
+    oversized = lineDone = lineFailed = false;
+  };
+  const scanChunk = (/** @type {string} */ text) => {
+    let start = 0, end;
+    while ((end = text.indexOf("\n", start)) !== -1) {
+      piece(text.slice(start, end));
+      line(true);
+      start = end + 1;
+    }
+    piece(text.slice(start));
+  };
+  for await (const bytes of process.stdin) {
+    hash.update(bytes);
+    scanChunk(decoder.write(bytes));
+  }
+  scanChunk(decoder.end());
+  line(false);
+  for (let i = Math.max(0, rows - limit); i < rows; i++) console.log(preview[i % limit]);
+  console.log(`log complete ${+done} ${+failed} ${rows} ${hash.digest("hex")}`);
+}
+
+/** Read on the host, returning only a bounded display preview and the tail segment's verdict. */
+export const summarizeRoundLog = (/** @type {string} */ log) => {
+  // A lost read may already have yielded an old finish. Do not print the summary unless
+  // both the reader and the filter succeed. The intact log is transferred in the archive.
+  const source = `await (${reportRoundLog.toString()})(${JSON.stringify(resumeLogMarker)}, ${logPreviewRows})`;
+  const command = `cat ${quote(log)} 2>/dev/null | node --input-type=module -e ${quote(source)} 2>/dev/null`;
+  return `if report=$(bash -o pipefail -c ${quote(command)}); then printf '%s\\n' "$report"; else echo 'log unreadable'; fi`;
+};
+
 /**
  * Starts the round's unit once the launch still holds its lock (ownsLaunch, exit 4 and nothing
  * started otherwise), and fails (exit 1) unless `systemctl start` succeeded and the unit is then

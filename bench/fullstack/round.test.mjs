@@ -14,8 +14,7 @@ import { admitCount, beginCount, checkCountCollection, countFinish, countIdentit
 import "./round-count-checks.mjs";
 import { maxPasses } from "./passes.mjs";
 import { roundsIn } from "./trend.mjs";
-import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countProgressSnapshot, countRestartError, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, roundOutputTarArgs, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
-import { launchGuard } from "./round.mjs";
+import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countProgressSnapshot, countRestartError, fenceResumeLog, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchGuard, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, roundOutputTarArgs, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 test("a new round starts at its first step, or at from", () => {
   assert.deepEqual(resumeAt(""), { ended: null, skip: null, app: null, next: "cold-start", boots: 0, built: [] });
@@ -369,6 +368,7 @@ const fakeSystemctl = [
   '      ControlGroup) [ -z "$FAKE_CG_FAIL" ] || exit 1; echo "${FAKE_CG-}" ;;',
   "    esac ;;",
   '  disable) exit "${FAKE_DISABLE_RC:-0}" ;;',
+  '  enable) if [ -n "$FAKE_LOG_AT_ENABLE" ]; then cp "$FAKE_REMOTE/bench/bench/fullstack/results-r1.log" "$FAKE_LOG_AT_ENABLE"; fi ;;',
   '  stop) exit "${FAKE_STOP_RC:-0}" ;;',
   '  start) [ -z "$FAKE_STARTED" ] || : > "$FAKE_STARTED"; [ -z "$FAKE_START_DONE" ] || echo "all done" >> "$FAKE_START_DONE"; exit "${FAKE_START_RC:-0}" ;;',
   '  is-active) exit "${FAKE_ACTIVE_RC:-0}" ;;',
@@ -787,11 +787,39 @@ test("startUnit says its start settled only when systemctl start succeeded, and 
     const lock = join(root, "launch.lock");
     symlinkSync("launch-a", lock);
     const log = join(root, "systemctl.log");
-    const run = (/** @type {Record<string, string>} */ fake, token = "launch-a") => {
+    const run = (/** @type {Record<string, string>} */ fake, token = "launch-a", /** @type {string | undefined} */ resumeLog = undefined) => {
       rmSync(log, { force: true });
-      const r = spawnSync("bash", ["-c", startUnit(lock, token, "corten-bench-r1")], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_SYSTEMCTL_LOG: log, ...fake } });
+      const script = [
+        ...(resumeLog ? [fenceResumeLog(lock, token, resumeLog), "systemctl enable --quiet corten-bench-r1"] : []),
+        startUnit(lock, token, "corten-bench-r1"),
+      ].join("\n");
+      const r = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_SYSTEMCTL_LOG: log, ...fake } });
       return { ...r, settled: startSettled(r.stdout), calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] };
     };
+    const resume = join(root, "old log with spaces");
+    writeFileSync(resume, "all done\n");
+    const unowned = run({}, "different-launch", resume);
+    assert.equal(unowned.status, 4);
+    assert.deepEqual(unowned.calls, []);
+    assert.equal(readFileSync(resume, "utf8"), "all done\n");
+    const unwritable = run({}, "launch-a", root);
+    assert.equal(unwritable.status, 4);
+    assert.equal(unwritable.settled, false);
+    assert.deepEqual(unwritable.calls, []);
+    writeFileSync(join(bin, "sync"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const unsynced = run({}, "launch-a", resume);
+    assert.equal(unsynced.status, 4);
+    assert.equal(unsynced.settled, false);
+    assert.deepEqual(unsynced.calls, []);
+    assert.equal(readFileSync(resume, "utf8"), "all done\n\n--- corten-bench standalone resume ---\n");
+    writeFileSync(join(bin, "sync"), '#!/bin/sh\nrm -- "$FAKE_LAUNCH_LOCK" && ln -s replacement "$FAKE_LAUNCH_LOCK"\n');
+    const replaced = run({ FAKE_LAUNCH_LOCK: lock }, "launch-a", resume);
+    assert.equal(replaced.status, 4);
+    assert.equal(replaced.settled, false);
+    assert.deepEqual(replaced.calls, []);
+    assert.equal(readlinkSync(lock), "replacement");
+    rmSync(lock);
+    symlinkSync("launch-a", lock);
     // A start that succeeded has settled; the manager is asked only whether the unit is active.
     const ok = run({});
     assert.equal(ok.status, 0, ok.stderr);
@@ -941,15 +969,20 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       // answer, as from a droplet that stopped answering; other calls go through.
       'case "$last" in */proc/uptime*) if [ -n "$FAKE_DROP_WATCH" ]; then if [ -n "$FAKE_PEER_WATCH" ]; then ln -s "$FAKE_PEER_WATCH" "$FAKE_REMOTE/lock/launch.lock" 2>/dev/null || :; fi; echo "ssh: connect to host 203.0.113.9 port 22: Connection timed out" >&2; exit 255; fi ;; esac',
       'script=$(printf "%s" "$script" | sed "s#/proc/uptime#$FAKE_REMOTE/uptime#g")',
+      'case "$last" in *"--- corten-bench standalone resume ---"*) [ -z "$FAKE_BOUNDARY_REFUSAL" ] || exit "$FAKE_BOUNDARY_REFUSAL" ;; esac',
+      'if [ -n "$FAKE_PARTIAL_LOG" ]; then script="$(printf "%s\\n%s" \'cat() { case "$1" in */results-r1.log) head -n 1 "$@"; return 1 ;; esac; command cat "$@"; }; export -f cat\' "$script")"; fi',
+      'if [ -n "$FAKE_LOG_COPY_FAIL" ]; then script="$(printf "%s\\n%s" \'cp() { for last; do :; done; if [ "$last" = results/r1/run.log ]; then echo truncated > "$last"; return 1; fi; command cp "$@"; }; export -f cp\' "$script")"; fi',
       'if [ -f "$FAKE_REMOTE/progress-read-error" ]; then script="$(printf "%s\\n%s" \'tail() { command tail "$@"; return 1; }; export -f tail\' "$script")"; fi',
       'if [ -f "$FAKE_REMOTE/progress-lookup-error" ]; then script="$(printf "%s\\n%s" \'find() { if [ "$1" = -H ]; then return 1; fi; command find "$@"; }; export -f find\' "$script")"; fi',
       // FAKE_START_IN_DOWNLOAD: a download's archive step makes that file, as a start of the unit
       // that ran while the results were packed (the systemctl stand-in then reads it active).
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_START_IN_DOWNLOAD" ]; then : > "$FAKE_START_IN_DOWNLOAD"; fi ;; esac',
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_ARCHIVE_CD_FAIL" ]; then cd "$FAKE_REMOTE" || exit 1; if [ -d bench/bench/live ]; then mv bench/bench/live bench/bench/moved-live || exit 1; fi; fi ;; esac',
+      'if [ -n "$FAKE_ARCHIVE_LOG_LINK" ]; then script="$(printf "%s\\n%s" \'tar() { mv results/r1/run.log results/r1/actual.log && ln -s actual.log results/r1/run.log && command tar "$@"; }; export -f tar\' "$script")"; fi',
+      'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_ARCHIVE_LOG_REPLACE" ]; then printf "replaced log\\n" > "$FAKE_REMOTE/bench/bench/fullstack/results-r1.log"; fi ;; esac',
       'case "$last" in *"unproved() { exit 79; }"*) export FAKE_RETIREMENT=1 ;; esac',
       // FAKE_DROP: a step whose script holds that text runs there, and then every reply is lost.
-      'if [ -n "$FAKE_DROP" ]; then case "$last" in *"$FAKE_DROP"*) bash -c "$script" >/dev/null 2>&1; echo "Connection to 203.0.113.9 closed by remote host." >&2; exit 255 ;; esac; fi',
+      'if [ -n "$FAKE_DROP" ]; then case "$last" in *"$FAKE_DROP"*) bash -c "$script" >/dev/null 2>&1; rc="${FAKE_DROP_STATUS:-255}"; if [ "$rc" = 255 ]; then echo "Connection to 203.0.113.9 closed by remote host." >&2; fi; exit "$rc" ;; esac; fi',
       'p="$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; if [ -n "$FAKE_RESTORE_FINISH" ] && grep -qx "t finished $FAKE_PROGRESS_AFTER_COPY" "$p"; then case "$last" in *"tail -n 1 -- "*) bash -c "$script"; rc=$?; printf "t finished %s\\n" "$FAKE_RESTORE_FINISH" > "$p"; exit "$rc" ;; esac; fi',
       'exec bash -c "$script"',
       "",
@@ -1180,7 +1213,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
         const upload = readFileSync(join(remote, "bench", "src.tgz"));
         assert.equal(stamp, createHash("sha256").update(upload).digest("hex") + "\n");
       }
-      assert.equal(readFileSync(remoteLog, "utf8"), extra.length ? "the droplet's own log\n" : "", label(extra));
+      assert.equal(readFileSync(remoteLog, "utf8"), extra.length ? "the droplet's own log\n\n--- corten-bench standalone resume ---\n" : "", label(extra));
       assert.equal(target(), null, label(extra));
       assert.ok(!existsSync(`${lock}.cleared`), label(extra));
       // Every step after the custody check that changes the droplet checks the lock first.
@@ -1873,6 +1906,163 @@ syncBuiltinESMExports();`;
     assert.match(keptMarker.stdout, /succeeded, but whether the unit was then active could not be confirmed/);
     assert.ok(!keptMarker.downloaded, "a watch that read the unit active downloaded results");
     assert.ok(!keptMarker.deleted, "a watch that read the unit active deleted the droplet");
+    await t.test("a failed existing-host resume before the boundary retains custody", () => {
+      const failures = /** @type {Record<string, string>[]} */ ([{ FAKE_BOUNDARY_REFUSAL: "4" }, { FAKE_BOUNDARY_REFUSAL: "75" }, { FAKE_DOCKER_RC: "1" }]);
+      for (const fake of failures) {
+        const resumed = launch({ progress: unfinished(other), log: done, extra: ["--from", "count"], fast: true, fake });
+        assert.notEqual(resumed.status, 0);
+        assert.ok(!resumed.started && !resumed.downloaded && !resumed.deleted);
+        assert.equal(readFileSync(remoteLog, "utf8"), done, JSON.stringify(fake));
+        const reservation = target();
+        assert.ok(reservation, `the existing resume reservation was released: ${JSON.stringify(fake)}`);
+        assert.doesNotMatch(resumed.stdout, /collect it with/);
+        const collected = launch({ held: reservation, log: done, collect: true, fast: true });
+        assert.ok(!collected.downloaded && !collected.deleted);
+        assert.equal(target(), reservation);
+      }
+    });
+    await t.test("a partial old log cannot classify the current resume as finished", () => {
+      const previous = `${done}\n--- corten-bench standalone resume ---\n`;
+      const collected = launch({ collect: true, log: previous, fast: true, fake: { FAKE_PARTIAL_LOG: "1" } });
+      assert.equal(collected.status, 3, collected.stdout + collected.stderr);
+      assert.match(collected.stdout, /could not read the complete log/);
+      assert.doesNotMatch(collected.stdout, /downloading/);
+      assert.ok(!collected.downloaded && !collected.deleted);
+    });
+    await t.test("a failed Fullstack archive log copy is not transferred or retired", () => {
+      const collected = launch({ collect: true, log: done, fast: true, fake: { FAKE_LOG_COPY_FAIL: "1" } });
+      assert.notEqual(collected.status, 0, collected.stdout + collected.stderr);
+      assert.match(collected.stdout, /downloading the results/);
+      assert.ok(collected.calls.some((c) => c.includes("tar -czf /tmp/results.tgz")), "archive preparation was not attempted");
+      assert.equal(readFileSync(join(dirname(remoteProgress), "results", "r1", "run.log"), "utf8"), "truncated\n");
+      assert.ok(!existsSync(join(remote, "results.tgz")), "a failed log copy produced an archive");
+      assert.ok(!collected.calls.some((c) => c.startsWith("scp ")), "a failed archive was transferred");
+      assert.ok(!collected.deleted, collected.stdout);
+      assert.equal(readFileSync(remoteLog, "utf8"), done);
+    });
+    await t.test("a directory at the Fullstack log destination cannot stand in for the log", () => {
+      const { argv, options } = prepare({ collect: true, log: done, fast: true });
+      const logDir = join(dirname(remoteProgress), "results", "r1", "run.log");
+      mkdirSync(logDir, { recursive: true });
+      writeFileSync(join(logDir, "keep"), "existing results");
+      const collected = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.match(collected.stdout, /downloading the results/);
+      assert.notEqual(collected.status, 0, collected.stdout + collected.stderr);
+      assert.ok(!collected.deleted, collected.stdout);
+      assert.ok(!collected.calls.some((c) => c.startsWith("scp ")), collected.stdout);
+      assert.equal(readFileSync(join(logDir, "keep"), "utf8"), "existing results");
+      assert.equal(readFileSync(remoteLog, "utf8"), done);
+    });
+    await t.test("a symlink inside the transferred Fullstack archive cannot stand in for the log", () => {
+      const collected = launch({ collect: true, log: done, fast: true, fake: { FAKE_ARCHIVE_LOG_LINK: "1" } });
+      assert.notEqual(collected.status, 0, collected.stdout + collected.stderr);
+      assert.match(collected.stderr, /Fullstack archive does not contain a regular run.log/);
+      assert.ok(collected.calls.some((c) => c.startsWith("scp ")), collected.stdout);
+      assert.ok(!collected.deleted, collected.stdout);
+      assert.equal(readFileSync(remoteLog, "utf8"), done);
+    });
+    await t.test("the Fullstack archive must contain the same log the watch read", () => {
+      const { argv, options } = prepare({ collect: true, log: done, fast: true, fake: { FAKE_ARCHIVE_LOG_REPLACE: "1" } });
+      const remoteResult = join(dirname(remoteProgress), "results", "r1");
+      const id = beginCount(remoteResult);
+      const file = join(root, "fresh.json");
+      writeFileSync(file, JSON.stringify({ "corten/json": countRows(1000) }));
+      admitCount(remoteResult, id, file, ["corten/json"], 3);
+      writeFileSync(join(remoteResult, "summary.json"), JSON.stringify({
+        countAdmission: countIdentity(readCount(remoteResult)),
+        instructions: { "corten/json": { user: 1000, kernel: 1000, kernelLoad: "second", runs: 3, failed: 0 } },
+      }));
+      writeFileSync(remoteProgress, `t boot ${id}\nt finished ${id}\n`);
+      assert.equal(checkCountCollection(remoteResult, id)?.id, id);
+      const collected = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.match(collected.stdout, /downloading the results/);
+      assert.ok(collected.calls.some((c) => c.startsWith("scp ")), collected.stdout);
+      assert.equal(readFileSync(remoteLog, "utf8"), "replaced log\n");
+      assert.ok(!collected.deleted, collected.stdout);
+      assert.match(collected.stderr, /archived Fullstack log differs from the watch/);
+      assert.match(collected.stdout + collected.stderr, /archive kept at/);
+      assert.ok(!existsSync(join(fullstack, "results", "r1")), "the count was published despite the changed log");
+    });
+    await t.test("a large Fullstack resume log is classified at its last boundary and archived whole", () => {
+      const body = "2026-11-27T00:10:00Z " + "x".repeat(1400) + "\n";
+      const oldLine = "x".repeat(2 * 1024 * 1024) + " round failed\n";
+      const latePreviewMarker = "outside the preview " + "x".repeat(600) + " browser suite\n";
+      const log = `${done}${oldLine}\n--- corten-bench standalone resume ---\n${body.repeat(1024)}${latePreviewMarker}2026-11-27T00:11:00Z current progress\n`;
+      assert.ok(Buffer.byteLength(log) > 1024 * 1024);
+      const { argv, options } = prepare({ collect: true, log, fast: true });
+      argv.push("--stall", "0.00001");
+      const collected = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.equal(collected.status, 1, collected.stdout.slice(-1200) + collected.stderr);
+      assert.match(collected.stdout, /the round stopped before it finished; downloading what it has/);
+      assert.match(collected.stdout, /current progress/);
+      assert.doesNotMatch(collected.stdout, /all done|downloading the results/);
+      assert.doesNotMatch(collected.stdout, /outside the preview/);
+      assert.ok(Buffer.byteLength(collected.stdout) < 32_000, "watch output was not bounded");
+      assert.ok(collected.deleted, collected.stdout);
+      const archive = collected.stdout.match(/archive kept at ([^\n]+)/)?.[1];
+      assert.ok(archive);
+      const restored = spawnSync("tar", ["-xOzf", archive, "r1/run.log"], { encoding: "utf8", maxBuffer: 2 * Buffer.byteLength(log) });
+      assert.equal(restored.status, 0, restored.stderr);
+      assert.equal(createHash("sha256").update(restored.stdout).digest("hex"), createHash("sha256").update(log).digest("hex"));
+
+      const latestFinish = [done, "\n--- corten-bench standalone resume ---\n", "x".repeat(65531), "all done\n", body.repeat(1024)].join("");
+      const ready = prepare({ collect: true, log: latestFinish, fast: true });
+      ready.argv.push("--stall", "0.00001");
+      const finished = outcome(spawnSync(process.execPath, ready.argv, { ...ready.options, timeout: 120_000 }));
+      assert.match(finished.stdout, /downloading the results/, finished.stderr);
+      assert.doesNotMatch(finished.stdout, /the round stopped before it finished/);
+      assert.ok(finished.deleted, finished.stderr);
+    });
+    // The unit exited without printing a new completion. Retain the old log,
+    // but a marker from that log is not a finish for this start.
+    const oldLog = `${done}\n--- corten-bench standalone resume ---\n${done}`;
+    const stoppedResume = launch({ progress: unfinished(other), extra: ["--from", "count"], log: oldLog, fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive" }, create: true, detach: false, fast: true });
+    assert.ok(stoppedResume.started && stoppedResume.downloaded, stoppedResume.stdout + stoppedResume.stderr);
+    assert.match(stoppedResume.stdout, /the round stopped before it finished; downloading what it has/);
+    assert.doesNotMatch(stoppedResume.stdout, /downloading the results/);
+    const resumedLog = readFileSync(remoteLog, "utf8");
+    assert.ok(resumedLog.startsWith(oldLog));
+    const collectedResume = launch({ collect: true, progress: null, log: resumedLog, fast: true });
+    assert.ok(collectedResume.downloaded, collectedResume.stdout + collectedResume.stderr);
+    assert.match(collectedResume.stdout, /the round stopped before it finished; downloading what it has/);
+    assert.doesNotMatch(collectedResume.stdout, /downloading the results/);
+    // A reboot can start the enabled unit before the controller gets to explicit start. If
+    // that unit exits without another "all done", collect must ignore the earlier finish.
+    const atEnable = join(root, "log-at-enable");
+    const interruptedSetup = launch({ progress: unfinished(other), extra: ["--from", "count"], log: oldLog,
+      fake: { FAKE_LOG_AT_ENABLE: atEnable, FAKE_DROP: "systemctl enable --quiet corten-bench-r1" },
+      create: true, fast: true });
+    assert.notEqual(interruptedSetup.status, 0);
+    assert.ok(!interruptedSetup.started);
+    const bootLog = readFileSync(atEnable, "utf8");
+    const bootReservation = target();
+    assert.ok(bootReservation);
+    const heldBoot = launch({ collect: true, held: bootReservation, log: bootLog, fast: true });
+    assert.ok(!heldBoot.downloaded && !heldBoot.deleted, "collection must not adopt an unacknowledged resume");
+    assert.equal(target(), bootReservation);
+    const collectedBoot = launch({ collect: true, progress: null, log: bootLog, fast: true });
+    assert.ok(collectedBoot.downloaded, collectedBoot.stdout + collectedBoot.stderr);
+    assert.match(collectedBoot.stdout, /the round stopped before it finished; downloading what it has/);
+    assert.doesNotMatch(collectedBoot.stdout, /downloading the results/);
+    assert.ok(bootLog.startsWith(oldLog));
+    assert.equal(interruptedSetup.calls.filter((call) => call.includes("systemctl enable --quiet corten-bench-r1")).length, 1,
+      "a lost enable reply must not commit a second log boundary");
+    for (const status of ["124", "255"]) {
+      const ambiguousEnable = launch({ progress: unfinished(other), extra: ["--from", "count"], log: oldLog,
+        fake: { FAKE_DROP: "systemctl enable --quiet corten-bench-r1", FAKE_DROP_STATUS: status },
+        create: true, fast: true });
+      assert.notEqual(ambiguousEnable.status, 0);
+      assert.ok(!ambiguousEnable.started && !ambiguousEnable.downloaded && !ambiguousEnable.deleted,
+        `an unacknowledged enable (${status}) must retain the host without collecting or sending start`);
+      assert.ok(target(), "the launch reservation must be retained");
+      assert.equal(ambiguousEnable.calls.filter((call) => call.includes("systemctl enable --quiet corten-bench-r1")).length, 1);
+      assert.match(ambiguousEnable.stdout, /boot enable.*was not acknowledged/);
+      assert.doesNotMatch(ambiguousEnable.stdout, /collect it with/, "do not invite collection while boot enable is unresolved");
+    }
+    const finishedResume = launch({ progress: unfinished(other), extra: ["--from", "count"], log: done, fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_START_DONE: remoteLog }, create: true, detach: false, fast: true });
+    assert.ok(finishedResume.started && finishedResume.downloaded, finishedResume.stdout + finishedResume.stderr);
+    assert.match(finishedResume.stdout, /downloading the results/);
+    assert.doesNotMatch(finishedResume.stdout, /the round stopped before it finished/);
     // An ordinary launch, waited on, whose round finishes (its unit then inactive with no job
     // queued and its log all done) is still downloaded and its droplet destroyed.
     const ordinary = launch({ progress: unfinished(other), fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_START_DONE: remoteLog }, create: true, detach: false, fast: true });
@@ -1923,24 +2113,24 @@ syncBuiltinESMExports();`;
       assert.equal(r.calls.filter((c) => c.startsWith("doctl compute droplet-action power-cycle")).length, 0, "a detached launch watcher rebooted a host it no longer holds");
       assert.ok(!r.deleted && !r.downloaded);
       assert.notEqual(r.status, 0, r.stdout);
-      assert.match(r.stdout, /corten-bench-r1 on the droplet at 203\.0\.113\.9 could not be confirmed ended/);
+      assert.match(r.stdout, /collect it with/);
     });
-    // The control: the same, but the unit then reads ended: what the round has is downloaded and
-    // the droplet destroyed, as before.
-    const lostEnded = launch({ progress: unfinished(other), extra: ["--stall", "0.00001"], fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_DROP_WATCH: "1", FAKE_DOCTL_ACCOUNT: "1" }, create: true, detach: false, fast: true });
-    assert.notEqual(lostEnded.status, 0, lostEnded.stdout);
-    assert.match(lostEnded.stdout, /downloading what it has/, `${lostEnded.stdout}${lostEnded.stderr}`);
-    assert.ok(lostEnded.downloaded && lostEnded.deleted, lostEnded.calls.join("\n---\n").slice(0, 2000));
-    // The same, but a start of the unit runs during the download, after the snapshots that let it
-    // begin: the results come down, but the unit no longer reads ended after the download, so the
-    // droplet is left (the check after the download), with how to delete it.
-    const lostLate = launch({ progress: unfinished(other), extra: ["--stall", "0.00001"], fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_DROP_WATCH: "1", FAKE_DOCTL_ACCOUNT: "1", FAKE_START_IN_DOWNLOAD: join(root, "download-start") }, create: true, detach: false, fast: true });
-    assert.notEqual(lostLate.status, 0, lostLate.stdout);
-    assert.match(lostLate.stdout, /reads ended, so downloading what it has/, `${lostLate.stdout}${lostLate.stderr}`);
-    assert.ok(lostLate.downloaded, lostLate.calls.join("\n---\n").slice(0, 2000));
-    assert.ok(!lostLate.deleted, "a unit that started during the download after the watch gave up had its droplet deleted");
-    assert.match(lostLate.stdout, /corten-bench-r1 on the droplet at 203\.0\.113\.9 could not be confirmed ended after the download/);
-    assert.match(lostLate.stdout, /verify and retire that exact host separately/);
+    await t.test("an unanswered Fullstack log watch cannot retire an ended host", () => {
+      const lost = launch({ progress: unfinished(other), extra: ["--stall", "0.00001"], fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_DROP_WATCH: "1", FAKE_DOCTL_ACCOUNT: "1" }, create: true, detach: false, fast: true });
+      assert.notEqual(lost.status, 0, lost.stdout);
+      assert.ok(lost.started);
+      assert.ok(lost.calls.some((c) => c.includes("/proc/uptime")));
+      assert.ok(!lost.downloaded && !lost.deleted, lost.stdout);
+      assert.match(lost.stdout, /collect it with/);
+    });
+    // A fresh watch can read the ended unit and its complete log. A start during archive
+    // preparation still invalidates that snapshot and refuses DELETE after the transfer.
+    const restarted = launch({ progress: unfinished(other), fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_START_IN_DOWNLOAD: join(root, "download-start") }, create: true, detach: false, fast: true });
+    assert.notEqual(restarted.status, 0, restarted.stdout);
+    assert.match(restarted.stdout, /the round stopped before it finished; downloading what it has/);
+    assert.ok(restarted.downloaded && !restarted.deleted, restarted.stdout);
+    assert.match(restarted.stdout, /corten-bench-r1 on the droplet at 203\.0\.113\.9 could not be confirmed ended after the download/);
+    assert.match(restarted.stdout, /verify and retire that exact host separately/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

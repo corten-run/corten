@@ -52,8 +52,8 @@
 // marked skipped (in the build step, it goes on with the app after the one that was building).
 // A watcher that has lost contact cannot confirm exclusive custody and never power-cycles it.
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,7 +62,7 @@ import { checkCountCollection, countFinish, COUNT_OUTPUT, COUNT_RECEIPT, syncDir
 import { ARCHIVE, pack } from "./pack.mjs";
 import { live } from "../live/apps.mjs";
 import { passesOf } from "./passes.mjs";
-import { browserSuite, clearAfterCustody, collectionFence, countProgressPath, fixtureError, hostOnlyFile, hoursFor, installedStartFence, launchGuard, launchGuardPath, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { browserSuite, clearAfterCustody, collectionFence, countProgressPath, fenceResumeLog, fixtureError, hostOnlyFile, hoursFor, installedStartFence, launchGuard, launchGuardPath, launchLock, logPreviewRows, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, summarizeRoundLog, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -163,6 +163,10 @@ let deleteDispatched = false;
 // Whether the launch sent the round's unit its start and did not hear how it went (launch): the
 // round may be running, so the droplet is left as it is, neither collected from nor destroyed.
 let startUnknown = false;
+// Clearing old progress can leave only the old log until a durable boundary is saved.
+// A resumed unit can also start at boot before we send the explicit start.
+/** @type {"clearing" | "enabling" | null} */
+let resumeSetup = null;
 // Whether systemctl's start succeeded but whether the unit was then active could not be read
 // (launch): the start can no longer run, so the round is watched as a started one is, but it is
 // neither collected from nor destroyed until the watch has seen it end.
@@ -236,11 +240,21 @@ const destroy = () => {
     runTag = null;
   }
 };
-const leftRunning = () => host && console.log(`droplet ${host} is left as it is (a round there goes on by itself): collect it with node bench/fullstack/droplet.mjs ${round} --collect${suite === "fullstack" ? "" : ` --suite ${suite}`}${flag("host") ? ` --host ${host}` : ""}`);
+const leftRunning = () => {
+  if (!host) return;
+  if (resumeSetup) {
+    const reason = resumeSetup === "enabling"
+      ? `the boot enable of ${unitName} was not acknowledged; it could start on reboot`
+      : "resume preparation did not confirm a new log boundary";
+    console.log(`${reason} on the droplet at ${host}, so the droplet and launch lock ${lock} are left in place. Check the unit's enablement, status and queued jobs before any recovery. Do not collect or remove the lock while configuration or startup may still be in flight. If a new boundary for this resume cannot be confirmed, preserve the old log as diagnostic evidence only; it is not a finish for this attempt.`);
+    return;
+  }
+  console.log(`droplet ${host} is left as it is (a round there goes on by itself): collect it with node bench/fullstack/droplet.mjs ${round} --collect${suite === "fullstack" ? "" : ` --suite ${suite}`}${flag("host") ? ` --host ${host}` : ""}`);
+};
 process.on("SIGINT", () => {
   if (!mayDestroy) leftRunning();
   // A step of this launch may still be running there, so the lock stays.
-  if (lockHeld && keep) console.log(`the launch lock ${lock} on the droplet at ${host} is left: once no droplet.mjs is launching there and no standalone benchmark unit is running or queued, remove it with ssh root@${host} rm ${lock}`);
+  if (lockHeld && keep && !resumeSetup) console.log(`the launch lock ${lock} on the droplet at ${host} is left: once no droplet.mjs is launching there and no standalone benchmark unit is running or queued, remove it with ssh root@${host} rm ${lock}`);
   destroy();
   process.exit(130);
 });
@@ -316,7 +330,7 @@ const hostInfo = "(lscpu; lscpu -e; free -m; uname -r; docker --version; node --
 // No legal round name begins with a dot. A suite download never extracts over a Fullstack
 // replay directory, even if one appears after the download has started.
 const fullstackResults = ["browser", "harden"].includes(suite) ? join(here, "results", ".suites", suite) : join(here, "results");
-/** @typedef {{ snapshot: string, progress: string | null }} End */
+/** @typedef {{ snapshot: string, progress: string | null, logDigest?: string }} End */
 /** @type {End | null} */
 let watchedEnd = null;
 let lostEnd = false;
@@ -329,7 +343,12 @@ const downloadArchive = async (/** @type {string} */ remoteDir, /** @type {strin
   const prepareResult = suite === "browser"
     ? `{ [ -d results/${round} ] && [ ! -L results/${round} ] || { echo 'Browser producer round directory is absent or is not a directory' >&2; exit 4; }; }`
     : `mkdir -p results/${round}`;
-  await retry(3, () => remote(`${fence}\ncd ${remoteDir} && ${prepareResult} && (cp ${log} results/${round}/run.log 2>/dev/null || true) && (${hostInfo} || true) > results/${round}/host.txt 2>&1 && tar -czf /tmp/results.tgz -C results ${round}`, 5), lockLost);
+  const copyLog = `cp ${log} results/${round}/run.log`;
+  // Fullstack retirement needs the log itself, not an older or partial copy in the results.
+  const saveLog = suite === "fullstack"
+    ? `cp -T --remove-destination -- ${log} results/${round}/run.log`
+    : `(${copyLog} 2>/dev/null || true)`;
+  await retry(3, () => remote(`${fence}\ncd ${remoteDir} && ${prepareResult} && ${saveLog} && (${hostInfo} || true) > results/${round}/host.txt 2>&1 && tar -czf /tmp/results.tgz -C results ${round}`, 5), lockLost);
   const diagnostics = join(here, "diagnostics");
   mkdirSync(diagnostics, { recursive: true });
   const stage = mkdtempSync(join(diagnostics, `${round}-`));
@@ -347,6 +366,9 @@ const unpackDownload = (/** @type {Download} */ { archive, stage, extracted, loc
   run("tar", ["-xzf", archive, "-C", stage], { timeout: 5 * minute });
   if (!lstatSync(extracted, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error("standalone archive does not contain the round directory");
+  }
+  if (suite === "fullstack" && !lstatSync(join(extracted, "run.log"), { throwIfNoEntry: false })?.isFile()) {
+    throw new Error("Fullstack archive does not contain a regular run.log");
   }
   if (suite === "browser") {
     // Older collectors could create that directory themselves, with only run.log and host.txt.
@@ -377,6 +399,9 @@ const downloadAll = async (/** @type {string} */ label, publish = false) => {
     const id = watchedEnd && countFinish(progressLine(watchedEnd.progress));
     try {
       unpackDownload(download);
+      const hash = createHash("sha256");
+      for await (const bytes of createReadStream(join(extracted, "run.log"))) hash.update(bytes);
+      if (hash.digest("hex") !== watchedEnd?.logDigest) throw new Error("archived Fullstack log differs from the watch");
       if (!publish || !id || lstatSync(result, { throwIfNoEntry: false })) return false;
       const count = checkCountCollection(extracted, id);
       if (!count) return false;
@@ -650,6 +675,10 @@ const launch = async () => {
     // below, its log), cleared under the lock in one step with a second custody check that must read
     // as the first did and only reads, so a unit that started again since refuses (round.mjs,
     // clearAfterCustody).
+    if (from) {
+      resumeSetup = "clearing";
+      mayDestroy = false;
+    }
     await custodyStep(() => retry(3, () => remote(clearAfterCustody({ lock, token, custody: relaunchCustody(unitName, progressFile, { observe: true }), expected: String(custody.stdout ?? ""), clear: `${from ? "mkdir -p /bench" : "rm -rf /bench && mkdir -p /bench"} && rm -f ${suiteDir}/results-${round}.progress` }), 2, { quiet: true }), lockLost));
     if (tarball) {
       await retry(3, () => scp(tarball, `root@${host}:/bench/src.tgz`));
@@ -695,7 +724,7 @@ const launch = async () => {
       // Each app's phases run against a freshly started app; the step needs no load generator.
       harden: `node harden.mjs ${only ? only.join(",") : "all"} ${round} && echo all done`,
     }[suite];
-    await custodyStep(() => retry(3, () => remote(owns + "\n" + [
+    const configureRound = () => remote(owns + "\n" + [
       // This source belongs to the controller; --from must not use the resumed checkout's guard.
       write(countProgressPath, readFileSync(join(here, "count-progress.mjs"), "utf8")),
       write(launchGuardPath, launchGuard({ token })),
@@ -704,11 +733,21 @@ const launch = async () => {
       // The full comparison's calls have their own limits and its builds a budget (round.mjs: they
       // fit in hoursFor(passes) together); the unit's limit is a backstop. live and browser take about an hour.
       write(`/etc/systemd/system/${unitName}.service`, unit(unitOptions())),
-      // A new round starts a new log; one going on from a step keeps it.
-      from ? `touch ${log}` : `: > ${log}`,
+      // A resumed unit may start at boot before the explicit start call.
+      from ? fenceResumeLog(lock, token, log) : `: > ${log}`,
       "systemctl daemon-reload",
       suite === "fullstack" ? `systemctl enable --quiet ${unitName}` : "true",
-    ].join(" && "), 2), lockLost));
+    ].join(" && "), 2);
+    if (from) {
+      // Once sent, enable could have run even if this command fails or times out. Do not
+      // collect, destroy or append a second boundary on that uncertainty. Even a definite
+      // refusal can leave the old log as the only evidence after clearing progress.
+      resumeSetup = "enabling";
+      configureRound();
+      resumeSetup = null;
+    } else {
+      await custodyStep(() => retry(3, configureRound, lockLost));
+    }
     // The start runs once, under the same flock as the other steps, after the lock check (round.mjs,
     // startUnit), and says it has settled only when systemctl's start succeeded after readiness.
     // Any other return
@@ -735,15 +774,14 @@ const launch = async () => {
   } catch (e) {
     // A step that failed has ended there (a remote step's limit there is shorter than its limit
     // here), and release runs under the same flock as remote steps, after any still running. A
-    // start not acknowledged is the exception: whether the round is starting is not known, so the
-    // lock is left, as an interrupt leaves it, with how to check and remove it. A custody step
+    // An unacknowledged start or incomplete resume setup keeps the launch reservation. A custody step
     // with no answer, or no turn at the flock, is refused as one that refused there is.
-    if (!startUnknown && (lockLost(e) || lockHeldElsewhere(e) || custodyUnconfirmed !== null)) {
+    if (!startUnknown && !resumeSetup && (lockLost(e) || lockHeldElsewhere(e) || custodyUnconfirmed !== null)) {
       custodyRefused = true;
       mayDestroy = false;
     }
     if (startUnknown) console.log(`the start of ${unitName} on the droplet at ${host} was not acknowledged, so whether round ${round} is running is not known and the launch lock ${lock} is left there, as is the droplet (below). Check read-only with ssh root@${host} systemctl status ${unitName} and ssh root@${host} systemctl list-jobs, and do not run --collect until the unit is running, or no start job for it is queued and it is inactive or failed: --collect waits for the unit to read inactive or failed with no job queued for it, but a start still waiting its turn at the droplet's flock, not yet queued and can read as a stopped round. Once no droplet.mjs is launching there and no standalone benchmark unit is running or queued, remove the lock with ssh root@${host} rm ${lock}`);
-    else if (!started) {
+    else if (!started && !resumeSetup) {
       if (dropletId && !keep && !custodyRefused) {
         // The launch has not sent a start. Keep its original token through the same ended-unit,
         // peer-unit and ownership checks used by collection, including immediately before DELETE.
@@ -783,13 +821,12 @@ const find = () => {
 // that agree, each one query (round.mjs, snapshotsEnded), one taken before the log is read and one
 // after: until then nothing is collected or destroyed, whatever the log says. A state and a job
 // queue read in two queries could tear: a start that completed between them read as inactive with
-// nothing queued while the unit was active. The log's last line ("all done") only says how a round
-// that has ended ended: a line printed before the unit's process exits, or one a round resumed
-// with --from kept from an earlier run, is read while the unit is still active, and is not taken
-// as the round's end.
+// nothing queued while the unit was active. The log only says how a round ended, not whether its
+// unit is still active. A resumed full-stack round uses only the log after its latest start boundary.
 // A watch that loses contact for `stall` cannot distinguish a hung host from a transport fault
 // or confirm exclusive custody. It gives up without attempting an out-of-band reboot.
 const watch = async (/** @type {boolean} */ once) => {
+  const readLog = suite === "fullstack" ? summarizeRoundLog(log) : `cat ${log} 2>/dev/null\necho`;
   let shown = 0;
   let silentSince = /** @type {number | null} */ (null);
   let silentPolls = 0;
@@ -799,7 +836,7 @@ const watch = async (/** @type {boolean} */ once) => {
     if (poll) await sleep(minute);
     // Seconds since boot, a snapshot of the unit (its state and queued job from one query, or
     // "unreadable"), the log, and a second snapshot, last: the log is read between the two.
-    const r = ssh(`${unitSnapshot(unitName)}\nbefore=$(snap) || before=unreadable\necho "$(cut -d. -f1 /proc/uptime)"\necho "before $before"\n${suite === "fullstack" ? progressRead : ""}cat ${log} 2>/dev/null\necho\nafter=$(snap) || after=unreadable\necho "after $after"\ntrue`, { quiet: true, allowFail: true });
+    const r = ssh(`${unitSnapshot(unitName)}\nbefore=$(snap) || before=unreadable\necho "$(cut -d. -f1 /proc/uptime)"\necho "before $before"\n${suite === "fullstack" ? progressRead : ""}${readLog}\nafter=$(snap) || after=unreadable\necho "after $after"\ntrue`, { quiet: true, allowFail: true });
     if (r.status === 0) {
       silentSince = null;
       silentPolls = 0;
@@ -807,25 +844,34 @@ const watch = async (/** @type {boolean} */ once) => {
       while (all.length && all.at(-1) === "") all.pop();
       const [uptime = "", beforeLine = "", ...rest] = all;
       const afterLine = rest.pop() ?? "";
+      const report = suite === "fullstack" ? /^log complete ([01]) ([01]) (\d+) ([0-9a-f]{64})$/.exec(rest.pop() ?? "") : null;
       const progress = suite === "fullstack" ? progressRecord(rest.shift()) : null;
       const last = progressLine(progress);
       const id = countFinish(last);
       const failed = /^\S+ failed$/.test(last);
       const before = beforeLine.startsWith("before ") ? beforeLine.slice(7) : "unreadable";
       const after = afterLine.startsWith("after ") ? afterLine.slice(6) : "unreadable";
-      const text = rest.join("\n");
-      const lines = text.split("\n").filter((l) => /^\d{4}-|step failed|step \S+ skipped|all done|round failed|browser suite|^\|/.test(l));
-      for (const l of lines.slice(once ? Math.max(shown, lines.length - 8) : shown)) console.log(l);
-      shown = lines.length;
+      const rows = Number(report?.[3]);
+      const complete = report !== null && Number.isSafeInteger(rows) && rest.length === Math.min(rows, logPreviewRows);
+      const text = suite === "fullstack" ? "" : rest.join("\n");
+      const lines = suite === "fullstack" ? (complete ? rest : [])
+        : text.split("\n").filter((l) => /^\d{4}-|step failed|step \S+ skipped|all done|round failed|browser suite|^\|/.test(l));
+      const total = complete ? rows : lines.length;
+      const from = Math.max(0, lines.length - (total - shown), once ? lines.length - 8 : 0);
+      for (const l of lines.slice(from)) console.log(l);
+      if (suite !== "fullstack" || complete) shown = total;
       const unreadable = !parseSnapshot(before) || !parseSnapshot(after);
       const ended = snapshotsEnded(before, after);
-      const end = { snapshot: before.trim(), progress };
-      if (ended && !failed && (id || doneMarker.test(text))) return { state: "finished", end };
+      const end = { snapshot: before.trim(), progress, ...(complete ? { logDigest: report[4] } : {}) };
+      if (ended && suite === "fullstack" && !complete) return { state: "log-unreadable", end: null };
+      const done = suite === "fullstack" ? report?.[1] === "1" : doneMarker.test(text);
+      if (ended && !failed && (id || done)) return { state: "finished", end };
       // The unit has ended and the round did not finish. A full-stack round's droplet that
       // restarted less than five minutes ago may not have started the unit again yet, and the unit
       // may be between states, so this has to hold for three polls.
       stopped = ended && (suite !== "fullstack" || Number(uptime) > 300) ? stopped + 1 : 0;
-      if (stopped >= 3 || (stopped && (failed || /round failed/.test(text)))) return { state: "stopped", end };
+      const logFailed = suite === "fullstack" ? report?.[2] === "1" : /round failed/.test(text);
+      if (stopped >= 3 || (stopped && (failed || logFailed))) return { state: "stopped", end };
       if (once && !stopped) return { state: unreadable ? "unknown" : "running", end: null };
       if (unreadable && !unreadableSaid) console.log(`the state of ${unitName} or its queued job could not be read (${before}; ${after}): round ${round} is watched until it reads as ended`);
       unreadableSaid = unreadable;
@@ -855,7 +901,11 @@ try {
   if (suite === "fullstack" && end) watchedEnd = end;
   // The watch has seen the round end: a start whose unit was not then read as active is settled.
   if (state === "finished" || state === "stopped") startUnconfirmed = false;
-  if (state === "running" || state === "unknown") {
+  if (state === "log-unreadable") {
+    console.log(`could not read the complete log for round ${round}; nothing is downloaded or destroyed`);
+    leftRunning();
+    process.exitCode = 3;
+  } else if (state === "running" || state === "unknown") {
     console.log(state === "running" ? `round ${round} is still running` : `whether round ${round} has ended is not known: the state of ${unitName} or its job queue could not be read, so nothing is downloaded or destroyed`);
     leftRunning();
     process.exitCode = 3;
@@ -910,10 +960,10 @@ try {
     }
   }
 } catch (e) {
-  // A run that waits for its round (not --collect, which leaves the droplet for the next look) and
-  // cannot go on keeps what the round measured, then destroys the droplet as it would at the end,
-  // but only when its unit reads ended before the download and the same after it (below). If the
-  // download fails too, the droplet stays for a --collect. A start not acknowledged may have
+  // After a lost Fullstack watch, a unit-only read is not enough to collect or retire the host.
+  // For other suites a run that waits for its round and cannot go on can keep what it measured
+  // and destroy the droplet if the same unit reads ended before and after the download (below).
+  // If the download fails too, the droplet stays for a --collect. A start not acknowledged may have
   // started the round, which goes on by itself, and so may a start that succeeded whose round the
   // watch has not seen end: the droplet is left for a --collect. A launch refused for its custody
   // (another launch holds or took the lock, the round's unit could not be confirmed stopped, or its
@@ -930,7 +980,7 @@ try {
   // Only a round whose unit reads ended (inactive or failed with no job queued, in two snapshots
   // that agree) before the download and the same after it is downloaded from and destroyed: a
   // watch that lost the droplet for a while says nothing of whether the round is still running.
-  if (watching && !collect && !collectionToken && !mayDestroy && !startUnknown && !startUnconfirmed) {
+  if (suite !== "fullstack" && watching && !collect && !collectionToken && !mayDestroy && !resumeSetup && !startUnknown && !startUnconfirmed) {
     const why = String(/** @type {any} */ (e).message).split("\n")[0];
     const seen = endedNow();
     if (seen === null) console.log(`the round could not go on (${why}), and ${unitName} on the droplet at ${host} could not be confirmed ended (inactive or failed with no job queued, in two snapshots that agree): it is not ended, or could not be read, so nothing is downloaded and the droplet is left as it is${deleteHint()}`);
@@ -945,7 +995,7 @@ try {
     }
   }
   if (!mayDestroy) {
-    if (dropletId && !watching && !startUnknown && !keep) console.log(`droplet ${dropletId} was not deleted; reconcile its exact host and reservation before cleanup`);
+    if (dropletId && !watching && !resumeSetup && !startUnknown && !keep) console.log(`droplet ${dropletId} was not deleted; reconcile its exact host and reservation before cleanup`);
     else leftRunning();
   }
   throw e;

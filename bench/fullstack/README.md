@@ -1499,13 +1499,32 @@ three runs:
    diagnostics. A failed archive or transfer leaves the host for a new collect; a malformed
    Browser archive cannot authorize deletion after the other archive succeeds.
    A unit still active, changing, or whose snapshot could not
-   be read is watched on (`--collect` leaves it, exit 3). A launch or `--attach` whose watch gives
-   up (the droplet stopped answering) downloads and destroys under the same rule: when the unit
-   cannot then be confirmed ended, nothing is downloaded and the droplet is left, with how to delete
-   it. The log's `all done` only says whether a round
-   that has ended finished or stopped short: it is printed before the unit's process exits, and a
-   round going on with `--from` keeps the earlier run's log, so one read while the unit is active
-   is not the round's end, whichever run printed it. Fullstack publication also requires a
+   be read is watched on (`--collect` leaves it, exit 3). If the watch gives up because a
+   Fullstack droplet stops answering, try a fresh `--collect`: an ended-unit read alone does not
+   authorize download or deletion. The other suites can still download after a lost watch
+   when the unit is confirmed ended before and after the download. The log's `all done`
+   only says whether a round that has ended finished or stopped short.
+   A `--from` start keeps the earlier log and appends and syncs a boundary under the launch lock
+   before enabling the unit, in case it first starts on reboot. The controller does not retry
+   that configuration step after a lost reply: another boundary could hide output already written
+   by the resumed unit. From before clearing the old progress until configuration and
+   enablement are confirmed, a failure leaves the droplet and launch lock in place.
+   Before recovery, check the unit's enablement, status and queued jobs, and don't collect
+   or remove the lock while preparation, configuration or startup may still be in flight.
+   If this attempt's boundary cannot be confirmed, keep the old log as diagnostic evidence
+   rather than collecting it as the resumed attempt's result, even if the unit reads inactive.
+   The watcher, including a later `--collect`, classifies only the log after the latest
+   boundary, or the whole log for older launchers without a boundary. It scans on the host
+   without keeping a whole line in memory and returns only a bounded preview and verdict,
+   so a long retained log does not fill the SSH output buffer. The watcher checks entire
+   lines for finish or failure, but selects other preview rows from their first 512
+   characters. The archive still carries the complete log, including older attempts.
+   When the Fullstack unit has ended but its complete log cannot be read, the watcher
+   exits 3 without downloading or destroying; a partial log cannot prove a finish.
+   If the copy fails, no archive is transferred. Publication and deletion require a regular
+   `run.log` in the transferred archive whose SHA-256 matches the bytes the watcher scanned.
+   A different or missing log leaves the host in place for a fresh collect.
+   Fullstack publication also requires a
    complete progress finish naming the downloaded count receipt and a summary whose instruction
    values match the admitted rows. A plain finish is not proof of an older count. The collector
    keeps the original download under `bench/fullstack/diagnostics/`, including on refusal or
