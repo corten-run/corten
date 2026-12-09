@@ -3015,6 +3015,7 @@ pub mod cookie {
         }
 
         /// Panics on a path that does not start with `/`, or has a `;` or a control character.
+        /// A non-ASCII path is sent as its UTF-8 bytes.
         #[track_caller]
         pub fn path(mut self, path: &str) -> Self {
             assert!(path.starts_with('/') && !path.bytes().any(|b| b == b';' || b.is_ascii_control()), "invalid cookie path");
@@ -3033,7 +3034,7 @@ pub mod cookie {
             if self.secure {
                 out.push_str("; Secure");
             }
-            HeaderValue::try_from(out).expect("checked in try_new and path")
+            HeaderValue::try_from(out.into_bytes()).expect("checked in try_new and path")
         }
     }
 }

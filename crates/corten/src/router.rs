@@ -1611,6 +1611,9 @@ mod tests {
         // build: with the `types` feature, 336 bytes, as before the byte was kept, `own` at 328
         // and the byte at 329; without it (an API's `Mount` keeps no OpenAPI document), 328
         // bytes, `own` at 320 and the byte at 321.
+        // http 1.6.0 moves cold HeaderMap fields out of line, reducing each map from 72 to
+        // 48 bytes. A scope holds two maps; the scope shrinks by 48 bytes with or without
+        // `types`. Keep exact limits for both measured map layouts.
         //
         // The layout is the compiler's, so the test can fail in two ways:
         // - a scope grew, or the byte left `own`'s word, after a change to `Scope`: that makes
@@ -1619,7 +1622,13 @@ mod tests {
         //   the byte; a scope that only shrank needs the measurement lowered and nothing else;
         // - another toolchain moved the layout with no such change. Measure both profiles again
         //   and move the measurement and the version above with it.
-        const MEASURED: usize = if cfg!(feature = "types") { 336 } else { 328 };
+        const MEASURED: usize = match (std::mem::size_of::<http::HeaderMap>(), cfg!(feature = "types")) {
+            (72, true) => 336,
+            (72, false) => 328,
+            (48, true) => 288,
+            (48, false) => 280,
+            _ => panic!("measure the scope with this HeaderMap layout, as this test's comment says"),
+        };
         let size = std::mem::size_of::<crate::app::Scope>();
         let (own, beside_a_tag) = crate::app::Scope::OWN_AND_BESIDE_A_TAG;
         eprintln!("scope: {size} bytes; own at {own}; beside_a_tag at {beside_a_tag}");
