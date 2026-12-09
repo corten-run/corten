@@ -110,7 +110,7 @@ export function replayLateHomeTail(e, maxCleanupMs) {
     const journal = { ...j, boundaries: { ...j.boundaries, endedAt: sealedAt },
       events: [...prefix.filter((r, i) => original[i] !== oldClock && original[i] !== oldCensus),
         { ...clock, phase: "terminal-native-clock" }, { ...census, phase: "terminal" }] };
-    const network = reconcileNativeNetwork({ ...e, platformLifecycle: journal }, false);
+    const network = reconcileNativeNetwork({ ...e, platformLifecycle: journal }, false, maxCleanupMs);
     const workers = replayWorkerAbsence(journal), peer = replayPeerApplicability(journal, workers, network);
     need(network.outcome === "reconciled" && workers.status === "verified" && peer.status === "verified" && peer.applicability === "empty-set",
       "Late Home network/worker/peer receipts do not reconcile");
@@ -142,7 +142,8 @@ export function replayLateHomeTail(e, maxCleanupMs) {
     });
     const measured = { ...j, events: original.filter((r) => !networkEvent(r) || !ids.has(r.request)) };
     const semanticIds = new Set(rows.map((r) => r.id));
-    const prior = reconcileNativeNetwork({ ...e, platformLifecycle: measured, requestLedger: e.requestLedger.filter((r) => !semanticIds.has(r.id)) }, false);
+    const prior = reconcileNativeNetwork({ ...e, platformLifecycle: measured, requestLedger: e.requestLedger.filter((r) => !semanticIds.has(r.id)) },
+      false, maxCleanupMs);
     const originalWorkers = replayWorkerAbsence(measured);
     need(prior.outcome === "reconciled" && originalWorkers.status === "verified"
       && replayPeerApplicability(measured, originalWorkers, prior).applicability === "empty-set",

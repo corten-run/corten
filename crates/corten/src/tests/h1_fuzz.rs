@@ -1,4 +1,4 @@
-//! The differential gate for Corten's own HTTP/1.1 connection ([`App::own_http1`]): the same
+//! The differential gate for Corten's own HTTP/1.1 connection ([`crate::serve`]): the same
 //! bytes are sent to one app served by hyper's connection and by Corten's own, and what each
 //! sends back is compared (`docs/design.md#choice-own-http1`).
 //!
@@ -360,7 +360,7 @@ fn serve(own: bool, head: usize) -> tokio::sync::mpsc::UnboundedSender<DuplexStr
 /// [`serve`], for an app of a test's own.
 pub(super) fn serve_app(app: App, own: bool, head: usize) -> tokio::sync::mpsc::UnboundedSender<DuplexStream> {
     let (connect, accepted) = tokio::sync::mpsc::unbounded_channel();
-    let app = app.own_http1(own).max_request_head(head);
+    let app = app.test_connection(own).max_request_head(head);
     tokio::spawn(crate::app::run(vec![Piped(accepted)], crate::app::plain, app, std::future::pending()));
     connect
 }
@@ -6977,7 +6977,7 @@ fn what_is_sent_behind_loses_its_dates_wherever_it_begins() {
 /// as 24,576 bytes (as many as those two reads) past what it had read when the body was dropped:
 /// here the read that brought the request's head, its first, of 2,560 bytes. So where the body
 /// ends past hyper's second read, by no more than Corten's first read is long, the request
-/// behind it is answered with the switch on and not with it off; and where the requests before
+/// behind it is answered by Corten and not by the reference; and where the requests before
 /// it are longer than hyper's first read, hyper's connection has read further by the time it
 /// meets the body (each read that fills doubles the next), and keeps a connection Corten's
 /// closes. That is the one difference in what a connection with an unread body of one piece does
@@ -7417,7 +7417,7 @@ async fn an_answer_that_waits_when_shutdown_begins_is_finished_by_corten_for_a_c
             for own in [false, true] {
                 let (connect, accepted) = tokio::sync::mpsc::unbounded_channel();
                 let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-                let served = app().own_http1(own).max_request_head(32 * 1024);
+                let served = app().test_connection(own).max_request_head(32 * 1024);
                 let server = tokio::spawn(crate::app::run(vec![Piped(accepted)], crate::app::plain, served, async {
                     let _ = stopped.await;
                 }));

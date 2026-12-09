@@ -1,20 +1,5 @@
 use super::*;
 
-#[test]
-fn only_one_forces_the_own_http1_test_default() {
-    use crate::app::own_http1_test_override;
-    use std::ffi::OsStr;
-
-    assert!(!own_http1_test_override(None));
-    for value in ["", "0", "true", "01", "1 "] {
-        assert!(!own_http1_test_override(Some(OsStr::new(value))), "{value:?}");
-    }
-    assert!(own_http1_test_override(Some(OsStr::new("1"))));
-
-    let forced = std::env::var_os("CORTEN_TEST_OWN_HTTP1").as_deref() == Some(OsStr::new("1"));
-    assert_eq!(crate::app::Connections::default().own, forced);
-}
-
 #[cfg(target_os = "linux")]
 const PER_CORE_WAIT: Duration = Duration::from_secs(5);
 
@@ -107,7 +92,7 @@ async fn per_core_strict_pipelining_flushes_before_the_next_handler() {
         }
     };
     let router = App::new(Routes::from(Table::new().route("/", get(answer)))).router();
-    let connections = Connections { own: true, strict_pipelining: true, ..Connections::default() };
+    let connections = Connections { strict_pipelining: true, ..Connections::default() };
     let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
     let handles = pool.handles.clone();
     let (mut client, pipe) = tokio::io::duplex(8 * 1024);
@@ -507,9 +492,6 @@ async fn per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_retu
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(engine) = std::env::var_os("CORTEN_TEST_OWN_HTTP1") {
-            command.env("CORTEN_TEST_OWN_HTTP1", engine);
-        }
         let mut child = command.spawn().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
         let mut stderr = child.stderr.take().unwrap();
@@ -1067,9 +1049,9 @@ async fn a_connection_is_held_only_as_long_and_as_many_as_the_app_allows() {
     server.await.unwrap().unwrap();
 }
 
-/// `App::max_request_head`: a head that reaches it is answered 431 and its connection closed,
-/// without waiting for the rest of it; one within it is answered; the app can raise it, past
-/// hyper's own read buffer too.
+/// `App::max_request_head`: a head that reaches it unfinished, in a cookie here, is answered 431
+/// and its connection closed, without waiting for the rest of it; one within it is answered; the
+/// app can raise it, here past the 408 KiB at which hyper's read buffer once stopped.
 #[tokio::test]
 async fn a_request_head_is_held_only_as_large_as_the_app_allows() {
     use std::time::Duration;
@@ -1115,7 +1097,7 @@ async fn a_request_head_is_held_only_as_large_as_the_app_allows() {
 
     let (addr, stop, server) = serve(App::new(routes()).max_request_head(512 * 1024)).await;
     assert!(send(addr, 40 * 1024, true).await.ends_with("hi"), "a raised limit holds a 40 KiB head");
-    // Past hyper's own 408 KiB buffer, which would refuse it there unless raised: a head held
+    // Past 408 KiB, where hyper's read buffer once refused a head unless raised: a head held
     // unfinished at 450 KiB gets no answer until it is finished, then the page.
     let mut held = tokio::net::TcpStream::connect(addr).await.unwrap();
     let start = "GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncookie: c=";
@@ -1133,9 +1115,9 @@ async fn a_request_head_is_held_only_as_large_as_the_app_allows() {
 }
 
 /// `App::send_timeout`: a client that stops reading an answer has its connection closed once a
-/// write has waited that long, an endless stream and a body hyper takes whole included; a stream
-/// that waits between its own chunks while the client reads is not cut, and `None` holds the
-/// stalled connection, past the header timeout too.
+/// write has waited that long, for an endless stream or a body already in memory. A stream that
+/// waits between its own chunks while the client reads is not cut; `None` holds the stalled
+/// connection, past the header timeout too.
 #[tokio::test]
 async fn an_answer_waits_for_its_client_only_as_long_as_the_app_allows() {
     use crate::body::Body;
@@ -1184,8 +1166,8 @@ async fn an_answer_waits_for_its_client_only_as_long_as_the_app_allows() {
         stream.write_all(b"GET /endless HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
         stream
     };
-    // A client that reads the start of `/big`, whose body hyper takes whole, then no more: done
-    // but for its sending, which waits on the client (#1746).
+    // A client reads the start of `/big`, then stops. The body is already in memory; sending the
+    // rest waits on the client (#1746).
     let whole = |addr| async move {
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         stream.write_all(b"GET /big HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
@@ -2237,7 +2219,6 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_clos
     let timeout = Duration::from_millis(600);
     let app = App::new(Routes::new())
         .connect(tunnel)
-        .own_http1(false)
         .header_timeout(timeout)
         .send_timeout(Duration::from_millis(300))
         .max_connections(1);
@@ -2348,7 +2329,7 @@ async fn a_tunnel_answered_with(name: http::HeaderName, value: &'static str) {
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let app = App::new(Routes::new()).connect(tunnel).own_http1(false);
+    let app = App::new(Routes::new()).connect(tunnel);
     let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
         let _ = stopped.await;
     }));
@@ -3069,17 +3050,14 @@ async fn finished_work_releases_what_it_holds_when_the_handler_is_dropped() {
         }
     };
 
-    // The client leaves mid-call, closing the connection. hyper's connection reads its end and
-    // drops the handler. Corten's own cannot tell that end from a client that closed only its
-    // sending side, which is answered (RFC 9112 9.6, `docs/design.md#own-http1-half-close`), so
-    // the call runs on until the deadline, and the work still releases.
+    // The client leaves mid-call. A clean close looks like closing only the sending side,
+    // which HTTP can still answer (RFC 9112 9.6, `docs/design.md#own-http1-half-close`).
+    // The call runs until the deadline and the work still releases.
     let mut left = tokio::net::TcpStream::connect(addr).await.unwrap();
     left.write_all(b"GET /left HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     drop(left);
-    let own = crate::app::Connections::default().own;
-    let reason = if own { crate::Abort::Deadline } else { crate::Abort::Disconnected };
-    assert_eq!(wait_for("left").await, reason, "own: {own}");
+    assert_eq!(wait_for("left").await, crate::Abort::Deadline);
 
     // The deadline passes: the client gets 503 and the work still releases.
     let answer = raw_get(addr, "/late", "").await;

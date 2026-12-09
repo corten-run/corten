@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { zstdDecompressSync } from "node:zlib";
-import { cases, prefill, recorded } from "./requests.mjs";
+import { Answers, casesFor, prefill, recorded } from "./requests.mjs";
+
+const cases = casesFor(false);
 
 // Only the response observed on this exact published commit, never a fallback on a mismatch.
 const V031 = "907da923b9088fde5f433be20d61613e41d91777";
+const wireChanges = {
+  "prefill-f32": "f87898e654d979a219a98a7892468c02b29a5826",
+  "prefill-f64": "36ff37162a58ec612c5213527c94d47ec57ad6ac",
+  "options-star": "72b3003c35ac7788829633fc53b16482d49d26ab",
+  "connect-tunnel": "72b3003c35ac7788829633fc53b16482d49d26ab",
+  "connect-portless": "72b3003c35ac7788829633fc53b16482d49d26ab",
+};
 const OLD_404 = { status: 404, type: "application/problem+json", body: '{"title":"Not Found","status":404}' };
 const change = (number, title) => ({ title, url: `https://github.com/corten-run/corten/pull/${number}` });
 const targets = change(2635, "Refuse what HTTP/1.1 forbids in targets, CONNECT, chunk lines and empty lines");
@@ -37,7 +46,25 @@ const prior = new Map([
     source: targets,
   }],
 ]);
-const none = new Map();
+const nativeRemoval = change(2959, "Serve every HTTP/1 connection with Corten's own connection and drop hyper as a runtime dependency");
+const transport = new Map([
+  ["empty-leading-lines", {
+    base: "200 OK with 3 and the staged API headers", candidate: "empty 400 Bad Request before routing",
+    reason: "Corten bounds the leading empty lines before routing, so the API does not add its headers or body.", source: nativeRemoval,
+  }],
+  ["long-method-head", {
+    base: "empty 431 Request Header Fields Too Large", candidate: "empty 501 Not Implemented",
+    reason: "Corten distinguishes an unfinished method that fills the head limit from a large head.", source: nativeRemoval,
+  }],
+  ["post-long-many-fields", {
+    base: "kept POST 200 with 23, then empty 431", candidate: "same POST answer, then empty 501",
+    reason: "Corten classifies the over-limit method before the fields beyond the head limit.", source: nativeRemoval,
+  }],
+  ["post-long-method-byte", {
+    base: "kept POST 200 with 23, then empty 400", candidate: "same POST answer, then empty 501",
+    reason: "Corten classifies the over-limit method before the invalid byte beyond the head limit.", source: nativeRemoval,
+  }],
+]);
 const prefillChanges = {
   "prefill-f32": ["gauge", "335545.09", "335545.10"],
   "prefill-f64": ["amount", "0", "0.35"],
@@ -48,21 +75,38 @@ const targetStatus = {
   "connect-portless": "HTTP/1.1 400 Bad Request",
 };
 
-export function differences(base) {
-  if (base === V031) {
-    for (const name of prior.keys()) {
-      const row = cases[name];
-      const turnover = name === "connect-tunnel" || name === "connect-portless" ? "close" : undefined;
-      assert.ok(row && !row.own && row.turnover === turnover && !row.afterPost && !row.before && !row.split &&
-        !row.hosts && !row.accessLog, `${name}: unexpected request shape for this release oracle`);
-    }
+/** Select from source history, before starting either probe. */
+export function historicalPlan(base, head, includes) {
+  if (!includes(V031, base)) return { base: [], head: [] };
+  const hasChange = (name, commit) => includes(wireChanges[name], commit);
+  const old = (commit) => [...prior.keys()].filter((name) => !hasChange(name, commit));
+  const selected = { base: old(base), head: old(head) };
+  assert.ok(selected.head.every((name) => selected.base.includes(name)), "candidate predates a released wire change");
+  if (selected.head.length) {
+    // An unrelated branch is not proof that it retained the exact historical responses.
+    assert.ok(includes(V031, head), "candidate without the expected wire changes does not descend from v0.3.1");
   }
-  return base === V031 ? prior : none;
+  return selected;
 }
 
-export function releaseAnswer(base, side, name, bytes) {
-  const historical = side === "base" && differences(base).get(name);
-  return recorded(name, bytes, historical ? { ...cases[name], ...historical.expected } : cases[name]);
+export function differences(identity, mixed = false) {
+  const changed = new Map(identity.historical.base.filter((name) => !identity.historical.head.includes(name))
+    .map((name) => [name, prior.get(name)]));
+  if (mixed && identity.base === V031) for (const [name, detail] of transport) changed.set(name, detail);
+  return changed;
+}
+
+export function historicalExpected(name, native = false) {
+  const row = casesFor(native)[name];
+  const turnover = name === "connect-tunnel" || name === "connect-portless" ? "close" : undefined;
+  assert.ok(prior.has(name) && row && Boolean(row.own) === native && row.turnover === turnover && !row.afterPost && !row.before &&
+    !row.split && !row.hosts && !row.accessLog, `${name}: unexpected request shape for this release oracle`);
+  return { ...row, ...prior.get(name).expected };
+}
+
+export function releaseAnswer(identity, side, name, bytes, native = false) {
+  const expected = identity.historical[side].includes(name) ? historicalExpected(name, native) : casesFor(native)[name];
+  return recorded(name, bytes, expected);
 }
 
 const DOCUMENTS = new Set(["page", "page-public", "page-browser", "page-browser-own", "prefill-f32-exact", ...Object.keys(prefillChanges)]);
@@ -97,6 +141,34 @@ export function verifyDeclaredDifference(name, base, head, markers) {
       const [a, b] = markers();
       assert.equal(normalize(normalizedReleaseAnswer(name, base, a), before, parts(base)[1].length),
         normalize(normalizedReleaseAnswer(name, head, b), after, parts(head)[1].length));
+    } else if (transport.has(name)) {
+      const afterPost = cases[name].afterPost;
+      const [oldStatus, newStatus] = name === "empty-leading-lines" ? ["200 OK", "400 Bad Request"]
+        : [name === "post-long-method-byte" ? "400 Bad Request" : "431 Request Header Fields Too Large", "501 Not Implemented"];
+      const unaffected = (bytes, old) => {
+        const frames = new Answers().push(bytes);
+        const [header, body] = parts(frames.at(-1));
+        const [status, ...fields] = header.split("\r\n");
+        assert.equal(status, `HTTP/1.1 ${old ? oldStatus : newStatus}`);
+        let kept = "\r\n" + fields.join("\r\n") + "\r\n";
+        if (name === "empty-leading-lines") {
+          kept = once(kept, `\r\ncontent-length: ${body.length}\r\n`, "\r\n");
+          if (old) {
+            for (const field of [
+              "content-type: text/plain; charset=utf-8",
+              "content-security-policy: default-src 'none'; frame-ancestors 'none'",
+              "x-content-type-options: nosniff",
+              "referrer-policy: strict-origin-when-cross-origin",
+              "x-frame-options: DENY",
+              "cross-origin-opener-policy: same-origin",
+              "cache-control: private, no-cache",
+              "vary: accept-encoding",
+            ]) kept = once(kept, `\r\n${field}\r\n`, "\r\n");
+          }
+        }
+        return (afterPost ? frames[0].latin1Slice() : "") + kept;
+      };
+      assert.equal(unaffected(base, true), unaffected(head, false));
     } else {
       const unaffected = (bytes, old) => {
         const [header, body] = parts(bytes);
