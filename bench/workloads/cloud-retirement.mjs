@@ -1361,13 +1361,17 @@ function verifyFailedNativeCustodyEvidence(local, state, capture, grouped, requi
   assert.equal(fileHash(join(extracted, "campaign", "custody-metadata.json")), observation.metadataSha256);
   for (const [index, root] of observation.roots.slice(0, (grouped?.roots ?? failedNativeRoots(state)).length).entries()) {
     if (!grouped && state.group === "mixed-production" && index === 2) mixedIntentRoot(join(extracted, "campaign", "root-2"), root);
-    else if (root.present) assert.equal(treeHash(join(extracted, "campaign", `root-${index}`)), root.treeSha256, "custody root differs");
-    else assert.ok(!readdirSync(join(extracted, "campaign")).includes(`root-${index}`), "absent native root was invented");
+    else if (!root.present) assert.ok(!readdirSync(join(extracted, "campaign")).includes(`root-${index}`), "absent native root was invented");
+    else if (index !== 0) assert.equal(treeHash(join(extracted, "campaign", `root-${index}`)), root.treeSha256, "custody root differs");
   }
   for (const name of ["run.log", "host.txt", "exit-code"])
     assert.equal(fileHash(join(extracted, name)), fileHash(join(local, state.evidence, name)), "failed metadata changed");
-  if (observation.roots[0].present)
-    assert.equal(treeHash(join(extracted, "campaign", "root-0")), treeHash(join(local, state.evidence, "campaign")), "original campaign changed before custody");
+  const campaignRoot = observation.roots[0];
+  if (campaignRoot.present) {
+    const capturedCampaignSha256 = treeHash(join(extracted, "campaign", "root-0"));
+    assert.equal(capturedCampaignSha256, campaignRoot.treeSha256, "custody root differs");
+    assert.equal(capturedCampaignSha256, treeHash(join(local, state.evidence, "campaign")), "original campaign changed before custody");
+  }
   if (!grouped && state.group === "mixed-production") {
     verifyMixedCancellation(local, state);
     assert.equal(capture.observation.roots[2].present, true, "remote cancellation intent missing");
