@@ -62,7 +62,7 @@ import { checkCountCollection, countFinish, COUNT_OUTPUT, COUNT_RECEIPT, syncDir
 import { ARCHIVE, pack } from "./pack.mjs";
 import { live } from "../live/apps.mjs";
 import { passesOf } from "./passes.mjs";
-import { browserSuite, clearAfterCustody, collectionFence, countProgressPath, fixtureError, hostOnlyFile, hoursFor, launchGuard, launchGuardPath, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, retirementFence, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { browserSuite, clearAfterCustody, collectionFence, countProgressPath, fixtureError, hostOnlyFile, hoursFor, installedStartFence, launchGuard, launchGuardPath, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -326,7 +326,10 @@ const downloadArchive = async (/** @type {string} */ remoteDir, /** @type {strin
   mkdirSync(local, { recursive: true });
   if (!collectionToken) throw new Error("cannot download without a standalone collection reservation");
   const fence = collectionFence(lock, collectionToken, unitName);
-  await retry(3, () => remote(`${fence}\ncd ${remoteDir} && mkdir -p results/${round} && (cp ${log} results/${round}/run.log 2>/dev/null || true) && (${hostInfo} || true) > results/${round}/host.txt 2>&1 && tar -czf /tmp/results.tgz -C results ${round}`, 5), lockLost);
+  const prepareResult = suite === "browser"
+    ? `{ [ -d results/${round} ] && [ ! -L results/${round} ] || { echo 'Browser producer round directory is absent or is not a directory' >&2; exit 4; }; }`
+    : `mkdir -p results/${round}`;
+  await retry(3, () => remote(`${fence}\ncd ${remoteDir} && ${prepareResult} && (cp ${log} results/${round}/run.log 2>/dev/null || true) && (${hostInfo} || true) > results/${round}/host.txt 2>&1 && tar -czf /tmp/results.tgz -C results ${round}`, 5), lockLost);
   const diagnostics = join(here, "diagnostics");
   mkdirSync(diagnostics, { recursive: true });
   const stage = mkdtempSync(join(diagnostics, `${round}-`));
@@ -375,7 +378,7 @@ const downloadAll = async (/** @type {string} */ label, publish = false) => {
       }
       syncDirectory(extracted);
       // An unloaded unit can look identical after a short intervening invocation.
-      if (!endedNow() || lstatSync(result, { throwIfNoEntry: false })) return false;
+      if (!endedNow(true) || lstatSync(result, { throwIfNoEntry: false })) return false;
       publishDownload(download, label);
       return true;
     } finally {
@@ -388,7 +391,7 @@ const downloadAll = async (/** @type {string} */ label, publish = false) => {
   try {
     if (suite === "browser") downloads.push(await downloadArchive("/bench/bench/browser", "browser"));
     for (const download of downloads) unpackDownload(download);
-    if (!endedNow() || downloads.some(({ result }) => lstatSync(result, { throwIfNoEntry: false }))) return false;
+    if (!endedNow(true) || downloads.some(({ result }) => lstatSync(result, { throwIfNoEntry: false }))) return false;
     try {
       for (const download of downloads) publishDownload(download, label);
     } catch (error) {
@@ -410,16 +413,16 @@ const downloadAll = async (/** @type {string} */ label, publish = false) => {
 };
 // The ended unit snapshot and (Fullstack only) comparable progress read, or null if either
 // could not be confirmed.
-const readEnded = (allowUnreadableProgress = false, forDelete = false) => {
-  if (forDelete && !collectionToken) return null;
-  const bootProof = forDelete && collectionToken ? retirementFence(collectionToken, unitName, unitOptions()) + "\n" : "";
+const readEnded = (allowUnreadableProgress = false, requireBootFence = false) => {
+  if (requireBootFence && !collectionToken) return null;
+  const bootProof = requireBootFence && collectionToken ? installedStartFence(collectionToken, unitName, unitOptions()) + "\n" : "";
   const script = `${unitSnapshot(unitName)}\nbefore=$(snap) || exit 1\n${bootProof}${suite === "fullstack" ? progressRead : ""}after=$(snap) || exit 1\nprintf '%s\\n%s\\n' "$before" "$after"`;
   const options = { quiet: true, allowFail: true };
   const r = collectionToken
     ? remote(`${collectionFence(lock, collectionToken, unitName)}\n${script}`, 2, options)
     : ssh(script, options);
   if (r.status !== 0) {
-    if (forDelete && r.status === 79) console.log("could not prove the installed unit is fenced from a boot start; automatic deletion refused");
+    if (requireBootFence && r.status === 79) console.log("could not prove the installed unit is fenced from a boot start; normal publication and deletion refused");
     return null;
   }
   const lines = String(r.stdout ?? "").replaceAll("\r", "").split("\n");
@@ -433,9 +436,9 @@ const sameEnd = (/** @type {End | null} */ a, /** @type {End | null} */ b) =>
 // After watch sees a Fullstack end, every subsequent observation, including error recovery
 // and the final deletion check, must confirm that same finish and snapshot. Once lost, a
 // later matching read cannot restore the original collector's permission.
-const endedNow = (forDelete = false) => {
+const endedNow = (requireBootFence = false) => {
   if (lostEnd) return null;
-  const seen = readEnded(false, forDelete);
+  const seen = readEnded(false, requireBootFence);
   if (watchedEnd && !sameEnd(watchedEnd, seen)) { lostEnd = true; return null; }
   return seen;
 };
@@ -466,8 +469,16 @@ const reserveCollection = (/** @type {End | null} */ end) => {
   watchedEnd ??= end;
   // Retain a diagnostic archive if the unit agrees but progress could not be read.
   // Only this admission read allows that; publication and deletion do not.
-  if (suite === "fullstack" && end?.progress === null && sameEnd(end, readEnded(true))) return true;
-  if (stillEnded(end, "taking the collection reservation")) return true;
+  if (suite === "fullstack" && end?.progress === null && sameEnd(end, readEnded(true))) {
+    lostEnd = true;
+    return true;
+  }
+  if (stillEnded(end, "taking the collection reservation")) {
+    if (endedNow(true)) return true;
+    // An unfenced but still ended legacy unit is useful for diagnostics only. Never restore
+    // this invocation's publication/deletion authority after admitting that earlier gap.
+    if (sameEnd(end, readEnded(true))) return true;
+  }
   process.exitCode = 3;
   return false;
 };

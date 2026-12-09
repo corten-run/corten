@@ -1563,6 +1563,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.ok(!existsSync(missing), "collection created the missing producer directory");
       for (const output of outputs) assert.ok(!existsSync(output));
       assert.match(r.stdout, /archive kept at /);
+      assert.match(r.stderr, /Browser producer round directory is absent/);
     });
     for (const census of ["empty", "multiple", "unreadable"]) {
       await t.test(`a lost create with ${census} census retains the exact reconciliation tag`, () => {
@@ -1637,7 +1638,24 @@ syncBuiltinESMExports();`;
         if (change === "unloaded change") options.env.FAKE_NEEDS_RELOAD = "yes";
         const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
         assert.equal(r.status, 3, r.stdout + r.stderr);
-        assert.ok(!r.deleted && existsSync(join(outputs[0], "marker.txt")));
+        assert.ok(!r.deleted && !existsSync(outputs[0]));
+        assert.match(r.stdout, /archive kept at /);
+        assert.match(r.stdout, /could not prove the installed unit is fenced from a boot start/);
+      });
+    }
+    for (const makeGuarded of [false, true]) {
+      await t.test(`a boot fence ${makeGuarded ? "repaired" : "lost"} during copy cannot authorize publication or deletion`, () => {
+        const { argv, options, outputs, guard } = prepareSuiteCollection("live");
+        const saved = join(root, "guard-copy");
+        writeFileSync(saved, readFileSync(guard));
+        if (makeGuarded) writeFileSync(guard, "# initially unproved\n");
+        const hook = join(root, "change-guard-after-copy");
+        writeFileSync(hook, makeGuarded ? `cp ${quote(saved)} ${quote(guard)}\n` : `printf '# replaced\\n' > ${quote(guard)}\n`);
+        options.env.FAKE_COPY_HOOK = hook;
+        const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+        assert.equal(r.status, 3, r.stdout + r.stderr);
+        assert.ok(!r.deleted && !existsSync(outputs[0]));
+        assert.match(r.stdout, /archive kept at /);
         assert.match(r.stdout, /could not prove the installed unit is fenced from a boot start/);
       });
     }

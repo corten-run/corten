@@ -630,12 +630,13 @@ export const collectionFence = (lock, token, unitName) => [
 
 /**
  * The reservation is effective across a reboot only for a unit whose installed start
- * goes through the guard. A legacy or modified unit may be collected, but not deleted.
+ * goes through the guard. A legacy or modified unit can yield diagnostic archives,
+ * but not normal publication or deletion.
  * @param {string} token held launch or collection reservation
  * @param {string} unitName
  * @param {Parameters<typeof unit>[0]} expected
  */
-export const retirementFence = (token, unitName, expected) => {
+export const installedStartFence = (token, unitName, expected) => {
   const service = quote(`${unitName}.service`);
   const fragment = quote(`/etc/systemd/system/${unitName}.service`);
   const guard = quote(launchGuardPath);

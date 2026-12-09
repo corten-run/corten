@@ -1489,10 +1489,11 @@ three runs:
    or inability to confirm the checkout gate is free refuses collection. The reservation stays
    held through the archive and each deletion attempt. A failed or unacknowledged DELETE leaves
    the reservation for operator reconciliation rather than reopening the host for a new launch.
-   Before each DELETE, the installed service must either be absent or use the generated start
-   guard with a different owner from the held reservation. This is what blocks a boot start
-   between the last check and the DELETE. An old direct-start service or an unproved
-   systemd configuration can still yield diagnostic results, but automatic deletion is refused.
+   When collection takes custody, before normal publication, and before each DELETE, the
+   installed service must either be absent or use the generated start guard with a different
+   owner from the held reservation. This blocks a boot start between checks. An old direct-start
+   service or unproved systemd configuration can still yield diagnostic archives, but this
+   invocation neither publishes nor deletes, even if a later read finds a working guard.
    Verify that exact host's custody and retire it separately.
    Each downloaded archive must unpack with the round directory, even when only retaining
    diagnostics. A failed archive or transfer leaves the host for a new collect; a malformed
@@ -1520,7 +1521,9 @@ three runs:
    would match again.
    Live, Browser, and Hardening also stage downloads under `bench/fullstack/diagnostics/`,
    and publish only into absent destinations after confirming the same ended unit and reservation.
-   Both Browser archives must finish staging before either result is published. The two directory
+   Each Browser half must already have a producer round directory when packaged; collection does
+   not create a missing half from host diagnostics. Both archives must finish staging before
+   either result is published. The two directory
    moves are not atomic as a pair. If a move fails, the host and both archives are kept, and an
    already-moved directory can remain visible. Reconcile the two destinations against the retained
    archives before publishing again. A later collect never overlays that directory or fills in
