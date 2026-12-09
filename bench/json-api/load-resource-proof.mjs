@@ -178,8 +178,12 @@ export function acquireLoadResources({ id, pid, sequence, previous }, source = l
   catch (error) {
     // A wall-clock step must not make an otherwise required slot look optional.
     if (previous && (error instanceof LoadProcessAbsentBeforeRead || error instanceof LoadProcessExitedBeforeCounters)) {
-      clockDelta(previous.end, begin);
-      checkInterruptedClockReads(previous.begin, begin);
+      const end = source.clock();
+      clockDelta(begin, end);
+      for (const prior of [previous.begin, previous.end]) {
+        clockDelta(prior, begin);
+        clockDelta(prior, end);
+      }
     }
     throw error;
   }

@@ -168,19 +168,23 @@ test("a later exit during unwind or a wall-clock step cannot excuse disappearanc
 test("a backward clock step cannot turn either pre-counter exit into an optional tail", async () => {
   const participant = { pid: 42, processObject: "1:2", startTicks: "3", groupObject: "4:5",
     path: `/system.slice/docker-${id}.scope`, mount: "36 27 0:29 / /sys/fs/cgroup rw - cgroup2 cgroup rw", populated: true };
-  for (const absent of [false, true]) for (const step of [0, 10]) {
+  for (const absent of [false, true]) for (const step of ["none", "opening", "during", "neighbor"]) {
     const finish = stamp(3995);
     const f = fixture({ observations: [info("running"), info("exited", { FinishedAt: finish })],
       collect(args, _stop, previous) {
         const { sequence } = args;
         if (sequence < 2) {
           const monotonic = (sequence + 1) * 1000, clock = { at: epoch + monotonic, monotonic };
-          return { sequence, begin: clock, end: clock, before: participant, after: participant,
+          const end = step === "neighbor" && sequence === 1 ? { ...clock, monotonic: monotonic + 1 } : clock;
+          return { sequence, begin: clock, end, before: participant, after: participant,
             usageUsec: sequence * 1000, memoryCurrent: 4096, inactiveFile: 0 };
         }
+        let exited = false;
         return acquireLoadResources({ ...args, previous }, {
-          clock: () => pairedLoadClock(() => epoch + 3995, () => 3995 + step),
+          clock: () => pairedLoadClock(() => epoch + 3995,
+            () => 3995 + (step === "opening" || step === "during" && exited ? 10 : step === "neighbor" ? 3 : 0)),
           withProcess(_pid, read) {
+            exited = true;
             if (absent) throw new LoadProcessAbsentBeforeRead("load PID absent before opening its process directory");
             return read({ identity: () => participant.processObject,
               read: () => `42 (exiting k6) Z ${Array(18).fill(0).join(" ")} 3 0\n` });
@@ -191,8 +195,8 @@ test("a backward clock step cannot turn either pre-counter exit into an optional
     await new Promise(setImmediate);
     const result = await f.capture.stop(), life = terminal({ finishedAt: finish });
     assert.equal(result.capture.rows.length, 2);
-    if (step) {
-      assert.throws(() => finalizeLoadResourceCapture(result, life), /load acquisition clock discontinuity/);
+    if (step !== "none") {
+      assert.throws(() => finalizeLoadResourceCapture(result, life), /load acquisition clock discontinuity/, step);
       assert.deepEqual(f.ids, [id], "a clock fault cannot enter exit corroboration");
     } else {
       assert.equal(replayScheduledLoadResources(finalizeLoadResourceCapture(result, life), life, { memoryBytes: 8192, quota: 4 }).samples, 2);
