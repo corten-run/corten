@@ -9,14 +9,14 @@ use std::{
     io,
     pin::Pin,
     sync::{
-        atomic::{AtomicU8, Ordering::SeqCst},
         Arc, Mutex,
+        atomic::{AtomicU8, Ordering::SeqCst},
     },
-    task::{ready, Context, Poll},
+    task::{Context, Poll, ready},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf},
-    sync::{mpsc, oneshot, Notify},
+    sync::{Notify, mpsc, oneshot},
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -1763,6 +1763,48 @@ async fn a_tunnel_callback_does_not_run_if_a_layer_replaces_the_success() {
 }
 
 #[tokio::test]
+async fn a_connect_acceptance_cannot_be_reused_for_another_request() {
+    for own in [false, true] {
+        let (record, mut results) = mpsc::unbounded_channel();
+        let saved = Arc::new(Mutex::new(None::<::http::Extensions>));
+        let app = routes(Table::new())
+            .connect(move |mut req| {
+                let record = record.clone();
+                async move {
+                    let (started, start) = oneshot::channel();
+                    record.send(start).unwrap();
+                    crate::upgrade::tunnel(&mut req, |_, _| async move {
+                        started.send(()).unwrap();
+                    })
+                }
+            })
+            .layer(tower::util::MapResponseLayer::new(move |mut res: Response| {
+                if res.status() == StatusCode::OK {
+                    let mut saved = saved.lock().unwrap();
+                    if let Some(first) = saved.as_ref() {
+                        *res.extensions_mut() = first.clone();
+                    } else {
+                        *saved = Some(res.extensions().clone());
+                        return StatusCode::FORBIDDEN.into_response();
+                    }
+                }
+                res
+            }));
+        let server = Server::start(app, own, None);
+        for status in [403, 501] {
+            let mut client = server.client();
+            client.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+            let answer = head(&mut client).await;
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")) && answer.contains("connection: close\r\n"), "{answer}");
+            let start = tokio::time::timeout(WAIT, results.recv()).await.unwrap().unwrap();
+            assert!(tokio::time::timeout(WAIT, start).await.unwrap().is_err());
+            assert!(tail(&mut client).await.is_empty());
+        }
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn a_final_success_after_tunnel_admission_ends_http_even_without_a_taker() {
     struct ReplaceRefusal;
     impl crate::Middleware for ReplaceRefusal {
@@ -1878,11 +1920,7 @@ async fn connect_cannot_switch_with_101_or_with_a_success_before_the_endpoint() 
     struct ShortCircuit;
     impl crate::Middleware for ShortCircuit {
         async fn call(&self, req: Request<Body>, next: impl crate::Next) -> Response {
-            if req.headers().contains_key("x-short-circuit") {
-                StatusCode::OK.into_response()
-            } else {
-                next.run(req).await
-            }
+            if req.headers().contains_key("x-short-circuit") { StatusCode::OK.into_response() } else { next.run(req).await }
         }
     }
     for own in [false, true] {
