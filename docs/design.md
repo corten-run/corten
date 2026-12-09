@@ -12501,6 +12501,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     many it keeps: otherwise sockets no one uses take the cap from every other request. The work
     on a switched connection is told when shutdown begins and is not waited for.
 
+    Each CONNECT callback has its own `Signal` state and observes process drain directly.
+    It subscribes only when the callback waits for shutdown, not simply because a tunnel
+    starts. A retained copy still sees drain after the callback returns; receiving it late
+    does not hide a drain that has already begun.
+
     On both connections only an admitted authority-form HTTP/1.1 `App::connect` request can
     open a tunnel, and only with its final `2xx`, sent without content or framing fields
     ([Choice 78](#choice-own-http1)). The app authorizes the destination and port. An app's

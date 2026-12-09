@@ -3287,6 +3287,8 @@ timeout and handler deadline no longer bound it; the send timeout still bounds a
 Production handlers should cap concurrent tunnels and end inactive ones with an application idle
 timeout. Select the callback's `Signal` for process shutdown, as on a protocol switch. This is
 not the request's signal: the callback's signal does not abort when the HTTP response is sent.
+Tunnel signals observe process drain even if the callback has already returned. Shutdown does
+not wait for the tunnel callback.
 The access event records the wire status and zero HTTP content bytes on success. Record the
 destination in the handler if needed; the access event's path field is empty for authority-form.
 

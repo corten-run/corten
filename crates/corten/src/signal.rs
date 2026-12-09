@@ -115,9 +115,12 @@ const CHOSEN: u16 = 0x8000;
 /// [`Inner::locale`]: the index plus one.
 const LOCALE_INDEX: u16 = 0x7fff;
 
+/// A CONNECT signal has private state, but only process drain can abort it.
+const PROCESS_DRAIN: u8 = 5;
+
 #[derive(Default)]
 struct Inner {
-    /// 0 while running, else an [`Abort`] + 1.
+    /// 0 while running, else an [`Abort`] + 1; [`PROCESS_DRAIN`] reads the process watch.
     reason: AtomicU8,
     notify: Notify,
     /// Something read who is asking ([`crate::Caller`]), so the answer is theirs alone.
@@ -279,6 +282,10 @@ impl Signal {
         (signal.clone(), Shutdown(signal))
     }
 
+    pub(crate) fn tunnel() -> Self {
+        Self(Arc::new(Inner { reason: AtomicU8::new(PROCESS_DRAIN), ..Inner::default() }))
+    }
+
     /// The app's shared state, for a request an app serves.
     pub(crate) fn shared(&self) -> Option<&Arc<crate::page::Shared>> {
         self.0.shared.as_ref()
@@ -360,7 +367,8 @@ impl Signal {
 
     /// Whether the signal has aborted: a cheap check for a loop on a blocking thread.
     pub fn is_aborted(&self) -> bool {
-        self.0.reason.load(Ordering::Acquire) != 0
+        let reason = self.0.reason.load(Ordering::Acquire);
+        reason != 0 && (reason != PROCESS_DRAIN || *crate::DRAINING.borrow())
     }
 
     /// Why it aborted, or `None` while the request is running.
@@ -370,12 +378,17 @@ impl Signal {
             2 => Some(Abort::Disconnected),
             3 => Some(Abort::Deadline),
             4 => Some(Abort::Shutdown),
+            PROCESS_DRAIN if *crate::DRAINING.borrow() => Some(Abort::Shutdown),
             _ => None,
         }
     }
 
     /// Resolves when the signal aborts (at once if it has), with the reason.
     pub async fn aborted(&self) -> Abort {
+        if self.0.reason.load(Ordering::Acquire) == PROCESS_DRAIN {
+            crate::draining().await;
+            return Abort::Shutdown;
+        }
         let mut notified = pin!(self.0.notify.notified());
         // Registered before the check, so an abort between the two still wakes this future.
         notified.as_mut().enable();

@@ -399,6 +399,7 @@ pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), Tu
 /// Middleware can edit the head; replacing the body discards the acceptance.
 /// The stream holds the connection permit and includes bytes read ahead. Like a protocol
 /// switch, the callback gets its own [`Signal`], aborted with [`Abort::Shutdown`] at drain.
+/// A retained clone still observes drain after the callback returns.
 pub fn tunnel<F, Fut>(req: &mut crate::http::Request, run: F) -> crate::Result<Response>
 where
     F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
@@ -410,7 +411,7 @@ where
             let mut pending = offer.0.pending.lock().expect("never poisoned");
             if matches!(*pending, Pending::Admitted(None)) {
                 *pending = Pending::Work(Box::new(move |stream| {
-                    tokio::spawn(work(stream, run));
+                    tokio::spawn(async move { run(stream, Signal::tunnel()).await });
                 }));
                 accepted = Some(Registered::Native(offer.clone()));
             }
@@ -423,7 +424,7 @@ where
                         Box::new(move |on| {
                             tokio::spawn(async move {
                                 let Ok(upgraded) = on.await else { return };
-                                work(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), run).await;
+                                run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::tunnel()).await;
                             });
                         }),
                     ));
