@@ -1,0 +1,1 @@
+Fullstack Browser binds the Leptos hydration listeners to the exact JavaScript and Wasm emitted by the current locked build. Older results still use their measured source. ([#2999 Fullstack Browser Leptos listener pins no longer match the locked build](https://github.com/corten-run/corten/issues/2999))
