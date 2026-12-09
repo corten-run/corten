@@ -327,6 +327,25 @@ retained complete network evidence for all four reads. The other eight JS cells 
 landing Fetch body; the no-JS stylesheet attribution failures are also separate. This route
 check does not waive those failures or qualify r175.
 
+### Livewire Home network evidence
+
+The Livewire JS cleanup link can fetch Home HTML without replacing the document. Only a
+marked Livewire context can bind that one native Fetch and its matching browser response
+to the header click, the original item document and the distinct Home scope. The exact
+loopback Home address and its existing post-cleanup resource checkpoint must agree with
+the native parser read. The Fetch must finish by the first cleanup checkpoint; the bounded
+read of its body may arrive later, by the parser observation. The default Home icon can be
+attributed only if Chromium canceled it before reaching the HTTP stack, after the Fetch
+completed and before the checkpoint.
+The terminal inventory must bind the same default context and the exact Home URL hash from
+the owned browser target, not just its pathname or the earlier parser read. A contradictory
+address or default-context change after the first Home checkpoint also refuses. No native
+network receipt, including a fresh Fetch or socket, or change in the browser request ledger
+is allowed between seal and context close. The closure journal can contradict, but cannot
+supply, the sealed icon cancellation.
+This proves network ownership only; it does not clear a retained listener, DOM change or
+resource gap.
+
 ### Corten landing and cleanup
 
 When the actual cleanup link replaces the document, landing work must settle within the
