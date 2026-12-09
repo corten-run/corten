@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { chromium } from "@playwright/test";
-import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests } from "./lifecycle.mjs";
+import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, nativeNetworkRequests } from "./lifecycle.mjs";
 import { replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { launchNativeChromium } from "./run.mjs";
 import { ResourceAudit, installResourceObserver } from "./resources.mjs";
@@ -193,6 +193,142 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
   } finally { await browser?.close(); server.close(); }
 });
 
+test("retained Home binds only its in-window pre-wire icon to the original HTTP commit", { timeout: 30000 }, async (t) => {
+  const item = "/marketplace/en-US/item_1", icon = "/favicon.ico", wire = [];
+  const server = createServer((req, res) => {
+    wire.push(req.url);
+    if (req.url === icon) { res.writeHead(204); res.end(); return; }
+    res.setHeader("content-type", "text/html");
+    res.end(`<!doctype html><link id="icon" rel="icon" href="data:,"><header><a href="/">Home</a></header>
+      <article class="marketplace">Item</article><script>
+        document.querySelector("header a").onclick = (event) => {
+          event.preventDefault();
+          history.pushState({}, "", "/");
+          document.querySelector("article").replaceWith(document.createElement("main"));
+        };
+      </script>`);
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  let browser;
+  try {
+    ({ browser } = await launchNativeChromium(chromium));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const urlSha = (path) => createHash("sha256").update(base + path).digest("hex");
+    for (const mode of ["icon", "on-wire", "fetch", "prefetch", "late"]) await t.test(mode, async () => {
+      wire.length = 0;
+      const context = await browser.newContext({ serviceWorkers: "block" });
+      try {
+        await context.addInitScript(installResourceObserver);
+        if (mode !== "on-wire") await context.route("**/*", (r) => mode === "fetch" && r.request().url() === base + icon
+          ? r.abort("aborted") : r.continue());
+        const page = await context.newPage(), cdp = await context.newCDPSession(page), network = observeNetwork(page);
+        const lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: true, leptosHome: true });
+        await lifecycle.enable(); network.attachCDP(cdp, lifecycle); await lifecycle.enableDomains();
+        await lifecycle.startObservation(); lifecycle.markApplicationStart();
+        const audit = new ResourceAudit(page, cdp, true, lifecycle);
+        const record = async (sample, history) => {
+          const dom = { observer: sample.observer, scope: sample.scope, url: sample.document, native: await page.evaluate(nativeDOM) };
+          await lifecycle.recordDocument(dom, sample, history);
+          return dom;
+        };
+        await page.goto(base + item, { timeout: 3000 });
+        const opening = await audit.checkpoint(), dom = await record(opening), before = await audit.checkpoint();
+        const changed = once(cdp, "Page.navigatedWithinDocument", { signal: AbortSignal.timeout(3000) });
+        const clickedAt = performance.now();
+        await page.locator("header a").click({ timeout: 3000 });
+        const [change] = await changed;
+        assert.equal(change.navigationType, "historyApi");
+        assert.equal(change.url, base + "/");
+        const trigger = async () => {
+          const terminal = once(cdp, mode === "on-wire" ? "Network.loadingFinished" : "Network.loadingFailed",
+            { signal: AbortSignal.timeout(3000) });
+          await page.evaluate((mode) => {
+            if (mode === "fetch") void fetch("/favicon.ico").catch(() => {});
+            else if (mode === "prefetch")
+              document.head.append(Object.assign(document.createElement("link"), { rel: "prefetch", href: "/favicon.ico" }));
+            else document.querySelector("#icon").href = "/favicon.ico";
+          }, mode);
+          await terminal;
+        };
+        if (mode !== "late") await trigger();
+        const after = await audit.checkpoint();
+        await record(after, { clickedAt, seenAt: after.at });
+        if (mode === "late") await trigger();
+        await network.drain();
+        const journal = await lifecycle.finishObservation({ observationMs: 50 }, () => network.drain());
+        const saved = JSON.parse(JSON.stringify({ architecture: "leptos", environment: { js: true }, platformLifecycle: journal,
+          requestLedger: network.rows, steps: [{ dispatchStartedAt: journal.boundaries.applicationStartedAt, resources: opening, dom }],
+          nativeCleanup: { before, after, navigation: { via: "native-header-link", path: "/", at: clickedAt } } }));
+        const [original, home] = journal.documents;
+        const history = journal.events.find((r) => r.event === "Page.navigatedWithinDocument");
+        const dispatches = journal.events.filter((r) => r.event === "Network.requestWillBeSent" && r.path === icon);
+        assert.equal(dispatches.length, 1);
+        const [dispatch] = dispatches, chain = journal.events.filter((r) => r.request === dispatch.request);
+        assert.equal(before.realm, after.realm);
+        assert.notEqual(before.scope, after.scope);
+        assert.equal(original.identityObservation.uniqueId, home.identityObservation.uniqueId);
+        assert.equal(original.loader, home.loader);
+        assert.deepEqual([dispatch.frame, dispatch.loader, dispatch.document.urlSha256], [history.frame, history.loader, urlSha("/")]);
+        const native = nativeNetworkRequests(saved.platformLifecycle);
+        assert.equal(native.historyHomes.length, 1);
+        assert.deepEqual(wire, mode === "on-wire" ? [item, icon] : [item]);
+        const result = reconcileNativeNetwork(saved);
+        if (mode === "on-wire") {
+          assert.ok(chain.some((r) => r.event === "Network.requestWillBeSentExtraInfo"));
+          assert.ok(chain.some((r) => r.event === "Network.responseReceivedExtraInfo"));
+          assert.equal(native.browserAttempts.length, 0);
+          assert.ok(native.requests.some(({ dispatch: row }) => row.request === dispatch.request));
+          return;
+        }
+        const [start, end] = chain;
+        assert.deepEqual(chain.map((r) => r.event), ["Network.requestWillBeSent", "Network.loadingFailed"]);
+        assert.ok(end.canceled && end.errorText === "net::ERR_ABORTED");
+        assert.ok(!network.rows.some((r) => r.path === icon));
+        if (mode !== "icon") {
+          if (mode === "late") assert.ok(start.receivedAt > after.at);
+          if (mode === "fetch") assert.equal(start.type, "Fetch");
+          if (mode === "prefetch") assert.equal(start.prefetchPurpose, true);
+          assert.deepEqual(result.reasons, ["Native/network-stack dispatch multiplicity differs"]);
+          assert.equal(result.outcome, "unknown");
+          return;
+        }
+        assert.deepEqual([start.method, start.type, start.initiator.type], ["GET", "Other", "other"]);
+        assert.ok(clickedAt <= history.receivedAt && history.receivedAt < start.receivedAt && end.receivedAt <= after.at);
+        assert.equal(result.outcome, "reconciled", result.reasons.join("; "));
+        assert.deepEqual(result.browserAttempts.map(({ dispatch: row }) => row.request), [dispatch.request]);
+        assert.ok(result.requests.every(({ dispatch: row }) => row.path !== icon));
+        assert.equal(reconcileNativeNetwork(saved, false, after.at - clickedAt - 1).outcome, "unknown",
+          "the retained checkpoint also has to meet the cleanup deadline");
+        const historyIndex = journal.events.indexOf(history), dispatchIndex = journal.events.indexOf(dispatch);
+        const [initialClock, terminalClock] = journal.events.filter((r) => r.event === "native-clock-sample"
+          && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
+        const offset = Math.max(...[initialClock, terminalClock].map((clock) => clock.startedAt - clock.at * 1000));
+        for (const [name, change] of [
+          ["missing history", (e) => e.platformLifecycle.events.splice(historyIndex, 1)],
+          ["different history digest", (e) => { e.platformLifecycle.events[historyIndex].urlSha256 = urlSha("/?other=1"); }],
+          ["foreign history loader", (e) => { e.platformLifecycle.events[historyIndex].loader = "other-loader"; }],
+          ["wrong dispatch frame", (e) => { e.platformLifecycle.events[dispatchIndex].frame = "other-frame"; }],
+          ["outgoing URL", (e) => { e.platformLifecycle.events[dispatchIndex].document = { scheme: "http:", path: item, urlSha256: urlSha(item) }; }],
+          ["dispatch can precede history delivery", (e) => { e.platformLifecycle.events[dispatchIndex].at = (history.receivedAt - offset - 0.01) / 1000; }],
+          ["wrong cleanup scope", (e) => { e.nativeCleanup.before.scope = "other-scope"; }],
+          ["cancellation after the saved checkpoint", (e) => {
+            const cutoff = (start.receivedAt + end.receivedAt) / 2;
+            e.nativeCleanup.after.at = cutoff;
+            e.platformLifecycle.documents.at(-1).historyHome.seenAt = cutoff;
+          }],
+        ]) {
+          const copy = structuredClone(saved); change(copy);
+          assert.equal(reconcileNativeNetwork(copy).outcome, "unknown", name);
+        }
+        const closed = structuredClone(saved.platformLifecycle);
+        closed.events.push({ event: "Network.responseReceivedExtraInfo", request: dispatch.request, receivedAt: closed.boundaries.endedAt + 1 });
+        assert.deepEqual(reconcileNativeNetwork({ ...saved, harnessClosedLifecycle: closed }).reasons,
+          ["Post-seal network receipt contradicts a pre-wire icon attempt"]);
+      } finally { await context.close(); }
+    });
+  } finally { await browser?.close(); server.close(); }
+});
+
 test("Home's pre-wire icon needs the landing document and no later response", { timeout: 60000 }, async (t) => {
   const records = fixtureRecords(), planned = createBrowserPlan({ records }).cases.find((c) => c.key === "fixture-en-US-desktop-js");
   const initial = planned.steps[0];
@@ -217,7 +353,7 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
     }
     res.setHeader("content-type", "text/html");
     if (req.url === "/") {
-      res.end(`<!doctype html>${outgoing ? '<link rel="icon" href="data:,">' : ""}<h1>Home</h1>`);
+      res.end(`<!doctype html>${outgoing || lateLandingIcon ? '<link id="home-icon" rel="icon" href="data:,">' : ""}<h1>Home</h1>`);
       return;
     }
     const click = outgoing ? ` onclick="event.preventDefault();document.getElementById('late').href='/favicon.ico';setTimeout(() => location.assign('/'), 200)"` : "";
@@ -227,10 +363,11 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   const base = `http://127.0.0.1:${server.address().port}`;
-  let browser;
+  let browser, lateLandingIcon;
   try {
     ({ browser } = await launchNativeChromium(chromium));
-    const cases = [["landing Home", false], ["outgoing item", true],
+    const cases = [["landing Home", false], ["late landing Home", false], ["outgoing item", true],
+      ["late landing Home, then wire receipt", false, "Network.responseReceivedExtraInfo"],
       ["late request extra info", false, "Network.requestWillBeSentExtraInfo"],
       ["late response extra info", false, "Network.responseReceivedExtraInfo"],
       ["late response", false, "Network.responseReceived"],
@@ -241,6 +378,18 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
     for (const [name, old, lateReceipt, unrelated] of cases) await t.test(name, { timeout: 10000 }, async (control) => {
       outgoing = old; alert = null; message = "";
       const earlyDetach = name === "early observer detach";
+      lateLandingIcon = name.startsWith("late landing Home");
+      if (lateLandingIcon) {
+        const { cleanup } = ResourceAudit.prototype;
+        control.mock.method(ResourceAudit.prototype, "cleanup", async function (...args) {
+          const observed = await cleanup.apply(this, args);
+          // Trigger a real Chromium icon only after the Playwright ledger has settled.
+          const canceled = once(this.cdp, "Network.loadingFailed", { signal: AbortSignal.timeout(2500) });
+          await this.page.evaluate(() => { document.getElementById("home-icon").href = "/favicon.ico"; });
+          await canceled;
+          return observed;
+        });
+      }
       if (lateReceipt || earlyDetach) {
         const { finishObservation } = PlatformLifecycle.prototype;
         control.mock.method(PlatformLifecycle.prototype, "finishObservation", async function (...args) {
@@ -268,7 +417,17 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
       const doc = j.documents.findLast((d) => d.realm === (old ? cleanup.before : cleanup.after).realm);
       assert.ok(doc);
       assert.deepEqual([icon.frame, icon.loader, icon.document.urlSha256], [doc.frame, doc.loader, doc.identityObservation.documentSha256]);
-      assert.ok(cleanup.navigation.at <= icon.receivedAt && terminal?.canceled && terminal.receivedAt <= cleanup.landingSettledAt);
+      assert.ok(cleanup.navigation.at <= icon.receivedAt && terminal?.canceled);
+      if (lateLandingIcon) {
+        assert.ok(cleanup.landingSettledAt < icon.receivedAt && terminal.receivedAt < j.boundaries.terminalStartedAt);
+        assert.ok(terminal.receivedAt - cleanup.navigation.at <= settings.maxCleanupMs);
+        assert.deepEqual(cleanup.landingIconSettlement, { request: icon.request, dispatchReceivedAt: icon.receivedAt, terminalReceivedAt: terminal.receivedAt });
+        const afterSettlement = terminal.receivedAt - cleanup.landingSettledAt, beforeTerminal = j.boundaries.terminalStartedAt - terminal.receivedAt;
+        control.diagnostic(`Native cancel ${afterSettlement.toFixed(2)} ms after Playwright settlement, ${beforeTerminal.toFixed(2)} ms before terminal observation`);
+      } else {
+        assert.ok(terminal.receivedAt <= cleanup.landingSettledAt);
+        assert.equal(cleanup.landingIconSettlement, undefined);
+      }
       const landing = j.documents.findLast((d) => d.realm === cleanup.after.realm);
       const commit = j.events.find((e) => e.event === "Page.frameNavigated" && e.frame === landing.frame && e.loader === landing.loader);
       assert.ok(old ? terminal.receivedAt < commit.receivedAt : commit.receivedAt <= icon.receivedAt);
@@ -295,7 +454,24 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
           completed: saved.cleanup.closeCompletedAt, failures: saved.harnessClosedLifecycle.observationFailures.map(({ phase, at }) => ({ phase, at })) }));
       assert.equal(reconcileNativeNetwork(saved, false).outcome, expected === "unknown" ? "unknown" : "reconciled");
       if (old) assert.match(replay.reason, /Native-only icon attempt lacks an in-window/);
-      else if (!lateReceipt && !earlyDetach) {
+      else if (lateLandingIcon && lateReceipt) assert.match(replay.reason, /Post-seal network receipt contradicts a pre-wire icon attempt/);
+      else if (lateLandingIcon && !lateReceipt) {
+        const legacy = structuredClone(saved);
+        delete legacy.nativeCleanup.landingIconSettlement;
+        assert.match(replayJSReplacement(legacy, profile, settings).reason, /Native-only icon attempt lacks an in-window/);
+        const forged = structuredClone(saved);
+        forged.nativeCleanup.landingIconSettlement.dispatchReceivedAt = cleanup.landingSettledAt;
+        assert.match(replayJSReplacement(forged, profile, settings).reason, /settlement does not match the bounded cancellation/);
+        const afterTerminalStart = structuredClone(saved);
+        afterTerminalStart.platformLifecycle.boundaries.terminalStartedAt = icon.receivedAt;
+        const settlementRefusal = /settlement does not match the bounded cancellation/;
+        assert.match(reconcileNativeNetwork(afterTerminalStart, false).reasons.join("; "), settlementRefusal);
+        const undrained = structuredClone(saved);
+        undrained.platformLifecycle.events = undrained.platformLifecycle.events.filter((r) => r.request !== icon.request || r.event !== terminal.event);
+        assert.match(reconcileNativeNetwork(undrained, false).reasons.join("; "), /lacks an ordered terminal receipt/);
+        const maxCleanupMs = (cleanup.landingSettledAt + terminal.receivedAt) / 2 - cleanup.navigation.at;
+        assert.match(replayJSReplacement(saved, profile, { ...settings, maxCleanupMs }).reason, settlementRefusal);
+      } else if (!lateReceipt && !earlyDetach) {
         const missingClose = structuredClone(saved);
         missingClose.harnessClosedLifecycle.observationFailures = [];
         assert.equal(replayJSReplacement(missingClose, profile, settings).outcome, "unknown");
@@ -508,13 +684,22 @@ test("filtered full Chromium discovery cannot hide a real application worker", {
 });
 
 test("real no-JS document replacement proves only platform retirement and journals parser failures", { timeout: 30000 }, async (t) => {
+  const wasmPath = "/page.wasm?secret=WASM-CANARY";
+  let wasmGate;
   const server = createServer((req, res) => {
     if (req.url === "/r1") { res.writeHead(302, { location: "/r2" }); res.end(); }
     else if (req.url === "/r2") { res.writeHead(307, { location: "/before?secret=SECRET" }); res.end(); }
     else if (req.url === "/site.css") { res.setHeader("content-type", "text/css"); res.end("body{color:black}"); }
     else if (req.url === "/module.js") { res.setHeader("content-type", "text/javascript"); res.end('throw new Error("must not execute")'); }
-    else if (req.url === "/page.wasm?secret=WASM-CANARY") {
-      res.setHeader("content-type", "application/wasm"); res.end(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+    else if (req.url === wasmPath) {
+      const gate = wasmGate;
+      if (!gate || ++gate.served !== 1) { res.destroy(); return; }
+      res.writeHead(200, { "content-type": "application/wasm", "cache-control": "no-store" });
+      res.flushHeaders();
+      gate.promise.then((observed) => {
+        if (observed && !res.destroyed) res.end(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+        else res.destroy();
+      });
     }
     else {
       res.setHeader("content-type", "text/html");
@@ -525,7 +710,8 @@ test("real no-JS document replacement proves only platform retirement and journa
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   let browser, journal;
   try {
-    browser = await chromium.launch({ headless: true }); const context = await browser.newContext({ javaScriptEnabled: false, serviceWorkers: "block" });
+    browser = await chromium.launch({ headless: true, args: ["--enable-automation"] });
+    const context = await browser.newContext({ javaScriptEnabled: false, serviceWorkers: "block" });
     await context.addInitScript(installResourceObserver);
     try {
       const page = await context.newPage(), cdp = await context.newCDPSession(page);
@@ -533,13 +719,46 @@ test("real no-JS document replacement proves only platform retirement and journa
       await journal.enable(); await journal.enableDomains(); await journal.startObservation();
       journal.markApplicationStart();
       const audit = new ResourceAudit(page, cdp, false, journal), base = `http://127.0.0.1:${server.address().port}`;
+      // Keep the real fixture body incomplete until the journal has seen its request's actual
+      // ExtraInfo. Chromium can deliver that event on either side of the dispatch event.
+      const navigate = async (label, path) => {
+        const gate = { ...Promise.withResolvers(), served: 0 };
+        const terminal = Promise.withResolvers();
+        const seen = new Set();
+        let id;
+        const dispatch = (e) => {
+          if (e.request.url !== base + wasmPath) return;
+          id = e.requestId;
+          if (seen.has(id)) gate.resolve(true);
+        };
+        const extra = (e) => {
+          seen.add(e.requestId);
+          if (e.requestId === id) gate.resolve(true);
+        };
+        const finished = (e) => { if (e.requestId === id) terminal.resolve(true); };
+        cdp.on("Network.requestWillBeSent", dispatch);
+        cdp.on("Network.requestWillBeSentExtraInfo", extra);
+        cdp.on("Network.loadingFinished", finished);
+        wasmGate = gate;
+        const timer = setTimeout(() => { gate.resolve(false); terminal.resolve(false); }, 8000);
+        try {
+          const [observed, completed] = await Promise.all([gate.promise, terminal.promise, page.goto(base + path, { timeout: 10000 })]);
+          assert.deepEqual({ dispatch: id !== undefined, extraInfo: observed, finished: completed, served: gate.served },
+            { dispatch: true, extraInfo: true, finished: true, served: 1 }, `Wasm fixture request did not complete in ${label}`);
+        } finally {
+          clearTimeout(timer); gate.resolve(false); terminal.resolve(false); wasmGate = undefined;
+          cdp.off("Network.requestWillBeSent", dispatch);
+          cdp.off("Network.requestWillBeSentExtraInfo", extra);
+          cdp.off("Network.loadingFinished", finished);
+        }
+      };
       const observe = async () => {
         const resources = await audit.checkpoint();
         await journal.recordDocument({ observer: randomUUID(), scope: resources.scope, url: { path: new URL(page.url()).pathname }, native: await page.evaluate(nativeDOM) }, resources);
         return resources;
       };
-      await page.goto(base + "/r1"); const before = await observe(), retiredAt = performance.now();
-      await page.goto(base + "/after"); await observe();
+      await navigate("first navigation", "/r1"); const before = await observe(), retiredAt = performance.now();
+      await navigate("second navigation", "/after"); await observe();
       await journal.finishObservation({ observationMs: 25, realms: [before.realm] });
       const snapshot = journal.snapshot(), options = { realm: before.realm, retiredAt, observationMs: 25 }, original = JSON.stringify(snapshot);
       for (const doc of snapshot.documents) {
@@ -563,16 +782,26 @@ test("real no-JS document replacement proves only platform retirement and journa
       assert.ok(proof.requests.some((r) => r.terminal.event === "Network.loadingFailed"));
       assert.equal(Object.hasOwn(proof, "owned"), false); assert.equal(Object.hasOwn(proof, "dom"), false);
       const classified = classifyNoJSRequests(snapshot);
-      assert.equal(classified.outcome, "classified", classified.reasons.join("; "));
+      if (classified.outcome !== "classified") {
+        assert.fail(`No-JS fixture did not classify; Wasm receipts: ${JSON.stringify(wasmFixtureReceipts(snapshot, classified))}`);
+      }
       const wasm = classified.requests.filter((r) => r.dispatch.path === "/page.wasm");
       assert.equal(wasm.length, 2);
       assert.ok(wasm.every((r) => r.dispatch.type === "Other" && r.dispatch.initiator.type === "parser"
         && r.classification === "parser-asset" && r.response.mime === "application/wasm" && r.proof.wasmPreload.path === "/page.wasm"));
+      const intactReceipts = wasmFixtureReceipts(snapshot, classified);
+      for (const receipt of intactReceipts) {
+        assert.ok(receipt.documentBinding && receipt.exactDeclaration && receipt.responseMimeWasm && receipt.responseStatus200
+          && receipt.extraInfoRows === 1 && receipt.nonSpeculativePurpose && receipt.responseClockAgrees
+          && receipt.extraInfoReceivedByTerminal && receipt.wasClassifiedAsWasm, JSON.stringify(receipt));
+      }
       const erasedWasm = structuredClone(snapshot), wasmId = wasm[0].dispatch.request;
       erasedWasm.events = erasedWasm.events.filter((event) => event.request !== wasmId);
       const erased = classifyNoJSRequests(erasedWasm);
       assert.equal(erased.outcome, "unknown");
       assert.ok(erased.reasons.includes("Observed Wasm preload lacks a matched non-speculative native request"));
+      const erasedReceipts = wasmFixtureReceipts(erasedWasm, erased);
+      assert.deepEqual(erasedReceipts.map((r) => r.dispatches).sort(), [0, 1]);
       const embellished = structuredClone(snapshot);
       const declared = embellished.documents.find((doc) => doc.loader === wasm[0].dispatch.loader).preloads.find((p) => p.urlSha256 === wasm[0].dispatch.urlSha256);
       declared.rel += " RELTOKENCANARY"; declared.unknown = "SAVEDKEYCANARY";
@@ -603,18 +832,28 @@ test("real no-JS document replacement proves only platform retirement and journa
         assert.equal(replay.outcome, "unknown", name);
         assert.notEqual(replay.requests.find((r) => r.dispatch.request === request.request)?.classification, "parser-asset", name);
       }
-      for (const alter of [
-        (j, i) => { j.events.splice(i, 1); },
-        (j, i) => { j.events[i].noSpeculativePurpose = false; },
-        (j, i) => { j.events[i].at -= 0.01; },
-        (j, i) => { j.events.splice(i, 0, { ...j.events[i] }); },
+      for (const [field, expected, alter] of [
+        ["extraInfoRows", 0, (j, i) => { j.events.splice(i, 1); }],
+        ["nonSpeculativePurpose", false, (j, i) => { j.events[i].noSpeculativePurpose = false; }],
+        ["responseClockAgrees", false, (j, i) => { j.events[i].at -= 0.01; }],
+        ["extraInfoRows", 2, (j, i) => { j.events.splice(i, 0, { ...j.events[i] }); }],
+        ["extraInfoReceivedByTerminal", false, (j, i, terminal) => { j.events[i].receivedAt = terminal.receivedAt + 1; }],
       ]) {
         const copy = structuredClone(snapshot);
         const i = copy.events.findIndex((r) => r.event === "Network.requestWillBeSentExtraInfo" && r.request === wasmId);
         assert.ok(i >= 0);
-        alter(copy, i);
-        assert.equal(classifyNoJSRequests(copy).requests.find((r) => r.dispatch.request === wasmId).classification, "unknown");
+        alter(copy, i, wasm[0].terminal);
+        const replay = classifyNoJSRequests(copy);
+        assert.equal(replay.requests.find((r) => r.dispatch.request === wasmId).classification, "unknown");
+        const receipts = wasmFixtureReceipts(copy, replay);
+        const affected = receipts.find((row) => `/${row.fixture}` === wasm[0].dispatch.document.path);
+        assert.equal(affected[field], expected, field);
       }
+      const privateMime = structuredClone(snapshot);
+      privateMime.events.find((r) => r.event === "Network.responseReceived" && r.request === wasmId).mime = "PRIVATE-MIME-CANARY";
+      const mimeReceipts = wasmFixtureReceipts(privateMime, classifyNoJSRequests(privateMime));
+      assert.equal(mimeReceipts.filter((row) => row.responseMimeWasm === false).length, 1);
+      assert.ok(!JSON.stringify(mimeReceipts).includes("PRIVATE-MIME-CANARY"), "diagnostic must never echo observed MIME");
       assert.deepEqual(classified.requests.filter((r) => r.terminal?.event === "native-redirect").map((r) => [r.dispatch.path, r.terminal.status]), [["/r1", 302], ["/r2", 307]]);
       const headerStyle = classified.requests.find((r) => r.dispatch.path === "/site.css" && r.dispatch.document.path === "/before");
       assert.equal(headerStyle?.dispatch.initiator.type, "other");
@@ -806,6 +1045,43 @@ test("real no-JS document replacement proves only platform retirement and journa
   }
 });
 
+// A test log only: the production classifier owns the verdict. Report fixed
+// observations for the two loopback fixtures, never rows or their saved values.
+function wasmFixtureReceipts(snapshot, classified) {
+  return [["before", "/before"], ["after", "/after"]].map(([fixture, path]) => {
+    const docs = snapshot.documents.filter((doc) => doc.path === path);
+    const [doc] = docs;
+    const requests = classified.requests.filter(({ dispatch: r }) => r.path === "/page.wasm"
+      && (r.document?.path === path || doc && r.frame === doc.frame && r.loader === doc.loader));
+    const summary = { fixture, documentObservations: docs.length, dispatches: requests.length };
+    if (docs.length !== 1 || requests.length !== 1) return summary;
+    const [{ dispatch: r, response, terminal, proof }] = requests;
+    const relation = (p) => p.rel.toLowerCase().split(/[\t\n\f\r ]+/);
+    const links = doc.preloads.filter((p) => p.path === r.path && p.urlSha256 === r.urlSha256 && p.sameOrigin === true
+      && relation(p).some((token) => token === "preload" || token === "prefetch"));
+    const extra = snapshot.events.filter((event) => event.event === "Network.requestWillBeSentExtraInfo" && event.request === r.request);
+    const single = extra.length === 1 ? extra[0] : undefined;
+    return {
+      ...summary,
+      documentBinding: Boolean(proof && r.frame === doc.frame && r.loader === doc.loader
+        && r.document?.urlSha256 === doc.identityObservation?.documentSha256),
+      parserInitiator: r.initiator?.type === "parser" && r.initiator.sameDocumentOrigin === true
+        && r.initiator.path === doc.path && r.initiator.urlSha256 === doc.identityObservation?.documentSha256,
+      matchedLinks: links.length,
+      exactDeclaration: links.length === 1 && links[0].as === "fetch" && links[0].unconditional === true
+        && !relation(links[0]).includes("prefetch"),
+      responseMimeWasm: response?.mime === "application/wasm",
+      responseStatus200: response?.status === 200,
+      loadingFinished: terminal?.event === "Network.loadingFinished",
+      extraInfoRows: extra.length,
+      nonSpeculativePurpose: single?.noSpeculativePurpose === true,
+      responseClockAgrees: Number.isFinite(single?.at) && single.at === response?.timing?.requestTime,
+      extraInfoReceivedByTerminal: Number.isFinite(single?.receivedAt) && single.receivedAt <= terminal?.receivedAt,
+      wasClassifiedAsWasm: Boolean(proof?.wasmPreload),
+    };
+  });
+}
+
 test("same-URL redirect dispatches and query-distinct parser assets retain independent coverage", { timeout: 30000 }, async (t) => {
   let loops = 0, browser;
   const wasmPurposes = [];
@@ -831,7 +1107,7 @@ test("same-URL redirect dispatches and query-distinct parser assets retain indep
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   try {
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, args: ["--enable-automation"] });
     const outcomes = [];
     for (const kind of ["same-url-redirect", "query-assets", "prefetch", "prefetch-before-base"]) {
       const context = await browser.newContext({ javaScriptEnabled: false, serviceWorkers: "block" });

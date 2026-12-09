@@ -5,7 +5,7 @@ async fn render_error_with_policy(page: Box<crate::page::ErrorPage>, failure: Fa
     let shared = std::sync::Arc::new(Shared::new(page, None, String::new()));
     let signal = crate::Signal::for_app(shared.clone(), crate::extract::BODY_LIMIT);
     let req = Request::new(Body::empty());
-    let mut page = RequestPage::read(req.headers(), true);
+    let mut page = RequestPage::read(&req, true);
     let asked = Asked::new(&req, &shared, &mut page, None, &signal);
     crate::page::error_page(&shared, asked, failure).await
 }
@@ -844,6 +844,34 @@ async fn error_pages_render_in_the_shell() {
     let (status, _, body) = call_with(app(failing(), Some("ada")), "GET", "/forbidden", None, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains(">home</a>") && body.contains("Not allowed"));
+}
+
+#[tokio::test]
+async fn connect_redirects_are_http_redirects_and_get_actions_still_instruct_the_runtime() {
+    use crate::router::any;
+
+    let routes = Table::new()
+        .route("/sign-in", any(|| async { crate::Refused::sign_in(&Done.at(MsgId)) }))
+        .route("/redirect", any(|req: Req| async move { req.redirect::<()>(&Done.at(MsgId)) }))
+        .route("/notice", any(|req: Req| async move { req.redirect_with_notice(&Done.at(MsgId), "Saved.") }))
+        .route("/moved", any(|req: Req| async move { req.moved::<()>(&Done.at(MsgId)) }));
+    let router = App::new(Routes::from(routes)).router();
+    for path in ["/sign-in", "/redirect", "/notice", "/moved"] {
+        for mode in [Some("action"), Some("nav"), Some("page"), None] {
+            let (status, headers, _) = call_with(router.clone(), "CONNECT", path, mode, Some("application/json")).await;
+            assert_eq!(
+                status,
+                if path == "/moved" { StatusCode::MOVED_PERMANENTLY } else { StatusCode::SEE_OTHER },
+                "{path} {mode:?}"
+            );
+            assert_eq!(headers[header::LOCATION], "/done#msg");
+            assert!(!headers.contains_key("corten-location"));
+        }
+        let (status, headers, _) = call_with(router.clone(), "GET", path, Some("action"), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{path}");
+        assert_eq!(headers["corten-location"], "/done#msg");
+        assert!(!headers.contains_key(header::LOCATION));
+    }
 }
 
 /// A redirect's notice rides in a cookie for the page it goes to: that page reads it once (the

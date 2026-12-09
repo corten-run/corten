@@ -33,7 +33,7 @@ function standIn() {
     'mkdir -p "$CARGO_TARGET_DIR/release"',
     'echo "$*" >> "$CARGO_TARGET_DIR/cargo-args"',
     '[ -z "${STAND_IN_FAILS:-}" ] || exit 101',
-    'if [ "$*" = "build --release --features own-http1 --message-format=json" ]; then',
+    'if [ "$*" = "build --release --features own-http1 --message-format=json" ] || [ "$*" = "build --release --features own-http1,strict-pipelining --message-format=json" ]; then',
     '  if [ "${STAND_IN_RESULT:-}" = "" ] || [ "$STAND_IN_RESULT" = plain-success ] || [ "$STAND_IN_RESULT" = json-success ]; then',
     '    if [ "$STAND_IN_RESULT" = plain-success ]; then echo "a macro wrote to stdout"; fi',
     `    echo '{"reason":"build-finished","success":true}'`,
@@ -60,7 +60,7 @@ function standIn() {
     '  fi',
     'elif [ "${STAND_IN_RESULT:-}" = missing-and-retry-fails ]; then exit 101; fi',
     'printf "#!/bin/sh\\n# a probe built in %s\\n" "$(pwd)" > "$CARGO_TARGET_DIR/release/probe"',
-    `printf '%s\\n' '[ "$*" = "0 check-mode" ] && [ "\${STAND_IN_BAD_MODE:-}" != "\${PROBE_OWN_HTTP1:-off}" ]' >> "$CARGO_TARGET_DIR/release/probe"`,
+    `printf '%s\\n' 'case "$*" in' '  "0 detect-mode") echo "\${STAND_IN_DEFAULT:-without}" ;;' '  "0 check-mode") if [ "\${STAND_IN_BAD_MODE:-}" = "\${PROBE_OWN_HTTP1:-off}" ]; then echo unknown; elif [ "\${PROBE_OWN_HTTP1:-off}" = 1 ]; then echo native; else echo "\${STAND_IN_DEFAULT:-without}"; fi ;;' '  "0 check-mode --strict-pipelining") [ "\${PROBE_OWN_HTTP1:-off}" = 1 ] && [ -z "\${STAND_IN_BAD_STRICT:-}" ] ;;' '  *) exit 64 ;;' 'esac' >> "$CARGO_TARGET_DIR/release/probe"`,
     'chmod +x "$CARGO_TARGET_DIR/release/probe"',
     "printf '\\n[[package]]\\nname = \"%s\"\\nversion = \"%s\"\\n' request-cost-probe 0.0.0 ${STAND_IN_ADDS:-} >> Cargo.lock",
     "",
@@ -68,8 +68,8 @@ function standIn() {
   writeFileSync(join(outside, "bin", "cargo"), cargo);
   chmodSync(join(outside, "bin", "cargo"), 0o755);
   const env = { ...process.env, PATH: `${join(outside, "bin")}${delimiter}${process.env.PATH}` };
-  const build = (/** @type {string} */ directory, /** @type {Record<string, string>} */ asked = {}) =>
-    spawnSync("sh", [join(kit, "build.sh"), "HEAD", directory], { cwd: kit, env: { ...env, ...asked }, encoding: "utf8" });
+  const build = (/** @type {string} */ directory, /** @type {Record<string, string>} */ asked = {}, /** @type {string[]} */ ...options) =>
+    spawnSync("sh", [join(kit, "build.sh"), "HEAD", directory, ...options], { cwd: kit, env: { ...env, ...asked }, encoding: "utf8" });
   return { outside, build, remove: () => rmSync(outside, { recursive: true, force: true }) };
 }
 
@@ -208,6 +208,74 @@ test("build.sh builds the probe with its own-http1 feature for a commit whose Co
       assert.equal(built.status, result === "other-status" ? 2 : 101, result);
       assert.equal(readFileSync(attempts, "utf8"), result === "missing-and-retry-fails" ? `${enabled}build --release\n` : enabled, result);
       assert.ok(!existsSync(join(directory, "bin", lacks)) && !existsSync(join(directory, "bin", `${lacks}.own-http1`)), result);
+    }
+  } finally {
+    stand.remove();
+  }
+});
+
+test("a missing selector requires positive native wire proof, including in strict mode", { skip: skipBuilds }, () => {
+  const stand = standIn();
+  try {
+    const directory = join(stand.outside, "built");
+    const commit = git("rev-parse", "HEAD").stdout.trim();
+    const binary = join(directory, "bin", commit);
+    const requested = { STAND_IN_RESULT: "missing", STAND_IN_DEFAULT: "native" };
+    for (const extra of [[], ["--strict-pipelining"]]) {
+      const built = stand.build(directory, requested, ...extra);
+      assert.equal(built.status, 0, built.stderr);
+      assert.equal(readFileSync(`${binary}${extra.length ? "-strict" : ""}.own-http1`, "utf8"), "native\n");
+    }
+    assert.match(readFileSync(join(directory, "target", "cargo-args"), "utf8"), /--features native-http1,strict-pipelining/);
+    for (const mode of ["off", "1"]) {
+      const refused = stand.build(directory, { ...requested, STAND_IN_BAD_MODE: mode });
+      assert.equal(refused.status, 1, refused.stderr);
+      assert.match(refused.stderr, /expected native connection proof, got unknown/);
+      assert.ok(!existsSync(binary) && !existsSync(`${binary}.own-http1`));
+    }
+    for (const bad of ["unknown", ""]) {
+      const refused = stand.build(directory, { ...requested, STAND_IN_DEFAULT: bad || "without" }, "--strict-pipelining");
+      assert.notEqual(refused.status, 0);
+      assert.ok(!existsSync(`${binary}-strict`));
+    }
+  } finally {
+    stand.remove();
+  }
+});
+
+test("a strict build uses its own files, checks behavior, and never retries without the feature", { skip: skipBuilds }, () => {
+  const stand = standIn();
+  try {
+    const directory = join(stand.outside, "built");
+    const commit = git("rev-parse", "HEAD").stdout.trim();
+    const stock = join(directory, "bin", commit);
+    const strict = `${stock}-strict`;
+    const attempts = join(directory, "target", "cargo-args");
+    const option = "--strict-pipelining";
+    const enabled = "build --release --features own-http1,strict-pipelining --message-format=json\n";
+    const invalid = stand.build(directory, {}, "--unknown");
+    assert.equal(invalid.status, 2, invalid.stderr);
+    assert.match(invalid.stderr, /usage: .*\[--strict-pipelining\]/);
+    assert.equal(existsSync(directory), false);
+    assert.equal(stand.build(directory).status, 0);
+    const standardBytes = readFileSync(stock);
+    rmSync(attempts);
+    const built = stand.build(directory, {}, option);
+    assert.equal(built.status, 0, built.stderr);
+    assert.equal(built.stdout, `built ${strict} (with own-http1)\n`);
+    assert.equal(readFileSync(attempts, "utf8"), enabled);
+    assert.equal(readFileSync(`${strict}.own-http1`, "utf8"), "with\n");
+    assert.ok(existsSync(strict));
+
+    for (const [setting, value, status] of /** @type {const} */ ([["STAND_IN_BAD_STRICT", "1", 1], ["STAND_IN_RESULT", "extra", 101]])) {
+      rmSync(attempts);
+      const failed = stand.build(directory, { [setting]: value }, option);
+      assert.equal(failed.status, status, failed.stderr);
+      if (status === 101) assert.match(failed.stderr, /App::strict_pipelining.*not retrying/);
+      assert.equal(readFileSync(attempts, "utf8"), enabled);
+      assert.ok(!existsSync(strict) && !existsSync(`${strict}.own-http1`));
+      assert.deepEqual(readFileSync(stock), standardBytes);
+      assert.equal(readFileSync(`${stock}.own-http1`, "utf8"), "with\n");
     }
   } finally {
     stand.remove();

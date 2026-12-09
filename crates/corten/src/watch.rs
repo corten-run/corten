@@ -1,11 +1,13 @@
 //! [`crate::App::header_timeout`]: how long a connection may wait for a request's head, and
 //! [`crate::App::send_timeout`]: how long a write may wait for the client to take more of an
-//! answer. Each connection has a [`Watch`]: busy from when hyper hands over a request's head until
-//! its answer's last bytes have gone to the socket, otherwise the time it went idle; and the time a
-//! write found the socket full, or the socket last reported room while it waited, until one goes
-//! through. One thread per server ticks a coarse clock a few times a second and expires the
-//! connections idle or stalled past their timeout; the connection's next read or write then fails
-//! and hyper closes it. hyper's own header timer was
+//! answer. A [`Watch`] tracks when a connection went idle (from accept, and after flushing an
+//! answer; it is busy from a head's service call until then), and when
+//! a write found the socket full or the socket last reported room while it waited.
+//! One thread per server ticks a coarse clock a few times a second and expires connections idle
+//! or stalled past their timeout. The connection's next watched read (for the next head, or of
+//! a body work still reads after its answer) or stalled send then fails. While Corten serves
+//! HTTP on it, Corten then closes the connection; after a committed switch the route owns the
+//! stream and gets the error (`TimedOut` for a stalled write). Hyper's own header timer was
 //! measured first: about 900 instructions a keep-alive request with a coarse timer of Corten's
 //! (1,400 with tokio's), since it sets up a sleep for every head and reads once more to start it.
 //! This costs about 300 (callgrind, keep-alive requests over TCP), which Corten's accept loop saved
@@ -31,9 +33,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 const BUSY: u64 = u64::MAX;
 /// A connection idle past the timeout.
 const EXPIRED: u64 = u64::MAX - 1;
-/// A connection whose answer's body hyper has taken (whole, or a stream's last chunk), with bytes
-/// of it perhaps still to send: idle from the next flush that completes ([`Watch::flushed`]), not
-/// from now.
+/// A connection with a complete answer that may still have bytes to send: idle from the next
+/// successful flush ([`Watch::flushed`]), not from now.
 const DRAINING: u64 = u64::MAX - 2;
 /// A timeout that is not set.
 const NEVER: u64 = u64::MAX;
@@ -170,19 +171,17 @@ impl Watch {
         head
     }
 
-    /// hyper has taken the answer to `head` whole: idle once it has been sent ([`Watch::flushed`]),
-    /// unless another head has arrived since. hyper takes a body's last chunk before writing it, and
-    /// a whole body (a `Vec`, a file read into memory) at once, so the header timeout counted from
-    /// here would close a download its client is still reading (#1746).
+    /// The answer to `head` no longer needs its body. Unless a newer head has arrived, mark
+    /// it draining; the header timeout starts at the next successful flush ([`Watch::flushed`]),
+    /// not while the answer still has bytes to send (#1746).
     fn idle(&self, head: u64) {
         if self.heads.load(Relaxed) == head {
             self.since.store(DRAINING, Relaxed);
         }
     }
 
-    /// A flush went through: hyper flushes the IO only once its own buffer is empty, so an answer it
-    /// had taken whole has now gone to the socket (and over TLS, out of the TLS library's buffer).
-    /// The connection is idle from now.
+    /// The transport flushed after Corten wrote the queued bytes. If the watch was draining,
+    /// the connection is idle from now.
     fn flushed(&self) {
         if self.since.load(Relaxed) == DRAINING {
             self.since.store(self.clock.now.load(Relaxed), Relaxed);
@@ -256,9 +255,9 @@ pub(crate) fn bounded<F: Future>(watch: Option<&Watch>, step: Pin<&mut F>, cx: &
 
 /// A connection's IO, whose reads fail once its [`Watch`] has expired idle, and whose writes
 /// fail once one has waited past the send timeout. It holds the connection's place under
-/// [`crate::App::max_connections`] too: hyper hands the IO to the route when the connection
+/// [`crate::App::max_connections`] too: the connection hands the IO to the route when it
 /// switches (a WebSocket, a tunnel), so the place is given back when the route drops the socket,
-/// not when hyper's connection ends.
+/// not when the connection's serving ends.
 pub(crate) struct Watched<I> {
     pub io: I,
     pub watch: Option<Arc<Watch>>,
@@ -474,53 +473,31 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Watched<I> {
     }
 }
 
-/// A request's answer, whose body marks its connection as sending its last bytes when hyper has
-/// taken it ([`Watch::idle`]), idle once they are flushed ([`Watch::flushed`]). A switched
-/// connection (a 101, or a 2xx to `CONNECT`: a tunnel) stays busy: it is the route's from then on.
-pub(crate) struct Answer<F, H = ()> {
+/// A request's answer. Its body marks the watch as draining when dropped ([`Watch::idle`]);
+/// the next successful flush makes it idle ([`Watch::flushed`]). A `101` or a `2xx` to `CONNECT`
+/// does not arm the header timeout: a committed switch hands the connection to the route.
+pub(crate) struct Answer<F> {
     pub inner: F,
     /// The connection's watch and the head's number.
     pub watch: Option<(Arc<Watch>, u64)>,
     /// The request is a `CONNECT`, which a 2xx switches (RFC 9110 9.3.6).
     pub connect: bool,
-    /// On hyper's connection, the request's offer, if hyper keeps an upgrade for it: this is
-    /// where hyper is handed the final response, so the only place a helper's switch can start
-    /// ([`crate::upgrade::finish_hyper`]). Dropped with this future, it drops a switch that did
-    /// not start. `()` on the own connection, which starts its switches itself.
-    pub hyper_offer: H,
 }
 
 /// Returns HTTP/1.1 for an answer of a version HTTP/1.1 cannot say (HTTP/0.9, HTTP/3), as hyper writes
 /// one marked HTTP/2, with a `debug!` as hyper's for that: an answer's version is a marker, and
-/// either connection writes it as HTTP/1.1, or as HTTP/1.0 to an HTTP/1.0 request.
+/// Corten's connection (and hyper's reference in tests) writes it as HTTP/1.1, or an ordinary
+/// reply to an HTTP/1.0 request as HTTP/1.0.
 #[cold]
 #[inline(never)]
-fn said_as_http11(version: http::Version) -> http::Version {
+pub(crate) fn said_as_http11(version: http::Version) -> http::Version {
     tracing::debug!(?version, "corten: response version coerced to HTTP/1.1");
     http::Version::HTTP_11
 }
 
-/// What [`Answer`] does with a final 101 before it is handed on.
-pub(crate) trait FinishSwitch {
-    fn finish(&self, res: &mut crate::response::Response);
-}
-
-impl FinishSwitch for () {
-    #[inline]
-    fn finish(&self, _: &mut crate::response::Response) {}
-}
-
-impl FinishSwitch for Option<crate::upgrade::HyperOffer> {
-    #[inline]
-    fn finish(&self, res: &mut crate::response::Response) {
-        crate::upgrade::finish_hyper(self.as_ref(), res, |body| *body = Body::empty());
-    }
-}
-
-impl<F, H> Future for Answer<F, H>
+impl<F> Future for Answer<F>
 where
     F: Future<Output = Result<crate::response::Response, std::convert::Infallible>> + Unpin,
-    H: FinishSwitch + Unpin,
 {
     type Output = Result<http::Response<Answered>, std::convert::Infallible>;
 
@@ -531,18 +508,14 @@ where
             Err(never) => match never {},
         };
         // hyper writes an answer marked HTTP/2 as HTTP/1.1 and panics at any version but these
-        // three, so either connection is given one of them.
+        // three; Corten's connection is given one of them as well, as hyper's reference in tests
+        // is by its own future (`ReferenceAnswer`).
         let version = res.version();
         if !matches!(version, http::Version::HTTP_10 | http::Version::HTTP_11 | http::Version::HTTP_2) {
             *res.version_mut() = said_as_http11(version);
         }
         let status = res.status();
-        let switched = if status == http::StatusCode::SWITCHING_PROTOCOLS {
-            this.hyper_offer.finish(&mut res);
-            res.status() == status
-        } else {
-            this.connect && status.is_success()
-        };
+        let switched = status == http::StatusCode::SWITCHING_PROTOCOLS || (this.connect && status.is_success());
         let watch = this.watch.take().filter(|_| !switched);
         Poll::Ready(Ok(res.map(|body| Answered { body, watch })))
     }
@@ -550,8 +523,8 @@ where
 
 /// An answer's body, for [`Answer`].
 pub(crate) struct Answered {
-    body: Body,
-    watch: Option<(Arc<Watch>, u64)>,
+    pub(crate) body: Body,
+    pub(crate) watch: Option<(Arc<Watch>, u64)>,
 }
 
 impl Answered {

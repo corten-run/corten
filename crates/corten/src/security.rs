@@ -1900,7 +1900,7 @@ pub(crate) enum Asked {
     Elsewhere,
     /// Not a request HTTP allows: `400`.
     Malformed,
-    /// A tunnel (`CONNECT` to a host and port), which Corten does not make: `501`.
+    /// A well-formed tunnel target: `501` unless the app has an authority-form endpoint.
     Tunnel,
 }
 
@@ -1908,13 +1908,11 @@ impl Asked {
     /// The answer to a request that goes no further, with a few words for a person who reads it.
     /// Either is Corten's refusal ([`crate::cache::Unshared`]), for an app that relays it inline too.
     ///
-    /// The `400` leaves the connection open, as the `421` does and as RFC 9112 lets it: the
-    /// server read the message's head and knows where its body ends, so the next request on the
-    /// connection is read as it would be after any other answer (9.3), and hyper closes one whose
-    /// request body it cannot finish reading, as after any answer that leaves a body unread. The
-    /// sections that have a server close after a `400` are those where the message's length is
-    /// in doubt (6.1, 6.3), and hyper answers those itself, as it does a request-line it cannot
-    /// parse (a target that is not UTF-8): its own `400`, and the connection closed.
+    /// Like the `421`, this `400` does not itself require a close: Corten has parsed the head
+    /// and can reuse the connection if it reaches the body's end (RFC 9112, 9.3). The connection
+    /// closes if it cannot finish reading a dropped body, or after refusing a `CONNECT`.
+    /// Ambiguous framing (6.1, 6.3) and an unparseable request line instead get the parser's
+    /// own `400` and close.
     #[inline]
     pub(crate) fn refusal(self) -> Option<Response> {
         match self {
@@ -2001,9 +1999,10 @@ fn host_lines(headers: &HeaderMap) -> (Option<&HeaderValue>, bool) {
 /// target, two things are refused with a `400`, which the same section lets a server answer an
 /// invalid request-line with: a byte outside ASCII, which no URI holds (RFC 3986 2; a client
 /// sends it percent-encoded), and `*` with a method other than `OPTIONS`, the one it is for
-/// (3.2.4). A `CONNECT` to a host and port is answered `501` once both hosts are each one,
-/// whichever they name ([`Asked::Tunnel`]). What else the parse lets through that no URI holds (a `|`, a `%` before
-/// no hex) and a target that is a host alone with a method other than `CONNECT` (3.2.3) are
+/// (3.2.4). A wire `CONNECT` needs an authority-form target (3.2.3). A `CONNECT` to a host and
+/// port is answered `501` without an endpoint once both hosts are each one, whichever they name
+/// ([`Asked::Tunnel`]). What else the parse lets through that no URI holds (a `|`, a `%` before
+/// no hex) and a target that is a host alone with a method other than `CONNECT` are
 /// answered as before. The `Host` is read once for these and for the names, so a request the
 /// app answers costs a look at whether any name has two lines, a look at whether its target is
 /// ASCII, and the read of its `Host`.
@@ -2024,6 +2023,9 @@ fn read<'h>(req: &Request, lines: impl FnOnce() -> (Option<&'h HeaderValue>, boo
     // Keep the path-form check inline on unstaged routes; the choice of authority must agree with `request_host`.
     match (req.uri().authority(), host) {
         (None, host) => {
+            if wire_connect(req) {
+                return Asked::Malformed;
+            }
             // A target with no authority is a path and query or `*`, whole.
             if !req.uri().path_and_query().is_some_and(|target| ordinary(target.as_str().as_bytes())) {
                 if let Some(asked) = unordinary(req) {
@@ -2038,6 +2040,12 @@ fn read<'h>(req: &Request, lines: impl FnOnce() -> (Option<&'h HeaderValue>, boo
         }
         (Some(target), host) => targeted(target.as_str(), host, req, hosts),
     }
+}
+
+/// The server's original CONNECT, not a request an app builds or a layer rewrites to CONNECT.
+#[inline]
+fn wire_connect(req: &Request) -> bool {
+    *req.method() == Method::CONNECT && req.extensions().get::<crate::access::WireConnect>().is_some()
 }
 
 /// Whether a path and query has nothing [`unordinary`] refuses: it is ASCII, and not `*`, which
@@ -2096,6 +2104,8 @@ fn malformed(req: &Request) -> Asked {
 enum Refused {
     /// More than one `Host` line.
     Lines,
+    /// A wire CONNECT whose target is not authority form.
+    TunnelTarget,
     /// `*` with a method other than `OPTIONS`.
     Star,
     /// A target with a byte outside ASCII.
@@ -2117,6 +2127,7 @@ impl Refused {
         let last = Refused::TunnelPort;
         match last {
             Refused::Lines
+            | Refused::TunnelTarget
             | Refused::Star
             | Refused::Unencoded
             | Refused::Unnamed
@@ -2139,6 +2150,7 @@ impl Refused {
         let target = req.uri().path_and_query().map_or("", |target| target.as_str());
         match (hosts.next(), hosts.next()) {
             (_, Some(_)) => Refused::Lines,
+            _ if (req.uri().authority().is_none() || req.uri().scheme().is_some()) && wire_connect(req) => Refused::TunnelTarget,
             _ if target == "*" && *req.method() != Method::OPTIONS => Refused::Star,
             _ if !target.is_ascii() => Refused::Unencoded,
             (None, _) if req.extensions().get::<Unnamed>().is_some() => Refused::Unnamed,
@@ -2173,6 +2185,7 @@ impl Refused {
             Refused::Lines => {
                 format!("it has {} Host lines, and HTTP allows one", req.headers().get_all(header::HOST).iter().count())
             }
+            Refused::TunnelTarget => "its CONNECT request-target must be a host and port alone".to_owned(),
             Refused::Star => "its request-target is *, which is for OPTIONS alone".to_owned(),
             Refused::Unencoded => "its request-target has a byte outside ASCII, which a client sends percent-encoded".to_owned(),
             Refused::Unnamed => {
@@ -2230,9 +2243,9 @@ pub(crate) struct Unnamed;
 /// looked at first, and only a request without one is given the mark. Where `Host` is not
 /// first it is most often near it, so the names are read in turn and not searched by hash.
 ///
-/// Inlined always: it has two callers, the service of hyper's connection and the one of Corten's
-/// own (`crate::h1`), and a function with two the compiler may keep out of line on hyper's path,
-/// as it did the router's future (`crate::router::RouterFuture`).
+/// Inlined always: a function with two callers the compiler may keep out of line, as it did the
+/// router's future (`crate::router::RouterFuture`) when hyper's connection also served apps. Test
+/// builds still call it from hyper's reference connection as well as Corten's own (`crate::h1`).
 #[inline(always)]
 pub(crate) fn mark_unnamed(req: &mut Request) {
     if req.headers().keys().next() != Some(&header::HOST) {
@@ -2269,16 +2282,21 @@ fn unnamed(req: &Request) -> Asked {
 /// RFC 9110 4.2.4 says a recipient should treat a user there as an error, and 9112 3.2 that a
 /// server should answer an invalid request-target with a `400` or a redirect, each less than
 /// 3.2 says of `Host`. The rest of the target is held to what an origin-form one is held to
-/// ([`unordinary`]). A `CONNECT` to a host and port asks for a tunnel, which Corten does not
-/// make: once its `Host` and its target's host and port are each one (a `400` where either is
+/// ([`unordinary`]). A `CONNECT` to a host and port asks for a tunnel: once its `Host` and
+/// its target's host and port are each one (a `400` where either is
 /// not, as 3.2 has it of every request), and its target has a port ([`tunnel_port`]; a `400`
-/// where it has none, as 9110 9.3.6 has it), it is answered so ([`Asked::Tunnel`]), whichever
-/// host it names, since no route can take it.
+/// where it has none, as 9110 9.3.6 has it), it goes to the selected tunnel endpoint or gets
+/// a [`Asked::Tunnel`] refusal, whichever host it names. Neither authority is subject to the
+/// app's host list for CONNECT: the proxy handler authorizes the destination, and RFC 9110
+/// 15.5.20 forbids a proxy to generate a 421.
 #[cold]
 #[inline(never)]
 fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Option<&[String]>) -> Asked {
     let tunnel = *req.method() == Method::CONNECT && req.uri().scheme().is_none();
     if !tunnel {
+        if wire_connect(req) {
+            return Asked::Malformed;
+        }
         if let Some(asked) = unordinary(req) {
             return asked;
         }
@@ -2289,8 +2307,16 @@ fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Opti
     };
     match line {
         Asked::Here if tunnel => match named(target.as_bytes(), None) {
-            Asked::Here if tunnel_port(target) => Asked::Tunnel,
-            Asked::Here => Asked::Malformed,
+            Asked::Here if !tunnel_port(target) => Asked::Malformed,
+            Asked::Here
+                if matches!(
+                    req.extensions().get::<crate::upgrade::TunnelRoute>(),
+                    Some(crate::upgrade::TunnelRoute::Selected)
+                ) =>
+            {
+                Asked::Here
+            }
+            Asked::Here => Asked::Tunnel,
             refused => refused,
         },
         Asked::Here => named(target.as_bytes(), hosts),
@@ -3006,7 +3032,8 @@ pub mod cookie {
             self
         }
 
-        /// Panics on a path that does not start with `/`, or has a `;` or a control character.
+        /// Panics on a path that does not start with `/`, or has a `;` or an ASCII control byte.
+        /// A non-ASCII path is sent as its UTF-8 bytes.
         #[track_caller]
         pub fn path(mut self, path: &str) -> Self {
             assert!(path.starts_with('/') && !path.bytes().any(|b| b == b';' || b.is_ascii_control()), "invalid cookie path");
@@ -3025,7 +3052,7 @@ pub mod cookie {
             if self.secure {
                 out.push_str("; Secure");
             }
-            HeaderValue::try_from(out).expect("checked in try_new and path")
+            HeaderValue::try_from(out.into_bytes()).expect("checked in try_new and path")
         }
     }
 }
@@ -3510,6 +3537,35 @@ mod tests {
         assert_eq!(twice(&["other.example"]), Asked::Elsewhere);
         assert_eq!(twice(&["localhost", "localhost"]), Asked::Malformed);
         assert_eq!(twice(&[]), Asked::Here);
+    }
+
+    #[test]
+    fn both_host_checks_require_authority_form_for_a_connect_read_from_the_wire() {
+        let policy = Policy::new();
+        for (target, expected) in [
+            ("/tunnel?sample=not-logged", Asked::Malformed),
+            ("http://localhost/tunnel", Asked::Malformed),
+            ("*", Asked::Malformed),
+            ("localhost:443", Asked::Tunnel),
+        ] {
+            let mut read = http::Request::builder()
+                .method("CONNECT")
+                .uri(target)
+                .header("host", "localhost")
+                .body(crate::http::Body::empty())
+                .unwrap();
+            mark_unnamed(&mut read);
+            read.extensions_mut().insert(crate::access::WireConnect);
+            assert_eq!(policy.host_check().asked(&read), expected, "{target}");
+            assert_eq!(policy.asked(&read, &mut Origin::new(read.headers())), expected, "{target}");
+            if expected == Asked::Malformed {
+                let reason = Refused::of(&read);
+                assert_eq!(reason, Refused::TunnelTarget, "{target}");
+                let line = reason.line(&read);
+                assert!(line.ends_with("its CONNECT request-target must be a host and port alone"), "{line}");
+                assert!(!line.contains("not-logged"), "{line}");
+            }
+        }
     }
 
     /// What the log says of a refused request: its reason, each with a line of its own, and
