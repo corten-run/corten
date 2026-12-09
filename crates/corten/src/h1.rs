@@ -194,6 +194,8 @@ const TURN: u32 = 16;
 
 #[cfg(test)]
 std::thread_local! {
+    /// How many heads this thread's connections have written with compiled policy lines.
+    pub(crate) static DEFERRED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many nonempty heads this thread's connections have tried to parse.
     pub(crate) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many heads of this thread's connections were refused for more empty lines before
@@ -1644,9 +1646,18 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
         let policy = body.body.policy();
+        #[cfg(any(debug_assertions, test))]
+        assert!(
+            policy.is_some() || parts.extensions.get::<crate::security::PolicyOwed>().is_none(),
+            "the answer lost its deferred security policy"
+        );
         let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing, policy)
             .map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {
+            #[cfg(test)]
+            if policy.is_some() {
+                DEFERRED.set(DEFERRED.get() + 1);
+            }
             // The next request's headers are built in this map: none of this answer's may remain.
             debug_assert!(parts.headers.is_empty());
             self.cached = Some(parts.headers);

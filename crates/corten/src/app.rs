@@ -533,6 +533,8 @@ pub(crate) struct Connections {
     pub drain: Drain,
     #[cfg(test)]
     pub(crate) reference: bool,
+    #[cfg(test)]
+    pub(crate) eager_policy: bool,
     /// Only an app with an authority-form handler needs a transport offer for CONNECT.
     pub tunnels: bool,
     /// [`App::strict_pipelining`].
@@ -617,6 +619,8 @@ impl Default for Connections {
             drain: Drain { grace: GRACE, most: GRACE.max(DEADLINE), each: false },
             #[cfg(test)]
             reference: false,
+            #[cfg(test)]
+            eager_policy: false,
             tunnels: false,
             strict_pipelining: false,
         }
@@ -1342,6 +1346,12 @@ impl<M: Middleware> App<M> {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_eager_policy(mut self, eager: bool) -> Self {
+        self.connections.eager_policy = eager;
+        self
+    }
+
     /// On Corten's own HTTP/1 connection, finish writing and successfully flush each final
     /// answer to the transport before beginning the next pipelined request. Off by default,
     /// so small answers can share one write. This does not change the read-ahead limits.
@@ -1987,10 +1997,10 @@ where
     let finishing = app.finishing.clone();
     // Built first: a startup panic (a misplaced area) starts no task.
     #[cfg(not(test))]
-    let native = true;
+    let defer_policy = true;
     #[cfg(test)]
-    let native = !connections.reference;
-    let router = app.build_router(native);
+    let defer_policy = !connections.reference && !connections.eager_policy;
+    let router = app.build_router(defer_policy);
     let running = Running::start(tasks, finishing.signal().clone());
     let stopped = std::sync::OnceLock::new();
     let stop = async {

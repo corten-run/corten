@@ -192,6 +192,29 @@ pub(super) fn dateless(got: &str) -> String {
     String::from_utf8_lossy(&undated(got.as_bytes())).into_owned()
 }
 
+#[tokio::test]
+#[should_panic(expected = "the answer lost its deferred security policy")]
+async fn the_native_writer_rejects_a_missing_deferred_policy() {
+    use crate::security::{Applied, Lines, Policy, Wire};
+    let (mut client, server) = tokio::io::duplex(4096);
+    client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+    let service = tower::service_fn(|_: Request<Body>| {
+        let inner = Box::pin(async {
+            let applied = Applied::new(Policy::new(), "", &[]);
+            let lines = Lines::from(&applied.lines(&applied.csp, false));
+            let wire = Wire::of(&lines).unwrap();
+            let mut res = "original".into_response();
+            assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, Some(&wire)));
+            assert!(res.body().policy().is_some());
+            *res.body_mut() = Body::from("replacement");
+            Ok::<_, std::convert::Infallible>(res)
+        });
+        crate::watch::Answer { inner, watch: None, connect: false }
+    });
+    let ending = AtomicBool::new(false);
+    assert!(crate::h1::serve(server, service, HTTP, None, false, &ending).await.is_none());
+}
+
 /// A `Date` is taken out of an answer's head and from nowhere else.
 #[test]
 fn only_an_answers_own_date_is_taken_out() {

@@ -2033,6 +2033,7 @@ fn lines_answer(kind: &str) -> Response {
     let chunks = || futures_util::stream::iter([Ok::<_, std::io::Error>(crate::http::Bytes::from_static(b"a,b\n1,2\n"))]);
     match kind {
         "text" => "ok".into_response(),
+        "untyped-buffer" => Response::new(Body::from(crate::http::Bytes::from_static(b"\x00\xff"))),
         // A short text with another status, which a stage may come to read.
         "created" => (StatusCode::CREATED, "made").into_response(),
         "missing" => (StatusCode::NOT_FOUND, "none").into_response(),
@@ -2188,7 +2189,9 @@ fn lines_app(policy: crate::security::Policy, dev: bool) -> App {
         .policy(policy)
         .dev(dev)
         .error_page(test_error_page, ())
-        .api::<LinesClosed>(|api| api.route::<ClosedAnswer>(crate::Methods::reads(get(lines_named))))
+        .api::<LinesClosed>(|api| {
+            api.route::<ClosedAnswer>(crate::Methods::reads(get(lines_named).post(|body: crate::http::Bytes| async { body })))
+        })
         .api::<LinesOpen>(|api| {
             api.route::<OpenAnswer>(crate::Methods::reads(get(lines_named))).allow_origin("https://partner.example")
         })
@@ -2347,6 +2350,67 @@ async fn a_document_whose_policy_denies_no_feature_still_says_where_its_reports_
     }
 }
 
+/// Both arms use the native connection. Its head writer counts deferred policies on this
+/// test's current-thread runtime, since wire equality alone cannot prove it used them.
+#[tokio::test]
+async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
+    use super::h1::{find, statuses, undated};
+    use crate::h1::DEFERRED;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let app = || lines_app(crate::security::Policy::new().hsts(), false);
+    let (direct, stop_direct, serve_direct) = on_the_wire(app()).await;
+    let (eager, stop_eager, serve_eager) = on_the_wire(app().test_eager_policy(true)).await;
+    let capture = |addr, request: String| async move {
+        let before = DEFERRED.get();
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut bytes)).await.unwrap().unwrap();
+        (undated(&bytes), DEFERRED.get() - before)
+    };
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let post = "POST /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 3\r\n\r\nabc";
+    let keep10 = "GET /closed/text HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n";
+    let close10 = "GET /closed/relayed-bare HTTP/1.0\r\nHost: localhost\r\n\r\n";
+    let first11 = "GET /closed/text HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let head = "HEAD /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    let coding = "GET /closed/long HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
+    for (name, request, answers, deferred) in [
+        ("HTTP/1.1 close", get("/closed/text"), 1, 1),
+        ("POST", post.into(), 1, 1),
+        ("buffer without Content-Type", get("/closed/untyped-buffer"), 1, 1),
+        ("buffered relay", get("/closed/relayed-bare"), 1, 1),
+        ("nested API", get("/walled/api/text"), 1, 1),
+        ("HTTP/1.0 close", close10.into(), 1, 1),
+        ("HTTP/1.0 keep-alive", format!("{keep10}{close10}"), 2, 2),
+        ("HTTP/1.1 pipeline", format!("{first11}{first11}{}", get("/closed/stream")), 3, 2),
+        ("coding offer", coding.into(), 1, 0),
+        ("CORS scope", get("/open/text"), 1, 0),
+        ("HEAD", head.into(), 1, 0),
+        ("header of its own", get("/closed/no-referrer"), 1, 0),
+        ("stream", get("/closed/stream"), 1, 0),
+        ("unboxed empty body", get("/closed/nothing"), 1, 0),
+    ] {
+        let (actual, used) = capture(direct, request.clone()).await;
+        let (expected, eager_used) = capture(eager, request).await;
+        assert_eq!(used, deferred, "{name}: deferred answers");
+        assert_eq!(eager_used, 0, "{name}: the eager arm must not defer");
+        let wire = String::from_utf8_lossy(&actual);
+        assert_eq!(statuses(&wire), vec![200; answers], "{name}: {wire}");
+        assert_eq!(actual, expected, "{name}:\n{wire}\n!=\n{}", String::from_utf8_lossy(&expected));
+        if name == "buffer without Content-Type" {
+            let head_end = find(&actual, b"\r\n\r\n").unwrap();
+            assert!(find(&actual[..head_end], b"\r\ncontent-type:").is_none());
+            assert_eq!(&actual[head_end + 4..], b"\x00\xff");
+        }
+    }
+    stop_direct.send(()).unwrap();
+    stop_eager.send(()).unwrap();
+    serve_direct.await.unwrap().unwrap();
+    serve_eager.await.unwrap().unwrap();
+}
+
 /// The private native optimization is invisible to a public router and to an outer Tower
 /// layer that reads and edits the policy. Compare every line, including its position.
 #[tokio::test]
@@ -2354,9 +2418,14 @@ async fn a_native_api_s_policy_is_the_public_routers_even_through_an_outer_layer
     let app = || lines_app(crate::security::Policy::new().hsts(), false);
     for layered in [false, true] {
         let router = app().router();
+        let req = Request::get("/closed/text").header(header::HOST, "localhost").body(Body::empty()).unwrap();
+        let public = router.clone().oneshot(req).await.unwrap();
+        assert!(public.body().policy().is_none());
+        assert!(public.headers().contains_key(header::STRICT_TRANSPORT_SECURITY));
         let app = if layered {
             app().layer(OuterFn(|req: crate::http::Request, next: Router| async move {
                 let mut res = next.oneshot(req).await.unwrap();
+                assert!(res.body().policy().is_none());
                 assert!(res.headers().contains_key(header::STRICT_TRANSPORT_SECURITY));
                 assert!(res
                     .headers_mut()

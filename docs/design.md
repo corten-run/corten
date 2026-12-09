@@ -2729,8 +2729,11 @@ rules something out.
     fixed policy lines directly from bytes compiled from that same slice; `Cache-Control` stays
     in the map for compression. Public routers, outer layers and access logging always see the
     ordinary map, and a CORS scope, a coding offer, changed headers or an ineligible body keep
-    the ordinary path. The pass leaves to the stages every answer they would
-    treat differently (one with a header that is not its type, a request that took its nonce,
+    the ordinary path. `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which
+    answers write the compiled lines and compares the native wire bytes with deferral on and off,
+    masking only `Date`, including HTTP/1.0, pipelining and a buffered relay. The pass leaves
+    to the stages every answer they would treat differently (one with a header that is not its
+    type, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:
     `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert` gives each kind of

@@ -606,9 +606,10 @@ fn significant(value: &[u8]) -> &[u8] {
 /// Writes the head of an answer to `out`, emptying `headers`, and returns how its body is
 /// written and whether the connection closes after it.
 ///
-/// Every byte written is the status's own text, a constant here, or the bytes of a `HeaderName`
-/// or a `HeaderValue`, neither of which can hold a CR or an LF: what a handler puts in an answer
-/// cannot end a line of its head, or the head.
+/// The bytes come from status text, constants, `HeaderName`s and `HeaderValue`s. A deferred
+/// policy is compiled from allowlisted `HeaderName`s and validated `HeaderValue`s joined with
+/// constant delimiters. Neither header type can hold a CR or an LF, so what a handler puts in
+/// an answer cannot end a line of its head, or the head.
 pub(crate) fn write(
     out: &mut Vec<u8>,
     status: StatusCode,
@@ -648,7 +649,7 @@ pub(crate) fn write(
     }
     let policy = policy.filter(|_| sent == status);
     let status = sent;
-    out.reserve(30 + headers.len() * 30 + policy.map_or(0, |p| p.0.len()));
+    out.reserve(30 + headers.len() * 30 + policy.map_or(0, |p| p.as_bytes().len()));
     if version != Version::HTTP_10 && status == StatusCode::OK {
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
     } else {
@@ -681,7 +682,7 @@ pub(crate) fn write(
             out.extend_from_slice(kind.as_bytes());
             out.extend_from_slice(b"\r\n");
         }
-        out.extend_from_slice(&policy.0);
+        out.extend_from_slice(policy);
     }
     // Like drain, iter visits each name's values together, in the map's order.
     for (name, value) in fields {

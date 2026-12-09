@@ -1298,7 +1298,18 @@ pub(crate) struct Wire {
 }
 
 #[derive(Clone)]
-pub(crate) struct DeferredPolicy(pub(crate) Arc<Vec<u8>>);
+pub(crate) struct DeferredPolicy(Arc<Vec<u8>>);
+
+impl DeferredPolicy {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+// Kept apart from the body so the writer can detect a later stage losing the policy.
+#[cfg(any(debug_assertions, test))]
+#[derive(Clone)]
+pub(crate) struct PolicyOwed(());
 
 impl Wire {
     pub(crate) fn of(lines: &Lines) -> Option<Self> {
@@ -1580,6 +1591,8 @@ impl Applied {
         }
         if let Some(wire) = wire.filter(|wire| res.body_mut().defer_policy(&wire.run)) {
             debug_assert!(nonce.is_none() && !caller);
+            #[cfg(any(debug_assertions, test))]
+            res.extensions_mut().insert(PolicyOwed(()));
             res.headers_mut().insert(header::CACHE_CONTROL, wire.cache.clone());
             return true;
         }
