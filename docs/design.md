@@ -11874,8 +11874,11 @@ rules something out.
     both pipes accepted. Both connections must close before the probe, for a reason independent
     of the token: the request does not permit persistence, the response says close, or the body
     ends at EOF without a length. The judge walks the framing and accepts only removal of the
-    exact `keep-alive` tokens with their separators or empty field. A status, body, other header
-    or closure difference remains unlisted. The [earlier branch record](https://github.com/corten-run/corten/commit/5660c66f22256bf82dbececa3f876fb27dfd8763)
+    exact `keep-alive` tokens with their separators or empty field in a canonically spaced list.
+    The joined line cannot prove the boundaries of the app's original fields. Direct tests
+    check that untouched fields keep their spacing and that an opaque member cannot hide a
+    separate ASCII token. A status, body, other header or closure difference remains unlisted.
+    The [earlier branch record](https://github.com/corten-run/corten/commit/5660c66f22256bf82dbececa3f876fb27dfd8763)
     counted 248 of these differences in each 257,818-stream Linux release run, with no failures.
     Those totals are evidence for that tree, not for the later response-header joining changes.
 

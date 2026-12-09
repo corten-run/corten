@@ -1429,7 +1429,13 @@ fn closing_http10_difference(sent: &[u8], own_sent: &[u8], hyper: &Outcome, own:
     let wire = hyper.before.0.as_slice();
     let Some((from, line, value)) = closing_http10_line(common, wire) else { return false };
     let tokens: Vec<_> = value.split(|byte| *byte == b',').map(<[u8]>::trim_ascii).collect();
-    if tokens.iter().any(|token| token.is_empty()) || !tokens.iter().any(|token| token.eq_ignore_ascii_case(b"keep-alive")) {
+    // The joined wire field does not identify the app's original field boundaries. Only
+    // normalize a list whose spacing is already canonical; the encoder can preserve the
+    // original spacing of an untouched field inside a joined line.
+    if tokens.iter().any(|token| token.is_empty())
+        || tokens.join(&b", "[..]) != value
+        || !tokens.iter().any(|token| token.eq_ignore_ascii_case(b"keep-alive"))
+    {
         return false;
     }
     let tokens: Vec<_> = tokens.into_iter().filter(|token| !token.eq_ignore_ascii_case(b"keep-alive")).collect();
@@ -1521,11 +1527,9 @@ fn closing_http10_lists_only_the_final_keep_alive_token_difference() {
     for different in ["HTTP/1.0 200 OK\r\nx-extra: yes\r\n\r\ndata", "HTTP/1.0 200 OK\r\n\r\nchanged"] {
         assert!(!closing_http10_difference(keep, keep, &hyper, &outcome(different)));
     }
-    for (value, result, listed) in [
-        ("keep-alive, X, Y", "X, Y", true),
-        ("keep-alive, X  , Y", "X  , Y", false),
-        ("keep-alive, X  , Y", "X, Y", false),
-    ] {
+    for (value, result, listed) in
+        [("keep-alive, X, Y", "X, Y", true), ("keep-alive, X  , Y", "X  , Y", false), ("keep-alive, X  , Y", "X, Y", false)]
+    {
         let hyper = outcome(&format!("HTTP/1.0 200 OK\r\nconnection: {value}\r\n\r\ndata"));
         let own = outcome(&format!("HTTP/1.0 200 OK\r\nconnection: {result}\r\n\r\ndata"));
         assert_eq!(closing_http10_difference(keep, keep, &hyper, &own), listed, "{value:?} to {result:?}");

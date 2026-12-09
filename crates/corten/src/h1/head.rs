@@ -484,6 +484,10 @@ pub(crate) fn has_token(value: &HeaderValue, token: &str) -> bool {
     value.to_str().is_ok_and(|list| list.split(',').any(|each| each.trim().eq_ignore_ascii_case(token)))
 }
 
+fn connection_tokens(value: &[u8]) -> impl Iterator<Item = &[u8]> + Clone {
+    value.split(|byte| *byte == b',').map(<[u8]>::trim_ascii)
+}
+
 /// How long an answer's body says it is before it is read, as hyper's `BodyLength`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Known {
@@ -569,13 +573,12 @@ fn http10_headers(
     if keep_alive {
         let mut says = false;
         'fields: for value in headers.get_all(header::CONNECTION) {
-            let Ok(list) = value.to_str() else { continue };
-            for token in list.split(',').map(str::trim_ascii) {
-                if token.eq_ignore_ascii_case("close") {
+            for token in connection_tokens(value.as_bytes()) {
+                if token.eq_ignore_ascii_case(b"close") {
                     keep_alive = false;
                     break 'fields;
                 }
-                says = says || token.eq_ignore_ascii_case("keep-alive");
+                says = says || token.eq_ignore_ascii_case(b"keep-alive");
             }
         }
         if keep_alive && !says {
@@ -786,19 +789,18 @@ pub(crate) fn write(
                 continue;
             }
             header::CONNECTION => {
-                let closing_list = if !asked.http11 && !keep_alive { value.to_str().ok() } else { None };
-                if let Some(list) = closing_list {
-                    let tokens = list.split(',').map(str::trim_ascii);
+                if !asked.http11 && !keep_alive {
+                    let tokens = connection_tokens(value.as_bytes());
                     // Leave an unfiltered field's bytes alone, including its spacing.
-                    if tokens.clone().any(|token| token.eq_ignore_ascii_case("keep-alive")) {
-                        for token in tokens.filter(|token| !token.is_empty() && !token.eq_ignore_ascii_case("keep-alive")) {
+                    if tokens.clone().any(|token| token.eq_ignore_ascii_case(b"keep-alive")) {
+                        for token in tokens.filter(|token| !token.is_empty() && !token.eq_ignore_ascii_case(b"keep-alive")) {
                             if joined.is_some() {
                                 out.extend_from_slice(b", ");
                             } else {
                                 joined = Some(name);
                                 out.extend_from_slice(b"connection: ");
                             }
-                            out.extend_from_slice(token.as_bytes());
+                            out.extend_from_slice(token);
                         }
                         continue;
                     }
