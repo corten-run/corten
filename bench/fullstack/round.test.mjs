@@ -2657,12 +2657,14 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
       assert.equal(rebuild.status, expected, rebuild.stderr);
       const calls = readFileSync(trace, "utf8");
       const id = /^create (bb-dr-fastapi-[a-f0-9-]+)$/m.exec(calls)?.[1];
-      assert.ok(id, calls);
+      assert.ok(id, `${round} did not start a builder:\n${rebuild.stdout}\n${rebuild.stderr}\n${calls}`);
       assert.deepEqual(calls.match(/^rm bb-dr-.+$/gm) ?? [], removed ? [`rm ${id}`] : [], "remove only the acknowledged builder");
-      assert.equal(existsSync(join(root, "bench/fullstack/results", round, PENDING_DIRECT_BUILD)), expected === 4);
+      const marker = join(root, "bench/fullstack/results", round, PENDING_DIRECT_BUILD);
+      assert.equal(existsSync(marker), expected === 4);
       if (expected === 4) {
         assert.match(rebuild.stderr, /Docker rebuild builder custody unconfirmed/);
         assert.match(rebuild.stderr, /Docker rebuild custody unconfirmed for fastapi/);
+        rmSync(marker); // This builder existed only in the mock.
       }
     }
   } finally {
