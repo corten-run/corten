@@ -293,6 +293,29 @@ test("full Document replay still proves an ordinary no-JS replacement", () => {
   assert.equal(validatePlatformRetirement(journal, retirement).outcome, "proved");
 });
 
+test("no-JS classification retains an aborted icon without document provenance", () => {
+  const { journal } = fixture({ sameDocument: false, js: false });
+  const [doc] = journal.documents;
+  const commit = journal.events.find((r) => r.event === "Page.frameNavigated" && r.loader === doc.loader);
+  const end = journal.events.find((r) => r.event === "Network.loadingFinished" && r.request === "request-1");
+  const urlSha256 = hash(`${origin}/favicon.ico`);
+  Object.assign(commit, { defaultIconSha256: urlSha256, iconDocumentSha256: doc.identityObservation.documentSha256 });
+  const dispatch = { event: "Network.requestWillBeSent", request: "unproved-icon", frame: doc.frame, loader: doc.loader,
+    at: end.at + 0.001, receivedAt: end.receivedAt + 1, type: "Other", method: "GET", scheme: "http:",
+    path: "/favicon.ico", urlSha256, sameDocumentOrigin: true, redirectStatus: null, redirectResponse: null,
+    redirectHasExtraInfo: false, document: { path: doc.path, scheme: "http:", urlSha256: hash("different document") },
+    initiator: { type: "other", scheme: null, path: null, urlSha256: null, sameDocumentOrigin: false, line: null, request: null } };
+  journal.events.push(dispatch, { event: "Network.loadingFailed", request: dispatch.request, at: dispatch.at + 0.001,
+    receivedAt: dispatch.receivedAt + 1, canceled: true, errorText: "net::ERR_ABORTED", blockedReason: null });
+  journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+  const result = classifyNoJSRequests(journal);
+  assert.equal(result.outcome, "unknown");
+  const icon = result.requests.find((r) => r.dispatch.request === dispatch.request);
+  assert.ok(icon);
+  assert.notEqual(icon.classification, "browser-icon-aborted-before-wire");
+  assert.ok(result.reasons.includes("Request unproved-icon lacks matching native document/parser ownership"));
+});
+
 function requestEvents(journal, request = "request-2") {
   return journal.events.filter((e) => e.request === request);
 }
