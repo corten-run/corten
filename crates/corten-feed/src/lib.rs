@@ -38,7 +38,6 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     convert::Infallible,
-    fmt,
     marker::PhantomData,
     pin::Pin,
     sync::{Arc, LazyLock, Mutex, MutexGuard},
@@ -52,10 +51,7 @@ pub use corten_protocol::{patch_json, Applied, ApplyError, Change, Cursor, Row, 
 use futures_util::{stream, Stream, StreamExt};
 use http::{header, request::Parts, HeaderName, HeaderValue, Response};
 use http_body::{Frame, SizeHint};
-use serde::{
-    de::{DeserializeOwned, SeqAccess, Visitor},
-    Deserialize, Deserializer,
-};
+use serde::de::DeserializeOwned;
 use tokio::sync::{
     broadcast::{
         self,
@@ -151,54 +147,6 @@ fn check_patch_row_ids<T: Row>(patch: &Patch<T>) -> Result<(), ApplyError> {
         return Err(ApplyError::RowIdMismatch);
     }
     Ok(())
-}
-
-#[derive(Deserialize)]
-#[serde(bound(deserialize = "T: Row + Deserialize<'de>"))]
-struct RetainedPatch<T> {
-    seq: u64,
-    changes: RetainedIds<T>,
-}
-
-struct RetainedIds<T>(bool, PhantomData<fn() -> T>);
-
-impl<'de, T: Row + Deserialize<'de>> Deserialize<'de> for RetainedIds<T> {
-    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        struct Changes<T>(PhantomData<fn() -> T>);
-
-        impl<'de, T: Row + Deserialize<'de>> Visitor<'de> for Changes<T> {
-            type Value = RetainedIds<T>;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a sequence")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut matches = true;
-                while let Some(op) = seq.next_element::<Op<T>>()? {
-                    if let Op::Upsert { id, value } = op {
-                        matches = matches && id == value.id();
-                    }
-                }
-                Ok(RetainedIds(matches, PhantomData))
-            }
-        }
-
-        input.deserialize_seq(Changes(PhantomData))
-    }
-}
-
-fn retained_patch_seq<T: Row + DeserializeOwned>(json: &str) -> Result<u64, ApplyError> {
-    if json.contains('\n') {
-        return Err(ApplyError::Invalid("patch JSON must be one line".into()));
-    }
-    // Keep the original bytes for replay. Fully decode each operation to validate it, but
-    // the rows already include these changes, so there is no operation vector to apply.
-    let patch: RetainedPatch<T> = serde_json::from_str(json).map_err(|e| ApplyError::Invalid(e.to_string()))?;
-    if !patch.changes.0 {
-        return Err(ApplyError::RowIdMismatch);
-    }
-    Ok(patch.seq)
 }
 
 impl<T: Row> Feed<T> {
@@ -398,8 +346,9 @@ impl<T: Row> Feed<T> {
     {
         let mut parsed = Vec::new();
         for json in patches {
-            let seq = retained_patch_seq::<T>(&json)?;
-            parsed.push((seq, json));
+            let patch: Patch<T> = Patch::parse(&json)?;
+            check_patch_row_ids(&patch)?;
+            parsed.push((patch.seq, json));
         }
         let mut state = self.lock();
         if parsed.is_empty() {
@@ -1358,27 +1307,26 @@ mod tests {
     }
 
     #[test]
-    fn replay_validation_keeps_the_live_patch_rules() {
-        for json in [
-            r#"{"seq":12,"changes":[{"op":"upsert","id":"i1","value":{"id":"i\u0031","n":3}},{"op":"remove","id":"i2"}]}"#,
-            r#"{"seq":12,"changes":[{"value":{"n":3,"id":"i1"},"id":"i1","op":"upsert"}]}"#,
-            r#"{"seq":12,"changes":[{"op":"upsert","id":"old","value":{"id":"new","n":3}}]}"#,
-            r#"{"seq":12,"changes":[{"op":"upsert","id":"old","value":{"id":"new","n":3}},{"op":"upsert","id":"i2","value":{"id":"i2"}}]}"#,
-            r#"{"seq":12,"changes":[{"op":"remove","id":"i1","value":{}}]}"#,
-            r#"{"seq":12,"seq":13,"changes":[]}"#,
-            r#"{"seq":12,"changes":[],"changes":[]}"#,
-            "{\"seq\":12,\n\"changes\":[]}",
-        ] {
-            let expected = Patch::<Item>::parse(json).and_then(|patch| {
-                check_patch_row_ids(&patch)?;
-                Ok(patch.seq)
-            });
-            let actual = retained_patch_seq::<Item>(json);
-            match (&expected, &actual) {
-                (Err(ApplyError::Invalid(_)), Err(ApplyError::Invalid(_))) => (),
-                _ => assert_eq!(actual, expected, "{json}"),
+    fn replay_boundary_malformed_patch_does_not_read_any_row_id() {
+        #[derive(Clone, Serialize, Deserialize)]
+        struct GuardedRow {
+            id: String,
+        }
+
+        impl Row for GuardedRow {
+            fn id(&self) -> &str {
+                assert_ne!(self.id, "unreachable", "malformed history must not call Row::id");
+                &self.id
             }
         }
+
+        let feed = Feed::<GuardedRow>::follow("g7", 12, []);
+        let malformed =
+            r#"{"seq":12,"changes":[{"op":"upsert","id":"unreachable","value":{"id":"unreachable"}},{"op":"invalid"}]}"#;
+        assert!(matches!(feed.backfill([malformed.into()]), Err(ApplyError::Invalid(_))));
+        assert!(feed.lock().log.is_empty());
+        let valid = r#"{"seq":12,"changes":[{"op":"upsert","id":"ok","value":{"id":"ok"}}]}"#;
+        assert_eq!(feed.backfill([valid.into()]), Ok(1));
     }
 
     #[test]
