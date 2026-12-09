@@ -1432,9 +1432,10 @@ rules something out.
    took 11 that the probe's CPU time did not show (their rounds overlap), and kept more memory, so
    the limit stops at 512 KiB; a page of 984,641 bytes took 20 at both.
 
-   Not weighed: keeping the encoder's buffers between responses in `compress.rs` and leaving the
-   allocator's limit alone, which would reach an app on its own image and keep no other buffer; it
-   was not built or measured.
+   Not weighed when the setting was chosen: keeping the encoder's buffers between responses in
+   `compress.rs` and leaving the allocator's limit alone, which would reach an app on its own image
+   and keep no other buffer; it was not built or measured for the pages above. It has since been
+   built for small bodies only (below).
 
    The receipt is commit `a362507a3`, kept under the tag `evidence/thread-cache-1979-diagnostic`:
    the plans, the scripts as run and every result file. Its parent `5b38611b5`, under
