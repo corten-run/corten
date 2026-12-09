@@ -3057,7 +3057,8 @@ This follows [Node's documented diagnostic controls](https://nodejs.org/docs/lat
 The worker's fixed provider action grammar supports only account lookup, complete bounded
 droplet census, one exact-host create, matching create-action polling and one exact-ID delete.
 The HTTPS origin is fixed, certificate verification is explicit, redirects are
-never followed, and only the narrow account transport retry below is allowed. Census pagination
+never followed. Only the narrow transport retries for account and eligible exact-host reads below
+are allowed. Census pagination
 must remain on the fixed endpoint, contain unique IDs and match its stable total;
 an incomplete census cannot prove absence. Create waits only through bounded
 read-only polling of its exact droplet/action identity, never a repeated POST.
@@ -3110,7 +3111,7 @@ still checks account identity and capacity where it did before. Cancellation,
 expiry, reverse time, unknown resources and unresolved prior mutations fail closed.
 The account command keeps one clock record across all connections; once a
 sample goes backwards, a later sample cannot make that command valid again.
-HTTP statuses, other errors and other commands cannot authorize this retry.
+HTTP statuses and other errors cannot authorize this retry.
 Only a privately identified failed account read can produce the exact-key
 `cloud-provider-account-failed/v2` reply: `nonce`, `sequence`,
 `disposition: resources-closed`, and its closed `diagnostic`. Success and other
@@ -3133,10 +3134,14 @@ A failed exact `GET /v2/droplets/{id}` can also release the collect lock after
 an observed request or response failure closes all native provider resources
 and the owned worker exits cleanly within the original deadline. The parent
 binds the terminal reply to the pending exact GET, not to a create action or
-DELETE. The failed GET is neither proof of absence nor authority to delete.
-No provider call is retried here. A saved deletion intent stays in force and
-permits only absence confirmation on the next collect. An unconfirmed close,
-pending mutation, cancellation or deadline still retains custody.
+DELETE. Before the worker attempts any mutation, an exact GET eligible for that
+settlement can retake the same read using the account retry's pre-response error
+and native close proof, 100 ms pause and cancellation checkpoint. At most three
+requests use the same exact ID, credential and original command deadline. After
+a mutation attempt this remains settlement only, not a retry. A failed GET is
+neither proof of absence nor authority to delete. A saved deletion intent stays
+in force and permits only absence confirmation on the next collect. An unconfirmed
+close, pending mutation, cancellation or deadline still retains custody.
 
 In the grouped launch worker, the fixed placement catalog GETs use the same private closure evidence for
 `request-error`, `response-error` and `response-aborted`. The failure must occur
