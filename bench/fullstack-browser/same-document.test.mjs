@@ -214,7 +214,7 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
       navigation: { via: "native-header-link", path: "/", at: 300 },
       after: { ...resourcesAtDOM, document: { path: "/" } },
       ...(hotwireHome ? { hotwireHomeResources: { ...resources, observer: dom.observer, document: { path: "/" } } }
-        : { svelteKitTerminalResources: { ...resources, observer: dom.observer } }), requests: home.requests };
+        : { svelteKitTerminalResources: { ...resources, observer: dom.observer, document: { path: "/" } } }), requests: home.requests };
   }
   add("unique-context-read-probe", 510, { realm: oldBinding.realm, uniqueId: oldBinding.uniqueId, finishedAt: 511, timeoutMs: 1000,
     outcome: "context-not-found", error: "Protocol error (Runtime.evaluate): uniqueContextId not found" });
@@ -316,6 +316,60 @@ test("no-JS classification retains an aborted icon without document provenance",
   assert.ok(icon);
   assert.notEqual(icon.classification, "browser-icon-aborted-before-wire");
   assert.ok(result.reasons.includes("Request unproved-icon lacks matching native document/parser ownership"));
+});
+
+test("a proved history route binds its item or Home icon without moving the window", () => {
+  const loopback = "http://127.0.0.1:8080";
+  function input(architecture, home) {
+    const { evidence, journal } = fixture({ architecture, sourceOrigin: loopback,
+      hotwireHome: architecture === "hotwire", svelteKitHome: architecture === "sveltekit" });
+    const doc = home ? journal.documents.at(-1) : journal.documents[1];
+    const history = journal.events.find((r) => r.event === "Page.navigatedWithinDocument"
+      && r.urlSha256 === doc.identityObservation.documentSha256);
+    const urlSha256 = hash(loopback + "/favicon.ico");
+    for (const row of journal.events.filter((r) => r.event === "Page.frameNavigated"))
+      Object.assign(row, { iconDocumentSha256: hash(loopback + row.path), defaultIconSha256: urlSha256 });
+    doc.identityObservation.loopbackPort = 8080;
+    const receivedAt = history.receivedAt + 3.25, request = "history-icon";
+    const dispatch = { event: "Network.requestWillBeSent", request, frame: doc.frame, loader: doc.loader,
+      at: 1 + (receivedAt - 6) / 1000, receivedAt, type: "Other", method: "GET", scheme: "http:",
+      path: "/favicon.ico", urlSha256, sameDocumentOrigin: true, redirectStatus: null, redirectResponse: null,
+      redirectHasExtraInfo: false, document: { path: doc.path, scheme: "http:", urlSha256: doc.identityObservation.documentSha256 },
+      initiator: { type: "other", scheme: null, path: null, urlSha256: null, sameDocumentOrigin: false, line: null, request: null } };
+    const terminal = { event: "Network.loadingFailed", request, at: dispatch.at + 0.0001, receivedAt: receivedAt + 0.1,
+      canceled: true, errorText: "net::ERR_ABORTED", blockedReason: null };
+    journal.events.push(dispatch, terminal);
+    journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    return { evidence, journal, history, dispatch, terminal, doc };
+  }
+  for (const [architecture, home] of [["hotwire", true], ["sveltekit", false], ["sveltekit", true]]) {
+    const { evidence, doc } = input(architecture, home);
+    const result = reconcileNativeNetwork(evidence);
+    assert.equal(result.outcome, "reconciled", `${architecture} ${home ? "Home" : "item"}: ${result.reasons.join("; ")}`);
+    assert.deepEqual(result.browserAttempts.map((r) => [r.dispatch.request, r.retainedHome]), [["history-icon", home ? doc : undefined]]);
+    for (const change of [
+      ({ dispatch }) => { dispatch.at -= 0.003; },
+      ({ dispatch, history }) => { dispatch.receivedAt = history.receivedAt; },
+      ({ terminal, doc }) => { terminal.receivedAt = doc.observedAt + 0.1; },
+      ({ journal, dispatch }) => { journal.events.push({ ...dispatch, event: "Network.requestWillBeSentExtraInfo" }); },
+    ]) {
+      const probe = input(architecture, home);
+      change(probe);
+      probe.journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+      assert.notEqual(reconcileNativeNetwork(probe.evidence).outcome, "reconciled");
+    }
+    if (home) {
+      const probe = input(architecture, home);
+      const sample = architecture === "hotwire" ? probe.evidence.nativeCleanup.hotwireHomeResources
+        : probe.evidence.nativeCleanup.svelteKitTerminalResources;
+      sample.at = probe.terminal.receivedAt - 0.1;
+      assert.notEqual(reconcileNativeNetwork(probe.evidence).outcome, "reconciled");
+      const wrongPath = input(architecture, home);
+      const cleanup = wrongPath.evidence.nativeCleanup;
+      (architecture === "hotwire" ? cleanup.hotwireHomeResources : cleanup.svelteKitTerminalResources).document.path = second;
+      assert.notEqual(reconcileNativeNetwork(wrongPath.evidence).outcome, "reconciled", `${architecture} terminal checkpoint names the outgoing document`);
+    }
+  }
 });
 
 function requestEvents(journal, request = "request-2") {

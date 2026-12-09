@@ -1145,7 +1145,8 @@ function canceledBrowserIcons(journal, requests, home, routes = []) {
   if (!candidates.size) return bound;
   const documents = requests.filter(({ dispatch, response, terminal }) =>
     dispatch.type === "Document" && response && terminal?.event === "Network.loadingFinished");
-  const seen = new Set(), clock = home && nativeRequestClock(journal.events);
+  const seen = new Set(), clock = (home || routes.some(({ svelteKitHistory, hotwireHistory }) => svelteKitHistory || hotwireHistory))
+    && nativeRequestClock(journal.events);
   let commit = null;
   for (const e of journal.events) {
     if (e.frame === journal.target?.target) {
@@ -1172,13 +1173,16 @@ function canceledBrowserIcons(journal, requests, home, routes = []) {
       else if (home?.document === committed && defaultIconForDocument(e, home.doc)
         && clock?.dispatchedAfter(e, home.landing.receivedAt) && canceled.receivedAt <= home.doc.historyHome.seenAt)
         bound.set(e, home.doc);
-      // An HTML Fetch can change the live document URL without a new commit.
-      // The icon must follow that response and stop before its own parser read.
-      else if (routes.filter(({ doc, document, request, svelteKitHistory, hotwireHistory }) =>
-        !svelteKitHistory && !hotwireHistory && doc.path !== "/" && document === committed && defaultIconForDocument(e, doc)
-        && request.terminal.at < e.at && request.terminal.receivedAt < e.receivedAt
-        && e.receivedAt <= canceled.receivedAt && canceled.receivedAt <= doc.observedAt).length === 1)
-        bound.set(e, null);
+      else {
+        const matched = routes.filter(({ doc, document, request, svelteKitHistory, hotwireHistory }) => {
+          const history = svelteKitHistory ?? hotwireHistory;
+          return (doc.path !== "/" || history) && document === committed && defaultIconForDocument(e, doc)
+            && request.terminal.at < e.at && request.terminal.receivedAt < e.receivedAt
+            && (!history || history.receivedAt < e.receivedAt && clock?.dispatchedAfter(e, history.receivedAt))
+            && e.receivedAt <= canceled.receivedAt && canceled.receivedAt <= doc.observedAt;
+        });
+        if (matched.length === 1) bound.set(e, matched[0].doc.path === "/" ? matched[0].doc : null);
+      }
     } else if (contradictsPreWireIcon(e.event)) contradicted.add(e.request);
   }
   for (const d of bound.keys()) if (contradicted.has(d.request)) bound.delete(d);
