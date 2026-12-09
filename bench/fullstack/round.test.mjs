@@ -2690,6 +2690,51 @@ function fakeCountOutput(/** @type {string} */ here) {
     + stand.replace("process.exit(0);", `writeFileSync(process.argv.at(-1).slice("--count-output=".length), ${JSON.stringify(JSON.stringify({ "corten/page": countRows(1000), "corten/json": countRows(1000) }))});\nprocess.exit(0);`));
 }
 
+test("summary refuses a marked build whose saved image chain breaks", () => {
+  const root = mkdtempSync(join(tmpdir(), "build-replay-"));
+  try {
+    const source = join(import.meta.dirname, "summarize.mjs");
+    const bench = resolve(import.meta.dirname, "..");
+    for (const file of importClosure(source)) {
+      const copy = join(root, relative(bench, file));
+      mkdirSync(dirname(copy), { recursive: true });
+      copyFileSync(file, copy);
+    }
+    const dir = join(root, "fullstack", "results", "r1");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "build.json"), summary = join(dir, "summary.json");
+    const id = (digit) => `sha256:${digit.repeat(64)}`;
+    const costs = { ms: 10, cpuS: 0.1, peakMiB: 4 };
+    const step = (input, output) => ({ ...costs, inputImageId: id(input), ...(output === undefined ? {} : { outputImageId: id(output) }) });
+    const gin = {
+      inputs: { stepImages: "docker-image-id/v1", runs: 1 }, complete: true,
+      deps: step("1", "2"), build: step("2", "3"), clean: costs,
+      rebuild: { ...costs, runs: [step("3")] },
+      dev: { clean: step("2", "4"), rebuild: { ...costs, runs: [step("4")] } },
+    };
+    const run = () => spawnSync(process.execPath, [join(root, relative(bench, source)), "r1"], {
+      encoding: "utf8", timeout: 15_000, env: { ...process.env, BENCH_TIER: "defaults", BENCH_APPS: "corten,gin" },
+    });
+    writeFileSync(file, JSON.stringify({ gin }));
+    const good = run();
+    assert.equal(good.status, 0, good.stderr);
+    const kept = readFileSync(summary, "utf8");
+    assert.deepEqual(JSON.parse(kept).build, { gin });
+    for (const bad of [
+      { ...gin, build: step("5", "3") },
+      { ...gin, rebuild: { ...gin.rebuild, runs: [costs] } },
+    ]) {
+      writeFileSync(file, JSON.stringify({ gin: bad }));
+      const refused = run();
+      assert.equal(refused.status, 1, refused.stdout);
+      assert.match(refused.stderr, /saved build image receipts are invalid/i);
+      assert.equal(readFileSync(summary, "utf8"), kept);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("summary rebuild and trend never use unadmitted counts, while legacy offline reading is unchanged", () => {
   const root = mkdtempSync(join(tmpdir(), "count-replay-"));
   try {

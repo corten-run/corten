@@ -1931,7 +1931,9 @@ three runs:
     name if those differ or the old rows do not record them.
     Each new measured step records the full local Docker image ID it consumed and, if the
     step committed an image, the ID it produced. Dependent steps use those IDs without
-    resolving the temporary tags again or pulling a replacement. The source build gets a fresh
+    resolving the temporary tags again or pulling a replacement. Appending a build or summarizing
+    a round rejects invalid marked image links; summaries can still read unmarked historical rows.
+    The source build gets a fresh
     tag just for its own inspect; the runner uses Docker's local image ID from that inspect, not
     the possibly different digest printed by Buildx. Once Docker returns a full
     container ID, the build uses it for every operation on that container, including cleanup.

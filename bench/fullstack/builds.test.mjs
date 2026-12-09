@@ -1593,13 +1593,27 @@ if (a[0] === "rm" && process.env.BAD_RA_REMOVE && /^(?:bb-ra-|a{64}$)/.test(a.at
     const imageMarker = join(fullstack, "results", "lost-image-build", PENDING_DIRECT_BUILD);
     assert.match(readFileSync(imageMarker, "utf8"), /^direct-build\/v1 [0-9a-f-]{36}\n$/);
     unlinkSync(imageMarker);
+    const invalid = join(fullstack, "results", "invalid-marked");
+    mkdirSync(invalid);
+    const invalidFile = join(invalid, "build.json");
+    const invalidText = JSON.stringify({ gin: { ...row, build: { ...row.build, inputImageId: id("5") } } });
+    writeFileSync(invalidFile, invalidText);
+    writeFileSync(trace, "");
+    const refused = spawnSync(process.execPath, [join(fullstack, "build.mjs"), "invalid-marked", "gin", "1"], {
+      cwd: root, env, encoding: "utf8", timeout: 20_000,
+    });
+    assert.equal(refused.status, 1, refused.stdout);
+    assert.match(refused.stderr, /saved build image receipts are invalid/i);
+    assert.deepEqual(readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line)[0]), ["info", "info", "info"]);
+    assert.equal(readFileSync(invalidFile, "utf8"), invalidText);
+    assert.ok(!existsSync(join(invalid, PENDING_DIRECT_BUILD)), "no build was started");
     const ragged = join(fullstack, "results/ragged");
     mkdirSync(ragged);
-    writeFileSync(join(ragged, "build.json"), JSON.stringify({ previous: { inputs: row.inputs, complete: true } }));
-    const stopped = run("ragged", { ...env, LOST_IMAGE_BUILD: "1" }, "gin,axum-maud", 4);
+    writeFileSync(join(ragged, "build.json"), JSON.stringify({ gin: row }));
+    const stopped = run("ragged", { ...env, LOST_IMAGE_BUILD: "1" }, "axum-maud,gin", 4);
     const raggedMarker = join(ragged, PENDING_DIRECT_BUILD);
     assert.ok(existsSync(raggedMarker));
-    assert.deepEqual(Object.keys(stopped.rows), ["previous", "gin"]);
+    assert.deepEqual(Object.keys(stopped.rows), ["gin", "axum-maud"]);
     let callsAfter = 0;
     await assert.rejects(buildStep([["build", 1, "build.mjs", "ragged", "gin"], ["build", 1, "build.mjs", "ragged", "axum-maud"]], [], {
       minutes: () => 0, progress: () => {}, skip: () => {},

@@ -54,7 +54,7 @@ import { isDeepStrictEqual } from "node:util";
 import { tier, viaEdge } from "./apps.mjs";
 import { buildInvocation } from "./build-custody.mjs";
 import { archiveBuildTree } from "./build-source.mjs";
-import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, crateCost, median, oomKills, readStep, recipes, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
+import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, crateCost, median, oomKills, readStep, recipes, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen, verifySavedBuildImages } from "./builds.mjs";
 import { HALT_BUILD_EXIT, PENDING_DIRECT_BUILD } from "./round.mjs";
 
 const { args, journaled } = buildInvocation();
@@ -150,7 +150,7 @@ const load = (/** @type {string} */ outFile, /** @type {ReturnType<typeof readIn
   if (Object.keys(saved).length && inputs.commit === null && inputs.uploadSha256 === null) {
     throw new Error("The saved round has no source identity; use a new round name");
   }
-  return saved;
+  return verifySavedBuildImages(saved);
 };
 /** @type {ReturnType<typeof load>} */
 let out;
