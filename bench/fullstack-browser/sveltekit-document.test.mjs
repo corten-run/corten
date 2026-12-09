@@ -185,6 +185,7 @@ test("one post-timing SvelteKit check observes the exact router timer disappear"
   await f.settle();
   assert.deepEqual(calls, [248, "checkpoint", "receipt"]);
   assert.deepEqual([row.timing, row.resourcesAtDOM, row.svelteKitRuntimeAtDOM], transient);
+  assert.deepEqual(row.svelteKitTimerReread, { before, receipt });
   assert.equal(row.resources, after);
   assert.equal(row.svelteKitRuntimeResources, afterReceipt);
   assert.equal(replaySvelteKitDocumentSample(journal, row.resources, row.svelteKitRuntimeResources, window), true);
@@ -234,6 +235,7 @@ test("SvelteKit timer settlement never substitutes changed or late evidence", as
     assert.deepEqual(f.calls, calls, label);
     assert.equal(f.row.resources, f.before, label);
     assert.equal(f.row.svelteKitRuntimeResources, f.receipt, label);
+    assert.equal(Object.hasOwn(f.row, "svelteKitTimerReread"), false, label);
   }
 });
 
@@ -243,6 +245,37 @@ test("a stalled SvelteKit resource reread fails at the original action deadline"
   await assert.rejects(f.settle(301), /SvelteKit resource checkpoint exceeded the action deadline/);
   assert.equal(f.row.resources, f.before);
   assert.equal(f.row.svelteKitRuntimeResources, f.receipt);
+});
+
+test("saved SvelteKit rereads must prove the original checkpoint and full wait", async (t) => {
+  for (const [label, change, passed] of [
+    ["exact timer disappears after the full wait", () => {}, true],
+    ["legacy two-sample row stays on the ordinary path", ({ row }) => { delete row.svelteKitTimerReread; }, true],
+    ["original checkpoint has an unknown task", ({ before }) => { before.unattributed.pendingTasks++; }, false],
+    ["only 10 ms elapsed from the original checkpoint", ({ after, afterReceipt }) => { after.at = 60; afterReceipt.observedAt = 61; }, false],
+    ["original receipt absent", ({ row }) => { delete row.svelteKitTimerReread.receipt; }, false],
+    ["original sample not from this action", ({ before, receipt }) => { before.at = 34; receipt.observedAt = 35; }, false],
+    ["original sample has a different timer identity", ({ before, receipt }) => {
+      receipt.registrations.at(-1)[1] = before.unattributedDetails.at(-1).documentTarget[0] = 99;
+    }, false],
+    ["the live URL changed between samples", ({ j }) => {
+      j.events.push({ event: "Page.navigatedWithinDocument", frame: "frame", loader: "loader", receivedAt: 100 });
+    }, false],
+    ["another resource changed", ({ after }) => { after.scopes[0].owned.listeners++; }, false],
+  ]) await t.test(label, () => {
+    const f = actionTimerFixture(), { row, j, before, receipt, after, afterReceipt } = f;
+    j.boundaries.endedAt = 400;
+    row.action = { id: "show-all", path: before.document.path };
+    row.dom = { scope: before.scope };
+    row.resources = after;
+    row.svelteKitRuntimeResources = afterReceipt;
+    row.svelteKitTimerReread = { before, receipt };
+    change(f);
+    const e = { architecture: "sveltekit", platformLifecycle: j, steps: [row], nativeCleanup: { before: { at: 390 } } };
+    const replay = replaySvelteKitDocumentResources(e, { js: true, steps: [row.action] },
+      { actionTimeoutMs: 350, observationMs: 250 }, "sveltekit");
+    assert.deepEqual(replay, { actions: passed ? [row.action.id] : [], cleanup: false });
+  });
 });
 
 test("a later navigation gets a fresh short timer without changing the document listeners", () => {

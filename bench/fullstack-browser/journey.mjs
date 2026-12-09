@@ -9,7 +9,7 @@ import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstre
 import { capturedLandingIconSettlement, reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, astroEnhancedAction, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
   replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, replaySvelteKitDocumentSample,
-  svelteKitNavigationTimerIndex, unattributedCleanup,
+  svelteKitTimerReleaseAt, svelteKitTimerReleased, unattributedCleanup,
   usesMarkedReplacementHome, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
@@ -692,14 +692,9 @@ export async function settleSvelteKitNavigationTimer(row, resources, lifecycle, 
   now = () => performance.now(), pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 } = {}) {
   const { resourcesAtDOM: first, svelteKitRuntimeAtDOM: firstReceipt, resources: before, svelteKitRuntimeResources: receipt } = row;
-  const timer = svelteKitNavigationTimerIndex(receipt);
-  if (timer < 0 || !first || !firstReceipt || !Number.isFinite(row.timing.settledObservedMs)) return;
-  const sampleState = ({ observer, at, ...state }) => state;
-  const receiptState = ({ observer, observedAt, ...state }) => state;
-  if (!isDeepStrictEqual(sampleState(first), sampleState(before))
-    || !isDeepStrictEqual(receiptState(firstReceipt), receiptState(receipt))) return;
-  const releaseAt = before.at + settings.observationMs;
-  if (releaseAt >= deadline || now() >= deadline) return;
+  const reread = { before, receipt };
+  const releaseAt = svelteKitTimerReleaseAt(row, reread, settings.observationMs);
+  if (releaseAt === null || releaseAt >= deadline || now() >= deadline) return;
   const liveJournal = () => {
     const journal = lifecycle.snapshot();
     // Use the current observation boundary for the proof, not a terminal seal.
@@ -727,14 +722,12 @@ export async function settleSvelteKitNavigationTimer(row, resources, lifecycle, 
         timeout = setTimeout(() => reject(new Error("SvelteKit resource checkpoint exceeded the action deadline")), Math.ceil(deadline - now()));
       }),
     ]);
-    if (now() >= deadline || after.at < releaseAt || after.observer === first.observer || after.observer === before.observer || !afterReceipt) return;
-    const final = liveJournal(), withoutTimer = (rows) => rows.filter((_, i) => i !== timer);
+    if (now() >= deadline) return;
+    const final = liveJournal();
     if (final.boundaries.endedAt >= deadline || !unchangedPage(final)
-      || !isDeepStrictEqual(sampleState(after), { ...sampleState(before),
-        unattributed: { ...before.unattributed, timers: before.unattributed.timers - 1 },
-        unattributedDetails: withoutTimer(before.unattributedDetails) })
-      || !isDeepStrictEqual(receiptState(afterReceipt), { ...receiptState(receipt), registrations: withoutTimer(receipt.registrations) })
+      || !svelteKitTimerReleased(final, row, reread, after, afterReceipt, settings.observationMs)
       || !replaySvelteKitDocumentSample(final, after, afterReceipt, { start: before.at, end: final.boundaries.endedAt, settled: true })) return;
+    row.svelteKitTimerReread = reread;
     row.resources = after;
     row.svelteKitRuntimeResources = afterReceipt;
   } finally { clearTimeout(timeout); }
