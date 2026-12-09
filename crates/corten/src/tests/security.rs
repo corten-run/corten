@@ -2379,8 +2379,7 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
     let caller = "GET /closed/caller HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nViewer: Pat\r\n\r\n";
     // An upgrade the route does not take: the deferred answer passes the connection's switch
     // check, which must keep its policy.
-    let upgrade =
-        "GET /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade, close\r\nUpgrade: websocket\r\n\r\n";
+    let upgrade = "GET /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade, close\r\nUpgrade: websocket\r\n\r\n";
     let ok: &[u16] = &[200];
     let hsts_cases = [
         ("HTTP/1.1 close", get("/closed/text"), ok, 1),
