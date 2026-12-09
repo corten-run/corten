@@ -1422,7 +1422,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.match(r.stderr, /docker build/);
       assert.match(r.stdout, /could not confirm the ended unit and original reservation for failed-launch cleanup/);
       assert.ok(!r.started && !r.downloaded && !r.deleted);
-      assert.ok(target(), "the unresolved launch reservation was cleared");
+      assert.equal(target(), null, "no start or DELETE was sent, so only this controller's lock may be released");
     });
     // The watch collects a round only once its unit reads inactive or failed with no job queued
     // for it: the log's "all done" alone, printed before the unit's process exits or kept by a
