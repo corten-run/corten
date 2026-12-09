@@ -41,6 +41,7 @@ function productionHarness(t, flags = {}) {
         return { status: 0, stdout: flags.wrongSource ? "wrong" : readFileSync(resolve(path), "utf8").replaceAll("\r\n", "\n") };
       }
       if (argv[0] === "cat-file" && (flags.missingNative || flags.missingPaths?.includes(argv[2].slice(41)))) return { status: 1, stderr: "private" };
+      if (argv[0] === "diff" && flags.changedGuestSource) return { status: 1 };
       if (argv[0] === "merge-base" && (flags.unmerged || flags.unrelated && argv.at(-2) === commit)) return { status: 1, stderr: "private" };
       if (argv[0] === "merge-base" && flags.staleTracking && argv.at(-1) === "origin/main") return { status: 1, stderr: "private" };
       if (argv[0] === "fetch" && flags.fetchError) return { status: 1, stderr: "private" };
@@ -455,6 +456,148 @@ test("approved sealed collection uses the measured replay and does not create or
   assert.equal(h.saved().validation.status, "verified"); assert.ok(h.saved().destroyedAt);
   assert.equal(h.deletes, 1); assert.equal(h.creates, 1); assert.equal(replayed, beforeDeleteReplays + 3);
   assert.ok(p.calls.slice(retryStart).every(([bin]) => bin !== "ssh" && bin !== "sftp"));
+});
+
+for (const mode of ["verified", "blocked replay", "unconfirmed deletion", "late artifact"]) test(`approved r207 sealed first download: ${mode}`, async (t) => {
+  const round = "r207", group = "json-api", measured = "82de81f1adf547935ee591205ea4530386e55ea9";
+  const flags = { round, fleetGroup: join(`${group}--${round}`, group), wrongHead: true, remoteHead: "b".repeat(40), reportStatus: "verified" };
+  const p = productionHarness(t, flags), { h } = p;
+  const measuredRoot = join(h.temp, "measured"); mkdirSync(measuredRoot);
+  Object.assign(flags, { measuredRoot, measuredHead: measured });
+  p.deps.compiler = root => root === measuredRoot;
+  const token = "0123456789abcdef", provider = { accountId, context }, at = new Date().toISOString();
+  const fleet = fleetPlan({ round, commit: measured, token: "f".repeat(16), sshKey: "42", provider, tokens: { [group]: token } },
+    at, "sfo3", { stagedPlacement: true, single: { group, indexSha256: digest("[]"), checkout: measuredRoot } });
+  mkdirSync(h.base, { recursive: true }); h.seed();
+  writeFileSync(join(dirname(h.base), `fleet-${round}.json`), JSON.stringify(fleet));
+  const state = { ...h.saved(), ...reservation({ round, commit: measured, token, group, fleet }, at), provider, status: "running" };
+  const apparatus = { ...streamRegistration, binding: { round, commit: measured, token, helperSha256: guardianSha256 },
+    host: { ...streamRegistration.host, hostname: state.name } };
+  const campaign = `${round}-${token}`, sealSha256 = digest("synthetic r207 seal"), registrationSha256 = digest(JSON.stringify(apparatus));
+  const terminal = { id: apparatus.id, binding: apparatus.binding, nativeTerminal: true, localClosed: true, remoteDrained: false, campaign, sealSha256 };
+  const terminalPath = join(h.local, "monitor-terminal.json"), closedAtMs = Date.now() - 31000;
+  writeFileSync(join(h.local, "monitor-registration.json"), JSON.stringify(apparatus));
+  writeFileSync(terminalPath, JSON.stringify(terminal));
+  writeFileSync(join(h.local, "monitor-local-closed.json"), JSON.stringify({ id: apparatus.id, binding: apparatus.binding,
+    code: 0, signal: null, remoteDrained: false, closedAtMs, recoverAfterMs: closedAtMs + 30000 }));
+  const key = "synthetic pinned SSH host key\n";
+  writeFileSync(join(h.local, "known_hosts"), key); state.launchHostKeySha256 = digest(key);
+  const ledger = [];
+  state.control = { schema: "benchmark-control-ledger/v1", helperSha256: guardianSha256, ledger, sealed: [],
+    monitor: { schema: "benchmark-supervised-control/v1", phase: "closed", id: apparatus.id, registrationSha256 } };
+  const files = remoteFiles(state);
+  for (const name of ["job.sh", "pack.sh", state.unit]) {
+    writeFileSync(join(h.local, name), files[name]);
+    const script = `printf '%s  %s\\n' '${digest(files[name])}' '/bench/${name}' | sha256sum --check --status`;
+    ledger.push({ request: controlRequest(state, "ssh", [script], 60000, "bootstrap"), localTerminal: true, code: 0 });
+  }
+  const start = controlRequest(state, "ssh", [`systemctl start ${state.unit}`], 60000, "bootstrap");
+  ledger.push({ request: start, localTerminal: true, code: 0 });
+  ledger.push({ request: controlRequest(state, "ssh", [":"], 60000, "bootstrap", ledger.map(({ request }) => request.invocation)), localTerminal: true, code: 0 });
+  state.control.sealed.push("bootstrap");
+  ledger.push({ request: controlRequest(state, "ssh", [":"], 60000, "collection"), localTerminal: true, code: 0 });
+  const saved = JSON.stringify(state);
+  writeFileSync(h.statePath, saved);
+  h.hosts([{ ...h.host(), name: state.name, tags: [...h.host().tags.slice(0, -1), state.tag],
+    size_slug: state.host.size, region: { slug: state.host.region } }]);
+  const bytes = archive([...metadata().filter(e => e.name !== "exit-code"),
+    { name: "exit-code", body: mode === "blocked replay" ? "1\n" : "0\n" }, { name: "campaign/" }]);
+  h.setArchive(bytes);
+  const args = [...p.args(), "--sealed-measured-checkout", measuredRoot];
+  const preview = () => productionMain([...args, "--print-approval"], p.deps);
+  let captures = 0;
+  p.deps.captureReplay = (source, { root }) => { assert.equal(source, measured); assert.equal(root, measuredRoot); captures++; };
+  assert.equal(await preview(), 3);
+  const { approvalSha256, recovery, missing } = p.stdout.at(-1);
+  assert.deepEqual(missing, []);
+  assert.equal(recovery.measuredCommit, measured); assert.equal(recovery.sealSha256, sealSha256);
+  assert.equal(recovery.firstDownload, true); assert.equal(recovery.archiveSha256, undefined);
+  assert.ok(p.calls.some(([bin, argv]) => bin === "git" && argv[0] === "diff" && argv[4] === measured
+    && ["cloud-contract", "cloud-remote", "cloud-control-runtime"].every(file => argv.includes(`bench/workloads/${file}.mjs`))));
+  const approved = [...args, "--approve-reviewed-merged-ready", approvalSha256];
+  flags.measuredHead = "c".repeat(40);
+  await assert.rejects(preview(), /original measured checkout/);
+  flags.measuredHead = measured;
+  flags.changedGuestSource = true;
+  await assert.rejects(preview(), /measured guest generator or collection protocol differs/);
+  flags.changedGuestSource = false;
+  h.change(s => { s.deletionIntentAt = at; });
+  await assert.rejects(preview());
+  writeFileSync(h.statePath, saved);
+  h.change(s => { s.control.ledger.push({ request: controlRequest(s, "ssh", [":"], 900000, "collection"), localTerminal: false }); });
+  await assert.rejects(preview(), /sealed recovery requires a saved terminal archive/);
+  writeFileSync(h.statePath, saved);
+  writeFileSync(join(h.local, "known_hosts"), "different synthetic host key\n");
+  await assert.rejects(preview(), /saved host key differs from launch/);
+  writeFileSync(join(h.local, "known_hosts"), key);
+  writeFileSync(join(h.local, "pack.sh"), "different packer");
+  await assert.rejects(preview(), /retained launch file differs from regenerated bytes/);
+  writeFileSync(join(h.local, "pack.sh"), files["pack.sh"]);
+  h.change(s => { s.control.ledger[0].code = 1; });
+  await assert.rejects(preview(), /retained launch file lacks an acknowledged upload hash/);
+  writeFileSync(h.statePath, saved);
+  for (const name of ["results.tgz.download", "results.tgz.synced", "failed-setup-host.json", "unused-host.json"]) {
+    const unknown = join(h.local, name);
+    writeFileSync(unknown, "unexplained artifact");
+    await assert.rejects(preview(), /unrecorded collection artifact/);
+    assert.equal(readFileSync(unknown, "utf8"), "unexplained artifact");
+    unlinkSync(unknown);
+  }
+  writeFileSync(terminalPath, JSON.stringify({ ...terminal, sealSha256: digest("different seal") }));
+  await assert.rejects(productionMain(approved, p.deps));
+  writeFileSync(terminalPath, JSON.stringify(terminal));
+  assert.equal(readFileSync(h.statePath, "utf8"), saved);
+  assert.ok(p.calls.every(([bin]) => bin === "git"));
+
+  if (mode === "late artifact") {
+    const artifact = join(h.local, "results.tgz.synced");
+    flags.hook = (bin, argv) => {
+      if (bin === "doctl" && argv[2] === "get") writeFileSync(artifact, "unapproved copy");
+    };
+    await assert.rejects(productionMain(approved, p.deps), /unrecorded collection artifact/);
+    assert.equal(readFileSync(artifact, "utf8"), "unapproved copy");
+    assert.ok(!p.calls.some(([bin]) => bin === "ssh" || bin === "sftp"));
+    assert.equal(h.deletes, 0); assert.equal(readFileSync(h.statePath, "utf8"), saved);
+    return;
+  }
+  flags.deleteUnconfirmed = mode === "unconfirmed deletion";
+  const report = { ...h.report(), schema: "benchmark-isolated-group-campaign-inspection/v1", round, commit: measured, campaign,
+    status: mode === "blocked replay" ? "blocked" : "verified",
+    ...(mode === "blocked replay" ? { qualified: false, controllerReady: false, isolation: "unverified", deletionAuthorized: false } : {}),
+    selection: state.selection, groups: h.report().groups.filter(row => row.group === group), supervisedTerminal: { registrationSha256, sealSha256 },
+    ...(savedPlacement(state) ? { placement: savedPlacement(state) } : {}) };
+  const installed = spawnSync("git", ["rev-parse", "HEAD"], { cwd: fileURLToPath(new URL("../..", import.meta.url)),
+    encoding: "utf8", env: fixtureGitEnv(), timeout: 10000 });
+  assert.equal(installed.status, 0);
+  const snapshot = withFixtureGitEnv(() => captureValidation(installed.stdout.trim()));
+  snapshot.root = pathToFileURL(measuredRoot + "/").href;
+  const validator = snapshot.sources.find(row => row.path === "bench/workloads/isolated/campaign-verify.mjs");
+  validator.source = `export function validateCampaign(input) {
+    if (input.commit !== ${JSON.stringify(measured)} || input.round !== ${JSON.stringify(round)}) throw new Error();
+    return ${JSON.stringify(report)};
+  }`;
+  validator.sha256 = digest(validator.source);
+  const beforeApply = captures, requireMeasured = p.deps.captureReplay;
+  let replayed = 0;
+  p.deps.captureReplay = (...args) => {
+    requireMeasured(...args);
+    if (h.saved().evidenceSha256) {
+      replayed++; assert.equal(h.saved().archiveSha256, digest(bytes));
+      assert.ok(existsSync(join(h.local, "operation.lock")));
+    }
+    return snapshot;
+  };
+  const apply = () => productionMain(approved, { ...p.deps, inspect: undefined });
+  if (mode === "blocked replay") await assert.rejects(apply(), e => e.controllerStage === "collect-native-report-refused");
+  else if (mode === "unconfirmed deletion") await assert.rejects(apply());
+  else assert.equal(await apply(), 0);
+  assert.ok(p.calls.some(([bin, argv]) => bin === "sftp" && argv.includes("StrictHostKeyChecking=yes")));
+  const expectedReplays = mode === "verified" ? 3 : mode === "blocked replay" ? 1 : 2;
+  assert.equal(replayed, expectedReplays); assert.equal(captures - beforeApply, 3 + expectedReplays);
+  assert.equal(h.creates, 0);
+  assert.equal(h.deletes, mode === "blocked replay" ? 0 : 1);
+  assert.equal(Boolean(h.saved().destroyedAt), mode === "verified");
+  assert.equal(Boolean(h.saved().deletionIntentAt), mode !== "blocked replay");
 });
 
 test("pinned pending archive read survives approval, dispatch and a lost DELETE acknowledgement", async (t) => {

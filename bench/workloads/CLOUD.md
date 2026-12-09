@@ -2839,7 +2839,22 @@ the matching proof's digest (or its absence), checked again under the operation
 lock; a proof that appears after preview requires a new approval. A missing, partial,
 or mismatched proof, or a host that is already absent, keeps absence-only
 recovery. Uncertain dispatch never writes the withdrawal proof.
-This mode does not pack, download or start a job. Other replay budgets are unchanged.
+This mode normally does not pack, download or start a job. Its only first-download
+exception is the staged, monitored JSON API r207 measured at
+`82de81f1adf547935ee591205ea4530386e55ea9`. The same preview names
+`firstDownload: true` instead of a saved archive and extraction. It requires
+the pinned launch key, a closed terminal monitor and acknowledged bootstrap,
+no pending control request, no previous collection transfer, and no local
+archive, extraction, unexplained transfer artifact or retirement intent.
+The successor must match the measured generator and collection protocol
+sources. The regenerated job, packer and unit must also match the retained
+launch files and their acknowledged upload hashes. Under the existing child
+lock, collection observes the exact host and inactive terminal unit and uses
+the ordinary archive hash and download checks before measured-source replay.
+Nothing is accepted in place of that download, and a successful sealed replay
+and fresh idle proof are still required before DELETE. A partial download is
+preserved and does not authorize another first-download approval. No job is
+started. Other replay budgets are unchanged.
 The verified Mixed Production r173 reservation has one pinned, unacknowledged
 read-only final archive hash in its local ledger. Only that reservation's exact
 request may remain pending during explicit measured collection or absence
