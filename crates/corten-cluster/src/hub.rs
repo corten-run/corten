@@ -538,7 +538,7 @@ mod tests {
 
     use super::{Hub, Message, Slot, Update};
     use crate::{
-        tests::{key, new_feed, pool, set, Capture, Item as StoredItem, Items},
+        tests::{key, new_feed, pool, set, Capture, Items},
         Error, Options, Source,
     };
 
@@ -624,7 +624,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_rejected_split_id_tail_reloads_postgres_without_a_later_message() {
-        async fn first_chunk(response: corten::feed::FeedResponse<StoredItem>) -> String {
+        async fn first_chunk<T>(response: corten::feed::FeedResponse<T>) -> String {
             let mut stream = corten::http::Body::new(response.into_body()).into_data_stream();
             let bytes = tokio::time::timeout(std::time::Duration::from_secs(5), futures_util::StreamExt::next(&mut stream))
                 .await
@@ -645,7 +645,7 @@ mod tests {
         assert_eq!(feed.seq(), 0);
 
         let committed = set(&pool, &key, 7, None).await.seq.unwrap();
-        let item = StoredItem { id: "a".into(), n: 7 };
+        let item = Item { id: "a".into(), n: 7 };
         let split = patch_json(committed, &[Change::Upsert { id: "old", value: &item }]);
         let changed = sqlx::query("UPDATE corten_outbox SET body = $1 WHERE feed = $2")
             .bind(&split)
