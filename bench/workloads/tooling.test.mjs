@@ -109,22 +109,33 @@ if test "$*" = '--print-uris update'; then
   done
 else
   printf '%s\\n' "$*" >> "$CALLS"
-  case " $* " in *" update "*) exit "$UPDATE_EXIT";; esac
+  case " $* " in
+    *" update "*) printf '%s' "$UPDATE_LOG" >&2; exit "$UPDATE_EXIT";;
+  esac
 fi
 `, { mode: 0o700 });
   const suites = "resolute resolute-updates resolute-backports resolute-security";
   const keyring = "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n";
-  for (const [scheme, exposed, update, status] of [
+  // Real APT can suppress the size diagnostic once signature verification fails.
+  // Exercise the retry classifier when both diagnostics reach the same transcript.
+  const mixedFailure = [
+    "E: Failed to fetch https://fixture.invalid/Packages.gz  File has unexpected size (102 != 101). Mirror sync in progress?",
+    "W: OpenPGP signature verification failed: https://other.invalid fixture InRelease: NO_PUBKEY",
+    "E: Some index files failed to download. They have been ignored, or old ones used instead.",
+  ].join("\n") + "\n";
+  for (const [scheme, exposed, update, status, log = ""] of [
     ["https", suites, 0, 1],
     ["http", "resolute resolute-updates resolute-security", 0, 1],
     ["http", `${suites} resolute-security`, 0, 1],
     ["http", suites, 124, 124],
+    ["http", suites, 100, 100, mixedFailure],
     ["http", suites, 0, 0],
   ]) {
     writeFileSync(sources, `URIs: ${scheme}://archive.ubuntu.com/ubuntu/\nSuites: ${suites}\n${keyring}`);
     writeFileSync(calls, "");
     const r = spawnSync("/bin/sh", ["-ec", fixtureCommand], {
-      cwd, env: { PATH: `${cwd}:/usr/bin:/bin`, SOURCES: sources, CALLS: calls, SUITES: exposed, UPDATE_EXIT: String(update) },
+      cwd, env: { PATH: `${cwd}:/usr/bin:/bin`, SOURCES: sources, CALLS: calls, SUITES: exposed,
+        UPDATE_EXIT: String(update), UPDATE_LOG: log },
       encoding: "utf8", timeout: 5000,
     });
     assert.ifError(r.error);
