@@ -2836,11 +2836,12 @@ pub fn no_prefetch(name: &str, prefetch: bool, out: &mut String) {
 
 /// The URL of any [`Href`] as a header value: `Location` for a redirect.
 pub(crate) fn header_value(to: &(impl Href + ?Sized)) -> Result<http::HeaderValue, http::header::InvalidHeaderValue> {
-    // From text, not from the `String`: one with room to spare would cost `Bytes` an allocation of
-    // its own.
+    // A Uri can hold UTF-8 in its path or query. Keep those bytes as sent before http 1.6,
+    // while still refusing invalid header bytes. Borrow the text: a String with room to spare
+    // would cost Bytes an allocation of its own.
     match to.as_text() {
-        Some(text) => http::HeaderValue::from_str(text),
-        None => http::HeaderValue::from_str(&link(to)),
+        Some(text) => http::HeaderValue::from_bytes(text.as_bytes()),
+        None => http::HeaderValue::from_bytes(link(to).as_bytes()),
     }
 }
 

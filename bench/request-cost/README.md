@@ -212,6 +212,13 @@ constructors. Each adds one answer capture, three depth-one instruction windows 
 window per build to the hosted job. Its depth-16 cases and idle workloads are unchanged. A manual
 `--depth 16` run without `--cases` includes all three.
 
+The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with a
+`Set-Cookie` containing a UTF-8 path; `redirect-target` returns a 301 with a typed URI containing
+UTF-8 in its path and query. Both require one matching header value, without percent encoding or
+replacement bytes, and one `Content-Length` with no `Transfer-Encoding`. Each adds one capture,
+three depth-one instruction windows and one allocation window per build to the hosted job, with no
+added idle or hosted depth-16 runs.
+
 The screen has its own route tree. Before saving its JSON answer, `--answers` requests the
 same listing without an `Accept` line and requires the HTML document with its title and name.
 That control is not counted. The lowercase media type compares **successful JSON** on both
