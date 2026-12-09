@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { PENDING_DIRECT_BUILD, quote } from "./round.mjs";
+import { JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, quote } from "./round.mjs";
 
 const BOOT = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
 const prefix = (/** @type {string} */ checkout) => `${checkout}.fullstack-custody-`;
@@ -9,6 +9,14 @@ const busy = "another Fullstack process holds custody of this checkout";
 export const ROUND_BUILD_TICKET = "BENCH_FULLSTACK_BUILD_TICKET";
 export const ROUND_BUILD_ARG = "--round-build";
 export class BuildCustodyError extends Error {}
+
+export function buildInvocation() {
+  const args = process.argv.slice(2);
+  const journaled = args.at(-1) === JOURNALED_BUILD_ARG;
+  const handedOff = journaled || args.at(-1) === ROUND_BUILD_ARG;
+  if (handedOff) args.pop();
+  return { args, journaled, handedOff };
+}
 
 // The lock is outside the tree a launch may clear. A known Linux reboot invalidates
 // the live exclusion, not the direct-build marker or the managed progress journal.

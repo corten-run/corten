@@ -1,7 +1,7 @@
 // Tests for builds.mjs: node --test bench/fullstack/builds.test.mjs (npm run check runs it).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import fs, { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { availableParallelism, tmpdir } from "node:os";
 import { dirname } from "node:path";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { parse as parseYaml } from "yaml";
 import { allApps } from "./apps.mjs";
-import { acceptBuild, offerBuild, ROUND_BUILD_TICKET, settleBuild, takeBuildCustody, withBuildCustody } from "./build-custody.mjs";
+import { acceptBuild, offerBuild, ROUND_BUILD_ARG, ROUND_BUILD_TICKET, settleBuild, takeBuildCustody, withBuildCustody } from "./build-custody.mjs";
 import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, copyFilter, crateCost, dockerfileOf, oomKills, compiledIn, ranARun, ranSteps, readStep, rebuildTimeoutMs, recipes, runChange, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
 import { JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, calls, compiledFirst, idleMinutes } from "./round.mjs";
 import { imageBuildTimeoutMs as catalogBuildTimeoutMs } from "../catalog/contract.mjs";
@@ -856,7 +856,7 @@ test("Spring bounds each Maven run inside the image build or step that contains 
   // The build-cost recipe runs quiet Maven with no bound of its own, so when build.mjs is run directly
   // only its two-hour deadline on each measured step stops it; that is longer than the image's Maven
   // runs are allowed.
-  const buildCost = readFileSync(join(repo, "bench/fullstack/build.mjs"), "utf8");
+  const buildCost = readFileSync(join(repo, "bench/fullstack/build-worker.mjs"), "utf8");
   assert.equal(measuredStepSeconds(buildCost, image), 2 * 3600);
   assert.throws(() => measuredStepSeconds(buildCost.replace("{ timeout: 2 * hour }", "{ timeout: 15 * 60_000 }"), image), /stops before the image's Maven runs can/);
   assert.throws(() => measuredStepSeconds(buildCost.replace('must(["start", "-a", id], { timeout: hour });', 'must(["start", "-a", id]);'), image), /untimed mold setup/);
@@ -1377,6 +1377,46 @@ test("a stale child cannot consume a replacement Fullstack build handoff", (t) =
   }
 });
 
+function copyBuildCLI(/** @type {string} */ root) {
+  const files = ["scripts/fixture-git.mjs", ...["build", "build-worker", "builds", "build-custody", "apps", "conformance", "inventory", "edge", "round", "count-perf", "count-progress"]
+    .map((module) => `bench/fullstack/${module}.mjs`)];
+  for (const file of files) {
+    const target = join(root, file);
+    mkdirSync(dirname(target), { recursive: true });
+    cpSync(join(repo, file), target);
+  }
+}
+
+test("standalone build refuses a replaced checkout after loading its recipes", {
+  skip: process.platform === "win32" ? "the fake Docker command uses a POSIX executable shim" : false,
+}, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "corten-build-source-race-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const checkout = join(root, "checkout"), replacement = join(root, "replacement"), retired = join(root, "retired");
+  const suite = "bench/fullstack";
+  copyBuildCLI(checkout);
+  mkdirSync(join(replacement, suite), { recursive: true });
+  writeFileSync(join(checkout, suite, ".build-source"), "1".repeat(64));
+  writeFileSync(join(replacement, suite, ".build-source"), "2".repeat(64));
+  const recipe = join(checkout, suite, "builds.mjs");
+  writeFileSync(recipe, readFileSync(recipe, "utf8") + `
+    import { renameSync as swapFixtureTree } from "node:fs";
+    swapFixtureTree(${JSON.stringify(checkout)}, ${JSON.stringify(retired)});
+    swapFixtureTree(${JSON.stringify(replacement)}, ${JSON.stringify(checkout)});
+  `);
+  const trace = join(root, "docker-attempted");
+  writeFileSync(join(root, "docker"), '#!/bin/sh\nprintf attempted >"$BUILD_TEST_TRACE"\nexit 97\n', { mode: 0o700 });
+  const run = spawnSync(process.execPath, [join(checkout, suite, "build.mjs"), "source-race", "gin", "1"], {
+    cwd: root, env: { ...process.env, PATH: `${root}:${process.env.PATH}`, BUILD_TEST_TRACE: trace, BENCH_TIER: "defaults" },
+    encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(readFileSync(join(checkout, suite, ".build-source"), "utf8"), "2".repeat(64), "the fixture replaced the checkout");
+  assert.equal(existsSync(trace), false, "a worker with stale recipes must not call Docker");
+  assert.equal(existsSync(join(checkout, suite, "results")), false);
+  assert.equal(run.status, 4, run.stderr);
+  assert.match(run.stderr, /build checkout was replaced/);
+});
+
 test("standalone build steps consume the exact images emitted by their predecessors", {
   skip: process.platform === "win32" ? "the fake Docker command uses a POSIX executable shim" : false,
 }, () => {
@@ -1384,13 +1424,7 @@ test("standalone build steps consume the exact images emitted by their predecess
   /** @type {string | undefined} */
   let held;
   try {
-    const files = ["scripts/fixture-git.mjs", ...["build", "builds", "build-custody", "apps", "conformance", "inventory", "edge", "round", "count-perf", "count-progress"]
-      .map((module) => `bench/fullstack/${module}.mjs`)];
-    for (const file of files) {
-      const target = join(root, file);
-      mkdirSync(dirname(target), { recursive: true });
-      cpSync(join(repo, file), target);
-    }
+    copyBuildCLI(root);
     const fullstack = join(root, "bench/fullstack"), app = join(fullstack, "apps/gin");
     mkdirSync(app, { recursive: true });
     writeFileSync(join(app, "views.templ"), changeOf("gin").from);
@@ -1626,6 +1660,36 @@ if (a[0] === "container") console.log(512);
     rmdirSync(held);
     held = undefined;
     assert.equal(existsSync(join(fullstack, "results", "managed", PENDING_DIRECT_BUILD)), false);
+    unlinkSync(journal);
+    held = takeBuildCustody(root);
+    const attended = (/** @type {string} */ round, /** @type {boolean} */ badRemove) => {
+      const ticket = offerBuild(held ?? assert.fail("missing live custody"), round, "gin");
+      const marker = join(fullstack, "results", round, PENDING_DIRECT_BUILD);
+      writeFileSync(trace, "");
+      const child = spawnSync(process.execPath, [join(fullstack, "build.mjs"), round, "gin", "1", ROUND_BUILD_ARG], {
+        cwd: root, env: { ...env, BAD_REMOVE: badRemove ? "1" : "", BUILD_TEST_PENDING: marker, [ROUND_BUILD_TICKET]: ticket },
+        encoding: "utf8", timeout: 20_000,
+      });
+      return { child, marker, ticket };
+    };
+    const settled = attended("attended-settled", false);
+    assert.equal(settled.child.status, 0, settled.child.stderr);
+    assert.equal(JSON.parse(readFileSync(join(fullstack, "results", "attended-settled", "build.json"), "utf8")).gin.complete, true,
+      "the attended worker has its pending marker when Docker starts and can complete normally");
+    assert.equal(existsSync(settled.marker), false, "known cleanup clears the attended marker");
+    settleBuild(held, settled.ticket);
+    const lost = attended("attended-uncertain", true);
+    assert.equal(lost.child.status, 4, lost.child.stderr);
+    assert.match(readFileSync(lost.marker, "utf8"), /^direct-build\/v1 [0-9a-f-]{36}\n$/);
+    renameSync(held, join(root, "previous-boot-lock")); // A new client boot uses a different live lock.
+    held = undefined;
+    writeFileSync(trace, "");
+    const afterReboot = spawnSync(process.execPath, [join(fullstack, "build.mjs"), "post-reboot", "gin", "1"],
+      { cwd: root, env, encoding: "utf8", timeout: 20_000 });
+    assert.equal(afterReboot.status, 4, afterReboot.stderr);
+    assert.match(afterReboot.stderr, /build container custody is unresolved/);
+    assert.equal(readFileSync(trace, "utf8"), "", "a remote Docker daemon may have survived");
+    unlinkSync(lost.marker);
     writeFileSync(stamp, "0".repeat(64));
     const refusal = run("malformed", { ...env, BAD_BUILD: "1" });
     assert.equal(refusal.row.complete, false);

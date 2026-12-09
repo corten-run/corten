@@ -2362,6 +2362,7 @@ function importClosure(/** @type {string} */ entry) {
     if (seen.has(file)) return;
     seen.add(file);
     for (const [, spec] of readFileSync(file, "utf8").matchAll(/^\s*import\s+(?:[^"']*?\s+from\s+)?["'](\.{1,2}\/[^"']+)["']/gm)) visit(resolve(dirname(file), spec));
+    for (const [, spec] of readFileSync(file, "utf8").matchAll(/\bimport\(["'](\.{1,2}\/[^"']+)["']\)/g)) visit(resolve(dirname(file), spec));
   };
   visit(entry);
   return [...seen];

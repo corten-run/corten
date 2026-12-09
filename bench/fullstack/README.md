@@ -1430,24 +1430,25 @@ three runs:
    a hidden path or an unreadable directory refuses instead of standing for an empty inventory.
    A unit not confirmed stopped so is refused, as the clear's refusal is below: the
    launch downloads nothing and leaves the droplet, even one it created.
-   It refuses the launch if any journal shows a count step that started in this boot and did not
+   It refuses the launch if any journal shows a count or build step that started in this boot and did not
    end, or if a journal is unreadable, ends in a cut line, or exceeds the bounded inventory read.
    The final check compares a SHA-256 digest of the same inventory. The refusal preserves the
    host and its journals. Such a round goes on from a new droplet, or, for a
-   count step that started in this boot, after a reboot. From that check until the round's unit
+   count or build step that started in this boot, after a reboot. A pending direct or attended
+   build marker still needs reconciliation on the original Docker host. From that check until the round's unit
    has acknowledged readiness, the launch holds `/var/lib/corten-bench/launch.lock` on the droplet, a
    link `ln -sT` makes only when nothing is at that path, and which must then read as this
    launch's: another launch for any round or suite refuses while it is held (or while anything
    else is there). Every later step that changes the droplet, the unit's start included, first checks it
-   is still this launch's and runs one at a time with the others (but the upload, which only writes
-   `/bench/src.tgz` for a step that does to unpack), and the clear runs in one step with a second
+   is still this launch's and runs one at a time with the others. The upload writes only to a private
+   staging directory beside the checkout. The install runs under build custody with a second
    check that must read as the first did and only reads (it disables and stops nothing), so a unit
    that started again since refuses. The final check and clear also take an exclusive lock on
    the shared state directory `/var/lib/corten-bench`, outside the checkout. New standalone units
    take that same lock before opening their script and hold it until exit: a round cannot start
    between the last journal read and the clear, and a clear cannot run while a unit holds the lock.
    Under that lock, a guard installed outside `/bench` from the controller's source checks for a
-   conflicting launch and rereads all count journals before notifying systemd it is ready. An old
+   conflicting launch and rereads all progress journals before notifying systemd it is ready. An old
    checkout resumed with `--from` cannot substitute its own guard. A refused guard starts no
    workload and does not acknowledge readiness. Use a current controller for all launches on the
    same host; older controllers do not share this launch reservation. A retained
@@ -1940,13 +1941,14 @@ three runs:
     The deadline kills the attached Docker client; the runner then removes the container by its
     full ID. If removal is not confirmed, the failed step is not saved as measured, the ID is
     reported, and the standalone runner and unattended round both stop rather than trying the
-    next app. A direct build writes `.build-pending` in the round's results directory before
+    next app. A direct or attended build writes `.build-pending` in the round's results directory before
     changing Docker. It keeps the marker if the client is lost or its cleanup is unconfirmed.
     A build or round runner accepts a single directory name, never a path. A build, round reset
     or droplet relaunch refuses a pending marker in any round directly under the checkout's results,
     rather than using a completed result or a reboot of the client as proof about Docker. A lock
     beside the checkout excludes competing local builds, round runners and remote replacement of
-    the source. A build reads its source identity only after it has custody.
+    the source. A build loads its recipes and reads its source identity only after it has custody.
+    If its checkout directory changes while the recipes load, it refuses before recording a result or calling Docker.
     A managed child consumes its own single-use handoff from the owning runner, not a shared
     slot or its progress line.
     Refusing custody leaves the progress journal unchanged. A Linux reboot releases the live
