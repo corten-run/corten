@@ -1969,8 +1969,10 @@ this check, so the absence read that follows a DELETE sent in time is not refuse
 for it.
 
 On an ordinary or pinned unused absence-only retirement retry, the new collect
-verifies the saved receipt and takes custody of the exact saved reservation bytes
-under its own lock before the absence read. It checks both after that read and
+binds the exact reservation bytes it first reads under its own lock. The same
+bytes must still be present after a pinned checkout check or an earlier drain
+withdrawal lookup, where applicable. The collect verifies the saved receipt and
+checks its lock and the bound bytes before and after confirming absence, then
 again after syncing the `destroyedAt` stage, before publishing it. A concurrent
 edit or replaced lock is retained, and the retry never sends another DELETE.
 

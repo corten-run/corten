@@ -148,7 +148,11 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       assert.equal(digest(regular(join(local, "failed-native-host.json"))), handoffReceiptSha256, "failed-native retirement receipt changed");
     assertHandoffState();
   };
-  const read = (path = local, round = options.round) => { boundary(path); return controllerState(JSON.parse(regular(join(path, "state.json"), 1024 * 1024)), round); };
+  const readReservation = (path = local) => {
+    boundary(path);
+    return regular(join(path, "state.json"), 1024 * 1024);
+  };
+  const read = (path = local, round = options.round) => controllerState(JSON.parse(readReservation(path)), round);
   const stateStage = (kind) => kind ? `${statePath}.${kind}-${randomBytes(16).toString("hex")}.tmp` : `${statePath}.tmp`;
   const requireSealedState = () => {
     if (!sealedStateBytes) return;
@@ -1008,13 +1012,14 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     let failure;
     try {
       assertHandoffLock?.();
-      state = read(); check();
+      const original = readReservation();
+      state = controllerState(JSON.parse(original), options.round); check();
       // A closed reservation can have no retained launch owner. Competing
       // ordinary operations must still exclude its explicit stream recovery.
       if (name === "operation.lock" && state.fleet?.single)
         assert.ok(!lstatSync(join(local, recoveryLock), { throwIfNoEntry: false }), "stream recovery already holds custody");
       if (recovery) assert.equal(state.control?.monitor?.phase, "invalid", "only irrevocably failed monitoring can recover");
-      return await fn();
+      return await fn(original);
     }
     catch (error) { failure = error; throw error; }
     finally {
@@ -1200,9 +1205,10 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       renameSync(stage, target);
     }, kind);
   };
-  const finishRetirementAbsence = async () => {
-    const held = retirementLock(), saved = retirementReservation(changedRetirement);
-    const fence = () => requireRetirementState(held, saved, changedRetirement);
+  const finishRetirementAbsence = async (original) => {
+    const held = retirementLock();
+    const fence = () => requireRetirementState(held, original, changedRetirement);
+    fence();
     verifyRetirement(); fence();
     await confirmDeleted(); fence();
     if (!state.destroyedAt) {
@@ -1225,9 +1231,8 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     state = restore;
     if (matchesWithdrawal(proof)) { unlinkSync(proof.path); syncDirectory(local); }
   };
-  const resumeDrainWithdrawal = async () => {
+  const resumeDrainWithdrawal = async (intent) => {
     if (state.status !== "retired" || state.retirement.kind !== "setup-failed" || state.destroyedAt) return;
-    const intent = regular(statePath, 1024 * 1024);
     if (!intent.equals(Buffer.from(stateBytes(state)))) return;
     // The pre-registration drain path can only have retired a starting state.
     // Reconstruct it, rather than loading any state from the stage.
@@ -1238,22 +1243,28 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     const path = join(local, retirementFile("setup-failed")), limit = 8 * 1024 * 1024;
     const receipt = regular(path, limit);
     if (digest(receipt) !== state.retirement.evidenceSha256 || !boundedSetupProof(JSON.parse(receipt).schema)) return;
+    const held = retirementLock();
+    const original = () => requireRetirementState(held, intent, changedRetirement);
+    original();
+    const host = await exactHost();
+    original();
     // Keep the intent if the operator already removed this host. The retired path
     // can then confirm absence; an inconclusive read throws without changing state.
-    if (await exactHost() === undefined) return;
+    if (host === undefined) return;
     verifyRetirementRecord(receipt, "setup-failed");
     const fence = () => {
       check();
       assert.ok(regular(path, limit).equals(receipt), "retirement evidence changed during drain withdrawal");
-      heldLock.own();
-      assert.ok(regular(statePath, 1024 * 1024).equals(intent), "saved retirement reservation changed; preserve host");
+      original();
     };
     fence(); publishWithdrawal(proof, restore, fence);
   };
-  const requireUnusedBootstrapCustody = () => {
+  const requireUnusedBootstrapCustody = (original = undefined) => {
     const interrupted = interruptedFirstUpload(state, local), uploads = interrupted || settledBootstrap(state, local);
     assert.ok(unusedBootstrapApproval && (uploads || unusedBootstrap(state)), "exact approved unused bootstrap required");
-    assert.equal(digest(regular(statePath, 1024 * 1024)), unusedBootstrapApproval.reservationSha256, "locked unused bootstrap reservation changed");
+    const current = regular(statePath, 1024 * 1024);
+    if (original) assert.ok(current.equals(original), changedRetirement);
+    assert.equal(digest(current), unusedBootstrapApproval.reservationSha256, "locked unused bootstrap reservation changed");
     const present = (path) => lstatSync(path, { throwIfNoEntry: false });
     assert.ok(!present(join(base, ".groups-launch.lock")) && (!state.group || !present(join(dirname(base), ".fleet-operation.lock"))),
       "original launch custody remains; preserve locks and host");
@@ -2030,11 +2041,11 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         await confirmDeleted(false);
         return recordVerifiedAbsence(report, sealedCollectionMonitor, original);
       });
-      if (options.unusedBootstrapKnownHosts !== undefined) return locked(async () => {
-        if (requireUnusedBootstrapCustody())
+      if (options.unusedBootstrapKnownHosts !== undefined) return locked(async (original) => {
+        if (requireUnusedBootstrapCustody(original))
           assert.equal((await execute("git", ["rev-parse", "HEAD"])).stdout.trim(), state.commit, "bootstrap uploads require the measured checkout");
         if (state.status === "preparing") return retireUnused();
-        return finishRetirementAbsence();
+        return finishRetirementAbsence(original);
       });
       const observed = read();
       if (observed.createPending && observed.status === "creating" && !observed.id && !observed.createErrored) return settlePendingCreate(observed);
@@ -2096,7 +2107,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         failedMonitorRecovery = status.kind === "invalid";
         if (failedMonitorRecovery) assert.equal(observed.control.monitor.phase, "invalid", "foreground monitor has not settled");
       }
-      return locked(async () => {
+      return locked(async (original) => {
         if (markerRecovery || settledRecovery) {
           const row = startupRecoveryRow(state);
           assert.ok(row && state.control.helperSha256 === guardianSha256, "marker recovery custody or guardian differs");
@@ -2224,7 +2235,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         if (setupCandidate) assert.ok(beforeRegistration(state), "ambiguous pre-bootstrap custody; preserve host");
         // ownedR21 above already excludes retired and pre-bootstrap reservations; the r21
         // test stays so the resume never runs for a measured checkout if that changes.
-        if (setupCandidate && !options.r21MeasuredCheckout) await resumeDrainWithdrawal();
+        if (setupCandidate && !options.r21MeasuredCheckout) await resumeDrainWithdrawal(original);
         if (sealedRecovery) {
           const { restore, proof, sha256 } = sealedWithdrawal(local, state, sealedStateBytes);
           assert.equal(sha256, recoveryApproval.withdrawalSha256, "approved withdrawal proof changed; preserve intent");
@@ -2235,7 +2246,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
             fence(); publishWithdrawal(proof, restore, fence);
           }
         }
-        if (state.status === "retired") return finishRetirementAbsence();
+        if (state.status === "retired") return finishRetirementAbsence(original);
         if (state.deletionIntentAt) {
           // A prior verified, monitored collection may have timed out after DELETE.
           // No longer replay budget until this exact host is proved absent.
