@@ -55,20 +55,32 @@ export function acceptBuild(/** @type {string} */ checkout, /** @type {string} *
   try {
     if (!token || !new RegExp(`^${BOOT}$`).test(token)) throw new Error();
     const offered = grant(lock, token);
-    if (readFileSync(offered, "utf8") !== handoff(round, app, token)) throw new Error();
+    const accepted = `${offered}.used`, record = handoff(round, app, token);
+    if (readFileSync(offered, "utf8") !== record) throw new Error();
     // Consume this grant, not a slot the runner could have reused for its next child.
-    renameSync(offered, `${offered}.used`);
+    renameSync(offered, accepted);
+    return () => {
+      try {
+        if (readFileSync(accepted, "utf8") !== record) throw new Error();
+        renameSync(accepted, `${offered}.settled`);
+      } catch {
+        throw new BuildCustodyError("could not confirm the accepted Fullstack build handoff");
+      }
+    };
   } catch {
     throw new BuildCustodyError("build has no unused handoff from the owning Fullstack round");
   }
 }
 
-export function settleBuild(/** @type {string} */ lock, /** @type {string} */ token) {
+export function settleBuild(/** @type {string} */ lock, /** @type {string} */ token, /** @type {string} */ round, /** @type {string} */ app) {
   const offered = grant(lock, token);
-  try { unlinkSync(offered); }
-  catch (e) {
-    if (/** @type {NodeJS.ErrnoException} */ (e).code !== "ENOENT") throw e;
-    unlinkSync(`${offered}.used`);
+  const settled = `${offered}.settled`;
+  try {
+    if (readFileSync(settled, "utf8") !== handoff(round, app, token) ||
+        lstatSync(offered, { throwIfNoEntry: false }) || lstatSync(`${offered}.used`, { throwIfNoEntry: false })) throw new Error();
+    unlinkSync(settled);
+  } catch {
+    throw new BuildCustodyError("build custody was not confirmed by the worker");
   }
 }
 

@@ -16,6 +16,9 @@ const pending = "build container custody is unresolved; reconcile the pending ro
 let custody;
 /** @type {string | undefined} */
 let staged;
+/** @type {(() => void) | undefined} */
+let finishHandoff;
+let enteredWorker = false;
 try {
   if (!handedOff) custody = takeBuildCustody(checkout);
   if (hasPendingBuild(join(here, "results"))) throw new BuildCustodyError(pending);
@@ -28,7 +31,7 @@ try {
   } else if ((progress.length && !progress.endsWith("\n")) || unfinishedBuildStart(progress) !== null) {
     throw new BuildCustodyError(pending);
   }
-  if (handedOff) acceptBuild(checkout, round, app);
+  if (handedOff) finishHandoff = acceptBuild(checkout, round, app);
   const generation = lstatSync(checkout, { bigint: true });
   const source = readBuildSource(checkout, here);
   // A normal Git switch leaves the directory in place. Stage the worker and recipes by
@@ -52,14 +55,19 @@ try {
     try { stamp = readUploadStamp(here); } catch { /* A now-unreadable stamp is a custody refusal. */ }
     if (stamp !== source.uploadSha256) throw new BuildCustodyError("build upload stamp changed while its recipes were loading");
   }
-  worker.runBuild(here, source);
+  enteredWorker = true;
+  worker.runBuild(here, source, finishHandoff);
 } catch (e) {
   if (!(e instanceof BuildCustodyError)) throw e;
   console.error(e.message);
   process.exitCode = HALT_BUILD_EXIT;
 } finally {
   try {
-    try { if (staged !== undefined) rmSync(staged, { recursive: true, force: true }); }
+    try {
+      if (staged !== undefined) rmSync(staged, { recursive: true, force: true });
+      // A failure while binding the source cannot have started a Docker build.
+      if (!enteredWorker && process.exitCode !== HALT_BUILD_EXIT) finishHandoff?.();
+    }
     catch (e) {
       if (process.exitCode !== HALT_BUILD_EXIT) throw e;
       console.error("Could not remove the staged build recipes");

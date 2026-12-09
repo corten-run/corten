@@ -124,7 +124,7 @@ const call = async (/** @type {number} */ limit, /** @type {string[]} */ args) =
     buildUnsettled = true;
     const result = await runCall(limit, [...args, unattended ? JOURNALED_BUILD_ARG : ROUND_BUILD_ARG], ticket);
     if (!result.live && !result.stopped && result.code !== null && result.code !== HALT_BUILD_EXIT) {
-      settleBuild(custody, ticket);
+      settleBuild(custody, ticket, round, args[2]);
       buildUnsettled = false;
     }
     return result;

@@ -1353,7 +1353,7 @@ test("a stale child cannot consume a replacement Fullstack build handoff", (t) =
     const pauseAfterRead = t.mock.method(fs, "readFileSync", (...args) => {
       const value = Reflect.apply(read, fs, args);
       if (!replacement && String(args[0]).startsWith(lock + sep)) {
-        settleBuild(lock, ticket);
+        unlinkSync(join(lock, `build-${ticket}`));
         replacement = offerBuild(lock, "race", "gin");
       }
       return value;
@@ -1367,9 +1367,12 @@ test("a stale child cannot consume a replacement Fullstack build handoff", (t) =
     }
     assert.ok(replacement, "the runner settled and issued a new grant after the old child read its grant");
     process.env[ROUND_BUILD_TICKET] = replacement;
-    acceptBuild(checkout, "race", "gin");
+    const finish = acceptBuild(checkout, "race", "gin");
     assert.throws(() => acceptBuild(checkout, "race", "gin"), /no unused handoff/);
-    settleBuild(lock, replacement);
+    assert.throws(() => settleBuild(lock, replacement, "race", "gin"), /custody was not confirmed/);
+    finish();
+    assert.throws(() => settleBuild(lock, replacement, "race", "corten"), /custody was not confirmed/);
+    settleBuild(lock, replacement, "race", "gin");
     rmdirSync(lock);
   } finally {
     if (saved === undefined) delete process.env[ROUND_BUILD_TICKET];
@@ -1718,7 +1721,7 @@ if (a[0] === "rm" && process.env.BAD_RA_REMOVE && /^(?:bb-ra-|a{64}$)/.test(a.at
       assert.match(duplicate.stderr, /no unused handoff/);
       assert.ok(!readFileSync(trace, "utf8").includes('"build"'));
       assert.equal(readFileSync(result, "utf8"), saved);
-      settleBuild(held, ticket);
+      settleBuild(held, ticket, "managed", "gin");
       rmdirSync(held);
       held = undefined;
       assert.equal(existsSync(join(fullstack, "results", "managed", PENDING_DIRECT_BUILD)), false);
@@ -1740,9 +1743,10 @@ if (a[0] === "rm" && process.env.BAD_RA_REMOVE && /^(?:bb-ra-|a{64}$)/.test(a.at
     assert.equal(JSON.parse(readFileSync(join(fullstack, "results", "attended-settled", "build.json"), "utf8")).gin.complete, true,
       "the attended worker has its pending marker when Docker starts and can complete normally");
     assert.equal(existsSync(settled.marker), false, "known cleanup clears the attended marker");
-    settleBuild(held, settled.ticket);
+    settleBuild(held, settled.ticket, "attended-settled", "gin");
     const lost = attended("attended-uncertain", true);
     assert.equal(lost.child.status, 4, lost.child.stderr);
+    assert.throws(() => settleBuild(held, lost.ticket, "attended-uncertain", "gin"), /custody was not confirmed/);
     assert.match(readFileSync(lost.marker, "utf8"), /^direct-build\/v1 [0-9a-f-]{36}\n$/);
     renameSync(held, join(root, "previous-boot-lock")); // A new client boot uses a different live lock.
     held = undefined;

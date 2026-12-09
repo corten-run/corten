@@ -1957,7 +1957,9 @@ three runs:
     An uploaded checkout still loads its own recipes, and refuses before calling Docker or saving a
     result if its directory or upload stamp changes while loading them.
     A managed child consumes its own single-use handoff from the owning runner, not a shared
-    slot or its progress line.
+    slot or its progress line. The runner needs confirmation on that same handoff before it can
+    advance: either the build ended and cleanup was confirmed, or no Docker mutation started.
+    An unexplained child exit keeps custody and stops the round before any reset or next build.
     On a standalone Browser droplet, the second Browser runner starts only if the Fullstack
     Browser phase succeeded, and takes the same lock and checks pending builds before it runs.
     Refusing custody leaves the progress journal unchanged. A Linux reboot releases the live

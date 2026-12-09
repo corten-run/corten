@@ -2945,6 +2945,53 @@ test("an unattended run-all.mjs that starts again in the boot its count step sta
   }
 });
 
+test("unattended builds cannot continue on an exit alone after the worker accepted custody", { skip: process.platform !== "linux" && "an unattended round runs on Linux only" }, () => {
+  const bench = resolve(import.meta.dirname, "..");
+  const root = mkdtempSync(join(tmpdir(), "run-all-build-ack-"));
+  try {
+    const checkout = join(root, "checkout"), copy = join(checkout, "bench");
+    for (const file of importClosure(join(import.meta.dirname, "run-all.mjs"))) {
+      const destination = join(copy, relative(bench, file));
+      mkdirSync(dirname(destination), { recursive: true });
+      copyFileSync(file, destination);
+    }
+    const here = join(copy, "fullstack"), trace = join(root, "trace");
+    writeFileSync(join(root, "docker"), "#!/bin/sh\nprintf 'docker %s\\n' \"$*\" >> \"$TRACE\"\n", { mode: 0o700 });
+    writeFileSync(join(here, "summarize.mjs"), 'console.log("finished test summary")');
+    writeFileSync(join(here, "build.mjs"), `
+import { appendFileSync } from "node:fs";
+import { acceptBuild } from "./build-custody.mjs";
+const [, , round, app] = process.argv;
+const finish = acceptBuild(${JSON.stringify(checkout)}, round, app);
+appendFileSync(process.env.TRACE, "accepted " + app + "\\n");
+if (process.env.CONFIRM === "yes") finish();
+process.exit(1);
+`);
+    const run = (round, confirm) => spawnSync(process.execPath, [join(here, "run-all.mjs"), round, "10", "build", "build", "--unattended"], {
+      cwd: here, encoding: "utf8", timeout: 20_000,
+      env: { PATH: `${root}:${dirname(process.execPath)}`, TRACE: trace, HOME: root, TMPDIR: root, CONFIRM: confirm,
+        BENCH_APP_CPUS: "1", BENCH_APPS: "corten,gin", BENCH_API_CONTAINER: "fixture-api" },
+    });
+    const clean = run("r2", "yes");
+    assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+    assert.match(clean.stdout, /finished test summary/);
+    assert.equal(readFileSync(trace, "utf8").split("\n").filter(line => line.startsWith("accepted ")).length, 2);
+    writeFileSync(trace, "");
+    const child = run("r1", "no");
+    assert.equal(child.status, 1, child.stdout + child.stderr);
+    assert.match(child.stdout, /build custody was not confirmed by the worker/);
+    assert.doesNotMatch(child.stdout, /finished test summary/);
+    const calls = readFileSync(trace, "utf8").trim().split("\n");
+    assert.equal(calls.filter(line => line.startsWith("accepted ")).length, 1);
+    assert.match(calls.at(-1) ?? "", /^accepted /, "no Docker reset or new build after unconfirmed custody");
+    assert.match(readFileSync(join(here, "results-r1.progress"), "utf8"), / failed\n$/);
+    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    assert.match(readdirSync(`${checkout}.fullstack-custody-${boot}`).join("\n"), /^build-[a-f0-9-]{36}\.used$/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("an unattended build restart requires a changed boot and no unresolved direct build", { skip: process.platform !== "linux" && "an unattended round runs on Linux only" }, () => {
   const bench = resolve(import.meta.dirname, "..");
   const root = mkdtempSync(join(tmpdir(), "run-all-build-restart-"));

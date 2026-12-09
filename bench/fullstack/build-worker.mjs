@@ -464,7 +464,7 @@ function build(/** @type {string} */ name, /** @type {string} */ source, /** @ty
   }
 }
 // Called only after the entry point has bound the loaded recipes to the held checkout.
-export function runBuild(/** @type {string} */ here, /** @type {Parameters<typeof readInputs>[0]} */ bound) {
+export function runBuild(/** @type {string} */ here, /** @type {Parameters<typeof readInputs>[0]} */ bound, /** @type {(() => void) | undefined} */ finishHandoff) {
   const buildDir = join(here, "results", round);
   const outFile = join(buildDir, "build.json");
   const pending = join(buildDir, PENDING_DIRECT_BUILD);
@@ -480,10 +480,13 @@ export function runBuild(/** @type {string} */ here, /** @type {Parameters<typeo
       source = snapshot(join(here, "..", ".."), names, inputs.commit);
     } catch (e) {
       if (token !== null) releaseBuild(pending, token);
+      // No mutating Docker command has been attempted during preflight.
+      finishHandoff?.();
       throw e;
     }
     for (const name of names) build(name, source, inputs, here, outFile);
     if (token !== null) releaseBuild(pending, token);
+    finishHandoff?.();
   } catch (e) {
     if (!(e instanceof UnconfirmedBuildWork)) throw e;
     console.error(e.message);
