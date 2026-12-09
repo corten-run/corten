@@ -1,10 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
-import { browserSuite, JOURNALED_BUILD_ARG, noPendingDirectBuild, PENDING_DIRECT_BUILD, quote } from "./round.mjs";
+import { browserSuite, buildCustodyPrefix, COLLECTION_OWNER_PREFIX, FULLSTACK_BOOT_ID, JOURNALED_BUILD_ARG, launchLock, noPendingDirectBuild, PENDING_DIRECT_BUILD, quote, STANDALONE_CHECKOUT } from "./round.mjs";
 
-const BOOT = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
-const prefix = (/** @type {string} */ checkout) => `${checkout}.fullstack-custody-`;
 const busy = "another Fullstack process holds custody of this checkout";
 export const ROUND_BUILD_TICKET = "BENCH_FULLSTACK_BUILD_TICKET";
 export const ROUND_BUILD_ARG = "--round-build";
@@ -57,17 +55,33 @@ function lockPath(/** @type {string} */ checkout) {
   if (process.platform === "linux") {
     try { boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(); }
     catch { throw new BuildCustodyError("could not read the Fullstack host boot ID"); }
-    if (!new RegExp(`^${BOOT}$`).test(boot)) throw new BuildCustodyError("invalid Fullstack host boot ID");
+    if (!new RegExp(`^${FULLSTACK_BOOT_ID}$`).test(boot)) throw new BuildCustodyError("invalid Fullstack host boot ID");
   }
-  return prefix(checkout) + boot;
+  return buildCustodyPrefix(checkout) + boot;
 }
 
-export function takeBuildCustody(/** @type {string} */ checkout) {
+export function takeBuildCustody(/** @type {string} */ checkout, reservation = checkout === STANDALONE_CHECKOUT ? launchLock() : undefined) {
   const lock = lockPath(checkout);
   try { mkdirSync(lock); }
   catch (e) {
     if (/** @type {NodeJS.ErrnoException} */ (e).code === "EEXIST") throw new BuildCustodyError(busy);
     throw e;
+  }
+  if (reservation !== undefined) {
+    // The collector takes the launch reservation first and then checks our lock.
+    // Check in the opposite order so it cannot have admitted before we start work.
+    let owner;
+    try { owner = readlinkSync(reservation); }
+    catch (e) {
+      if (/** @type {NodeJS.ErrnoException} */ (e).code !== "ENOENT") {
+        rmdirSync(lock);
+        throw new BuildCustodyError("could not confirm standalone collection custody");
+      }
+    }
+    if (owner?.startsWith(COLLECTION_OWNER_PREFIX)) {
+      rmdirSync(lock);
+      throw new BuildCustodyError("standalone collection holds custody of this checkout");
+    }
   }
   return lock;
 }
@@ -85,7 +99,7 @@ export function offerBuild(/** @type {string} */ lock, /** @type {string} */ rou
 export function acceptBuild(/** @type {string} */ checkout, /** @type {string} */ round, /** @type {string} */ app) {
   const lock = lockPath(checkout), token = process.env[ROUND_BUILD_TICKET];
   try {
-    if (!token || !new RegExp(`^${BOOT}$`).test(token)) throw new Error();
+    if (!token || !new RegExp(`^${FULLSTACK_BOOT_ID}$`).test(token)) throw new Error();
     const offered = grant(lock, token);
     const accepted = `${offered}.used`, record = handoff(round, app, token);
     if (readFileSync(offered, "utf8") !== record) throw new Error();
@@ -128,9 +142,9 @@ export function hasPendingBuild(/** @type {string} */ results) {
 /** Hold the same lock across observation and clear, with no release until the shell settles. */
 export function withBuildCustody(/** @type {string} */ checkout, /** @type {string} */ script) {
   return `(
-    IFS= read -r boot </proc/sys/kernel/random/boot_id && [[ "$boot" =~ ^${BOOT}$ ]] ||
+    IFS= read -r boot </proc/sys/kernel/random/boot_id && [[ "$boot" =~ ^${FULLSTACK_BOOT_ID}$ ]] ||
       { echo 'could not read the Fullstack host boot ID' >&2; exit 4; }
-    lock=${quote(prefix(checkout))}"$boot"
+    lock=${quote(buildCustodyPrefix(checkout))}"$boot"
     mkdir -- "$lock" || { echo '${busy}' >&2; exit 4; }
     (${script})
     status=$?

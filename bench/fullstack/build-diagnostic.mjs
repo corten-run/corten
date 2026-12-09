@@ -6,7 +6,7 @@ import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { BuildCustodyError, buildPendingMessage, claimBuild, hasPendingBuild, releaseBuild, takeBuildCustody } from "./build-custody.mjs";
 import { HALT_BUILD_EXIT, PENDING_DIRECT_BUILD, roundDirectory, unfinishedBuildStart } from "./round.mjs";
 
-/** @typedef {{here: string, repo: string, source: {commit: string, dirty: boolean}}} DiagnosticContext */
+/** @typedef {{here: string, repo: string, source: {commit: string, dirty: boolean | null}}} DiagnosticContext */
 
 /** Run a public diagnostic under checkout custody; a build worker already holds custody. */
 export async function directDiagnostic(/** @type {string} */ url,
@@ -24,12 +24,19 @@ export async function directDiagnostic(/** @type {string} */ url,
     if ((progress.length && !progress.endsWith("\n")) || unfinishedBuildStart(progress) !== null) {
       throw new BuildCustodyError(buildPendingMessage);
     }
-    const git = (/** @type {string[]} */ args) => spawnSync("git", args,
-      { cwd: repo, env: fixtureGitEnv(), encoding: "utf8", timeout: 15_000 }).stdout?.trim() ?? "";
-    const source = {
-      commit: git(["rev-parse", "--short=8", "HEAD"]),
-      dirty: git(["status", "--porcelain", "--", ".", ":!bench/fullstack/results"]) !== "",
+    const gitRefusal = "could not read the diagnostic Git source";
+    const git = (/** @type {string[]} */ args) => {
+      const result = spawnSync("git", args, { cwd: repo, env: fixtureGitEnv(), encoding: "utf8", timeout: 15_000 });
+      if (result.status !== 0 || result.error) throw new BuildCustodyError(gitRefusal);
+      return result.stdout.trim();
     };
+    // Uploaded source does not have a Git checkout to inspect. Do not mark it clean.
+    const source = { commit: "", dirty: /** @type {boolean | null} */ (null) };
+    if (lstatSync(join(repo, ".git"), { throwIfNoEntry: false })) {
+      source.commit = git(["rev-parse", "--short=8", "HEAD"]);
+      if (!/^[a-f0-9]{8,40}$/.test(source.commit)) throw new BuildCustodyError(gitRefusal);
+      source.dirty = git(["status", "--porcelain", "--", ".", ":!bench/fullstack/results"]) !== "";
+    }
     await run({ here, repo, source }, args, () => { token ??= claimBuild(pending); });
     if (token && !process.exitCode) releaseBuild(pending, token);
   } catch (e) {

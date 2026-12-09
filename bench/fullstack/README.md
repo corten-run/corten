@@ -1939,7 +1939,8 @@ three runs:
     container ID, the build uses it for every operation on that container, including cleanup.
     If Docker fails to acknowledge creation with a full ID, both runners stop rather than trying
     the name. The untimed mold setup starts from the same exact dependency image as the default
-    builds; the linker comparison requires successful, exact-ID probes of its development builds.
+    builds; the saved comparison binds its setup's input and output IDs to those dependencies
+    and the mold clean build. It requires successful, exact-ID probes of both linkers.
     The deadline kills the attached Docker client; the runner then removes the container by its
     full ID. If removal is not confirmed, the failed step is not saved as measured, the ID is
     reported, and the standalone runner and unattended round both stop rather than trying the
@@ -1951,7 +1952,10 @@ three runs:
     or droplet relaunch refuses a pending marker in any round directly under the checkout's results,
     rather than using a completed result or a reboot of the client as proof about Docker. A lock
     beside the checkout excludes competing local builds, round runners and remote replacement of
-    the source. A build reads its source identity only after it has custody. In a Git checkout it
+    the source. Standalone collection takes its host reservation first and then refuses a live
+    build lock or a pending marker in any round. A new direct build on that checkout refuses
+    the collection reservation before touching Docker; the collector retains it through deletion.
+    A build reads its source identity only after it has custody. In a Git checkout it
     loads the worker, recipes and its two diagnostic scripts from the same recorded commit as the
     archived Docker contexts. Switching branches in place cannot substitute a different script,
     recipe or diagnostic context; the results still go to the invoking checkout.
@@ -1990,8 +1994,10 @@ three runs:
     `tar` to stage its Docker contexts from the named commit before measuring anything. Local
     untracked files, Git attributes outside the commit, and inherited tar options cannot change
     those contexts; each uses its own committed `.dockerignore`. Start a new
-    round to use this source rule instead of adding to older local-checkout rows. The separate
-    warm Docker-build and editor diagnostics are not part of this snapshot. The full-stack launcher
+    round to use this source rule instead of adding to older local-checkout rows. Managed warm
+    Docker-build and editor diagnostics also use the archived source; a direct invocation uses
+    the working tree and refuses a failed Git read. With no Git metadata it records the tree's
+    state as unknown. The full-stack launcher
     uploads into a private directory beside the checkout. Under build custody it hashes and
     unpacks the archive there, checks that the unit and progress are still unchanged, and moves
     the complete tree and its stamp into place. A failed upload or extraction leaves the old

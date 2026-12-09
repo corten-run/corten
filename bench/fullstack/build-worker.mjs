@@ -366,7 +366,10 @@ function build(/** @type {string} */ name, /** @type {string} */ source, /** @ty
       if (r.dev && cargoBuilds(r)) {
         // Installing mold is not timed: it is a step in the image, before the measured ones. Since
         // Rust 1.90 the default linker here is rust-lld, which `linker-features=-lld` turns off.
-        imagesByStage.set("mold", moldImage(`${name}-mold-setup`, image("deps"), tag("mold"), pins(cores, memoryCap)));
+        const inputImageId = image("deps");
+        const outputImageId = moldImage(`${name}-mold-setup`, inputImageId, tag("mold"), pins(cores, memoryCap));
+        const setup = { inputImageId, outputImageId };
+        imagesByStage.set("mold", outputImageId);
         const clean = measure("mold-dev", "mold", r.dev, { saveAs: "mold-dev" });
         // The linker each development build used, from the names linkers write into a binary's
         // .comment section (mold's "mold", LLD's "Linker: LLD"): the mold build's must be mold's,
@@ -376,7 +379,7 @@ function build(/** @type {string} */ name, /** @type {string} */ source, /** @ty
         const list = [];
         for (let i = 0; i < runs; i += 1) {
           list.push(rebuilt(measure(`mold-dev-rebuild-${i + 1}`, "mold-dev", again(r.dev), { files: edited }), "the mold dev rebuild"));
-          keep("mold", { clean, rebuild: summary(list) });
+          keep("mold", { setup, clean, rebuild: summary(list) });
         }
       }
     } catch (e) {
@@ -422,7 +425,7 @@ function build(/** @type {string} */ name, /** @type {string} */ source, /** @ty
   if (!entry.failed) {
     const diagnostic = (/** @type {string} */ label, /** @type {string} */ file, /** @type {string[]} */ extra = []) => {
       // The module resolves relative to this staged worker, not the mutable output checkout.
-      const context = { here, repo: source, source: { commit: inputs.commit?.slice(0, 8) ?? "", dirty: false } };
+      const context = { here, repo: source, source: { commit: inputs.commit?.slice(0, 8) ?? "", dirty: inputs.commit === null ? null : false } };
       const result = spawnSync(process.execPath, ["--input-type=module", "-e",
         "const [module, context, ...args] = process.argv.slice(1); await (await import(module)).runDiagnostic(JSON.parse(context), args)",
         new URL(file, import.meta.url).href, JSON.stringify(context), round, name, ...extra], { stdio: "inherit" });

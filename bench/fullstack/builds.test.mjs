@@ -12,13 +12,34 @@ import { parse as parseYaml } from "yaml";
 import { allApps } from "./apps.mjs";
 import { acceptBuild, offerBuild, ROUND_BUILD_ARG, ROUND_BUILD_TICKET, settleBuild, takeBuildCustody, withBuildCustody } from "./build-custody.mjs";
 import { buildWorkerFiles } from "./build-source.mjs";
-import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, copyFilter, crateCost, dockerfileOf, oomKills, compiledIn, ranARun, ranSteps, readStep, rebuildTimeoutMs, recipes, runChange, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
+import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, copyFilter, crateCost, dockerfileOf, oomKills, compiledIn, ranARun, ranSteps, readStep, rebuildTimeoutMs, recipes, runChange, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen, verifySavedBuildImages } from "./builds.mjs";
 import { JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, buildStep, calls, compiledFirst, idleMinutes } from "./round.mjs";
 import { imageBuildTimeoutMs as catalogBuildTimeoutMs } from "../catalog/contract.mjs";
 import { imageBuildTimeoutMs as marketplaceBuildTimeoutMs } from "../marketplace/run-contract.mjs";
 import { nativeDeployment } from "../mixed-production/source-audit.mjs";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
+
+test("a marked mold comparison proves the setup, clean build and rebuild image chain", () => {
+  const id = (/** @type {string} */ digit) => "sha256:" + digit.repeat(64);
+  const rows = { "axum-maud": {
+    inputs: { stepImages: "docker-image-id/v1", runs: 1 }, complete: false,
+    deps: { inputImageId: id("1"), outputImageId: id("2") },
+    mold: {
+      setup: { inputImageId: id("2"), outputImageId: id("3") },
+      clean: { inputImageId: id("3"), outputImageId: id("4") },
+      rebuild: { runs: [{ inputImageId: id("4") }] },
+    },
+  } };
+  assert.equal(verifySavedBuildImages(rows), rows);
+  for (const which of /** @type {const} */ (["setup", "clean"])) {
+    const altered = structuredClone(rows);
+    altered["axum-maud"].mold[which].inputImageId = id("5");
+    assert.throws(() => verifySavedBuildImages(altered), /saved build image receipts are invalid/);
+  }
+  const unlinked = { "axum-maud": { ...rows["axum-maud"], mold: { ...rows["axum-maud"].mold, setup: undefined } } };
+  assert.throws(() => verifySavedBuildImages(unlinked), /saved build image receipts are invalid/);
+});
 
 const rustDockerfiles = [
   "bench/fullstack/apps/axum-maud/Dockerfile",
@@ -1568,6 +1589,7 @@ if (a[0] === "rm" && process.env.BAD_RA_REMOVE && /^(?:bb-ra-|a{64}$)/.test(a.at
     assert.equal(molded.row.complete, true);
     const prep = molded.calls.find((a) => a[0] === "create" && a.at(-1).includes("apt-get install"));
     assert.equal(prep?.[prep.indexOf("bash") - 1], id("2"));
+    assert.deepEqual(molded.row.mold.setup, { inputImageId: id("2"), outputImageId: id("7") });
     assert.equal(molded.row.mold.clean.inputImageId, id("7"));
     assert.equal(molded.row.mold.rebuild.runs[0].inputImageId, id("8"));
     assert.deepEqual(molded.row.linkers, { dev: "lld", mold: "mold" });

@@ -1604,6 +1604,24 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.ok(!r.downloaded && !r.deleted, "the named unit is ended but another controller holds custody");
       assert.equal(readlinkSync(heldPath), "other-controller");
     });
+    for (const custody of ["live build", "unresolved build marker"]) await t.test(`collection refuses ${custody} beside an ended unit`, () => {
+      const { argv, options } = prepare({ log: done, collect: true, fast: true });
+      const checkout = join(remote, "bench");
+      const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+      const artifact = custody === "live build"
+        ? `${checkout}.fullstack-custody-${boot}`
+        : join(checkout, "bench/fullstack/results", "another-round", PENDING_DIRECT_BUILD);
+      if (custody === "live build") mkdirSync(artifact);
+      else {
+        mkdirSync(dirname(artifact), { recursive: true });
+        writeFileSync(artifact, "unresolved direct-build receipt\n");
+      }
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.equal(r.status, 3, r.stdout + r.stderr);
+      assert.ok(!r.downloaded && !r.deleted, "an ended unit must not admit download or deletion beside another build");
+      assert.ok(existsSync(artifact), "collection must leave the build's custody intact");
+      assert.equal(target(), null, "collection releases its own reservation on refusal");
+    });
     await t.test("collect refuses a peer unit even without a competing launch reservation", () => {
       const { argv, options } = prepare({ log: done, collect: true });
       writeFileSync(join(remote, "systemd", "corten-bench-r2.service"), "");
@@ -1658,6 +1676,39 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       const outputs = suite === "browser" ? [result, join(tree, "bench", "browser", "results", "r1")] : [result];
       return { argv, options, outputs, fragment, guard };
     };
+    await t.test("an admitted collector excludes a direct build during copy without giving up collection", () => {
+      const { argv, options, outputs } = prepareSuiteCollection("live");
+      const hook = join(root, "try-direct-build-during-copy");
+      const code = `
+        import assert from "node:assert/strict";
+        import { readlinkSync, writeFileSync } from "node:fs";
+        import { takeBuildCustody } from ${JSON.stringify(new URL("./build-custody.mjs", import.meta.url).href)};
+        const [checkout, reservation, witness] = process.argv.slice(1);
+        assert.match(readlinkSync(reservation), /^collect-/);
+        assert.throws(() => takeBuildCustody(checkout, reservation), /standalone collection holds custody/);
+        writeFileSync(witness, "refused");
+      `;
+      const witness = join(root, "direct-build-during-copy-refused");
+      writeFileSync(hook, [quote(process.execPath), "--input-type=module", "-e", quote(code),
+        quote(join(remote, "bench")), quote(lock), quote(witness)].join(" ") + "\n");
+      options.env.FAKE_COPY_HOOK = hook;
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.equal(readFileSync(witness, "utf8"), "refused");
+      assert.ok(r.downloaded && r.deleted && existsSync(outputs[0]));
+    });
+    await t.test("an unresolved build first observed after copy prevents publication and deletion", () => {
+      const { argv, options, outputs } = prepareSuiteCollection("live");
+      const hook = join(root, "pending-build-during-copy");
+      const marker = join(remote, "bench/bench/fullstack/results/another-round", PENDING_DIRECT_BUILD);
+      writeFileSync(hook, `mkdir -p ${quote(dirname(marker))} && touch ${quote(marker)}\n`);
+      options.env.FAKE_COPY_HOOK = hook;
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.equal(r.status, 3, r.stdout + r.stderr);
+      assert.ok(r.downloaded && !r.deleted && !existsSync(outputs[0]));
+      assert.ok(existsSync(marker));
+      assert.equal(target(), null);
+    });
     for (const suite of /** @type {const} */ (["live", "harden", "browser"])) {
       await t.test(`${suite} saves a diagnostic archive but publishes nothing when the last copy loses custody`, () => {
         const { argv, options, outputs } = prepareSuiteCollection(suite);
@@ -2428,6 +2479,9 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         syncBuiltinESMExports();
       }
       mock.module("node:child_process", { exports: { spawn, spawnSync(command, args, options) {
+        if (command === "git" && args[0] === "status" && process.env.BUILD_GIT_STATUS_FAIL) {
+          return { status: null, error: new Error("private fixture Git failure"), stdout: "", stderr: "" };
+        }
         if (command === "tar" && Object.keys(options.env).some(key => key.toUpperCase() === "TAR_OPTIONS")) {
           throw new Error("Extraction inherited TAR_OPTIONS");
         }
@@ -2700,6 +2754,12 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         join(root, "bench/fullstack", file), round, app, "1"], { cwd: root, encoding: "utf8", timeout: 15_000,
         env: { ...gitEnv, BUILD_TRACE: trace, TMPDIR: temp, TEMP: temp, TMP: temp, ...extra } });
     };
+    const gitFailure = direct("docker-rebuild.mjs", "fastapi", "direct-git-failed", { BUILD_GIT_STATUS_FAIL: "1" });
+    assert.equal(gitFailure.status, 4, gitFailure.stderr);
+    assert.match(gitFailure.stderr, /could not read the diagnostic Git source/);
+    assert.doesNotMatch(gitFailure.stderr, /private fixture/);
+    assert.equal(readFileSync(trace, "utf8"), "", "a failed Git read cannot start a diagnostic");
+    assert.ok(!existsSync(join(root, "bench/fullstack/results/direct-git-failed", PENDING_DIRECT_BUILD)));
     const failed = direct("docker-rebuild.mjs", "fastapi", "direct-rebuild", { BUILD_REBUILD_MODE: "rebuild-uncertain" });
     assert.equal(failed.status, 1, failed.stderr);
     assert.match(failed.stderr, /Docker rebuild builder custody unconfirmed/);

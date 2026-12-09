@@ -63,7 +63,7 @@ import { checkCountCollection, countFinish, COUNT_OUTPUT, COUNT_RECEIPT, syncDir
 import { ARCHIVE, pack } from "./pack.mjs";
 import { live } from "../live/apps.mjs";
 import { passesOf } from "./passes.mjs";
-import { clearAfterCustody, collectionFence, countProgressPath, fenceResumeLog, fixtureError, hostOnlyFile, hoursFor, installedStartFence, launchGuard, launchGuardPath, launchLock, logPreviewRows, noPendingDirectBuild, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, summarizeRoundLog, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { clearAfterCustody, collectionFence, COLLECTION_OWNER_PREFIX, countProgressPath, fenceResumeLog, fixtureError, hostOnlyFile, hoursFor, installedStartFence, launchGuard, launchGuardPath, launchLock, logPreviewRows, noPendingDirectBuild, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, summarizeRoundLog, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -493,7 +493,7 @@ const stillEnded = (/** @type {End | null} */ seen, /** @type {string} */ what, 
 // terminal state under an exclusive reservation before collecting any files.
 const reserveCollection = (/** @type {End | null} */ end) => {
   if (!collectionToken) {
-    const token = `collect-${randomUUID()}`;
+    const token = `${COLLECTION_OWNER_PREFIX}${randomUUID()}`;
     const r = remote(takeLaunch(lock, token), 2, { quiet: true, allowFail: true });
     if (r.status !== 0) {
       console.log(`standalone collection refused on the droplet at ${host}: could not confirm exclusive host custody (exit ${r.status}). Nothing is downloaded or deleted; check the current and legacy reservations before retrying.`);

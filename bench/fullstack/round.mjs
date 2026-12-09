@@ -346,11 +346,16 @@ export const countProgressSnapshot = (directory) => [
 
 export const JOURNALED_BUILD_ARG = "--journaled-build";
 export const PENDING_DIRECT_BUILD = ".build-pending";
+export const FULLSTACK_BOOT_ID = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
+export const STANDALONE_CHECKOUT = "/bench";
+export const COLLECTION_OWNER_PREFIX = "collect-";
+export const buildCustodyPrefix = (/** @type {string} */ checkout) => `${checkout}.fullstack-custody-`;
 
 /** A launch can replace the checkout, so preserve unresolved direct custody in every round.
  * @param {string} results absolute Fullstack results directory on the droplet
+ * @param {string} refusal
  */
-export const noPendingDirectBuild = (results) =>
+export const noPendingDirectBuild = (results, refusal = "build container custody is unresolved; nothing is cleared") =>
   `(root=${quote(results)}
   [ ! -L "$root" ] && { [ ! -e "$root" ] || [ -d "$root" ]; } || exit 4
   shopt -s dotglob nullglob
@@ -360,7 +365,7 @@ export const noPendingDirectBuild = (results) =>
       marker="$entry/${PENDING_DIRECT_BUILD}"
       [ ! -e "$marker" ] && [ ! -L "$marker" ]
     } || exit 4
-  done) || { echo 'build container custody is unresolved; nothing is cleared' >&2; exit 4; }`;
+  done) || { echo ${quote(refusal)} >&2; exit 4; }`;
 
 /**
  * What is read of a round's unit to tell whether it has ended, in one `systemctl show` (one
@@ -728,6 +733,13 @@ export const collectionFence = (lock, token, unitName) => [
   // Once the new token is installed, a generated unit cannot pass its start guard.
   // A unit that already passed it would still hold the checkout gate.
   `flock -nx ${quote(posix.dirname(lock))} true || refuse "a unit may still hold the checkout gate"`,
+  // Direct builds take the boot-scoped lock before checking the collection owner.
+  // Once we hold that owner, only an already admitted build can still do work.
+  `IFS= read -r build_boot </proc/sys/kernel/random/boot_id && [[ "$build_boot" =~ ^${FULLSTACK_BOOT_ID}$ ]] || refuse "could not confirm the build custody boot ID"`,
+  `build_lock=${quote(buildCustodyPrefix(STANDALONE_CHECKOUT))}"$build_boot"`,
+  `[ ! -e "$build_lock" ] && [ ! -L "$build_lock" ] || refuse "a Fullstack build may still hold checkout custody"`,
+  noPendingDirectBuild(`${STANDALONE_CHECKOUT}/bench/fullstack/results`,
+    "standalone collection refused: build container custody is unresolved; nothing is downloaded or deleted"),
   ...peerUnitFence(quote(`${unitName}.service`), "/etc/systemd/system"),
 ].join("\n");
 

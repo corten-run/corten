@@ -438,7 +438,10 @@ export function verifySavedBuildImages(/** @type {any} */ rows) {
         if (group[key] !== undefined) list(group[key], out);
       }
     }
-    if (row.mold !== undefined) list(row.mold?.rebuild, step(row.mold?.clean, undefined, true));
+    if (row.mold !== undefined) {
+      const prepared = child(row.mold?.setup, deps, true);
+      list(row.mold?.rebuild, child(row.mold?.clean, prepared, true));
+    }
     if (row.rustcStep !== undefined) child(row.rustcStep, built, false);
   }
   return rows;
