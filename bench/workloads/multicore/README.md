@@ -4,8 +4,9 @@ These are separate candidates for future application-vCPU scaling. Nothing here 
 single-vCPU baseline, launches an official group, or qualifies a configuration for timing.
 
 For every candidate below, qualification needs the exact app image, same-run kernel quota,
-process affinity and topology observations, and native Catalog and JSON API parity at each
-allocation under both fixture and HTTP upstream. Verify companion services' resource bounds
+process affinity and topology observations, and native parity for every workload the candidate
+proposes to time at each allocation under both fixture and HTTP upstream. A candidate for
+both Catalog page and JSON API must qualify both. Verify companion services' resource bounds
 and parity separately. Passing a topology check alone does not admit a candidate to timing.
 
 ### Check one live container before timing
@@ -243,10 +244,12 @@ Preserve the workload's source settings and account for the HTTP upstream
 under its own CPU and memory limits.
 
 [.NET's GC settings](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/garbage-collector#affinitize)
-document that this setting disables the GC's own thread pinning, not server GC
-(checked 2026-12-09). It is not the workstation-GC candidate above. A local
-untimed Docker Desktop recheck of the [2026-12-09 source](https://github.com/corten-run/corten/tree/748fbed19870866bc5a3f278ba26a5bfd3512b54/bench/fullstack/apps/aspnet-aot)
-built with SDK 11.0.101 sampled one process with the expected container quota,
+document that this setting disables server-GC thread pinning without forcing
+workstation GC (checked 2026-12-09). At one vCPU the runtime can select
+workstation GC itself. The local untimed Docker Desktop recheck at
+`748fbed19870866bc5a3f278ba26a5bfd3512b54`, recorded in
+[#3027 Document a separate Native AOT multicore JSON candidate](https://github.com/corten-run/corten/pull/3027),
+used SDK 11.0.101 and sampled one process with the expected container quota,
 CPU set and hard memory limit before and after representative reads. At 2, 4
 and 8 vCPUs the stock image had 2, 4 and 8 named server-GC threads with narrower
 masks inside the assigned CPUs. Those six width/source cells did not meet the
@@ -258,9 +261,10 @@ made no upstream calls and HTTP mode made eight, including one upstream
 503 per family that the app reported as 500.
 
 These container-local samples do not establish host hierarchy admission,
-full native parity, how many CPUs were busy, or scaling. Run the host
-topology, companion-service and native parity checks before timing. Keep
-the stock deployment and its saved results separate.
+full native parity, how many CPUs were busy, or scaling. Before timing,
+qualify both JSON payloads for both sources at every tested width, and
+run the host topology and companion-service checks. Keep the stock
+deployment and its saved results separate.
 
 ## FastAPI worker topology is not yet comparable
 
