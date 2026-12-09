@@ -1,0 +1,1 @@
+- An ordinary request with a deadline polls its handler and the deadline's timer in one future instead of two; deadlines, timeouts and cancellation behave as before ([#3008 Poll ordinary dispatch and its deadline in one future](https://github.com/corten-run/corten/pull/3008)).
