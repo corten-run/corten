@@ -341,7 +341,9 @@ limits and [host checks](#host-names) apply. The details are:
 4. An answer whose body fails before any of it had to be sent is not sent at all; preceding
    answers are sent and the connection closes. If the head and some of the body already went
    out, the answer is cut short.
-5. After a handler drops an unread body, the connection checks for its end without waiting.
+5. After a handler drops a body the connection has not already read in full, the connection
+   checks for its end without waiting. (A body of a stated length that came whole with its
+   head, with no `Expect` and no switch offer, was read in full.)
    It keeps the connection only if it finds the end within two pieces and 24 KiB; 24 KiB is a
    threshold, not a cap on what the last socket read brings or the last decoder step consumes.
    Otherwise it closes behind the answer instead of parsing a new head.
@@ -394,8 +396,8 @@ limits and [host checks](#host-names) apply. The details are:
    brought in. On reaching the discard limit Corten stops reading and, once what it has written
    is flushed, starts the same bound, with no FIN seen, since a FIN behind that input could not
    be seen otherwise (a write that cannot flush is governed by `send_timeout` instead). So a
-   client still sending such an upload, whose answer takes longer than the bound after that,
-   gets the `503` (or a cut answer) rather than the
+   client still sending such an upload, whose answer then writes nothing for longer than the
+   bound, gets the `503` (or a cut answer) rather than the
    handler's answer, even though it is still there. That `503` is a best effort: the
    connection closes right behind it with the rest of the upload unread, which can turn the
    close into a reset the client sees in its place. Short of
@@ -412,8 +414,8 @@ limits and [host checks](#host-names) apply. The details are:
    the answer. The server does not treat the LF as part of a trailer.
 10. The connection reads a body when the handler asks; the chunk boundaries the app reads
     need not match the boundaries a client wrote.
-11. When the handler drops a body it held unread, the connection can be kept only if its
-    reuse check (item 5) finds the body's end.
+11. When the handler drops a body it held unread and the connection had not read it in full,
+    the connection can be kept only if its reuse check (item 5) finds the body's end.
 12. An unused switch offer does not take the socket. The connection still flushes a refusal
     of a later request. A refused CONNECT closes before reading a later head.
 13. A request that sends both `Content-Length` and `Transfer-Encoding` gets 400 and closes
