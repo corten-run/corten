@@ -344,7 +344,8 @@ limits and [host checks](#host-names) apply. The details are:
 5. A body a handler dropped before the connection read it in full keeps the connection only if
    the connection, checking without waiting, finds its end within two pieces and 24 KiB; 24 KiB
    is a threshold, not a cap on what the last socket read brings or the last decoder step
-   consumes. Otherwise it closes behind the answer instead of parsing a new head.
+   consumes. Otherwise it closes behind the answer instead of parsing a new head (a read error
+   ends the connection as item 8 says).
 6. Pipelining clients that read nothing can hold socket buffer space. Limit how many
    connections can hold it with `max_connections` and how long stalled writes can wait with
    `send_timeout`. [Choice 78](../design.md#choice-own-http1) records the flood measurement.
@@ -3102,12 +3103,13 @@ before handing over the socket.
 A request's `Connection: upgrade, close` can still switch: `close` ends HTTP persistence,
 not the upgraded stream. Corten does not echo `close` into the 101 (RFC 9112, 9.6).
 
-If the handler read the body to its end, the connection had already read it in full, or the
+If the handler read the body to its end, the connection had already read it to its end, or the
 dropped-body reuse check proves its end, the first byte the stream reads is the first byte
-after that body. If the body cannot be proved
-complete, the connection replaces the 101 with an empty 400 and closes. It also does so
-when the framing indicates content and `Expect: 100-continue` was not answered by ordinary
-body demand: RFC 9110, 7.8 requires the 100 before a 101. No late 100 is sent for a switch.
+after that body. If the body cannot be proved complete, the connection replaces the 101 with
+an empty 400 and closes (a read error while it checks ends the connection with neither). It
+also does so when the framing indicates content and `Expect: 100-continue` was not answered by
+ordinary body demand: RFC 9110, 7.8 requires the 100 before a 101. No late 100 is sent for a
+switch.
 These 400s are for a switch that is otherwise valid: a 101 that does not carry this request's
 `Switch` is the 500 whatever the request's body or `Expect`. Without content framing, or with `Content-Length: 0`, the switch proceeds without a 100 (RFC 9110, 10.1.1). Replacement responses are private and not cacheable.
 
