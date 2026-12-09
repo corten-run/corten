@@ -396,7 +396,7 @@ impl<T: Row> Feed<T> {
         }
         let mut kept = 0;
         for (seq, json) in parsed.into_iter().rev() {
-            let frame = self.frame(seq, &json);
+            let frame = self.backfill_frame(seq, &json);
             if state.log.len() >= REPLAY || state.log_bytes + frame.len() > REPLAY_BYTES {
                 break;
             }
@@ -410,6 +410,16 @@ impl<T: Row> Feed<T> {
     fn frame(&self, seq: u64, json: &str) -> Bytes {
         // Compact JSON has no raw newlines, so it fits one `data:` line.
         Bytes::from(format!("event: patch\nid: {}-{seq}\ndata: {json}\n\n", self.inner.epoch))
+    }
+
+    fn backfill_frame(&self, seq: u64, json: &str) -> Bytes {
+        use std::fmt::Write as _;
+
+        let prefix = "event: patch\nid: -\ndata: \n\n";
+        let digits = 1 + seq.checked_ilog10().unwrap_or_default() as usize;
+        let mut frame = String::with_capacity(prefix.len() + digits + self.inner.epoch.len() + json.len());
+        write!(frame, "event: patch\nid: {}-{seq}\ndata: {json}\n\n", self.inner.epoch).expect("writing a string cannot fail");
+        Bytes::from(frame)
     }
 
     /// Records patch `seq` (already applied to the rows) and sends it to live clients.
@@ -1383,6 +1393,18 @@ mod tests {
                     assert!(matches!(retained_seq::<Item>(json), Err(ApplyError::Invalid(_))), "{json}")
                 }
                 _ => assert_eq!(retained_seq::<Item>(json), owned, "{json}"),
+            }
+        }
+    }
+
+    #[test]
+    fn replay_boundary_backfill_frame_matches_live_published_bytes() {
+        let feed = Feed::<Item>::follow("long-epoch", u64::MAX, []);
+        let short = r#"{"seq":12,"changes":[]}"#;
+        let large = format!(r#"{{"seq":12,"changes":[{{"op":"remove","id":"{}"}}]}}"#, "\u{5b57}".repeat(8192));
+        for seq in [0, 1, 9, 10, 999, 1000, u64::MAX] {
+            for json in [short, &large] {
+                assert_eq!(feed.backfill_frame(seq, json), feed.frame(seq, json));
             }
         }
     }
