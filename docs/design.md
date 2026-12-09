@@ -2727,11 +2727,15 @@ rules something out.
     copies every line, including repeats, without looking up a name. The answer's own header
     map does not change. The private native server can instead write a buffered API answer's
     fixed policy lines directly from bytes compiled from that same slice; `Cache-Control` stays
-    in the map for compression. Public routers, outer layers and access logging always see the
-    ordinary map, and a CORS scope, a coding offer, changed headers or an ineligible body keep
-    the ordinary path. `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which
-    answers write the compiled lines and compares the native wire bytes with deferral on and off,
-    masking only `Date`, including HTTP/1.0, pipelining and a buffered relay. The pass leaves
+    in the map for compression. Public routers, outer layers, access logging and `corten dev`
+    keep the ordinary path. So do a CORS scope, a coding offer, any method other than `GET` or
+    `POST`, any status other than `200`, an answer that read the `Caller` or drew a submit key,
+    changed headers and ineligible bodies. The eligibility gate is a closed list kept by hand.
+    A new wrapper around the native router must build it with deferral off so the wrapper gets a
+    complete header map; the check for a lost deferred policy runs only in debug and test builds.
+    `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
+    compiled lines and compares the native wire bytes with deferral on and off, masking only
+    `Date`, including HTTP/1.0, pipelining, a buffered relay and a report-only policy. The pass leaves
     to the stages every answer they would treat differently (one with a header that is not its
     type, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for

@@ -1425,8 +1425,11 @@ be given those lines in one pass without looking up their names in the scope; an
 differently (one whose request took a nonce, for example), has each inserted as before. When
 serving a buffered API answer directly, Corten can write the fixed security lines with the
 response head rather than first copying them into the header map. The wire order and bytes are
-the same; a public router or an outer layer still sees every header
-([design Choice 28](../design.md#choice-fixed-stages)). The original one-pass change was counted with
+the same; public routers, outer layers, access logging and `corten dev` keep the ordinary path.
+So do requests other than `GET` or `POST`, answers with a status other than `200`, and answers
+that read the `Caller` or drew a submit key. A CORS scope, a coding offer, changed headers or an
+ineligible body also keep the ordinary path ([design Choice 28](../design.md#choice-fixed-stages)).
+The original one-pass change was counted with
 `crates/corten/tests/router_cost.rs` the same way (the median of three runs each, which
 differed by at most 9; before at `c9666dc96` with the test as it is at the after commit,
 `fad2caf29`):
