@@ -11,6 +11,7 @@ import { test } from "node:test";
 import { parse as parseYaml } from "yaml";
 import { allApps } from "./apps.mjs";
 import { acceptBuild, offerBuild, ROUND_BUILD_ARG, ROUND_BUILD_TICKET, settleBuild, takeBuildCustody, withBuildCustody } from "./build-custody.mjs";
+import { buildWorkerFiles } from "./build-source.mjs";
 import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, copyFilter, crateCost, dockerfileOf, oomKills, compiledIn, ranARun, ranSteps, readStep, rebuildTimeoutMs, recipes, runChange, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
 import { JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, calls, compiledFirst, idleMinutes } from "./round.mjs";
 import { imageBuildTimeoutMs as catalogBuildTimeoutMs } from "../catalog/contract.mjs";
@@ -1378,8 +1379,7 @@ test("a stale child cannot consume a replacement Fullstack build handoff", (t) =
 });
 
 function copyBuildCLI(/** @type {string} */ root) {
-  const files = ["scripts/fixture-git.mjs", ...["build", "build-worker", "builds", "build-custody", "apps", "conformance", "inventory", "edge", "round", "count-perf", "count-progress"]
-    .map((module) => `bench/fullstack/${module}.mjs`)];
+  const files = ["bench/fullstack/build.mjs", ...buildWorkerFiles];
   for (const file of files) {
     const target = join(root, file);
     mkdirSync(dirname(target), { recursive: true });
@@ -1621,56 +1621,58 @@ if (a[0] === "container") console.log(512);
       assert.equal(readFileSync(marker, "utf8"), token);
       unlinkSync(marker);
     }
-    const journal = join(fullstack, "results-managed.progress");
-    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-    const invoke = (/** @type {string[]} */ extra = [], /** @type {string | undefined} */ ticket = undefined) => {
-      writeFileSync(trace, "");
-      return spawnSync(process.execPath, [join(fullstack, "build.mjs"), "managed", "gin", "1", ...extra],
-        { cwd: root, env: ticket === undefined ? env : { ...env, [ROUND_BUILD_TICKET]: ticket }, encoding: "utf8", timeout: 20_000 });
-    };
-    const recorded = `t start build ${boot}\nt build gin\n`;
-    for (const progress of ["", recorded.trimEnd(), recorded.replace("build gin", "build axum-maud")]) {
-      writeFileSync(journal, progress);
-      const child = invoke([JOURNALED_BUILD_ARG]);
-      assert.equal(child.status, 4, child.stderr);
-      assert.match(child.stderr, /not bound to this boot's unattended journal/);
-    }
-    writeFileSync(journal, recorded);
-    assert.match(invoke().stderr, /build container custody is unresolved/);
-    const withoutTicket = invoke([JOURNALED_BUILD_ARG]);
-    assert.equal(withoutTicket.status, 4, withoutTicket.stderr);
-    assert.match(withoutTicket.stderr, /no unused handoff/);
-    held = takeBuildCustody(root);
     const stamp = join(fullstack, ".build-source");
-    writeFileSync(stamp, "incomplete replacement");
-    const direct = invoke();
-    assert.equal(direct.status, 4, direct.stderr);
-    assert.match(direct.stderr, /another Fullstack process holds custody/);
-    assert.doesNotMatch(direct.stderr, /Invalid build source upload stamp/);
-    assert.equal(readFileSync(trace, "utf8"), "");
-    assert.ok(!existsSync(join(fullstack, "results", "managed", "build.json")));
-    const clear = spawnSync("bash", ["-c", withBuildCustody(root, "printf cleared")], { encoding: "utf8", timeout: 5_000 });
-    assert.equal(clear.status, 4, clear.stderr);
-    assert.equal(clear.stdout, "");
-    const sourceHash = "1".repeat(64);
-    writeFileSync(stamp, sourceHash);
-    const ticket = offerBuild(held, "managed", "gin");
-    const child = invoke([JOURNALED_BUILD_ARG], ticket);
-    assert.equal(child.status, 0, child.stderr);
-    const result = join(fullstack, "results", "managed", "build.json");
-    const saved = readFileSync(result, "utf8");
-    assert.equal(JSON.parse(saved).gin.complete, true);
-    assert.equal(JSON.parse(saved).gin.inputs.uploadSha256, sourceHash);
-    const duplicate = invoke([JOURNALED_BUILD_ARG], ticket);
-    assert.equal(duplicate.status, 4, duplicate.stderr);
-    assert.match(duplicate.stderr, /no unused handoff/);
-    assert.ok(!readFileSync(trace, "utf8").includes('"build"'));
-    assert.equal(readFileSync(result, "utf8"), saved);
-    settleBuild(held, ticket);
-    rmdirSync(held);
-    held = undefined;
-    assert.equal(existsSync(join(fullstack, "results", "managed", PENDING_DIRECT_BUILD)), false);
-    unlinkSync(journal);
+    if (process.platform === "linux") {
+      const journal = join(fullstack, "results-managed.progress");
+      const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+      const invoke = (/** @type {string[]} */ extra = [], /** @type {string | undefined} */ ticket = undefined) => {
+        writeFileSync(trace, "");
+        return spawnSync(process.execPath, [join(fullstack, "build.mjs"), "managed", "gin", "1", ...extra],
+          { cwd: root, env: ticket === undefined ? env : { ...env, [ROUND_BUILD_TICKET]: ticket }, encoding: "utf8", timeout: 20_000 });
+      };
+      const recorded = `t start build ${boot}\nt build gin\n`;
+      for (const progress of ["", recorded.trimEnd(), recorded.replace("build gin", "build axum-maud")]) {
+        writeFileSync(journal, progress);
+        const child = invoke([JOURNALED_BUILD_ARG]);
+        assert.equal(child.status, 4, child.stderr);
+        assert.match(child.stderr, /not bound to this boot's unattended journal/);
+      }
+      writeFileSync(journal, recorded);
+      assert.match(invoke().stderr, /build container custody is unresolved/);
+      const withoutTicket = invoke([JOURNALED_BUILD_ARG]);
+      assert.equal(withoutTicket.status, 4, withoutTicket.stderr);
+      assert.match(withoutTicket.stderr, /no unused handoff/);
+      held = takeBuildCustody(root);
+      writeFileSync(stamp, "incomplete replacement");
+      const direct = invoke();
+      assert.equal(direct.status, 4, direct.stderr);
+      assert.match(direct.stderr, /another Fullstack process holds custody/);
+      assert.doesNotMatch(direct.stderr, /Invalid build source upload stamp/);
+      assert.equal(readFileSync(trace, "utf8"), "");
+      assert.ok(!existsSync(join(fullstack, "results", "managed", "build.json")));
+      const clear = spawnSync("bash", ["-c", withBuildCustody(root, "printf cleared")], { encoding: "utf8", timeout: 5_000 });
+      assert.equal(clear.status, 4, clear.stderr);
+      assert.equal(clear.stdout, "");
+      const sourceHash = "1".repeat(64);
+      writeFileSync(stamp, sourceHash);
+      const ticket = offerBuild(held, "managed", "gin");
+      const child = invoke([JOURNALED_BUILD_ARG], ticket);
+      assert.equal(child.status, 0, child.stderr);
+      const result = join(fullstack, "results", "managed", "build.json");
+      const saved = readFileSync(result, "utf8");
+      assert.equal(JSON.parse(saved).gin.complete, true);
+      assert.equal(JSON.parse(saved).gin.inputs.uploadSha256, sourceHash);
+      const duplicate = invoke([JOURNALED_BUILD_ARG], ticket);
+      assert.equal(duplicate.status, 4, duplicate.stderr);
+      assert.match(duplicate.stderr, /no unused handoff/);
+      assert.ok(!readFileSync(trace, "utf8").includes('"build"'));
+      assert.equal(readFileSync(result, "utf8"), saved);
+      settleBuild(held, ticket);
+      rmdirSync(held);
+      held = undefined;
+      assert.equal(existsSync(join(fullstack, "results", "managed", PENDING_DIRECT_BUILD)), false);
+      unlinkSync(journal);
+    }
     held = takeBuildCustody(root);
     const attended = (/** @type {string} */ round, /** @type {boolean} */ badRemove) => {
       const ticket = offerBuild(held ?? assert.fail("missing live custody"), round, "gin");

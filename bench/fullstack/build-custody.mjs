@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, quote } from "./round.mjs";
+import { join, posix } from "node:path";
+import { browserSuite, JOURNALED_BUILD_ARG, noPendingDirectBuild, PENDING_DIRECT_BUILD, quote } from "./round.mjs";
 
 const BOOT = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
 const prefix = (/** @type {string} */ checkout) => `${checkout}.fullstack-custody-`;
@@ -93,4 +93,13 @@ export function withBuildCustody(/** @type {string} */ checkout, /** @type {stri
     rmdir -- "$lock" || exit 4
     exit "$status"
   )`;
+}
+
+/** The first runner holds its own custody. Only start the second phase on success, under a new lock. */
+export function standaloneBrowserCommand(/** @type {string} */ checkout, /** @type {string} */ round) {
+  const second = withBuildCustody(checkout, [
+    noPendingDirectBuild(posix.join(checkout, "bench/fullstack/results")),
+    `cd ${quote(posix.join(checkout, "bench/browser"))} && node run-all.mjs ${quote(round)}`,
+  ].join("\n"));
+  return `. "$HOME/.cargo/env" && node run-all.mjs ${quote(round)} 10 ${browserSuite.from} ${browserSuite.until} && ${second}`;
 }

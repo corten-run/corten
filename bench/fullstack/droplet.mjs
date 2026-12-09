@@ -58,12 +58,12 @@ import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { allApps, buildArgs } from "./apps.mjs";
-import { withBuildCustody } from "./build-custody.mjs";
+import { standaloneBrowserCommand, withBuildCustody } from "./build-custody.mjs";
 import { checkCountCollection, countFinish, COUNT_OUTPUT, COUNT_RECEIPT, syncDirectory, syncFile } from "./count-admission.mjs";
 import { ARCHIVE, pack } from "./pack.mjs";
 import { live } from "../live/apps.mjs";
 import { passesOf } from "./passes.mjs";
-import { browserSuite, clearAfterCustody, collectionFence, countProgressPath, fenceResumeLog, fixtureError, hostOnlyFile, hoursFor, installedStartFence, launchGuard, launchGuardPath, launchLock, logPreviewRows, noPendingDirectBuild, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, summarizeRoundLog, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { clearAfterCustody, collectionFence, countProgressPath, fenceResumeLog, fixtureError, hostOnlyFile, hoursFor, installedStartFence, launchGuard, launchGuardPath, launchLock, logPreviewRows, noPendingDirectBuild, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, summarizeRoundLog, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -739,7 +739,7 @@ catch (e) { if (moved) renameSync(previous, checkout); throw e; }`;
     const command = {
       live: `node run.mjs ${round}; node summarize.mjs ${round}; echo all done`,
       // The browser step alone, not the builds after it (browserSuite in round.mjs says why).
-      browser: `. "$HOME/.cargo/env"; node run-all.mjs ${round} 10 ${browserSuite.from} ${browserSuite.until}; cd /bench/bench/browser && node run-all.mjs ${round}`,
+      browser: standaloneBrowserCommand("/bench", round),
       fullstack: `exec node run-all.mjs ${round} 10 ${from ?? steps[0]} --unattended`,
       // Each app's phases run against a freshly started app; the step needs no load generator.
       harden: `node harden.mjs ${only ? only.join(",") : "all"} ${round} && echo all done`,

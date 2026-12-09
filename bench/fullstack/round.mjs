@@ -889,7 +889,7 @@ export async function buildStep(all, built, { minutes, call, progress, skip, res
     leftRunning("build", result, skip);
     const { stopped, code } = result;
     if (code === HALT_BUILD_EXIT || stopped || code === null) {
-      const why = code === HALT_BUILD_EXIT ? `build.mjs could not confirm container cleanup for ${app}`
+      const why = code === HALT_BUILD_EXIT ? `build.mjs stopped on unresolved custody for ${app}`
         : `${stopped ?? "build.mjs was killed by a signal"} before container cleanup was confirmed for ${app}`;
       skip("build", `${why}, so the round stops here and nothing more runs on this host`);
       throw new Error(why);

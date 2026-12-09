@@ -50,33 +50,17 @@ import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { tier, viaEdge } from "./apps.mjs";
 import { buildInvocation } from "./build-custody.mjs";
+import { archiveBuildTree } from "./build-source.mjs";
 import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, crateCost, median, oomKills, readStep, recipes, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
 import { HALT_BUILD_EXIT, PENDING_DIRECT_BUILD } from "./round.mjs";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const repo = join(here, "..", "..");
 const { args, journaled } = buildInvocation();
 const [round = "r1", appsArg = Object.keys(recipes).join(","), runsArg = "3"] = args;
 const runs = Number(runsArg);
 if (!Number.isSafeInteger(runs) || runs < 1) throw new Error("runs must be a positive integer");
-const git = (/** @type {string[]} */ args, { timeout = 15_000, env = fixtureGitEnv() } = {}) => {
-  const r = spawnSync("git", args, { cwd: repo, env, encoding: "utf8", timeout });
-  if (r.status !== 0) throw new Error("Could not read the build checkout");
-  return r.stdout.trim();
-};
-const checkout = () => {
-  // The older standalone droplet launcher unpacks a working-tree archive without .git.
-  if (!existsSync(join(repo, ".git"))) return null;
-  const commit = git(["rev-parse", "--verify", "HEAD"]);
-  if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("Could not identify the build checkout commit");
-  if (git(["status", "--porcelain", "--untracked-files=no"])) throw new Error("Build from a checkout without tracked changes");
-  return commit;
-};
 const scaleCores = (process.env.BENCH_BUILD_SCALE ?? "").split(",").map((c) => c.trim()).filter(Boolean);
 const scaleApps = (process.env.BENCH_BUILD_SCALE_APPS ?? "corten,axum-maud").split(",");
 const dockerRebuildApps = (process.env.BENCH_DOCKER_REBUILD_APPS ?? "corten,axum-maud").split(",");
@@ -98,10 +82,6 @@ function buildImage(/** @type {string[]} */ args, /** @type {string} */ tag, /**
   // does not prove a BuildKit operation has ended; the CLI gives us no owned container to reap.
   if (r.status !== 0) throw new UnconfirmedBuildWork(`Docker image build completion unconfirmed: ${tag}`);
 }
-const resultsRoot = join(here, "results");
-const buildDir = join(resultsRoot, round);
-const outFile = join(buildDir, "build.json");
-const pending = join(buildDir, PENDING_DIRECT_BUILD);
 const pendingMessage = "build container custody is unresolved; reconcile the pending round on its original Docker host before continuing";
 
 function syncDirectory(/** @type {string} */ path) {
@@ -113,8 +93,10 @@ function syncDirectory(/** @type {string} */ path) {
 
 // An unattended worker already holds the boot-bound journal. Direct and attended workers
 // both need this durable marker: their Docker daemon need not reboot with the client.
-function claimBuild() {
+function claimBuild(/** @type {string} */ pending) {
   if (journaled) return null;
+  const buildDir = dirname(pending);
+  const resultsRoot = dirname(buildDir);
   mkdirSync(buildDir, { recursive: true });
   const token = `direct-build/v1 ${randomUUID()}\n`;
   let fd;
@@ -126,22 +108,19 @@ function claimBuild() {
   try { writeFileSync(fd, token); fsyncSync(fd); } finally { closeSync(fd); }
   syncDirectory(buildDir);
   syncDirectory(resultsRoot);
-  syncDirectory(here);
+  syncDirectory(dirname(resultsRoot));
   return token;
 }
 
-function releaseBuild(/** @type {string} */ token) {
+function releaseBuild(/** @type {string} */ pending, /** @type {string} */ token) {
   if (readFileSync(pending, "utf8") !== token) throw new UnconfirmedBuildWork(pendingMessage);
   unlinkSync(pending);
-  syncDirectory(buildDir);
+  syncDirectory(dirname(pending));
 }
 
-// Read source identity under checkout custody. These are the conditions this runner can compare,
-// not a build-context or host evidence seal.
-function readInputs() {
-  const commit = checkout(), stamp = join(here, ".build-source");
-  const uploadSha256 = commit === null && existsSync(stamp) ? readFileSync(stamp, "utf8").trim() : null;
-  if (uploadSha256 !== null && !/^[a-f0-9]{64}$/.test(uploadSha256)) throw new Error("Invalid build source upload stamp");
+// The entry point has bound the recipes to this source. The remaining fields are comparisons of
+// build settings, not a host evidence seal.
+function readInputs(/** @type {ReturnType<typeof import("./build-source.mjs").readBuildSource>} */ { commit, uploadSha256 }) {
   const info = (/** @type {string} */ field) =>
     spawnSync("docker", ["info", "--format", `{{.${field}}}`], { encoding: "utf8" }).stdout.trim();
   const hostCores = Number(info("NCPU"));
@@ -154,7 +133,7 @@ function readInputs() {
     stepImages: "docker-image-id/v1", tier, viaEdge, runs, cores, memoryCap, storage, scaleCores, scaleApps, dockerRebuildApps };
 }
 /** Existing rows must not silently be mixed with a different invocation's inputs. */
-const load = (/** @type {ReturnType<typeof readInputs>} */ inputs) => {
+const load = (/** @type {string} */ outFile, /** @type {ReturnType<typeof readInputs>} */ inputs) => {
   if (!existsSync(outFile)) return {};
   let saved;
   try { saved = JSON.parse(readFileSync(outFile, "utf8")); } catch {
@@ -173,14 +152,14 @@ const load = (/** @type {ReturnType<typeof readInputs>} */ inputs) => {
 let out;
 // Written after every step, through a file synced and then renamed into place, so a call stopped
 // partway (or a kernel panic) keeps the steps it finished and never leaves half a file.
-const save = () => {
+const save = (/** @type {string} */ outFile) => {
   mkdirSync(dirname(outFile), { recursive: true });
   const fd = openSync(`${outFile}.tmp`, "w");
   try { writeSync(fd, JSON.stringify(out, null, 1)); fsyncSync(fd); } finally { closeSync(fd); }
   renameSync(`${outFile}.tmp`, outFile);
   // The rename is the directory's to keep. Windows cannot fsync a directory handle (EPERM), and
   // some mounts refuse it; the results are saved either way.
-  syncDirectory(buildDir);
+  syncDirectory(dirname(outFile));
 };
 let scratch = "";
 const pins = (/** @type {string} */ cores, /** @type {number} */ memoryCap) =>
@@ -188,31 +167,13 @@ const pins = (/** @type {string} */ cores, /** @type {number} */ memoryCap) =>
 
 // Source and (where separate) tools-stage contexts must come from the recorded commit. Docker
 // still applies each context's own .dockerignore. Creating the snapshot is outside all timings.
-function snapshot(/** @type {string[]} */ names, /** @type {string | null} */ commit) {
+function snapshot(/** @type {string} */ repo, /** @type {string[]} */ names, /** @type {string | null} */ commit) {
   if (commit === null) return repo;
-  const root = join(scratch, "source"), archive = join(scratch, "source.tar");
   const paths = [...new Set(names.flatMap((name) => {
     const stage = recipes[name].stage;
     return stage ? [contextOf(name), stage] : [contextOf(name)];
   }))];
-  mkdirSync(root);
-  // Even without --worktree-attributes, archive reads the Git directory's info/attributes.
-  // Give it a new repository with only the original object directory available to read.
-  const archiveGit = join(scratch, "git"), empty = join(scratch, "empty");
-  writeFileSync(empty, "");
-  const archiveBase = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "GIT_ATTR_SOURCE"));
-  const env = fixtureGitEnv({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: empty,
-    GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1" }, archiveBase);
-  git(["init", "--bare", "--object-format=sha1", "--template=", archiveGit], { env });
-  const objects = git(["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
-  const archiveEnv = { ...env, GIT_OBJECT_DIRECTORY: objects };
-  git([`--git-dir=${archiveGit}`, "-c", `core.attributesFile=${empty}`, "archive", "--format=tar",
-    `--output=${archive}`, commit, "--", ...(paths.includes(".") ? [] : paths)], { timeout: 120_000, env: archiveEnv });
-  const tarEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "TAR_OPTIONS"));
-  const r = spawnSync("tar", ["-xf", archive, "-C", root], { env: tarEnv, encoding: "utf8", timeout: 120_000 });
-  if (r.status !== 0) throw new Error("Could not extract the committed build contexts");
-  rmSync(archive);
-  return root;
+  return archiveBuildTree(repo, scratch, commit, paths);
 }
 
 /**
@@ -318,7 +279,8 @@ const summary = (/** @type {{ ms: number, cpuS: number, peakMiB: number }[]} */ 
   runs: list,
 });
 
-function build(/** @type {string} */ name, /** @type {string} */ source, /** @type {ReturnType<typeof readInputs>} */ inputs) {
+function build(/** @type {string} */ name, /** @type {string} */ source, /** @type {ReturnType<typeof readInputs>} */ inputs,
+  /** @type {string} */ here, /** @type {string} */ outFile) {
   const r = recipes[name];
   const sourceTag = `bb-${name}:src-${randomUUID()}`;
   const tag = (/** @type {string} */ what) => what === "src" ? sourceTag : `bb-${name}:${what}`;
@@ -341,7 +303,7 @@ function build(/** @type {string} */ name, /** @type {string} */ source, /** @ty
   const entry = { inputs, cpus: `cores ${cores}`, memoryCap, storage, measuredAt: new Date().toISOString(), complete: false };
   out[name] = entry;
   /** Records one finished step's result and saves it at once. */
-  const keep = (/** @type {string} */ key, /** @type {unknown} */ value) => { entry[key] = value; save(); return value; };
+  const keep = (/** @type {string} */ key, /** @type {unknown} */ value) => { entry[key] = value; save(outFile); return value; };
   const imagesByStage = new Map();
   const image = (stage) => {
     const id = imagesByStage.get(stage);
@@ -482,7 +444,7 @@ function build(/** @type {string} */ name, /** @type {string} */ source, /** @ty
   } finally {
     if (!cleanupUnconfirmed) for (const what of images) docker(["rmi", "-f", tag(what)]);
   }
-  save();
+  save(outFile);
   // The Docker and editor loops, scripts of their own run after this app's results are saved, so
   // a failure there costs none of them: its own `docker build` with BuildKit's cache warm, for the
   // apps in BENCH_DOCKER_REBUILD_APPS (default the anchors, corten and axum-maud), and
@@ -492,23 +454,26 @@ function build(/** @type {string} */ name, /** @type {string} */ source, /** @ty
   if (!entry.failed && r.ra) spawnSync(process.execPath, [join(here, "rust-analyzer.mjs"), round, name], { stdio: "inherit" });
 }
 // Called only after the entry point has bound the loaded recipes to the held checkout.
-export function runBuild() {
+export function runBuild(/** @type {string} */ here, /** @type {Parameters<typeof readInputs>[0]} */ bound) {
+  const buildDir = join(here, "results", round);
+  const outFile = join(buildDir, "build.json");
+  const pending = join(buildDir, PENDING_DIRECT_BUILD);
   try {
     const names = appsArg.split(",");
     for (const name of names) if (!Object.hasOwn(recipes, name)) throw new Error(`no build recipe for ${name}`);
-    const token = claimBuild();
+    const token = claimBuild(pending);
     let inputs, source;
     try {
-      inputs = readInputs();
-      out = load(inputs);
+      inputs = readInputs(bound);
+      out = load(outFile, inputs);
       scratch = mkdtempSync(join(tmpdir(), "corten-build-"));
-      source = snapshot(names, inputs.commit);
+      source = snapshot(join(here, "..", ".."), names, inputs.commit);
     } catch (e) {
-      if (token !== null) releaseBuild(token);
+      if (token !== null) releaseBuild(pending, token);
       throw e;
     }
-    for (const name of names) build(name, source, inputs);
-    if (token !== null) releaseBuild(token);
+    for (const name of names) build(name, source, inputs, here, outFile);
+    if (token !== null) releaseBuild(pending, token);
   } catch (e) {
     if (!(e instanceof UnconfirmedBuildWork)) throw e;
     console.error(e.message);

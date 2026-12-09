@@ -3,14 +3,14 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { allApps as apps } from "./apps.mjs";
-import { takeBuildCustody } from "./build-custody.mjs";
+import { standaloneBrowserCommand, takeBuildCustody } from "./build-custody.mjs";
 import { admitCount, beginCount, checkCountCollection, countFinish, countIdentity, readCount } from "./count-admission.mjs";
 import "./round-count-checks.mjs";
 import { maxPasses } from "./passes.mjs";
@@ -110,7 +110,7 @@ test("a build.mjs that exits with an ordinary error skips that app's results and
 test("a build with unconfirmed container cleanup stops before reset and the next app", async () => {
   const all = calls("r13", "1", ["corten", "gin"], ["u1", "u2"], ["django"]);
   for (const [stopped, code, cause] of /** @type {const} */ ([
-    [null, 4, "build.mjs could not confirm container cleanup for corten"],
+    [null, 4, "build.mjs stopped on unresolved custody for corten"],
     [null, null, "build.mjs was killed by a signal before container cleanup was confirmed for corten"],
     ["build.mjs ran past 90 minutes", 0, "build.mjs ran past 90 minutes before container cleanup was confirmed for corten"],
   ])) {
@@ -2389,6 +2389,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     const git = (/** @type {string[]} */ args) => {
       const r = spawnSync("git", args, { cwd: root, env: gitEnv, encoding: "utf8", timeout: 10_000 });
       assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim();
     };
     git(["init", "-q"]);
     git(["add", "."]);
@@ -2404,7 +2405,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     // Load the real CLI, with only Docker replaced: nothing can build or remove a real image.
     const fakeDocker = "data:text/javascript;base64," + Buffer.from(`
       import { createHash } from "node:crypto";
-      import { appendFileSync, existsSync } from "node:fs";
+      import { appendFileSync, existsSync, readFileSync } from "node:fs";
       import { dirname, join } from "node:path";
       import { spawn, spawnSync } from "node:child_process";
       import { mock } from "node:test";
@@ -2418,6 +2419,14 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         }
         if (command !== "docker") return spawnSync(command, args, options);
         appendFileSync(process.env.BUILD_TRACE, args[0] + "\\n");
+        if (process.env.BUILD_SWITCH_TO && args[0] === "build" && args.some(arg => arg.startsWith("bb-express:src-"))) {
+          const view = readFileSync(join(args.at(-1), "views/item.ejs"), "utf8");
+          appendFileSync(process.env.BUILD_TRACE, "context from " + /fixture-context-[AB]/.exec(view)?.[0] + "\\n");
+        }
+        if (process.env.BUILD_SWITCH_TO && args[0] === "create") {
+          const recipe = /fixture-recipe-[AB]/.exec(args.at(-1))?.[0];
+          if (recipe) appendFileSync(process.env.BUILD_TRACE, "recipe from " + recipe + "\\n");
+        }
         if (args[0] === "build" && args.some(arg => arg.startsWith("bb-fastapi:src-"))) {
           const context = args.at(-1);
           appendFileSync(process.env.BUILD_TRACE, "fastapi context: tracked=" + existsSync(join(context, "templates/item.html")) +
@@ -2449,15 +2458,16 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     `).toString("base64");
     const trace = join(root, "calls.txt");
     const result = join(root, "bench/fullstack/results/local-test/build.json");
-    const run = (/** @type {string} */ app, /** @type {string} */ cores = "0-3", directory = root, failTar = false) => {
+    const run = (/** @type {string} */ app, /** @type {string} */ cores = "0-3", directory = root, failTar = false,
+      /** @type {string} */ round = "local-test", /** @type {string} */ switchTo = "") => {
       writeFileSync(trace, "");
       return spawnSync(process.execPath, ["--experimental-test-module-mocks", "--import", fakeDocker,
-        join(directory, relative(checkout, source)), "local-test", app, "2"], {
+        join(directory, relative(checkout, source)), round, app, "2"], {
         cwd: directory, encoding: "utf8", timeout: 15_000,
         env: { ...gitEnv, GIT_CONFIG_GLOBAL: globalConfig, GIT_ATTR_SOURCE: "HEAD",
           BENCH_TIER: "defaults", BENCH_EDGE: "", BENCH_APPS: "corten,fastapi,express",
           BENCH_BUILD_CPUS: cores, BENCH_BUILD_SCALE: "", BENCH_DOCKER_REBUILD_APPS: "", BUILD_TRACE: trace,
-          TAR_OPTIONS: "--exclude=item.html", BUILD_TAR_FAIL: failTar ? "1" : "" },
+          TAR_OPTIONS: "--exclude=item.html", BUILD_TAR_FAIL: failTar ? "1" : "", BUILD_SWITCH_TO: switchTo },
       });
     };
     writeFileSync(join(root, "bench/fullstack/apps/fastapi/templates/untracked-note.txt"), "local notes\n");
@@ -2553,6 +2563,42 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     writeFileSync(stamp, "b".repeat(64) + "\n");
     incompatible(run("express", "0-3", extract));
     assert.equal(readFileSync(archiveResult, "utf8"), bound);
+
+    // Switch revisions while A's recipe module is evaluating. A directory-identity check
+    // alone cannot distinguish A's loaded recipe from B's clean checkout and HEAD.
+    const recipePath = "bench/fullstack/builds.mjs";
+    const fixtureRecipe = readFileSync(join(root, recipePath), "utf8") + `
+      import { spawnSync as switchFixture } from "node:child_process";
+      if (process.env.BUILD_SWITCH_TO) {
+        const r = switchFixture("git", ["checkout", "--quiet", "--detach", process.env.BUILD_SWITCH_TO],
+          { cwd: process.cwd(), encoding: "utf8", timeout: 5_000 });
+        if (r.status !== 0) throw new Error("could not switch fixture revision: " + r.stderr);
+      }
+      recipes.express.deps = "echo fixture-recipe-A";
+    `;
+    writeFileSync(join(root, recipePath), fixtureRecipe);
+    writeFileSync(input, Buffer.concat([clean, Buffer.from("\nfixture-context-A\n")]));
+    git(["add", recipePath, view]);
+    git([...commit, "fixture A"]);
+    const a = git(["rev-parse", "HEAD"]);
+    writeFileSync(join(root, recipePath), fixtureRecipe.replace("fixture-recipe-A", "fixture-recipe-B"));
+    writeFileSync(input, Buffer.concat([clean, Buffer.from("\nfixture-context-B\n")]));
+    git(["add", recipePath, view]);
+    git([...commit, "fixture B"]);
+    const b = git(["rev-parse", "HEAD"]);
+    git(["checkout", "--quiet", "--detach", a]);
+    const identity = lstatSync(root, { bigint: true });
+    const switched = run("express", "0-3", root, false, "switch-test", b);
+    assert.equal(switched.status, 0, switched.stderr);
+    assert.equal(git(["rev-parse", "HEAD"]), b, "the fixture really changed the checked-out commit");
+    assert.equal(lstatSync(root, { bigint: true }).ino, identity.ino, "the checkout directory was not replaced");
+    const paired = JSON.parse(readFileSync(join(root, "bench/fullstack/results/switch-test/build.json"), "utf8")).express;
+    assert.equal(paired.inputs.commit, a, "the result must name the revision of its loaded recipe");
+    assert.equal(paired.complete, true);
+    const observed = readFileSync(trace, "utf8");
+    assert.match(observed, /context from fixture-context-A/);
+    assert.match(observed, /recipe from fixture-recipe-A/);
+    assert.doesNotMatch(observed, /fixture-(?:context|recipe)-B/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -3234,12 +3280,71 @@ test("an app whose config is fixed at build runs its own image in the matched ti
 test("run-all.mjs runs from one step through another, and the browser suite stops before the builds", () => {
   assert.deepEqual(stepsUntil(browserSuite.from, browserSuite.until).steps, ["browser"]);
   const droplet = readFileSync(new URL("./droplet.mjs", import.meta.url), "utf8");
-  assert.match(droplet, /browser: `[^`]*node run-all\.mjs \$\{round\} 10 \$\{browserSuite\.from\} \$\{browserSuite\.until\};/);
+  assert.match(droplet, /browser: standaloneBrowserCommand\("\/bench", round\)/);
+  assert.match(standaloneBrowserCommand("/bench", "r1"), /node run-all\.mjs 'r1' 10 browser browser && /);
   assert.deepEqual(stepsUntil("browser", "browser"), { steps: ["browser"], error: null });
   assert.deepEqual(stepsUntil("cold-start", steps.at(-1) ?? "").steps, steps);
   assert.deepEqual(stepsUntil("count", "conform").steps, ["count", "conform"]);
   assert.match(stepsUntil("build", "browser").error ?? "", /until \(browser\) comes before from \(build\)/);
   assert.match(stepsUntil("browser", "nope").error ?? "", /must each be one of/);
+});
+
+test("standalone Browser stops at a refused first phase and takes fresh build custody for its second phase", {
+  skip: process.platform !== "linux" && "the standalone droplet uses Linux boot custody",
+}, () => {
+  const checkout = mkdtempSync(join(tmpdir(), "standalone-browser-custody-"));
+  const lock = takeBuildCustody(checkout);
+  const root = join(checkout, "bench/fullstack");
+  const marker = join(root, "results/prior", PENDING_DIRECT_BUILD);
+  const trace = join(checkout, "calls");
+  try {
+    rmdirSync(lock);
+    for (const dir of [dirname(marker), join(checkout, "bench/browser"), join(checkout, ".cargo")]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    writeFileSync(join(checkout, ".cargo/env"), ":\n");
+    writeFileSync(join(checkout, "node"), `#!/bin/bash
+if [ "$PWD" = "$FIXTURE_ROOT" ]; then
+  printf 'first: %s\\n' "$*" >>"$FIXTURE_TRACE"
+  if [ -n "$FIRST_EXIT" ]; then exit "$FIRST_EXIT"; fi
+  if [ -n "$TAKE_AFTER_FIRST" ]; then mkdir -- "$FIXTURE_LOCK"; fi
+  if [ -n "$MARK_AFTER_FIRST" ]; then printf pending >"$FIXTURE_MARKER"; fi
+else
+  [ -d "$FIXTURE_LOCK" ] || exit 91
+  printf 'second: %s\\n' "$*" >>"$FIXTURE_TRACE"
+fi
+`, { mode: 0o700 });
+    const run = (/** @type {Record<string,string>} */ extras) => {
+      writeFileSync(trace, "");
+      return spawnSync("/bin/bash", ["-c", standaloneBrowserCommand(checkout, "r7")], {
+        cwd: root, env: { HOME: checkout, PATH: `${checkout}:/usr/bin:/bin`, FIXTURE_ROOT: root, FIXTURE_LOCK: lock,
+          FIXTURE_MARKER: marker, FIXTURE_TRACE: trace, ...extras }, encoding: "utf8", timeout: 5_000,
+      });
+    };
+    const first = "first: run-all.mjs r7 10 browser browser\n";
+    assert.equal(run({ FIRST_EXIT: "1" }).status, 1);
+    assert.equal(readFileSync(trace, "utf8"), first);
+    const busy = run({ TAKE_AFTER_FIRST: "1" });
+    assert.equal(busy.status, 4, busy.stderr);
+    assert.match(busy.stderr, /another Fullstack process holds custody/);
+    assert.equal(readFileSync(trace, "utf8"), first);
+    assert.ok(existsSync(lock), "do not release the other runner's lock");
+    rmdirSync(lock);
+    const unresolved = run({ MARK_AFTER_FIRST: "1" });
+    assert.equal(unresolved.status, 4, unresolved.stderr);
+    assert.match(unresolved.stderr, /build container custody is unresolved/);
+    assert.equal(readFileSync(trace, "utf8"), first);
+    assert.equal(readFileSync(marker, "utf8"), "pending");
+    assert.equal(existsSync(lock), false, "release only custody taken by this phase");
+    rmSync(marker);
+    const positive = run({});
+    assert.equal(positive.status, 0, positive.stderr);
+    assert.equal(readFileSync(trace, "utf8"), first + "second: run-all.mjs r7\n");
+    assert.equal(existsSync(lock), false);
+  } finally {
+    if (existsSync(lock)) rmdirSync(lock);
+    rmSync(checkout, { recursive: true, force: true });
+  }
 });
 
 test("a round that serves items refuses a missing, empty or itemless fixture, and the live suite needs none", () => {

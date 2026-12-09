@@ -1,8 +1,10 @@
 // Standalone build-cost entry point. Load build-worker.mjs and its recipes only under custody.
-import { lstatSync, readFileSync, rmdirSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, rmdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { acceptBuild, BuildCustodyError, buildInvocation, hasPendingBuild, takeBuildCustody } from "./build-custody.mjs";
+import { archiveBuildTree, buildWorkerFiles, readBuildSource, readUploadStamp } from "./build-source.mjs";
 import { HALT_BUILD_EXIT, journalOwnsBuild, roundDirectory, unfinishedBuildStart } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -12,6 +14,8 @@ if (!roundDirectory(round)) throw new Error("the round must be a single director
 const pending = "build container custody is unresolved; reconcile the pending round on its original Docker host before continuing";
 /** @type {string | undefined} */
 let custody;
+/** @type {string | undefined} */
+let staged;
 try {
   if (!handedOff) custody = takeBuildCustody(checkout);
   if (hasPendingBuild(join(here, "results"))) throw new BuildCustodyError(pending);
@@ -26,16 +30,34 @@ try {
   }
   if (handedOff) acceptBuild(checkout, round, app);
   const generation = lstatSync(checkout, { bigint: true });
-  const { runBuild } = await import("./build-worker.mjs");
+  const source = readBuildSource(checkout, here);
+  // A normal Git switch leaves the directory in place. Stage the worker and recipes by
+  // commit, not by path in that checkout. Its Docker contexts will use the same commit.
+  let worker;
+  if (source.commit === null) worker = await import("./build-worker.mjs");
+  else {
+    staged = mkdtempSync(join(tmpdir(), "corten-build-recipes-"));
+    const tree = archiveBuildTree(checkout, staged, source.commit, buildWorkerFiles);
+    if (buildWorkerFiles.some((file) => !lstatSync(join(tree, file), { throwIfNoEntry: false })?.isFile())) {
+      throw new BuildCustodyError("committed build worker files are missing or redirected");
+    }
+    worker = await import(pathToFileURL(join(tree, "bench/fullstack/build-worker.mjs")).href);
+  }
   const current = lstatSync(checkout, { bigint: true, throwIfNoEntry: false });
   if (!generation.isDirectory() || !current?.isDirectory() || current.dev !== generation.dev || current.ino !== generation.ino) {
     throw new BuildCustodyError("build checkout was replaced while its recipes were loading");
   }
-  runBuild();
+  if (source.commit === null) {
+    let stamp;
+    try { stamp = readUploadStamp(here); } catch { /* A now-unreadable stamp is a custody refusal. */ }
+    if (stamp !== source.uploadSha256) throw new BuildCustodyError("build upload stamp changed while its recipes were loading");
+  }
+  worker.runBuild(here, source);
 } catch (e) {
   if (!(e instanceof BuildCustodyError)) throw e;
   console.error(e.message);
   process.exitCode = HALT_BUILD_EXIT;
 } finally {
-  if (custody !== undefined) rmdirSync(custody);
+  try { if (staged !== undefined) rmSync(staged, { recursive: true, force: true }); }
+  finally { if (custody !== undefined) rmdirSync(custody); }
 }

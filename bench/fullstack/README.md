@@ -1949,10 +1949,15 @@ three runs:
     or droplet relaunch refuses a pending marker in any round directly under the checkout's results,
     rather than using a completed result or a reboot of the client as proof about Docker. A lock
     beside the checkout excludes competing local builds, round runners and remote replacement of
-    the source. A build loads its recipes and reads its source identity only after it has custody.
-    If its checkout directory changes while the recipes load, it refuses before recording a result or calling Docker.
+    the source. A build reads its source identity only after it has custody. In a Git checkout it
+    loads the worker and recipes from the same recorded commit as the archived Docker contexts.
+    Switching branches in place cannot pair the new commit with a recipe already loaded from the old one.
+    An uploaded checkout still loads its own recipes, and refuses before calling Docker or saving a
+    result if its directory or upload stamp changes while loading them.
     A managed child consumes its own single-use handoff from the owning runner, not a shared
     slot or its progress line.
+    On a standalone Browser droplet, the second Browser runner starts only if the Fullstack
+    Browser phase succeeded, and takes the same lock and checks pending builds before it runs.
     Refusing custody leaves the progress journal unchanged. A Linux reboot releases the live
     exclusion but is not proof about a direct build. This does not coordinate other checkouts
     sharing Docker. After a crash, reconcile the work on its original Docker host before
