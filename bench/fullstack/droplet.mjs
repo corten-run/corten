@@ -389,7 +389,12 @@ const downloadAll = async (/** @type {string} */ label, publish = false) => {
     if (suite === "browser") downloads.push(await downloadArchive("/bench/bench/browser", "browser"));
     for (const download of downloads) unpackDownload(download);
     if (!endedNow() || downloads.some(({ result }) => lstatSync(result, { throwIfNoEntry: false }))) return false;
-    for (const download of downloads) publishDownload(download, label);
+    try {
+      for (const download of downloads) publishDownload(download, label);
+    } catch (error) {
+      if (suite === "browser") console.log("Browser publication did not complete; reconcile both destinations against the kept archives before publishing again");
+      throw error;
+    }
     published = true;
     return true;
   } finally {
@@ -716,7 +721,7 @@ const launch = async () => {
       custodyRefused = true;
       mayDestroy = false;
     }
-    if (startUnknown) console.log(`the start of ${unitName} on the droplet at ${host} was not acknowledged, so whether round ${round} is running is not known and the launch lock ${lock} is left there, as is the droplet (below). Check read-only with ssh root@${host} systemctl status ${unitName} and ssh root@${host} systemctl list-jobs, and do not run --collect until the unit is running, or no start job for it is queued and it is inactive or failed: --collect waits for the unit to read inactive or failed with no job queued for it, but a start still waiting its turn at the droplet's flock, not yet queued, reads as a stopped round, and --collect then downloads partial results and deletes the droplet. Once no droplet.mjs is launching there and no standalone benchmark unit is running or queued, remove the lock with ssh root@${host} rm ${lock}`);
+    if (startUnknown) console.log(`the start of ${unitName} on the droplet at ${host} was not acknowledged, so whether round ${round} is running is not known and the launch lock ${lock} is left there, as is the droplet (below). Check read-only with ssh root@${host} systemctl status ${unitName} and ssh root@${host} systemctl list-jobs, and do not run --collect until the unit is running, or no start job for it is queued and it is inactive or failed: --collect waits for the unit to read inactive or failed with no job queued for it, but a start still waiting its turn at the droplet's flock, not yet queued and can read as a stopped round. Once no droplet.mjs is launching there and no standalone benchmark unit is running or queued, remove the lock with ssh root@${host} rm ${lock}`);
     else if (!started) {
       if (dropletId && !keep && !custodyRefused) {
         // The launch has not sent a start. Keep its original token through the same ended-unit,

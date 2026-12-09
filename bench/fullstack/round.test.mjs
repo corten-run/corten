@@ -995,7 +995,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     ].join("\n"), { mode: 0o755 });
     writeFileSync(join(bin, "systemctl"), fakeSystemctl, { mode: 0o755 });
     // docker exits FAKE_DOCKER_RC (0 unless set), as a build that failed would.
-    writeFileSync(join(bin, "docker"), '#!/bin/sh\nexit "${FAKE_DOCKER_RC:-0}"\n', { mode: 0o755 });
+    writeFileSync(join(bin, "docker"), '#!/bin/sh\n[ -z "$FAKE_CHECKOUT_LOST" ] || mv "$FAKE_REMOTE/bench/bench/fullstack" "$FAKE_REMOTE/missing-$$"\nexit "${FAKE_DOCKER_RC:-0}"\n', { mode: 0o755 });
     for (const stub of ["npm", "npx"]) writeFileSync(join(bin, stub), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
     const other = bootId === "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" ? "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee" : "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -1416,6 +1416,14 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       const heldAtDelete = readFileSync(owner, "utf8").trim();
       assert.ok(heldAtDelete && heldAtDelete === target(), "a failed build dispatched DELETE without its held reservation");
     });
+    await t.test("a failed build with an unreadable checkout does not authorize cleanup", () => {
+      const r = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1", FAKE_CHECKOUT_LOST: "1" }, fast: true, create: true });
+      assert.notEqual(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stderr, /docker build/);
+      assert.match(r.stdout, /could not confirm the ended unit and original reservation for failed-launch cleanup/);
+      assert.ok(!r.started && !r.downloaded && !r.deleted);
+      assert.ok(target(), "the unresolved launch reservation was cleared");
+    });
     // The watch collects a round only once its unit reads inactive or failed with no job queued
     // for it: the log's "all done" alone, printed before the unit's process exits or kept by a
     // round resumed with --from, is not the round's end. A --collect that finds the unit active, a
@@ -1556,6 +1564,34 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.deepEqual(readdirSync(outputs[1]), ["existing.txt"]);
       assert.equal(readFileSync(existing, "utf8"), "keep me");
       assert.equal((r.stdout.match(/archive kept at /g) ?? []).length, 2);
+    });
+    await t.test("a failed second Browser rename preserves both archives and never overlays the first result on retry", () => {
+      const { argv, options, outputs } = prepareSuiteCollection("browser");
+      const fault = `import fs from "node:fs"; import {syncBuiltinESMExports} from "node:module";
+const rename = fs.renameSync;
+fs.renameSync = (from, to) => { if (to === ${JSON.stringify(outputs[1])}) throw Object.assign(new Error("fixture: second Browser rename"), {code: "EXDEV"}); rename(from, to); };
+syncBuiltinESMExports();`;
+      const failed = outcome(spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(fault)}`, ...argv], { ...options, timeout: 120_000 }));
+      assert.notEqual(failed.status, 0, failed.stdout + failed.stderr);
+      assert.match(failed.stderr, /fixture: second Browser rename/);
+      assert.match(failed.stdout, /Browser publication did not complete/);
+      const archives = [...failed.stdout.matchAll(/archive kept at ([^\n]+)/g)].map((m) => m[1]);
+      assert.equal(archives.length, 2);
+      for (const archive of archives) assert.ok(existsSync(archive));
+      const marker = join(outputs[0], "marker.txt");
+      assert.equal(readFileSync(marker, "utf8"), "fullstack");
+      assert.ok(!existsSync(outputs[1]) && !failed.deleted);
+      assert.equal(target(), null);
+
+      writeFileSync(marker, "keep this result");
+      rmSync(join(root, "log"));
+      const retry = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.equal(retry.status, 1, retry.stdout + retry.stderr);
+      assert.match(retry.stdout, /occupied destination/);
+      assert.equal(retry.calls.filter((c) => c.startsWith("scp ")).length, 2);
+      assert.equal(readFileSync(marker, "utf8"), "keep this result");
+      assert.ok(!existsSync(outputs[1]));
+      for (const archive of archives) assert.ok(existsSync(archive));
     });
     await t.test("an ended boot-enabled legacy unit can be downloaded but not automatically deleted", () => {
       const { argv, options, outputs, fragment } = prepareSuiteCollection("live");
@@ -1772,7 +1808,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.equal(lateStart.status, 3, `${lateStart.stdout}${lateStart.stderr}`);
     assert.ok(!lateStart.downloaded);
     assert.match(lateStart.stdout, /corten-bench-r1 on the droplet at 203\.0\.113\.9 could not be confirmed ended after taking the collection reservation/);
-    assert.match(lateStart.stdout, /delete it with doctl compute droplet delete 4242 --force/);
+    assert.match(lateStart.stdout, /verify and retire that exact host separately/);
     // The first custody check finds a start queued for the unit (its job waiting): a refusal, as
     // the clear's is, so the droplet this launch created is not destroyed, nothing is cleared,
     // started or downloaded, and the operator is told how to delete it.
@@ -1815,7 +1851,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.ok(lostLate.downloaded, lostLate.calls.join("\n---\n").slice(0, 2000));
     assert.ok(!lostLate.deleted, "a unit that started during the download after the watch gave up had its droplet deleted");
     assert.match(lostLate.stdout, /corten-bench-r1 on the droplet at 203\.0\.113\.9 could not be confirmed ended after the download/);
-    assert.match(lostLate.stdout, /delete it with doctl compute droplet delete 4242 --force/);
+    assert.match(lostLate.stdout, /verify and retire that exact host separately/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

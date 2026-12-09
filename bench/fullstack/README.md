@@ -1520,8 +1520,11 @@ three runs:
    would match again.
    Live, Browser, and Hardening also stage downloads under `bench/fullstack/diagnostics/`,
    and publish only into absent destinations after confirming the same ended unit and reservation.
-   Both Browser archives must finish staging before either result is published. If publication
-   is refused, keep the staged archives for diagnosis instead of replacing an existing result.
+   Both Browser archives must finish staging before either result is published. The two directory
+   moves are not atomic as a pair. If a move fails, the host and both archives are kept, and an
+   already-moved directory can remain visible. Reconcile the two destinations against the retained
+   archives before publishing again. A later collect never overlays that directory or fills in
+   only the missing half; it keeps fresh diagnostic archives if either destination is occupied.
    New Browser and Hardening downloads put their Fullstack-side files in
    `bench/fullstack/results/.suites/<suite>/<round>/` (`browser` or `harden`), not in a managed
    Fullstack round. Read older downloads where they were saved; no migration is required.
