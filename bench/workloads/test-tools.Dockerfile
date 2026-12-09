@@ -2,7 +2,7 @@ ARG PLAYWRIGHT_IMAGE
 ARG GIT_TOOLING=git-built
 FROM ${PLAYWRIGHT_IMAGE} AS playwright
 FROM playwright AS build
-COPY scripts/benchmark-evidence-apt.sh /tmp/update-apt.sh
+COPY bench/fullstack/apps/aspnet-aot/apt-update.sh /tmp/update-apt.sh
 
 # Use the base image's Ubuntu mirror for signed security updates too.
 RUN sed -i 's|^URIs: http://security\.ubuntu\.com/ubuntu/$|URIs: https://azure.archive.ubuntu.com/ubuntu/|' /etc/apt/sources.list.d/ubuntu.sources \
