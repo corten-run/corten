@@ -422,6 +422,23 @@ test("settled bootstrap uploads retire only with fresh pinned drainage and never
   assert.equal(h.deletes, 1); assert.ok(h.saved().deletionIntentAt);
   assert.deepEqual(h.saved().control.ledger, ledger);
   assert.equal(h.saved().archiveSha256, undefined);
+  const statePath = join(h.local, "state.json"), original = readFileSync(statePath);
+  const edited = Buffer.concat([original, Buffer.from(" ")]);
+  let checkedOut = false;
+  const editedAtCheckout = (binary, args, ...rest) => {
+    if (binary === "git" && args[0] === "rev-parse") {
+      checkedOut = true;
+      writeFileSync(statePath, edited);
+    }
+    return run(binary, args, ...rest);
+  };
+  const beforeEdit = h.calls.length;
+  await assert.rejects(h.pinnedUnused({ run: editedAtCheckout }).collect(), /saved retirement reservation changed/);
+  assert.ok(checkedOut);
+  assert.ok(readFileSync(statePath).equals(edited));
+  assert.equal(h.calls.slice(beforeEdit).some(([binary, , , verb]) => binary === "doctl" && verb === "get"), false);
+  assert.equal(h.deletes, 1);
+  writeFileSync(statePath, original);
   const calls = h.calls.length;
   assert.equal(await h.pinnedUnused({ run }).collect(), 1);
   assert.equal(h.deletes, 1); assert.ok(h.saved().destroyedAt);
