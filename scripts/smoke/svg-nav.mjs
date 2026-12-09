@@ -38,6 +38,28 @@ export async function svgNavigation(browser, report = check, bundle) {
       const { origin: from, pathname: path } = new URL(request.url());
       if (from !== origin) return route.abort();
       if (path === "/runtime.js") return route.fulfill({ contentType: "text/javascript", body: runtime });
+      if (path === "/namespace") return route.fulfill({ contentType: "text/html", headers: csp,
+        body: `<!doctype html>${shell}<main>
+          <a id="html-mark" data-corten-page data-nav href="/namespace"><!--${mark(true)}--></a>
+          <nav id="svg-region" data-corten-page><!--${mark(true)}--><svg><a id="svg-mark" data-nav href="/namespace"></a></svg></nav>
+          </main><script src="/namespace.js"></script>` });
+      if (path === "/namespace.js") return route.fulfill({ contentType: "text/javascript", body: `
+        const ns = "urn:test:nav", name = "aria-current";
+        window.navNamespaceCopies = {};
+        for (const link of document.querySelectorAll("a[data-nav]")) {
+          link.setAttributeNS(ns, name, "step");
+          link.setAttributeNS(null, name, "page");
+          window.navNamespaceCopies[link.id] = { eligible: link.matches('[aria-current="page"]'), reads: [] };
+        }
+        const outer = Object.getOwnPropertyDescriptor(Element.prototype, "outerHTML");
+        Object.defineProperty(Element.prototype, "outerHTML", { ...outer, get() {
+          if (this.id === "html-mark" || this.id === "svg-region") {
+            const link = this.id === "html-mark" ? this : this.querySelector("a");
+            window.navNamespaceCopies[link.id].reads.push({ copy: this.ownerDocument !== document,
+              attrs: [link.getAttributeNS(ns, name), link.getAttributeNS(null, name)] });
+          }
+          return outer.get.call(this);
+        } });` });
       if (path === "/favicon.ico") return route.fulfill({ status: 204 });
       if (path === "/adopt") return route.fulfill({ contentType: "text/html", headers: csp,
         body: `<!doctype html>${shell}<iframe></iframe><main><a href="/adopt/after" data-no-prefetch>Next</a></main>` });
@@ -201,6 +223,18 @@ export async function svgNavigation(browser, report = check, bundle) {
         : seen.uri === test.uri && seen.current === test.current;
       report(test.name, baseOK && seen.legacy === "location" && seen.math === "step" &&
         seen.invalid === 0 && !errors.length, JSON.stringify({ seen, errors }));
+    }
+    errors.length = 0;
+    await page.goto(`${origin}/namespace`);
+    const copies = await page.evaluate(() => /** @type {any} */ (window).navNamespaceCopies);
+    for (const kind of ["html", "svg"]) {
+      const { eligible, reads } = copies[`${kind}-mark`];
+      const copiesOnly = reads.filter((/** @type {{ copy: boolean }} */ read) => read.copy);
+      // An engine that does not match the unqualified selector with duplicate local names leaves both marks in the comparison.
+      report(`retained ${kind} nav comparison preserves namespaced marks`,
+        reads[0]?.copy === false && JSON.stringify(reads[0].attrs) === '["step","page"]' &&
+        JSON.stringify(copiesOnly.map((/** @type {{ attrs: unknown }} */ read) => read.attrs)) === (eligible ? '[["step",null]]' : '[]') &&
+        !errors.length, JSON.stringify({ eligible, reads, errors }));
     }
   } finally {
     await page.context().close();

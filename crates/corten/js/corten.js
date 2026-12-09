@@ -1736,8 +1736,8 @@ function withoutNavMark(el) {
 function withoutAmbiguousNavMark(el) {
   // A form named "implementation" can shadow the live document's getter.
   const copy = (comparisonDocument ??= Reflect.get(Document.prototype, "implementation", document).createHTMLDocument()).importNode(el, true);
-  if (matchesOf(copy, CURRENT_NAV) && navNamespace(copy.namespaceURI)) elementOwn.removeAttribute.call(copy, "aria-current");
-  for (const link of queryAll(copy, CURRENT_NAV)) if (navNamespace(link.namespaceURI)) elementOwn.removeAttribute.call(link, "aria-current");
+  if (matchesOf(copy, CURRENT_NAV) && navNamespace(copy.namespaceURI)) elementOwn.removeAttributeNS.call(copy, null, "aria-current");
+  for (const link of queryAll(copy, CURRENT_NAV)) if (navNamespace(link.namespaceURI)) elementOwn.removeAttributeNS.call(link, null, "aria-current");
   return outerOf(copy);
 }
 /**

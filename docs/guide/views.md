@@ -564,7 +564,8 @@ that stays current on the pages under it). An SVG anchor with these nav attribut
 ranked: its `href` must be a path on this site and resolve against its base URL to this origin.
 Ranking only considers HTML and SVG anchors with both `href` and `data-nav`; it leaves other
 namespaces (including MathML) alone, and `xlink:href` alone does not enroll an SVG link.
-Only `aria-current="page"` on enrolled links is ignored when comparing retained markup. App-owned
+Only the unnamespaced `aria-current="page"` on enrolled links is ignored when comparing retained
+markup. Other namespaces' attributes with that name stay in the comparison. App-owned
 `aria-current` changes on other links are drawn on navigation or a whole-page write, even
 if a label or another attribute contains the text `data-nav`.
 HTML anchors in SVG `foreignObject` content behave like any other HTML anchor. The full load
