@@ -12,7 +12,7 @@ import { hotwireResourceOwners, PlatformLifecycle } from "./lifecycle.mjs";
 import { astroClientRouterPath } from "./navigation.mjs";
 import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
 import { readLivewireForm, readRetiredDOM } from "./retired.mjs";
-import { releasedLivewireForm } from "./capture.mjs";
+import { lacksLivewireRetirement, projectForm, releasedLivewireForm } from "./capture.mjs";
 
 test("read the same retained Livewire form before and after the runtime unregisters it", async () => {
   const browser = await chromium.launch();
@@ -58,9 +58,12 @@ test("the retired declaration does not excuse a missing component proof or a liv
       beforeSha256: "a".repeat(64), immediateSha256: "a".repeat(64), afterSha256: "a".repeat(64) },
     livewireForm: { before: snapshot(3, true), released: snapshot(7, false), final: snapshot(12, false) },
   };
-  const last = { native: { form: { binding: "wire:submit" }, components: ["old"] } };
+  const last = { scope: "item", native: { form: { binding: "wire:submit", component: "old" }, components: ["old", "other"] } };
   const replay = (value = cleanup, document = last) => releasedLivewireForm(value, document);
+  const mode = { app: "laravel", js: true, architecture: "livewire" };
   assert.equal(replay(), true);
+  assert.equal(lacksLivewireRetirement(cleanup, last, mode), false);
+  assert.equal(lacksLivewireRetirement(cleanup, last, { ...mode, js: false }), false);
   for (const change of [
     (v) => { delete v.livewireForm.released; },
     (v) => { v.livewireForm.final.component = "other"; },
@@ -71,6 +74,7 @@ test("the retired declaration does not excuse a missing component proof or a liv
     (v) => { v.livewireForm.final.at = v.probe.afterAt + 1; },
     (v) => { v.after.realm = "other"; },
     (v) => { v.dom.livewireDeclaration = false; },
+    (v) => { v.dom.enhancementUnavailable = false; },
     (v) => { v.probe.owned.listeners = 1; },
     (v) => { v.probe.afterSha256 = "b".repeat(64); },
     (v) => { v.probe.requests.push({}); },
@@ -78,8 +82,28 @@ test("the retired declaration does not excuse a missing component proof or a liv
     const value = structuredClone(cleanup);
     change(value);
     assert.equal(replay(value), false, String(change));
+    assert.equal(lacksLivewireRetirement(value, last, mode), true, String(change));
   }
   assert.equal(replay(cleanup, { native: { form: { binding: "wire:submit" }, components: ["other"] } }), false);
+  const differentOwner = structuredClone(last);
+  differentOwner.native.form.component = "other";
+  assert.equal(replay(cleanup, differentOwner), false, "a component elsewhere on the same page cannot stand in for the form owner");
+  assert.equal(replay(cleanup, { ...last, scope: "other" }), false, "the connected form must belong to the scope that retired");
+});
+
+test("project only the mounted Livewire form's observed same-origin update endpoint for JS", () => {
+  const mode = { app: "laravel", js: true, architecture: "livewire" };
+  const native = { components: ["owner", "other"], form: { component: "owner", binding: "wire:submit", method: "POST",
+    action: "/marketplace/item_1", fields: ["email", "target_price"], updatePath: "/livewire-0123abcd/update" } };
+  const projected = projectForm(native, mode);
+  assert.equal(projected.action, native.form.action);
+  assert.deepEqual(projected.enhancement, { path: native.form.updatePath, transport: "livewire" });
+  assert.equal(projectForm(native, { ...mode, js: false }).enhancement, null);
+  assert.equal(projectForm(native, { ...mode, architecture: "blade" }).enhancement, null);
+  for (const changes of [{ component: "absent" }, { binding: null }, { method: "GET" }, { updatePath: null },
+    { updatePath: "//elsewhere.test/update" }, { updatePath: "/update?key=private" }, { updatePath: "/bad\\update" }]) {
+    assert.equal(projectForm({ ...native, form: { ...native.form, ...changes } }, mode).enhancement, null);
+  }
 });
 
 test("React Marketplace cleanup names only the exact marked loopback Home URL", () => {

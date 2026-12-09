@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { alertsFromReadback, candidates, nativeFailures, parseOptions, retainedFamilies, schema, settings, sha256, validateTargets } from "./contract.mjs";
-import { exportBrowserCaptures } from "./capture.mjs";
+import { exportBrowserCaptures, lacksLivewireRetirement, missingLivewireRetirement } from "./capture.mjs";
 import { recordSchema, cellReader, cellRecordName } from "./cell-records.mjs";
 import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { lateHomeFailure, replayCanceledHomeClose, replayLateHomeTail } from "./late-home.mjs";
@@ -729,6 +729,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     block("Native closed-scope DOM/probe cleanup proof unavailable");
   if (c?.outcome === "observed") {
     need(c.probe && c.dom && c.retired?.probeAvailable && c.retired.owned, "Claimed native cleanup lacks fresh observations");
+    need(!lacksLivewireRetirement(c, e.steps.at(-1)?.dom, { app, js: profile.js, architecture: e.architecture }), missingLivewireRetirement);
     counts(c.probe.afterResources); counts(c.retired.owned); counts(c.probe.owned);
     need([...Object.values(c.probe.afterResources), ...Object.values(c.retired.owned), ...Object.values(c.probe.owned)].every((n) => n === 0), "Claimed cleanup retains resources");
     const documentResources = leptos ?? svelteKit ?? hotwire;

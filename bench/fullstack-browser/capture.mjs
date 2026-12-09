@@ -19,16 +19,28 @@ const owned = (value) => {
 };
 const empty = (value) => { const counts = owned(value); assert.ok(Object.values(counts).every((n) => n === 0), "Native resources remain live"); return counts; };
 const unavailable = (cell, outcome, reason) => ({ case: cell.case, outcome, reason, architecture: null, environment: null, baseline: null, steps: null, cleanup: null });
-function form(value) {
+const livewireFormMode = ({ app, js, architecture }) => app === "laravel" && js === true && architecture === "livewire";
+const componentID = /^[a-z0-9_-]{1,80}$/i;
+const ownsLivewireForm = (native, component) => typeof component === "string" && componentID.test(component)
+  && native?.form?.binding === "wire:submit" && native.form.component === component
+  && Array.isArray(native.components) && native.components.includes(component);
+export function projectForm(native, mode) {
+  const value = native.form;
   assert.ok(value, "Native form observation missing");
-  return { method: value.method, action: value.action, fields: structuredClone(value.fields),
-    enhancement: value.enhancement ? { path: value.enhancement.path, transport: value.enhancement.transport } : null };
+  let enhancement = value.enhancement ? { path: value.enhancement.path, transport: value.enhancement.transport } : null;
+  if (livewireFormMode(mode)) {
+    const path = value.updatePath;
+    enhancement = value.method === "POST" && ownsLivewireForm(native, value.component)
+      && typeof path === "string" && /^\/(?!\/)/.test(path) && !/[\\?#\s\x00-\x1f\x7f]/.test(path)
+      ? { path, transport: "livewire" } : null;
+  }
+  return { method: value.method, action: value.action, fields: structuredClone(value.fields), enhancement };
 }
-function dom(value, status = null) {
+function dom(value, status, mode) {
   assert.ok(value?.observer && value.scope, "DOM observation lacks actual root identity");
   const error = value.page === null ? { status, text: value.error } : null;
   return { id: value.observer, scope: value.scope, path: value.url.path, page: structuredClone(value.page), error,
-    form: value.page === null ? null : form(value.native.form), components: structuredClone(value.native.components) };
+    form: value.page === null ? null : projectForm(value.native, mode), components: structuredClone(value.native.components) };
 }
 export function projectRequest(value, environment) {
   assert.ok(value.completed && !value.failure && !value.captureError && Number.isInteger(value.status), "Failed/unfinished native request cannot enter a strict capture");
@@ -44,11 +56,11 @@ export function oracleSettings(settings) {
 export function releasedLivewireForm(cleanup, last) {
   const { before, after, released, navigation, retired, probe, dom, livewireForm: receipt } = cleanup;
   const component = receipt?.before?.component, scope = before?.scope;
-  if (typeof component !== "string" || !/^[a-z0-9_-]{1,80}$/i.test(component) || !scope || !before.realm
+  if (!ownsLivewireForm(last?.native, component) || !scope || !before.realm || last.scope !== scope
     || after?.realm !== before.realm || released?.realm !== before.realm || !after.scope || after.scope === scope || released.scope !== after.scope
-    || navigation?.via !== "native-header-link" || navigation.path !== "/" || dom?.livewireDeclaration !== true || dom.scope !== scope
-    || retired?.scope !== scope || retired.connected !== false || probe?.scope !== scope
-    || last?.native?.form?.binding !== "wire:submit" || !Array.isArray(last.native.components) || !last.native.components.includes(component)) return false;
+    || navigation?.via !== "native-header-link" || navigation.path !== "/" || dom?.livewireDeclaration !== true
+    || dom.enhancementUnavailable !== true || dom.scope !== scope
+    || retired?.scope !== scope || retired.connected !== false || probe?.scope !== scope) return false;
   const sameForm = (sample, live) => sample?.component === component && sample.scope === scope && sample.connected === live && sample.registered === live;
   const times = [before.at, receipt.before.at, navigation.at, released.at, receipt.released?.at, probe.at, receipt.final?.at, probe.afterAt];
   const empty = (owned) => ["subscriptions", "connections", "listeners", "timers", "pendingTasks"].every((key) => owned?.[key] === 0);
@@ -58,6 +70,9 @@ export function releasedLivewireForm(cleanup, last) {
     && /^[a-f0-9]{64}$/.test(probe.beforeSha256) && probe.beforeSha256 === probe.immediateSha256 && probe.beforeSha256 === probe.afterSha256
     && [probe.requests, probe.errors].every((rows) => Array.isArray(rows) && rows.length === 0);
 }
+
+export const missingLivewireRetirement = "Retired Livewire form lacks exact release proof";
+export const lacksLivewireRetirement = (cleanup, last, mode) => livewireFormMode(mode) && !releasedLivewireForm(cleanup, last);
 
 export function projectCase(cell, profile, app, settings, bindingArtifact = null) {
   const e = cell.evidence;
@@ -153,8 +168,8 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
       }
     }
     const status = row.requests.find((r) => r.path === row.action.path && r.method === "GET" && r.resource === "document")?.status ?? null;
-    return { at: e.clock.startedAt + row.at, action: structuredClone(row.action), requests: row.requests.map((r) => request(r, env)), dom: dom(row.dom, status),
-      document: row.document ? dom(row.document, row.document.status) : null,
+    return { at: e.clock.startedAt + row.at, action: structuredClone(row.action), requests: row.requests.map((r) => request(r, env)), dom: dom(row.dom, status, env),
+      document: row.document ? dom(row.document, row.document.status, { ...env, js: false }) : null,
       readback: row.readback ? { id: row.readback.observer, via: row.readback.via, alerts: structuredClone(row.readback.alerts) } : null,
       retired, upstream: Object.fromEntries(["started", "completed", "cancelled", "pending"].map((key) => [key, row.upstream[key]])), errors: structuredClone(row.errors) };
   });
@@ -166,9 +181,9 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
     detached: null, afterProbe: null, probe: null, dom: null, network: cleanup.requests.map((r) => request(r, { app, js: profile.js })), errors: [] } };
   if (leptos) assert.ok(leptos.cleanup, "Leptos Window cleanup proof unavailable");
   if (svelteKit) assert.ok(svelteKit.cleanup, "SvelteKit document cleanup proof unavailable");
-  const releasedWire = app === "laravel" && profile.js && e.architecture === "livewire"
-    && releasedLivewireForm(cleanup, e.steps.at(-1).dom);
-  assert.ok(d && (!d.enhancementUnavailable || releasedWire), cleanup.domError ?? "Fresh retired DOM/native binding unavailable");
+  const mode = { app, js: profile.js, architecture: e.architecture };
+  assert.ok(!lacksLivewireRetirement(cleanup, e.steps.at(-1)?.dom, mode), missingLivewireRetirement);
+  assert.ok(d && (!d.enhancementUnavailable || livewireFormMode(mode)), cleanup.domError ?? "Fresh retired DOM/native binding unavailable");
   if (leptos) {
     const last = e.steps.at(-1).dom.native.form;
     assert.equal(last?.leptosAction, "/api/marketplace-alert", "Live Leptos form declaration unavailable");

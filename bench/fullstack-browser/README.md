@@ -763,9 +763,11 @@ Leptos cleanup also dispatches a prevented click and a popstate on Window and ch
 same detached root. Extra registrations, retained work, requests or errors from the probe,
 and unknown resources (including pending tasks) still refuse. This does not settle parser
 URL identity or change the full-document replacement checks.
-For Livewire, the retired alert form may still declare `wire:submit="save"`. Capture and replay
-accept the declaration only when the same component was registered to that connected form's
-owner before Home and absent from the registry both before and after the retired-page probe.
+For Livewire, the retired alert form may still declare `wire:submit="save"`. The native runner
+and both readers require the original form in the original scope: its connected component must
+be registered before Home and absent both before and after the retired-page probe. For
+hydrated writes, strict export uses the mounted form's independently observed same-origin
+update endpoint, not the POST itself or the HTML fallback action.
 The probe must still show an unchanged detached root and no resources, requests, or errors.
 The declaration does not account for document-wide listeners, subscriptions or timers.
 For an ordinary no-JS full-document journey, native CDP destruction and the replacement

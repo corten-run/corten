@@ -21,6 +21,7 @@ import { BindingLinkObserver } from "./binding-links.mjs";
 import { beginBindingWindow, bindingFormSelector, finishBindingWindow, nuxtActionWriteEndpoint, nuxtBindingReceiptSha256, replayActionBinding } from "./binding-window.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
 import { retainPublicJSON } from "./native-responses.mjs";
+import { lacksLivewireRetirement, missingLivewireRetirement } from "./capture.mjs";
 
 function lateHomeBinding(evidence, events) {
   const { nativeCleanup: c, platformLifecycle: observed, requestLedger: requests, requestLedgerEndedAt: ledgerEnd } = evidence;
@@ -518,6 +519,11 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     evidence.nativeCleanup = await resources.cleanup({ timeoutMs: settings.maxCleanupMs, observationMs: settings.observationMs, network,
       runtimeErrors, leptosHome: traceLeptos, svelteKit: traceSvelteKit, hotwire: traceHotwire, nuxt: traceNuxt, livewireForm: traceLivewire,
       home: usesMarkedReplacementHome(app) ? replacementHome : "/" });
+    if (evidence.nativeCleanup.outcome === "observed" && lacksLivewireRetirement(evidence.nativeCleanup, evidence.steps.at(-1)?.dom,
+      { app, js: profile.js, architecture: evidence.architecture })) {
+      evidence.nativeCleanup.outcome = "failed";
+      evidence.nativeCleanup.failures.push(missingLivewireRetirement);
+    }
     evidence.nativeCleanup.upstream = await upstream.end(cleanupPhase);
     const documentLanding = evidence.nativeCleanup.outcome === "unsupported" && evidence.nativeCleanup.retired?.owned === null
       && evidence.nativeCleanup.before?.realm !== evidence.nativeCleanup.after?.realm;
