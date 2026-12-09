@@ -351,7 +351,7 @@ async fn told(request: Request<Body>) -> String {
 #[tokio::test]
 async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunked_one_has_not() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    // A `2xx` to a `CONNECT` has no body to say it in, so this one is refused.
+    // Refuse the tunnel so the handler can report the request body's properties in HTTP.
     async fn refused(request: Request<Body>) -> (StatusCode, String) {
         (StatusCode::FORBIDDEN, told(request).await)
     }
@@ -361,12 +361,12 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     let routes = Table::new()
         .route("/told", crate::router::any(told))
         .route("/none", crate::router::any(within_none))
-        .route("/refused", crate::router::any(refused))
         .route("/text", crate::router::post(|text: String| async move { format!("{text:?}") }));
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, App::new(Routes::from(routes)), async {
+    let app = App::new(Routes::from(routes)).connect(refused);
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
         let _ = stopped.await;
     }));
     // Everything the server sends for what `sent` asks, until it closes the connection.
@@ -400,7 +400,7 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
         answer("GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close, Upgrade\r\nupgrade: websocket\r\n\r\n".into()).await;
     assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(OWN_ENDED), "{got}");
     // A CONNECT also has no body, but neither connection exposes hyper's unchecked upgrade.
-    let got = ask("CONNECT", "/refused", "", "").await;
+    let got = answer("CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n".into()).await;
     assert!(got.starts_with("HTTP/1.1 403") && got.ends_with(OWN_ENDED), "{got}");
     // Without a length or a request to keep the connection, HTTP/1.0 stays on Corten's own.
     let got = answer("GET /told HTTP/1.0\r\nhost: localhost\r\n\r\n".into()).await;
