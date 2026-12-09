@@ -17,6 +17,15 @@ export function runRebuildCommand(command, args, timeout, env = process.env) {
 
 /** @typedef {(args: string[], timeout?: number) => string} Docker */
 
+/** @param {string[]} args @param {{stdout: string, stderr: string}} output */
+export function rebuildDockerOutput([kind, action], { stdout, stderr }) {
+  if (kind === "buildx" && action === "build") return stdout + stderr;
+  if ((kind === "container" || kind === "volume") && (action === "ls" || action === "inspect") && stderr.trim()) {
+    throw new Error("Docker resource query returned warnings");
+  }
+  return stdout;
+}
+
 const ownerKey = "org.corten.rebuild.owner";
 const ownerEnv = "CORTEN_REBUILD_OWNER";
 const fullId = /^[0-9a-f]{64}$/;

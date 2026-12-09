@@ -1,12 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
+import { rebuildDockerOutput, runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
 
 test("accepts both output streams only after the rebuild command completes", () => {
   assert.deepEqual(runRebuildCommand(process.execPath, ["-e", 'process.stdout.write("out"); process.stderr.write("err");'], 3000),
     { stdout: "out", stderr: "err" });
 });
 
+test("a partial Docker inventory with warnings never counts as proof of absence", () => {
+  for (const kind of ["container", "volume"]) for (const action of ["ls", "inspect"]) {
+    assert.throws(() => rebuildDockerOutput([kind, action], { stdout: "", stderr: "UntrustedWarningCanary" }),
+      { message: "Docker resource query returned warnings" });
+  }
+  assert.equal(rebuildDockerOutput(["volume", "ls"], { stdout: "", stderr: "" }), "");
+  assert.equal(rebuildDockerOutput(["buildx", "build"], { stdout: "output", stderr: "progress" }), "outputprogress");
+});
 test("refuses partial rebuild output when the exited client left a pipe open", () => {
   const fixture = `
     const { spawn } = require("node:child_process");
@@ -114,6 +122,16 @@ test("a name collision or unacknowledged registration never bootstraps or delete
   assert.throws(() => missing.with(forbiddenBuild), /creation unconfirmed/);
   assert.deepEqual(removals(missing.calls), []);
   assert.equal(missing.calls.at(-1)[1], "create");
+});
+
+test("a duplicate or foreign state volume never reaches bootstrap or removal", () => {
+  const malformed = engine({ "volume ls": () => "repeated\nrepeated" });
+  assert.throws(() => malformed.with(forbiddenBuild), /creation unconfirmed/);
+  assert.ok(!malformed.calls.some(([kind]) => kind === "buildx"));
+  const changed = engine({ "volume inspect": ({ volume }) => JSON.stringify({ ...volume, Labels: {} }) });
+  assert.throws(() => changed.with(forbiddenBuild), /ownership unconfirmed/);
+  assert.ok(!changed.calls.some(([kind, action]) => kind === "buildx" && action === "inspect"));
+  assert.deepEqual(removals(changed.calls), []);
 });
 
 test("unconfirmed bootstrap retains daemon resources for operator cleanup", () => {

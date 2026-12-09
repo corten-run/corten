@@ -27,7 +27,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compiledIn, contextOf, copyFilter, dockerfileOf, median, ranARun, ranSteps, rebuildTimeoutMs, recipes, runChange } from "./builds.mjs";
-import { runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
+import { rebuildDockerOutput, runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..");
@@ -69,9 +69,8 @@ const rebuildWith = (work) => {
   try {
     const env = { ...process.env, BUILDX_CONFIG: config };
     const docker = (/** @type {string[]} */ args, timeout = 10 * minute) => {
-      const { stdout, stderr } = runRebuildCommand("docker", args, timeout, env);
-      // Keep both streams of plain build progress, but parse only stdout from Engine queries.
-      return args[0] === "buildx" && args[1] === "build" ? stdout + stderr : stdout;
+      const output = runRebuildCommand("docker", args, timeout, env);
+      return rebuildDockerOutput(args, output);
     };
     withRebuildBuilder(docker, cores, memoryCap, (builder) => work(builder, docker));
   } finally {
