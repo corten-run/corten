@@ -236,6 +236,10 @@ standard status reason phrase instead of an app's custom one. If a response need
 that metadata or text, put it in a response header or in the body. Request trailers are
 still available to the handler.
 
+For common response fields such as `Content-Type` and `Cache-Control`, Corten copies the
+field name and `: ` together. It still writes the values your app supplies, including empty
+values and repeated lines for those fields.
+
 A reply that sends a body of exact size can carry no `Content-Length`
 but that size: one that says another, or is not a number, is refused with none of the reply
 sent and the connection closed. When Corten's encoder refuses a reply's head, it logs one
@@ -3546,6 +3550,8 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    `HttpOnly; Secure; SameSite=Lax; Path=/` the default, and an answer that sets a cookie is never
    stored by a shared cache. A JSON sign-in sets it the same way, `Json(session).with_cookie(..)`.
    Never append a `Set-Cookie` header by hand.
+   `SetCookie::path` requires a leading `/` and rejects semicolons and ASCII control bytes where
+   you set it. Non-ASCII paths are sent as UTF-8 bytes.
    A return address the sign-in page was given (`?next=/account/cart`) is text from outside:
    `corten::Local::parse(&next)` keeps it only when it is a path on this site (not `//host`,
    `/\host`, a `..` segment or a full URL, so the redirect cannot lead elsewhere; nor a

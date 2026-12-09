@@ -8,6 +8,36 @@ import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
 import { Answers, CONTINUE, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
 
+test("the cookie and redirect captures require one exact UTF-8 value", () => {
+  for (const [name, status, field, value, body] of [
+    ["cookie-path", "200 OK", "Set-Cookie", "a=1; Path=/caf\u00e9; SameSite=Lax; HttpOnly; Secure", "1"],
+    ["redirect-target", "301 Moved Permanently", "Location", "/caf\u00e9?city=Z\u00fcrich", ""],
+  ]) {
+    const start = `HTTP/1.1 ${status}\r\nContent-Length: ${body.length}\r\n`;
+    const line = `${field}: ${value}\r\n`;
+    const response = (/** @type {string} */ fields, /** @type {BufferEncoding} */ encoding = "utf8") =>
+      Buffer.from(start + fields + "\r\n" + body, encoding);
+    const right = response(line);
+    assert.equal(unexpected(name, right), null);
+    assert.deepEqual(recorded(name, right), { bytes: right, why: null });
+    assert.equal(unexpected(name, response(line.replace(": ", ":\r\n "))), "invalid response header field name");
+    for (const wrong of [response(""), response(line + line), response(line, "latin1"),
+      response(line.replace("\u00e9", "%C3%A9")), response(line.replace("\u00e9", "\u00c3\u00a9"))]) {
+      assert.equal(unexpected(name, wrong), `wrong or duplicate ${field}`);
+      assert.equal(recorded(name, wrong).why, `wrong or duplicate ${field}`);
+    }
+    const reason = "not one whole Content-Length answer and no more";
+    for (const wrong of [response(line + `Content-Length: ${body.length}\r\n`),
+      response(line + "Transfer-Encoding: chunked\r\n")]) {
+      assert.equal(unexpected(name, wrong), reason);
+      assert.equal(recorded(name, wrong).why, reason);
+    }
+    const missing = Buffer.from(`HTTP/1.1 ${status}\r\n${line}\r\n${body}`);
+    assert.equal(unexpected(name, missing), reason);
+    assert.throws(() => recorded(name, missing), /^Error: an answer without Content-Length:/);
+  }
+});
+
 test("the placement kit can load the one hashed request module without its neighbors", async t => {
   const dir = mkdtempSync(join(tmpdir(), "placement-request-module-"));
   const file = join(dir, "requests.mjs");
@@ -321,6 +351,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
     media: ["answers", `GET /media HTTP/1.1\r\n${host}\r\n`],
     "media-stream": ["answers", `GET /media-stream HTTP/1.1\r\n${host}\r\n`],
     json: ["answers", `GET /json HTTP/1.1\r\n${host}\r\n`],
+    "cookie-path": ["response-fields", `GET /cookie-path HTTP/1.1\r\n${host}\r\n`],
+    "redirect-target": ["response-fields", `GET /redirect-target HTTP/1.1\r\n${host}\r\n`],
     "rebuilt-json": ["rebuilt", `GET /rebuilt-json HTTP/1.1\r\n${host}\r\n`],
     "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
     "post-chunked": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +

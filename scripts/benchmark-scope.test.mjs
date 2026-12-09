@@ -3128,10 +3128,10 @@ test("The Git tools key changes only with the declared build inputs", { skip: pr
   const folder = mkdtempSync(join(tmpdir(), "corten-evidence-tool-key-"));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const script = "scripts/benchmark-evidence-tools.sh";
-  const apt = "scripts/benchmark-evidence-apt.sh";
+  const apt = "bench/fullstack/apps/aspnet-aot/apt-update.sh";
   const recipe = "bench/workloads/test-tools.Dockerfile";
   const inputs = [script, apt, "scripts/benchmark-evidence-git.sh", recipe,
-    ".github/workflows/benchmark-evidence.yml", ".dockerignore", "package-lock.json"];
+    ".github/workflows/benchmark-evidence.yml", `${recipe}.dockerignore`, "package-lock.json"];
   for (const file of inputs) {
     mkdirSync(dirname(join(folder, file)), { recursive: true });
     writeFileSync(join(folder, file), readFileSync(new URL(file, root)));
