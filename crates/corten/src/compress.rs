@@ -375,7 +375,7 @@ mod small_brotli {
         }
 
         #[test]
-        fn the_encoder_is_offered_only_zeroed_bytes_and_no_more() {
+        fn the_offered_bytes_past_the_answer_are_zeroed_and_those_past_the_offer_left_alone() {
             let data = vec![b'a'; 3000];
             let (len, room) = (2 * data.len() + 503, 2 * data.len().next_power_of_two() + 503);
             // An earlier answer's bytes, as a kept buffer could hold them.
