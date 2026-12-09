@@ -1194,11 +1194,14 @@ impl Fix {
             // content, and a server must not send `Content-Length` or `Transfer-Encoding` in it.
             // hyper refuses to send a head with either (hyper 1.12's HTTP/1 encoder), which would
             // close the connection with no answer at all (#1915), so both go with the body. Its
-            // other headers are left as they are.
+            // other headers are left as they are. The empty acceptance is not HTTP content:
+            // the connection still needs it to bind the callback to this answer.
             let headers = res.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
             headers.remove(header::TRANSFER_ENCODING);
-            *res.body_mut() = Body::empty();
+            if res.body().tunnel_commit().is_none() {
+                *res.body_mut() = Body::empty();
+            }
             return res;
         }
         if self.method == Asked::Head {
