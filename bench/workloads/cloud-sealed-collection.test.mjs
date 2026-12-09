@@ -7,7 +7,7 @@ import test from "node:test";
 import { reservation, terminalUnit } from "./cloud-contract.mjs";
 import { digest } from "./cloud-local.mjs";
 import { idleArchiveScript, r21Validator, sealedUnit } from "./cloud-sealed-collection.mjs";
-import { firstDownloadArchiveScript } from "./cloud-sealed-first-download.mjs";
+import { firstDownloadArchiveScript } from "./droplet.mjs";
 
 const s = { ...reservation({ commit: "a".repeat(40), round: "r21", token: "1".repeat(16) }), id: "123" };
 function scratch(t) {
