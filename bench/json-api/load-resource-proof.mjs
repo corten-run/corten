@@ -8,6 +8,7 @@ const root = "/sys/fs/cgroup", cgroup2 = 0x63677270;
 export const loadResourcePeriodMs = 1000;
 export const loadResourceCaptureSchema = "json-api-load-resources/v1";
 const edgeNs = 5_000_000_000n;
+const clockToleranceMs = 2;
 const msNs = (ms) => BigInt(ms) * 1_000_000n;
 const natural = (n) => Number.isSafeInteger(n) && n >= 0;
 const positive = (n) => natural(n) && n > 0;
@@ -70,11 +71,21 @@ function withParts(fd, parts, index, fn) {
 }
 
 export function pairedLoadClock(wall = Date.now, monotonic = () => performance.now()) {
+  const interrupted = [];
   for (let attempt = 0; attempt < 3; attempt++) {
     const before = monotonic(), at = wall(), after = monotonic();
     const span = after - before;
+    assert.ok(Number.isFinite(span) && span >= 0, "load acquisition clock discontinuity");
+    // A retry must not erase a wall step: the elapsed wall time must fit all
+    // the observed monotonic brackets, including those too wide to retain.
+    for (const prior of interrupted) {
+      const elapsed = at - prior.at;
+      assert.ok(before >= prior.after && elapsed >= 0 && elapsed >= before - prior.after - clockToleranceMs
+        && elapsed <= after - prior.before + clockToleranceMs, "load acquisition clock discontinuity");
+    }
     // Detect a scheduler pause without changing which timestamps are compared.
-    if (span >= 0 && span <= 1) return { at, monotonic: after };
+    if (span <= 1) return { at, monotonic: after };
+    interrupted.push({ before, at, after });
   }
   throw new Error("load acquisition clock pairing unavailable");
 }
@@ -164,7 +175,7 @@ export function clockDelta(a, b) {
   for (const clock of [a, b]) assert.ok(natural(clock?.at) && Number.isFinite(clock.monotonic) && clock.monotonic >= 0, "load acquisition clock missing");
   const wall = b.at - a.at, monotonic = b.monotonic - a.monotonic;
   // Checks clock consistency, not lifetime or coverage tolerance. Date.now floors to milliseconds.
-  assert.ok(wall >= 0 && monotonic >= 0 && Math.abs(wall - monotonic) <= 2, "load acquisition clock discontinuity");
+  assert.ok(wall >= 0 && monotonic >= 0 && Math.abs(wall - monotonic) <= clockToleranceMs, "load acquisition clock discontinuity");
   return msNs(b.at + 1) - msNs(a.at);
 }
 function validateRow(row, id, pid) {

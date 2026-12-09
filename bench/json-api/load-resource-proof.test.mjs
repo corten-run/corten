@@ -67,7 +67,7 @@ test("a descheduled clock read is resampled without allowing an actual clock ste
   const stepped = [30, 30.25];
   assert.throws(() => clockDelta(next, pairedLoadClock(() => epoch + 50, () => stepped.shift())), /clock discontinuity/);
   let count = 0;
-  assert.throws(() => pairedLoadClock(() => epoch, () => 10 * count++), /clock pairing unavailable/);
+  assert.throws(() => pairedLoadClock(() => epoch + 10 * (count - 1), () => 10 * count++), /clock pairing unavailable/);
   assert.equal(count, 6);
 });
 
@@ -78,6 +78,16 @@ test("an accepted bracket preserves a clock step the original two reads would re
   // The original readings differ by 2.25 ms. Recentering the first endpoint
   // would bring the same stepped clock below the existing 2 ms ceiling.
   assert.throws(() => clockDelta(start, pair(epoch + 12, 10.75, 10.75)), /clock discontinuity/);
+});
+
+test("the first acquisition cannot discard a clock step when retrying a wide bracket", () => {
+  const first = (actual) => {
+    const wall = [epoch, epoch + actual], monotonic = [0, 8, 8, 8.25];
+    return pairedLoadClock(() => wall.shift(), () => monotonic.shift());
+  };
+  assert.deepEqual(first(8), { at: epoch + 8, monotonic: 8.25 });
+  assert.throws(() => first(58), /clock discontinuity/);
+  assert.throws(() => first(-42), /clock discontinuity/);
 });
 
 test("saved load resource identities refuse mismatches without quoting the changed cgroup path", () => {
