@@ -375,6 +375,22 @@ mod small_brotli {
         }
 
         #[test]
+        fn the_encoder_is_offered_only_zeroed_bytes_and_no_more() {
+            let data = vec![b'a'; 3000];
+            let (len, room) = (2 * data.len() + 503, 2 * data.len().next_power_of_two() + 503);
+            // An earlier answer's bytes, as a kept buffer could hold them.
+            SCRATCH.with_borrow_mut(|s| {
+                s.output.clear();
+                s.output.resize(room, 0xFF);
+            });
+            let encoded = encode(&data).unwrap();
+            SCRATCH.with_borrow(|s| {
+                assert!(s.output[encoded.len()..len].iter().all(|&b| b == 0), "every offered byte past the answer is zero");
+                assert!(s.output[len..room].iter().all(|&b| b == 0xFF), "nothing past the offered bytes is handed out");
+            });
+        }
+
+        #[test]
         fn only_a_fast_brotli_body_within_the_limit_takes_the_scratch() {
             // Each case on a fresh thread, whose scratch starts empty.
             let uses_scratch = |coding: Coding, len: usize, level: Level| {
