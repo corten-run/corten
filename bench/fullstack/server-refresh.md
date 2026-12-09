@@ -5,6 +5,15 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Phoenix LiveView security refresh, 2026-12-09
+
+Both the item-page and Live Delivery apps require
+[Phoenix LiveView 1.2.16](https://hex.pm/packages/phoenix_live_view/1.2.16)
+for the [published security fix](https://osv.dev/vulnerability/EEF-CVE-2026-144442).
+Other locked versions, the builder and runtime images, and the workloads stay
+the same. Future builds use the new dependency; past comparisons keep the
+versions they recorded. This is not a performance comparison.
+
 ## Phoenix server dependency refresh, 2026-12-07
 
 Both the item-page and LiveView applications move Bandit from 1.14.1 to
