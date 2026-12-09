@@ -1,4 +1,18 @@
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+
+/** @param {string} command @param {string[]} args @param {number} timeout */
+export function runRebuildCommand(command, args, timeout) {
+  const result = spawnSync(command, args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout, killSignal: "SIGKILL" });
+  const { error, status, signal, stdout, stderr } = result;
+  // The client can exit zero while its descendant still holds an output pipe.
+  if (error || status !== 0 || signal) {
+    const outcome = error?.message ?? (signal ? `terminated by ${signal}` : `exit ${status}`);
+    const tail = ((stdout ?? "") + (stderr ?? "")).trim().slice(-3000);
+    throw new Error(`${command} ${args.slice(0, 3).join(" ")}: ${outcome}${tail ? `\n${tail}` : ""}`, { cause: error });
+  }
+  return { stdout, stderr };
+}
 
 /** Bootstrap and remove only a builder whose creation this invocation confirmed.
  * @template T

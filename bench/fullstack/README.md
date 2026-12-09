@@ -1807,7 +1807,9 @@ three runs:
       Dockerfile, cache mounts and all, on a builder of its own (`docker buildx create --driver
       docker-container`) pinned to the build cores with the same memory cap, since BuildKit
       takes no core pinning. Each builder has a fresh name and is removed only after its creation
-      is acknowledged. Unconfirmed removal leaves the app's diagnostic incomplete. Standalone
+      is acknowledged. A command that reaches its deadline fails even if its client exited zero;
+      partial build output does not count as a completed build. Unconfirmed removal leaves the
+      app's diagnostic incomplete. Standalone
       runs still need distinct result directories and must not share a host with the unattended
       full-round reset, which sweeps the dedicated host's rebuild builders. Cold
       (nothing cached, its base images pulled, so the network is in

@@ -1,6 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { withRebuildBuilder } from "./docker-rebuild-builder.mjs";
+import { runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
+
+test("accepts both output streams only after the rebuild command completes", () => {
+  assert.deepEqual(runRebuildCommand(process.execPath, ["-e", 'process.stdout.write("out"); process.stderr.write("err");'], 3000),
+    { stdout: "out", stderr: "err" });
+});
+
+test("refuses partial rebuild output when the exited client left a pipe open", () => {
+  const fixture = `
+    const { spawn } = require("node:child_process");
+    const writer = spawn(process.execPath, ["-e", ${JSON.stringify(`
+      process.stdout.on("error", () => process.exit(0));
+      setInterval(() => process.stdout.write("."), 50);
+      setTimeout(() => process.exit(0), 4500);
+    `)}], { detached: true, stdio: ["ignore", "inherit", "ignore"] });
+    writer.unref();
+    process.stdout.write("partial rebuild");
+  `;
+  const start = performance.now();
+  assert.throws(() => runRebuildCommand(process.execPath, ["-e", fixture], 1000),
+    (error) => error.cause?.code === "ETIMEDOUT" && /\npartial rebuild/.test(error.message));
+  assert.ok(performance.now() - start < 3500, "returned before the fixture's own deadline");
+});
+
+test("bounds a rebuild client that handles SIGTERM without exiting", { skip: process.platform === "win32" }, () => {
+  const fixture = 'process.on("SIGTERM", () => {}); process.stdout.write("ready"); setTimeout(() => {}, 4500);';
+  const start = performance.now();
+  assert.throws(() => runRebuildCommand(process.execPath, ["-e", fixture], 1000),
+    (error) => error.cause?.code === "ETIMEDOUT" && /\nready/.test(error.message));
+  assert.ok(performance.now() - start < 3500, "returned before the fixture's own deadline");
+});
 
 test("kept and imported builds get separate builders and never remove before creation", () => {
   const calls = [];

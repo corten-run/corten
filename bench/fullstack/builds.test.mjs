@@ -602,7 +602,7 @@ function checkSpringProofStep(/** @type {{ run: string }} */ step) {
 function rebuildCallUses(/** @type {string} */ source) {
   const calls = source.split('must(["buildx", "build",');
   return calls.length === 2 && (source.match(/"build"/g) ?? []).length === 1 &&
-    source.includes('const r = run("docker", args, timeout);') && source.includes('spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout });') &&
+    source.includes('const r = run("docker", args, timeout);') && source.includes('runRebuildCommand(cmd, args, timeout);') &&
     /^[^;]*?, \.\.\.extra, context\], rebuildTimeoutMs\);/.test(calls[1]);
 }
 

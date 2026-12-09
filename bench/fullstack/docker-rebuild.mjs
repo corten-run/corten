@@ -22,13 +22,12 @@
 // time would be a cache hit's. The source is a copy of the app's build context from this
 // checkout's working tree, with the edit made in the copy; each entry records the commit and
 // whether the tree had changes. Results merge into results/<round>/docker-rebuild.json.
-import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compiledIn, contextOf, copyFilter, dockerfileOf, median, ranARun, ranSteps, rebuildTimeoutMs, recipes, runChange } from "./builds.mjs";
-import { withRebuildBuilder } from "./docker-rebuild-builder.mjs";
+import { runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..");
@@ -42,10 +41,9 @@ const minute = 60_000;
 // script's app, not the call: a build may take 20 minutes, anything else 10. An app's seven builds
 // together could still pass it at worst, which stops the call as any other.
 const run = (/** @type {string} */ cmd, /** @type {string[]} */ args, timeout = 10 * minute) =>
-  spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout });
+  runRebuildCommand(cmd, args, timeout);
 const must = (/** @type {string[]} */ args, timeout = 10 * minute) => {
   const r = run("docker", args, timeout);
-  if (r.status !== 0) throw new Error(`docker ${args.slice(0, 3).join(" ")}: ${(r.stdout + r.stderr || r.error?.message || "").trim().slice(-3000)}`);
   return r.stdout + r.stderr;
 };
 const hostCores = Number(run("docker", ["info", "--format", "{{.NCPU}}"]).stdout.trim());
