@@ -3,18 +3,21 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { allApps as apps } from "./apps.mjs";
+import { standaloneBrowserCommand, takeBuildCustody } from "./build-custody.mjs";
 import { admitCount, beginCount, checkCountCollection, countFinish, countIdentity, readCount } from "./count-admission.mjs";
 import "./round-count-checks.mjs";
 import { maxPasses } from "./passes.mjs";
+import { importClosure } from "./round-build-checks.mjs";
 import { roundsIn } from "./trend.mjs";
 import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countProgressSnapshot, countRestartError, fenceResumeLog, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchGuard, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, roundOutputTarArgs, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { PENDING_DIRECT_BUILD, noPendingDirectBuild } from "./round.mjs";
 
 test("a new round starts at its first step, or at from", () => {
   assert.deepEqual(resumeAt(""), { ended: null, skip: null, app: null, next: "cold-start", boots: 0, built: [] });
@@ -97,22 +100,60 @@ test("the build step starts no build past its budget and names the apps it did n
   assert.deepEqual(built, ["corten", "gin"]);
 });
 
-test("a build stopped at its limit skips its app alone, asks for a clean slate and goes on", async () => {
-  const { log } = await runBuilds([], { gin: { stopped: "build.mjs r13 gin ran past 90 minutes" } });
-  assert.deepEqual(log.slice(2, 6), [
-    "progress build gin", "call gin 90",
-    "skip build: build.mjs r13 gin ran past 90 minutes (gin; the next app's build goes on)", "reset",
-  ]);
-  assert.deepEqual(log.slice(6), ["progress build nextjs", "call nextjs 90", "progress build django", "call django 90"]);
-});
-
-test("a build.mjs that exits with an error or is killed skips that app's results and goes on", async () => {
-  const { log } = await runBuilds([], { corten: { code: 2 }, nextjs: { code: null } });
+test("a build.mjs that exits with an ordinary error skips that app's results and goes on", async () => {
+  const { log } = await runBuilds([], { corten: { code: 2 } });
   assert.deepEqual(log.filter((l) => l.startsWith("skip") || l === "reset"), [
     "skip build: build.mjs exited with 2 for corten, so its results may be missing; the next app's build goes on", "reset",
-    "skip build: build.mjs was killed by a signal for nextjs, so its results may be missing; the next app's build goes on", "reset",
   ]);
   assert.equal(log.filter((l) => l.startsWith("call")).length, 4);
+});
+
+test("a build with unconfirmed container cleanup stops before reset and the next app", async () => {
+  const all = calls("r13", "1", ["corten", "gin"], ["u1", "u2"], ["django"]);
+  for (const [stopped, code, cause] of /** @type {const} */ ([
+    [null, 4, "build.mjs stopped on unresolved custody for corten"],
+    [null, null, "build.mjs was killed by a signal before container cleanup was confirmed for corten"],
+    ["build.mjs ran past 90 minutes", 0, "build.mjs ran past 90 minutes before container cleanup was confirmed for corten"],
+  ])) {
+    const log = [];
+    await assert.rejects(buildStep(all, [], {
+      minutes: () => 0,
+      call: async (_limit, args) => { log.push(`call ${args.at(-1)}`); return { stopped, code }; },
+      progress: (what) => log.push(what),
+      skip: (_step, why) => log.push(why),
+      reset: () => assert.fail("unknown build cleanup is not a clean slate"),
+    }), { message: cause });
+    assert.deepEqual(log, ["build corten", "call corten",
+      `${cause}, so the round stops here and nothing more runs on this host`]);
+  }
+});
+
+test("an unattended build deadline remains a custody halt even if the worker exits zero", async () => {
+  const all = calls("r13", "1", ["corten", "gin"], ["u1", "u2"]);
+  const child = fakeChild(), log = [];
+  await assert.rejects(buildStep(all, [], {
+    minutes: () => 0,
+    call: async (_limit, args) => {
+      log.push(`call ${args.at(-1)}`);
+      return superviseCall(/** @type {any} */ (child), {
+        label: "build.mjs", limitMs: 0, idleMs: Infinity, tickMs: 10, graceMs: 500, releaseMs: 20,
+        write: () => {},
+        signalGroup: (_pid, signal) => {
+          log.push(signal);
+          setImmediate(() => {
+            child.exitCode = 0;
+            child.emit("exit", 0, null);
+            child.emit("close", 0, null);
+          });
+        },
+      });
+    },
+    progress: (what) => log.push(what),
+    skip: (_step, why) => log.push(why),
+    reset: () => assert.fail("a stopped Docker client is not a clean slate"),
+  }), /before container cleanup was confirmed for corten/);
+  assert.deepEqual(log.slice(0, 3), ["build corten", "call corten", "SIGTERM"]);
+  assert.equal(log.length, 4);
 });
 
 /**
@@ -206,7 +247,7 @@ test("a call left running after its stop, in any step, ends the round: no clean 
   assert.ok(exited.log.includes("reset") && exited.log.includes("call count.mjs") && exited.log.includes("progress finished"));
 });
 
-test("a build left running after its stop ends the round; one stopped and seen to exit skips its app alone", async () => {
+test("a build left running after its stop ends the round and records why", async () => {
   const { log, run } = (() => {
     const all = calls("r13", "10", ["corten", "gin"], ["u1", "u2"], ["django"]);
     /** @type {string[]} */
@@ -319,6 +360,15 @@ test("a relaunch checks every progress journal on the droplet before anything cl
   // The controls: a count step that started in another boot or ended, an empty file and none.
   assert.equal(relaunchError(answer(unfinished, other)), null);
   assert.equal(relaunchError(answer(`${unfinished}t end count\nt start conform\n`)), null);
+  const unfinishedBuild = `t boot\nt start build ${boot}\nt build corten\n`;
+  for (const tail of ["", "t failed\n"]) {
+    assert.match(relaunchError(answer(unfinishedBuild + tail)) ?? "", /stopped in its build step.*Docker build containers may still run/);
+  }
+  assert.match(relaunchError(answer(unfinishedBuild, "")) ?? "", /boot ID and progress journals could not be read/);
+  assert.match(relaunchError(answer("t boot\nt start build\nt build corten\n")) ?? "", /build step's start recorded no boot ID/);
+  assert.match(relaunchError(answer(unfinishedBuild + "t end build")) ?? "", /line cut short/);
+  assert.equal(relaunchError(answer(unfinishedBuild, other)), null);
+  assert.equal(relaunchError(answer(unfinishedBuild + "t end build\nt start summary\n")), null);
   assert.equal(relaunchError(answer("")), null);
   assert.equal(relaunchError(answer(null)), null);
   // An answer that is not relaunchCustody's leaves the file's content unknown: refused.
@@ -634,6 +684,13 @@ test("an installed round cannot start after the last journal scan and before the
     assert.match(stopped.stderr, /results-r2\.progress:.*started again in the boot/);
     assert.ok(!existsSync(ready) && !existsSync(started), "a resumed checkout must not bypass the installed journal check");
     assert.equal(readFileSync(peer, "utf8"), `t start count ${boot}\n`);
+    const unfinishedBuild = `t start build ${boot}\nt build corten\n`;
+    writeFileSync(peer, unfinishedBuild);
+    const build = sh(start);
+    assert.equal(build.status, 4, build.stderr);
+    assert.match(build.stderr, /results-r2\.progress:.*Docker build containers may still run/);
+    assert.ok(!existsSync(ready) && !existsSync(started));
+    assert.equal(readFileSync(peer, "utf8"), unfinishedBuild);
     rmSync(peer);
     rmSync(lock);
     symlinkSync("another-controller", lock);
@@ -937,7 +994,7 @@ test("droplet.mjs on a reused droplet holds the round's launch from its custody 
     const fullstack = join(tree, "bench", "fullstack");
     mkdirSync(join(fullstack, "fixtures"), { recursive: true });
     mkdirSync(join(tree, "bench", "live"));
-    for (const file of ["droplet.mjs", "apps.mjs", "conformance.mjs", "inventory.mjs", "pack.mjs", "passes.mjs", "round.mjs", "count-perf.mjs", "count-admission.mjs", "count-progress.mjs"]) copyFileSync(join(import.meta.dirname, file), join(fullstack, file));
+    for (const file of ["droplet.mjs", "apps.mjs", "build-custody.mjs", "conformance.mjs", "inventory.mjs", "pack.mjs", "passes.mjs", "round.mjs", "count-perf.mjs", "count-admission.mjs", "count-progress.mjs"]) copyFileSync(join(import.meta.dirname, file), join(fullstack, file));
     writeFileSync(join(fullstack, "trend.mjs"), `import { writeFileSync } from "node:fs";
 if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROGRESS_AFTER_PUBLISH, "t finished " + "0".repeat(32) + "\\n");`);
     copyFileSync(join(import.meta.dirname, "..", "live", "apps.mjs"), join(tree, "bench", "live", "apps.mjs"));
@@ -951,6 +1008,19 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     const remote = join(root, "remote");
     const bin = join(root, "bin");
     mkdirSync(bin);
+    const tar = spawnSync("sh", ["-c", "command -v tar"], { encoding: "utf8", timeout: 5_000 });
+    assert.equal(tar.status, 0, tar.stderr);
+    writeFileSync(join(bin, "tar"), [
+      "#!/bin/sh",
+      'if [ -n "$FAKE_REQUIRE_TAR_CUSTODY" ] && [ "$1" = "-xzf" ]; then',
+      '  boot=$(cat /proc/sys/kernel/random/boot_id)',
+      '  [ -d "$FAKE_REMOTE/bench.fullstack-custody-$boot" ] || { echo "extract ran without build custody" >&2; exit 1; }',
+      "fi",
+      `${quote(tar.stdout.trim())} "$@" || exit $?`,
+      'if [ -n "$FAKE_PROGRESS_AFTER_EXTRACT" ] && [ "$1" = "-xzf" ]; then',
+      '  printf "t finished %s\\n" "$FAKE_PROGRESS_AFTER_EXTRACT" >> "$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress" || exit 1',
+      "fi",
+    ].join("\n"), { mode: 0o755 });
     writeFileSync(join(bin, "ssh"), [
       "#!/bin/sh",
       "for last; do :; done",
@@ -977,10 +1047,13 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       // FAKE_START_IN_DOWNLOAD: a download's archive step makes that file, as a start of the unit
       // that ran while the results were packed (the systemctl stand-in then reads it active).
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_START_IN_DOWNLOAD" ]; then : > "$FAKE_START_IN_DOWNLOAD"; fi ;; esac',
+      // Settle the install once, but lose its first reply. A retry must not install again.
+      'case "$last" in *"so nothing is cleared"*) if [ -n "$FAKE_DROP_INSTALL_ONCE" ] && [ ! -e "$FAKE_REMOTE/install-reply-lost" ]; then bash -c "$script" || exit $?; : > "$FAKE_REMOTE/install-reply-lost"; exit 255; fi ;; esac',
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_ARCHIVE_CD_FAIL" ]; then cd "$FAKE_REMOTE" || exit 1; if [ -d bench/bench/live ]; then mv bench/bench/live bench/bench/moved-live || exit 1; fi; fi ;; esac',
       'if [ -n "$FAKE_ARCHIVE_LOG_LINK" ]; then script="$(printf "%s\\n%s" \'tar() { mv results/r1/run.log results/r1/actual.log && ln -s actual.log results/r1/run.log && command tar "$@"; }; export -f tar\' "$script")"; fi',
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_ARCHIVE_LOG_REPLACE" ]; then printf "replaced log\\n" > "$FAKE_REMOTE/bench/bench/fullstack/results-r1.log"; fi ;; esac',
       'case "$last" in *"unproved() { exit 79; }"*) export FAKE_RETIREMENT=1 ;; esac',
+      'case "$last" in *"corten-bench launch to collection handoff"*) if [ -n "$FAKE_BEFORE_HANDOFF" ]; then sh "$FAKE_BEFORE_HANDOFF" || exit 1; fi ;; esac',
       // FAKE_DROP: a step whose script holds that text runs there, and then every reply is lost.
       'if [ -n "$FAKE_DROP" ]; then case "$last" in *"$FAKE_DROP"*) bash -c "$script" >/dev/null 2>&1; rc="${FAKE_DROP_STATUS:-255}"; if [ "$rc" = 255 ]; then echo "Connection to 203.0.113.9 closed by remote host." >&2; fi; exit "$rc" ;; esac; fi',
       'p="$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; if [ -n "$FAKE_RESTORE_FINISH" ] && grep -qx "t finished $FAKE_PROGRESS_AFTER_COPY" "$p"; then case "$last" in *"tail -n 1 -- "*) bash -c "$script"; rc=$?; printf "t finished %s\\n" "$FAKE_RESTORE_FINISH" > "$p"; exit "$rc" ;; esac; fi',
@@ -1000,7 +1073,8 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       '  *) if [ -n "$FAKE_UPLOAD_HOOK" ]; then sh "$FAKE_UPLOAD_HOOK" || exit 1; fi',
       '     if [ -n "$FAKE_UPLOAD_INTERRUPT" ]; then kill -s INT "$PPID"; exit 23; fi',
       '     [ -z "$FAKE_UPLOAD_FAIL" ] || exit 23',
-      '     cp "$src" "$FAKE_REMOTE$(printf "%s" "${last#*:}")" || exit 1 ;;',
+      '     cp "$src" "$FAKE_REMOTE${last#*:}" || exit 1',
+      '     if [ -n "$FAKE_BAD_UPLOAD" ]; then printf not-an-archive > "$FAKE_REMOTE${last#*:}" || exit 1; fi ;;',
       'esac',
       'if [ -n "$FAKE_PROGRESS_AFTER_COPY" ]; then printf "t finished %s\\n" "$FAKE_PROGRESS_AFTER_COPY" > "$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; fi',
       'if [ -n "$FAKE_COPY_HOOK" ]; then sh "$FAKE_COPY_HOOK" || exit 1; fi',
@@ -1017,6 +1091,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       '[ -n "$FAKE_DOCTL_CREATE$FAKE_DOCTL_LIST" ] || exit 1',
       'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_CHANGE_ON_DELETE" ]; then printf "t finished %s\\n" "$FAKE_CHANGE_ON_DELETE" > "$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; exit 1; fi ;; esac',
       'case "$*" in "compute droplet delete"*) if [ -f "$FAKE_DELETE_HOOK" ]; then sh "$FAKE_DELETE_HOOK"; rm -- "$FAKE_DELETE_HOOK"; exit 1; fi ;; esac',
+      'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_DELETE_PROBE" ]; then sh "$FAKE_DELETE_PROBE" || exit 1; fi ;; esac',
       'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_DELETE_OWNER" ]; then readlink "$FAKE_REMOTE/lock/launch.lock" > "$FAKE_DELETE_OWNER"; fi ;; esac',
       'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_DELETE_ALWAYS_FAIL" ]; then exit 1; fi ;; esac',
       'case "$*" in "account get"*|"compute droplet-action power-cycle"*) [ -n "$FAKE_DOCTL_ACCOUNT" ] && exit 0 ;; esac',
@@ -1108,10 +1183,20 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       return { ...outcome({ stdout, stderr, status }), seen };
     };
     const label = (/** @type {string[]} */ extra) => extra.join(" ") || "new";
-    const notStarted = (/** @type {ReturnType<typeof launch>} */ r, /** @type {string} */ what) => {
+    const notStarted = (/** @type {ReturnType<typeof launch>} */ r, /** @type {string} */ what, staged = false) => {
       assert.ok(!r.started, what);
-      assert.ok(!r.calls.some((c) => c.startsWith("scp ")), what);
+      const copies = r.calls.filter((c) => c.startsWith("scp "));
+      assert.ok(!copies.length || (staged && copies.every((c) => /:\/bench\.fullstack-stage-[a-f0-9-]{36}\/src\.tgz$/.test(c))), what);
     };
+    const failedBuild = `t boot\nt start build ${bootId}\nt build corten\nt failed\n`;
+    const stranded = launch({ progress: failedBuild, extra: ["--from", "build"] });
+    assert.notEqual(stranded.status, 0, stranded.stdout);
+    assert.match(stranded.stderr, /stopped in its build step.*Docker build containers may still run/);
+    notStarted(stranded, "unfinished build on the same boot");
+    assert.equal(stranded.progress, failedBuild);
+    assert.equal(target(), null);
+    const checkUpload = join(root, "check-upload");
+    writeFileSync(checkUpload, 'test -s "$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress" || { echo "lost old checkout before upload settled" >&2; exit 1; }\n');
     const competing = join(root, "competing");
     const duringUpload = join(root, "during-upload");
     // A real second controller runs while the first still owns the checkout but its SSH flock
@@ -1150,6 +1235,15 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.equal(readFileSync(remotePeer, "utf8"), unfinished(bootId));
     assert.ok(!peer.downloaded && !peer.deleted);
     notStarted(peer, "other round's unfinished count");
+    assert.equal(target(), null);
+
+    const peerBuild = launch({ peer: failedBuild });
+    assert.notEqual(peerBuild.status, 0, peerBuild.stdout);
+    assert.match(peerBuild.stderr, /results-r2\.progress:.*Docker build containers may still run/);
+    assert.equal(peerBuild.progress, null);
+    assert.equal(readFileSync(remotePeer, "utf8"), failedBuild);
+    assert.ok(!peerBuild.downloaded && !peerBuild.deleted);
+    notStarted(peerBuild, "other round's unfinished build");
     assert.equal(target(), null);
 
     // On another host the launch lock does not apply. Run its controller against the same
@@ -1198,7 +1292,8 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       // Another boot (the droplet rebooted, which ends any perf): the launch goes on and clears the
       // progress file; none of the working tree's progress file or log reaches the droplet; the
       // lock is released once the unit has started.
-      const ok = launch({ progress: unfinished(other), extra });
+      const ok = launch({ progress: unfinished(other), extra, fast: true,
+        fake: { FAKE_COPY_HOOK: checkUpload, FAKE_REQUIRE_TAR_CUSTODY: "1" } });
       assert.equal(ok.status, 0, `${label(extra)}: ${ok.stderr}`);
       assert.ok(ok.started, label(extra));
       assert.equal(ok.progress, null, label(extra));
@@ -1212,6 +1307,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       } else {
         const upload = readFileSync(join(remote, "bench", "src.tgz"));
         assert.equal(stamp, createHash("sha256").update(upload).digest("hex") + "\n");
+        assert.ok(!readdirSync(remote).some((name) => name.startsWith("bench.fullstack-stage-")));
       }
       assert.equal(readFileSync(remoteLog, "utf8"), extra.length ? "the droplet's own log\n\n--- corten-bench standalone resume ---\n" : "", label(extra));
       assert.equal(target(), null, label(extra));
@@ -1221,6 +1317,24 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.ok(changes.length >= 5, label(extra));
       for (const c of changes.slice(1)) assert.ok(c.includes("no longer holds"), `${label(extra)}: ${c.slice(0, 200)}`);
     }
+    const badUpload = launch({ progress: unfinished(other), fast: true, fake: { FAKE_BAD_UPLOAD: "1" } });
+    assert.notEqual(badUpload.status, 0, badUpload.stdout);
+    assert.equal(badUpload.progress, unfinished(other));
+    assert.equal(readFileSync(remoteLog, "utf8"), "the droplet's own log\n");
+    notStarted(badUpload, "bad upload", true);
+    const afterExtract = launch({ progress: unfinished(other), fast: true, fake: { FAKE_PROGRESS_AFTER_EXTRACT: "after-extract" } });
+    assert.notEqual(afterExtract.status, 0, afterExtract.stdout);
+    assert.match(afterExtract.stderr, /progress journal inventory changed between the launch's custody check and its clear/);
+    assert.equal(afterExtract.progress, unfinished(other) + "t finished after-extract\n");
+    assert.equal(readFileSync(remoteLog, "utf8"), "the droplet's own log\n");
+    notStarted(afterExtract, "progress changed during extraction", true);
+    const recoveredInstall = launch({ progress: unfinished(other), fast: true, fake: { FAKE_DROP_INSTALL_ONCE: "1" } });
+    assert.equal(recoveredInstall.status, 0, recoveredInstall.stderr);
+    assert.equal(recoveredInstall.started, true);
+    assert.equal(recoveredInstall.calls.filter((call) => call.startsWith("scp ")).length, 1);
+    assert.equal(recoveredInstall.calls.filter((call) => call.includes("so nothing is cleared")).length, 2);
+    assert.ok(existsSync(join(remote, "install-reply-lost")));
+    assert.ok(!readdirSync(remote).some((name) => name.startsWith("bench.fullstack-stage-")));
     const unstamped = launch({ progress: unfinished(other), extra: ["--from", "count"], stamped: false });
     assert.notEqual(unstamped.status, 0, unstamped.stdout);
     assert.match(unstamped.stderr, /Cannot resume without a stamped source upload/);
@@ -1246,13 +1360,13 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.notEqual(moved.status, 0, moved.stdout);
     assert.match(moved.stderr, /changed between the launch's custody check and its clear, so nothing is cleared/);
     assert.equal(moved.progress, `${unfinished(other)}t start count ${bootId}\n`);
-    notStarted(moved, "progress changed");
+    notStarted(moved, "progress changed", true);
     assert.equal(target(), null);
     const taken = launch({ progress: unfinished(other), hook: `rm -f '${lock}' && ln -s another-launch '${lock}'\n` });
     assert.notEqual(taken.status, 0, taken.stdout);
     assert.match(taken.stderr, /this launch no longer holds/);
     assert.equal(taken.progress, unfinished(other));
-    notStarted(taken, "lock taken");
+    notStarted(taken, "lock taken", true);
     assert.equal(target(), "another-launch");
     // The unit's start runs under the flock the other steps use, after its lock check. Its
     // connection drops once the start has run there: the outcome is not known, so it is not tried
@@ -1351,7 +1465,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.deepEqual(again.units.filter((u) => /^(stop|disable) /.test(u)), ["disable --quiet corten-bench-r1.service", "stop corten-bench-r1.service"], again.units.join("; "));
     assert.ok(!again.stdout.includes("retrying"), again.stdout);
     assert.equal(again.progress, unfinished(other));
-    notStarted(again, "started again before the clear");
+    notStarted(again, "started again before the clear", true);
     assert.ok(!again.downloaded && !again.deleted, again.calls.join("\n---\n").slice(0, 2000));
     assert.match(again.stdout, refusal);
     assert.equal(target(), null);
@@ -1393,7 +1507,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.deepEqual(queuedStart.units.filter((u) => /^(stop|disable) /.test(u)), ["disable --quiet corten-bench-r1.service", "stop corten-bench-r1.service"], queuedStart.units.join("; "));
     assert.equal(queuedStart.progress, unfinished(other));
     assert.equal(readFileSync(remoteLog, "utf8"), "the droplet's own log\n");
-    notStarted(queuedStart, "start queued before the clear");
+    notStarted(queuedStart, "start queued before the clear", true);
     assert.ok(!queuedStart.downloaded && !queuedStart.deleted, queuedStart.calls.join("\n---\n").slice(0, 2000));
     assert.match(queuedStart.stdout, refusal);
     // A custody step whose every reply is lost (here after it refused there: another launch holds
@@ -1443,21 +1557,69 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.match(flockBusy.stdout, /delete it with doctl compute droplet delete 4242 --force/);
     assert.equal(flockBusy.progress, unfinished(other));
     assert.equal(target(), null);
+    const directBuildRefusalProbe = (/** @type {string} */ name) => {
+      const hook = join(root, name), witness = `${hook}.witness`;
+      const code = `
+        import assert from "node:assert/strict";
+        import { readlinkSync, writeFileSync } from "node:fs";
+        import { takeBuildCustody } from ${JSON.stringify(new URL("./build-custody.mjs", import.meta.url).href)};
+        const [checkout, reservation, witness] = process.argv.slice(1);
+        assert.match(readlinkSync(reservation), /^collect-/);
+        assert.throws(() => takeBuildCustody(checkout, reservation), /standalone collection holds custody/);
+        writeFileSync(witness, "refused");
+      `;
+      writeFileSync(hook, [quote(process.execPath), "--input-type=module", "-e", quote(code),
+        quote(join(remote, "bench")), quote(lock), quote(witness)].join(" ") + "\n");
+      return { hook, witness };
+    };
     await t.test("a failed build destroys its own empty droplet only while retaining host custody", () => {
       const owner = join(root, "failed-build-delete-owner");
-      const r = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1", FAKE_DELETE_OWNER: owner }, fast: true, create: true });
+      const { hook, witness } = directBuildRefusalProbe("try-direct-build-at-failed-launch-delete");
+      const r = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1", FAKE_DELETE_OWNER: owner, FAKE_DELETE_PROBE: hook }, fast: true, create: true });
       assert.notEqual(r.status, 0, r.stdout);
       assert.match(r.stderr, /docker build/);
       assert.ok(!r.started && !r.downloaded);
       assert.ok(r.deleted, r.stdout + r.stderr);
+      assert.ok(existsSync(witness), "the collector's reservation did not exclude a direct build at DELETE");
       const heldAtDelete = readFileSync(owner, "utf8").trim();
       assert.ok(heldAtDelete && heldAtDelete === target(), "a failed build dispatched DELETE without its held reservation");
+    });
+    await t.test("a failed build does not dispatch DELETE if the collection handoff loses its acknowledgement", () => {
+      const r = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1",
+        FAKE_DROP: "corten-bench launch to collection handoff" }, fast: true, create: true });
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, /docker build/);
+      assert.ok(!r.started && !r.downloaded && !r.deleted);
+      assert.match(target() ?? "", /^collect-/, "leave the unacknowledged collection reservation untouched");
+    });
+    await t.test("failed-launch cleanup does not replace another controller's reservation", () => {
+      const hook = join(root, "replace-before-collection-handoff");
+      writeFileSync(hook, `ln -sfT other-controller ${quote(lock)}\n`);
+      const r = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1",
+        FAKE_BEFORE_HANDOFF: hook }, fast: true, create: true });
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, /docker build/);
+      assert.ok(!r.started && !r.downloaded && !r.deleted);
+      assert.equal(target(), "other-controller");
+    });
+    await t.test("failed-launch cleanup leaves an already-held direct build lock intact", () => {
+      const hook = join(root, "build-before-collection-handoff");
+      const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+      const held = `${join(remote, "bench")}.fullstack-custody-${boot}`;
+      writeFileSync(hook, `mkdir -- ${quote(held)}\n`);
+      const r = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1",
+        FAKE_BEFORE_HANDOFF: hook }, fast: true, create: true });
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, /docker build/);
+      assert.ok(!r.started && !r.downloaded && !r.deleted);
+      assert.ok(lstatSync(held).isDirectory());
+      assert.equal(target(), null, "release only the acknowledged collection reservation");
     });
     await t.test("a failed build with an unreadable checkout does not authorize cleanup", () => {
       const r = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1", FAKE_CHECKOUT_LOST: "1" }, fast: true, create: true });
       assert.notEqual(r.status, 0, r.stdout + r.stderr);
       assert.match(r.stderr, /docker build/);
-      assert.match(r.stdout, /could not confirm the ended unit and original reservation for failed-launch cleanup/);
+      assert.match(r.stdout, /could not confirm the ended unit and collection reservation for failed-launch cleanup/);
       assert.ok(!r.started && !r.downloaded && !r.deleted);
       assert.equal(target(), null, "no start or DELETE was sent, so only this controller's lock may be released");
     });
@@ -1492,6 +1654,24 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.equal(r.status, 3);
       assert.ok(!r.downloaded && !r.deleted, "the named unit is ended but another controller holds custody");
       assert.equal(readlinkSync(heldPath), "other-controller");
+    });
+    for (const custody of ["live build", "unresolved build marker"]) await t.test(`collection refuses ${custody} beside an ended unit`, () => {
+      const { argv, options } = prepare({ log: done, collect: true, fast: true });
+      const checkout = join(remote, "bench");
+      const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+      const artifact = custody === "live build"
+        ? `${checkout}.fullstack-custody-${boot}`
+        : join(checkout, "bench/fullstack/results", "another-round", PENDING_DIRECT_BUILD);
+      if (custody === "live build") mkdirSync(artifact);
+      else {
+        mkdirSync(dirname(artifact), { recursive: true });
+        writeFileSync(artifact, "unresolved direct-build receipt\n");
+      }
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.equal(r.status, 3, r.stdout + r.stderr);
+      assert.ok(!r.downloaded && !r.deleted, "an ended unit must not admit download or deletion beside another build");
+      assert.ok(existsSync(artifact), "collection must leave the build's custody intact");
+      assert.equal(target(), null, "collection releases its own reservation on refusal");
     });
     await t.test("collect refuses a peer unit even without a competing launch reservation", () => {
       const { argv, options } = prepare({ log: done, collect: true });
@@ -1547,6 +1727,27 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       const outputs = suite === "browser" ? [result, join(tree, "bench", "browser", "results", "r1")] : [result];
       return { argv, options, outputs, fragment, guard };
     };
+    await t.test("an admitted collector excludes a direct build during copy without giving up collection", () => {
+      const { argv, options, outputs } = prepareSuiteCollection("live");
+      const { hook, witness } = directBuildRefusalProbe("try-direct-build-during-copy");
+      options.env.FAKE_COPY_HOOK = hook;
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.equal(readFileSync(witness, "utf8"), "refused");
+      assert.ok(r.downloaded && r.deleted && existsSync(outputs[0]));
+    });
+    await t.test("an unresolved build first observed after copy prevents publication and deletion", () => {
+      const { argv, options, outputs } = prepareSuiteCollection("live");
+      const hook = join(root, "pending-build-during-copy");
+      const marker = join(remote, "bench/bench/fullstack/results/another-round", PENDING_DIRECT_BUILD);
+      writeFileSync(hook, `mkdir -p ${quote(dirname(marker))} && touch ${quote(marker)}\n`);
+      options.env.FAKE_COPY_HOOK = hook;
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.equal(r.status, 3, r.stdout + r.stderr);
+      assert.ok(r.downloaded && !r.deleted && !existsSync(outputs[0]));
+      assert.ok(existsSync(marker));
+      assert.equal(target(), null);
+    });
     for (const suite of /** @type {const} */ (["live", "harden", "browser"])) {
       await t.test(`${suite} saves a diagnostic archive but publishes nothing when the last copy loses custody`, () => {
         const { argv, options, outputs } = prepareSuiteCollection(suite);
@@ -2244,202 +2445,6 @@ syncBuiltinESMExports();
   }
 });
 
-/** The relative module files `entry` imports, itself included, followed through every file they import. */
-function importClosure(/** @type {string} */ entry) {
-  const seen = new Set();
-  const visit = (/** @type {string} */ file) => {
-    if (seen.has(file)) return;
-    seen.add(file);
-    for (const [, spec] of readFileSync(file, "utf8").matchAll(/^\s*import\s+(?:[^"']*?\s+from\s+)?["'](\.{1,2}\/[^"']+)["']/gm)) visit(resolve(dirname(file), spec));
-  };
-  visit(entry);
-  return [...seen];
-}
-
-test("standalone build rounds refuse to mix source commits or build budgets", () => {
-  const root = mkdtempSync(join(tmpdir(), "build-round-"));
-  try {
-    const checkout = resolve(import.meta.dirname, "../..");
-    const extract = join(root, "extracted");
-    const source = join(import.meta.dirname, "build.mjs");
-    for (const file of [...importClosure(source),
-      join(import.meta.dirname, "apps/fastapi/templates/item.html"),
-      join(import.meta.dirname, "apps/fastapi/.dockerignore"),
-      join(import.meta.dirname, "apps/gin/Dockerfile"),
-      join(import.meta.dirname, "apps/gin/views.templ"),
-      join(checkout, "examples/card-market/src/views/alert.rs"),
-      join(import.meta.dirname, "apps/express/views/item.ejs")]) {
-      const copy = join(root, relative(checkout, file));
-      mkdirSync(dirname(copy), { recursive: true });
-      copyFileSync(file, copy);
-    }
-    const gitEnv = fixtureGitEnv();
-    const git = (/** @type {string[]} */ args) => {
-      const r = spawnSync("git", args, { cwd: root, env: gitEnv, encoding: "utf8", timeout: 10_000 });
-      assert.equal(r.status, 0, r.stderr);
-    };
-    git(["init", "-q"]);
-    git(["add", "."]);
-    const commit = ["-c", "user.name=Build fixture", "-c", "user.email=build@example.invalid",
-      "-c", "commit.gpgsign=false", "commit", "-qm"];
-    git([...commit, "initial inputs"]);
-    // These are deliberately not versioned and must not change the archived Docker inputs.
-    writeFileSync(join(root, ".git/info/attributes"), "bench/fullstack/apps/fastapi/.dockerignore export-ignore\n");
-    const globalAttributes = join(root, "global-attributes");
-    const globalConfig = join(root, "global-config");
-    writeFileSync(globalAttributes, "bench/fullstack/apps/gin/Dockerfile export-ignore\n");
-    git(["config", "--file", globalConfig, "core.attributesFile", globalAttributes]);
-    // Load the real CLI, with only Docker replaced: nothing can build or remove a real image.
-    const fakeDocker = "data:text/javascript;base64," + Buffer.from(`
-      import { appendFileSync, existsSync } from "node:fs";
-      import { dirname, join } from "node:path";
-      import { spawn, spawnSync } from "node:child_process";
-      import { mock } from "node:test";
-      mock.module("node:child_process", { exports: { spawn, spawnSync(command, args, options) {
-        if (command === "tar" && Object.keys(options.env).some(key => key.toUpperCase() === "TAR_OPTIONS")) {
-          throw new Error("Extraction inherited TAR_OPTIONS");
-        }
-        if (command === "tar" && process.env.BUILD_TAR_FAIL) {
-          appendFileSync(process.env.BUILD_TRACE, "tar scratch: " + dirname(args.at(-1)) + "\\n");
-          return { status: 2, stdout: "", stderr: "fixture extraction failure" };
-        }
-        if (command !== "docker") return spawnSync(command, args, options);
-        appendFileSync(process.env.BUILD_TRACE, args[0] + "\\n");
-        if (args[0] === "build" && args.includes("bb-fastapi:src")) {
-          const context = args.at(-1);
-          appendFileSync(process.env.BUILD_TRACE, "fastapi context: tracked=" + existsSync(join(context, "templates/item.html")) +
-            " untracked=" + existsSync(join(context, "templates/untracked-note.txt")) +
-            " ignore=" + existsSync(join(context, ".dockerignore")) + "\\n");
-        }
-        if (args[0] === "build" && args.includes("bb-corten:src")) {
-          const context = args.at(-1);
-          appendFileSync(process.env.BUILD_TRACE, "root context: " + existsSync(join(context, "examples/card-market/src/views/alert.rs")) +
-            " local git: " + existsSync(join(context, ".git")) + "\\n");
-        }
-        if (args[0] === "build" && args.includes("--target") && args.includes("bb-tools-gin")) {
-          const context = args.at(-1);
-          appendFileSync(process.env.BUILD_TRACE, "tools stage: Dockerfile=" + existsSync(join(context, "Dockerfile")) +
-            " untracked=" + existsSync(join(context, "untracked-tool-note.txt")) + "\\n");
-        }
-        const info = { "{{.NCPU}}": "8", "{{.MemTotal}}": "17179869184", "{{.Driver}}": "overlayfs" };
-        const stdout = args[0] === "info" ? info[args[2]] :
-          args[0] === "start" ? "BENCH ms 100\\nBENCH cpuUsec 100000\\nBENCH anonPeakBytes 1048576\\n" :
-          args[0] === "container" ? "1024" : "";
-        if (stdout === undefined) throw new Error("Unexpected Docker info probe");
-        return { status: 0, stdout, stderr: "" };
-      } } });
-    `).toString("base64");
-    const trace = join(root, "calls.txt");
-    const result = join(root, "bench/fullstack/results/local-test/build.json");
-    const run = (/** @type {string} */ app, /** @type {string} */ cores = "0-3", directory = root, failTar = false) => {
-      writeFileSync(trace, "");
-      return spawnSync(process.execPath, ["--experimental-test-module-mocks", "--import", fakeDocker,
-        join(directory, relative(checkout, source)), "local-test", app, "2"], {
-        cwd: directory, encoding: "utf8", timeout: 15_000,
-        env: { ...gitEnv, GIT_CONFIG_GLOBAL: globalConfig, GIT_ATTR_SOURCE: "HEAD",
-          BENCH_TIER: "defaults", BENCH_EDGE: "", BENCH_APPS: "corten,fastapi,express",
-          BENCH_BUILD_CPUS: cores, BENCH_BUILD_SCALE: "", BENCH_DOCKER_REBUILD_APPS: "", BUILD_TRACE: trace,
-          TAR_OPTIONS: "--exclude=item.html", BUILD_TAR_FAIL: failTar ? "1" : "" },
-      });
-    };
-    writeFileSync(join(root, "bench/fullstack/apps/fastapi/templates/untracked-note.txt"), "local notes\n");
-    writeFileSync(join(root, "bench/fullstack/apps/gin/untracked-tool-note.txt"), "local stage notes\n");
-    const first = run("fastapi");
-    assert.equal(first.status, 0, first.stderr);
-    assert.match(readFileSync(trace, "utf8"), /fastapi context: tracked=true untracked=false ignore=true/);
-    assert.equal(JSON.parse(readFileSync(result, "utf8")).fastapi.complete, true);
-    assert.equal(JSON.parse(readFileSync(result, "utf8")).fastapi.inputs.contextSource, "git-archive/v1");
-    const initial = readFileSync(result, "utf8");
-    const incompatible = (/** @type {ReturnType<typeof run>} */ r) => {
-      assert.equal(r.status, 1, r.stderr);
-      assert.match(r.stderr, /different build inputs; use a new round name/);
-      assert.doesNotMatch(readFileSync(trace, "utf8"), /\b(?:rmi|build|create|start)\b/);
-    };
-    incompatible(run("express", "2-5"));
-    assert.equal(readFileSync(result, "utf8"), initial);
-    const prior = JSON.parse(initial);
-    delete prior.fastapi.inputs.contextSource;
-    writeFileSync(result, JSON.stringify(prior));
-    incompatible(run("express"));
-    assert.equal(readFileSync(result, "utf8"), JSON.stringify(prior));
-    writeFileSync(result, initial);
-    const missingContext = run("drogon");
-    assert.equal(missingContext.status, 1, missingContext.stderr);
-    assert.match(missingContext.stderr, /Could not read the build checkout/);
-    assert.doesNotMatch(readFileSync(trace, "utf8"), /\b(?:rmi|build|create|start)\b/);
-    assert.equal(readFileSync(result, "utf8"), initial);
-    const extractFailure = run("express", "0-3", root, true);
-    assert.equal(extractFailure.status, 1, extractFailure.stderr);
-    assert.match(extractFailure.stderr, /Could not extract the committed build contexts/);
-    const extractTrace = readFileSync(trace, "utf8");
-    assert.doesNotMatch(extractTrace, /^(?:rmi|build|create|start)$/m);
-    const failedScratch = /^tar scratch: (.+)$/m.exec(extractTrace)?.[1];
-    assert.ok(failedScratch && !existsSync(failedScratch), "failed extraction must remove its scratch directory");
-    assert.equal(readFileSync(result, "utf8"), initial);
-    const staged = run("corten,gin");
-    assert.equal(staged.status, 0, staged.stderr);
-    assert.match(readFileSync(trace, "utf8"), /root context: true local git: false/);
-    assert.match(readFileSync(trace, "utf8"), /tools stage: Dockerfile=true untracked=false/);
-    writeFileSync(result, initial);
-    const compatible = run("express");
-    assert.equal(compatible.status, 0, compatible.stderr);
-    const together = readFileSync(result, "utf8");
-    assert.deepEqual(Object.keys(JSON.parse(together)), ["fastapi", "express"]);
-    git([...commit, "other checkout", "--allow-empty"]);
-    incompatible(run("fastapi"));
-    assert.equal(readFileSync(result, "utf8"), together);
-    const legacy = JSON.stringify({ fastapi: { complete: true } });
-    writeFileSync(result, legacy);
-    incompatible(run("express"));
-    assert.equal(readFileSync(result, "utf8"), legacy);
-    writeFileSync(result, "{");
-    const malformed = run("express");
-    assert.equal(malformed.status, 1, malformed.stderr);
-    assert.match(malformed.stderr, /saved build results cannot be read/);
-    assert.equal(readFileSync(result, "utf8"), "{");
-    const view = "bench/fullstack/apps/express/views/item.ejs";
-    const input = join(root, view);
-    const clean = readFileSync(input);
-    writeFileSync(input, Buffer.concat([clean, Buffer.from("\n")]));
-    const dirty = run("express");
-    assert.equal(dirty.status, 1, dirty.stderr);
-    assert.match(dirty.stderr, /checkout without tracked changes/);
-    assert.equal(readFileSync(trace, "utf8"), "");
-    // An extracted launcher tree need not contain Git metadata, even under another checkout.
-    for (const file of [...importClosure(source).map((f) => relative(checkout, f)), view,
-      "bench/fullstack/apps/fastapi/templates/item.html"]) {
-      const dest = join(extract, file);
-      mkdirSync(dirname(dest), { recursive: true });
-      copyFileSync(join(checkout, file), dest);
-    }
-    const archiveRun = run("express", "0-3", extract);
-    assert.equal(archiveRun.status, 0, archiveRun.stderr);
-    const archiveResult = join(extract, relative(root, result));
-    const unbound = readFileSync(archiveResult, "utf8");
-    assert.equal(JSON.parse(unbound).express.inputs.commit, null);
-    assert.equal(Object.hasOwn(JSON.parse(unbound).express.inputs, "contextSource"), false);
-    const unboundResume = run("fastapi", "0-3", extract);
-    assert.equal(unboundResume.status, 1, unboundResume.stderr);
-    assert.match(unboundResume.stderr, /no source identity/);
-    assert.equal(readFileSync(archiveResult, "utf8"), unbound);
-
-    const stamp = join(extract, "bench/fullstack/.build-source");
-    writeFileSync(archiveResult, "{}");
-    writeFileSync(stamp, "a".repeat(64) + "\n");
-    const firstApp = run("fastapi", "0-3", extract);
-    assert.equal(firstApp.status, 0, firstApp.stderr);
-    const nextApp = run("express", "0-3", extract);
-    assert.equal(nextApp.status, 0, nextApp.stderr);
-    const bound = readFileSync(archiveResult, "utf8");
-    assert.equal(JSON.parse(bound).express.inputs.uploadSha256, "a".repeat(64));
-    writeFileSync(stamp, "b".repeat(64) + "\n");
-    incompatible(run("express", "0-3", extract));
-    assert.equal(readFileSync(archiveResult, "utf8"), bound);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 const stepEvent = (/** @type {string} */ line) => {
   const [, step = "", what] = line.split(" ");
   return step === "boot" || step === "finished" || !what ? step : `${step} ${what}`;
@@ -2662,6 +2667,141 @@ test("an unattended run-all.mjs that starts again in the boot its count step sta
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("unattended builds cannot continue on an exit alone after the worker accepted custody", { skip: process.platform !== "linux" && "an unattended round runs on Linux only" }, () => {
+  const bench = resolve(import.meta.dirname, "..");
+  const root = mkdtempSync(join(tmpdir(), "run-all-build-ack-"));
+  try {
+    const checkout = join(root, "checkout"), copy = join(checkout, "bench");
+    for (const file of importClosure(join(import.meta.dirname, "run-all.mjs"))) {
+      const destination = join(copy, relative(bench, file));
+      mkdirSync(dirname(destination), { recursive: true });
+      copyFileSync(file, destination);
+    }
+    const here = join(copy, "fullstack"), trace = join(root, "trace");
+    writeFileSync(join(root, "docker"), "#!/bin/sh\nprintf 'docker %s\\n' \"$*\" >> \"$TRACE\"\n", { mode: 0o700 });
+    writeFileSync(join(here, "summarize.mjs"), 'console.log("finished test summary")');
+    writeFileSync(join(here, "build.mjs"), `
+import { appendFileSync } from "node:fs";
+import { acceptBuild } from "./build-custody.mjs";
+const [, , round, app] = process.argv;
+const finish = acceptBuild(${JSON.stringify(checkout)}, round, app);
+appendFileSync(process.env.TRACE, "accepted " + app + "\\n");
+if (process.env.CONFIRM === "yes") finish();
+process.exit(1);
+`);
+    const run = (round, confirm) => spawnSync(process.execPath, [join(here, "run-all.mjs"), round, "10", "build", "build", "--unattended"], {
+      cwd: here, encoding: "utf8", timeout: 20_000,
+      env: { PATH: `${root}:${dirname(process.execPath)}`, TRACE: trace, HOME: root, TMPDIR: root, CONFIRM: confirm,
+        BENCH_APP_CPUS: "1", BENCH_APPS: "corten,gin", BENCH_API_CONTAINER: "fixture-api" },
+    });
+    const clean = run("r2", "yes");
+    assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+    assert.match(clean.stdout, /finished test summary/);
+    assert.equal(readFileSync(trace, "utf8").split("\n").filter(line => line.startsWith("accepted ")).length, 2);
+    writeFileSync(trace, "");
+    const child = run("r1", "no");
+    assert.equal(child.status, 1, child.stdout + child.stderr);
+    assert.match(child.stdout, /build custody was not confirmed by the worker/);
+    assert.doesNotMatch(child.stdout, /finished test summary/);
+    const calls = readFileSync(trace, "utf8").trim().split("\n");
+    assert.equal(calls.filter(line => line.startsWith("accepted ")).length, 1);
+    assert.match(calls.at(-1) ?? "", /^accepted /, "no Docker reset or new build after unconfirmed custody");
+    assert.match(readFileSync(join(here, "results-r1.progress"), "utf8"), / failed\n$/);
+    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    assert.match(readdirSync(`${checkout}.fullstack-custody-${boot}`).join("\n"), /^build-[a-f0-9-]{36}\.used$/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an unattended build restart requires a changed boot and no unresolved direct build", { skip: process.platform !== "linux" && "an unattended round runs on Linux only" }, () => {
+  const bench = resolve(import.meta.dirname, "..");
+  const root = mkdtempSync(join(tmpdir(), "run-all-build-restart-"));
+  try {
+    const copy = join(root, "bench");
+    for (const file of importClosure(join(import.meta.dirname, "run-all.mjs"))) {
+      const destination = join(copy, relative(bench, file));
+      mkdirSync(dirname(destination), { recursive: true });
+      copyFileSync(file, destination);
+    }
+    const here = join(copy, "fullstack"), marker = join(root, "docker-calls");
+    writeFileSync(join(root, "docker"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DOCKER_CALLS\"\n", { mode: 0o700 });
+    writeFileSync(join(here, "summarize.mjs"), 'console.log("finished test summary")');
+    const rebuilt = join(root, "rebuilt");
+    writeFileSync(join(here, "build.mjs"), `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(rebuilt)}, "built again");`);
+    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    const other = boot === "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" ? "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee" : "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const progressFile = join(here, "results-r1.progress");
+    const pending = join(here, "results", "r1", PENDING_DIRECT_BUILD);
+    mkdirSync(dirname(pending), { recursive: true });
+    for (const [first, direct] of [[boot, false], [other, true], [other, false]]) {
+      if (direct) writeFileSync(pending, "");
+      const original = direct ? "t boot\nt start bui" : `t boot\nt start build ${first}\nt build corten\n`;
+      writeFileSync(progressFile, original);
+      const run = () => spawnSync(process.execPath, [join(here, "run-all.mjs"), "r1", "10", "build", "build", "--unattended"], {
+        cwd: here, encoding: "utf8", timeout: 20_000,
+        env: { PATH: `${root}:${dirname(process.execPath)}`, DOCKER_CALLS: marker, HOME: root, TMPDIR: root,
+          BENCH_APP_CPUS: "1", BENCH_APPS: "corten", BENCH_API_CONTAINER: "fixture-api" },
+      });
+      if (direct) {
+        const held = takeBuildCustody(root);
+        try {
+          const contender = run();
+          assert.equal(contender.status, 1, contender.stdout + contender.stderr);
+          assert.match(contender.stdout, /another Fullstack process holds custody/);
+          assert.ok(!existsSync(marker), "a second unattended round cannot reset Docker");
+          assert.equal(readFileSync(progressFile, "utf8"), original);
+        } finally { rmdirSync(held); }
+      }
+      const child = run();
+      const progress = readFileSync(progressFile, "utf8");
+      assert.ok(!existsSync(rebuilt), "the previously started app was not built again");
+      if (direct) {
+        assert.equal(child.status, 1, child.stdout + child.stderr);
+        assert.match(child.stdout, /build container custody is unresolved/);
+        assert.equal(progress, original, "custody refusal must not repair or append to a torn journal");
+        assert.ok(!existsSync(marker), "a known reboot of a journaled build does not settle a direct build");
+        assert.equal(readFileSync(pending, "utf8"), "");
+        const clearGuard = `${noPendingDirectBuild(join(here, "results"))}\nprintf cleared`;
+        const attempt = spawnSync("bash", ["-c", clearGuard], { encoding: "utf8" });
+        assert.equal(attempt.status, 4, attempt.stderr);
+        assert.equal(attempt.stdout, "");
+        rmSync(pending);
+        const stillTorn = run();
+        assert.equal(stillTorn.status, 1, stillTorn.stdout + stillTorn.stderr);
+        assert.match(stillTorn.stdout, /line cut short/);
+        assert.equal(readFileSync(progressFile, "utf8"), original);
+        const otherRound = join(here, "results", ".other", PENDING_DIRECT_BUILD);
+        mkdirSync(dirname(otherRound));
+        symlinkSync(join(root, "not-created"), otherRound);
+        const dangling = spawnSync("bash", ["-c", clearGuard], { encoding: "utf8" });
+        assert.equal(dangling.status, 4, dangling.stderr);
+        rmSync(otherRound);
+        const redirectedRound = join(here, "results", "redirected");
+        symlinkSync(join(root, "not-created"), redirectedRound);
+        const redirected = spawnSync("bash", ["-c", clearGuard], { encoding: "utf8" });
+        assert.equal(redirected.status, 4, redirected.stderr);
+        assert.equal(redirected.stdout, "");
+        rmSync(redirectedRound);
+      } else if (first === boot) {
+        assert.equal(child.status, 1, child.stdout + child.stderr);
+        assert.match(child.stdout, /stopped in its build step.*Docker build containers may still run/);
+        assert.ok(!existsSync(marker), "no Docker command was reached");
+        assert.match(progress, / failed\n$/);
+      } else {
+        assert.equal(child.status, 0, child.stdout + child.stderr);
+        assert.match(child.stdout, /finished test summary/);
+        assert.ok(existsSync(marker), "reset was reached after a known different boot");
+        assert.match(progress, / finished [a-f0-9]+\n$/);
+        assert.equal(progress.split("\n").filter((line) => line.endsWith(`start build ${boot}`)).length, 1);
+        const attempt = spawnSync("bash", ["-c", `${noPendingDirectBuild(join(here, "results"))}\nprintf cleared`], { encoding: "utf8" });
+        assert.equal(attempt.status, 0, attempt.stderr);
+        assert.equal(attempt.stdout, "cleared");
+      }
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 /** A child process as superviseCall reads it, with outputs that never close unless told to. */
@@ -3028,12 +3168,100 @@ test("an app whose config is fixed at build runs its own image in the matched ti
 test("run-all.mjs runs from one step through another, and the browser suite stops before the builds", () => {
   assert.deepEqual(stepsUntil(browserSuite.from, browserSuite.until).steps, ["browser"]);
   const droplet = readFileSync(new URL("./droplet.mjs", import.meta.url), "utf8");
-  assert.match(droplet, /browser: `[^`]*node run-all\.mjs \$\{round\} 10 \$\{browserSuite\.from\} \$\{browserSuite\.until\};/);
+  assert.match(droplet, /browser: standaloneBrowserCommand\("\/bench", round\)/);
+  assert.match(standaloneBrowserCommand("/bench", "r1"), /node run-all\.mjs 'r1' 10 browser browser && /);
   assert.deepEqual(stepsUntil("browser", "browser"), { steps: ["browser"], error: null });
   assert.deepEqual(stepsUntil("cold-start", steps.at(-1) ?? "").steps, steps);
   assert.deepEqual(stepsUntil("count", "conform").steps, ["count", "conform"]);
   assert.match(stepsUntil("build", "browser").error ?? "", /until \(browser\) comes before from \(build\)/);
   assert.match(stepsUntil("browser", "nope").error ?? "", /must each be one of/);
+});
+
+test("standalone Browser stops at a refused first phase and takes fresh build custody for its second phase", {
+  skip: process.platform !== "linux" && "the standalone droplet uses Linux boot custody",
+}, () => {
+  const checkout = mkdtempSync(join(tmpdir(), "standalone-browser-custody-"));
+  const lock = takeBuildCustody(checkout);
+  const root = join(checkout, "bench/fullstack");
+  const marker = join(root, "results/prior", PENDING_DIRECT_BUILD);
+  const trace = join(checkout, "calls");
+  try {
+    rmdirSync(lock);
+    for (const dir of [dirname(marker), join(checkout, "bench/browser")]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    writeFileSync(join(checkout, "cargo"), "#!/bin/bash\nexit 99\n", { mode: 0o700 });
+    writeFileSync(join(checkout, "first-phase.mjs"), `
+      const { runSteps } = await import(${JSON.stringify(new URL("./round.mjs", import.meta.url).href)});
+      try {
+        await runSteps(["browser"], [["browser", 1, "browser.mjs"]], {
+          call: async (_, [file]) => file === "browser.mjs"
+            ? { code: +process.env.FIRST_EXIT || null, stopped: process.env.FIRST_STOP || null }
+            : { code: 0, stopped: null },
+          progress: () => {}, skip: () => {}, reset: () => {}, build: async () => {},
+          open: async () => null, close: () => {}, strictBrowser: true, linux: true,
+          clock: () => 0, summary: ["summarize.mjs"], done: () => {},
+        });
+      } catch (e) {
+        console.error(e.message);
+        process.exitCode = 1;
+      }
+    `);
+    writeFileSync(join(checkout, "node"), `#!/bin/bash
+if [ "$PWD" = "$FIXTURE_ROOT" ]; then
+  printf 'first: %s\\n' "$*" >>"$FIXTURE_TRACE"
+  if [ -n "$FIRST_EXIT$FIRST_STOP" ]; then exec "$REAL_NODE" "$HOME/first-phase.mjs"; fi
+  if [ -n "$TAKE_AFTER_FIRST" ]; then mkdir -- "$FIXTURE_LOCK"; fi
+  if [ -n "$MARK_AFTER_FIRST" ]; then printf pending >"$FIXTURE_MARKER"; fi
+else
+  [ -d "$FIXTURE_LOCK" ] || exit 91
+  printf 'second: %s\\n' "$*" >>"$FIXTURE_TRACE"
+fi
+`, { mode: 0o700 });
+    const run = (/** @type {Record<string,string>} */ extras) => {
+      writeFileSync(trace, "");
+      return spawnSync("/bin/bash", ["-c", standaloneBrowserCommand(checkout, "r7")], {
+        cwd: root, env: { HOME: checkout, PATH: `${checkout}:/usr/bin:/bin`, FIXTURE_ROOT: root, FIXTURE_LOCK: lock,
+          FIXTURE_MARKER: marker, FIXTURE_TRACE: trace, REAL_NODE: process.execPath, ...extras }, encoding: "utf8", timeout: 5_000,
+      });
+    };
+    const first = "first: run-all.mjs r7 10 browser browser\n";
+    const failed = run({ FIRST_EXIT: "23" });
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.match(failed.stderr, /browser.mjs exited with 23/);
+    assert.equal(readFileSync(trace, "utf8"), first);
+    const stopped = run({ FIRST_STOP: "fixture browser deadline" });
+    assert.equal(stopped.status, 1, stopped.stderr);
+    assert.match(stopped.stderr, /fixture browser deadline/);
+    assert.equal(readFileSync(trace, "utf8"), first);
+    const busy = run({ TAKE_AFTER_FIRST: "1" });
+    assert.equal(busy.status, 4, busy.stderr);
+    assert.match(busy.stderr, /another Fullstack process holds custody/);
+    assert.equal(readFileSync(trace, "utf8"), first);
+    assert.ok(existsSync(lock), "do not release the other runner's lock");
+    rmdirSync(lock);
+    const unresolved = run({ MARK_AFTER_FIRST: "1" });
+    assert.equal(unresolved.status, 4, unresolved.stderr);
+    assert.match(unresolved.stderr, /build container custody is unresolved/);
+    assert.equal(readFileSync(trace, "utf8"), first);
+    assert.equal(readFileSync(marker, "utf8"), "pending");
+    assert.equal(existsSync(lock), false, "release only custody taken by this phase");
+    rmSync(marker);
+    const positive = run({});
+    assert.equal(positive.status, 0, positive.stderr);
+    assert.equal(readFileSync(trace, "utf8"), first + "second: run-all.mjs r7\n");
+    assert.equal(existsSync(lock), false);
+    mkdirSync(join(checkout, ".cargo"));
+    mkdirSync(join(checkout, "rust-bin"));
+    renameSync(join(checkout, "cargo"), join(checkout, "rust-bin/cargo"));
+    writeFileSync(join(checkout, ".cargo/env"), 'export PATH="$HOME/rust-bin:/usr/bin:/bin:$PATH"\n');
+    const fromRustup = run({ PATH: checkout });
+    assert.equal(fromRustup.status, 0, fromRustup.stderr);
+    assert.equal(readFileSync(trace, "utf8"), first + "second: run-all.mjs r7\n");
+  } finally {
+    if (existsSync(lock)) rmdirSync(lock);
+    rmSync(checkout, { recursive: true, force: true });
+  }
 });
 
 test("a round that serves items refuses a missing, empty or itemless fixture, and the live suite needs none", () => {
