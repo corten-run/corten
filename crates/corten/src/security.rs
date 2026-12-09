@@ -1492,14 +1492,7 @@ impl Applied {
     /// does differently for who asked to an answer this takes. Returns whether it did; `res` is
     /// untouched when not.
     #[inline]
-    pub(crate) fn ready(
-        &self,
-        res: &mut Response,
-        lines: &Lines,
-        nonce: Option<&NonceSlot>,
-        csp: &Csp,
-        caller: bool,
-    ) -> bool {
+    pub(crate) fn ready(&self, res: &mut Response, lines: &Lines, nonce: Option<&NonceSlot>, csp: &Csp, caller: bool) -> bool {
         // A page brings more than its type: it is told apart here, without a call.
         res.headers().len() <= 1 && self.give(res, lines, nonce, csp, caller)
     }
