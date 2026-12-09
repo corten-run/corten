@@ -1486,6 +1486,9 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.equal(target(), "other-controller");
     });
     const browserProducts = { fullstack: ["browser.json"], browser: ["ops.json", "ssr.json", "dashboard.json", "summary.json"] };
+    const writeBrowserProducts = (/** @type {string} */ dir, /** @type {keyof typeof browserProducts} */ half) => {
+      for (const name of browserProducts[half]) writeFileSync(join(dir, name), "{}\n");
+    };
     const prepareSuiteCollection = (/** @type {"live" | "harden" | "browser"} */ suite) => {
       const { argv, options } = prepare({ collect: true, fast: true, log: suite === "browser" ? "browser suite done\n" : done });
       argv.push("--suite", suite);
@@ -1503,7 +1506,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
         writeFileSync(join(dir, "results-r1.log"), suite === "browser" ? "browser suite done\n" : done);
         writeFileSync(join(result, "marker.txt"), app);
         if (suite === "browser" && (app === "fullstack" || app === "browser")) {
-          for (const name of browserProducts[app]) writeFileSync(join(result, name), "{}\n");
+          writeBrowserProducts(result, app);
         }
         if (suite === "harden") writeFileSync(join(result, "hardening.json"), "{}\n");
       }
@@ -1586,7 +1589,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       });
     }
     for (const invalid of ["empty", "symlink"]) {
-      await t.test(`an ${invalid} Browser producer file authorizes neither publish nor delete`, () => {
+      await t.test(`a Browser producer file that is ${invalid === "empty" ? "empty" : "a symlink"} authorizes neither publish nor delete`, () => {
         const { argv, options, outputs } = prepareSuiteCollection("browser");
         const file = join(remote, "bench", "bench", "browser", "results", "r1", "ops.json");
         if (invalid === "empty") writeFileSync(file, "");
@@ -1846,8 +1849,10 @@ syncBuiltinESMExports();`;
       writeFileSync(join(suiteDir, "summary.json"), '{"sentinel":123456}');
       writeFileSync(join(suiteDir, "hardening.json"), "{}");
       if (suite === "browser") {
+        writeBrowserProducts(suiteDir, "fullstack");
         const browser = join(remote, "bench", "bench", "browser", "results", "r1");
         mkdirSync(browser, { recursive: true });
+        writeBrowserProducts(browser, "browser");
         writeFileSync(join(browser, "separate.txt"), "browser results");
       }
       Object.assign(options.env, { FAKE_READY_RESULT: ready, FAKE_RESULT: local, FAKE_DOCTL_LIST: `4242 corten-bench-${suite}-r1 203.0.113.9` });
