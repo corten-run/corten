@@ -3890,12 +3890,12 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         let (features, expected) = if cfg!(feature = "compress") {
             (
                 "with `compress` (as `--all-features` builds it, and CI)",
-                (255_982, 1_836, [232, 8, 59, 300, 0, 26, 0, 3, 960, 0, 248], 30, 1, 0),
+                (255_977, 1_841, [232, 8, 59, 300, 0, 26, 0, 3, 960, 0, 253], 30, 1, 0),
             )
         } else {
             (
                 "without `compress` (as the default features build it)",
-                (256_013, 1_805, [232, 8, 59, 269, 0, 26, 0, 3, 960, 0, 248], 35, 1, 0),
+                (256_008, 1_810, [232, 8, 59, 269, 0, 26, 0, 3, 960, 0, 253], 35, 1, 0),
             )
         };
         let limit_or_grammar = all.listed

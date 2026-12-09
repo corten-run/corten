@@ -11884,6 +11884,10 @@ rules something out.
     The [earlier branch record](https://github.com/corten-run/corten/commit/5660c66f22256bf82dbececa3f876fb27dfd8763)
     counted 248 of these differences in each 257,818-stream Linux release run, with no failures.
     Those totals are evidence for that tree, not for the later response-header joining changes.
+    With the known-EOF rule, local Linux debug runs of the same seed and stream count, with
+    and without `compress`, each counted 253 such differences and no failures. The five
+    additional cases all end with a cut fixed-length upload. These are wire checks, not cost
+    measurements or substitutes for the hosted release builds.
 
     The [hosted checks](../CONTRIBUTING.md#checks) run the long gate at seed 20261124 for both
     feature sets and at nine more seeds of 30,000 streams. A verdict applies to the exact
