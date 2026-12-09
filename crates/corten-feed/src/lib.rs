@@ -273,11 +273,7 @@ impl<T: Row> Feed<T> {
         let seq = state.seq.checked_add(1).expect("feed cursor exhausted; start a new generation");
         let mut tx = Tx {
             rows: &mut state.rows,
-            touched: Touched {
-                snapshot: &mut state.snapshot,
-                ids: state.write_keys.insert(Vec::new()),
-                seen: HashSet::new(),
-            },
+            touched: Touched { snapshot: &mut state.snapshot, ids: state.write_keys.insert(Vec::new()), seen: HashSet::new() },
         };
         let out = f(&mut tx);
         let Tx { rows, touched } = tx;
