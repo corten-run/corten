@@ -1,0 +1,1 @@
+- A private API answer served by Corten's own HTTP/1.1 connection writes its scope's security headers from bytes compiled at startup; the headers clients receive are unchanged, and middleware and public routers still see every header ([#3013 Write compiled security fields directly for private buffered API answers](https://github.com/corten-run/corten/pull/3013)).
