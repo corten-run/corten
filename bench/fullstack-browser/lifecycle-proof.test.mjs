@@ -53,6 +53,14 @@ function uncoveredTargetDiagnostic(journal) {
   return [...rows.values()];
 }
 
+function assertHomeReplay(saved, live, replay, expected) {
+  const { platformLifecycle: journal, cleanup, harnessClosedLifecycle } = saved;
+  assert.deepEqual({ live: live.outcome, saved: replay.outcome }, { live: expected, saved: expected },
+    JSON.stringify({ reason: replay.reason, seal: journal.boundaries.endedAt, started: cleanup.closeStartedAt,
+      completed: cleanup.closeCompletedAt, failures: harnessClosedLifecycle.observationFailures.map(({ phase, at }) => ({ phase, at })),
+      uncoveredTargets: replay.reason?.includes("uncovered-native-target-type") ? uncoveredTargetDiagnostic(journal) : undefined }));
+}
+
 test("uncovered target diagnostic reports bounded classes without reflecting journal strings", () => {
   const page = { target: "privatePage", context: "privateContext", type: "page", scheme: "about:" };
   const omnibox = { target: "privateOmnibox", context: page.context, type: "browser_ui", scheme: "chrome:", path: null,
@@ -76,18 +84,32 @@ test("uncovered target diagnostic reports bounded classes without reflecting jou
       created({ ...target, type: "webview", context: page.context }, 13),
     ],
   };
-  assert.deepEqual(replayWorkerAbsence(journal).blocked, ["uncovered-native-target-type"]);
-  assert.deepEqual(uncoveredTargetDiagnostic(journal), [
+  const { blocked } = replayWorkerAbsence(journal);
+  assert.deepEqual(blocked, ["uncovered-native-target-type"]);
+  function failureDetails(reason) {
+    const saved = { platformLifecycle: journal, cleanup: { closeStartedAt: 12, closeCompletedAt: 14 },
+      harnessClosedLifecycle: { observationFailures: [] } };
+    let detail;
+    assert.throws(() => assertHomeReplay(saved, { outcome: "proved" }, { outcome: "unknown", reason }, "proved"), (error) => {
+      assert.equal(error.code, "ERR_ASSERTION");
+      assert.doesNotMatch(error.message, /private|example\.invalid/);
+      detail = JSON.parse(error.message.split("\n", 1)[0]);
+      return true;
+    });
+    return detail;
+  }
+  const reason = `JS replacement worker/long-lived peer absence unproved: ${blocked.join("; ")}`;
+  assert.deepEqual(failureDetails(reason).uncoveredTargets, [
     { observation: "created", phase: "application", type: "unrecognized", scheme: "unrecognized", scope: "app-opener" },
     { observation: "changed", phase: "application", type: "unrecognized", scheme: "unrecognized", scope: "app-opener" },
     { observation: "terminal", phase: "terminal", type: "unrecognized", scheme: "unrecognized", scope: "app-opener" },
   ]);
+  assert.ok(!Object.hasOwn(failureDetails("JS replacement native observation is unbounded"), "uncoveredTargets"));
   journal.events.splice(-2, 0, ...["chrome:", "chrome-untrusted:", "about:", "http:", "https:", "data:", "blob:", "devtools:"]
     .map((scheme) => created({ ...target, type: "browser_ui", scheme, context: null }, 9)));
-  const bounded = uncoveredTargetDiagnostic(journal);
+  const bounded = failureDetails(reason).uncoveredTargets;
   assert.equal(bounded.length, 8);
   assert.deepEqual(bounded[2], { observation: "created", phase: "application", type: "browser_ui", scheme: "chrome:", scope: "contextless" });
-  assert.doesNotMatch(JSON.stringify(bounded), /private|example\.invalid/);
 });
 
 test("context closure records both clocks at the same boundaries", async (t) => {
@@ -519,10 +541,7 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
         if (lateReceipt === "Network.requestWillBeSent") assert.equal(receipt.redirectStatus, 302);
         assert.equal(replayJSReplacement({ ...saved, harnessClosedLifecycle: undefined }, profile, settings).outcome, "unknown");
       }
-      assert.deepEqual({ live: evidence.jsDocumentNavigationProof.outcome, saved: replay.outcome }, { live: expected, saved: expected },
-        JSON.stringify({ reason: replay.reason, seal: j.boundaries.endedAt, started: saved.cleanup.closeStartedAt,
-          completed: saved.cleanup.closeCompletedAt, failures: saved.harnessClosedLifecycle.observationFailures.map(({ phase, at }) => ({ phase, at })),
-          uncoveredTargets: replay.reason?.includes("uncovered-native-target-type") ? uncoveredTargetDiagnostic(j) : undefined }));
+      assertHomeReplay(saved, evidence.jsDocumentNavigationProof, replay, expected);
       assert.equal(reconcileNativeNetwork(saved, false).outcome, expected === "unknown" ? "unknown" : "reconciled");
       if (old) assert.match(replay.reason, /Native-only icon attempt lacks an in-window/);
       else if (lateLandingIcon && lateReceipt) assert.match(replay.reason, /Post-seal network receipt contradicts a pre-wire icon attempt/);
