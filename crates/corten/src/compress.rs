@@ -275,15 +275,17 @@ mod small_brotli {
                 heap,
                 heap,
             );
-            // The encoder writes a whole fast block in place with this much room. It may still
-            // allocate its own storage if a future version needs more.
-            let len = 2 * data.len().next_power_of_two() + 503;
-            if s.output.len() < len {
-                s.output.reserve_exact(len - s.output.len());
-                s.output.resize(len, 0);
+            // The fast encoder writes a whole block in place when it is offered `2 * block + 503`
+            // bytes (`max_out_size` in brotli's `encode.rs`), and allocates its own storage
+            // otherwise. The kept buffer grows in powers of two so mixed sizes settle quickly.
+            let len = 2 * data.len() + 503;
+            let room = 2 * data.len().next_power_of_two() + 503;
+            if s.output.len() < room {
+                s.output.reserve_exact(room - s.output.len());
+                s.output.resize(room, 0);
             }
-            // Zeroed, as the stock path's fresh block is, so no byte of an earlier answer can
-            // reach this one whatever the encoder reads.
+            // Only the bytes offered to the encoder, each zeroed as the stock path's fresh block
+            // is, so no byte of an earlier answer can reach this one whatever the encoder reads.
             let block = &mut s.output[..len];
             block.fill(0);
             let buffer = AllocatedStackMemory { mem: block };
