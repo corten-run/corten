@@ -213,7 +213,7 @@ export const recipes = {
   astro: node("src/pages/items/[id].astro"),
   nuxt: node("app/pages/items/[id].vue"),
   aspnet: {
-    tools: "mcr.microsoft.com/dotnet/sdk:11.0.100",
+    tools: "mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d",
     context: "",
     workdir: "/src",
     add: htmx("wwwroot/htmx.min.js"),
