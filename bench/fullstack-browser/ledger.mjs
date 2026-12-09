@@ -83,8 +83,9 @@ function bindLivewireHome(evidence, network, route, maxCleanupMs) {
     && c.before.document?.path === before.path && scope(c.after, doc) && c.after.document?.path === "/"
     && scope(checkpoint, doc) && checkpoint.observer === doc.observer && checkpoint.document?.path === "/"
     && ordered(last.resources.at, before.observedAt, before.identityObservation.finishedAt, c.before.at, click,
-      request.dispatch.receivedAt, request.terminal.receivedAt, request.body?.receivedAt, c.after.at, checkpoint.at,
+      request.dispatch.receivedAt, request.terminal.receivedAt, c.after.at, checkpoint.at,
       doc.observedAt, doc.identityObservation.finishedAt, j.boundaries.terminalStartedAt)
+    && ordered(request.terminal.receivedAt, request.body?.receivedAt, doc.observedAt)
     && checkpoint.at - click <= maxCleanupMs && clock?.startedAfter(request, click)
     && clock.observedAfterNativeStart(request.terminal),
   "Livewire Home response does not bind to the header link and retained document checkpoint");
@@ -111,10 +112,14 @@ function bindLivewireHome(evidence, network, route, maxCleanupMs) {
     && pages[0].context === target.context && pages[0].type === "page"
     && pages[0].scheme === "http:" && pages[0].path === "/" && pages[0].urlSha256 === documentSha256
     && contexts.length === 1 && contexts[0].uniqueId === uniqueId && contexts[0].context === binding?.context
-    && !j.events.some((r) => r.receivedAt >= finishedAt && (
+    && !j.events.some((r) => r.receivedAt >= c.after.at && (
       r.event === "Target.targetInfoChanged" && r.target === doc.frame && r.urlSha256 !== documentSha256
+      || r.event === "Page.navigatedWithinDocument" && r.frame === doc.frame && (r.loader !== doc.loader || r.urlSha256 !== documentSha256)
       || r.event === "Target.targetDestroyed" && r.target === doc.frame
-      || ["Page.frameNavigated", "Page.frameDetached"].includes(r.event) && r.frame === doc.frame)),
+      || ["Page.frameNavigated", "Page.frameDetached"].includes(r.event) && r.frame === doc.frame
+      || r.event === "Runtime.executionContextsCleared"
+      || r.event === "Runtime.executionContextDestroyed" && (r.context === binding.context || r.uniqueId === uniqueId)
+      || r.event === "Runtime.executionContextCreated" && (r.context === binding.context || r.default === true && r.frame === doc.frame))),
   "Exact Livewire Home did not remain the live document through the seal");
 }
 
@@ -123,10 +128,11 @@ function bindSameDocumentReads(evidence, network, maxCleanupMs) {
   const j = evidence.platformLifecycle;
   const hotwire = evidence.architecture === "hotwire" && evidence.environment?.js === true;
   need(!hotwire || j.contextConfiguration?.hotwireHome === true, "Hotwire JS context lacks Home observation");
+  const livewire = evidence.architecture === "livewire" && evidence.environment?.js === true;
+  need(!livewire || j.contextConfiguration?.livewireHome === true, "Livewire JS context lacks Home observation");
   const cleanup = evidence.nativeCleanup;
   if (j.contextConfiguration?.livewireHome === true) {
-    need(evidence.architecture === "livewire" && evidence.environment?.js === true && j.contextConfiguration.javaScriptEnabled === true,
-      "Livewire Home requires a Livewire JS context");
+    need(livewire && j.contextConfiguration.javaScriptEnabled === true, "Livewire Home requires a Livewire JS context");
     if (cleanup?.livewireHomeResources !== undefined || cleanup?.before?.realm && cleanup.before.realm === cleanup.after?.realm) {
       const [route] = network.routeReads;
       need(network.routeReads.length === 1 && route.livewireHome === true, "Livewire cleanup lacks exactly one observed Home route");

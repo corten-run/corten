@@ -368,7 +368,8 @@ export class PlatformLifecycle {
     });
     const astroHistory = this.contextConfiguration.astroHistory === true;
     if (this.contextConfiguration.leptosHome || this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true || astroHistory
-      || this.contextConfiguration.nuxtDocumentResources === true || this.contextConfiguration.nextDocumentResources === true)
+      || this.contextConfiguration.nuxtDocumentResources === true || this.contextConfiguration.nextDocumentResources === true
+      || this.contextConfiguration.livewireHome === true)
       cdp.on("Page.navigatedWithinDocument", ({ frameId, navigationType, url }) => {
       const destination = URL.parse(url), loader = this.frames.get(frameId)?.loader;
       if (frameId !== this.target?.target) return;

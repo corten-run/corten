@@ -363,7 +363,9 @@ test("Livewire Home binds the final HTML Fetch and the pre-wire icon without a h
     ["different default context", (_, j) => { j.documents.at(-1).identityObservation.uniqueId = "different"; }],
     ["wrong loopback Home", (_, j) => { j.documents.at(-1).identityObservation.loopbackPort++; }],
     ["wrong checkpoint observer", (e) => { e.nativeCleanup.livewireHomeResources.observer = "different"; }],
-    ["checkpoint predates Fetch body", (e) => { e.nativeCleanup.livewireHomeResources.at = 311; }],
+    ["checkpoint predates icon cancellation", (e) => { e.nativeCleanup.livewireHomeResources.at = 311; }],
+    ["first checkpoint predates Fetch completion", (e) => { e.nativeCleanup.after.at = 308.5; }],
+    ["body follows the parser read", (_, j) => { requestEvents(j, "request-3").find((r) => r.event === "native-response-body").receivedAt = 319; }],
     ["dispatch receipt is late but native request predates click", (e) => { e.nativeCleanup.navigation.at = 301; }],
     ["native cancellation after checkpoint", (_, j) => { j.events.find((r) => r.event === "Network.loadingFailed").receivedAt = 318; }],
     ["cleanup body differs from the final ledger", (e) => { e.nativeCleanup.requests[0].bodySha256 = hash("different"); }],
@@ -412,8 +414,33 @@ test("Livewire Home refuses fresh Fetch and WebSocket observations after the sea
   });
 });
 
+test("Livewire Home accepts a bounded body read after the first cleanup checkpoint", () => {
+  const { evidence, journal, c } = livewireFixture();
+  const rows = requestEvents(journal, "request-3");
+  const body = rows.find((r) => r.event === "native-response-body");
+  body.receivedAt = 316;
+  const loaded = rows.find((r) => r.event === "Network.loadingFinished");
+  assert.ok(loaded.receivedAt < c.after.at && c.after.at < body.receivedAt && body.receivedAt < c.livewireHomeResources.at);
+  journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+  evidence.harnessClosedLifecycle.events = structuredClone(journal.events);
+  const result = reconcileNativeNetwork(evidence, false);
+  assert.equal(result.outcome, "reconciled", result.reasons.join("; "));
+});
+
+test("Livewire JS cannot omit its Home mode and closure check", () => {
+  const { evidence, journal, c, doc, dispatch } = livewireFixture();
+  delete journal.contextConfiguration.livewireHome;
+  delete c.livewireHomeResources;
+  journal.documents.pop();
+  journal.events = journal.events.filter((r) => r.request !== dispatch.request);
+  evidence.harnessClosedLifecycle.events = [...structuredClone(journal.events), { event: "Network.webSocketCreated", request: "late", receivedAt: 802 }];
+  assert.equal(doc.path, "/");
+  assert.deepEqual(reconcileNativeNetwork(evidence, false).reasons, ["Livewire JS context lacks Home observation"]);
+});
+
 test("Livewire Home refuses a network-free URL change after the parser checkpoint", async (t) => {
-  for (const variant of ["different terminal URL", "detour followed by a return", "missing terminal URL hash", "different default context"]) {
+  for (const variant of ["different terminal URL", "target detour followed by a return", "history detour followed by a return",
+    "missing terminal URL hash", "different default context", "destroyed context", "cleared contexts", "reused context ID"]) {
     await t.test(variant, () => {
       const { evidence, journal, inventory, loopback, doc } = livewireFixture();
       const home = inventory.targets[0], changed = { ...home, urlSha256: hash(loopback + "/?after-cleanup=1") };
@@ -421,9 +448,18 @@ test("Livewire Home refuses a network-free URL change after the parser checkpoin
       if (variant === "different terminal URL") inventory.targets[0] = changed;
       if (variant === "missing terminal URL hash") delete home.urlSha256;
       if (variant === "different default context") inventory.observedContexts[0].uniqueId = "different";
-      if (variant === "detour followed by a return")
+      if (variant === "target detour followed by a return")
         journal.events.push({ event: "Target.targetInfoChanged", ...changed, receivedAt: 600 },
           { event: "Target.targetInfoChanged", ...home, receivedAt: 650 });
+      if (variant === "history detour followed by a return")
+        journal.events.push({ event: "Page.navigatedWithinDocument", frame: doc.frame, loader: doc.loader,
+          navigationType: "historyApi", path: null, urlSha256: null, receivedAt: 600 },
+        { event: "Page.navigatedWithinDocument", frame: doc.frame, loader: doc.loader,
+          navigationType: "historyApi", path: "/", urlSha256: home.urlSha256, receivedAt: 650 });
+      const { context, uniqueId, frame } = inventory.observedContexts[0];
+      if (variant === "destroyed context") journal.events.push({ event: "Runtime.executionContextDestroyed", context, uniqueId, receivedAt: 600 });
+      if (variant === "cleared contexts") journal.events.push({ event: "Runtime.executionContextsCleared", contexts: [{ context, uniqueId }], receivedAt: 600 });
+      if (variant === "reused context ID") journal.events.push({ event: "Runtime.executionContextCreated", context, uniqueId: "other", frame, default: true, receivedAt: 600 });
       journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
       evidence.harnessClosedLifecycle.events = structuredClone(journal.events);
       assert.equal(doc.path, inventory.targets[0].path);
@@ -439,13 +475,17 @@ test("Livewire terminal inventory hashes the raw URL of the owned page only", as
   for (const config of [{ livewireHome: true }, {}]) {
     const targets = new EventEmitter();
     targets.send = async () => ({ targetInfos: [owned, other] });
-    const lifecycle = new PlatformLifecycle(new EventEmitter(), targets, config);
+    const cdp = new EventEmitter();
+    const lifecycle = new PlatformLifecycle(cdp, targets, config);
     lifecycle.target = { target: owned.targetId };
     lifecycle.discovery = true;
     await lifecycle.inventory("initial");
     targets.emit("Target.targetInfoChanged", { targetInfo: owned });
     targets.emit("Target.targetInfoChanged", { targetInfo: other });
     await lifecycle.inventory("terminal");
+    cdp.emit("Page.navigatedWithinDocument", { frameId: owned.targetId, navigationType: "historyApi", url: rawURL });
+    cdp.emit("Page.navigatedWithinDocument", { frameId: owned.targetId, navigationType: "historyApi", url: "http://127.0.0.1:8080/" });
+    cdp.emit("Page.navigatedWithinDocument", { frameId: other.targetId, navigationType: "historyApi", url: rawURL });
     const [initial, changed, otherChanged, terminal] = lifecycle.events;
     const expected = config.livewireHome ? hash(rawURL) : undefined;
     assert.equal(initial.targets[0].urlSha256, undefined);
@@ -454,6 +494,8 @@ test("Livewire terminal inventory hashes the raw URL of the owned page only", as
     assert.equal(terminal.targets[0].urlSha256, expected);
     assert.equal(terminal.targets[1].urlSha256, undefined);
     assert.equal(terminal.targets[0].path, "/");
+    const history = lifecycle.events.slice(4);
+    assert.deepEqual(history.map((r) => r.urlSha256), config.livewireHome ? [null, hash("http://127.0.0.1:8080/")] : []);
     assert.ok(!JSON.stringify(lifecycle.events).includes(rawURL));
   }
 });
