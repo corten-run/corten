@@ -3253,23 +3253,20 @@ fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
             Ok(Err(_)) => return StatusCode::BAD_GATEWAY.into_response(),
             Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
         };
-        let on = corten::upgrade::on(&mut req);
-        tokio::spawn(async move {
-            if let Ok(mut stream) = on.await {
-                tokio::select! {
-                    _ = copy_bidirectional(&mut stream, &mut peer) => {},
-                    _ = corten::draining() => {},
-                }
+        corten::upgrade::tunnel(&mut req, move |mut stream, signal| async move {
+            tokio::select! {
+                _ = copy_bidirectional(&mut stream, &mut peer) => {},
+                _ = signal.aborted() => {},
             }
-        });
-        StatusCode::OK.into_response()
+        }).into_response()
     })
 }
 ```
 
-Take the future in the handler and await it **after returning** the answer. Once the endpoint has
-admitted the request, the final status decides: if app middleware replaces a handler refusal
-with `2xx`, the tunnel commits. Corten never answers CONNECT in the browser runtime's modes,
+Return the response from `upgrade::tunnel`. The connection starts the callback after it sends
+the final `2xx` carrying this request's acceptance. Middleware can edit the response, but a
+refusal or a fresh response that loses the acceptance does not start the callback. Corten never
+answers CONNECT in the browser runtime's modes,
 regardless of `corten` or `Accept`, even if middleware changes the method before the tunnel
 handler runs. Sign-in and handler redirects send an HTTP redirect with
 `Location`, never `204` with `corten-location`.
@@ -3280,14 +3277,15 @@ without processing further requests on that connection (RFC 9931, section 8). Co
 connection flushes the refusal before closing. On hyper's connection a refused request with
 unread content may close before all or any of the response is sent if the writer stalls
 ([design Limit 13](../design.md#limit-protocol-switch)). Only an admitted authority-form request can open a tunnel. A `2xx` without admission
-or any `101` to `CONNECT` becomes a closing `501`. Use `corten::upgrade::on` on either connection;
+or without the registered callback's acceptance, or any `101` to `CONNECT`, becomes a closing
+`501`. Use `corten::upgrade::tunnel` on either connection;
 Corten does not expose hyper's unchecked upgrade handle for CONNECT.
 
 A tunnel holds a connection permit until its stream is dropped, even when idle. The HTTP header
 timeout and handler deadline no longer bound it; the send timeout still bounds a blocked write.
 Production handlers should cap concurrent tunnels and end inactive ones with an application idle
-timeout. Select `corten::draining()` in the tunnel task for process shutdown; a request's `Signal`
-serves request work, and a protocol-switch callback already receives its own shutdown signal.
+timeout. Select the callback's `Signal` for process shutdown, as on a protocol switch. This is
+not the request's signal: the callback's signal does not abort when the HTTP response is sent.
 The access event records the wire status and zero HTTP content bytes on success. Record the
 destination in the handler if needed; the access event's path field is empty for authority-form.
 

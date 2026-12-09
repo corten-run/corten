@@ -12512,9 +12512,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     the request's upgrade handle withholds the socket from the app but does not cancel that
     pending upgrade in hyper. For a replaced `CONNECT` or invalid `101`, the access event records
     the wire status if access logging is enabled; otherwise a `corten::h1` warning gives both
-    statuses. `corten::upgrade::on` works on either connection. Hyper's unchecked upgrade
+    statuses. `corten::upgrade::tunnel` works on either connection. A registered callback starts
+    only when the final success carries the helper's acceptance for that exact wire request;
+    losing it turns a success into a closing 501. Hyper's unchecked upgrade
     handle is not exposed for CONNECT: hyper can fulfill it even on a closing refusal. The app bounds idle
-    tunnel work and uses `corten::draining()` to end it at process shutdown.
+    tunnel work and uses the same shutdown `Signal` as a protocol switch.
 14. <a id="limit-http1"></a>Connections are HTTP/1.1. An app with live streams needs an HTTP/2
     proxy or CDN even when it ends TLS itself. The connection bounds, measured tradeoff and
     reopening criteria are in [Choice 25](#choice-axum-router), protocol step 2; configuration

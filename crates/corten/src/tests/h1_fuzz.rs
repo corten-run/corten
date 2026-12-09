@@ -7471,14 +7471,16 @@ async fn both_connections_tunnel_at_the_same_byte_and_close_a_refusal() {
             if !req.headers().contains_key("proxy-authorization") {
                 return (StatusCode::PROXY_AUTHENTICATION_REQUIRED, "credentials needed").into_response();
             }
-            let on = crate::upgrade::on(&mut req);
-            tokio::spawn(async move {
-                let mut io = on.await.unwrap();
+            let mut res = crate::upgrade::tunnel(&mut req, |mut io, _| async move {
                 let mut buf = vec![0; EARLY.len() + 1];
                 io.read_exact(&mut buf).await.unwrap();
                 io.write_all(&buf).await.unwrap();
-            });
-            (StatusCode::OK, [(header::CONTENT_LENGTH, "7"), (header::TRANSFER_ENCODING, "chunked")], "ignored").into_response()
+            })
+            .unwrap();
+            res.headers_mut().insert(header::CONTENT_LENGTH, http::HeaderValue::from_static("7"));
+            res.headers_mut().insert(header::TRANSFER_ENCODING, http::HeaderValue::from_static("chunked"));
+            *res.body_mut() = "ignored".into_response().into_body();
+            res
         });
         let server = serve_app(app, own, 32768);
         let (mut io, peer) = tokio::io::duplex(16384);
