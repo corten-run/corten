@@ -332,24 +332,49 @@ test("a stalled shelf read rejects the pair and restores both edited sources", {
   assert.equal(existsSync(lock), false);
 });
 
+const fixtureHome = "http://reload-fixture.invalid/";
+
+async function withShelfPage(run) {
+  return withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
+    await page.route(fixtureHome, (route) => route.fulfill({ contentType: "text/html", body: "<main></main>" }));
+    await page.goto(fixtureHome);
+    return run(page);
+  });
+}
+
+test("the matched shelf checks actual item destinations", { timeout: 15_000 }, async () => {
+  const home = fixtureHome;
+  const shelf = [{ href: "/items/item_5", title: "Card Name 5" }];
+  const card = '<a href="/items/item_5"><strong>Card Name 5</strong></a>';
+  await withShelfPage(async (page) => {
+    const extra = new URL("/items/item_6", home);
+    await page.setContent(`<main>${card}<a href="${extra}"><strong>Extra item</strong></a></main>`);
+    await assert.rejects(verifyShelf(page, shelf, "control", 5000, home), /did not render the matched fixture shelf/);
+    await page.setContent(`<base href="https://elsewhere.invalid/"><main>${card}</main>`);
+    await assert.rejects(verifyShelf(page, shelf, "control", 5000, home), /did not render the matched fixture shelf/);
+    await page.setContent(`<main><a href="${new URL(shelf[0].href, home)}"><strong>Card Name 5</strong></a></main>`);
+    await verifyShelf(page, shelf, "control", 5000, home);
+  });
+});
+
 test("the matched shelf rejects a different fixture that still has Card Name 5", { timeout: 15_000 }, async () => {
   const expected = expectedShelf(readFileSync(new URL(`../../${fixturePath}`, import.meta.url)));
   assert.deepEqual(expected, [{ href: "/items/item_5", title: "Card Name 5" }]);
-  await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
+  await withShelfPage(async (page) => {
     const expectedCard = '<a href="/items/item_5"><strong>Card Name 5</strong></a>';
     await page.setContent(`<main>${expectedCard}</main>`);
-    await verifyShelf(page, expected, "control", 5000, "about:blank");
+    await verifyShelf(page, expected, "control", 5000, fixtureHome);
     await page.setContent(`<main>${expectedCard}<a href="/items/item_6"><strong>Extra item</strong></a></main>`);
-    await assert.rejects(verifyShelf(page, expected, "control", 5000, "about:blank"), /did not render the matched fixture shelf/);
+    await assert.rejects(verifyShelf(page, expected, "control", 5000, fixtureHome), /did not render the matched fixture shelf/);
     const edit = { before: "Old", after: "New" };
     await page.setContent(`<main><h1>Old</h1><h1 hidden>New</h1>${expectedCard}</main>`);
-    await assert.rejects(verifyShelf(page, expected, "control", 5000, "about:blank", edit), /did not retain the edited heading/);
+    await assert.rejects(verifyShelf(page, expected, "control", 5000, fixtureHome, edit), /did not retain the edited heading/);
     await page.setContent(`<main><h1>New</h1><section hidden>${expectedCard}</section></main>`);
-    await assert.rejects(verifyShelf(page, expected, "control", 5000, "about:blank", edit), /did not render the matched fixture shelf/);
+    await assert.rejects(verifyShelf(page, expected, "control", 5000, fixtureHome, edit), /did not render the matched fixture shelf/);
     await page.setContent('<main><h1>New</h1><a href="/items/item_5">Other text<strong hidden>Card Name 5</strong></a></main>');
-    await assert.rejects(verifyShelf(page, expected, "control", 5000, "about:blank", edit), /did not render the matched fixture shelf/);
+    await assert.rejects(verifyShelf(page, expected, "control", 5000, fixtureHome, edit), /did not render the matched fixture shelf/);
     await page.setContent(`<main><h1>New</h1>${expectedCard}</main>`);
-    await verifyShelf(page, expected, "control", 5000, "about:blank", edit);
+    await verifyShelf(page, expected, "control", 5000, fixtureHome, edit);
   });
 });
 
@@ -649,14 +674,14 @@ test("a paired save does not stop its clock at an edited heading outside main", 
 });
 
 test("the matched shelf does not confirm an edited heading outside main", { timeout: 15_000 }, async () => {
-  await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
+  await withShelfPage(async (page) => {
     await page.setContent('<header><h1>New</h1></header><main><h1>Wrong</h1><a href="/items/item_5"><strong>Card Name 5</strong></a></main>');
     const shelf = [{ href: "/items/item_5", title: "Card Name 5" }];
     const edit = { before: "Old", after: "New" };
-    await assert.rejects(verifyShelf(page, shelf, "control", 5000, "about:blank", edit), /did not retain the edited heading/);
+    await assert.rejects(verifyShelf(page, shelf, "control", 5000, fixtureHome, edit), /did not retain the edited heading/);
     await page.locator("main h1").evaluate((h) => { h.textContent = "New"; });
     await page.locator("header h1").evaluate((h) => { h.textContent = "Old"; });
-    await verifyShelf(page, shelf, "control", 5000, "about:blank", edit);
+    await verifyShelf(page, shelf, "control", 5000, fixtureHome, edit);
   });
 });
 
@@ -767,13 +792,13 @@ for (const [hidden, style, reason] of [
   ["title", "font-size:0;display:inline-block;width:20px;height:20px", "zero-size text in a nonzero box"],
 ]) {
   test(`the matched shelf rejects ${hidden} with ${reason}`, { timeout: 15_000 }, async () => {
-    await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
+    await withShelfPage(async (page) => {
       const heading = hidden === "heading" ? style : "";
       const title = hidden === "title" ? style : "";
       await page.setContent(`<main><h1 style="${heading}">New</h1>
         <a href="/items/item_5"><strong style="${title}">Card Name 5</strong></a></main>`);
       const expected = [{ href: "/items/item_5", title: "Card Name 5" }];
-      await assert.rejects(verifyShelf(page, expected, "control", 5000, "about:blank", { before: "Old", after: "New" }),
+      await assert.rejects(verifyShelf(page, expected, "control", 5000, fixtureHome, { before: "Old", after: "New" }),
         hidden === "heading" ? /did not retain the edited heading/ : /did not render the matched fixture shelf/);
     });
   });
@@ -781,12 +806,12 @@ for (const [hidden, style, reason] of [
 
 for (const hidden of ["heading", "title"]) {
   test(`the matched shelf rejects a transparent ${hidden} descendant`, { timeout: 15_000 }, async () => {
-    await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
+    await withShelfPage(async (page) => {
       const heading = hidden === "heading" ? '<span style="opacity:0">New</span>' : "New";
       const title = hidden === "title" ? '<span style="opacity:0">Card Name 5</span>' : "Card Name 5";
       await page.setContent(`<main><h1>${heading}</h1><a href="/items/item_5"><strong>${title}</strong></a></main>`);
       const expected = [{ href: "/items/item_5", title: "Card Name 5" }];
-      await assert.rejects(verifyShelf(page, expected, "control", 5000, "about:blank", { before: "Old", after: "New" }),
+      await assert.rejects(verifyShelf(page, expected, "control", 5000, fixtureHome, { before: "Old", after: "New" }),
         hidden === "heading" ? /did not retain the edited heading/ : /did not render the matched fixture shelf/);
     });
   });

@@ -269,11 +269,15 @@ export async function verifyShelf(page, expected, app, timeoutMs, home, edit, ob
     const headingText = heading instanceof HTMLHeadingElement && heading.childElementCount === 0 && visibleText(heading)
       ? heading.innerText.trim() : null;
     const headingMatches = !edit || (headings.length === 1 && headingText === edit.after && headingText !== edit.before);
-    const rendered = Array.from(document.querySelectorAll('main a[href^="/items/"]'), (link) => {
+    const rendered = [];
+    for (const link of document.querySelectorAll("main a[href]")) {
+      const destination = link instanceof HTMLAnchorElement ? URL.parse(link.href) : null;
+      if (!destination?.pathname.startsWith("/items/")) continue;
       const title = link.querySelector("strong");
-      return { href: link.getAttribute("href"), title: title && title.childElementCount === 0 && visible(link) && visibleText(title)
-        ? title.innerText : undefined };
-    });
+      const href = destination.href === new URL(destination.pathname, home).href ? destination.pathname : null;
+      rendered.push({ href, title: title && title.childElementCount === 0 && visible(link) && visibleText(title)
+        ? title.innerText : undefined });
+    }
     return { rendered, headingMatches, homeMatches, sameDocument: !observedRoot || observedRoot.ownerDocument === document };
   }, { home, homeHeading, edit: edit ? { before: edit.before, after: edit.after } : null, observedRoot }).catch((error) => {
     if (!observedRoot) throw error;

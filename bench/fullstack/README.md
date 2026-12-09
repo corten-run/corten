@@ -2950,7 +2950,8 @@ equal build work. Each heading observation, including the warm-up, retains the d
 matched the home `h1` inside `main`. Immediately after the clock stops, before any app-specific readiness wait,
 the same untimed DOM read checks both apps. It checks that the observed document is still active
 at its configured home URL and that the only `h1` inside `main` and the expected fixture links and titles
-are visible together, with nonzero text geometry and nontransparent text color. A replacement
+are visible together, with nonzero text geometry and nontransparent text color. The links must
+resolve to the expected item paths on the configured home origin. A replacement
 at the same URL or a mismatch refuses the entire receipt. This checks DOM layout and text paint
 settings, not screen pixels, contrast, or every intervening frame.
 The probe checks for tracked changes before sampling and after restoring both
