@@ -8,7 +8,8 @@ import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nati
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { capturedLandingIconSettlement, reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, astroEnhancedAction, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
-  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup,
+  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, replaySvelteKitDocumentSample,
+  svelteKitTimerReleaseAt, svelteKitTimerReleased, unattributedCleanup,
   usesMarkedReplacementHome, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
@@ -448,13 +449,15 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       if (traceNuxt && row.resourcesAtDOM?.unattributedDetails?.length)
         row.nuxtRuntimeAtDOM = await lifecycle.documentResourceReceipt(row.resourcesAtDOM);
       row.resources = await resources.checkpoint();
+      if (traceSvelteKit && row.resources.unattributedDetails?.length) {
+        row.svelteKitRuntimeResources = await lifecycle.svelteKitResourceReceipt(row.resources);
+        await settleSvelteKitNavigationTimer(row, resources, lifecycle, deadline);
+      }
       lifecycle.recordDocument(row.dom, row.resources);
       if (traceCortenLanding && row.resources.unattributedDetails?.length)
         row.cortenRuntimeResources = await lifecycle.cortenResourceReceipt(row.resources);
       if (traceAstro && row.resources.unattributedDetails?.length)
         row.astroRuntimeResources = await lifecycle.documentResourceReceipt(row.resources);
-      if (traceSvelteKit && row.resources.unattributedDetails?.length)
-        row.svelteKitRuntimeResources = await lifecycle.svelteKitResourceReceipt(row.resources);
       if (traceHotwire && row.resources.unattributedDetails?.length)
         row.hotwireRuntimeResources = await lifecycle.hotwireResourceReceipt(row.resources);
       if (traceNuxt && row.resources.unattributedDetails?.length)
@@ -683,6 +686,49 @@ export async function observedFrame(page, deadline) {
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Native render frame not observed within the action deadline")), Math.max(0, deadline - performance.now())); }),
     ]);
   } finally { clearTimeout(timer); }
+}
+
+export async function settleSvelteKitNavigationTimer(row, resources, lifecycle, deadline, {
+  now = () => performance.now(), pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+} = {}) {
+  const { resourcesAtDOM: first, svelteKitRuntimeAtDOM: firstReceipt, resources: before, svelteKitRuntimeResources: receipt } = row;
+  const releaseAt = svelteKitTimerReleaseAt(row, settings.observationMs);
+  if (releaseAt === null || releaseAt >= deadline || now() >= deadline) return;
+  const liveJournal = () => {
+    const journal = lifecycle.snapshot();
+    // Use the current observation boundary for the proof, not a terminal seal.
+    journal.boundaries.endedAt = now();
+    return journal;
+  };
+  const unchangedPage = (journal) => journal.observationFailures.length === 0
+    && !journal.events.some((e) => e.event === "Page.navigatedWithinDocument" && e.frame === receipt.frame && e.receivedAt >= first.at);
+  const initial = liveJournal();
+  if (!unchangedPage(initial)
+    || !replaySvelteKitDocumentSample(initial, first, firstReceipt, { start: row.dispatchStartedAt, end: before.at, settled: false })
+    || !replaySvelteKitDocumentSample(initial, before, receipt, { start: first.at, end: initial.boundaries.endedAt, settled: false })) return;
+  // The action timing and transient DOM sample are already recorded. Only try
+  // one further checkpoint, with the same observation allowance as cleanup.
+  for (let remaining; (remaining = releaseAt - now()) > 0;) await pause(Math.ceil(remaining));
+  if (now() >= deadline) return;
+  let timeout;
+  try {
+    const [after, afterReceipt] = await Promise.race([
+      (async () => {
+        const sample = await resources.checkpoint();
+        return [sample, now() < deadline ? await lifecycle.svelteKitResourceReceipt(sample) : null];
+      })(),
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error("SvelteKit resource checkpoint exceeded the action deadline")), Math.ceil(deadline - now()));
+      }),
+    ]);
+    if (now() >= deadline) return;
+    const final = liveJournal();
+    const reread = { sample: after, receipt: afterReceipt };
+    if (final.boundaries.endedAt >= deadline || !unchangedPage(final)
+      || !svelteKitTimerReleased(final, row, reread, settings.observationMs)
+      || !replaySvelteKitDocumentSample(final, after, afterReceipt, { start: before.at, end: final.boundaries.endedAt, settled: true })) return;
+    row.svelteKitTimerReread = reread;
+  } finally { clearTimeout(timeout); }
 }
 
 async function afterNextBootstrapClock(resources, sample, deadline) {

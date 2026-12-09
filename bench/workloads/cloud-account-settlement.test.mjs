@@ -17,6 +17,7 @@ import { beforeProvisioning, settlementControl } from "./test-fixtures/provider-
 
 const account = ["account", "get", "--output", "json", "--context", context];
 const exactGet = ["compute", "droplet", "get", "123", "--output", "json", "--context", context];
+const exactGetCall = { method: "GET", path: "/v2/droplets/123" };
 const raw = "SYNTHETIC_ONLY_CREDENTIAL_A";
 async function api(t, mode, h, failureReady = () => !h || beforeProvisioning(h.local)) {
   const calls = [], responses = [], sockets = new Set(); let firstFailure = -1, failures = 0, armed = true;
@@ -35,7 +36,8 @@ async function api(t, mode, h, failureReady = () => !h || beforeProvisioning(h.l
     const mutation = mode === "action" && path === "/v2/actions/456" || mode === "post" && method === "POST" || mode === "delete" && method === "DELETE";
     const failingRead = method === "GET" && path === (mode.startsWith("catalog-") ? "/v2/regions?page=1&per_page=200"
       : mode.startsWith("get-reset") ? "/v2/droplets/123" : "/v2/account");
-    const fail = armed && (mode === "reset-repeat" || failures < (mode === "reset-twice" ? 2 : 1)) && (mutation || failingRead && failureReady());
+    const fail = armed && (["reset-repeat", "get-reset-repeat"].includes(mode) || failures < (mode === "reset-twice" ? 2 : 1))
+      && (mutation || failingRead && failureReady());
     if (fail && mode !== "success") {
       failures++;
       if (firstFailure === -1) firstFailure = calls.length - 1;
@@ -56,7 +58,8 @@ async function api(t, mode, h, failureReady = () => !h || beforeProvisioning(h.l
       res.writeHead(mode === "invalid-json" ? 200 : 503); res.end(raw); return;
     }
     const result = translate ? await translate({ method, path, body: chunks.length ? JSON.parse(Buffer.concat(chunks)) : undefined,
-      timeout: 60000, credential: raw }) : { status: 200, value: { account: { uuid: "synthetic-user-0001" } } };
+      timeout: 60000, credential: raw }) : { status: 200, value: path === exactGetCall.path
+        ? { droplet: { id: 123 } } : { account: { uuid: "synthetic-user-0001" } } };
     res.writeHead(result.status); res.end(result.value === null ? "" : JSON.stringify(result.value));
   });
   server.on("connection", (socket) => { sockets.add(socket); socket.once("close", () => sockets.delete(socket)); });
@@ -266,18 +269,45 @@ test("one native account reset retries on the pinned credential before replying"
   assert.equal(w.messages.some((message) => message.schema === "cloud-provider-account-failed/v2"), false);
 });
 
+test("an exact droplet lookup retries only after native closure is observed", { timeout: 15000 }, async (t) => {
+  for (const mode of ["ordinary", "reset-unobserved-close"]) await t.test(mode, async (t) => {
+    const a = await api(t, "get-reset"), w = worker(t, a, { mode });
+    const schema = "cloud-provider-get-failed/v1";
+    if (mode === "ordinary") {
+      const result = await w.run(exactGet, 5000, true);
+      assert.equal(result.status, 0);
+      assert.deepEqual(JSON.parse(result.stdout), [{ id: 123 }]);
+      await w.run.close();
+      assert.equal(w.child.exitCode, 0);
+      assert.deepEqual(a.calls, [exactGetCall, exactGetCall]);
+      assert.deepEqual(a.responses, [{ ...exactGetCall, status: 200 }]);
+      assert.equal(w.state().requestClose, 2); assert.equal(w.state().socketClose, 2);
+    } else {
+      await assert.rejects(w.run(exactGet, 5000, true), (error) => error.controlUncertain === true);
+      await assert.rejects(w.run.close(), (error) => error.controlUncertain === true);
+      assert.deepEqual(a.calls, [exactGetCall]);
+      assert.deepEqual(a.responses, []);
+      assert.equal(w.state().requestClose, 1); assert.equal(w.state().socketClose, 1);
+    }
+    assert.equal(w.state().consumes, 1);
+    assert.equal(w.messages.some((message) => message.schema === schema), false);
+  });
+});
+
 test("a failed exact droplet lookup settles only with matching worker proof and clean exit", { timeout: 20000 }, async (t) => {
   for (const mode of ["ordinary", "wrong-sequence", "exit2"]) await t.test(mode, async (t) => {
-    const a = await api(t, "get-reset");
+    const a = await api(t, "get-reset-repeat");
     const schema = "cloud-provider-get-failed/v1";
     const w = worker(t, a, { mode, receive(message) {
       return message.schema === schema && mode === "wrong-sequence" ? { ...message, sequence: message.sequence + 1 } : message;
     } });
-    await assert.rejects(w.run(exactGet, 3000, true), (error) => mode === "ordinary" ? failed(error, "get-request", "request-error")
+    await assert.rejects(w.run(exactGet, 5000, true), (error) => mode === "ordinary" ? failed(error, "get-request", "request-error")
       : error.controlUncertain === true && error.controlTreeUncertain === true);
-    assert.deepEqual(a.calls, [{ method: "GET", path: "/v2/droplets/123" }]);
+    assert.deepEqual(a.calls, [exactGetCall, exactGetCall, exactGetCall]);
+    assert.deepEqual(a.responses, []);
     assert.ok(w.messages.some((message) => message.schema === schema && message.disposition === "resources-closed"));
-    assert.equal(w.state().requestClose, 1); assert.equal(w.state().socketClose, 1);
+    assert.equal(w.state().consumes, 1);
+    assert.equal(w.state().requestClose, 3); assert.equal(w.state().socketClose, 3);
     if (mode === "ordinary") { assert.equal(w.child.exitCode, 0); await w.run.close(); }
     else await assert.rejects(w.run.close(), (error) => error.controlUncertain === true);
   });

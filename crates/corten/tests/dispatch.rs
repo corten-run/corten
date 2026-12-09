@@ -439,10 +439,9 @@ async fn a_method_the_route_has_no_handler_for_is_a_405_that_says_which_it_has()
 #[tokio::test]
 async fn a_method_no_route_in_the_app_has_is_a_501_with_no_allow() {
     // RFC 9110 9.1: the server implements it for no resource, so this one's `Allow` is not the
-    // answer. `TRACE` and `CONNECT` are HTTP's own, and no route here names either (`CONNECT`
-    // in origin form here; the authority form a proxy client sends is below).
+    // answer. `TRACE` is HTTP's own, and no route here names it.
     // Methods are case-sensitive (9.1): `get` is not `GET` but an extension method no route has.
-    for method in ["PROPFIND", "QUERY", "TRACE", "CONNECT", "get"] {
+    for method in ["PROPFIND", "QUERY", "TRACE", "get"] {
         let refused = send(method, "/items/7", &[]).await;
         assert_eq!((refused.status, refused.header("allow")), (501, None), "{method}");
     }
@@ -466,6 +465,11 @@ async fn a_method_no_route_in_the_app_has_is_a_501_with_no_allow() {
     // `CONNECT` as a client sends it, to a host and port (RFC 9110 9.3.6), asks for a tunnel,
     // which Corten does not make: the host check's 501, before any route is looked for.
     assert_eq!(send("CONNECT", "localhost:443", &[]).await.status, 501);
+    // Only the wire checks the target form. A programmatic request still gets the router's 501.
+    let synthetic = expected_answer("localhost", "CONNECT", "/items/7", &[]).await;
+    assert_eq!((synthetic.status, synthetic.header("allow")), (501, None));
+    let wire = read_answer(server().await, "CONNECT /items/7 HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await;
+    assert_eq!((wire.status, wire.header("allow")), (400, None));
 }
 
 #[tokio::test]

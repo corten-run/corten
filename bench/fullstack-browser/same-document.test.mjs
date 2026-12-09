@@ -5,7 +5,7 @@ import { nativeOriginId } from "./cancellations.mjs";
 import { exactReplacementHome, hotwireTransientInventory, replacementDocumentResources, replayJSReplacement } from "./document-navigation.mjs";
 import { reconciledRouteOrigins, reconcileNativeNetwork } from "./ledger.mjs";
 import { encodedSha256 } from "./json-records.mjs";
-import { classifyNoJSRequests, replacedRealm, svelteKitDataDestination, validatePlatformRetirement } from "./lifecycle.mjs";
+import { classifyNoJSRequests, nativeNetworkRequests, replacedRealm, svelteKitDataDestination, validatePlatformRetirement } from "./lifecycle.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { astroClientRouterPath, astroClientRouterSha256, navigationDestination, replacementHomeURL } from "./navigation.mjs";
 
@@ -96,7 +96,9 @@ test("SvelteKit data URLs name only the measured item routes and the trailing-sl
   ]) assert.equal(svelteKitDataDestination(base + suffix), null, suffix);
 });
 
-function fixture({ sameDocument = true, js = true, architecture = "corten", svelteKitHome = false, hotwireHome = false } = {}) {
+function fixture({ sameDocument = true, js = true, architecture = "corten", svelteKitHome = false, hotwireHome = false,
+  sourceOrigin = origin } = {}) {
+  const origin = sourceOrigin;
   const target = { target: "page", context: "browser-context", type: "page", scheme: "about:", path: null };
   const namespace = { event: "native-network-observer", namespaceKind: "observer-assigned", observerSession: "network", targetId: "page", receivedAt: 7 };
   const svelteKit = architecture === "sveltekit", astro = architecture === "astro";
@@ -212,7 +214,7 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
       navigation: { via: "native-header-link", path: "/", at: 300 },
       after: { ...resourcesAtDOM, document: { path: "/" } },
       ...(hotwireHome ? { hotwireHomeResources: { ...resources, observer: dom.observer, document: { path: "/" } } }
-        : { svelteKitTerminalResources: { ...resources, observer: dom.observer } }), requests: home.requests };
+        : { svelteKitTerminalResources: { ...resources, observer: dom.observer, document: { path: "/" } } }), requests: home.requests };
   }
   add("unique-context-read-probe", 510, { realm: oldBinding.realm, uniqueId: oldBinding.uniqueId, finishedAt: 511, timeoutMs: 1000,
     outcome: "context-not-found", error: "Protocol error (Runtime.evaluate): uniqueContextId not found" });
@@ -234,6 +236,54 @@ test("same-document HTML GETs reconcile without changing native transport or ori
   assert.equal(retired.replacement.commit.path, second);
 });
 
+test("a pre-wire default icon can belong to an observed same-document route", () => {
+  function withIcon() {
+    const { evidence, journal } = fixture({ sourceOrigin: "http://127.0.0.1:8080" });
+    const [initial, route] = journal.documents;
+    const commit = journal.events.find((r) => r.event === "Page.frameNavigated" && r.loader === initial.loader);
+    const fetchEnd = journal.events.find((r) => r.event === "Network.loadingFinished" && r.request === "request-2");
+    journal.events.find((r) => r.phase === "terminal-native-clock").at = 1.777;
+    const urlSha256 = hash("http://127.0.0.1:8080/favicon.ico");
+    Object.assign(commit, { defaultIconSha256: urlSha256, iconDocumentSha256: initial.identityObservation.documentSha256 });
+    route.identityObservation.loopbackPort = 8080;
+    const dispatch = { event: "Network.requestWillBeSent", request: "icon", frame: route.frame, loader: route.loader,
+      at: fetchEnd.at + 0.001, receivedAt: fetchEnd.receivedAt + 1, type: "Other", method: "GET", scheme: "http:",
+      path: "/favicon.ico", urlSha256, sameDocumentOrigin: true, redirectStatus: null, redirectResponse: null,
+      redirectHasExtraInfo: false, document: { path: route.path, scheme: "http:", urlSha256: route.identityObservation.documentSha256 },
+      initiator: { type: "other", scheme: null, path: null, urlSha256: null, sameDocumentOrigin: false, line: null, request: null } };
+    const terminal = { event: "Network.loadingFailed", request: "icon", at: dispatch.at + 0.001,
+      receivedAt: dispatch.receivedAt + 1, canceled: true, errorText: "net::ERR_ABORTED", blockedReason: null };
+    journal.events.push(dispatch, terminal);
+    journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    return { evidence, journal, route, dispatch, terminal, fetchEnd };
+  }
+  const { evidence } = withIcon(), result = reconcileNativeNetwork(evidence);
+  assert.equal(result.outcome, "reconciled", result.reasons.join("; "));
+  assert.deepEqual(result.browserAttempts.map(({ dispatch }) => dispatch.request), ["icon"]);
+  assert.ok(result.requests.every(({ dispatch }) => dispatch.request !== "icon"));
+  for (const [name, change] of [
+    ["different page", ({ dispatch }) => { dispatch.document.urlSha256 = hash("different"); }],
+    ["different loader", ({ dispatch }) => { dispatch.loader = "another-loader"; }],
+    ["different icon", ({ dispatch }) => { dispatch.urlSha256 = hash("other.ico"); }],
+    ["before Fetch completion on the native clock", ({ dispatch, fetchEnd }) => { dispatch.at = fetchEnd.at - 0.001; }],
+    ["before Fetch completion on receipt", ({ dispatch, fetchEnd }) => { dispatch.receivedAt = fetchEnd.receivedAt - 1; }],
+    ["a timestamp tie recorded before Fetch completion", ({ journal, dispatch, fetchEnd }) => {
+      dispatch.at = fetchEnd.at;
+      dispatch.receivedAt = fetchEnd.receivedAt;
+      journal.events = [dispatch, ...journal.events.filter((r) => r !== dispatch)];
+    }],
+    ["after the route checkpoint", ({ terminal, route }) => { terminal.receivedAt = route.observedAt + 1; }],
+    ["wire receipt", ({ journal, dispatch }) => { journal.events.push({ ...dispatch, event: "Network.requestWillBeSentExtraInfo" }); }],
+    ["no bounded Fetch body", ({ journal }) => { journal.events = journal.events.filter((r) => r.event !== "native-response-body" || r.request !== "request-2"); }],
+  ]) {
+    const input = withIcon();
+    change(input);
+    input.journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    assert.equal(nativeNetworkRequests(input.journal).browserAttempts.length, 0, name);
+    assert.notEqual(reconcileNativeNetwork(input.evidence).outcome, "reconciled", name);
+  }
+});
+
 test("full Document replay still proves an ordinary no-JS replacement", () => {
   const { evidence, journal, retirement } = fixture({ sameDocument: false, js: false });
   assert.equal(classifyNoJSRequests(journal).outcome, "classified");
@@ -243,6 +293,83 @@ test("full Document replay still proves an ordinary no-JS replacement", () => {
   assert.equal(peer.applicability, "empty-set");
   assert.deepEqual(replayPeerApplicability(journal, workers, network), peer);
   assert.equal(validatePlatformRetirement(journal, retirement).outcome, "proved");
+});
+
+test("no-JS classification retains an aborted icon without document provenance", () => {
+  const { journal } = fixture({ sameDocument: false, js: false });
+  const [doc] = journal.documents;
+  const commit = journal.events.find((r) => r.event === "Page.frameNavigated" && r.loader === doc.loader);
+  const end = journal.events.find((r) => r.event === "Network.loadingFinished" && r.request === "request-1");
+  const urlSha256 = hash(`${origin}/favicon.ico`);
+  Object.assign(commit, { defaultIconSha256: urlSha256, iconDocumentSha256: doc.identityObservation.documentSha256 });
+  const dispatch = { event: "Network.requestWillBeSent", request: "unproved-icon", frame: doc.frame, loader: doc.loader,
+    at: end.at + 0.001, receivedAt: end.receivedAt + 1, type: "Other", method: "GET", scheme: "http:",
+    path: "/favicon.ico", urlSha256, sameDocumentOrigin: true, redirectStatus: null, redirectResponse: null,
+    redirectHasExtraInfo: false, document: { path: doc.path, scheme: "http:", urlSha256: hash("different document") },
+    initiator: { type: "other", scheme: null, path: null, urlSha256: null, sameDocumentOrigin: false, line: null, request: null } };
+  journal.events.push(dispatch, { event: "Network.loadingFailed", request: dispatch.request, at: dispatch.at + 0.001,
+    receivedAt: dispatch.receivedAt + 1, canceled: true, errorText: "net::ERR_ABORTED", blockedReason: null });
+  journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+  const result = classifyNoJSRequests(journal);
+  assert.equal(result.outcome, "unknown");
+  const icon = result.requests.find((r) => r.dispatch.request === dispatch.request);
+  assert.ok(icon);
+  assert.notEqual(icon.classification, "browser-icon-aborted-before-wire");
+  assert.ok(result.reasons.includes("Request unproved-icon lacks matching native document/parser ownership"));
+});
+
+test("a proved history route binds its item or Home icon without moving the window", () => {
+  const loopback = "http://127.0.0.1:8080";
+  function input(architecture, home) {
+    const { evidence, journal } = fixture({ architecture, sourceOrigin: loopback,
+      hotwireHome: architecture === "hotwire", svelteKitHome: architecture === "sveltekit" });
+    const doc = home ? journal.documents.at(-1) : journal.documents[1];
+    const history = journal.events.find((r) => r.event === "Page.navigatedWithinDocument"
+      && r.urlSha256 === doc.identityObservation.documentSha256);
+    const urlSha256 = hash(loopback + "/favicon.ico");
+    for (const row of journal.events.filter((r) => r.event === "Page.frameNavigated"))
+      Object.assign(row, { iconDocumentSha256: hash(loopback + row.path), defaultIconSha256: urlSha256 });
+    doc.identityObservation.loopbackPort = 8080;
+    const receivedAt = history.receivedAt + 3.25, request = "history-icon";
+    const dispatch = { event: "Network.requestWillBeSent", request, frame: doc.frame, loader: doc.loader,
+      at: 1 + (receivedAt - 6) / 1000, receivedAt, type: "Other", method: "GET", scheme: "http:",
+      path: "/favicon.ico", urlSha256, sameDocumentOrigin: true, redirectStatus: null, redirectResponse: null,
+      redirectHasExtraInfo: false, document: { path: doc.path, scheme: "http:", urlSha256: doc.identityObservation.documentSha256 },
+      initiator: { type: "other", scheme: null, path: null, urlSha256: null, sameDocumentOrigin: false, line: null, request: null } };
+    const terminal = { event: "Network.loadingFailed", request, at: dispatch.at + 0.0001, receivedAt: receivedAt + 0.1,
+      canceled: true, errorText: "net::ERR_ABORTED", blockedReason: null };
+    journal.events.push(dispatch, terminal);
+    journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    return { evidence, journal, history, dispatch, terminal, doc };
+  }
+  for (const [architecture, home] of [["hotwire", true], ["sveltekit", false], ["sveltekit", true]]) {
+    const { evidence, doc } = input(architecture, home);
+    const result = reconcileNativeNetwork(evidence);
+    assert.equal(result.outcome, "reconciled", `${architecture} ${home ? "Home" : "item"}: ${result.reasons.join("; ")}`);
+    assert.deepEqual(result.browserAttempts.map((r) => [r.dispatch.request, r.retainedHome]), [["history-icon", home ? doc : undefined]]);
+    for (const change of [
+      ({ dispatch }) => { dispatch.at -= 0.003; },
+      ({ dispatch, history }) => { dispatch.receivedAt = history.receivedAt; },
+      ({ terminal, doc }) => { terminal.receivedAt = doc.observedAt + 0.1; },
+      ({ journal, dispatch }) => { journal.events.push({ ...dispatch, event: "Network.requestWillBeSentExtraInfo" }); },
+    ]) {
+      const probe = input(architecture, home);
+      change(probe);
+      probe.journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+      assert.notEqual(reconcileNativeNetwork(probe.evidence).outcome, "reconciled");
+    }
+    if (home) {
+      const probe = input(architecture, home);
+      const sample = architecture === "hotwire" ? probe.evidence.nativeCleanup.hotwireHomeResources
+        : probe.evidence.nativeCleanup.svelteKitTerminalResources;
+      sample.at = probe.terminal.receivedAt - 0.1;
+      assert.notEqual(reconcileNativeNetwork(probe.evidence).outcome, "reconciled");
+      const wrongPath = input(architecture, home);
+      const cleanup = wrongPath.evidence.nativeCleanup;
+      (architecture === "hotwire" ? cleanup.hotwireHomeResources : cleanup.svelteKitTerminalResources).document.path = second;
+      assert.notEqual(reconcileNativeNetwork(wrongPath.evidence).outcome, "reconciled", `${architecture} terminal checkpoint names the outgoing document`);
+    }
+  }
 });
 
 function requestEvents(journal, request = "request-2") {

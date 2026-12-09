@@ -55,8 +55,8 @@ while it is open, so a route that accepts them ends idle ones (closing one that 
 for a set time, and pinging one that only listens so its pongs count) and bounds how many it
 keeps, or idle sockets take the cap from every other request. A `CONNECT` to a host and port is
 answered `501 Not Implemented` unless the app registers a [CONNECT handler](#connect-tunnels).
-A `CONNECT` to a path is routed but cannot open a tunnel: a `2xx` or `101`
-becomes `501 Not Implemented`. All CONNECT refusals close the connection. A clock of
+A `CONNECT` with a path or absolute URL gets `400 Bad Request` before a route handler runs.
+All CONNECT refusals close the connection. A clock of
 the server's own checks the header timeout a few times a
 second, so a connection closes within a tenth of the timeout of it (at most a second either way). It applies to `serve`, `serve_on` and `serve_wrapped` alike (where a TLS handshake's time counts toward it), on
 every listener. `App::send_timeout` (60 seconds unless set, nginx's `send_timeout`) bounds what
@@ -235,6 +235,10 @@ Corten does not write response trailers or announce them with `Trailer`. It writ
 standard status reason phrase instead of an app's custom one. If a response needs to carry
 that metadata or text, put it in a response header or in the body. Request trailers are
 still available to the handler.
+
+For common response fields such as `Content-Type` and `Cache-Control`, Corten copies the
+field name and `: ` together. It still writes the values your app supplies, including empty
+values and repeated lines for those fields.
 
 A reply that sends a body of exact size can carry no `Content-Length`
 but that size: one that says another, or is not a number, is refused with none of the reply
@@ -585,9 +589,12 @@ above for `Host` and a target's host (a missing or invalid `Host`, or a target t
 and port, is the `400`), must name a port from 0 to 65535 (`CONNECT shop.example` and
 `CONNECT shop.example:` are the `400`, as RFC 9110 9.3.6 asks). Without a [CONNECT handler](#connect-tunnels)
 it gets `501 Not Implemented`, whatever host it names. With one, the app authorizes the target
-and port; neither the `Host` line nor the target must be one of the app's names. A `CONNECT` to a path is routed as any request is. Of what else the parse
-lets through that no URI holds, a `|` or a `%` before no hex digits, and a host alone with a
-method other than `CONNECT`, nothing is refused.
+and port; neither the `Host` line nor the target must be one of the app's names. A `CONNECT`
+that Corten reads from a connection must use a host and port alone as its target. A path,
+absolute URL or `*` gets `400` before a route handler runs. This CONNECT target rule does not
+apply to requests constructed in process and sent directly to the router. Of what else the
+parse lets through that no URI holds, a `|` or a `%` before no hex digits, and a host alone
+with a method other than `CONNECT`, nothing is refused.
 
 A CONNECT refusal closes. After a `400` or `421` for an ordinary request, the connection stays
 open when the server knows where the request
@@ -2578,6 +2585,10 @@ own rather than one a later revision defines (`-32022` in `2026-07-28`), so a cl
 later revision first reads the 400 as an earlier server's, as that revision says, and falls back
 to `initialize`.
 
+For a JSON-RPC request with an `id`, send `"jsonrpc": "2.0"`. A missing, numeric,
+or different version is an invalid request (`-32600`, with the request's `id`).
+This is the message version, not the separate `MCP-Protocol-Version` header.
+
 APIs nest as areas do, so each feature owns its JSON routes as it owns its pages. A feature's
 module has a prefix under the app's (`/api/forecast-calibration` in `/api`), and both are
 mounted:
@@ -3116,7 +3127,9 @@ These 400s are for a switch that is otherwise valid: a 101 that does not carry t
 
 ### CONNECT tunnels
 
-`App::connect(handler)` serves an HTTP/1.1 `CONNECT host:port`. Without it a well-formed authority-form request gets `501`; an invalid `Host` or target gets `400`.
+`App::connect(handler)` serves an HTTP/1.1 `CONNECT host:port`. Without it a well-formed
+authority-form request gets `501`; an invalid `Host` or target, including a path or absolute
+URL in place of the authority, gets `400` before a route handler runs.
 `Host` must occur once and have valid syntax, but neither it nor the target is checked against
 [the app's host names](#host-names). The handler can receive any syntactically valid target,
 including IP literals, loopback and link-local addresses. Put proxy authentication at app scope
@@ -3538,6 +3551,8 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    `HttpOnly; Secure; SameSite=Lax; Path=/` the default, and an answer that sets a cookie is never
    stored by a shared cache. A JSON sign-in sets it the same way, `Json(session).with_cookie(..)`.
    Never append a `Set-Cookie` header by hand.
+   `SetCookie::path` requires a leading `/` and rejects semicolons and ASCII control bytes where
+   you set it. Non-ASCII paths are sent as UTF-8 bytes.
    A return address the sign-in page was given (`?next=/account/cart`) is text from outside:
    `corten::Local::parse(&next)` keeps it only when it is a path on this site (not `//host`,
    `/\host`, a `..` segment or a full URL, so the redirect cannot lead elsewhere; nor a

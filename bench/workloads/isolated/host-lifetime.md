@@ -100,9 +100,13 @@ Docker reports it running (the Node image runs `docker-entrypoint.sh`, which exe
 churn: a changed process name between the opening and closing reads
 (`process-name-close`), or a changed executable inode in the container's census
 (`executable-recheck-inode`), on a container whose RFC 3339 Docker `StartedAt` is a real calendar time
-at most one second old. It takes the whole capture again, checking before each
-new attempt that 250 ms have not passed since the first began; the budget bounds
-when an attempt may start, and one started inside it runs to its end. A capture admitted
+at most one second old. It takes the whole capture again. The 250 ms start
+budget counts from a closing name failure, or from the first capture's start
+for a census executable change. The closing name check can come late in an otherwise
+valid first capture, without leaving time under a budget started at the opening inspect.
+No new attempt starts one second or more after that participant's opening
+inspect. Where the caller supplies a sample deadline, as in the gated Browser
+observer, it still bounds the whole sample and every Docker call. A capture admitted
 after a recheck must have the same Docker start time, PID and kernel start time as
 the failed one, checked before its executables are pinned; a mismatch is a gap at
 `startup-recheck` and leaves no executable proof. Any other failure, an older,

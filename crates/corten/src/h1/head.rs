@@ -689,7 +689,7 @@ pub(crate) fn write(
             end_joined!();
             joined = None;
         }
-        match *name {
+        let prefix: &[u8] = match *name {
             // A `204` cannot say a length (RFC 9110 8.6); hyper writes one it is given.
             header::CONTENT_LENGTH if status == StatusCode::NO_CONTENT => continue,
             header::CONTENT_LENGTH => {
@@ -757,6 +757,7 @@ pub(crate) fn write(
                     Known::Nothing => {}
                 }
                 wrote_len = true;
+                b"content-length: "
             }
             header::TRANSFER_ENCODING => {
                 if wrote_len && joined.is_none() {
@@ -814,13 +815,26 @@ pub(crate) fn write(
                 out.extend_from_slice(value.as_bytes());
                 continue;
             }
-            header::DATE => wrote_date = true,
+            header::DATE => {
+                wrote_date = true;
+                b"date: "
+            }
             // Trailers are not sent (the module's comment), so none are announced.
             header::TRAILER => continue,
-            _ => {}
-        }
-        out.extend_from_slice(name.as_str().as_bytes());
-        out.extend_from_slice(b": ");
+            // Copy a common field's name and separator together, whatever its value.
+            header::CONTENT_TYPE => b"content-type: ",
+            header::CONTENT_SECURITY_POLICY => b"content-security-policy: ",
+            header::X_CONTENT_TYPE_OPTIONS => b"x-content-type-options: ",
+            header::REFERRER_POLICY => b"referrer-policy: ",
+            header::X_FRAME_OPTIONS => b"x-frame-options: ",
+            header::CACHE_CONTROL => b"cache-control: ",
+            header::VARY => b"vary: ",
+            _ => {
+                out.extend_from_slice(name.as_str().as_bytes());
+                b": "
+            }
+        };
+        out.extend_from_slice(prefix);
         out.extend_from_slice(value.as_bytes());
         out.extend_from_slice(b"\r\n");
     }

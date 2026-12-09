@@ -106,6 +106,12 @@ Both proofs reconcile discovery events with the initial and terminal inventories
 An unmatched target transition, changed target identity, destruction of the application page, or
 uncovered child activity through the seal refuses. Later harness teardown is outside that proof.
 
+If the hosted Home replacement smoke refuses with `uncovered-native-target-type`, its assertion
+prints up to eight distinct observations through the seal: inventory or event, phase, coarse
+target type and scheme, and the relationship that made it relevant. It prints no URLs, paths,
+target or context IDs, or unrecognized strings. These are diagnostic hints, not an exception to the
+proof or a copy of the journal.
+
 The realm association itself reads the actual observer realm using `uniqueContextId`, not
 a recyclable numeric context ID. A matched destruction/clear plus a different committed
 loader and default context is required. BFCache/swap-only evidence cannot pass. The final
@@ -139,6 +145,14 @@ its digest to the dispatch and commit. No raw URL is retained. The native dispat
 the start of exactly one original action or cleanup window and the matching document response;
 the cancellation must be received within that window. The attempt must match that phase's
 observed document and loader. An outgoing item cannot supply Home's icon even after the click.
+For a same-document item route, the existing HTML Fetch and parser proof can bind the
+changed URL to the original commit and live context. The native icon dispatch must be
+after that Fetch finishes, and its cancellation must be received by the route's parser
+read. The original action window and all HTTP-stack contradiction checks still apply.
+For SvelteKit data routes and Hotwire Home, the pre-wire icon must additionally
+follow the route's proved history event. The Home attempt must match that
+framework's existing cleanup observer and its resource checkpoint; neither
+the action window nor the ordinary landing window moves.
 For Leptos same-document Home, the existing parser and history proof can bind the live Home
 URL to the original HTTP commit. The icon's document digest, frame and loader must match that
 transition on the continuously live default context. Its earliest possible native dispatch
@@ -186,6 +200,9 @@ If the real Chromium no-JavaScript loopback test cannot classify, it reports fix
 and count fields for the two Wasm fixtures: document binding, declaration, response and
 terminal, and the native ExtraInfo receipt, including its clock and arrival checks. This is
 diagnostic output only; no journal rows, IDs, URLs, or header values go in that message.
+For the positive loopback fixtures only, the server waits to finish each Wasm body until the
+observer receives its matching native request ExtraInfo. This controls browser event order in
+the test; a late, duplicate or missing receipt in a saved journal still refuses.
 Missing whole network streams, missing committed loaders and deleted asset responses are
 unknown coverage, not proof of no work. Page/Network enable receipts are required as well as
 the declared coverage flags. The Chromium apparatus tests exercise these deletions against

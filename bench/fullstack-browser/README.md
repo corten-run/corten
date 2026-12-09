@@ -645,7 +645,14 @@ data response and a Chromium history event in the original loader. Both native r
 clocks must place the request after its action. Home also binds to the native header click
 and retiring scope. The cleanup check recognizes the pinned router
 and form modules' document registrations only when their call sites and delivered response
-bodies match. Short navigation timers must be gone at the settled observation; a retained
+bodies match. If that exact one-shot timer is still present at both action samples, the
+runner allows one more resource read after the normal observation interval, outside the
+recorded action timing and within its original deadline. The first settled checkpoint
+and its receipt stay in the action record; omitting the extra checkpoint leaves the timer
+active and replay refuses. Replay uses the extra checkpoint only after it proves the full
+observation interval and that only the timer disappeared. The document, scope, and other
+registrations must stay the same.
+Short navigation timers must be gone at the settled observation; a retained
 page callback, request, or unknown resource still refuses the case, even when a one-shot
 retired listener unregisters itself during the cleanup probe.
 
@@ -744,6 +751,9 @@ dispatch after the observing action on that document's loader. A new document mu
 supply its own proof.
 Missing witnesses in historical evidence do not gain credit. A changed build needs its own
 review and pin; a matching path or a Wasm-looking stack alone proves nothing.
+Before a full run on updated Leptos build inputs, run the native Leptos check below
+on the candidate source. Check both hydrated profiles; a successful image build
+alone does not test the emitted assets or their listener call sites.
 
 Cleanup clicks the app's real header link away, without forcing unmount, deleting native DOM,
 clearing timers/listeners, or closing connections. For a same-realm retired root it dispatches
