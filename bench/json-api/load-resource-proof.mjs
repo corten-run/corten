@@ -9,6 +9,7 @@ export const loadResourcePeriodMs = 1000;
 export const loadResourceCaptureSchema = "json-api-load-resources/v1";
 const edgeNs = 5_000_000_000n;
 const clockToleranceMs = 2;
+const interruptedClockReads = new WeakMap();
 const msNs = (ms) => BigInt(ms) * 1_000_000n;
 const natural = (n) => Number.isSafeInteger(n) && n >= 0;
 const positive = (n) => natural(n) && n > 0;
@@ -70,6 +71,12 @@ function withParts(fd, parts, index, fn) {
   return withDir(`${fdPath(fd)}/${parts[index]}`, (next) => withParts(next, parts, index + 1, fn));
 }
 
+function assertClockBrackets(a, b) {
+  const elapsed = b.at - a.at;
+  assert.ok(b.before >= a.after && elapsed >= 0 && elapsed >= b.before - a.after - clockToleranceMs
+    && elapsed <= b.after - a.before + clockToleranceMs, "load acquisition clock discontinuity");
+}
+
 export function pairedLoadClock(wall = Date.now, monotonic = () => performance.now()) {
   const interrupted = [];
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -78,14 +85,15 @@ export function pairedLoadClock(wall = Date.now, monotonic = () => performance.n
     assert.ok(Number.isFinite(span) && span >= 0, "load acquisition clock discontinuity");
     // A retry must not erase a wall step: the elapsed wall time must fit all
     // the observed monotonic brackets, including those too wide to retain.
-    for (const prior of interrupted) {
-      const elapsed = at - prior.at;
-      assert.ok(before >= prior.after && elapsed >= 0 && elapsed >= before - prior.after - clockToleranceMs
-        && elapsed <= after - prior.before + clockToleranceMs, "load acquisition clock discontinuity");
-    }
+    const bracket = { before, at, after };
+    for (const prior of interrupted) assertClockBrackets(prior, bracket);
     // Detect a scheduler pause without changing which timestamps are compared.
-    if (span <= 1) return { at, monotonic: after };
-    interrupted.push({ before, at, after });
+    if (span <= 1) {
+      const reading = { at, monotonic: after };
+      if (interrupted.length) interruptedClockReads.set(reading, interrupted);
+      return reading;
+    }
+    interrupted.push(bracket);
   }
   throw new Error("load acquisition clock pairing unavailable");
 }
@@ -176,6 +184,14 @@ export function clockDelta(a, b) {
   const wall = b.at - a.at, monotonic = b.monotonic - a.monotonic;
   // Checks clock consistency, not lifetime or coverage tolerance. Date.now floors to milliseconds.
   assert.ok(wall >= 0 && monotonic >= 0 && Math.abs(wall - monotonic) <= clockToleranceMs, "load acquisition clock discontinuity");
+  // Compare discarded brackets across live readings without adding any saved fields.
+  const left = interruptedClockReads.get(a), right = interruptedClockReads.get(b);
+  if (left || right) {
+    const point = ({ at, monotonic }) => ({ at, before: monotonic, after: monotonic });
+    for (const x of [...(left ?? []), point(a)]) {
+      for (const y of [...(right ?? []), point(b)]) assertClockBrackets(x, y);
+    }
+  }
   return msNs(b.at + 1) - msNs(a.at);
 }
 function validateRow(row, id, pid) {

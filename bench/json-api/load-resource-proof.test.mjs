@@ -14,6 +14,7 @@ function capture(sequence, edits = {}) {
     clock() {
       assert.ok(!openProc && !openGroup);
       const n = clocks.shift(); calls.push("clock");
+      if (edits.clock) return edits.clock();
       return { at: epoch + n, monotonic: n + (!clocks.length ? edits.clockStep ?? 0 : 0) };
     },
     withProcess(value, body) {
@@ -88,6 +89,21 @@ test("the first acquisition cannot discard a clock step when retrying a wide bra
   assert.deepEqual(first(8), { at: epoch + 8, monotonic: 8.25 });
   assert.throws(() => first(58), /clock discontinuity/);
   assert.throws(() => first(-42), /clock discontinuity/);
+});
+
+test("a retried closing read cannot hide a step between the opening and closing reads", () => {
+  const sample = (wideAt, endAt) => {
+    const wall = [epoch, epoch + wideAt, epoch + endAt];
+    const monotonic = [1000, 1000, 1010, 1018, 1020.5, 1021];
+    return capture(0, { clock: () => pairedLoadClock(() => wall.shift(), () => monotonic.shift()) });
+  };
+  const { begin, end } = sample(13, 21);
+  assert.equal(JSON.stringify({ begin, end }), JSON.stringify({
+    begin: { at: epoch, monotonic: 1000 }, end: { at: epoch + 21, monotonic: 1021 },
+  }));
+  // The accepted close is within 2 ms, but the discarded one cannot be:
+  // its wall clock moved 21 ms while its monotonic bracket allows at most 18 ms.
+  assert.throws(() => sample(21, 23), /clock discontinuity/);
 });
 
 test("saved load resource identities refuse mismatches without quoting the changed cgroup path", () => {
