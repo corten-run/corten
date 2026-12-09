@@ -1741,7 +1741,11 @@ syncBuiltinESMExports();`;
         mkdirSync(local, { recursive: true });
         writeFileSync(join(local, "instructions.json"), old);
       }
-      if (mode === "new start") Object.assign(options.env, { FAKE_FLIP: join(root, "flips"), FAKE_FLIP_AT: "5" });
+      if (mode === "new start") {
+        const duringCopy = join(root, "start-after-count-copy");
+        writeFileSync(duringCopy, `touch ${quote(startedFile)}\n`);
+        Object.assign(options.env, { FAKE_STARTED: startedFile, FAKE_COPY_HOOK: duringCopy });
+      }
       if (["new finish", "archive replacement", "legacy replacement"].includes(mode)) Object.assign(options.env, { FAKE_PROGRESS_AFTER_COPY: "0".repeat(32) });
       if (mode === "new finish") Object.assign(options.env, { FAKE_RESTORE_FINISH: id });
       if (mode === "after publish") Object.assign(options.env, { FAKE_PROGRESS_AFTER_PUBLISH: remoteProgress });
