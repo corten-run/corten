@@ -11997,7 +11997,12 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-08, `4c7edd3280`: source inspection of the native-only serving path,
+    Last checked: 2026-12-09, `468ae42586351e24a2502bf42b3f7510053813e6`: the
+    [hosted release check](https://github.com/corten-run/corten/actions/runs/48308596493/job/148319427749)
+    ran the CONNECT admission tests and both canonical HTTP/1.1 comparisons. Each feature set
+    compared 257,818 streams, with no unclassified differences. One formerly listed difference
+    now agrees with the oracle. This checks admission and comparison, not the cost of the new
+    refusal. 2026-12-08, `4c7edd3280`: source inspection of the native-only serving path,
     retained test-only hyper oracle and response encoder, with the release waiver linked above;
     2026-12-08, the deferred `get` gate on `fc9f13cc68` read as above;
     2026-11-27, [request framing against RFC 9112](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L15406-L15412)
