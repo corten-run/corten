@@ -979,6 +979,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_START_IN_DOWNLOAD" ]; then : > "$FAKE_START_IN_DOWNLOAD"; fi ;; esac',
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_ARCHIVE_CD_FAIL" ]; then cd "$FAKE_REMOTE" || exit 1; if [ -d bench/bench/live ]; then mv bench/bench/live bench/bench/moved-live || exit 1; fi; fi ;; esac',
       'if [ -n "$FAKE_ARCHIVE_LOG_LINK" ]; then script="$(printf "%s\\n%s" \'tar() { mv results/r1/run.log results/r1/actual.log && ln -s actual.log results/r1/run.log && command tar "$@"; }; export -f tar\' "$script")"; fi',
+      'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_ARCHIVE_LOG_REPLACE" ]; then printf "replaced log\\n" > "$FAKE_REMOTE/bench/bench/fullstack/results-r1.log"; fi ;; esac',
       'case "$last" in *"unproved() { exit 79; }"*) export FAKE_RETIREMENT=1 ;; esac',
       // FAKE_DROP: a step whose script holds that text runs there, and then every reply is lost.
       'if [ -n "$FAKE_DROP" ]; then case "$last" in *"$FAKE_DROP"*) bash -c "$script" >/dev/null 2>&1; rc="${FAKE_DROP_STATUS:-255}"; if [ "$rc" = 255 ]; then echo "Connection to 203.0.113.9 closed by remote host." >&2; fi; exit "$rc" ;; esac; fi',
@@ -1959,6 +1960,14 @@ syncBuiltinESMExports();`;
       assert.ok(collected.calls.some((c) => c.startsWith("scp ")), collected.stdout);
       assert.ok(!collected.deleted, collected.stdout);
       assert.equal(readFileSync(remoteLog, "utf8"), done);
+    });
+    await t.test("the Fullstack archive must contain the same log the watch read", () => {
+      const collected = launch({ collect: true, log: done, fast: true, fake: { FAKE_ARCHIVE_LOG_REPLACE: "1" } });
+      assert.match(collected.stdout, /downloading the results/);
+      assert.ok(collected.calls.some((c) => c.startsWith("scp ")), collected.stdout);
+      assert.equal(readFileSync(remoteLog, "utf8"), "replaced log\n");
+      assert.ok(!collected.deleted, collected.stdout);
+      assert.match(collected.stderr, /archived Fullstack log differs from the watch/);
     });
     await t.test("a large Fullstack resume log is classified at its last boundary and archived whole", () => {
       const body = "2026-11-27T00:10:00Z " + "x".repeat(1400) + "\n";
