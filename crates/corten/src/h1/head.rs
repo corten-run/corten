@@ -616,6 +616,7 @@ pub(crate) fn write(
     headers: &mut HeaderMap,
     body: Known,
     asked: Asked,
+    policy: Option<&crate::security::DeferredPolicy>,
 ) -> Result<(Coding, bool), Unsendable> {
     let start = out.len();
     let sent = final_status(status, asked.http11);
@@ -645,8 +646,9 @@ pub(crate) fn write(
         // A final 101 ends HTTP, with or without a committed switch.
         last = true;
     }
+    let policy = policy.filter(|_| sent == status);
     let status = sent;
-    out.reserve(30 + headers.len() * 30);
+    out.reserve(30 + headers.len() * 30 + policy.map_or(0, |p| p.0.len()));
     if version != Version::HTTP_10 && status == StatusCode::OK {
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
     } else {
@@ -669,8 +671,20 @@ pub(crate) fn write(
             out.extend_from_slice(if adds_chunked { b", chunked\r\n".as_slice() } else { b"\r\n" });
         };
     }
+    // The sole field a deferred response could bring was its Content-Type; every field a
+    // later stage added (Cache-Control first, then Vary) follows the scope's policy.
+    let mut fields = headers.iter();
+    if let Some(policy) = policy {
+        if headers.iter().next().is_some_and(|(name, _)| name == header::CONTENT_TYPE) {
+            let (_, kind) = fields.next().expect("first field was Content-Type");
+            out.extend_from_slice(b"content-type: ");
+            out.extend_from_slice(kind.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(&policy.0);
+    }
     // Like drain, iter visits each name's values together, in the map's order.
-    for (name, value) in headers.iter() {
+    for (name, value) in fields {
         if joined.is_some_and(|joined| joined != name) {
             end_joined!();
             joined = None;
@@ -874,7 +888,7 @@ fn number(out: &mut Vec<u8>, mut number: u64) {
 /// bound. HTTP/1.1 adds `connection: close`; HTTP/1.0 needs no connection line.
 pub(crate) fn refuse(out: &mut Vec<u8>, status: StatusCode, http11: bool, headers: &mut HeaderMap) {
     let asked = Asked { head: false, http11, keep_alive: false };
-    let _ = write(out, status, Version::HTTP_11, headers, Known::Nothing, asked);
+    let _ = write(out, status, Version::HTTP_11, headers, Known::Nothing, asked, None);
 }
 
 /// A body piece's size line when the body is chunked: its length in hexadecimal, as hyper

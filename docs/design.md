@@ -2725,7 +2725,11 @@ rules something out.
     list of them: a scope's lines are what the stages themselves give an empty answer, made
     once when the router is built. The scope keeps them in an ordered slice, since the pass
     copies every line, including repeats, without looking up a name. The answer's own header
-    map does not change. The pass leaves to the stages every answer they would
+    map does not change. The private native server can instead write a buffered API answer's
+    fixed policy lines directly from bytes compiled from that same slice; `Cache-Control` stays
+    in the map for compression. Public routers, outer layers and access logging always see the
+    ordinary map, and a CORS scope, a coding offer, changed headers or an ineligible body keep
+    the ordinary path. The pass leaves to the stages every answer they would
     treat differently (one with a header that is not its type, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:

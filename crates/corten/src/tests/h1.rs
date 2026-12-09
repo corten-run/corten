@@ -957,7 +957,7 @@ fn http_1_0_does_not_advertise_a_length_it_cannot_send() {
         let mut wire = Vec::new();
         let mut headers = ::http::HeaderMap::new();
         headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static("1"));
-        let coded = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
+        let coded = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, None);
         (coded, String::from_utf8(wire).unwrap())
     };
     let (coded, wire) = encode(StatusCode::OK);
@@ -979,7 +979,7 @@ fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
                 let mut headers = ::http::HeaderMap::new();
                 headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static(value));
                 let mut wire = Vec::new();
-                let result = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
+                let result = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, None);
                 if http11 || decimal {
                     assert_eq!(result.unwrap(), (Coding::Length(0), false));
                     let wire = String::from_utf8(wire).unwrap();
@@ -1030,7 +1030,7 @@ fn native_head_groups_interleaved_values_by_name() {
             headers.append(name, ::http::HeaderValue::from_static(value));
         }
         let mut wire = Vec::new();
-        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Unknown, asked);
+        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Unknown, asked, None);
         assert_eq!(coded.unwrap(), (Coding::Chunked, false));
         assert!(headers.is_empty());
         let wire = dateless(&String::from_utf8(wire).unwrap());
@@ -1061,7 +1061,7 @@ fn refused_native_head_rolls_back_and_empties_the_map() {
         headers.append(x.clone(), ::http::HeaderValue::from_static("2"));
         let capacity = headers.capacity();
         let mut wire = b"before".to_vec();
-        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, body, asked);
+        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, body, asked, None);
         assert!(coded.is_err(), "{fields:?}");
         assert_eq!(wire, b"before", "{fields:?}");
         assert!(headers.is_empty(), "{fields:?}");
