@@ -939,6 +939,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       // FAKE_START_IN_DOWNLOAD: a download's archive step makes that file, as a start of the unit
       // that ran while the results were packed (the systemctl stand-in then reads it active).
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_START_IN_DOWNLOAD" ]; then : > "$FAKE_START_IN_DOWNLOAD"; fi ;; esac',
+      'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_ARCHIVE_CD_FAIL" ]; then cd "$FAKE_REMOTE" || exit 1; if [ -d bench/bench/live ]; then mv bench/bench/live bench/bench/moved-live || exit 1; fi; fi ;; esac',
       // FAKE_DROP: a step whose script holds that text runs there, and then every reply is lost.
       'if [ -n "$FAKE_DROP" ]; then case "$last" in *"$FAKE_DROP"*) bash -c "$script" >/dev/null 2>&1; echo "Connection to 203.0.113.9 closed by remote host." >&2; exit 255 ;; esac; fi',
       'p="$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; if [ -n "$FAKE_RESTORE_FINISH" ] && grep -qx "t finished $FAKE_PROGRESS_AFTER_COPY" "$p"; then case "$last" in *"tail -n 1 -- "*) bash -c "$script"; rc=$?; printf "t finished %s\\n" "$FAKE_RESTORE_FINISH" > "$p"; exit "$rc" ;; esac; fi',
@@ -1499,6 +1500,18 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
         for (const output of outputs) assert.ok(existsSync(join(output, "marker.txt")));
       });
     }
+    await t.test("a failed cd cannot package results from the SSH working directory", () => {
+      const { argv, options, outputs } = prepareSuiteCollection("live");
+      const wrongResult = join(remote, "results", "r1");
+      mkdirSync(wrongResult, { recursive: true });
+      writeFileSync(join(wrongResult, "marker.txt"), "wrong checkout");
+      options.env.FAKE_ARCHIVE_CD_FAIL = "1";
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.notEqual(r.status, 0, r.stdout + r.stderr);
+      assert.ok(r.downloaded && !r.deleted);
+      assert.ok(!r.calls.some((c) => c.startsWith("scp ")), "copied an archive from the wrong directory");
+      assert.ok(!existsSync(outputs[0]));
+    });
     await t.test("a Browser archive missing the round directory authorizes neither publish nor delete", () => {
       const { argv, options, outputs } = prepareSuiteCollection("browser");
       options.env.FAKE_BAD_SECOND_ARCHIVE = "1";

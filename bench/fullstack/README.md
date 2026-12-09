@@ -1489,6 +1489,9 @@ three runs:
    or inability to confirm the checkout gate is free refuses collection. The reservation stays
    held through the archive and each deletion attempt. A failed or unacknowledged DELETE leaves
    the reservation for operator reconciliation rather than reopening the host for a new launch.
+   Each downloaded archive must unpack with the round directory, even when only retaining
+   diagnostics. A failed archive or transfer leaves the host for a new collect; a malformed
+   Browser archive cannot authorize deletion after the other archive succeeds.
    A unit still active, changing, or whose snapshot could not
    be read is watched on (`--collect` leaves it, exit 3). A launch or `--attach` whose watch gives
    up (the droplet stopped answering) downloads and destroys under the same rule: when the unit
@@ -1523,6 +1526,9 @@ three runs:
    archive that holds one, as the clear comes before the upload is unpacked. Each launch builds,
    checks and sends its own temporary archive, even if another host launches from the same tree.
    The launcher removes its archive after the transfer or on failure or Ctrl-C.
+   When the provider does not return a usable create acknowledgement, the launcher keeps the
+   run's unique tag and prints the read-only list command for reconciliation. An empty, ambiguous,
+   or unreadable list does not settle the original create.
    Without custom `TAR_OPTIONS`, the launcher uses those case-sensitive exclusions for untracked
    files when checking image provenance. Tracked changes, staged changes and untracked files with
    a different case still count.

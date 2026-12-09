@@ -150,6 +150,7 @@ let host = flag("host");
 let dropletId = null;
 /** @type {string | null} */
 let runTag = null;
+let createUnconfirmed = false;
 // Whether this run may destroy the droplet when it stops: before the round starts, and once it has
 // ended. A round that is running is never destroyed from here (it goes on by itself).
 let mayDestroy = false;
@@ -230,7 +231,7 @@ const destroy = () => {
     else dropletId = null;
   }
   // The run's own tag, once its droplet is gone (best effort: an empty tag costs nothing).
-  if (runTag && !dropletId && !keep) {
+  if (runTag && !dropletId && !keep && !createUnconfirmed) {
     run("doctl", ["compute", "tag", "delete", runTag, "--force"], { quiet: true, allowFail: true, timeout: minute });
     runTag = null;
   }
@@ -320,14 +321,13 @@ const downloadArchive = async (/** @type {string} */ remoteDir, /** @type {strin
   mkdirSync(local, { recursive: true });
   if (!collectionToken) throw new Error("cannot download without a standalone collection reservation");
   const fence = collectionFence(lock, collectionToken, unitName);
-  await retry(3, () => remote(`${fence}\ncd ${remoteDir} && mkdir -p results/${round} && (cp ${log} results/${round}/run.log 2>/dev/null || true) && ${hostInfo} > results/${round}/host.txt 2>&1; tar -czf /tmp/results.tgz -C results ${round}`, 5), lockLost);
+  await retry(3, () => remote(`${fence}\ncd ${remoteDir} && mkdir -p results/${round} && (cp ${log} results/${round}/run.log 2>/dev/null || true) && (${hostInfo} || true) > results/${round}/host.txt 2>&1 && tar -czf /tmp/results.tgz -C results ${round}`, 5), lockLost);
   const diagnostics = join(here, "diagnostics");
   mkdirSync(diagnostics, { recursive: true });
   const stage = mkdtempSync(join(diagnostics, `${round}-`));
   const archive = join(stage, "results.tgz");
   const extracted = join(stage, round);
   await retry(3, () => scp(`root@${host}:/tmp/results.tgz`, archive));
-  run("tar", ["-tzf", archive], { stdio: ["ignore", "ignore", "pipe"], timeout: 5 * minute });
   syncFile(archive);
   syncDirectory(stage);
   syncDirectory(diagnostics);
@@ -337,7 +337,9 @@ const downloadArchive = async (/** @type {string} */ remoteDir, /** @type {strin
 /** @typedef {Awaited<ReturnType<typeof downloadArchive>>} Download */
 const unpackDownload = (/** @type {Download} */ { archive, stage, extracted }) => {
   run("tar", ["-xzf", archive, "-C", stage], { timeout: 5 * minute });
-  return lstatSync(extracted, { throwIfNoEntry: false })?.isDirectory() === true;
+  if (!lstatSync(extracted, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error("standalone archive does not contain the round directory");
+  }
 };
 const publishDownload = (/** @type {Download} */ { extracted, local, result }, /** @type {string} */ label) => {
   renameSync(extracted, result);
@@ -355,9 +357,9 @@ const downloadAll = async (/** @type {string} */ label, publish = false) => {
     console.log(`${label} archive kept at ${archive}`);
     // Never overlay an earlier replay directory, even if this archive proves a fresh count.
     const id = watchedEnd && countFinish(progressLine(watchedEnd.progress));
-    if (!publish || !id || lstatSync(result, { throwIfNoEntry: false })) return false;
     try {
-      if (!unpackDownload(download)) return false;
+      unpackDownload(download);
+      if (!publish || !id || lstatSync(result, { throwIfNoEntry: false })) return false;
       const count = checkCountCollection(extracted, id);
       if (!count) return false;
       // Unadmitted rows belong only in the retained archive, not beside a published summary.
@@ -380,7 +382,7 @@ const downloadAll = async (/** @type {string} */ label, publish = false) => {
   let published = false;
   try {
     if (suite === "browser") downloads.push(await downloadArchive("/bench/bench/browser", "browser"));
-    if (!downloads.every(unpackDownload)) return false;
+    for (const download of downloads) unpackDownload(download);
     if (!endedNow() || downloads.some(({ result }) => lstatSync(result, { throwIfNoEntry: false }))) return false;
     for (const download of downloads) publishDownload(download, label);
     published = true;
@@ -487,18 +489,22 @@ const launch = async () => {
     const slug = flag("size", size) ?? size;
     const vcpus = Number(/^c2?-(\d+)$/.exec(slug)?.[1] ?? /-(\d+)vcpu-/.exec(slug)?.[1] ?? NaN);
     if (edged && vcpus < 16) throw new Error(`--size ${slug} has ${vcpus} vCPUs: the matched tier needs 16 (the edge on 4-9, k6 on 10 and up)`);
+    createUnconfirmed = true;
     const created = run("doctl", ["compute", "droplet", "create", name, "--size", slug, "--region", flag("region", "sfo2") ?? "sfo2",
       "--image", "ubuntu-24-04-x64", "--ssh-keys", key, "--tag-names", `corten-bench,${runTag}`, "--wait", "--format", "ID,PublicIPv4", "--no-header"], { quiet: true, allowFail: true, timeout: 10 * minute });
-    if (created.status !== 0) {
+    const allocation = created.status === 0 ? /^([1-9]\d*)(?:[ \t]+(\S+))?$/.exec(created.stdout.trim()) : null;
+    if (!allocation) {
       // The droplet may exist even though the call failed or timed out. Identify it for the
       // operator, but we have no host custody for an automatic deletion.
       const ours = run("doctl", ["compute", "droplet", "list", "--tag-name", runTag, "--format", "ID", "--no-header"], { quiet: true, allowFail: true, timeout: minute });
       const ids = ours.status === 0 ? ours.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : [];
-      if (ids.length === 1) dropletId = ids[0];
-      else if (ours.status !== 0) console.log(`check for a droplet left by this run: doctl compute droplet list --tag-name ${runTag}`);
-      throw new Error(`could not create droplet ${name}: ${String(created.error?.message ?? created.stderr).trim()}`);
+      if (ids.length === 1 && /^[1-9]\d*$/.test(ids[0])) dropletId = ids[0];
+      console.log(`create not confirmed; retaining ${runTag} for reconciliation: doctl compute droplet list --tag-name ${runTag}`);
+      const reason = created.status === 0 ? "create returned no usable allocation identity" : String(created.error?.message ?? created.stderr).trim();
+      throw new Error(`could not confirm creation of droplet ${name}: ${reason}`);
     }
-    [dropletId, host] = created.stdout.trim().split(/\s+/);
+    [, dropletId, host] = allocation;
+    createUnconfirmed = false;
     // --wait can return before the droplet has its public address (seen on 2026-10-31).
     for (let i = 0; i < 30 && !host; i += 1) {
       await sleep(10_000);
@@ -827,7 +833,7 @@ try {
       if (!published) {
         console.log(suite === "fullstack"
           ? "Fullstack result not published: missing or different count admission, changing unit, or occupied destination"
-          : "result not published: missing round directory, unconfirmed custody, or occupied destination");
+          : "result not published: unconfirmed custody or occupied destination");
         process.exitCode = 1;
       }
       // A finished round keeps its summaries as files and its raw output in one archive (pack.mjs).
@@ -889,7 +895,7 @@ try {
   // Only a round whose unit reads ended (inactive or failed with no job queued, in two snapshots
   // that agree) before the download and the same after it is downloaded from and destroyed: a
   // watch that lost the droplet for a while says nothing of whether the round is still running.
-  if (watching && !collect && !mayDestroy && !startUnknown && !startUnconfirmed) {
+  if (watching && !collect && !collectionToken && !mayDestroy && !startUnknown && !startUnconfirmed) {
     const why = String(/** @type {any} */ (e).message).split("\n")[0];
     const seen = endedNow();
     if (seen === null) console.log(`the round could not go on (${why}), and ${unitName} on the droplet at ${host} could not be confirmed ended (inactive or failed with no job queued, in two snapshots that agree): it is not ended, or could not be read, so nothing is downloaded and the droplet is left as it is${deleteHint()}`);
