@@ -1325,6 +1325,7 @@ pub async fn shutdown_signal() {
     select(std::pin::pin!(asked), select(std::pin::pin!(interrupt), std::pin::pin!(terminate))).await;
     tracing::info!("corten: shutting down");
     DRAINING.send_replace(true);
+    signal::drain_tunnels();
     #[cfg(feature = "feed")]
     corten_feed::drain();
 }
