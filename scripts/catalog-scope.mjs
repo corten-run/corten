@@ -2,7 +2,7 @@
 const workloadFilesForCortenOnly = new Set(["README.md", "docs.mjs", "plan.mjs", "plan.test.mjs",
   "multicore/README.md", "multicore/topology.mjs", "multicore-topology.test.mjs",
   "CLOUD.md", "cloud-production.mjs", "droplet.mjs", "fleet.mjs", "fleet.test.mjs", "fleet-production.test.mjs",
-  "fleet-provider-test-worker.mjs", "fleet-verify.mjs", "group-continuation.mjs",
+  "fleet-pre-upload-tests.mjs", "fleet-provider-test-worker.mjs", "fleet-verify.mjs", "group-continuation.mjs",
   "ci.test.mjs", "cloud-account-diagnostics.test.mjs", "cloud-bootstrap.test.mjs", "cloud-bootstrap-execution.test.mjs",
   "cloud-control-controller.test.mjs", "cloud-controller.test.mjs",
   "cloud-failed-native.test.mjs", "cloud-fleet.test.mjs", "cloud-grouped-failure.test.mjs", "cloud-preplan-archive.test.mjs",

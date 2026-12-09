@@ -5,7 +5,8 @@ import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { fleetCreateMode, retainedDownloadReplacement, roundName, selection, stagedFleet, validateFleet } from "./cloud-contract.mjs";
+import { bootstrapWorkspaceScript, fleetCreateMode, retainedDownloadReplacement, roundName, selection, stagedFleet, validateFleet } from "./cloud-contract.mjs";
+import { knownGuardianSource } from "./cloud-control-runtime.mjs";
 import { campaignOutcome, controllerState, full, providerDiagnostic } from "./cloud-options.mjs";
 import { livePeerLease, requireOrphanedAuditMonitor, requirePreplanJournal, requireStoppedJsonAuditWait, requireUnfinishedJournal, retainedTerminalDownload, settledMonitor, streamRecoveryReady } from "./cloud-control-stream.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
@@ -905,11 +906,67 @@ function requireAuditWaitCollectionQuery(state) {
   "external audit wait requires the one unacknowledged read-only unit query");
 }
 
+function externalPreUploadBinding(fleet, { group, stateRoot, local, state, stateSha256, outcome }, historical) {
+  const { root, manifest, manifestSha256 } = fleet, { round, provider } = manifest;
+  const { monitor, ledger, sealed } = state.control ?? {};
+  assert.ok(stagedFleet(manifest) && outcome === "available" && state.id && state.ip && state.launchHostKeySha256
+    && monitor?.phase === "pending" && monitor.registrationSha256 === undefined && sealed.length === 0,
+    "external pre-upload failure requires a bound, unlocked, unregistered attempt");
+  assert.ok(knownGuardianSource(state.control.helperSha256), "external pre-upload failure has an unknown saved control source");
+  assert.ok(Object.keys(state).every((key) => [
+    "schema", "round", "commit", "token", "name", "tag", "unit", "host", "selection", "group", "fleet", "createdAt",
+    "status", "provider", "fullGroupQualified", "benchPackage", "gitSource", "trixieUpstream", "skipHostChromium", "quietBootstrap",
+    "rootSessionDiagnostic", "boundedBootstrapApt", "suspendBootstrapNeedrestart", "nobleSecurityMirror", "sshKeepalive",
+    "control", "createIntentAt", "id", "ip", "launchHostKeySha256",
+  ].includes(key)), "external pre-upload failure cannot claim other custody or evidence");
+  const commands = [["true", 30000], [bootstrapWorkspaceScript(state, { launch: true }), 60000]];
+  assert.ok(ledger.length === commands.length && ledger.every(({ request, localTerminal, code }, i) => {
+    const [command, deadlineMs] = commands[i], { invocation } = request;
+    return localTerminal === true && code === 0 && request.epoch === "bootstrap" && request.sequence === i && !request.seal
+      && invocation.channel === "ssh" && invocation.deadlineMs === deadlineMs
+      && invocation.requestSha256 === digest(`set -euo pipefail\n${command}\n`);
+  }), "external pre-upload failure requires exactly the acknowledged no-op and workspace setup");
+
+  const receipts = join(root, "receipts");
+  const custody = () => {
+    for (const dir of [root, stateRoot, local, receipts]) physical(dir);
+    // A different attempt can hold the shared lock during admission. Issuance
+    // is an operator step with dispatch stopped, not part of that admission.
+    assert.ok((historical || !present(join(dirname(root), ".continuation-operation.lock")))
+      && isDeepStrictEqual(readdirSync(root).sort(), [`fleet-${round}.json`, group, "launch-intent.json", "receipts"].sort())
+      && isDeepStrictEqual(readdirSync(stateRoot), [`groups-${round}`])
+      && isDeepStrictEqual(readdirSync(local).sort(), ["job.sh", "known_hosts", "state.json"]),
+    "external pre-upload failure has unknown files or active custody");
+    const entries = readdirSync(receipts).filter((name) => name !== externalFailedHostFile);
+    assert.ok(entries.length === 1 && new RegExp(`^detach-[a-f0-9]{16}-${group}\\.json$`).test(entries[0]),
+      "external pre-upload failure requires exactly one original detach receipt");
+    return entries[0];
+  };
+  const detach = custody(), intent = readLaunchIntent(fleet);
+  const files = [[join(receipts, detach), 4096], [join(local, "known_hosts"), 1024 * 1024], [join(local, "job.sh"), 1024 * 1024]];
+  const snapshots = files.map(([path, limit]) => lockEvidence(path, limit));
+  const [failure, key, job] = snapshots;
+  assert.ok(isDeepStrictEqual(quarantineJson(failure.bytes), { group, id: state.id, outcome: "error", error: "group-operation-failed",
+    uncertain: false, controllerStage: "controller-launch", providerDiagnostic: { code: "account-request", detail: "request-error" } }),
+  "external pre-upload failure requires the original stopped launch's account read refusal");
+  assert.ok(key.bytes.length && key.sha256 === state.launchHostKeySha256 && job.bytes.length,
+    "external pre-upload failure requires the saved launch key and staged job");
+  assert.ok(readGroup(fleet, group).stateSha256 === stateSha256 && readLaunchIntent(fleet).sha256 === intent.sha256
+    && fileHash(fleet.path, 1024 * 1024) === manifestSha256
+    && files.every(([path, limit], i) => stillSame(snapshots[i], lockEvidence(path, limit))) && custody() === detach,
+  "external pre-upload failure custody changed");
+  return { round, group, accountId: provider.accountId, id: state.id, manifestSha256, stateSha256, launch: intent.sha256,
+    failureSha256: failure.sha256, knownHostsSha256: key.sha256, stagedJobSha256: job.sha256,
+    nameSha256: digest(state.name), tagSha256: digest(state.tag) };
+}
+
 function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan }, historical,
   preplanProcessStart = windowsProcessStart) {
   const { root, manifest, manifestSha256 } = fleet, { round, provider, single } = manifest;
   assert.ok(single && !single.offlineHandoff, "external failure requires a monitored independent attempt");
-  const { group, local, state, stateSha256, outcome } = readGroup(fleet, single.group);
+  const saved = readGroup(fleet, single.group), { group, local, state, stateSha256, outcome } = saved;
+  if (!orphaned && !stoppedAuditWait && !collectedPreplan && state?.status === "preparing")
+    return { binding: externalPreUploadBinding(fleet, saved, historical), preUpload: true };
   if (!orphaned && !stoppedAuditWait && !collectedPreplan && state?.status === "creating" && state.createPending) {
     const monitor = state.control?.monitor;
     assert.ok(monitor?.phase === "pending" && monitor.registrationSha256 === undefined,
@@ -1088,7 +1145,7 @@ export function readExternalFailedHost(fleet, { processStart } = {}) {
   const schema = collectedPreplan ? "benchmark-external-failed-host/v4" : stoppedAuditWait ? "benchmark-external-failed-host/v3"
     : orphaned ? "benchmark-external-failed-host/v2" : "benchmark-external-failed-host/v1";
   assert.ok(record?.schema === schema, "external failure schema differs");
-  const { binding } = externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan },
+  const { binding, preUpload } = externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan },
     { processStart: processStart ?? windowsProcessStart, receipt }, processStart);
   const operatorProofSha256 = record?.operatorProofSha256;
   assert.ok(typeof operatorProofSha256 === "string" && /^[a-f0-9]{64}$/.test(operatorProofSha256), "external failure operator proof required");
@@ -1100,7 +1157,7 @@ export function readExternalFailedHost(fleet, { processStart } = {}) {
   const { round, group, accountId, id, manifestSha256, stateSha256, launch, nameSha256, tagSha256 } = binding;
   return { round, group, accountId, id, manifestSha256, stateSha256, launch, nameSha256, tagSha256,
     root: fleet.root, externalFailureSha256: digest(bytes), ...(stoppedAuditWait ? { stoppedAuditWait: true } : {}),
-    ...(collectedPreplan ? { collectedPreplan: true } : {}) };
+    ...(collectedPreplan ? { collectedPreplan: true } : {}), ...(preUpload ? { preUpload: true } : {}) };
 }
 
 export function recheckExternalFailedHost(root, row, successor) {

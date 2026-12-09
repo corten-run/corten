@@ -26,6 +26,7 @@ import { createErroredReceipt, createErroredRecord, failedNativeScript, groupedF
 import { continuationAdmission, continuationLock, inspectContinuation } from "./group-continuation.mjs";
 import { groupNames, jsonPreparationRound } from "./registry.mjs";
 import { syntheticDependencies } from "./fleet-production-fixture.mjs";
+import { registerPreUploadTests } from "./fleet-pre-upload-tests.mjs";
 import { registration } from "./test-fixtures/control-stream-fixture.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
 import { controller, publicError } from "./droplet.mjs";
@@ -1239,6 +1240,8 @@ function addPreplanCollection(local, state, scope) {
     [idleArchiveScript(state, scope.registration.host.bootId, digest(remoteFiles(state)[state.unit]))], 15 * 60000);
   addPreplanControl(state, "scp", [`root@${state.ip}:/bench/results.tgz`, path.join(local, "results.tgz.download")], 15 * 60000);
 }
+
+registerPreUploadTests({ fixture, externalFailureFixture, addPreplanControl });
 
 test("pre-campaign wrapper without interrupted files refuses unrecognized collection and audit activity", async (t) => {
   const p = fixture(t, "ssh-late", "json-api"), round = "r20";
