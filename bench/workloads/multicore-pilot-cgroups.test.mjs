@@ -17,7 +17,7 @@ function fixture(width, change = {}) {
   let inspections = 0, placement = 0;
   const calls = [];
   const io = {
-    now: () => now,
+    now: () => change.now?.() ?? now,
     tick: () => change.elapsed?.() ?? 0,
     inspect(requested, timeout) {
       assert.deepEqual(requested, ids);
@@ -36,6 +36,13 @@ function fixture(width, change = {}) {
       const cpu = /^\/sys\/devices\/system\/cpu\/cpu(\d+)\/topology\/thread_siblings_list$/.exec(path)?.[1];
       if (cpu !== undefined) return change.sibling?.(cpu, placement) ?? `${cpu}\n`;
       if (path === "/sys/fs/cgroup/system.slice/memory.max") return change.parentMemory ?? "max\n";
+      const member = /^\/proc\/(10[0-2])\/cgroup$/.exec(path);
+      if (member) {
+        const i = Number(member[1]) - 100;
+        return change.membership?.(i) ?? `0::${paths[i]}\n`;
+      }
+      const events = paths.findIndex(cgroup => path === `/sys/fs/cgroup${cgroup}/cgroup.events`);
+      if (events >= 0) return change.events?.(events) ?? "populated 1\nfrozen 0\n";
       const i = paths.findIndex(cgroup => path === `/sys/fs/cgroup${cgroup}/memory.max`);
       assert.ok(i >= 0, "unexpected read");
       return change.memory?.(i) ?? `${memory[i]}\n`;
@@ -70,6 +77,7 @@ for (const width of [1, 8]) test(`the ${width}-vCPU pilot checks all three exact
   assert.equal(proof.participants.upstream.cpuQuota, 2e9);
   assert.equal(proof.participants.generator.cpuQuota, 20e9);
   assert.equal(proof.participants.generator.image, `sha256:${ids[2]}`);
+  assert.equal(proof.participants.generator.memoryLimits[0].maximum, String(2048 * mib));
   assert.equal(proof.placement.roleCpus.application.length, 8);
 });
 
@@ -115,6 +123,33 @@ test("CPU topology or the exact attempt changing during observation refuses", ()
   assert.throws(() => observePilotCgroups(1, run, ids, fixture(1, swapped).io), /container attempts changed/);
   const sibling = (cpu, turn) => turn >= 3 && (cpu === "24" || cpu === "25") ? "24-25\n" : undefined;
   assert.throws(() => observePilotCgroups(1, run, ids, fixture(1, { sibling }).io), /CPU placement changed/);
+});
+
+test("memory must be read before the closing PID membership observation", () => {
+  let moved = false;
+  const { io } = fixture(1, {
+    memory: i => { if (i === 0) moved = true; },
+    membership: i => i === 0 && moved ? "0::/system.slice/other.scope\n" : undefined,
+  });
+  assert.throws(() => observePilotCgroups(1, run, ids, io), error =>
+    /application pilot cgroup differs/.test(error.message) && /PID cgroup membership differs/.test(error.cause?.message));
+});
+
+test("the cgroup must still be unfrozen after memory is read", () => {
+  const { io } = fixture(1, { events: i => i === 0 ? "populated 1\nfrozen 1\n" : undefined });
+  assert.throws(() => observePilotCgroups(1, run, ids, io), error =>
+    /application pilot cgroup differs/.test(error.message) && /not observed unfrozen/.test(error.cause?.message));
+});
+
+test("a wall-clock rollback does not admit a sample older than the container", () => {
+  const earlier = Date.parse(startedAt) - 10;
+  let reads = 0;
+  const { io } = fixture(1, {
+    now: () => { reads++; return reads >= 2 && reads <= 5 ? earlier : now; },
+    sample: s => { s.startedAt = earlier; s.finishedAt = earlier; },
+  });
+  assert.throws(() => observePilotCgroups(1, run, ids, io), error =>
+    /application pilot cgroup differs/.test(error.message) && /outside active lifetime/.test(error.cause?.message));
 });
 
 test("the closing Docker command is not started after the observation bound", () => {

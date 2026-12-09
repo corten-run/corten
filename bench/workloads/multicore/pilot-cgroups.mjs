@@ -42,16 +42,24 @@ function readParticipant(row, id, name, run, quota, cpuset, memory, now, role) {
 
 function observeCgroup(io, row, start, quota, role) {
   try {
-    const cpuEvidence = io.observeCpu(row.id, row.pid);
-    verifyLoadLimits(cpuEvidence, row.id, { start, end: io.now() + 1, quota, cpuset: row.cpuset, pid: row.pid });
-    for (const events of [cpuEvidence.eventsBefore, cpuEvidence.eventsAfter]) {
-      assert.ok(/^frozen 0$/m.test(events) && [...events.matchAll(/^frozen(?:\s|$)/gm)].length === 1, "cgroup is not observed unfrozen");
-    }
-    const memoryLimits = cpuEvidence.quotas.slice(0, -1).map(({ path }, i) => {
+    const check = evidence => verifyLoadLimits(evidence, row.id, {
+      start: Math.max(start, Date.parse(row.startedAt)), end: io.now() + 1, quota, cpuset: row.cpuset, pid: row.pid,
+    });
+    const cpu = io.observeCpu(row.id, row.pid);
+    check(cpu);
+    const memoryLimits = cpu.quotas.slice(0, -1).map(({ path }, i) => {
       const maximum = io.read(`/sys/fs/cgroup${path}/memory.max`).trim();
       assert.equal(maximum, i === 0 ? String(row.memory) : "max", "hard memory limit or ancestry differs");
       return { path, maximum };
     });
+    // Close the same membership and event checks after reading the hard-memory limits.
+    const cpuEvidence = { ...cpu, eventsAfter: io.read(`/sys/fs/cgroup${cpu.path}/cgroup.events`),
+      membershipAfter: io.read(`/proc/${row.pid}/cgroup`), finishedAt: io.now() };
+    assert.ok(cpuEvidence.finishedAt >= cpu.finishedAt, "pilot cgroup clock moved backward");
+    check(cpuEvidence);
+    for (const events of [cpu.eventsBefore, cpu.eventsAfter, cpuEvidence.eventsAfter]) {
+      assert.ok(/^frozen 0$/m.test(events) && [...events.matchAll(/^frozen(?:\s|$)/gm)].length === 1, "cgroup is not observed unfrozen");
+    }
     return { cpuEvidence, memoryLimits };
   } catch (cause) {
     throw new Error(`${role} pilot cgroup differs or could not be observed`, { cause });

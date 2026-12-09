@@ -45,7 +45,9 @@ quota ancestry and hard memory limits (1 GiB for the app, 512 MiB for the
 upstream and 2 GiB for k6). It refuses a finite shared parent CPU or hard-memory
 limit rather than attributing all of that capacity to one participant. CPU role
 placement and Docker identities must still match at the end of the observation.
-Keep the JSON with the private calibration evidence.
+For each role, the sample must be within that container's lifetime, and its
+primary must still be in the populated, unfrozen cgroup after reading memory
+limits. Keep the JSON with the private calibration evidence.
 
 This observes the configured limits, not actual CPU use, memory pressure, or
 generator, upstream or application headroom. It does not verify upstream
