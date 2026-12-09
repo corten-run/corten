@@ -2400,7 +2400,7 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_connection_lends_only_a_flushed_starting_buffer() {
+    fn a_waiting_connection_lends_its_starting_buffer_only_when_nothing_is_queued() {
         let mut conn = Conn::new(tokio::io::duplex(64).0, 64 * 1024, None, true);
         conn.lend();
         let allocation = conn.out.as_ptr();

@@ -264,9 +264,11 @@ to its end first. A parser refusal uses the last accepted request's version, or 
 there has been none. A `CONNECT` answered with `2xx` or `101` is replaced by an HTTP/1.0
 `501`, not a tunnel.
 
-When a connection ends or waits for its next request with nothing left to send, its thread keeps
-at most one empty 1 KiB answer buffer for the next connection that needs to write. Buffers that
-have grown beyond that size are not shared between connections.
+A connection waiting for more request bytes gives up its 1 KiB answer buffer when its output
+queue is empty and no large body remains to send. This does not require the transport's flush to
+have finished. Each thread keeps at most one empty buffer of that capacity, from a waiting or
+closed connection. Any connection on the thread that needs room for an answer can take it;
+larger buffers are not shared.
 
 An answer is marked HTTP/1.1 unless a handler or layer sets its version, and the version it is
 marked with is a marker, not a protocol. One marked HTTP/0.9 or HTTP/3 (`Version::HTTP_09`,

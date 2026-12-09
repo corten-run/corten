@@ -3416,15 +3416,42 @@ impl Dice {
     }
 }
 
-/// A connection that waits for a request with nothing unread and nothing unsent holds its two
-/// buffers with the room its client made them take: what a connection begins with for short
-/// requests and short answers, and no more than a bound whatever was read and written before,
-/// since a buffer that grew past it is freed as the connection begins to wait. So with the third
-/// thing it keeps from one request to the next, the places of a head's lines: room for the few a
-/// short request has, and for no more than a bound after a request with a hundred.
+/// A partial write on one connection keeps its remaining bytes while another connection on the
+/// same thread writes, waits for a new request, and writes again.
+#[tokio::test]
+async fn a_stalled_writer_keeps_its_answer_while_another_connection_reuses_the_spare() {
+    let (slow, mut slow_client) = PipelineIo::new(1, usize::MAX).await;
+    let (fast, mut fast_client) = PipelineIo::new(0, usize::MAX).await;
+    let writes = slow.writes.clone();
+    writes.lock().unwrap().write_budget = Some(8);
+    let ending = AtomicBool::new(false);
+    let mut stalled =
+        std::pin::pin!(crate::h1::serve(slow, Does(|_| Response::new(Body::from("slow"))), HTTP, None, false, &ending));
+    let mut fast =
+        std::pin::pin!(crate::h1::serve(fast, Does(|_| Response::new(Body::from("fast"))), HTTP, None, false, &ending));
+    assert!(poll_once(stalled.as_mut()).await.is_pending());
+    {
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.writes, [8]);
+        assert!(writes.write_waiting);
+    }
+    let answer = |body| format!("HTTP/1.1 200 OK\r\ncontent-length: 4\r\ndate: -\r\n\r\n{body}");
+    for _ in 0..2 {
+        fast_client.write_all(GET.as_bytes()).await.unwrap();
+        assert!(poll_once(fast.as_mut()).await.is_pending());
+        assert_eq!(dateless(&several(&mut fast_client, 1).await), answer("fast"));
+    }
+    writes.lock().unwrap().resume();
+    assert!(poll_once(stalled.as_mut()).await.is_pending());
+    assert_eq!(dateless(&several(&mut slow_client, 1).await), answer("slow"));
+}
+
+/// After short requests and answers an idle connection keeps at most its starting read buffer
+/// and the places of a few header lines, not the starting answer buffer. After larger requests
+/// or answers, all three are bounded whatever room they needed before the wait.
 #[tokio::test]
 async fn a_connection_that_waits_for_a_request_holds_buffers_of_a_bounded_room() {
-    use crate::h1::{FIRST, HELD, IDLE, KEPT_READ, LINES_KEPT, OUT_FIRST, OUT_KEPT};
+    use crate::h1::{FIRST, HELD, IDLE, KEPT_READ, LINES_KEPT, OUT_KEPT};
     static LONG: [u8; 40_000] = [b'v'; 40_000];
     let table = Table::new()
         .route("/", get(|| async { "hi" }))
@@ -3446,7 +3473,7 @@ async fn a_connection_that_waits_for_a_request_holds_buffers_of_a_bounded_room()
     settle().await;
     let (waits, most, lines) = IDLE.get();
     assert!(waits >= 480, "{waits} waits");
-    assert!(most <= FIRST + OUT_FIRST, "{most} bytes of room after short requests");
+    assert!(most <= FIRST, "{most} bytes of room after short requests, expected at most {FIRST}");
     assert!((1..=4).contains(&lines), "room for the places of {lines} lines after short requests");
     // Part of a head stays where it is until the rest has come.
     let rest = format!("TP/1.1\r\n{HOST}\r\n");
