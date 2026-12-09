@@ -1393,15 +1393,13 @@ async fn per_core_serves_connect_tunnels_on_both_connections() {
             let seen = seen.clone();
             async move {
                 assert!(super::server::on_per_core_worker());
-                let on = crate::upgrade::on(&mut req);
-                tokio::spawn(async move {
-                    let mut stream = on.await.unwrap();
+                crate::upgrade::tunnel(&mut req, move |mut stream, _| async move {
                     seen.send(stream.is_own()).unwrap();
                     let mut bytes = [0; 4];
                     stream.read_exact(&mut bytes).await.unwrap();
                     stream.write_all(&bytes).await.unwrap();
-                });
-                StatusCode::OK
+                })
+                .unwrap()
             }
         });
         let (stop, stopped) = oneshot::channel();
@@ -1447,11 +1445,12 @@ async fn a_tunnel_runs_after_host_and_app_policy_and_holds_its_connection_permit
                 async move {
                     assert_eq!(req.uri().authority().unwrap().as_str(), "other.example:443");
                     assert!(req.extensions().get::<hyper::upgrade::OnUpgrade>().is_none(), "unchecked handle after admission");
-                    let on = crate::upgrade::on(&mut req);
-                    tokio::spawn(async move {
-                        opened.send(on.await.unwrap()).unwrap();
-                    });
-                    StatusCode::CREATED
+                    let mut res = crate::upgrade::tunnel(&mut req, move |stream, _| async move {
+                        opened.send(stream).unwrap();
+                    })
+                    .unwrap();
+                    *res.status_mut() = StatusCode::CREATED;
+                    res
                 }
             })
             .middleware(Authorize)
@@ -1650,7 +1649,7 @@ fn connect_redirect(req: &Req, helper: &str, mode: &str) -> Response {
 }
 
 /// A `2xx` to CONNECT commits the tunnel, so a redirect is never a runtime instruction there: over
-/// a real socket, the future the handler handed off fails, no byte the client sent behind the
+/// a real socket, the callback the handler registered is dropped, no byte the client sent behind the
 /// head reaches it, and the server closes.
 #[tokio::test]
 async fn a_redirecting_connect_handler_never_answers_2xx_or_opens_its_handed_off_tunnel() {
@@ -1664,18 +1663,14 @@ async fn a_redirecting_connect_handler_never_answers_2xx_or_opens_its_handed_off
         move |mut req| {
             let ended = ended.clone();
             async move {
-                let on = crate::upgrade::on(&mut req);
-                tokio::spawn(async move {
+                let (started, start) = oneshot::channel();
+                ended.send(start).unwrap();
+                let _discarded = crate::upgrade::tunnel(&mut req, move |mut stream, _| async move {
                     let mut passed = Vec::new();
-                    let opened = match on.await {
-                        Ok(mut stream) => {
-                            let _ = tokio::time::timeout(Duration::from_millis(200), stream.read_to_end(&mut passed)).await;
-                            true
-                        }
-                        Err(_) => false,
-                    };
-                    let _ = ended.send((opened, passed));
-                });
+                    let _ = tokio::time::timeout(Duration::from_millis(200), stream.read_to_end(&mut passed)).await;
+                    let _ = started.send(passed);
+                })
+                .unwrap();
                 let helper = req.uri().host().unwrap().trim_end_matches(".example").to_owned();
                 let mode = req.headers()["corten"].to_str().unwrap().to_owned();
                 let (mut parts, _) = req.into_parts();
@@ -1701,9 +1696,8 @@ async fn a_redirecting_connect_handler_never_answers_2xx_or_opens_its_handed_off
             assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{case}: {answer}");
             assert!(answer.lines().any(|line| line == format!("location: {to}")), "{case}: {answer}");
             assert!(!answer.lines().any(|line| line.starts_with("corten-location:")), "{case}: {answer}");
-            let (opened, passed) = tokio::time::timeout(WAIT, tunnels.recv()).await.unwrap().unwrap();
-            assert!(!opened, "{case}: the handed-off future resolved");
-            assert!(passed.is_empty(), "{case}: {:?} reached the tunnel", String::from_utf8_lossy(&passed));
+            let start = tokio::time::timeout(WAIT, tunnels.recv()).await.unwrap().unwrap();
+            assert!(tokio::time::timeout(WAIT, start).await.unwrap().is_err(), "{case}: the tunnel callback ran");
             let mut rest = Vec::new();
             tokio::time::timeout(WAIT, client.read_to_end(&mut rest)).await.expect("the server closes").unwrap();
         }
@@ -1718,21 +1712,23 @@ async fn a_redirecting_connect_handler_never_answers_2xx_or_opens_its_handed_off
 }
 
 #[tokio::test]
-async fn a_tunnel_future_fails_if_a_layer_replaces_the_success() {
-    for (own, status) in [false, true]
-        .into_iter()
-        .flat_map(|own| [StatusCode::FORBIDDEN, StatusCode::SEE_OTHER, StatusCode::MOVED_PERMANENTLY].map(|status| (own, status)))
-    {
+async fn a_tunnel_callback_does_not_run_if_a_layer_replaces_the_success() {
+    for (own, status) in [false, true].into_iter().flat_map(|own| {
+        [StatusCode::FORBIDDEN, StatusCode::SEE_OTHER, StatusCode::MOVED_PERMANENTLY, StatusCode::OK].map(|status| (own, status))
+    }) {
         let (closed, mut results) = mpsc::unbounded_channel();
         let app = routes(Table::new())
             .connect(move |mut req| {
                 let closed = closed.clone();
                 async move {
-                    let on = crate::upgrade::on(&mut req);
-                    tokio::spawn(async move {
-                        closed.send(on.await.is_err()).unwrap();
-                    });
-                    StatusCode::CREATED
+                    let (started, start) = oneshot::channel();
+                    closed.send(start).unwrap();
+                    let mut res = crate::upgrade::tunnel(&mut req, |_, _| async move {
+                        started.send(()).unwrap();
+                    })
+                    .unwrap();
+                    *res.status_mut() = StatusCode::CREATED;
+                    res
                 }
             })
             .layer(tower::util::MapResponseLayer::new(move |res: Response| {
@@ -1740,6 +1736,8 @@ async fn a_tunnel_future_fails_if_a_layer_replaces_the_success() {
                     res
                 } else if status.is_redirection() {
                     (status, [(header::LOCATION, "/sign-in")]).into_response()
+                } else if status.is_success() {
+                    status.into_response()
                 } else {
                     (StatusCode::FORBIDDEN, "declined").into_response()
                 }
@@ -1751,12 +1749,14 @@ async fn a_tunnel_future_fails_if_a_layer_replaces_the_success() {
             .await
             .unwrap();
         let answer = head(&mut client).await;
-        let body = if status.is_redirection() { &b""[..] } else { &b"declined"[..] };
+        let wire_status = if status.is_success() { StatusCode::NOT_IMPLEMENTED } else { status };
+        let body = if status.is_redirection() || status.is_success() { &b""[..] } else { &b"declined"[..] };
         assert!(
-            answer.starts_with(&format!("HTTP/1.1 {} ", status.as_u16())) && answer.contains("connection: close\r\n"),
+            answer.starts_with(&format!("HTTP/1.1 {} ", wire_status.as_u16())) && answer.contains("connection: close\r\n"),
             "{answer}"
         );
-        assert_eq!(tokio::time::timeout(WAIT, results.recv()).await.unwrap(), Some(true));
+        let start = tokio::time::timeout(WAIT, results.recv()).await.unwrap().unwrap();
+        assert!(tokio::time::timeout(WAIT, start).await.unwrap().is_err());
         assert_eq!(tail(&mut client).await, body);
         server.stop().await;
     }

@@ -2286,12 +2286,10 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_clos
         let failed = failed.clone();
         async move {
             if req.headers().contains_key("x-refuse") {
-                return StatusCode::FORBIDDEN;
+                return StatusCode::FORBIDDEN.into_response();
             }
             let flood = req.headers().contains_key("x-flood");
-            let on = crate::upgrade::on(&mut req);
-            tokio::spawn(async move {
-                let Ok(mut io) = on.await else { return };
+            crate::upgrade::tunnel(&mut req, move |mut io, _| async move {
                 if flood {
                     let chunk = vec![b'x'; 64 * 1024];
                     loop {
@@ -2310,8 +2308,8 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_clos
                         Ok(_) => {}
                     }
                 }
-            });
-            StatusCode::OK
+            })
+            .unwrap()
         }
     };
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
@@ -2413,9 +2411,7 @@ async fn a_tunnel_answered_with(name: http::HeaderName, value: &'static str) {
     let tunnel = move |mut req: Request<Body>| {
         let name = said.clone();
         async move {
-            let on = crate::upgrade::on(&mut req);
-            tokio::spawn(async move {
-                let Ok(mut io) = on.await else { return };
+            let mut res = crate::upgrade::tunnel(&mut req, |mut io, _| async move {
                 let mut buf = [0u8; 64];
                 loop {
                     match io.read(&mut buf).await {
@@ -2424,8 +2420,10 @@ async fn a_tunnel_answered_with(name: http::HeaderName, value: &'static str) {
                         Ok(_) => {}
                     }
                 }
-            });
-            (StatusCode::OK, [(name, value)])
+            })
+            .unwrap();
+            res.headers_mut().insert(name, http::HeaderValue::from_static(value));
+            res
         }
     };
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
