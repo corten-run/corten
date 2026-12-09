@@ -287,6 +287,11 @@ export function replayAstroActionResources(j, rows, cleanup, actionTimeoutMs) {
   return actions;
 }
 
+export function svelteKitNavigationTimerIndex(receipt) {
+  return receipt?.registrations?.findIndex(([kind, , , type, line, column, , body]) =>
+    sites.get(`${kind}:${type}:${line}:${column}:${body}`) === "navigation") ?? -1;
+}
+
 export function replaySvelteKitDocumentSample(j, sample, receipt, { start, end, settled, throughSeal = false }) {
   const counts = sample?.unattributed, active = sample?.unattributedDetails;
   if (typeof settled !== "boolean" || !Array.isArray(active) || !Array.isArray(receipt?.registrations)

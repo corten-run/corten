@@ -645,7 +645,11 @@ data response and a Chromium history event in the original loader. Both native r
 clocks must place the request after its action. Home also binds to the native header click
 and retiring scope. The cleanup check recognizes the pinned router
 and form modules' document registrations only when their call sites and delivered response
-bodies match. Short navigation timers must be gone at the settled observation; a retained
+bodies match. If that exact one-shot timer is still present at both action samples, the
+runner allows one more resource read after the normal observation interval, outside the
+recorded action timing and within its original deadline. Only the timer may disappear;
+the document, scope, and other registrations must stay the same. Short navigation timers
+must be gone at the settled observation; a retained
 page callback, request, or unknown resource still refuses the case, even when a one-shot
 retired listener unregisters itself during the cleanup probe.
 
