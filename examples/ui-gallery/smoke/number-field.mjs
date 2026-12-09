@@ -1,4 +1,5 @@
 import { base, check, engine, ReportedSmokeFailure } from "./helpers.mjs";
+import { watchStepScripts } from "./step-scripts.mjs";
 
 /** @param {import("playwright").Browser} browser */
 export async function numberPrefills(browser) {
@@ -51,31 +52,12 @@ async function endTwice(input, last, events = "input,change") {
   } finally { await counts.dispose(); }
 }
 
-/** Name only the fixture's scripts, without logging a URL or response body. @param {string} url */
-function stepScript(url) {
-  const { origin, pathname } = new URL(url);
-  if (origin !== new URL(base).origin) return;
-  if (/^\/corten\/[^/]+\/corten\.js$/.test(pathname)) return "runtime";
-  if (/^\/assets\/[^/]+\/scripts\/ui\.number_field\.js$/.test(pathname)) return "number field";
-}
-
 /** @param {import("playwright").Browser} browser */
 export async function integerSteps(browser) {
   const last = "18014398509481993";
   for (const script of [true, false]) {
     const page = await browser.newPage({ javaScriptEnabled: script });
-    const status = new Map();
-    const failed = new Set();
-    if (script) {
-      page.on("requestfailed", request => {
-        const kind = stepScript(request.url());
-        if (kind) failed.add(kind);
-      });
-      page.on("response", response => {
-        const kind = stepScript(response.url());
-        if (kind) status.set(kind, response.status());
-      });
-    }
+    const scriptReport = script ? watchStepScripts(page, base) : undefined;
     try {
       await page.goto(base + "/integer-steps");
       const copies = page.getByLabel("Copies", { exact: true });
@@ -97,7 +79,7 @@ export async function integerSteps(browser) {
             readyState: document.readyState,
             buttonsDisabled: Array.from(i.parentElement?.querySelectorAll("button") ?? [], button => button.disabled),
           }));
-          throw new ReportedSmokeFailure("Gallery integer steps: first End failed " + JSON.stringify({ ...state, status: [...status], failed: [...failed] }));
+          throw new ReportedSmokeFailure("Gallery integer steps: first End failed " + JSON.stringify({ ...state, ...scriptReport?.() }));
         }
         await near.evaluate(i => { i.value = "3e-1"; });
         await endTwice(near, "3e-1", "");
