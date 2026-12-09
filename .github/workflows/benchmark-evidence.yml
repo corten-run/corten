@@ -100,6 +100,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
+      - name: Check strict APT retry against a signed loopback repository
+        run: python3 scripts/benchmark-evidence-apt.test.py --helper scripts/benchmark-evidence-apt.sh
       - name: Find a matching signed Git install on main
         id: main-tools
         if: >-

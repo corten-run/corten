@@ -1768,9 +1768,10 @@ rules something out.
        plain-text body is `Failure::Rejected { status: 501 }` for a browser and JSON for an API's
        client, as a handler's plain-text `501` is; and an empty body whose size is not known (a
        middleware that wraps or streams it) is sent as a bare `501` with no error page, as the
-       router's `404` and `405` are then. `CONNECT` is a `501` only in origin form (`CONNECT /items/7`); the
-       authority form a client sends (`CONNECT host:443`) names no path. Its admission and opt-in
-       endpoint are described in [Choice 78](#choice-own-http1).
+       router's `404` and `405` are then. An origin-form `CONNECT` that reaches this router
+       rule is from a request constructed in process or rewritten by the app. On the wire it
+       is a `400` at admission. The authority form (`CONNECT host:443`) names no path; its
+       opt-in endpoint is described in [Choice 78](#choice-own-http1).
        The methods some route has are gathered when the router is built, with `GET`, `HEAD` and
        `OPTIONS` always among them (`OPTIONS` because its caller asks what a resource allows,
        which the `405`'s `Allow` tells it, where a `501` would tell it nothing), and every method
@@ -11838,7 +11839,10 @@ rules something out.
     runs after the usual checks and app middleware, not through a path or prefix's policy. It
     always uses document mode, even when middleware rewrites the method. The app authorizes
     the caller and exact destination itself. Without an opt-in, a well-formed authority-form
-    request gets `501`; incorrect syntax or nonempty framing is refused before the handler.
+    request gets `501`. On the wire, a CONNECT target must be a host and port alone
+    (RFC 9110 9.3.6 and RFC 9112 3.2.3). A path, absolute URL or `*` gets `400` at
+    the host and target check, before a route handler runs. Incorrect syntax or nonempty
+    framing never reaches the tunnel handler.
     Only the admitted request's final `2xx` hands over the socket, without HTTP content or
     framing headers. Corten proves the boundary and flushes before handing over the buffered
     suffix and watched socket. The test reference holds hyper's upgrade until success. A `101`
@@ -12003,7 +12007,12 @@ rules something out.
     hyper's connection.
 
     Last checked: 2026-12-09, the native pipeline count and idle allocator reading on `05e9d004cb`
-    against `223aed3a2e`, as above; 2026-12-08, `4c7edd3280`: source inspection of the native-only serving path,
+    against `223aed3a2e`, as above; 2026-12-09, `468ae42586351e24a2502bf42b3f7510053813e6`: the
+    [hosted release check](https://github.com/corten-run/corten/actions/runs/48308596493/job/148319427749)
+    ran the CONNECT admission tests and both canonical HTTP/1.1 comparisons. Each feature set
+    compared 257,818 streams, with no unclassified differences. One formerly listed difference
+    now agrees with the oracle. This checks admission and comparison, not the cost of the new
+    refusal. 2026-12-08, `4c7edd3280`: source inspection of the native-only serving path,
     retained test-only hyper oracle and response encoder, with the release waiver linked above;
     2026-12-08, the deferred `get` gate on `fc9f13cc68` read as above;
     2026-11-27, [request framing against RFC 9112](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L15406-L15412)

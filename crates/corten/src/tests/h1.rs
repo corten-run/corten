@@ -6,6 +6,7 @@
 //! random.
 
 use super::*;
+use crate::response::IntoResponse;
 use crate::{app::OwnHttp1, h1::AHEAD};
 use bytes::Bytes;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -1077,13 +1078,14 @@ async fn http_1_0_connect_is_refused_without_switching() {
     #[cfg(feature = "log")]
     let _logging = log_to(&lines);
     for status in [StatusCode::OK, StatusCode::SWITCHING_PROTOCOLS] {
-        let tunnel = crate::router::any(move |mut req: Request<Body>| async move {
-            assert!(hyper::upgrade::on(&mut req).await.is_err());
-            status
-        });
-        let table = Table::new().route("/tunnel", tunnel);
-        let own = Served::start(App::new(Routes::from(table)).access_log(true), true).await;
-        let got = dateless(&own.closed(format!("CONNECT /tunnel HTTP/1.0\r\n{HOST}\r\nthrough")).await);
+        let app = App::new(routes()).access_log(true).layer(tower::layer::layer_fn(move |_| {
+            tower::service_fn(move |mut req: Request<Body>| async move {
+                assert!(hyper::upgrade::on(&mut req).await.is_err());
+                Ok::<_, std::convert::Infallible>(status.into_response())
+            })
+        }));
+        let own = Served::start(app, true).await;
+        let got = dateless(&own.closed(format!("CONNECT localhost:443 HTTP/1.0\r\n{HOST}\r\nthrough")).await);
         assert!(got.starts_with("HTTP/1.0 501 Not Implemented\r\n"), "{status}: {got}");
         assert!(got.contains("\r\ncache-control: private, no-store\r\n"), "{status}: {got}");
         let (head, rest) = got.split_once("\r\n\r\n").unwrap();
@@ -1094,7 +1096,7 @@ async fn http_1_0_connect_is_refused_without_switching() {
             let log = String::from_utf8(std::mem::take(&mut *lines.0.lock().unwrap())).unwrap();
             let events: Vec<_> = log.lines().filter(|line| line.contains("corten::access:")).collect();
             assert_eq!(events.len(), 1, "{status}: {log}");
-            assert!(events[0].contains("path=\"/tunnel\"") && events[0].contains("status=501 bytes=0"), "{status}: {log}");
+            assert!(events[0].contains("path=\"\"") && events[0].contains("status=501 bytes=0"), "{status}: {log}");
         }
     }
 }
@@ -2846,7 +2848,7 @@ async fn own_http_1_never_constructs_a_hyper_connection() {
         (KEPT_POST_10.to_owned() + &last(), vec![200, 200]),
         (format!("GET / HTTP/1.1\r\n{HOST}connection: upgrade\r\nUpgrade: echo\r\n\r\n{}", last()), vec![200, 200]),
         (format!("GET / HTTP/1.0\r\n{HOST}connection: upgrade, close\r\nUpgrade: echo\r\n\r\n"), vec![200]),
-        (format!("CONNECT / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n"), vec![501]),
+        (format!("CONNECT / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n"), vec![400]),
     ] {
         let got = own.closed(&request).await;
         assert_eq!(HYPER_CONNECTIONS.get(), before, "the own listener constructed a hyper connection for {request:?}");
@@ -2984,11 +2986,11 @@ async fn a_relayed_switch_takes_the_rest_of_its_connection() {
         got.push(answer);
         drop(client);
 
-        // A path route cannot start even a raw hyper tunnel. Earlier answers still go out.
+        // A CONNECT with a path is refused. Earlier answers still go out.
         let mut client = TcpStream::connect(addr).await.unwrap();
         client.write_all(format!("{GET}CONNECT /tunnel HTTP/1.1\r\n{HOST}\r\nthrough").as_bytes()).await.unwrap();
         let (answers, closed) = read(&mut client, SOON).await;
-        assert!(closed && statuses(&answers) == [200, 501] && !answers.contains("through"), "own={own}: {answers}");
+        assert!(closed && statuses(&answers) == [200, 400] && !answers.contains("through"), "own={own}: {answers}");
         drop(client);
 
         // An `Upgrade` the route does not take, and bodies: answered, and the connection goes on

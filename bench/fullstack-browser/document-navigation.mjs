@@ -52,9 +52,9 @@ export function exactReplacementHome(journal, requests, retiring, path, at, land
 // Only these two hydration call paths in reviewed emitted bodies are known.
 // CDP uses byte offsets for Wasm and zero-based line/column for JavaScript.
 const leptosBootstrap = {
-  glue: "fa8ee094351a26a476ee1fd20e3bb8d1d11f421a41472d57396204c3c99cdced",
-  wasm: "1f27b3a52dc241690fe4efe035756325ede6cac7f7e5f38abeca9cca118b2e22",
-  sites: [1497, 20476, 1475, 797731, 530332, 469205, 469554, 1071530, 1676],
+  glue: "6f5de0257901a4e571ebcb700ed2fde6cc302763a421b97bb31526446194766e",
+  wasm: "7e76ae8145e8e2e8a085b77ef3d1721ef76bbdc1b1a5272344d9cac9ebe1683c",
+  sites: [1497, 20694, 1475, 799028, 531543, 470406, 470755, 1071740, 1676],
 };
 export const unattributedCleanup = "Unattributed native resources prevent page-ownership qualification";
 

@@ -744,6 +744,9 @@ dispatch after the observing action on that document's loader. A new document mu
 supply its own proof.
 Missing witnesses in historical evidence do not gain credit. A changed build needs its own
 review and pin; a matching path or a Wasm-looking stack alone proves nothing.
+Before a full run on updated Leptos build inputs, run the native Leptos check below
+on the candidate source. Check both hydrated profiles; a successful image build
+alone does not test the emitted assets or their listener call sites.
 
 Cleanup clicks the app's real header link away, without forcing unmount, deleting native DOM,
 clearing timers/listeners, or closing connections. For a same-realm retired root it dispatches
