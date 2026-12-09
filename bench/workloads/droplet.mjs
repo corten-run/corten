@@ -806,7 +806,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     launchHostKey(local, state);
     return result;
   }
-  const transport = async (binary, args, timeout, allowFail, deferCleanup, withTransfer, startupProbe = false) => {
+  const transport = async (binary, args, timeout, allowFail, deferCleanup, withTransfer, startupProbe = false, beforeSshDispatch) => {
     await own(); requireMarkerState(); assert.ok(state.id && state.ip, "bound host required");
     const mixedRecovery = state.group === "mixed-production" && (options.cancelMixedWait || options.retireFailedNative && !groupedPreplan);
     const pinnedKey = mixedRecovery ? mixedWait.knownHostsSha256 : options.r21MeasuredCheckout ? recoveryApproval.knownHostsSha256 : undefined;
@@ -823,6 +823,15 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         const intent = controlRequest(state, binary, args, timeout ?? 60000, controlEpoch, sealing);
         state.control.ledger.push({ request: intent, localTerminal: false }); save();
         registration = controlRegistration(intent);
+        if (beforeSshDispatch) {
+          // Check the sealed prefix as it was before this one pending request.
+          // The fence separately checks the exact on-disk state with the request.
+          const prefix = { ...state, control: { ...state.control, ledger: state.control.ledger.slice(0, -1) } };
+          registration.beforeSshDispatch = () => {
+            try { beforeSshDispatch(prefix); }
+            catch (error) { preserveOperationLock = true; throw error; }
+          };
+        }
         if (startupProbe) {
           const fence = () => {
             try {
@@ -2197,17 +2206,18 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           assert.equal(state.archiveSha256, recoveryApproval.archiveSha256);
           assert.equal(state.evidenceSha256, recoveryApproval.evidenceSha256);
           const sealedCollectionMonitor = await loadSealedCollectionMonitor();
-          requireApprovedSeal = () => {
-            const seal = sealedCollectionMonitor(local, state), { terminal } = seal;
+          const approvedSeal = (sealState) => {
+            const seal = sealedCollectionMonitor(local, sealState), { terminal } = seal;
             assert.ok(terminal.campaign === recoveryApproval.campaign && terminal.sealSha256 === recoveryApproval.sealSha256,
               "approved terminal seal changed; preserve host");
             assert.equal(seal.pendingArchiveReadSha256, recoveryApproval.pendingArchiveReadSha256, "approved pending archive read changed");
             if (sealedFirstDownload) assert.equal(seal.registration.host.hostname, state.name, "monitor hostname differs");
             return seal;
           };
+          requireApprovedSeal = () => approvedSeal(state);
           if (sealedFirstDownload) {
-            checkFirstDownload = () => {
-              check(); requireSealedState(); requireApprovedSeal();
+            checkFirstDownload = (sealState = state) => {
+              check(); requireSealedState(); approvedSeal(sealState);
               requireSealedFirstDownloadLocal(local, state, true);
             };
             checkFirstDownload();
@@ -2252,9 +2262,10 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           if (options.r21MeasuredCheckout) {
             assert.equal(terminal.campaign, recoveryApproval.campaign); assert.equal(terminal.sealSha256, recoveryApproval.sealSha256);
           }
-          const unitSha256 = digest(remoteFiles(state)[state.unit]);
+          const files = remoteFiles(state), unitSha256 = digest(files[state.unit]);
           idleScript = (pack, stamp) => idleArchiveScript(state, offline ? state.bootstrapReady.bootId : registration.host.bootId,
-            unitSha256, { pack, stamp, completedOnly: !!groupedCandidate || !!offline });
+            unitSha256, { pack, stamp, completedOnly: !!groupedCandidate || !!offline || sealedFirstDownload,
+              packSha256: sealedFirstDownload && pack ? digest(files["pack.sh"]) : undefined });
           inspectUnit = async () => {
             if (offline) {
               // An audit-wait unit permits logins but its guardian rejects
@@ -2273,7 +2284,10 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         }
         const remoteHash = async (pack = false) => {
           // A settled refusal (e.g. a queued job) is not a lost SSH command.
-          const result = await ssh(idleScript?.(pack) ?? "sha256sum /bench/results.tgz", idleScript ? 15 * 60000 : 60000, !!idleScript);
+          const script = idleScript?.(pack) ?? "sha256sum /bench/results.tgz";
+          const result = sealedFirstDownload && pack
+            ? await transport("ssh", [`root@${state.ip}`, script], 15 * 60000, true, undefined, undefined, false, checkFirstDownload)
+            : await ssh(script, idleScript ? 15 * 60000 : 60000, !!idleScript);
           assert.ok(result.status === 0 && !result.error, "terminal archive or idle-host proof unavailable");
           const line = result.stdout;
           full(line, idleScript ? /[a-f0-9]{64}  \/bench\/results\.tgz\n[a-f0-9]{64}  -\n/ : /[a-f0-9]{64}  \/bench\/results\.tgz\n/, "invalid remote archive hash");

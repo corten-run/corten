@@ -2851,6 +2851,9 @@ sources. The regenerated job, packer and unit must also match the retained
 launch files and their acknowledged upload hashes. Under the existing child
 lock, collection observes the exact host and inactive terminal unit and uses
 the ordinary archive hash and download checks before measured-source replay.
+If the archive does not already exist, the pack command runs only the bytes
+matching the approved packer digest. Before dispatching that SSH, the controller
+rechecks the operation lock, saved pending request, and approved terminal seal.
 Nothing is accepted in place of that download, and a successful sealed replay
 and fresh idle proof are still required before DELETE. A partial download is
 preserved and does not authorize another first-download approval. No job is

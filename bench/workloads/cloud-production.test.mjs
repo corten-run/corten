@@ -458,7 +458,7 @@ test("approved sealed collection uses the measured replay and does not create or
   assert.ok(p.calls.slice(retryStart).every(([bin]) => bin !== "ssh" && bin !== "sftp"));
 });
 
-for (const mode of ["verified", "blocked replay", "unconfirmed deletion", "late artifact"]) test(`approved r207 sealed first download: ${mode}`, async (t) => {
+for (const mode of ["verified", "blocked replay", "unconfirmed deletion", "late artifact", "late seal change"]) test(`approved r207 sealed first download: ${mode}`, async (t) => {
   const round = "r207", group = "json-api", measured = "82de81f1adf547935ee591205ea4530386e55ea9";
   const flags = { round, fleetGroup: join(`${group}--${round}`, group), wrongHead: true, remoteHead: "b".repeat(40), reportStatus: "verified" };
   const p = productionHarness(t, flags), { h } = p;
@@ -558,6 +558,27 @@ for (const mode of ["verified", "blocked replay", "unconfirmed deletion", "late 
     assert.equal(readFileSync(artifact, "utf8"), "unapproved copy");
     assert.ok(!p.calls.some(([bin]) => bin === "ssh" || bin === "sftp"));
     assert.equal(h.deletes, 0); assert.equal(readFileSync(h.statePath, "utf8"), saved);
+    return;
+  }
+  if (mode === "late seal change") {
+    let scheduled = false, changed = false;
+    const interrupted = () => {
+      const row = h.saved().control.ledger.at(-1);
+      if (!scheduled && !row.localTerminal && row.request.invocation.channel === "ssh" && row.request.invocation.deadlineMs === 900000) {
+        scheduled = true;
+        setImmediate(() => {
+          changed = true;
+          writeFileSync(terminalPath, JSON.stringify({ ...terminal, sealSha256: digest("late substitution") }));
+        });
+      }
+      return false;
+    };
+    await assert.rejects(productionMain(approved, { ...p.deps, interrupted }), /approved terminal seal changed/);
+    assert.equal(changed, true);
+    assert.equal(p.calls.filter(([bin]) => bin === "ssh").length, 1);
+    assert.ok(!p.calls.some(([bin]) => bin === "sftp"));
+    assert.equal(h.deletes, 0);
+    assert.ok(existsSync(join(h.local, "operation.lock")));
     return;
   }
   flags.deleteUnconfirmed = mode === "unconfirmed deletion";
