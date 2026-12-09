@@ -200,8 +200,10 @@ separate Cargo workspace; no feature or dependency is added to Corten.
 
 The probe links the current checkout's Corten. Its registry pins are kept out of
 general dependency refreshes; release version bumps synchronize only the local
-package entries. For a historical run, use the source and lockfile from that
-run's commit rather than using the current probe to attest to past results.
+package entries. Update a registry pin here if the linked Corten raises its
+minimum, as it did for the yanked `pin-project-lite` release. For a historical
+run, use the source and lockfile from that run's commit rather than using the
+current probe to attest to past results.
 
 ```sh
 cargo build --release --locked --manifest-path bench/http2/probe/Cargo.toml

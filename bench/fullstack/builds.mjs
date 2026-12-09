@@ -155,7 +155,7 @@ export const recipes = {
     ra: { at: 'name="title" value=(&item.|title)>', expect: "title" },
   },
   "axum-maud": {
-    tools: "rust:1.100.0-trixie@sha256:e19840879045c951c905d0eaa9887f3439c62000e429963371b376bac8d38c31",
+    tools: "rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2",
     context: "",
     workdir: "/src",
     env: { CARGO_HOME: "/var/cache/cargo" },
