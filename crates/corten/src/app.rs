@@ -2983,7 +2983,7 @@ pub(crate) struct Scope {
     csp: Arc<Csp>,
     shell: u64,
     /// The lines the stages give its answers that bring none of them ([`Applied::lines`]).
-    lines: http::HeaderMap,
+    lines: crate::security::Lines,
     /// What those say of an answer's tag ([`cache::tag`]).
     beside_a_tag: cache::BesideATag,
     /// Its middleware, after the app's: each area's around it, outermost first, then its API's
@@ -3027,7 +3027,7 @@ impl Scopes {
         let scope_lines = |csp: &Csp, page| {
             let lines = policy.lines(csp, page);
             let beside_a_tag = cache::BesideATag::of(&lines);
-            (lines, beside_a_tag)
+            (crate::security::Lines::from(&lines), beside_a_tag)
         };
         let mut prefixed: Vec<(String, Arc<Scope>)> = Vec::with_capacity(areas.len() + mounts.len());
         for area in areas {
