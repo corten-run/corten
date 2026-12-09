@@ -73,8 +73,8 @@ export function pairedLoadClock(wall = Date.now, monotonic = () => performance.n
   for (let attempt = 0; attempt < 3; attempt++) {
     const before = monotonic(), at = wall(), after = monotonic();
     const span = after - before;
-    // Do not report a pair straddling scheduler preemption as a clock step.
-    if (span >= 0 && span <= 1) return { at, monotonic: before + span / 2 };
+    // Detect a scheduler pause without changing which timestamps are compared.
+    if (span >= 0 && span <= 1) return { at, monotonic: after };
   }
   throw new Error("load acquisition clock pairing unavailable");
 }

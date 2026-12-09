@@ -287,8 +287,9 @@ ticks, exact membership path, and populated status across each read. All samples
 must belong to the same process and cgroup. This assumes a dedicated host without
 privileged process migration or mount manipulation. It cannot see between-read state.
 
-Host timestamps bracket all kernel reads, not stdout arrival. Each wall-clock
-read is paired with the enclosing monotonic midpoint. If the bracket takes more
+Host timestamps bracket all kernel reads, not stdout arrival. The wall-clock read
+and immediately following monotonic reading keep their existing meaning. A preceding
+monotonic read checks whether the pair was interrupted. If the bracket takes more
 than 1 ms, the sampler discards that pair and tries again, at most three times
 in all. Failure to pair the clocks refuses the acquisition; the elapsed
 agreement and saved replay checks are unchanged. The upper bound
