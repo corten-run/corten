@@ -1521,6 +1521,15 @@ fn closing_http10_lists_only_the_final_keep_alive_token_difference() {
     for different in ["HTTP/1.0 200 OK\r\nx-extra: yes\r\n\r\ndata", "HTTP/1.0 200 OK\r\n\r\nchanged"] {
         assert!(!closing_http10_difference(keep, keep, &hyper, &outcome(different)));
     }
+    for (value, result, listed) in [
+        ("keep-alive, X, Y", "X, Y", true),
+        ("keep-alive, X  , Y", "X  , Y", false),
+        ("keep-alive, X  , Y", "X, Y", false),
+    ] {
+        let hyper = outcome(&format!("HTTP/1.0 200 OK\r\nconnection: {value}\r\n\r\ndata"));
+        let own = outcome(&format!("HTTP/1.0 200 OK\r\nconnection: {result}\r\n\r\ndata"));
+        assert_eq!(closing_http10_difference(keep, keep, &hyper, &own), listed, "{value:?} to {result:?}");
+    }
     for length in [4, 5] {
         let hyper =
             outcome(&format!("HTTP/1.0 200 OK\r\nconnection: Keep-Alive, x-test\r\ncontent-length: {length}\r\n\r\ndata"));
