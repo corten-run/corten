@@ -1419,12 +1419,13 @@ larger block is one glibc's thread cache does not hold.
 The last stage used to give every answer each security header and its `Cache-Control` by a
 lookup and an insert. Each scope (the app, an area, an API) now keeps the lines those give an
 answer that brings none of them, made once when the router is built. The scope stores them in
-order, including repeated fields. An answer with no header, or its `Content-Type` alone, is
-given those lines in one pass without looking up their names in the scope; any other answer
-(a page, an answer with a header of its own) has each inserted as before. When serving a
-buffered API answer directly, Corten can write the fixed security lines with the response head
-rather than first copying them into the header map. The wire order and bytes are the same; a
-public router or an outer layer still sees every header
+order, including repeated fields. An answer with no header, or its `Content-Type` alone, can
+be given those lines in one pass without looking up their names in the scope; any other answer
+(a page, an answer with a header of its own), and any answer the stages would treat
+differently (one whose request took a nonce, for example), has each inserted as before. When
+serving a buffered API answer directly, Corten can write the fixed security lines with the
+response head rather than first copying them into the header map. The wire order and bytes are
+the same; a public router or an outer layer still sees every header
 ([design Choice 28](../design.md#choice-fixed-stages)). The original one-pass change was counted with
 `crates/corten/tests/router_cost.rs` the same way (the median of three runs each, which
 differed by at most 9; before at `c9666dc96` with the test as it is at the after commit,
