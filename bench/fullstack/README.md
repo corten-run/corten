@@ -1506,13 +1506,16 @@ three runs:
    A `--from` start keeps the earlier log and appends and syncs a boundary under the launch lock
    before enabling the unit, in case it first starts on reboot. The controller does not retry
    that configuration step after a lost reply: another boundary could hide output already written
-   by the resumed unit. It leaves the droplet and launch lock alone when it cannot confirm
-   enablement. Before recovery, check the unit's enablement, status and queued jobs, and don't
-   collect or remove the lock while configuration or startup may still be in flight.
+   by the resumed unit. From before clearing the old progress until configuration and
+   enablement are confirmed, a failure leaves the droplet and launch lock in place.
+   Before recovery, check the unit's enablement, status and queued jobs, and don't collect
+   or remove the lock while preparation, configuration or startup may still be in flight.
    If this attempt's boundary cannot be confirmed, keep the old log as diagnostic evidence
    rather than collecting it as the resumed attempt's result, even if the unit reads inactive.
    The watcher, including a later `--collect`, reads only the log after the
    latest boundary. Logs from older launchers without a boundary are still read in full.
+   When the Fullstack unit has ended but its complete log cannot be read, the watcher
+   exits 3 without downloading or destroying; a partial log cannot prove a finish.
    Fullstack publication also requires a
    complete progress finish naming the downloaded count receipt and a summary whose instruction
    values match the admitted rows. A plain finish is not proof of an older count. The collector
