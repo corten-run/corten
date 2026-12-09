@@ -453,11 +453,12 @@ deserialized so it can check older patch values before admitting them to replay.
 feed loads rows successfully but refuses the retained patch batch, clients needing that history
 load a new snapshot instead.
 
-After upgrading from a version that could send mismatched ids, refresh any client known to have
-received a bad patch. Its cursor can match a fresh snapshot even though its rows differ, so just
-reconnecting the stream does not repair it. Reload the page for browser clients using
-`subscribe()`. For clients that manage their own replica, discard its rows and cursor, fetch the
-feed's snapshot, and start the live stream from that snapshot's cursor.
+Once the upgraded server is serving trusted rows, refresh any replica that may have loaded an
+affected snapshot or applied a patch with mismatched ids. A replica can hold the wrong row even
+if it never saw the bad patch: a snapshot may have already used a different id from the patch
+stream. Its cursor can match a fresh snapshot, so reconnecting alone does not repair it. Reload
+the page for browser clients using `subscribe()`. For clients that manage their own replica,
+discard its rows and cursor, fetch the feed's snapshot, and resume from that snapshot's cursor.
 
 The row type goes from the feed to the script, checked at each step. `Feed<Stock>` answers
 `FeedResponse<Stock>`; the route says `rows = Stock`, and a handler that answers with other rows
