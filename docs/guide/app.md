@@ -391,10 +391,11 @@ limits and [host checks](#host-names) apply. The details are:
    more of it is parsed. While the answer waits, Corten can read and discard up to 24 KiB
    of additional input to see the client's end. The test with a short head and a large body
    sent at once reads 55,808 bytes in all; that total depends on what the preceding reads
-   brought in. On reaching the discard limit Corten stops reading and starts the same bound,
-   with no FIN seen, since a FIN behind that input could not be seen otherwise. So a client
-   still sending such an upload, whose answer takes
-   longer than the bound after that, gets the `503` (or a cut answer) rather than the
+   brought in. On reaching the discard limit Corten stops reading and, once what it has written
+   is flushed, starts the same bound, with no FIN seen, since a FIN behind that input could not
+   be seen otherwise (a write that cannot flush is governed by `send_timeout` instead). So a
+   client still sending such an upload, whose answer takes longer than the bound after that,
+   gets the `503` (or a cut answer) rather than the
    handler's answer, even though it is still there. That `503` is a best effort: the
    connection closes right behind it with the rest of the upload unread, which can turn the
    close into a reset the client sees in its place. Short of
@@ -411,8 +412,8 @@ limits and [host checks](#host-names) apply. The details are:
    the answer. The server does not treat the LF as part of a trailer.
 10. The connection reads a body when the handler asks; the chunk boundaries the app reads
     need not match the boundaries a client wrote.
-11. When the handler drops a body it held unread, the connection can be kept only if the
-    bounded discard reaches the body's end.
+11. When the handler drops a body it held unread, the connection can be kept only if its
+    reuse check (item 5) finds the body's end.
 12. An unused switch offer does not take the socket. The connection still flushes a refusal
     of a later request. A refused CONNECT closes before reading a later head.
 13. A request that sends both `Content-Length` and `Transfer-Encoding` gets 400 and closes
@@ -3101,7 +3102,7 @@ before handing over the socket.
 A request's `Connection: upgrade, close` can still switch: `close` ends HTTP persistence,
 not the upgraded stream. Corten does not echo `close` into the 101 (RFC 9112, 9.6).
 
-If the handler read the body to its end, or the ordinary bounded discard proves its end, the
+If the handler read the body to its end, or the dropped-body reuse check proves its end, the
 first byte the stream reads is the first byte after that body. If the body cannot be proved
 complete, the connection replaces the 101 with an empty 400 and closes. It also does so
 when the framing indicates content and `Expect: 100-continue` was not answered by ordinary

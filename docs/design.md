@@ -934,8 +934,10 @@ rules something out.
    connections stay unbounded).
 
    Revisit when: apps raise `App::max_request_head` for ordinary traffic (large cookies, long URLs);
-   the native read buffer no longer holds memory proportional to the head it accepts; or Corten can read the memory its
-   container is given (cgroup v2's `memory.max`) well enough to choose a bound for connections.
+   the read buffer of a connection waiting for a head with no body before it no longer holds
+   memory proportional to that head (a buffer grown for an earlier body is the connection
+   budget's, above); or Corten can read the memory its container is given (cgroup v2's
+   `memory.max`) well enough to choose a bound for connections.
 
    Last checked: 2026-12-08, the native head bound in `crates/corten/src/h1.rs` at `211d98fd0`;
    2026-11-04, the floods, recorded at `a4214e4a`; 2026-11-04, nginx's and Kestrel's
