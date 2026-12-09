@@ -763,6 +763,11 @@ Leptos cleanup also dispatches a prevented click and a popstate on Window and ch
 same detached root. Extra registrations, retained work, requests or errors from the probe,
 and unknown resources (including pending tasks) still refuse. This does not settle parser
 URL identity or change the full-document replacement checks.
+For Livewire, the retired alert form may still declare `wire:submit="save"`. Capture and replay
+accept the declaration only when the same component was registered to that connected form's
+owner before Home and absent from the registry both before and after the retired-page probe.
+The probe must still show an unchanged detached root and no resources, requests, or errors.
+The declaration does not account for document-wide listeners, subscriptions or timers.
 For an ordinary no-JS full-document journey, native CDP destruction and the replacement
 binding can prove retirement instead. The dead realm's DOM, counts and event probe stay null.
 The bounded window requires proved empty long-lived peer and worker populations, reconciled

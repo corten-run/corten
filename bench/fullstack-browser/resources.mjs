@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { readRetiredDOM } from "./retired.mjs";
+import { readLivewireForm, readRetiredDOM } from "./retired.mjs";
 import { hotwireHomeTimers, hotwireResourceOwners, replacedRealm } from "./lifecycle.mjs";
 import { leptosCleanupAction, unattributedCleanup } from "./document-navigation.mjs";
 
@@ -411,12 +411,18 @@ export class ResourceAudit {
     const found = after.scopes.find((s) => s.scope === before.scope);
     return { scope: before.scope, owned: found?.owned ?? null, connected: found?.connected ?? null, basis: "Document-start native primitive ledger", probeAvailable: Boolean(found) };
   }
-  async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false, svelteKit = false, hotwire = false, nuxt = false, home = "/" }) {
+  async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false, svelteKit = false, hotwire = false, nuxt = false, livewireForm = false, home = "/" }) {
     const evidence = { outcome: "failed", before: null, navigation: null, retired: null, probe: null, after: null, failures: [] };
     let handle;
     const offset = network.rows.length;
     let probeOffset = null;
     const hash = (value) => createHash("sha256").update(value).digest("hex");
+    const observeForm = async (expected) => {
+      try {
+        const state = await handle.evaluate(readLivewireForm, expected);
+        return state && { ...state, scope: evidence.before.scope, at: performance.now() };
+      } catch { return null; }
+    };
     try {
       evidence.before = await this.checkpoint();
       if (svelteKit) evidence.svelteKitRuntimeBefore = await this.lifecycle.svelteKitResourceReceipt(evidence.before);
@@ -440,6 +446,7 @@ export class ResourceAudit {
           evidence.leptosBeforeActionSha256 = hash(leptosAction);
         } catch { /* The detached read below requires the connected observation. */ }
       }
+      if (livewireForm) evidence.livewireForm = { before: await observeForm(null) };
       evidence.navigation = { via: "native-header-link", path: destination?.pathname ?? "/", at: performance.now() };
       await anchor.click(this.javaScriptEnabled ? {} : { timeout: timeoutMs });
       const deadline = (this.javaScriptEnabled ? performance.now() : evidence.navigation.at) + timeoutMs;
@@ -540,6 +547,7 @@ export class ResourceAudit {
       if (svelteKit) evidence.svelteKitRuntimeReleased = await this.lifecycle.svelteKitResourceReceipt(evidence.released);
       if (hotwire) evidence.hotwireRuntimeReleased = await this.lifecycle.hotwireResourceReceipt(evidence.released);
       evidence.retired = this.retired(evidence.before, evidence.released);
+      if (evidence.livewireForm?.before) evidence.livewireForm.released = await observeForm(evidence.livewireForm.before.component);
       probeOffset = network.rows.length;
       const errorsAt = runtimeErrors.length;
       const probe = await this.page.evaluate((scope) => globalThis.__fullstackBrowserAudit.probe(scope), evidence.before.scope);
@@ -551,11 +559,13 @@ export class ResourceAudit {
       try {
         const sameDocumentLeptos = leptosHome && evidence.released.realm === evidence.before.realm;
         if (sameDocumentLeptos && !leptosAction) throw new Error("Connected Leptos form declaration unavailable");
-        const metadata = sameDocumentLeptos ? { ...document, leptos: { document: from, action: leptosAction } } : document;
+        const metadata = sameDocumentLeptos ? { ...document, leptos: { document: from, action: leptosAction } }
+          : livewireForm ? { ...document, livewireForm: true } : document;
         const { leptosActionHref, ...dom } = await handle.evaluate(readRetiredDOM, metadata);
         evidence.dom = { observer: randomUUID(), scope: evidence.before.scope, ...dom,
           ...(sameDocumentLeptos ? { leptosActionSha256: hash(leptosActionHref) } : {}) };
       } catch (error) { evidence.domError = error.message; }
+      if (evidence.livewireForm?.before) evidence.livewireForm.final = await observeForm(evidence.livewireForm.before.component);
       evidence.probe.afterSha256 = hash(html); evidence.probe.afterAt = performance.now();
       const final = await this.checkpoint();
       if (probe.windowEvents || hotwire) evidence.probe.resources = final;

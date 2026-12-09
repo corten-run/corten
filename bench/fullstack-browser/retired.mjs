@@ -1,3 +1,18 @@
+// Read the framework registry without invoking a component action or altering its markup.
+export function readLivewireForm(root, expected) {
+  const forms = root.querySelectorAll(".marketplace__alert form");
+  if (forms.length !== 1) return null;
+  const form = forms[0], owner = form.closest("[wire\\:id]");
+  const component = owner?.getAttribute("wire:id") ?? expected;
+  const connected = root.isConnected;
+  if (!/^[a-z0-9_-]{1,80}$/i.test(component ?? "") || form.getAttribute("wire:submit") !== "save" || form.method !== "post"
+    || (expected === null ? !connected || !owner?.isConnected : connected || component !== expected)
+    || typeof globalThis.Livewire?.find !== "function") return null;
+  const registered = globalThis.Livewire.find(component);
+  if (connected && registered?.$el !== owner) return null;
+  return { component, connected, registered: registered !== undefined };
+}
+
 // Reads the retained native node, never reattaches it or builds oracle markup.
 // Visibility checks belong to the connected-page reader; detached nodes are not visible.
 export function readRetiredDOM(root, metadata) {
@@ -35,15 +50,17 @@ export function readRetiredDOM(root, metadata) {
   }
   const react = Object.keys(form).find((key) => key.startsWith("__reactProps$"));
   const vue = Object.getOwnPropertySymbols(form).find((key) => key.description === "_vei");
-  const enhanced = typeof form[react]?.onSubmit === "function" || typeof form[vue]?.onSubmit?.value === "function"
-    || [...form.attributes].some((attribute) => attribute.name.startsWith("wire:submit"));
-  const wire = [...root.querySelectorAll("[wire\\:id]")]; if (root.hasAttribute("wire:id")) wire.push(root);
-  const ancestor = root.parentElement?.closest("[wire\\:id]"); if (ancestor) wire.push(ancestor);
+  const otherEnhanced = typeof form[react]?.onSubmit === "function" || typeof form[vue]?.onSubmit?.value === "function";
+  const wire = [...form.attributes].filter((attribute) => attribute.name.startsWith("wire:submit"));
+  const components = [...root.querySelectorAll("[wire\\:id]")]; if (root.hasAttribute("wire:id")) components.push(root);
+  const ancestor = root.parentElement?.closest("[wire\\:id]"); if (ancestor) components.push(ancestor);
   const fields = q(".marketplace__details dl"), names = [...fields.querySelectorAll("dt")], values = [...fields.querySelectorAll("dd")];
   if (names.length !== values.length) throw new Error("Retired details are unpaired");
-  return { path: metadata.path, error: null, components: [...new Set(wire.map((node) => node.getAttribute("wire:id")))],
+  return { path: metadata.path, error: null, components: [...new Set(components.map((node) => node.getAttribute("wire:id")))],
     ...(metadata.leptos ? { leptosActionHref: action.href } : {}),
-    enhancementUnavailable: enhanced,
+    ...(metadata.livewireForm && !otherEnhanced && wire.length === 1 && wire[0].name === "wire:submit" && wire[0].value === "save"
+      ? { livewireDeclaration: true } : {}),
+    enhancementUnavailable: otherEnhanced || wire.length > 0,
     form: { method, action: action.pathname, fields: [...form.elements].map((node) => node.name).filter(Boolean), enhancement },
     page: { locale: metadata.locale, title: norm(q("h1").textContent), subtitle: root.querySelector(".marketplace__subtitle") ? norm(q(".marketplace__subtitle").textContent) : null,
       categories: texts(".marketplace__categories a"), badges: texts(".marketplace__badges li"),

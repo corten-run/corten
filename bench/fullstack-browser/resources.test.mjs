@@ -11,7 +11,69 @@ import { hotwireResourceObserverSource, installResourceObserver, ResourceAudit }
 import { hotwireResourceOwners, PlatformLifecycle } from "./lifecycle.mjs";
 import { astroClientRouterPath } from "./navigation.mjs";
 import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
-import { readRetiredDOM } from "./retired.mjs";
+import { readLivewireForm, readRetiredDOM } from "./retired.mjs";
+import { releasedLivewireForm } from "./capture.mjs";
+
+test("read the same retained Livewire form before and after the runtime unregisters it", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<article class="marketplace"><section wire:id="old" class="marketplace__alert">'
+      + '<form method="post" wire:submit="save"></form></section></article>');
+    const root = await page.locator("article").elementHandle();
+    await root.evaluate((element) => {
+      const owner = element.querySelector("section");
+      globalThis.Livewire = { find: (id) => id === "old" ? { $el: owner } : undefined };
+    });
+    assert.deepEqual(await root.evaluate(readLivewireForm, null),
+      { component: "old", connected: true, registered: true });
+    await root.evaluate((element) => element.remove());
+    assert.deepEqual(await root.evaluate(readLivewireForm, "old"),
+      { component: "old", connected: false, registered: true });
+    await page.evaluate(() => { globalThis.Livewire.find = () => undefined; });
+    assert.deepEqual(await root.evaluate(readLivewireForm, "old"),
+      { component: "old", connected: false, registered: false });
+    assert.equal(await root.evaluate(readLivewireForm, "other"), null);
+    await page.evaluate(() => { delete globalThis.Livewire; });
+    assert.equal(await root.evaluate(readLivewireForm, "old"), null);
+  } finally { await browser.close(); }
+});
+
+test("the retired declaration does not excuse a missing component proof or a live probe", () => {
+  const counts = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
+  const snapshot = (at, connected) => ({ at, component: "old", scope: "item", connected, registered: connected });
+  const cleanup = {
+    before: { scope: "item", realm: "realm", at: 1 }, after: { scope: "home", realm: "realm" },
+    navigation: { at: 5, path: "/", via: "native-header-link" }, released: { at: 6, realm: "realm", scope: "home" },
+    dom: { scope: "item", livewireDeclaration: true, enhancementUnavailable: true },
+    retired: { scope: "item", connected: false, owned: counts },
+    probe: { scope: "item", at: 8, afterAt: 14, owned: counts, afterResources: counts, requests: [], errors: [],
+      beforeSha256: "a".repeat(64), immediateSha256: "a".repeat(64), afterSha256: "a".repeat(64) },
+    livewireForm: { before: snapshot(3, true), released: snapshot(7, false), final: snapshot(12, false) },
+  };
+  const last = { native: { form: { binding: "wire:submit" }, components: ["old"] } };
+  const replay = (value = cleanup, document = last) => releasedLivewireForm(value, document);
+  assert.equal(replay(), true);
+  for (const change of [
+    (v) => { delete v.livewireForm.released; },
+    (v) => { v.livewireForm.final.component = "other"; },
+    (v) => { v.livewireForm.final.registered = true; },
+    (v) => { v.livewireForm.before.at = v.navigation.at; },
+    (v) => { v.livewireForm.released.at = v.probe.at + 1; },
+    (v) => { v.livewireForm.final.scope = "home"; },
+    (v) => { v.livewireForm.final.at = v.probe.afterAt + 1; },
+    (v) => { v.after.realm = "other"; },
+    (v) => { v.dom.livewireDeclaration = false; },
+    (v) => { v.probe.owned.listeners = 1; },
+    (v) => { v.probe.afterSha256 = "b".repeat(64); },
+    (v) => { v.probe.requests.push({}); },
+  ]) {
+    const value = structuredClone(cleanup);
+    change(value);
+    assert.equal(replay(value), false, String(change));
+  }
+  assert.equal(replay(cleanup, { native: { form: { binding: "wire:submit" }, components: ["other"] } }), false);
+});
 
 test("React Marketplace cleanup names only the exact marked loopback Home URL", () => {
   const home = "http://127.0.0.1:8099/";

@@ -1,0 +1,1 @@
+- Fullstack Browser distinguishes a retired Livewire alert form's HTML declaration from a component still registered at cleanup. [#2634 Fullstack Browser Laravel retains a submit listener that changes detached Marketplace DOM](https://github.com/corten-run/corten/issues/2634)
