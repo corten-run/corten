@@ -126,6 +126,7 @@ export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START
  * it must get: the body (as Latin-1 text, the whole of it or what it matches) and the
  * `Content-Encoding`, none unless given. A body sent with an encoding is the case's once decoded.
  * `status` overrides the ordinary 200; `allow` is the method list on the bodyless 204.
+ * `setCookie` and `location` require the exact UTF-8 bytes of one field value.
  * `hosts` is the `HOSTS` the probe is started with (`*`: it answers to any host); without it
  * the probe answers to its own, `localhost` and IP addresses. `own` starts the probe with
  * `App::own_http1(true)` (`PROBE_OWN_HTTP1=1`); otherwise the probe selects hyper.
@@ -142,7 +143,7 @@ export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START
  * `parkedFin` holds FIN after a standalone refusal until the server enters its reactor turn.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501 | 503, allow?: string }} Case
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -196,6 +197,14 @@ const off = {
   media: { configuration: "answers", request: get("/media"), type: "application/octet-stream", body: "ok" },
   "media-stream": { configuration: "answers", request: get("/media-stream"), type: "application/octet-stream", body: "st" },
   json: { configuration: "answers", request: get("/json"), type: "application/json", body: "42" },
+  "cookie-path": {
+    configuration: "response-fields", request: get("/cookie-path"), body: "1",
+    setCookie: "a=1; Path=/caf\u00e9; SameSite=Lax; HttpOnly; Secure",
+  },
+  "redirect-target": {
+    configuration: "response-fields", request: get("/redirect-target"), status: 301, body: "",
+    location: "/caf\u00e9?city=Z\u00fcrich",
+  },
   "rebuilt-json": { configuration: "rebuilt", request: get("/rebuilt-json"), type: "application/json", body: "42" },
   "screen-json": { configuration: "screen", request: get("/listing", ["Accept: application/json"]), type: "application/json", body: '{"title":"Listing","data":{"name":"Ashen"}}' },
   "post-chunked": {
@@ -346,7 +355,7 @@ export function named(list) {
 
 /**
  * What is wrong with an answer to a case, or null when it is the answer the case must get: a
- * 200 or a WebSocket 101, the case's headers and encoding, and exactly the expected bytes.
+ * matching status, the case's headers and encoding, and exactly the expected bytes.
  * @param {string} name @param {Buffer} answer @returns {string | null}
  * @param {Parameters<typeof checkAnswer>[1]} [expected]
  */
@@ -373,8 +382,8 @@ const hasFraming = (head) => fieldValues(head, "content-length:").length > 0 || 
 /** @param {string} head */
 const hasValidFields = (head) => head.split("\r\n").slice(1).every((line) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+:/.test(line));
 
-/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "allow"> & { status?: number }} expected @param {Buffer} answer */
-function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, allow }, answer, kept = false) {
+/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "allow" | "setCookie" | "location"> & { status?: number }} expected @param {Buffer} answer */
+function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, allow, setCookie, location }, answer, kept = false) {
   if (turnover === "no-answer") return answer.length === 0 ? null : "expected no answer bytes";
   const end = answer.indexOf("\r\n\r\n");
   if (end === -1) return "not a whole answer head";
@@ -382,12 +391,15 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
   const version = quiet ?? (keep10 ? "1.0" : "1.1");
   if (!head.startsWith(`HTTP/${version} ${status} `)) return `not a ${status}: ${head.split("\r\n")[0]}`;
   kept ||= turnover === "reset";
-  if ((kept || replyAfterFin || closingDrain || (status !== 200 && status !== 101)) && !hasValidFields(head)) return "invalid response header field name";
+  if ((kept || replyAfterFin || closingDrain || setCookie !== undefined || location !== undefined ||
+    (status !== 200 && status !== 101)) && !hasValidFields(head)) return "invalid response header field name";
   if ((replyAfterFin || closingDrain || discardUpload) && head.split("\r\n").some((line) => /[\x00-\x08\x0a-\x1f\x7f]/.test(line))) return "invalid response header byte";
   const one = (/** @type {string} */ field, /** @type {string} */ value, insensitive = false) => {
     const values = fieldValues(head, field);
     return values.length === 1 && (insensitive ? values[0]?.toLowerCase() : values[0]) === value;
   };
+  if (setCookie !== undefined && !one("set-cookie:", Buffer.from(setCookie).toString("latin1"))) return "wrong or duplicate Set-Cookie";
+  if (location !== undefined && !one("location:", Buffer.from(location).toString("latin1"))) return "wrong or duplicate Location";
   if (turnover === "switch") {
     if (!one("connection:", "upgrade", true)) return "expected a single Connection: upgrade";
     if (!one("upgrade:", "websocket", true)) return "expected a single Upgrade: websocket";

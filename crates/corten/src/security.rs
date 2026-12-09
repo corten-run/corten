@@ -3014,7 +3014,7 @@ pub mod cookie {
             self
         }
 
-        /// Panics on a path that does not start with `/`, or has a `;` or a control character.
+        /// Panics on a path that does not start with `/`, or has a `;` or an ASCII control byte.
         /// A non-ASCII path is sent as its UTF-8 bytes.
         #[track_caller]
         pub fn path(mut self, path: &str) -> Self {
