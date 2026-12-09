@@ -1416,6 +1416,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replay_boundary_backfill_keeps_noncanonical_json_bytes() {
+        let feed = Feed::follow("g7", 12, [Item { id: "i1".into(), n: 3 }]);
+        let json = r#"{ "changes": [{"value":{"n":3,"id":"i1"},"id":"i\u0031","op":"upsert"}], "seq":12 }"#;
+        assert_eq!(feed.backfill([json.into()]), Ok(1));
+        let mut replay = feed.live(cursor(&feed, 11)).into_body();
+        assert_eq!(read_events(&mut replay, 2).await, format!("retry: 1000\n\nevent: patch\nid: g7-12\ndata: {json}\n\n"));
+    }
+
+    #[tokio::test]
     async fn replay_boundary_backfill_replays_a_suffix_ending_at_the_last_sequence() {
         let feed = Feed::follow("g7", u64::MAX, [Item { id: "i1".into(), n: 13 }]);
         let before = patch(u64::MAX - 1, "i1", 12);
