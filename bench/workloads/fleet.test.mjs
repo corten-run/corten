@@ -365,6 +365,53 @@ test("independent locked-plan error keeps identity, uncertainty and lock custody
   f.notDispatched(true);
 });
 
+test("independent placement uncertainty retains locks when intent appears or ownership changes", async (t) => {
+  for (const changed of ["launch-intent.json", "remaining-intent.json", "attempt owner", "continuation owner",
+    "attempt replacement", "continuation replacement"]) await t.test(changed, async (t) => {
+    const f = await independentDetach(t), { catalogProvider } = f.p.deps;
+    const intent = changed.endsWith(".json") ? changed : undefined;
+    const attempt = join(f.root, ".fleet-operation.lock"), outer = join(f.p.h.base, ".continuation-operation.lock");
+    const file = intent ? join(f.root, intent) : changed.startsWith("attempt") ? attempt : outer;
+    const replacement = changed.endsWith(" replacement");
+    let other;
+    f.p.deps.catalogProvider = (options) => {
+      const run = catalogProvider(options), close = run.close;
+      run.close = async () => {
+        await close();
+        other = replacement ? readFileSync(file) : Buffer.from('{"synthetic":"custody changed"}\n');
+        if (replacement) renameSync(file, join(f.p.h.temp, "original-lock"));
+        writeFileSync(file, other, { flag: intent || replacement ? "wx" : "w" });
+        throw Object.assign(new Error("SYNTHETIC_PRIVATE_CLOSE_FAILURE"), { controlTreeUncertain: true });
+      };
+      return run;
+    };
+    assert.equal(await f.cli(), 2);
+    assert.deepEqual(f.errors, ["fleet-placement-preflight-failed: transport-close; custody-uncertain"]);
+    assert.deepEqual(f.p.children, []);
+    assert.deepEqual(readdirSync(f.root).sort(), [".fleet-operation.lock", "fleet-r21.json", ...(intent ? [intent] : [])]);
+    assert.ok(existsSync(outer));
+    assert.deepEqual(readFileSync(file), other);
+  });
+});
+
+test("independent child list-request uncertainty after launch intent retains both locks", async (t) => {
+  const f = await independentDetach(t);
+  const lock = join(f.root, ".fleet-operation.lock"), outer = join(f.p.h.base, ".continuation-operation.lock");
+  const intent = join(f.root, "launch-intent.json");
+  f.p.deps.main = async () => {
+    assert.ok(existsSync(intent));
+    throw Object.assign(new Error("SYNTHETIC_PRIVATE_CHILD_FAILURE"), {
+      controlTreeUncertain: true, providerDiagnostic: { code: "list-request" },
+    });
+  };
+  assert.equal(await f.cli(), 2);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.p.output.at(-1).groups[0].uncertain, true);
+  assert.deepEqual(f.p.output.at(-1).groups[0].providerDiagnostic, { code: "list-request" });
+  assert.equal(existsSync(join(f.root, "mixed-production", "groups-r21", "state.json")), false);
+  for (const file of [intent, lock, outer]) assert.ok(existsSync(file), file);
+});
+
 test("independent detach does not label a failure after intent as a pre-intent refusal", async (t) => {
   const f = await independentDetach(t);
   f.p.deps.main = async () => { assert.ok(existsSync(join(f.root, "launch-intent.json"))); return 2; };

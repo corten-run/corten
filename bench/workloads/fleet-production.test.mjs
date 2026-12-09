@@ -15,7 +15,7 @@ import { digest, durable, extractArchive, fileHash, treeHash } from "./cloud-loc
 import { fleetCli, fleetMain, fleetWorkerPaths } from "./fleet.mjs";
 import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remote.mjs";
 import { providerTransport } from "./cloud-provider.mjs";
-import { productionPlan } from "./cloud-production.mjs";
+import { parseProductionArgs, productionPlan } from "./cloud-production.mjs";
 import { inspectCampaign } from "./cloud-validation.mjs";
 import { assertFleetCensus, bootstrapWorkspaceScript, captureSshOwner, fleetPlan, installSshIngress, preloginUserData, reservation, savedLoadLayout, savedPlacement, tags, verifySshIngress } from "./cloud-contract.mjs";
 import { checkQuarantineCensus, collectedPreplanFailureBinding, externalFailedHostBinding, readExternalFailedHost, readFleet, readLaunchIntent, recheckContinuationPeers, recheckCreateQuarantine, recheckSetupAttempt, retainedDownloadBinding, unacknowledgedCreateBinding, verifyCollectedGroup } from "./fleet-verify.mjs";
@@ -3267,6 +3267,43 @@ const catalogFailure = (diagnostic) => (error) => {
   if (diagnostic) assert.deepEqual(error.providerDiagnostic, diagnostic);
   return true;
 };
+
+test("independent approved placement disconnect releases both locks before launch intent", { timeout: 20000 }, async (t) => {
+  const p = fixture(t), group = "json-api", peer = "fullstack-browser";
+  const root = path.join(p.h.base, group), outer = path.join(p.h.base, continuationLock);
+  const args = (group) => ["r21", "--continuation-root", p.h.base, "--group", group];
+  fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
+  p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
+  const approve = async (group) => {
+    assert.equal(await fleetMain([...args(group), "--prepare", "--commit", commit,
+      "--ssh-key", "42", "--account-id", accountId, "--context", context], p.deps), 3);
+    const detach = [...args(group), "--detach"];
+    assert.equal(await fleetMain([...detach, "--print-approval"], p.deps), 3);
+    return [...detach, "--approve-reviewed-merged-ready", p.output.at(-1).approvalSha256];
+  };
+  const approved = await approve(group), approvedPeer = await approve(peer);
+  const { catalogProvider } = p.deps, errors = [], exitCode = realCatalog(p, "catalog-disconnect");
+  const manifest = path.join(root, "fleet-r21.json"), before = fs.readFileSync(manifest);
+  assert.equal(await fleetCli(approved, { ...p.deps, writeError: (message) => errors.push(message) }), 2);
+  assert.deepEqual(errors, ["fleet-placement-preflight-failed: catalog-read; transport-close-failed; custody-uncertain"]);
+  assert.equal(exitCode(), 2);
+  assert.deepEqual(p.events().filter(({ boundary }) => boundary === "provider").map(({ method, path }) => [method, path]),
+    [["GET", "/v2/account"], ["GET", "/v2/sizes?page=1&per_page=200"]]);
+  assert.deepEqual(p.workers, [], "no child capable of mutating the provider started");
+  assert.equal(fs.existsSync(path.join(root, "launch-intent.json")), false);
+  assert.deepEqual(fs.readFileSync(manifest), before);
+  assert.deepEqual({ attemptFiles: fs.readdirSync(root).sort(), continuationLocked: fs.existsSync(outer) },
+    { attemptFiles: ["fleet-r21.json"], continuationLocked: false }, "only the original reservation remains");
+
+  const started = [];
+  assert.equal(await fleetMain(approvedPeer, { ...p.deps, catalogProvider, main: async (argv) => {
+    started.push(parseProductionArgs(argv).options.group);
+    return 2; // Stop at admitted child dispatch; no synthetic mutation needed.
+  } }), 2);
+  assert.deepEqual(started, [peer]);
+  assert.ok(fs.existsSync(path.join(p.h.base, peer, "launch-intent.json")));
+  assert.ok(p.events().every(({ method }) => method === undefined || method === "GET"));
+});
 
 test("prepare CLI distinguishes provider startup, catalog validation and disconnect during the catalog read", { timeout: 15000 }, async (t) => {
   for (const [mode, diagnostic] of [

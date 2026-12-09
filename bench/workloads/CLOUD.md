@@ -1027,6 +1027,14 @@ names exclusive acquisition of the attempt's `.fleet-operation.lock`.
 The controller rebuilds the action once under that lock and verifies the exact
 approval before rechecking placement or recording intent. A lock refusal does
 not establish who owns it or authorize removing it or retrying.
+If that approved placement recheck fails before launch intent, no worker capable
+of a provider write has started. When the read-only transport close is uncertain,
+the controller can release the attempt and continuation locks if the attempt
+still contains just its original reservation and lock, and both lock identities
+and owner records still match. An intent that appeared during placement or a
+replaced lock prevents this release. The launch still refuses with the original
+placement diagnostic. This does not change lock retention for other uncertainty,
+including in preparation, collection, or after launch intent.
 Admission adds a fixed label: `lock-busy` means the
 continuation lock exists (not that its owner is live); `lock-check` means some
 other lock operation failed. `batch-owner` means the indexed fleet's batch
