@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { nativeOriginId } from "./cancellations.mjs";
 import { exactReplacementHome, hotwireTransientInventory, replacementDocumentResources, replayJSReplacement } from "./document-navigation.mjs";
 import { reconciledRouteOrigins, reconcileNativeNetwork } from "./ledger.mjs";
 import { encodedSha256 } from "./json-records.mjs";
-import { classifyNoJSRequests, nativeNetworkRequests, replacedRealm, svelteKitDataDestination, validatePlatformRetirement } from "./lifecycle.mjs";
+import { classifyNoJSRequests, nativeNetworkRequests, PlatformLifecycle, replacedRealm, svelteKitDataDestination, validatePlatformRetirement } from "./lifecycle.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { astroClientRouterPath, astroClientRouterSha256, navigationDestination, replacementHomeURL } from "./navigation.mjs";
 
@@ -96,7 +97,7 @@ test("SvelteKit data URLs name only the measured item routes and the trailing-sl
   ]) assert.equal(svelteKitDataDestination(base + suffix), null, suffix);
 });
 
-function fixture({ sameDocument = true, js = true, architecture = "corten", svelteKitHome = false, hotwireHome = false,
+function fixture({ sameDocument = true, js = true, architecture = "corten", svelteKitHome = false, hotwireHome = false, livewireHome = false,
   sourceOrigin = origin } = {}) {
   const origin = sourceOrigin;
   const target = { target: "page", context: "browser-context", type: "page", scheme: "about:", path: null };
@@ -104,7 +105,8 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
   const svelteKit = architecture === "sveltekit", astro = architecture === "astro";
   const astroURL = hash(origin + astroClientRouterPath);
   const journal = { schema: "native-browser-platform-lifetimes/v2", target, contextConfiguration: { javaScriptEnabled: js,
-    ...(svelteKit ? { svelteKitData: true } : {}), ...(hotwireHome ? { hotwireHome: true } : {}), ...(astro ? { astroHistory: true } : {}) },
+     ...(svelteKit ? { svelteKitData: true } : {}), ...(hotwireHome ? { hotwireHome: true } : {}),
+     ...(livewireHome ? { livewireHome: true } : {}), ...(astro ? { astroHistory: true } : {}) },
     boundaries: { startedAt: 10, applicationStartedAt: 11, terminalStartedAt: 500, endedAt: 800 }, observationFailures: [],
     coverage: { runtime: true, pageFrames: true, pageNetwork: true, browserTargetDiscovery: true }, realms: [], documents: [], events: [] };
   const { documents, events } = journal;
@@ -149,7 +151,7 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
     if (commit) binding = { realm: `realm-${num}`, uniqueId: `unique-${num}`, context: num, frame: "page", loader: `loader-${num}`, observedAt: start + 8 };
     const { frame, loader, realm, uniqueId, context } = binding;
     const docURL = commit ? url : previousURL;
-    const timedRoute = data || turbo || astro && !commit;
+    const timedRoute = data || turbo || (astro || livewireHome) && !commit;
     const at = clock(start + (timedRoute ? 3.5 : 2)), requestTime = clock(start + (timedRoute ? 4 : 3));
     const dispatch = { request, frame, loader, type, method: "GET", scheme, path: requestPath, urlSha256, at,
       ...(data ? { svelteKitDestination: { path, urlSha256: pageHash } } : {}),
@@ -206,22 +208,23 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
   add("Runtime.executionContextDestroyed", retiredAt + 1, { context: binding.context, uniqueId: binding.uniqueId });
   action(retiredAt, "reset", second);
   let nativeCleanup;
-  if (svelteKitHome || hotwireHome) {
+  if (svelteKitHome || hotwireHome || livewireHome) {
     const { resources: last } = steps.at(-1);
     action(300, "navigate", "/", {}, "Fetch");
     const home = steps.pop(), { resourcesAtDOM, resources, dom } = home;
-    nativeCleanup = { before: { ...last, at: 299, ...(hotwireHome ? { document: { path: second } } : {}) },
+    nativeCleanup = { before: { ...last, at: 299, ...(hotwireHome || livewireHome ? { document: { path: second } } : {}) },
       navigation: { via: "native-header-link", path: "/", at: 300 },
       after: { ...resourcesAtDOM, document: { path: "/" } },
-      ...(hotwireHome ? { hotwireHomeResources: { ...resources, observer: dom.observer, document: { path: "/" } } }
+      ...(hotwireHome || livewireHome ? { [livewireHome ? "livewireHomeResources" : "hotwireHomeResources"]:
+        { ...resources, observer: dom.observer, document: { path: "/" } } }
         : { svelteKitTerminalResources: { ...resources, observer: dom.observer, document: { path: "/" } } }), requests: home.requests };
   }
   add("unique-context-read-probe", 510, { realm: oldBinding.realm, uniqueId: oldBinding.uniqueId, finishedAt: 511, timeoutMs: 1000,
     outcome: "context-not-found", error: "Protocol error (Runtime.evaluate): uniqueContextId not found" });
-  add("native-clock-sample", 782, { phase: "terminal-native-clock", startedAt: 780, at: svelteKit || hotwireHome || astro ? 1.777 : 1.77 });
+  add("native-clock-sample", 782, { phase: "terminal-native-clock", startedAt: 780, at: svelteKit || hotwireHome || astro || livewireHome ? 1.777 : 1.77 });
   add("Target.getTargets", 785, { phase: "terminal", startedAt: 783, targets: [target],
     observedContexts: [{ context: binding.context, uniqueId: binding.uniqueId, frame: binding.frame, default: true }] });
-  return { evidence: { architecture, ...(svelteKit || hotwireHome || astro ? { environment: { js } } : {}), platformLifecycle: journal, requestLedger: ledger, steps, nativeCleanup }, journal,
+  return { evidence: { architecture, ...(svelteKit || hotwireHome || astro || livewireHome ? { environment: { js } } : {}), platformLifecycle: journal, requestLedger: ledger, steps, nativeCleanup }, journal,
     retirement: { realm: oldBinding.realm, retiredAt } };
 }
 
@@ -316,6 +319,185 @@ test("no-JS classification retains an aborted icon without document provenance",
   assert.ok(icon);
   assert.notEqual(icon.classification, "browser-icon-aborted-before-wire");
   assert.ok(result.reasons.includes("Request unproved-icon lacks matching native document/parser ownership"));
+});
+
+function livewireFixture() {
+  const loopback = "http://127.0.0.1:8080";
+  const { evidence, journal } = fixture({ architecture: "livewire", livewireHome: true, sameDocument: false, sourceOrigin: loopback });
+  const doc = journal.documents.at(-1), prior = journal.documents.at(-2), c = evidence.nativeCleanup;
+  const urlSha256 = hash(loopback + "/favicon.ico");
+  const commit = journal.events.find((row) => row.event === "Page.frameNavigated" && row.loader === prior.loader);
+  Object.assign(commit, { iconDocumentSha256: prior.identityObservation.documentSha256, defaultIconSha256: urlSha256 });
+  doc.identityObservation.loopbackPort = 8080;
+  const inventory = journal.events.find((r) => r.event === "Target.getTargets" && r.phase === "terminal");
+  inventory.targets = [{ ...journal.target, scheme: "http:", path: "/", urlSha256: doc.identityObservation.documentSha256 }];
+  const dispatch = { event: "Network.requestWillBeSent", request: "home-icon", frame: doc.frame, loader: doc.loader,
+    at: 1.308, receivedAt: 314, type: "Other", method: "GET", scheme: "http:",
+    path: "/favicon.ico", urlSha256, sameDocumentOrigin: true, redirectStatus: null, redirectResponse: null,
+    redirectHasExtraInfo: false, document: { path: "/", scheme: "http:", urlSha256: doc.identityObservation.documentSha256 },
+    initiator: { type: "other", scheme: null, path: null, urlSha256: null, sameDocumentOrigin: false, line: null, request: null } };
+  const terminal = { event: "Network.loadingFailed", request: dispatch.request, at: 1.3081, receivedAt: 314.1,
+    canceled: true, errorText: "net::ERR_ABORTED", blockedReason: null };
+  journal.events.push(dispatch, terminal);
+  journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+  evidence.cleanup = { closeStartedAt: 801, closeCompletedAt: 803, contextClosed: true };
+  evidence.harnessClosedLifecycle = { events: structuredClone(journal.events), observationFailures: [{ phase: "page-session-closed", at: 802 }] };
+  evidence.harnessClosedRequestLedger = structuredClone(evidence.requestLedger);
+  c.outcome = "failed"; c.failures = ["Retired native scope still owns browser resources"];
+  return { evidence, journal, doc, prior, c, dispatch, inventory, loopback };
+}
+
+test("Livewire Home binds the final HTML Fetch and the pre-wire icon without a history event", () => {
+  const { evidence, journal, doc, prior, c, dispatch } = livewireFixture();
+  const result = reconcileNativeNetwork(evidence, false);
+  assert.equal(result.outcome, "reconciled", result.reasons.join("; "));
+  assert.deepEqual(result.browserAttempts.map((row) => [row.dispatch.request, row.retainedHome]), [["home-icon", doc]]);
+  assert.equal(reconciledRouteOrigins(result, journal, encodedSha256(journal)).get(doc).loader, prior.loader);
+  assert.equal(c.outcome, "failed");
+
+  for (const [name, change] of [
+    ["wrong architecture", (e) => { e.architecture = "blade"; }],
+    ["no saved Livewire flag", (_, j) => { delete j.contextConfiguration.livewireHome; }],
+    ["other navigation source", (e) => { e.nativeCleanup.navigation.via = "script"; }],
+    ["same scope", (_, j) => { j.documents.at(-1).scope = j.documents.at(-2).scope; }],
+    ["different default context", (_, j) => { j.documents.at(-1).identityObservation.uniqueId = "different"; }],
+    ["wrong loopback Home", (_, j) => { j.documents.at(-1).identityObservation.loopbackPort++; }],
+    ["wrong checkpoint observer", (e) => { e.nativeCleanup.livewireHomeResources.observer = "different"; }],
+    ["checkpoint predates icon cancellation", (e) => { e.nativeCleanup.livewireHomeResources.at = 311; }],
+    ["first checkpoint predates Fetch completion", (e) => { e.nativeCleanup.after.at = 308.5; }],
+    ["body follows the parser read", (_, j) => { requestEvents(j, "request-3").find((r) => r.event === "native-response-body").receivedAt = 319; }],
+    ["dispatch receipt is late but native request predates click", (e) => { e.nativeCleanup.navigation.at = 301; }],
+    ["native cancellation after checkpoint", (_, j) => { j.events.find((r) => r.event === "Network.loadingFailed").receivedAt = 318; }],
+    ["cleanup body differs from the final ledger", (e) => { e.nativeCleanup.requests[0].bodySha256 = hash("different"); }],
+    ["Fetch is also assigned to the retired probe", (e) => { e.nativeCleanup.probe = { requests: e.nativeCleanup.requests }; }],
+    ["stack receipt for the icon", (_, j) => {
+      j.events.push({ event: "Network.requestWillBeSentExtraInfo", request: dispatch.request, at: dispatch.at, receivedAt: 314.05 });
+    }],
+  ]) {
+    const e = structuredClone(evidence), j = e.platformLifecycle;
+    change(e, j);
+    j.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    e.harnessClosedLifecycle.events = structuredClone(j.events);
+    const rejected = reconcileNativeNetwork(e, false);
+    assert.equal(rejected.outcome, "unknown", name);
+    assert.equal(reconciledRouteOrigins(rejected, j, encodedSha256(j)), null, name);
+  }
+  const contradicted = structuredClone(evidence);
+  contradicted.harnessClosedLifecycle.events.push({ event: "Network.requestWillBeSentExtraInfo", request: dispatch.request, receivedAt: 802 });
+  assert.deepEqual(reconcileNativeNetwork(contradicted, false).reasons, ["Post-seal network receipt contradicts a pre-wire icon attempt"]);
+  contradicted.harnessClosedLifecycle.events.at(-1).request = requestEvents(journal, "request-3")[0].request;
+  assert.deepEqual(reconcileNativeNetwork(contradicted, false).reasons, ["Post-seal network receipt contradicts the sealed Livewire Home Fetch"]);
+  const noIcon = structuredClone(evidence);
+  for (const j of [noIcon.platformLifecycle, noIcon.harnessClosedLifecycle])
+    j.events = j.events.filter((r) => r.request !== dispatch.request);
+  assert.equal(reconcileNativeNetwork(noIcon, false).outcome, "reconciled");
+});
+
+test("Livewire Home refuses fresh Fetch and WebSocket observations after the seal", async (t) => {
+  for (const event of ["Network.requestWillBeSent", "Network.webSocketCreated"]) await t.test(event, () => {
+    const { evidence, journal } = livewireFixture();
+    const suffix = evidence.harnessClosedLifecycle.events;
+    const record = event === "Network.requestWillBeSent"
+      ? { ...requestEvents(journal, "request-3")[0], type: "Fetch", at: 1.797 }
+      : { scheme: "ws:", path: "/late" };
+    suffix.push({ ...record, event, request: "fresh-at-close", receivedAt: 800.5 });
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, "unknown");
+    assert.deepEqual(result.reasons, ["Unassigned native network receipt after the Livewire Home seal"]);
+    assert.equal(reconciledRouteOrigins(result, journal, encodedSha256(journal)), null);
+    assert.equal(evidence.nativeCleanup.outcome, "failed");
+  });
+  await t.test("browser-only request", () => {
+    const { evidence } = livewireFixture();
+    evidence.harnessClosedRequestLedger.push({ ...evidence.requestLedger.at(-1), id: "late-browser-request" });
+    assert.deepEqual(reconcileNativeNetwork(evidence, false).reasons, ["Browser request ledger changed after the Livewire Home seal"]);
+  });
+});
+
+test("Livewire Home accepts a bounded body read after the first cleanup checkpoint", () => {
+  const { evidence, journal, c } = livewireFixture();
+  const rows = requestEvents(journal, "request-3");
+  const body = rows.find((r) => r.event === "native-response-body");
+  body.receivedAt = 316;
+  const loaded = rows.find((r) => r.event === "Network.loadingFinished");
+  assert.ok(loaded.receivedAt < c.after.at && c.after.at < body.receivedAt && body.receivedAt < c.livewireHomeResources.at);
+  journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+  evidence.harnessClosedLifecycle.events = structuredClone(journal.events);
+  const result = reconcileNativeNetwork(evidence, false);
+  assert.equal(result.outcome, "reconciled", result.reasons.join("; "));
+});
+
+test("Livewire JS cannot omit its Home mode and closure check", () => {
+  const { evidence, journal, c, doc, dispatch } = livewireFixture();
+  delete journal.contextConfiguration.livewireHome;
+  delete c.livewireHomeResources;
+  journal.documents.pop();
+  journal.events = journal.events.filter((r) => r.request !== dispatch.request);
+  evidence.harnessClosedLifecycle.events = [...structuredClone(journal.events), { event: "Network.webSocketCreated", request: "late", receivedAt: 802 }];
+  assert.equal(doc.path, "/");
+  assert.deepEqual(reconcileNativeNetwork(evidence, false).reasons, ["Livewire JS context lacks Home observation"]);
+});
+
+test("Livewire Home refuses a network-free URL change after the parser checkpoint", async (t) => {
+  for (const variant of ["different terminal URL", "target detour followed by a return", "history detour followed by a return",
+    "missing terminal URL hash", "different default context", "destroyed context", "cleared contexts", "reused context ID"]) {
+    await t.test(variant, () => {
+      const { evidence, journal, inventory, loopback, doc } = livewireFixture();
+      const home = inventory.targets[0], changed = { ...home, urlSha256: hash(loopback + "/?after-cleanup=1") };
+      // A query-only change preserves the pathname, target, frame and realm.
+      if (variant === "different terminal URL") inventory.targets[0] = changed;
+      if (variant === "missing terminal URL hash") delete home.urlSha256;
+      if (variant === "different default context") inventory.observedContexts[0].uniqueId = "different";
+      if (variant === "target detour followed by a return")
+        journal.events.push({ event: "Target.targetInfoChanged", ...changed, receivedAt: 600 },
+          { event: "Target.targetInfoChanged", ...home, receivedAt: 650 });
+      if (variant === "history detour followed by a return")
+        journal.events.push({ event: "Page.navigatedWithinDocument", frame: doc.frame, loader: doc.loader,
+          navigationType: "historyApi", path: null, urlSha256: null, receivedAt: 600 },
+        { event: "Page.navigatedWithinDocument", frame: doc.frame, loader: doc.loader,
+          navigationType: "historyApi", path: "/", urlSha256: home.urlSha256, receivedAt: 650 });
+      const { context, uniqueId, frame } = inventory.observedContexts[0];
+      if (variant === "destroyed context") journal.events.push({ event: "Runtime.executionContextDestroyed", context, uniqueId, receivedAt: 600 });
+      if (variant === "cleared contexts") journal.events.push({ event: "Runtime.executionContextsCleared", contexts: [{ context, uniqueId }], receivedAt: 600 });
+      if (variant === "reused context ID") journal.events.push({ event: "Runtime.executionContextCreated", context, uniqueId: "other", frame, default: true, receivedAt: 600 });
+      journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+      evidence.harnessClosedLifecycle.events = structuredClone(journal.events);
+      assert.equal(doc.path, inventory.targets[0].path);
+      assert.deepEqual(reconcileNativeNetwork(evidence, false).reasons, ["Exact Livewire Home did not remain the live document through the seal"]);
+    });
+  }
+});
+
+test("Livewire terminal inventory hashes the raw URL of the owned page only", async () => {
+  const rawURL = "http://127.0.0.1:8080/?query=1#fragment";
+  const owned = { targetId: "owned", browserContextId: "context", type: "page", url: rawURL };
+  const other = { ...owned, targetId: "other" };
+  for (const config of [{ livewireHome: true }, {}]) {
+    const targets = new EventEmitter();
+    targets.send = async () => ({ targetInfos: [owned, other] });
+    const cdp = new EventEmitter();
+    const lifecycle = new PlatformLifecycle(cdp, targets, config);
+    lifecycle.target = { target: owned.targetId };
+    lifecycle.discovery = true;
+    await lifecycle.inventory("initial");
+    targets.emit("Target.targetInfoChanged", { targetInfo: owned });
+    targets.emit("Target.targetInfoChanged", { targetInfo: other });
+    await lifecycle.inventory("terminal");
+    cdp.emit("Page.navigatedWithinDocument", { frameId: owned.targetId, navigationType: "historyApi", url: rawURL });
+    cdp.emit("Page.navigatedWithinDocument", { frameId: owned.targetId, navigationType: "historyApi", url: "http://127.0.0.1:8080/" });
+    cdp.emit("Page.navigatedWithinDocument", { frameId: other.targetId, navigationType: "historyApi", url: rawURL });
+    const [initial, changed, otherChanged, terminal] = lifecycle.events;
+    const expected = config.livewireHome ? hash(rawURL) : undefined;
+    assert.equal(initial.targets[0].urlSha256, undefined);
+    assert.equal(changed.urlSha256, expected);
+    assert.equal(otherChanged.urlSha256, undefined);
+    assert.equal(terminal.targets[0].urlSha256, expected);
+    assert.equal(terminal.targets[1].urlSha256, undefined);
+    assert.equal(terminal.targets[0].path, "/");
+    const history = lifecycle.events.slice(4);
+    assert.deepEqual(history.map((r) => r.urlSha256), config.livewireHome ? [null, hash("http://127.0.0.1:8080/")] : []);
+    assert.ok(!JSON.stringify(lifecycle.events).includes(rawURL));
+  }
 });
 
 test("a proved history route binds its item or Home icon without moving the window", () => {
