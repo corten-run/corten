@@ -3677,17 +3677,18 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         // an unused Upgrade, a refused CONNECT, a size line outside the grammar, empty lines past
         // the cap, a method at the limit, an answer behind a half-close and requests answered on
         // behind hyper's close; then the refusals and the limit refusals held by a replay, and the
-        // half-closes whose replay differs by a refused CONNECT. Account:
-        // docs/design.md#choice-own-http1.
+        // half-closes whose replay differs by a refused CONNECT. Stream 120458 is alike in
+        // both builds: both connections now refuse a path-form CONNECT before dispatch.
+        // See docs/design.md#choice-own-http1 for the accounting.
         let (features, expected) = if cfg!(feature = "compress") {
             (
                 "with `compress` (as `--all-features` builds it, and CI)",
-                (256_229, 1_589, [232, 8, 59, 300, 0, 26, 0, 3, 961, 0], 30, 1, 0),
+                (256_230, 1_588, [232, 8, 59, 300, 0, 26, 0, 3, 960, 0], 30, 1, 0),
             )
         } else {
             (
                 "without `compress` (as the default features build it)",
-                (256_260, 1_558, [232, 8, 59, 269, 0, 26, 0, 3, 961, 0], 35, 1, 0),
+                (256_261, 1_557, [232, 8, 59, 269, 0, 26, 0, 3, 960, 0], 35, 1, 0),
             )
         };
         let limit_or_grammar = all.listed
@@ -3933,6 +3934,8 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         (8_803_000_859, 35_353),
         (8_803_167_573, 17_284),
         (8_804_667_999, 37_678),
+        // Both refuse the non-authority CONNECT before dispatch, including on a half-close.
+        (7_701_572_881, 24_419),
     ];
     for (seed, index) in alike {
         let found = watched(seed, bases, vec![std::iter::once(index)], STALLED);
@@ -3953,7 +3956,6 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         (6_705_550_640, 12_832, ANSWERED_ON),
         (6_706_493_201, 12_721, ANSWERED_ON),
         (5_303_407_935, 34_870, ANSWERED_ON),
-        (7_701_572_881, 24_419, HALF_CLOSE),
         (7_705_505_011, 14_264, LIMIT_OR_GRAMMAR),
         (4_402_042_081, 7_833, UNUSED_UPGRADE),
         (4_401_299_513, 31_435, HALF_CLOSE),

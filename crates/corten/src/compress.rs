@@ -936,7 +936,8 @@ mod tests {
         let all = [Coding::Zstd, Coding::Brotli, Coding::Gzip];
         for params in ["q =0", "Q\t=0", "q= 0", "q", "\u{00a0}q=0", "q=1;q =0", "q=1;Q=0"] {
             let header = format!("zstd;{params}, gzip;q=0.5");
-            let headers = accept(&header);
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_bytes(header.as_bytes()).unwrap());
             assert_eq!(accepted(&headers, &all), Some(Coding::Gzip), "{header}");
             assert_eq!(negotiate(&headers).streamed(), Some(Coding::Gzip), "{header}");
         }
