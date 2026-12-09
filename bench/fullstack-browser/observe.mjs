@@ -281,7 +281,7 @@ export async function observeLeptosSubmit(page, formReceipt) {
 }
 
 // Read native bindings, never install a common navigation/form implementation.
-export function nativeDOM() {
+export function nativeDOM(observeLivewireEndpoint = false) {
   const article = document.querySelector("article.marketplace");
   const form = document.querySelector(".marketplace__alert form");
   const wire = article ? [...article.querySelectorAll("[wire\\:id]"), ...(article.hasAttribute("wire:id") ? [article] : [])] : [];
@@ -330,10 +330,16 @@ export function nativeDOM() {
       router,
       binding: [...form.attributes].find((a) => a.name.startsWith("wire:submit"))?.name ?? (form.hasAttribute("data-patch") ? "data-patch" : null),
       turbo: form.closest("[data-turbo]")?.getAttribute("data-turbo") !== "false", encoding: form.enctype,
-      updatePath: updateURL?.origin === location.origin ? updateURL.pathname : null } : null };
+      updatePath: updateURL?.origin === location.origin ? updateURL.pathname : null,
+      ...(observeLivewireEndpoint === true ? { livewireUpdateURL: updateURL?.origin === location.origin
+        && updateURL.href === updateURL.origin + updateURL.pathname ? updateURL.href : null } : {}) } : null };
 }
 export async function nativeForm(page, native, app, js, cdp, inspect = true, bindingWindow = null) {
   const form = native.form;
+  if (form && Object.hasOwn(form, "livewireUpdateURL")) {
+    form.updateUrlSha256 = form.livewireUpdateURL ? sha256(form.livewireUpdateURL) : null;
+    delete form.livewireUpdateURL;
+  }
   if (form && js && app === "leptos" && native.markers?.leptos)
     form.enhancement = leptosFormEnhancement(form, page.url());
   if (form && js && inspect && app === "nextjs") {

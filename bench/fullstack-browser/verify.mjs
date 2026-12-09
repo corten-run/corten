@@ -161,6 +161,9 @@ function requests(rows) {
     need(r.input === null || object(r.input) && Object.keys(r.input).sort().join() === "email,target_price"
       && Object.values(r.input).every((v) => v === null || typeof v === "string"), "Malformed public POST input");
     need(list(r.components) && (r.bodySha256 === null || hash.test(r.bodySha256)), "Malformed native request component/body hash");
+    if (r.livewireSaveComponent !== undefined) need(r.method === "POST" && r.transport === "livewire"
+      && (r.livewireSaveComponent === null || text(r.livewireSaveComponent) && r.components.includes(r.livewireSaveComponent)),
+    "Malformed Livewire save component");
     need(r.bytes === null || object(r.bytes) && ["encodedBody", "headers", "decodedBody"].every((k) => r.bytes[k] === null || integer(r.bytes[k])), "Malformed measured request bytes");
     if (r.completed && !r.failure && !r.captureError && !(r.status >= 300 && r.status < 400)) need(r.bytes && integer(r.bytes.decodedBody) && hash.test(r.bodySha256), "Successful native request lacks measured body/hash receipts");
   }

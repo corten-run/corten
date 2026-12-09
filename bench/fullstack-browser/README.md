@@ -766,8 +766,10 @@ URL identity or change the full-document replacement checks.
 For Livewire, the retired alert form may still declare `wire:submit="save"`. The native runner
 and both readers require the original form in the original scope: its connected component must
 be registered before Home and absent both before and after the retired-page probe. For
-hydrated writes, strict export uses the mounted form's independently observed same-origin
-update endpoint, not the POST itself or the HTML fallback action.
+hydrated writes, the runner and readers require the observed same-origin update URL to
+match the POST digest and the form's component to call `save`. No full URL, POST body
+or call arguments are retained by this check. The detached method, action and fields
+must still match the connected form.
 The probe must still show an unchanged detached root and no resources, requests, or errors.
 The declaration does not account for document-wide listeners, subscriptions or timers.
 For an ordinary no-JS full-document journey, native CDP destruction and the replacement

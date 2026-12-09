@@ -52,13 +52,15 @@ test("the retired declaration does not excuse a missing component proof or a liv
   const cleanup = {
     before: { scope: "item", realm: "realm", at: 1 }, after: { scope: "home", realm: "realm" },
     navigation: { at: 5, path: "/", via: "native-header-link" }, released: { at: 6, realm: "realm", scope: "home" },
-    dom: { scope: "item", livewireDeclaration: true, enhancementUnavailable: true, form: { enhancement: null } },
+    dom: { scope: "item", livewireDeclaration: true, enhancementUnavailable: true,
+      form: { method: "POST", action: "/item", fields: ["email"], enhancement: null } },
     retired: { scope: "item", connected: false, owned: counts },
     probe: { scope: "item", at: 8, afterAt: 14, owned: counts, afterResources: counts, requests: [], errors: [],
       beforeSha256: "a".repeat(64), immediateSha256: "a".repeat(64), afterSha256: "a".repeat(64) },
     livewireForm: { before: snapshot(3, true), released: snapshot(7, false), final: snapshot(12, false) },
   };
-  const last = { scope: "item", native: { form: { binding: "wire:submit", component: "old" }, components: ["old", "other"] } };
+  const last = { scope: "item", native: { form: { method: "POST", action: "/item", fields: ["email"], binding: "wire:submit", component: "old" },
+    components: ["old", "other"] } };
   const observationMs = 4;
   const replay = (value = cleanup, document = last) => releasedLivewireForm(value, document, observationMs);
   const mode = { app: "laravel", js: true, architecture: "livewire" };
@@ -78,6 +80,9 @@ test("the retired declaration does not excuse a missing component proof or a liv
     (v) => { v.dom.livewireDeclaration = false; },
     (v) => { v.dom.enhancementUnavailable = false; },
     (v) => { v.dom.form.enhancement = { transport: "livewire" }; },
+    (v) => { v.dom.form.fields.push("unexpected"); },
+    (v) => { v.dom.form.action = "/other"; },
+    (v) => { v.dom.form.method = "GET"; },
     (v) => { v.probe.owned.listeners = 1; },
     (v) => { v.probe.afterSha256 = "b".repeat(64); },
     (v) => { v.probe.requests.push({}); },
@@ -107,11 +112,53 @@ test("project only the mounted Livewire form's observed same-origin update endpo
     { updatePath: "//elsewhere.test/update" }, { updatePath: "/update?key=private" }, { updatePath: "/bad\\update" }]) {
     assert.equal(projectForm({ ...native, form: { ...native.form, ...changes } }, mode).enhancement, null);
   }
-  const post = { method: "POST", path: native.form.updatePath, transport: "livewire", components: ["owner"] };
-  assert.equal(lacksLivewireWrite({ native }, native.form, post, mode), false);
-  assert.equal(lacksLivewireWrite({ native }, native.form, { ...post, components: ["other"] }, mode), true);
-  assert.equal(lacksLivewireWrite({ native }, { ...native.form, component: "other" }, post, mode), true);
-  assert.equal(lacksLivewireWrite({ native }, native.form, { ...post, path: native.form.action }, mode), true);
+  const form = { ...native.form, updateUrlSha256: "a".repeat(64) };
+  const post = { method: "POST", path: native.form.updatePath, transport: "livewire", components: ["owner"],
+    livewireSaveComponent: "owner", urlSha256: form.updateUrlSha256 };
+  assert.equal(lacksLivewireWrite({ native }, form, post, mode), false);
+  assert.equal(lacksLivewireWrite({ native }, form, { ...post, components: ["other"] }, mode), true);
+  assert.equal(lacksLivewireWrite({ native }, { ...form, component: "other" }, post, mode), true);
+  assert.equal(lacksLivewireWrite({ native }, form, { ...post, path: native.form.action }, mode), true);
+  assert.equal(lacksLivewireWrite({ native }, form, { ...post, livewireSaveComponent: null }, mode), true);
+  assert.equal(lacksLivewireWrite({ native }, form, { ...post, urlSha256: "b".repeat(64) }, mode), true);
+});
+
+test("Chromium binds a Livewire save to the observed update URL without retaining the URL or call arguments", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const origin = "http://127.0.0.1:8570", update = "/livewire-0123abcd/update";
+    await page.route(origin + "/**", (route) => route.request().method() === "POST" ? route.fulfill({ json: {} })
+      : route.fulfill({ contentType: "text/html", body: '<article class="marketplace"><section wire:id="owner" class="marketplace__alert">'
+        + '<form method="post" action="/item" wire:submit="save"><input name="email" wire:model="email"></form></section></article>'
+        + '<script type="application/json" data-update-uri="' + update + '">{}</script>' }));
+    await page.goto(origin + "/item");
+    const previous = { native: await page.evaluate(nativeDOM) };
+    assert.ok(!Object.hasOwn(previous.native.form, "livewireUpdateURL"), "ordinary DOM reads are unchanged");
+    const form = await nativeForm(page, await page.evaluate(nativeDOM, true), "laravel", true, null);
+    assert.equal(form.updateUrlSha256, createHash("sha256").update(origin + update).digest("hex"));
+    assert.ok(!Object.hasOwn(form, "livewireUpdateURL"));
+    const network = observeNetwork(page), mode = { app: "laravel", js: true, architecture: "livewire" };
+    network.bindForm(form);
+    const observe = async (path, calls) => {
+      await page.evaluate(async ({ path, calls }) => {
+        const snapshot = JSON.stringify({ memo: { id: "owner" }, data: { email: "fixture@example.test" } });
+        await fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-livewire": "" },
+          body: JSON.stringify({ components: [{ snapshot, updates: {}, calls }] }) });
+      }, { path, calls });
+      await network.drain();
+      return network.rows.at(-1);
+    };
+    const save = [{ method: "save", params: [] }];
+    assert.equal(lacksLivewireWrite(previous, form, await observe(update, save), mode), false);
+    assert.equal(lacksLivewireWrite(previous, form, await observe(update + "?token=DO_NOT_RETAIN", save), mode), true);
+    assert.equal(lacksLivewireWrite(previous, form, await observe(update, []), mode), true);
+    const invalid = await observe(update, [{ method: "save", params: ["DO_NOT_RETAIN"] }]);
+    assert.equal(lacksLivewireWrite(previous, form, invalid, mode), true);
+    assert.ok(!JSON.stringify(network.rows).includes("DO_NOT_RETAIN"));
+    await page.evaluate(() => document.querySelector("script[data-update-uri]").setAttribute("data-update-uri", "/update?token=DO_NOT_RETAIN"));
+    assert.equal((await nativeForm(page, await page.evaluate(nativeDOM, true), "laravel", true, null)).updateUrlSha256, null);
+  } finally { await browser.close(); }
 });
 
 test("React Marketplace cleanup names only the exact marked loopback Home URL", () => {

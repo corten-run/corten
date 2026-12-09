@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { browserCaptureSchema, validateBrowserCapture } from "../workloads/browser.mjs";
 import { candidates, settings as nativeSettings, sha256 } from "./contract.mjs";
 import { leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, writeDestination } from "./navigation.mjs";
@@ -29,13 +30,14 @@ const mountedLivewirePath = (native) => {
   return form?.method === "POST" && ownsLivewireForm(native, form.component)
     && typeof path === "string" && /^\/(?!\/)/.test(path) && !/[\\?#\s\x00-\x1f\x7f]/.test(path) ? path : null;
 };
-export const missingLivewireWrite = "Livewire POST lacks its mounted alert-form component and endpoint";
+export const missingLivewireWrite = "Livewire POST lacks its mounted alert-form save call or exact endpoint";
 export function lacksLivewireWrite(previous, form, post, mode) {
   if (!livewireFormMode(mode)) return false;
   const path = mountedLivewirePath(previous?.native), component = previous?.native?.form?.component;
   return !path || form?.updatePath !== path || form.method !== "POST" || form.component !== component || form.binding !== "wire:submit"
+    || !/^[a-f0-9]{64}$/.test(form.updateUrlSha256 ?? "") || post?.urlSha256 !== form.updateUrlSha256
     || post?.path !== path || post.method !== "POST" || post.transport !== "livewire"
-    || !Array.isArray(post.components) || !post.components.includes(component);
+    || post.livewireSaveComponent !== component || !Array.isArray(post.components) || !post.components.includes(component);
 }
 export function projectForm(native, mode) {
   const value = native.form;
@@ -67,10 +69,13 @@ export function oracleSettings(settings) {
 export function releasedLivewireForm(cleanup, last, observationMs) {
   const { before, after, released, navigation, retired, probe, dom, livewireForm: receipt } = cleanup;
   const component = receipt?.before?.component, scope = before?.scope;
+  const connected = last?.native?.form, detached = dom?.form;
   if (!ownsLivewireForm(last?.native, component) || !scope || !before.realm || last.scope !== scope
     || after?.realm !== before.realm || released?.realm !== before.realm || !after.scope || after.scope === scope || released.scope !== after.scope
     || navigation?.via !== "native-header-link" || navigation.path !== "/" || dom?.livewireDeclaration !== true
-    || dom.enhancementUnavailable !== true || dom.scope !== scope || dom.form?.enhancement !== null
+    || dom.enhancementUnavailable !== true || dom.scope !== scope || detached?.enhancement !== null
+    || connected.method !== "POST" || detached.method !== connected.method || detached.action !== connected.action
+    || !Array.isArray(connected.fields) || !isDeepStrictEqual(detached.fields, connected.fields)
     || retired?.scope !== scope || retired.connected !== false || probe?.scope !== scope) return false;
   const sameForm = (sample, live) => sample?.component === component && sample.scope === scope && sample.connected === live && sample.registered === live;
   const times = [before.at, receipt.before.at, navigation.at, released.at, receipt.released?.at, probe.at, receipt.final?.at, probe.afterAt];

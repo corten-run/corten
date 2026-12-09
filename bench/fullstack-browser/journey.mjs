@@ -293,7 +293,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       const upstreamPhase = await upstream.begin(step.id);
       const offset = network.rows.length, errorsAt = runtimeErrors.length, networkErrorsAt = network.failures.length;
       const before = await page.evaluate(semanticSignature);
-      const nativeBefore = await page.evaluate(nativeDOM);
+      const nativeBefore = await page.evaluate(nativeDOM, traceLivewire && Boolean(step.input));
       if (profile.js && step.input && app === "nextjs") row.bindingWindow = await beginBindingWindow(cdp, lifecycle, resources,
         { instance: evidence.bindingInstance, case: profile.key, action: step.id });
       row.formBefore = await nativeForm(page, nativeBefore, app, profile.js, cdp, Boolean(step.input) && !traceNuxt, row.bindingWindow);
