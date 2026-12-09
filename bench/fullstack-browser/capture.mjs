@@ -24,15 +24,26 @@ const componentID = /^[a-z0-9_-]{1,80}$/i;
 const ownsLivewireForm = (native, component) => typeof component === "string" && componentID.test(component)
   && native?.form?.binding === "wire:submit" && native.form.component === component
   && Array.isArray(native.components) && native.components.includes(component);
+const mountedLivewirePath = (native) => {
+  const form = native?.form, path = form?.updatePath;
+  return form?.method === "POST" && ownsLivewireForm(native, form.component)
+    && typeof path === "string" && /^\/(?!\/)/.test(path) && !/[\\?#\s\x00-\x1f\x7f]/.test(path) ? path : null;
+};
+export const missingLivewireWrite = "Livewire POST lacks its mounted alert-form component and endpoint";
+export function lacksLivewireWrite(previous, form, post, mode) {
+  if (!livewireFormMode(mode)) return false;
+  const path = mountedLivewirePath(previous?.native), component = previous?.native?.form?.component;
+  return !path || form?.updatePath !== path || form.method !== "POST" || form.component !== component || form.binding !== "wire:submit"
+    || post?.path !== path || post.method !== "POST" || post.transport !== "livewire"
+    || !Array.isArray(post.components) || !post.components.includes(component);
+}
 export function projectForm(native, mode) {
   const value = native.form;
   assert.ok(value, "Native form observation missing");
   let enhancement = value.enhancement ? { path: value.enhancement.path, transport: value.enhancement.transport } : null;
   if (livewireFormMode(mode)) {
-    const path = value.updatePath;
-    enhancement = value.method === "POST" && ownsLivewireForm(native, value.component)
-      && typeof path === "string" && /^\/(?!\/)/.test(path) && !/[\\?#\s\x00-\x1f\x7f]/.test(path)
-      ? { path, transport: "livewire" } : null;
+    const path = mountedLivewirePath(native);
+    enhancement = path ? { path, transport: "livewire" } : null;
   }
   return { method: value.method, action: value.action, fields: structuredClone(value.fields), enhancement };
 }
@@ -53,26 +64,28 @@ export function oracleSettings(settings) {
     viewport: structuredClone(value.viewport), network: JSON.stringify({ network: value.network, cpu: value.cpu }), cache: value.cache, serviceWorker: value.serviceWorker,
   }])), maxCleanupMs: settings.maxCleanupMs, cleanupObservationMs: settings.observationMs };
 }
-export function releasedLivewireForm(cleanup, last) {
+export function releasedLivewireForm(cleanup, last, observationMs) {
   const { before, after, released, navigation, retired, probe, dom, livewireForm: receipt } = cleanup;
   const component = receipt?.before?.component, scope = before?.scope;
   if (!ownsLivewireForm(last?.native, component) || !scope || !before.realm || last.scope !== scope
     || after?.realm !== before.realm || released?.realm !== before.realm || !after.scope || after.scope === scope || released.scope !== after.scope
     || navigation?.via !== "native-header-link" || navigation.path !== "/" || dom?.livewireDeclaration !== true
-    || dom.enhancementUnavailable !== true || dom.scope !== scope
+    || dom.enhancementUnavailable !== true || dom.scope !== scope || dom.form?.enhancement !== null
     || retired?.scope !== scope || retired.connected !== false || probe?.scope !== scope) return false;
   const sameForm = (sample, live) => sample?.component === component && sample.scope === scope && sample.connected === live && sample.registered === live;
   const times = [before.at, receipt.before.at, navigation.at, released.at, receipt.released?.at, probe.at, receipt.final?.at, probe.afterAt];
   const empty = (owned) => ["subscriptions", "connections", "listeners", "timers", "pendingTasks"].every((key) => owned?.[key] === 0);
   return sameForm(receipt.before, true) && sameForm(receipt.released, false) && sameForm(receipt.final, false)
     && times.every((at, i) => Number.isFinite(at) && (i === 0 || at >= times[i - 1])) && receipt.before.at < navigation.at
+    && Number.isFinite(observationMs) && observationMs > 0 && receipt.final.at - probe.at >= observationMs
     && [retired.owned, probe.owned, probe.afterResources].every(empty)
     && /^[a-f0-9]{64}$/.test(probe.beforeSha256) && probe.beforeSha256 === probe.immediateSha256 && probe.beforeSha256 === probe.afterSha256
     && [probe.requests, probe.errors].every((rows) => Array.isArray(rows) && rows.length === 0);
 }
 
 export const missingLivewireRetirement = "Retired Livewire form lacks exact release proof";
-export const lacksLivewireRetirement = (cleanup, last, mode) => livewireFormMode(mode) && !releasedLivewireForm(cleanup, last);
+export const lacksLivewireRetirement = (cleanup, last, mode, observationMs) => livewireFormMode(mode)
+  && !releasedLivewireForm(cleanup, last, observationMs);
 
 export function projectCase(cell, profile, app, settings, bindingArtifact = null) {
   const e = cell.evidence;
@@ -153,12 +166,14 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   assert.ok(e.resourceBaseline.scopes.length, "Empty baseline ledger is not a resource observation");
   for (const scope of e.resourceBaseline.scopes) { const counts = owned(scope.owned); for (const key of keys) baseline[key] += counts[key]; }
   empty(baseline);
-  const steps = e.steps.map((row) => {
+  const steps = e.steps.map((row, index) => {
     assert.deepEqual(row.failures, []); assert.deepEqual(row.lifecycleFailures, []);
     assert.equal(row.resourcesAtDOM?.scope, row.dom?.scope, "DOM and resource scope differ");
     if (!leptos && !svelteKit && !hotwire && !accountsForActionResources(jsNavigation, row.action.id)) empty(row.resources.unattributed);
     assert.deepEqual(row.resources.unsupported, []);
     const env = { app, architecture: e.architecture, js: profile.js, form: row.formBefore };
+    if (row.action.input) assert.ok(!lacksLivewireWrite(e.steps[index - 1]?.dom, row.formBefore,
+      row.requests.find((r) => r.method === "POST"), env), missingLivewireWrite);
     let retired = [];
     if (row.retired) {
       if (navigation || jsNavigation?.actions.includes(row.action.id)) retired = [{ scope: row.retired.scope, owned: null, basis: "platform-destruction" }];
@@ -182,7 +197,7 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   if (leptos) assert.ok(leptos.cleanup, "Leptos Window cleanup proof unavailable");
   if (svelteKit) assert.ok(svelteKit.cleanup, "SvelteKit document cleanup proof unavailable");
   const mode = { app, js: profile.js, architecture: e.architecture };
-  assert.ok(!lacksLivewireRetirement(cleanup, e.steps.at(-1)?.dom, mode), missingLivewireRetirement);
+  assert.ok(!lacksLivewireRetirement(cleanup, e.steps.at(-1)?.dom, mode, settings.cleanupObservationMs), missingLivewireRetirement);
   assert.ok(d && (!d.enhancementUnavailable || livewireFormMode(mode)), cleanup.domError ?? "Fresh retired DOM/native binding unavailable");
   if (leptos) {
     const last = e.steps.at(-1).dom.native.form;
@@ -192,10 +207,13 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   const detached = empty(cleanup.retired.owned), afterProbe = empty(cleanup.probe.afterResources);
   assert.equal(cleanup.probe.beforeSha256, cleanup.probe.immediateSha256); assert.equal(cleanup.probe.beforeSha256, cleanup.probe.afterSha256);
   assert.deepEqual(cleanup.probe.requests, []); assert.deepEqual(cleanup.probe.errors, []);
+  const retiredForm = structuredClone(d.form);
+  // The oracle compares form declarations. The raw receipt above still requires an inactive handler.
+  if (livewireFormMode(mode)) retiredForm.enhancement = steps.at(-1).dom.form.enhancement;
   return { ...capture,
     cleanup: { detachedAt: cleanup.detachedAt, releasedAt: cleanup.released.at, probeAt: cleanup.probe.at, afterAt: cleanup.probe.afterAt,
       detached, afterProbe, probe: { scope: cleanup.probe.scope, kind: "retired-page-event" },
-      dom: { id: d.observer, scope: d.scope, path: d.path, page: structuredClone(d.page), error: d.error, form: structuredClone(d.form), components: structuredClone(d.components) },
+      dom: { id: d.observer, scope: d.scope, path: d.path, page: structuredClone(d.page), error: d.error, form: retiredForm, components: structuredClone(d.components) },
       network: structuredClone(cleanup.probe.requests), errors: structuredClone(cleanup.probe.errors) } };
 }
 

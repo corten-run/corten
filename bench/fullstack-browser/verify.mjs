@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { alertsFromReadback, candidates, nativeFailures, parseOptions, retainedFamilies, schema, settings, sha256, validateTargets } from "./contract.mjs";
-import { exportBrowserCaptures, lacksLivewireRetirement, missingLivewireRetirement } from "./capture.mjs";
+import { exportBrowserCaptures, lacksLivewireRetirement, lacksLivewireWrite, missingLivewireRetirement, missingLivewireWrite } from "./capture.mjs";
 import { recordSchema, cellReader, cellRecordName } from "./cell-records.mjs";
 import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { lateHomeFailure, replayCanceledHomeClose, replayLateHomeTail } from "./late-home.mjs";
@@ -605,6 +605,8 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
           need(endpoint && writeDestination(posts[0], { app, architecture: e.architecture, js: profile.js, form: row.formBefore }) === endpoint, "Native write lacks independent form binding");
         }
         if (enhancement) same(posts[0].transport, enhancement.transport, "Native enhancement transport mismatch");
+        need(!lacksLivewireWrite(e.steps[index - 1]?.dom, row.formBefore, posts[0], { app, js: profile.js, architecture: e.architecture }),
+          missingLivewireWrite);
         need((step.kind === "accepted-write" ? [200, 201, 202, 204, 302, 303] : [200, 302, 303, 400, 422]).includes(posts[0].status), "Unexpected native POST status");
         const accepted = profile.steps.find((s) => s.kind === "accepted-write");
         if (row.readback?.outcome === "read" && Array.isArray(row.readback.alerts)) same(row.readback.alerts, [{ item_id: step.itemId, email: accepted.input.email, target_minor: 125 }], "Native write/rejection store mismatch");
@@ -729,7 +731,8 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     block("Native closed-scope DOM/probe cleanup proof unavailable");
   if (c?.outcome === "observed") {
     need(c.probe && c.dom && c.retired?.probeAvailable && c.retired.owned, "Claimed native cleanup lacks fresh observations");
-    need(!lacksLivewireRetirement(c, e.steps.at(-1)?.dom, { app, js: profile.js, architecture: e.architecture }), missingLivewireRetirement);
+    need(!lacksLivewireRetirement(c, e.steps.at(-1)?.dom, { app, js: profile.js, architecture: e.architecture }, settings.observationMs),
+      missingLivewireRetirement);
     counts(c.probe.afterResources); counts(c.retired.owned); counts(c.probe.owned);
     need([...Object.values(c.probe.afterResources), ...Object.values(c.retired.owned), ...Object.values(c.probe.owned)].every((n) => n === 0), "Claimed cleanup retains resources");
     const documentResources = leptos ?? svelteKit ?? hotwire;

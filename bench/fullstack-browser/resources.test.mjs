@@ -12,7 +12,7 @@ import { hotwireResourceOwners, PlatformLifecycle } from "./lifecycle.mjs";
 import { astroClientRouterPath } from "./navigation.mjs";
 import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
 import { readLivewireForm, readRetiredDOM } from "./retired.mjs";
-import { lacksLivewireRetirement, projectForm, releasedLivewireForm } from "./capture.mjs";
+import { lacksLivewireRetirement, lacksLivewireWrite, projectForm, releasedLivewireForm } from "./capture.mjs";
 
 test("read the same retained Livewire form before and after the runtime unregisters it", async () => {
   const browser = await chromium.launch();
@@ -52,18 +52,19 @@ test("the retired declaration does not excuse a missing component proof or a liv
   const cleanup = {
     before: { scope: "item", realm: "realm", at: 1 }, after: { scope: "home", realm: "realm" },
     navigation: { at: 5, path: "/", via: "native-header-link" }, released: { at: 6, realm: "realm", scope: "home" },
-    dom: { scope: "item", livewireDeclaration: true, enhancementUnavailable: true },
+    dom: { scope: "item", livewireDeclaration: true, enhancementUnavailable: true, form: { enhancement: null } },
     retired: { scope: "item", connected: false, owned: counts },
     probe: { scope: "item", at: 8, afterAt: 14, owned: counts, afterResources: counts, requests: [], errors: [],
       beforeSha256: "a".repeat(64), immediateSha256: "a".repeat(64), afterSha256: "a".repeat(64) },
     livewireForm: { before: snapshot(3, true), released: snapshot(7, false), final: snapshot(12, false) },
   };
   const last = { scope: "item", native: { form: { binding: "wire:submit", component: "old" }, components: ["old", "other"] } };
-  const replay = (value = cleanup, document = last) => releasedLivewireForm(value, document);
+  const observationMs = 4;
+  const replay = (value = cleanup, document = last) => releasedLivewireForm(value, document, observationMs);
   const mode = { app: "laravel", js: true, architecture: "livewire" };
   assert.equal(replay(), true);
-  assert.equal(lacksLivewireRetirement(cleanup, last, mode), false);
-  assert.equal(lacksLivewireRetirement(cleanup, last, { ...mode, js: false }), false);
+  assert.equal(lacksLivewireRetirement(cleanup, last, mode, observationMs), false);
+  assert.equal(lacksLivewireRetirement(cleanup, last, { ...mode, js: false }, observationMs), false);
   for (const change of [
     (v) => { delete v.livewireForm.released; },
     (v) => { v.livewireForm.final.component = "other"; },
@@ -71,10 +72,12 @@ test("the retired declaration does not excuse a missing component proof or a liv
     (v) => { v.livewireForm.before.at = v.navigation.at; },
     (v) => { v.livewireForm.released.at = v.probe.at + 1; },
     (v) => { v.livewireForm.final.scope = "home"; },
+    (v) => { v.livewireForm.final.at = v.probe.at; },
     (v) => { v.livewireForm.final.at = v.probe.afterAt + 1; },
     (v) => { v.after.realm = "other"; },
     (v) => { v.dom.livewireDeclaration = false; },
     (v) => { v.dom.enhancementUnavailable = false; },
+    (v) => { v.dom.form.enhancement = { transport: "livewire" }; },
     (v) => { v.probe.owned.listeners = 1; },
     (v) => { v.probe.afterSha256 = "b".repeat(64); },
     (v) => { v.probe.requests.push({}); },
@@ -82,7 +85,7 @@ test("the retired declaration does not excuse a missing component proof or a liv
     const value = structuredClone(cleanup);
     change(value);
     assert.equal(replay(value), false, String(change));
-    assert.equal(lacksLivewireRetirement(value, last, mode), true, String(change));
+    assert.equal(lacksLivewireRetirement(value, last, mode, observationMs), true, String(change));
   }
   assert.equal(replay(cleanup, { native: { form: { binding: "wire:submit" }, components: ["other"] } }), false);
   const differentOwner = structuredClone(last);
@@ -104,6 +107,11 @@ test("project only the mounted Livewire form's observed same-origin update endpo
     { updatePath: "//elsewhere.test/update" }, { updatePath: "/update?key=private" }, { updatePath: "/bad\\update" }]) {
     assert.equal(projectForm({ ...native, form: { ...native.form, ...changes } }, mode).enhancement, null);
   }
+  const post = { method: "POST", path: native.form.updatePath, transport: "livewire", components: ["owner"] };
+  assert.equal(lacksLivewireWrite({ native }, native.form, post, mode), false);
+  assert.equal(lacksLivewireWrite({ native }, native.form, { ...post, components: ["other"] }, mode), true);
+  assert.equal(lacksLivewireWrite({ native }, { ...native.form, component: "other" }, post, mode), true);
+  assert.equal(lacksLivewireWrite({ native }, native.form, { ...post, path: native.form.action }, mode), true);
 });
 
 test("React Marketplace cleanup names only the exact marked loopback Home URL", () => {

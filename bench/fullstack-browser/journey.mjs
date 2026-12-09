@@ -21,7 +21,7 @@ import { BindingLinkObserver } from "./binding-links.mjs";
 import { beginBindingWindow, bindingFormSelector, finishBindingWindow, nuxtActionWriteEndpoint, nuxtBindingReceiptSha256, replayActionBinding } from "./binding-window.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
 import { retainPublicJSON } from "./native-responses.mjs";
-import { lacksLivewireRetirement, missingLivewireRetirement } from "./capture.mjs";
+import { lacksLivewireRetirement, lacksLivewireWrite, missingLivewireRetirement, missingLivewireWrite } from "./capture.mjs";
 
 function lateHomeBinding(evidence, events) {
   const { nativeCleanup: c, platformLifecycle: observed, requestLedger: requests, requestLedgerEndedAt: ledgerEnd } = evidence;
@@ -496,6 +496,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           if (!endpoint || !posts[0] || writeDestination(posts[0], { app, architecture: evidence.architecture, js: profile.js, form: row.formBefore }) !== endpoint) row.failures.push("Write did not use the independently discovered native form/update endpoint");
         }
         if (enhancement && posts[0]?.transport !== enhancement.transport) row.failures.push("Native write transport differs from its mounted enhancement");
+        if (lacksLivewireWrite(evidence.steps.at(-2)?.dom, row.formBefore, posts[0], { app, js: profile.js, architecture: evidence.architecture }))
+          row.failures.push(missingLivewireWrite);
         const allowed = step.kind === "accepted-write" ? [200, 201, 202, 204, 302, 303] : [200, 302, 303, 400, 422];
         if (!allowed.includes(posts[0]?.status)) row.failures.push("Native write returned unexpected status");
       } else if (posts.length) row.failures.push("Unexpected write");
@@ -520,7 +522,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       runtimeErrors, leptosHome: traceLeptos, svelteKit: traceSvelteKit, hotwire: traceHotwire, nuxt: traceNuxt, livewireForm: traceLivewire,
       home: usesMarkedReplacementHome(app) ? replacementHome : "/" });
     if (evidence.nativeCleanup.outcome === "observed" && lacksLivewireRetirement(evidence.nativeCleanup, evidence.steps.at(-1)?.dom,
-      { app, js: profile.js, architecture: evidence.architecture })) {
+      { app, js: profile.js, architecture: evidence.architecture }, settings.observationMs)) {
       evidence.nativeCleanup.outcome = "failed";
       evidence.nativeCleanup.failures.push(missingLivewireRetirement);
     }

@@ -57,6 +57,35 @@ test("Hotwire projection refuses a claimed pass without native resource ownershi
   assert.throws(() => projectCase({ evidence }, profile, "rails", settings), /Hotwire resource checkpoints unavailable/);
 });
 
+test("Livewire projects the same form declaration on both sides without reviving the detached handler", () => {
+  const profile = plan.cases[0], e = projectionEvidence();
+  assert.equal(profile.js, true);
+  e.architecture = "livewire";
+  const { unattributed: counts } = e.resourceBaseline, scope = "item", realm = "realm";
+  const form = { method: "POST", action: "/marketplace/en-US/item_1", fields: ["email", "target_price"], enhancement: null };
+  const dom = { observer: "connected", scope, url: { path: form.action }, page: {}, native: { components: ["alert", "other"],
+    form: { ...form, binding: "wire:submit", component: "alert", updatePath: "/livewire-0123abcd/update" } } };
+  e.steps = [{ at: 20, action: profile.steps.at(-1), dom, resourcesAtDOM: { scope },
+    resources: { unattributed: counts, unsupported: [] }, requests: [], failures: [], lifecycleFailures: [], errors: [],
+    upstream: { started: 0, completed: 0, cancelled: 0, pending: 0, events: [] } }];
+  const sample = (at, connected) => ({ at, component: "alert", scope, connected, registered: connected });
+  const hash = "a".repeat(64), landing = { realm, scope: "home" };
+  e.nativeCleanup = { ...e.nativeCleanup, detachedAt: 31, before: { scope, realm, at: 28 }, after: landing, released: { ...landing, at: 32 },
+    navigation: { at: 30, via: "native-header-link", path: "/" },
+    livewireForm: { before: sample(29, true), released: sample(33, false), final: sample(40, false) },
+    retired: { scope, owned: counts, connected: false },
+    probe: { ...e.nativeCleanup.probe, scope, owned: counts, at: 35, afterAt: 41, beforeSha256: hash, immediateSha256: hash, afterSha256: hash },
+    dom: { observer: "detached", scope, path: form.action, page: {}, error: null, form, components: ["alert", "other"],
+      livewireDeclaration: true, enhancementUnavailable: true } };
+  const project = () => projectCase({ evidence: e }, profile, "laravel", { ...oracleSettings(settings), cleanupObservationMs: 5 });
+  const capture = project();
+  assert.deepEqual(capture.cleanup.dom.form, capture.steps.at(-1).dom.form);
+  assert.deepEqual(capture.cleanup.dom.form.enhancement, { path: "/livewire-0123abcd/update", transport: "livewire" });
+  assert.equal(e.nativeCleanup.dom.form.enhancement, null);
+  e.nativeCleanup.livewireForm.final.at--;
+  assert.throws(project, /Retired Livewire form lacks exact release proof/);
+});
+
 test("Leptos projection requires the same exact server-action refusals as saved replay", () => {
   const profile = plan.cases.find((p) => p.js && p.source === "fixture"), evidence = projectionEvidence();
   const project = () => projectCase({ evidence }, profile, "leptos", settings);
