@@ -2377,6 +2377,10 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
     let coding = "GET /closed/long HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
     // The Viewer fixture's header lets the handler read a Caller without cookies or Authorization.
     let caller = "GET /closed/caller HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nViewer: Pat\r\n\r\n";
+    // An upgrade the route does not take: the deferred answer passes the connection's switch
+    // check, which must keep its policy.
+    let upgrade =
+        "GET /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade, close\r\nUpgrade: websocket\r\n\r\n";
     let ok: &[u16] = &[200];
     let hsts_cases = [
         ("HTTP/1.1 close", get("/closed/text"), ok, 1),
@@ -2384,6 +2388,7 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
         ("buffer without Content-Type", get("/closed/untyped-buffer"), ok, 1),
         ("buffered relay", get("/closed/relayed-bare"), ok, 1),
         ("nested API", get("/walled/api/text"), ok, 1),
+        ("upgrade offered, not taken", upgrade.into(), ok, 1),
         ("HTTP/1.0 close", close10.into(), ok, 1),
         ("HTTP/1.0 keep-alive", format!("{keep10}{close10}"), &[200, 200], 2),
         ("HTTP/1.1 pipeline", format!("{first11}{first11}{}", get("/closed/stream")), &[200, 200, 200], 2),
