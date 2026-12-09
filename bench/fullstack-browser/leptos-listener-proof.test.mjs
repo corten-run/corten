@@ -280,6 +280,13 @@ for (const [name, change] of [
   }],
   ["renamed JavaScript claiming a Wasm frame", (e) => { event(e, "leptos-window-bootstrap").scripts[2].scriptLanguage = "JavaScript"; }],
   ["script with an assigned sourceURL", (e) => { event(e, "leptos-window-bootstrap").scripts[1].hasSourceURL = true; }],
+  ...[[1, glue, "glue"], [2, wasm, "Wasm"]].map(([script, expected, label]) =>
+    [`a different ${label} digest in both body and parsed script`, (e) => {
+      for (const row of e.platformLifecycle.events) {
+        if (row.bodySha256 === expected) row.bodySha256 = observerHash;
+        if (row.event === "leptos-window-bootstrap") row.scripts[script].sha256 = observerHash;
+      }
+    }]),
   ["changed Wasm body", (e) => { e.platformLifecycle.events.find((r) => r.bodySha256 === wasm).bodySha256 = observerHash; }],
   ["wrong emitted Wasm", (e) => { event(e, "leptos-window-bootstrap").scripts[2].sha256 = observerHash; }],
   ["unproved script context", (e) => { event(e, "leptos-window-registration").uniqueId = "other"; }],
