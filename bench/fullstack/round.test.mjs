@@ -978,6 +978,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       // that ran while the results were packed (the systemctl stand-in then reads it active).
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_START_IN_DOWNLOAD" ]; then : > "$FAKE_START_IN_DOWNLOAD"; fi ;; esac',
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_ARCHIVE_CD_FAIL" ]; then cd "$FAKE_REMOTE" || exit 1; if [ -d bench/bench/live ]; then mv bench/bench/live bench/bench/moved-live || exit 1; fi; fi ;; esac',
+      'if [ -n "$FAKE_ARCHIVE_LOG_LINK" ]; then script="$(printf "%s\\n%s" \'tar() { mv results/r1/run.log results/r1/actual.log && ln -s actual.log results/r1/run.log && command tar "$@"; }; export -f tar\' "$script")"; fi',
       'case "$last" in *"unproved() { exit 79; }"*) export FAKE_RETIREMENT=1 ;; esac',
       // FAKE_DROP: a step whose script holds that text runs there, and then every reply is lost.
       'if [ -n "$FAKE_DROP" ]; then case "$last" in *"$FAKE_DROP"*) bash -c "$script" >/dev/null 2>&1; rc="${FAKE_DROP_STATUS:-255}"; if [ "$rc" = 255 ]; then echo "Connection to 203.0.113.9 closed by remote host." >&2; fi; exit "$rc" ;; esac; fi',
@@ -1951,6 +1952,14 @@ syncBuiltinESMExports();`;
       assert.equal(readFileSync(join(logDir, "keep"), "utf8"), "existing results");
       assert.equal(readFileSync(remoteLog, "utf8"), done);
     });
+    await t.test("a symlink inside the transferred Fullstack archive cannot stand in for the log", () => {
+      const collected = launch({ collect: true, log: done, fast: true, fake: { FAKE_ARCHIVE_LOG_LINK: "1" } });
+      assert.notEqual(collected.status, 0, collected.stdout + collected.stderr);
+      assert.match(collected.stderr, /Fullstack archive does not contain a regular run.log/);
+      assert.ok(collected.calls.some((c) => c.startsWith("scp ")), collected.stdout);
+      assert.ok(!collected.deleted, collected.stdout);
+      assert.equal(readFileSync(remoteLog, "utf8"), done);
+    });
     await t.test("a large Fullstack resume log is classified at its last boundary and archived whole", () => {
       const body = "2026-11-27T00:10:00Z " + "x".repeat(1400) + "\n";
       const log = `${done}\n--- corten-bench standalone resume ---\n${body.repeat(1024)}2026-11-27T00:11:00Z current progress\n`;
@@ -1969,6 +1978,14 @@ syncBuiltinESMExports();`;
       const restored = spawnSync("tar", ["-xOzf", archive, "r1/run.log"], { encoding: "utf8", maxBuffer: 2 * Buffer.byteLength(log) });
       assert.equal(restored.status, 0, restored.stderr);
       assert.equal(createHash("sha256").update(restored.stdout).digest("hex"), createHash("sha256").update(log).digest("hex"));
+
+      const latestFinish = [done, "\n--- corten-bench standalone resume ---\n", done, body.repeat(1024)].join("");
+      const ready = prepare({ collect: true, log: latestFinish, fast: true });
+      ready.argv.push("--stall", "0.00001");
+      const finished = outcome(spawnSync(process.execPath, ready.argv, { ...ready.options, timeout: 120_000 }));
+      assert.match(finished.stdout, /downloading the results/, finished.stderr);
+      assert.doesNotMatch(finished.stdout, /the round stopped before it finished/);
+      assert.ok(finished.deleted, finished.stderr);
     });
     // The unit exited without printing a new completion. Retain the old log,
     // but a marker from that log is not a finish for this start.

@@ -1513,12 +1513,14 @@ three runs:
    or remove the lock while preparation, configuration or startup may still be in flight.
    If this attempt's boundary cannot be confirmed, keep the old log as diagnostic evidence
    rather than collecting it as the resumed attempt's result, even if the unit reads inactive.
-   The watcher, including a later `--collect`, reads only the log after the
-   latest boundary. Logs from older launchers without a boundary are still read in full.
+   The watcher, including a later `--collect`, classifies only the log after the latest
+   boundary, or the whole log for older launchers without a boundary. It scans on the host
+   and returns a bounded preview and verdict, so a long retained log does not fill the
+   SSH output buffer. The archive still carries the complete log, including older attempts.
    When the Fullstack unit has ended but its complete log cannot be read, the watcher
    exits 3 without downloading or destroying; a partial log cannot prove a finish.
-   If copying that log into the archive fails, there is no transfer or deletion; a later
-   collect can retry while the original log is still on the host.
+   If the copy fails, no archive is transferred. A transferred archive must unpack with
+   a regular `run.log` to authorize deletion; the host keeps the original on refusal.
    Fullstack publication also requires a
    complete progress finish naming the downloaded count receipt and a summary whose instruction
    values match the admitted rows. A plain finish is not proof of an older count. The collector

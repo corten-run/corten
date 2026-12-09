@@ -62,7 +62,7 @@ import { checkCountCollection, countFinish, COUNT_OUTPUT, COUNT_RECEIPT, syncDir
 import { ARCHIVE, pack } from "./pack.mjs";
 import { live } from "../live/apps.mjs";
 import { passesOf } from "./passes.mjs";
-import { browserSuite, clearAfterCustody, collectionFence, countProgressPath, currentRoundLog, fenceResumeLog, fixtureError, hostOnlyFile, hoursFor, installedStartFence, launchGuard, launchGuardPath, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { browserSuite, clearAfterCustody, collectionFence, countProgressPath, fenceResumeLog, fixtureError, hostOnlyFile, hoursFor, installedStartFence, launchGuard, launchGuardPath, launchLock, logPreviewRows, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, summarizeRoundLog, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -345,7 +345,9 @@ const downloadArchive = async (/** @type {string} */ remoteDir, /** @type {strin
     : `mkdir -p results/${round}`;
   const copyLog = `cp ${log} results/${round}/run.log`;
   // Fullstack retirement needs the log itself, not an older or partial copy in the results.
-  const saveLog = suite === "fullstack" ? copyLog : `(${copyLog} 2>/dev/null || true)`;
+  const saveLog = suite === "fullstack"
+    ? `cp -T --remove-destination -- ${log} results/${round}/run.log`
+    : `(${copyLog} 2>/dev/null || true)`;
   await retry(3, () => remote(`${fence}\ncd ${remoteDir} && ${prepareResult} && ${saveLog} && (${hostInfo} || true) > results/${round}/host.txt 2>&1 && tar -czf /tmp/results.tgz -C results ${round}`, 5), lockLost);
   const diagnostics = join(here, "diagnostics");
   mkdirSync(diagnostics, { recursive: true });
@@ -364,6 +366,9 @@ const unpackDownload = (/** @type {Download} */ { archive, stage, extracted, loc
   run("tar", ["-xzf", archive, "-C", stage], { timeout: 5 * minute });
   if (!lstatSync(extracted, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error("standalone archive does not contain the round directory");
+  }
+  if (suite === "fullstack" && !lstatSync(join(extracted, "run.log"), { throwIfNoEntry: false })?.isFile()) {
+    throw new Error("Fullstack archive does not contain a regular run.log");
   }
   if (suite === "browser") {
     // Older collectors could create that directory themselves, with only run.log and host.txt.
@@ -818,9 +823,7 @@ const find = () => {
 // A watch that loses contact for `stall` cannot distinguish a hung host from a transport fault
 // or confirm exclusive custody. It gives up without attempting an out-of-band reboot.
 const watch = async (/** @type {boolean} */ once) => {
-  const readLog = suite === "fullstack"
-    ? `if cat ${log} 2>/dev/null; then printf '\\nlog complete\\n'; else printf '\\nlog unreadable\\n'; fi`
-    : `cat ${log} 2>/dev/null\necho`;
+  const readLog = suite === "fullstack" ? summarizeRoundLog(log) : `cat ${log} 2>/dev/null\necho`;
   let shown = 0;
   let silentSince = /** @type {number | null} */ (null);
   let silentPolls = 0;
@@ -838,28 +841,34 @@ const watch = async (/** @type {boolean} */ once) => {
       while (all.length && all.at(-1) === "") all.pop();
       const [uptime = "", beforeLine = "", ...rest] = all;
       const afterLine = rest.pop() ?? "";
-      const logComplete = suite !== "fullstack" || rest.pop() === "log complete";
+      const report = suite === "fullstack" ? /^log complete ([01]) ([01]) (\d+)$/.exec(rest.pop() ?? "") : null;
       const progress = suite === "fullstack" ? progressRecord(rest.shift()) : null;
       const last = progressLine(progress);
       const id = countFinish(last);
       const failed = /^\S+ failed$/.test(last);
       const before = beforeLine.startsWith("before ") ? beforeLine.slice(7) : "unreadable";
       const after = afterLine.startsWith("after ") ? afterLine.slice(6) : "unreadable";
-      const logText = logComplete ? rest.join("\n") : "";
-      const text = suite === "fullstack" ? currentRoundLog(logText) : logText;
-      const lines = text.split("\n").filter((l) => /^\d{4}-|step failed|step \S+ skipped|all done|round failed|browser suite|^\|/.test(l));
-      for (const l of lines.slice(once ? Math.max(shown, lines.length - 8) : shown)) console.log(l);
-      shown = lines.length;
+      const rows = Number(report?.[3]);
+      const complete = report !== null && Number.isSafeInteger(rows) && rest.length === Math.min(rows, logPreviewRows);
+      const text = suite === "fullstack" ? "" : rest.join("\n");
+      const lines = suite === "fullstack" ? (complete ? rest : [])
+        : text.split("\n").filter((l) => /^\d{4}-|step failed|step \S+ skipped|all done|round failed|browser suite|^\|/.test(l));
+      const total = complete ? rows : lines.length;
+      const from = Math.max(0, lines.length - (total - shown), once ? lines.length - 8 : 0);
+      for (const l of lines.slice(from)) console.log(l);
+      if (suite !== "fullstack" || complete) shown = total;
       const unreadable = !parseSnapshot(before) || !parseSnapshot(after);
       const ended = snapshotsEnded(before, after);
       const end = { snapshot: before.trim(), progress };
-      if (ended && !logComplete) return { state: "log-unreadable", end: null };
-      if (ended && !failed && (id || doneMarker.test(text))) return { state: "finished", end };
+      if (ended && suite === "fullstack" && !complete) return { state: "log-unreadable", end: null };
+      const done = suite === "fullstack" ? report?.[1] === "1" : doneMarker.test(text);
+      if (ended && !failed && (id || done)) return { state: "finished", end };
       // The unit has ended and the round did not finish. A full-stack round's droplet that
       // restarted less than five minutes ago may not have started the unit again yet, and the unit
       // may be between states, so this has to hold for three polls.
       stopped = ended && (suite !== "fullstack" || Number(uptime) > 300) ? stopped + 1 : 0;
-      if (stopped >= 3 || (stopped && (failed || /round failed/.test(text)))) return { state: "stopped", end };
+      const logFailed = suite === "fullstack" ? report?.[2] === "1" : /round failed/.test(text);
+      if (stopped >= 3 || (stopped && (failed || logFailed))) return { state: "stopped", end };
       if (once && !stopped) return { state: unreadable ? "unknown" : "running", end: null };
       if (unreadable && !unreadableSaid) console.log(`the state of ${unitName} or its queued job could not be read (${before}; ${after}): round ${round} is watched until it reads as ended`);
       unreadableSaid = unreadable;

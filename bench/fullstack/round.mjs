@@ -565,7 +565,8 @@ export const takeLaunch = (lock, token) => [
   "fi",
 ].join("\n");
 
-const resumeLogBoundary = "\n--- corten-bench standalone resume ---\n";
+const resumeLogMarker = "--- corten-bench standalone resume ---";
+const resumeLogBoundary = `\n${resumeLogMarker}\n`;
 
 /** Fence the old log before enabling a resumed unit, which may first start at boot. */
 export const fenceResumeLog = (/** @type {string} */ lock, /** @type {string} */ token, /** @type {string} */ log) => [
@@ -576,10 +577,27 @@ export const fenceResumeLog = (/** @type {string} */ lock, /** @type {string} */
   "}",
 ].join("\n");
 
-/** @param {string} log */
-export const currentRoundLog = (log) => {
-  const from = log.lastIndexOf(resumeLogBoundary);
-  return from < 0 ? log : log.slice(from + resumeLogBoundary.length);
+export const logPreviewRows = 32;
+/** Read on the host, returning only a bounded display preview and the tail segment's verdict. */
+export const summarizeRoundLog = (/** @type {string} */ log) => {
+  // A lost read may already have yielded an old finish. Do not print the summary unless
+  // both the reader and the filter succeed. The intact log is transferred in the archive.
+  const filter = String.raw`
+    { gsub(/\r/, "") }
+    NR > 1 && $0 == boundary { done = failed = rows = 0; next }
+    {
+      if (index($0, "all done")) done = 1
+      if (index($0, "round failed")) failed = 1
+      if ($0 ~ /^[0-9][0-9][0-9][0-9]-|step failed|step [^[:space:]]+ skipped|all done|round failed|browser suite|^\|/)
+        preview[rows++ % limit] = substr($0, 1, 512)
+    }
+    END {
+      for (i = (rows > limit ? rows - limit : 0); i < rows; i++) print preview[i % limit]
+      printf "log complete %d %d %.0f\n", done, failed, rows
+    }
+  `;
+  const command = `cat ${quote(log)} 2>/dev/null | LC_ALL=C awk -v boundary=${quote(resumeLogMarker)} -v limit=${logPreviewRows} ${quote(filter)}`;
+  return `if report=$(bash -o pipefail -c ${quote(command)}); then printf '%s\\n' "$report"; else echo 'log unreadable'; fi`;
 };
 
 /**
