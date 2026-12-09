@@ -952,7 +952,9 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       "for last; do :; done",
       'eval "src=\\${$(($# - 1))}"',
       'case "$src" in',
-      '  *:/tmp/results.tgz) cp "$FAKE_REMOTE/results.tgz" "$last" ;;',
+      '  *:/tmp/results.tgz) if [ -n "$FAKE_BAD_SECOND_ARCHIVE" ] && [ -e "$FAKE_REMOTE/first-copy" ]; then',
+      '       tar -czf "$last" --files-from /dev/null || exit 1',
+      '     else cp "$FAKE_REMOTE/results.tgz" "$last" || exit 1; touch "$FAKE_REMOTE/first-copy"; fi ;;',
       '  *) if [ -n "$FAKE_UPLOAD_HOOK" ]; then sh "$FAKE_UPLOAD_HOOK" || exit 1; fi',
       '     if [ -n "$FAKE_UPLOAD_INTERRUPT" ]; then kill -s INT "$PPID"; exit 23; fi',
       '     [ -z "$FAKE_UPLOAD_FAIL" ] || exit 23',
@@ -977,8 +979,10 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_DELETE_ALWAYS_FAIL" ]; then exit 1; fi ;; esac',
       'case "$*" in "account get"*|"compute droplet-action power-cycle"*) [ -n "$FAKE_DOCTL_ACCOUNT" ] && exit 0 ;; esac',
       'case "$*" in',
+      '  "compute droplet list"*"--format ID --no-header") case "$FAKE_CREATE_CENSUS" in',
+      '    multiple) printf "4242\\n4243\\n" ;; unreadable) exit 1 ;; *) : ;; esac ;;',
       '  "compute droplet list"*) [ -z "$FAKE_DOCTL_LIST" ] || echo "$FAKE_DOCTL_LIST" ;;',
-      '  "compute droplet create"*) echo "4242 203.0.113.9" ;;',
+      '  "compute droplet create"*) [ -z "$FAKE_CREATE_CENSUS" ] || exit 1; echo "4242 203.0.113.9" ;;',
       '  "compute droplet delete"*|"compute tag delete"*) exit 0 ;;',
       "  *) exit 1 ;;",
       "esac",
@@ -1493,6 +1497,29 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
         assert.equal(r.status, 0, r.stdout + r.stderr);
         assert.ok(r.deleted);
         for (const output of outputs) assert.ok(existsSync(join(output, "marker.txt")));
+      });
+    }
+    await t.test("a Browser archive missing the round directory authorizes neither publish nor delete", () => {
+      const { argv, options, outputs } = prepareSuiteCollection("browser");
+      options.env.FAKE_BAD_SECOND_ARCHIVE = "1";
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.notEqual(r.status, 0, r.stdout + r.stderr);
+      assert.equal(r.calls.filter((c) => c.startsWith("scp ")).length, 2);
+      assert.equal((r.stdout.match(/archive kept at /g) ?? []).length, 2);
+      assert.ok(!r.deleted, "an archive without the round directory authorized DELETE");
+      for (const output of outputs) assert.ok(!existsSync(output));
+      assert.match(r.stderr, /archive does not contain the round directory/);
+    });
+    for (const census of ["empty", "multiple", "unreadable"]) {
+      await t.test(`a lost create with ${census} census retains the exact reconciliation tag`, () => {
+        const r = launch({ create: true, fast: true, fake: { FAKE_CREATE_CENSUS: census } });
+        assert.notEqual(r.status, 0, r.stdout + r.stderr);
+        const creates = r.calls.filter((c) => c.startsWith("doctl compute droplet create"));
+        assert.equal(creates.length, 1);
+        const tag = /--tag-names corten-bench,(corten-bench-run-[a-z0-9-]+)/.exec(creates[0])?.[1];
+        assert.ok(tag);
+        assert.ok(!r.deleted && !r.calls.some((c) => c.startsWith("doctl compute tag delete")), "unacknowledged create allowed a delete");
+        assert.ok(r.stdout.includes(`doctl compute droplet list --tag-name ${tag}`));
       });
     }
     await t.test("an occupied Browser destination is not overlaid and prevents first-half publication", () => {
