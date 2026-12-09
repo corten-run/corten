@@ -1954,31 +1954,17 @@ async fn connect_target_forms_with_and_without_a_body() {
             }),
         ));
         let server = Server::start(app, own, None);
-        // A tunnel's target is the host check's 501, and `*` its 400 for any method but OPTIONS.
-        // All CONNECT refusals close, including a path route's attempted 2xx.
-        for (target, routed, refused) in
-            [("localhost:443", false, "501"), ("/tunnel", true, ""), ("http://localhost/tunnel", true, ""), ("*", false, "400")]
-        {
+        // A valid authority without an endpoint is 501. Other target forms never reach a handler.
+        for (target, refused) in [("localhost:443", "501"), ("/tunnel", "400"), ("http://localhost/tunnel", "400"), ("*", "400")] {
             for (fields, body) in [("", ""), ("Content-Length: 4\r\n", "body")] {
                 let mut client = server.client();
-                let mut request = format!("CONNECT {target} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\n{body}");
-                if !routed {
-                    request.push_str(SENTINEL);
-                }
+                let request = format!("CONNECT {target} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\n{body}{SENTINEL}");
                 client.write_all(request.as_bytes()).await.unwrap();
                 let answer = head(&mut client).await;
                 let rest = tail(&mut client).await;
-                if routed {
-                    let seen = bodies.try_recv().expect("the matched route read the body");
-                    assert_eq!(seen, body.as_bytes());
-                    assert!(answer.starts_with("HTTP/1.1 501 "), "{target}: {answer}");
-                    assert!(answer.contains("content-length: 0\r\n"));
-                    assert!(rest.is_empty());
-                } else {
-                    assert!(answer.starts_with(&format!("HTTP/1.1 {refused} ")), "own={own}, {target}: {answer}");
-                    assert!(!rest.ends_with(b"sentinel answer"), "own={own}: {rest:?}");
-                    assert!(bodies.try_recv().is_err());
-                }
+                assert!(answer.starts_with(&format!("HTTP/1.1 {refused} ")), "own={own}, {target}: {answer}");
+                assert!(!rest.ends_with(b"sentinel answer"), "own={own}: {rest:?}");
+                assert!(bodies.try_recv().is_err());
                 assert!(answer.contains("connection: close\r\n"), "{answer}");
             }
         }
