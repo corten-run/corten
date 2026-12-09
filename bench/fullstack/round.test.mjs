@@ -1547,6 +1547,18 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.equal(readFileSync(existing, "utf8"), "keep me");
       assert.equal((r.stdout.match(/archive kept at /g) ?? []).length, 2);
     });
+    await t.test("an ended boot-enabled legacy unit can be downloaded but not automatically deleted", () => {
+      const { argv, options, outputs } = prepareSuiteCollection("live");
+      const fragment = join(remote, "systemd", "corten-bench-r1.service");
+      writeFileSync(fragment, "[Service]\nExecStart=/bin/bash /bench/round-r1.sh\n[Install]\nWantedBy=multi-user.target\n");
+      options.env.FAKE_ENABLED = "enabled";
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.ok(r.downloaded && existsSync(join(outputs[0], "marker.txt")), r.stdout + r.stderr);
+      assert.ok(!r.deleted, "an inactive snapshot alone authorized DELETE of a legacy boot-enabled unit");
+      assert.equal(r.status, 3, r.stdout + r.stderr);
+      assert.match(r.stdout, /could not prove the installed unit is fenced from a boot start/);
+      assert.ok(!r.units.some((u) => /^(disable|stop) /.test(u)), r.units.join("\n"));
+    });
     await t.test("an unacknowledged delete reports failure and retains the collector's custody", () => {
       const { argv, options, outputs } = prepareSuiteCollection("live");
       options.env.FAKE_DELETE_ALWAYS_FAIL = "1";
