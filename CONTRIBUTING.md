@@ -580,6 +580,14 @@ install with a mismatched receipt is refused. No PR artifact seeds another run. 
 force a cold setup for comparison or after a tooling security refresh, dispatch that
 workflow with `cold_tools`.
 
+The hosted browser tools' cold build and the Native AOT app's builder share a script that
+retries the full signed APT update once if the mirror's index size disagrees with its
+signed metadata. Each attempt has a 90-second
+deadline plus up to five seconds to stop. A persistent mismatch, signature error or
+deadline stops the build before install. A loopback fixture in Benchmark Evidence
+checks these outcomes without using a mirror. Neither builder skips its own source and
+signing checks. This does not change benchmark guest bootstrap.
+
 Framework CI's browser benchmark apparatus and direct Benchmark Evidence pull requests
 search for that same recipe key and accept only artifacts from completed, successful
 Benchmark Evidence runs on this repository's `main` pushes. They download by immutable run

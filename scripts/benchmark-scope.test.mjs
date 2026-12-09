@@ -3128,8 +3128,10 @@ test("The Git tools key changes only with the declared build inputs", { skip: pr
   const folder = mkdtempSync(join(tmpdir(), "corten-evidence-tool-key-"));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const script = "scripts/benchmark-evidence-tools.sh";
-  const inputs = [script, "scripts/benchmark-evidence-git.sh", "bench/workloads/test-tools.Dockerfile",
-    ".github/workflows/benchmark-evidence.yml", ".dockerignore", "package-lock.json"];
+  const apt = "bench/fullstack/apps/aspnet-aot/apt-update.sh";
+  const recipe = "bench/workloads/test-tools.Dockerfile";
+  const inputs = [script, apt, "scripts/benchmark-evidence-git.sh", recipe,
+    ".github/workflows/benchmark-evidence.yml", `${recipe}.dockerignore`, "package-lock.json"];
   for (const file of inputs) {
     mkdirSync(dirname(join(folder, file)), { recursive: true });
     writeFileSync(join(folder, file), readFileSync(new URL(file, root)));
@@ -3151,6 +3153,9 @@ test("The Git tools key changes only with the declared build inputs", { skip: pr
   }
   writeFileSync(join(folder, "unrelated.txt"), "not an input");
   assert.equal(key(base), original);
+  const dockerfile = readFileSync(join(folder, recipe), "utf8");
+  assert.ok(dockerfile.includes(`COPY ${apt} /tmp/update-apt.sh`));
+  assert.match(dockerfile, /&& sh \/tmp\/update-apt\.sh \\\r?\n +&& apt-get .* install /);
 });
 
 function assertToolchain(workflows, pin) {

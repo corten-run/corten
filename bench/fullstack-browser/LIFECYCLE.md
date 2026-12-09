@@ -139,6 +139,10 @@ its digest to the dispatch and commit. No raw URL is retained. The native dispat
 the start of exactly one original action or cleanup window and the matching document response;
 the cancellation must be received within that window. The attempt must match that phase's
 observed document and loader. An outgoing item cannot supply Home's icon even after the click.
+For a same-document item route, the existing HTML Fetch and parser proof can bind the
+changed URL to the original commit and live context. The native icon dispatch must be
+after that Fetch finishes, and its cancellation must be received by the route's parser
+read. The original action window and all HTTP-stack contradiction checks still apply.
 For Leptos same-document Home, the existing parser and history proof can bind the live Home
 URL to the original HTTP commit. The icon's document digest, frame and loader must match that
 transition on the continuously live default context. Its earliest possible native dispatch
@@ -186,6 +190,9 @@ If the real Chromium no-JavaScript loopback test cannot classify, it reports fix
 and count fields for the two Wasm fixtures: document binding, declaration, response and
 terminal, and the native ExtraInfo receipt, including its clock and arrival checks. This is
 diagnostic output only; no journal rows, IDs, URLs, or header values go in that message.
+For the positive loopback fixtures only, the server waits to finish each Wasm body until the
+observer receives its matching native request ExtraInfo. This controls browser event order in
+the test; a late, duplicate or missing receipt in a saved journal still refuses.
 Missing whole network streams, missing committed loaders and deleted asset responses are
 unknown coverage, not proof of no work. Page/Network enable receipts are required as well as
 the declared coverage flags. The Chromium apparatus tests exercise these deletions against

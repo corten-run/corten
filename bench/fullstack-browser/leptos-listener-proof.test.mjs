@@ -15,9 +15,9 @@ import { replayCell } from "./verify.mjs";
 const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
 const observerHash = createHash("sha256").update(leptosResourceObserverSource).digest("hex");
 const glueURL = "b".repeat(64), wasmURL = "c".repeat(64);
-const glue = "fa8ee094351a26a476ee1fd20e3bb8d1d11f421a41472d57396204c3c99cdced";
-const wasm = "1f27b3a52dc241690fe4efe035756325ede6cac7f7e5f38abeca9cca118b2e22";
-const sites = [1497, 20476, 1475, 797731, 530332, 469205, 469554, 1071530, 1676];
+const glue = "6f5de0257901a4e571ebcb700ed2fde6cc302763a421b97bb31526446194766e";
+const wasm = "7e76ae8145e8e2e8a085b77ef3d1721ef76bbdc1b1a5272344d9cac9ebe1683c";
+const sites = [1497, 20694, 1475, 799028, 531543, 470406, 470755, 1071740, 1676];
 const settings = { actionTimeoutMs: 1000, observationMs: 250, maxCleanupMs: nativeSettings.maxCleanupMs };
 const actions = [
   { id: "initial", kind: "initial", path: "/marketplace/en-US/item_1" },
@@ -262,22 +262,35 @@ test("Leptos refuses mutually consistent but unrelated observer hashes", () => {
 
 for (const [name, change] of [
   ["historical records", (e) => { e.platformLifecycle.events = e.platformLifecycle.events.filter((r) => !r.event.startsWith("leptos-")); }],
-  ["previous emitted Wasm and its original call sites", (e) => {
-    const previous = "a5e88f6c30e9c557126aa4d4437fa52d078f5b434851ecb390235d3ca80acc3a";
+  ["previous emitted assets and their original call sites", (e) => {
+    const previousGlue = "fa8ee094351a26a476ee1fd20e3bb8d1d11f421a41472d57396204c3c99cdced";
+    const previousWasm = "1f27b3a52dc241690fe4efe035756325ede6cac7f7e5f38abeca9cca118b2e22";
     for (const row of e.platformLifecycle.events) {
-      if (row.bodySha256 === wasm) row.bodySha256 = previous;
-      if (row.event === "leptos-window-bootstrap") row.scripts[2].sha256 = previous;
+      if (row.bodySha256 === glue) row.bodySha256 = previousGlue;
+      if (row.bodySha256 === wasm) row.bodySha256 = previousWasm;
+      if (row.event === "leptos-window-bootstrap") {
+        row.scripts[1].sha256 = previousGlue;
+        row.scripts[2].sha256 = previousWasm;
+      }
       if (row.event === "leptos-window-registration") {
-        for (const [i, site] of [797615, 530380, row.eventType === "click" ? 469253 : 469602, 1071261].entries())
-          row.frames[i + 4][2] = site;
+        for (const [i, site] of [1497, 20476, 1475, 797731, 530332, row.eventType === "click" ? 469205 : 469554, 1071530, 1676].entries())
+          row.frames[i + 1][2] = site;
       }
     }
   }],
   ["renamed JavaScript claiming a Wasm frame", (e) => { event(e, "leptos-window-bootstrap").scripts[2].scriptLanguage = "JavaScript"; }],
   ["script with an assigned sourceURL", (e) => { event(e, "leptos-window-bootstrap").scripts[1].hasSourceURL = true; }],
+  ...[[1, glue, "glue"], [2, wasm, "Wasm"]].map(([script, expected, label]) =>
+    [`a different ${label} digest in both body and parsed script`, (e) => {
+      for (const row of e.platformLifecycle.events) {
+        if (row.bodySha256 === expected) row.bodySha256 = observerHash;
+        if (row.event === "leptos-window-bootstrap") row.scripts[script].sha256 = observerHash;
+      }
+    }]),
   ["changed Wasm body", (e) => { e.platformLifecycle.events.find((r) => r.bodySha256 === wasm).bodySha256 = observerHash; }],
   ["wrong emitted Wasm", (e) => { event(e, "leptos-window-bootstrap").scripts[2].sha256 = observerHash; }],
   ["unproved script context", (e) => { event(e, "leptos-window-registration").uniqueId = "other"; }],
+  ["different glue registration site", (e) => { event(e, "leptos-window-registration").frames[2][2]++; }],
   ["different Wasm registration site", (e) => { event(e, "leptos-window-registration").frames[6][2]++; }],
   ["clocks without a common offset", (e) => { e.platformLifecycle.events.at(-1).at += 1; }],
   ["listener in a changed snapshot", (e) => { e.steps[0].resources.unattributedDetails[0].documentTarget[0]++; }],

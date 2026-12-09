@@ -1610,6 +1610,8 @@ mod tests {
         // Measured on x86_64-unknown-linux-gnu with rustc 1.100.1 after the scope's header map
         // became an ordered slice: with `types`, 256 bytes, `own` at 248 and the byte at 249;
         // without `types` (an API's `Mount` keeps no OpenAPI document), 248 bytes, at 240 and 241.
+        // The scope holds no `http::HeaderMap` now (its lines are a boxed slice), so http 1.6's
+        // smaller map no longer changes its size.
         //
         // The layout is the compiler's, so the test can fail in two ways:
         // - a scope grew, or the byte left `own`'s word, after a change to `Scope`: that makes

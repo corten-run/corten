@@ -340,9 +340,8 @@ async fn http_does_not_allow(own: bool) {
         (b"CONNECT 127.0.0.1:8080 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 501, "Not implemented."),
         (b"CONNECT [::1]:65535 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, "Not implemented."),
         (b"CONNECT localhost:0 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, "Not implemented."),
-        // A `CONNECT` to a path is a request as any other: no route in the app takes the method,
-        // so it is the router's `501`.
-        (b"CONNECT /spec HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, ""),
+        // A wire CONNECT must name an authority even when its path would have matched a route.
+        (b"CONNECT /spec HTTP/1.1\r\nHost: localhost\r\n\r\n", 400, "Bad request."),
     ];
     let mut runs = 0;
     for (request, status, body) in answered {

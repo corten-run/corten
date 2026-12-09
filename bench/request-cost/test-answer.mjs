@@ -11,7 +11,7 @@ const prefills = {
 
 /** The answer a case must get, as `count.mjs --answers` writes it. @param {string} name */
 export function answer(name, native = false) {
-  const { body, encoding, keep10, turnover, quiet, replyAfterFin, discardUpload, bodyReset, stalledOffer, type, status, allow, afterPost } = casesFor(native)[name];
+  const { body, encoding, keep10, turnover, quiet, replyAfterFin, discardUpload, bodyReset, stalledOffer, type, status, allow, afterPost, setCookie, location } = casesFor(native)[name];
   if (turnover === "no-answer") return Buffer.alloc(0);
   if (turnover === "switch") return Buffer.from("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\ndate: -\r\n\r\n\x88\x00", "latin1");
   if (status === 204) return Buffer.from(`HTTP/1.1 204 No Content\r\nallow: ${allow}\r\ndate: -\r\n\r\n`);
@@ -27,8 +27,10 @@ export function answer(name, native = false) {
   const document = input ? `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title></head><body><main><label>Amount${input}</label></main></body></html>` : page;
   const sent = typeof body === "string" ? Buffer.from(body) : encoding ? zlib.zstdCompressSync(document) : Buffer.from(document);
   const policy = name === "page-public" ? "cache-control: public, max-age=60\r\n" : turnover === "close" ? `${type ? `content-type: ${type}\r\n` : ""}connection: close\r\n` : type ? `content-type: ${type}\r\n` : keep10 ? "connection: keep-alive\r\n" : "";
-  const reason = status === 400 ? "400 Bad Request" : status === 431 ? "431 Request Header Fields Too Large"
+  const fields = (setCookie === undefined ? "" : `set-cookie: ${setCookie}\r\n`) +
+    (location === undefined ? "" : `location: ${location}\r\n`);
+  const reason = status === 301 ? "301 Moved Permanently" : status === 400 ? "400 Bad Request" : status === 431 ? "431 Request Header Fields Too Large"
     : status === 501 ? "501 Not Implemented" : "200 OK";
-  const reply = Buffer.concat([Buffer.from(`HTTP/${keep10 ? "1.0" : "1.1"} ${reason}\r\ncontent-length: ${sent.length}\r\n${encoding ? `content-encoding: ${encoding}\r\n` : ""}${policy}date: -\r\n\r\n`), sent]);
+  const reply = Buffer.concat([Buffer.from(`HTTP/${keep10 ? "1.0" : "1.1"} ${reason}\r\ncontent-length: ${sent.length}\r\n${encoding ? `content-encoding: ${encoding}\r\n` : ""}${policy}${fields}date: -\r\n\r\n`), sent]);
   return afterPost ? Buffer.concat([answer("post"), reply]) : reply;
 }
