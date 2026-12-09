@@ -573,11 +573,18 @@ mod tests {
         };
         // Older subscribers ignore the header of an empty reload marker and take this path.
         let broken = Message { generation: "g1".into(), update: Update::Patch(String::new()) };
+        hub.slots().insert("k1".into(), Slot::Ready(feed.clone()));
         let seen = Capture::default();
-        let (gap, dropped) =
-            tracing::subscriber::with_default(seen.clone(), || (hub.apply(&feed, "k1", &skips), hub.apply(&feed, "k1", &broken)));
+        let gap = tracing::subscriber::with_default(seen.clone(), || {
+            let gap = hub.apply(&feed, "k1", &skips);
+            hub.on_message("k1", broken);
+            gap
+        });
         assert!(!gap, "a gap reloads the feed");
-        assert!(dropped, "an invalid patch is dropped and the feed goes on");
+        assert!(
+            matches!(hub.slots().get("k1"), Some(Slot::Ready(current)) if super::same(current, &feed)),
+            "an invalid patch is dropped and the same feed goes on"
+        );
         let seen = seen.0.lock().unwrap();
         assert_eq!(seen.len(), 2, "{seen:?}");
         assert!(seen[0].starts_with("WARN corten::feed"), "{}", seen[0]);
@@ -599,14 +606,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_single_split_id_update_starts_the_reload_but_unparseable_input_does_not() {
+    async fn a_single_split_id_update_starts_the_reload() {
         let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
         let hub = Hub::new(pool, NoRows, Arc::new(Options::default()));
         let feed = Feed::<Item>::follow("g1", 10, []);
         hub.slots().insert("k1".into(), Slot::Ready(feed.clone()));
-        hub.on_message("k1", Message { generation: "g1".into(), update: Update::Patch(String::new()) });
-        assert!(matches!(hub.slots().get("k1"), Some(Slot::Ready(_))));
-
         let item = Item { id: "new".into(), n: 1 };
         let split = patch_json(11, &[Change::Upsert { id: "old", value: &item }]);
         hub.on_message("k1", Message { generation: "g1".into(), update: Update::Patch(split) });
