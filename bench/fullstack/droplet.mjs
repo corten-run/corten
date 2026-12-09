@@ -63,7 +63,7 @@ import { checkCountCollection, countFinish, COUNT_OUTPUT, COUNT_RECEIPT, syncDir
 import { ARCHIVE, pack } from "./pack.mjs";
 import { live } from "../live/apps.mjs";
 import { passesOf } from "./passes.mjs";
-import { clearAfterCustody, collectionFence, COLLECTION_OWNER_PREFIX, countProgressPath, fenceResumeLog, fixtureError, hostOnlyFile, hoursFor, installedStartFence, launchGuard, launchGuardPath, launchLock, logPreviewRows, noPendingDirectBuild, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, summarizeRoundLog, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { clearAfterCustody, collectionFence, COLLECTION_OWNER_PREFIX, countProgressPath, fenceResumeLog, fixtureError, handoffToCollection, hostOnlyFile, hoursFor, installedStartFence, launchGuard, launchGuardPath, launchLock, logPreviewRows, noPendingDirectBuild, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, summarizeRoundLog, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -804,14 +804,20 @@ catch (e) { if (moved) renameSync(previous, checkout); throw e; }`;
     if (startUnknown) console.log(`the start of ${unitName} on the droplet at ${host} was not acknowledged, so whether round ${round} is running is not known and the launch lock ${lock} is left there, as is the droplet (below). Check read-only with ssh root@${host} systemctl status ${unitName} and ssh root@${host} systemctl list-jobs, and do not run --collect until the unit is running, or no start job for it is queued and it is inactive or failed: --collect waits for the unit to read inactive or failed with no job queued for it, but a start still waiting its turn at the droplet's flock, not yet queued and can read as a stopped round. Once no droplet.mjs is launching there and no standalone benchmark unit is running or queued, remove the lock with ssh root@${host} rm ${lock}`);
     else if (!started && !resumeSetup) {
       if (dropletId && !keep && !custodyRefused) {
-        // The launch has not sent a start. Keep its original token through the same ended-unit,
-        // peer-unit and ownership checks used by collection, including immediately before DELETE.
-        collectionToken = token;
-        watchedEnd = readEnded();
-        mayDestroy = watchedEnd !== null;
+        // Keep the reservation across the handoff. Only the collection token excludes new direct
+        // builds between the final remote check and DELETE. A lost reply authorizes neither.
+        const next = `${COLLECTION_OWNER_PREFIX}${randomUUID()}`;
+        const changed = remote(handoffToCollection(lock, token, next), 2, { quiet: true, allowFail: true });
+        if (changed.status === 0) {
+          collectionToken = next;
+          watchedEnd = readEnded();
+          mayDestroy = watchedEnd !== null;
+        }
         if (!mayDestroy) {
           custodyRefused = true;
-          custodyUnconfirmed = "could not confirm the ended unit and original reservation for failed-launch cleanup";
+          custodyUnconfirmed = changed.status === 0
+            ? "could not confirm the ended unit and collection reservation for failed-launch cleanup"
+            : "could not confirm the handoff to collection for failed-launch cleanup; the reservation is retained";
         }
       } else await releaseLock(token);
     }

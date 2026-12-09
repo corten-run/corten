@@ -1089,6 +1089,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       '[ -n "$FAKE_DOCTL_CREATE$FAKE_DOCTL_LIST" ] || exit 1',
       'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_CHANGE_ON_DELETE" ]; then printf "t finished %s\\n" "$FAKE_CHANGE_ON_DELETE" > "$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; exit 1; fi ;; esac',
       'case "$*" in "compute droplet delete"*) if [ -f "$FAKE_DELETE_HOOK" ]; then sh "$FAKE_DELETE_HOOK"; rm -- "$FAKE_DELETE_HOOK"; exit 1; fi ;; esac',
+      'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_DELETE_PROBE" ]; then sh "$FAKE_DELETE_PROBE" || exit 1; fi ;; esac',
       'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_DELETE_OWNER" ]; then readlink "$FAKE_REMOTE/lock/launch.lock" > "$FAKE_DELETE_OWNER"; fi ;; esac',
       'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_DELETE_ALWAYS_FAIL" ]; then exit 1; fi ;; esac',
       'case "$*" in "account get"*|"compute droplet-action power-cycle"*) [ -n "$FAKE_DOCTL_ACCOUNT" ] && exit 0 ;; esac',
@@ -1554,21 +1555,46 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.match(flockBusy.stdout, /delete it with doctl compute droplet delete 4242 --force/);
     assert.equal(flockBusy.progress, unfinished(other));
     assert.equal(target(), null);
+    const directBuildRefusalProbe = (/** @type {string} */ name) => {
+      const hook = join(root, name), witness = `${hook}.witness`;
+      const code = `
+        import assert from "node:assert/strict";
+        import { readlinkSync, writeFileSync } from "node:fs";
+        import { takeBuildCustody } from ${JSON.stringify(new URL("./build-custody.mjs", import.meta.url).href)};
+        const [checkout, reservation, witness] = process.argv.slice(1);
+        assert.match(readlinkSync(reservation), /^collect-/);
+        assert.throws(() => takeBuildCustody(checkout, reservation), /standalone collection holds custody/);
+        writeFileSync(witness, "refused");
+      `;
+      writeFileSync(hook, [quote(process.execPath), "--input-type=module", "-e", quote(code),
+        quote(join(remote, "bench")), quote(lock), quote(witness)].join(" ") + "\n");
+      return { hook, witness };
+    };
     await t.test("a failed build destroys its own empty droplet only while retaining host custody", () => {
       const owner = join(root, "failed-build-delete-owner");
-      const r = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1", FAKE_DELETE_OWNER: owner }, fast: true, create: true });
+      const { hook, witness } = directBuildRefusalProbe("try-direct-build-at-failed-launch-delete");
+      const r = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1", FAKE_DELETE_OWNER: owner, FAKE_DELETE_PROBE: hook }, fast: true, create: true });
       assert.notEqual(r.status, 0, r.stdout);
       assert.match(r.stderr, /docker build/);
       assert.ok(!r.started && !r.downloaded);
       assert.ok(r.deleted, r.stdout + r.stderr);
+      assert.ok(existsSync(witness), "the collector's reservation did not exclude a direct build at DELETE");
       const heldAtDelete = readFileSync(owner, "utf8").trim();
       assert.ok(heldAtDelete && heldAtDelete === target(), "a failed build dispatched DELETE without its held reservation");
+    });
+    await t.test("a failed build does not dispatch DELETE if the collection handoff loses its acknowledgement", () => {
+      const r = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1",
+        FAKE_DROP: "corten-bench launch to collection handoff" }, fast: true, create: true });
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, /docker build/);
+      assert.ok(!r.started && !r.downloaded && !r.deleted);
+      assert.match(target() ?? "", /^collect-/, "leave the unacknowledged collection reservation untouched");
     });
     await t.test("a failed build with an unreadable checkout does not authorize cleanup", () => {
       const r = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1", FAKE_CHECKOUT_LOST: "1" }, fast: true, create: true });
       assert.notEqual(r.status, 0, r.stdout + r.stderr);
       assert.match(r.stderr, /docker build/);
-      assert.match(r.stdout, /could not confirm the ended unit and original reservation for failed-launch cleanup/);
+      assert.match(r.stdout, /could not confirm the ended unit and collection reservation for failed-launch cleanup/);
       assert.ok(!r.started && !r.downloaded && !r.deleted);
       assert.equal(target(), null, "no start or DELETE was sent, so only this controller's lock may be released");
     });
@@ -1678,19 +1704,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     };
     await t.test("an admitted collector excludes a direct build during copy without giving up collection", () => {
       const { argv, options, outputs } = prepareSuiteCollection("live");
-      const hook = join(root, "try-direct-build-during-copy");
-      const code = `
-        import assert from "node:assert/strict";
-        import { readlinkSync, writeFileSync } from "node:fs";
-        import { takeBuildCustody } from ${JSON.stringify(new URL("./build-custody.mjs", import.meta.url).href)};
-        const [checkout, reservation, witness] = process.argv.slice(1);
-        assert.match(readlinkSync(reservation), /^collect-/);
-        assert.throws(() => takeBuildCustody(checkout, reservation), /standalone collection holds custody/);
-        writeFileSync(witness, "refused");
-      `;
-      const witness = join(root, "direct-build-during-copy-refused");
-      writeFileSync(hook, [quote(process.execPath), "--input-type=module", "-e", quote(code),
-        quote(join(remote, "bench")), quote(lock), quote(witness)].join(" ") + "\n");
+      const { hook, witness } = directBuildRefusalProbe("try-direct-build-during-copy");
       options.env.FAKE_COPY_HOOK = hook;
       const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
       assert.equal(r.status, 0, r.stdout + r.stderr);

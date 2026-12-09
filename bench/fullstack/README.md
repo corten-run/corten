@@ -1940,7 +1940,8 @@ three runs:
     If Docker fails to acknowledge creation with a full ID, both runners stop rather than trying
     the name. The untimed mold setup starts from the same exact dependency image as the default
     builds; the saved comparison binds its setup's input and output IDs to those dependencies
-    and the mold clean build. It requires successful, exact-ID probes of both linkers.
+    and the mold clean build. The build worker runs successful, exact-ID probes of both linkers
+    before recording that comparison.
     The deadline kills the attached Docker client; the runner then removes the container by its
     full ID. If removal is not confirmed, the failed step is not saved as measured, the ID is
     reported, and the standalone runner and unattended round both stop rather than trying the
@@ -1955,6 +1956,8 @@ three runs:
     the source. Standalone collection takes its host reservation first and then refuses a live
     build lock or a pending marker in any round. A new direct build on that checkout refuses
     the collection reservation before touching Docker; the collector retains it through deletion.
+    Failed-launch cleanup switches to that reservation without releasing its launch lock first
+    and cannot send a deletion unless that handoff is acknowledged.
     A build reads its source identity only after it has custody. In a Git checkout it
     loads the worker, recipes and its two diagnostic scripts from the same recorded commit as the
     archived Docker contexts. Switching branches in place cannot substitute a different script,

@@ -710,6 +710,18 @@ export const ownsLaunch = (lock, token) => [
   legacyLaunchFence(lock),
 ].join("\n");
 
+/** Replace an owned reservation without opening the host to a new launch. Run under the remote flock. */
+export const handoffToCollection = (/** @type {string} */ lock, /** @type {string} */ token, /** @type {string} */ next) => {
+  const staging = quote(`${lock}.${next}`);
+  return [
+    ": corten-bench launch to collection handoff",
+    ownsLaunch(lock, token),
+    `ln -sT -- ${quote(next)} ${staging} || exit 4`,
+    `mv -fT -- ${staging} ${quote(lock)} || { rm -f -- ${staging}; exit 4; }`,
+    ownsLaunch(lock, next),
+  ].join("\n");
+};
+
 // A peer installed or loaded for this checkout might not use the current host gate.
 const peerUnitFence = (/** @type {string} */ service, /** @type {string} */ unitDir) => [
   `peers=$(find ${quote(unitDir)} -mindepth 1 -maxdepth 1 -name 'corten-bench-*.service' ! -name ${service} -printf x -quit) || refuse "other installed benchmark units could not be checked"`,
