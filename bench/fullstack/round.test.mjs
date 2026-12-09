@@ -1986,7 +1986,8 @@ syncBuiltinESMExports();`;
     await t.test("a large Fullstack resume log is classified at its last boundary and archived whole", () => {
       const body = "2026-11-27T00:10:00Z " + "x".repeat(1400) + "\n";
       const oldLine = "x".repeat(2 * 1024 * 1024) + " round failed\n";
-      const log = `${done}${oldLine}\n--- corten-bench standalone resume ---\n${body.repeat(1024)}2026-11-27T00:11:00Z current progress\n`;
+      const latePreviewMarker = "outside the preview " + "x".repeat(600) + " browser suite\n";
+      const log = `${done}${oldLine}\n--- corten-bench standalone resume ---\n${body.repeat(1024)}${latePreviewMarker}2026-11-27T00:11:00Z current progress\n`;
       assert.ok(Buffer.byteLength(log) > 1024 * 1024);
       const { argv, options } = prepare({ collect: true, log, fast: true });
       argv.push("--stall", "0.00001");
@@ -1995,6 +1996,7 @@ syncBuiltinESMExports();`;
       assert.match(collected.stdout, /the round stopped before it finished; downloading what it has/);
       assert.match(collected.stdout, /current progress/);
       assert.doesNotMatch(collected.stdout, /all done|downloading the results/);
+      assert.doesNotMatch(collected.stdout, /outside the preview/);
       assert.ok(Buffer.byteLength(collected.stdout) < 32_000, "watch output was not bounded");
       assert.ok(collected.deleted, collected.stdout);
       const archive = collected.stdout.match(/archive kept at ([^\n]+)/)?.[1];
