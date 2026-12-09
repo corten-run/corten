@@ -1938,6 +1938,38 @@ syncBuiltinESMExports();`;
       assert.ok(!collected.deleted, collected.stdout);
       assert.equal(readFileSync(remoteLog, "utf8"), done);
     });
+    await t.test("a directory at the Fullstack log destination cannot stand in for the log", () => {
+      const { argv, options } = prepare({ collect: true, log: done, fast: true });
+      const logDir = join(dirname(remoteProgress), "results", "r1", "run.log");
+      mkdirSync(logDir, { recursive: true });
+      writeFileSync(join(logDir, "keep"), "existing results");
+      const collected = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.match(collected.stdout, /downloading the results/);
+      assert.notEqual(collected.status, 0, collected.stdout + collected.stderr);
+      assert.ok(!collected.deleted, collected.stdout);
+      assert.ok(!collected.calls.some((c) => c.startsWith("scp ")), collected.stdout);
+      assert.equal(readFileSync(join(logDir, "keep"), "utf8"), "existing results");
+      assert.equal(readFileSync(remoteLog, "utf8"), done);
+    });
+    await t.test("a large Fullstack resume log is classified at its last boundary and archived whole", () => {
+      const body = "2026-11-27T00:10:00Z " + "x".repeat(1400) + "\n";
+      const log = `${done}\n--- corten-bench standalone resume ---\n${body.repeat(1024)}2026-11-27T00:11:00Z current progress\n`;
+      assert.ok(Buffer.byteLength(log) > 1024 * 1024);
+      const { argv, options } = prepare({ collect: true, log, fast: true });
+      argv.push("--stall", "0.00001");
+      const collected = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.equal(collected.status, 1, collected.stdout.slice(-1200) + collected.stderr);
+      assert.match(collected.stdout, /the round stopped before it finished; downloading what it has/);
+      assert.match(collected.stdout, /current progress/);
+      assert.doesNotMatch(collected.stdout, /all done|downloading the results/);
+      assert.ok(Buffer.byteLength(collected.stdout) < 32_000, "watch output was not bounded");
+      assert.ok(collected.deleted, collected.stdout);
+      const archive = collected.stdout.match(/archive kept at ([^\n]+)/)?.[1];
+      assert.ok(archive);
+      const restored = spawnSync("tar", ["-xOzf", archive, "r1/run.log"], { encoding: "utf8", maxBuffer: 2 * Buffer.byteLength(log) });
+      assert.equal(restored.status, 0, restored.stderr);
+      assert.equal(createHash("sha256").update(restored.stdout).digest("hex"), createHash("sha256").update(log).digest("hex"));
+    });
     // The unit exited without printing a new completion. Retain the old log,
     // but a marker from that log is not a finish for this start.
     const oldLog = `${done}\n--- corten-bench standalone resume ---\n${done}`;
