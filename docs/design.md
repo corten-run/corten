@@ -11798,6 +11798,15 @@ rules something out.
     inferred from the native-vs-native request-cost comparison. The waivers do not change the
     ordinary request-path rules for later changes.
 
+    Sharing a waiting connection's empty answer buffer reopens this Choice on a native-only
+    request-cost miss. Against `223aed3a2e`, `05e9d004cb` took 9,315 rather than 9,255 instructions
+    per `pipeline-own` request (depth one, median of three), a 0.65% rise, above the 0.5% budget.
+    In the same kit, after one request on each of 5,000 idle connections, allocator live growth
+    fell from 35,338,400 to 30,219,424 bytes in all three runs. Both builds used the native
+    connection: the trade is between keeping and sharing the buffer, not between Corten and hyper.
+    Keep the native connection choice; judge buffer sharing by the measured request-path rule,
+    not the counted budget or the earlier waiver. These counts do not decide cycles.
+
     **Connection contract.** The [app guide](guide/app.md#cortens-own-connection) describes
     what apps and clients see. The [connection module](../crates/corten/src/h1.rs) and its
     [head](../crates/corten/src/h1/head.rs) and [body](../crates/corten/src/h1/body.rs) modules
@@ -11993,7 +12002,8 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-08, `4c7edd3280`: source inspection of the native-only serving path,
+    Last checked: 2026-12-09, the native pipeline count and idle allocator reading on `05e9d004cb`
+    against `223aed3a2e`, as above; 2026-12-08, `4c7edd3280`: source inspection of the native-only serving path,
     retained test-only hyper oracle and response encoder, with the release waiver linked above;
     2026-12-08, the deferred `get` gate on `fc9f13cc68` read as above;
     2026-11-27, [request framing against RFC 9112](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L15406-L15412)
