@@ -399,15 +399,15 @@ impl Running {
     /// that has exited (the port was taken as it started, and it could not bind) is not taken
     /// for whatever accepted. An app still starting beside another listener on its port is.
     fn listens(&mut self, port: Port, within: Duration) -> Result<(), String> {
-        self.listens_where(port, within, accepts)
+        self.listens_where(port, within, |port, _| accepts(port))
     }
 
     /// [`Self::listens`] with the look at the port given, so that a test can have the app exit
     /// during one.
-    fn listens_where(&mut self, port: Port, within: Duration, accepts: impl Fn(u16) -> bool) -> Result<(), String> {
+    fn listens_where(&mut self, port: Port, within: Duration, accepts: impl Fn(u16, &mut Child) -> bool) -> Result<(), String> {
         let start = Instant::now();
         loop {
-            let accepted = accepts(port.number());
+            let accepted = accepts(port.number(), &mut self.0);
             if let Some(status) = self.0.try_wait().map_err(|e| e.to_string())? {
                 return Err(format!("the instrumented app exited before it listened ({status})"));
             }
@@ -741,10 +741,12 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_copy_that_exits_while_its_port_is_looked_at_is_not_taken_for_what_accepted() {
-        let mut copy = Running(std::process::Command::new("sleep").arg("0.2").spawn().unwrap());
-        // A look that ends, accepted, after the copy has.
-        let accepted_late = |_port: u16| {
-            std::thread::sleep(Duration::from_millis(800));
+        let mut copy =
+            Running(Command::new("sh").args(["-c", "read -r line; exit 3"]).stdin(std::process::Stdio::piped()).spawn().unwrap());
+        let accepted_late = |_, child: &mut Child| {
+            assert!(child.try_wait().unwrap().is_none(), "the copy must enter the port check alive");
+            drop(child.stdin.take().unwrap());
+            assert_eq!(child.wait().unwrap().code(), Some(3));
             true
         };
         let refused = copy.listens_where(Port::Named(8443), Duration::from_secs(5), accepted_late).unwrap_err();
