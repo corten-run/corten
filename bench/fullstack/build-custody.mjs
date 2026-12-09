@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, posix } from "node:path";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
 import { browserSuite, JOURNALED_BUILD_ARG, noPendingDirectBuild, PENDING_DIRECT_BUILD, quote } from "./round.mjs";
 
 const BOOT = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
@@ -9,6 +9,38 @@ const busy = "another Fullstack process holds custody of this checkout";
 export const ROUND_BUILD_TICKET = "BENCH_FULLSTACK_BUILD_TICKET";
 export const ROUND_BUILD_ARG = "--round-build";
 export class BuildCustodyError extends Error {}
+export const buildPendingMessage = "build container custody is unresolved; reconcile the pending round on its original Docker host before continuing";
+
+export function syncDirectory(/** @type {string} */ path) {
+  if (process.platform === "win32") return;
+  const dir = openSync(path, "r");
+  try { fsyncSync(dir); } catch (e) { if (!["EINVAL", "ENOTSUP"].includes(/** @type {NodeJS.ErrnoException} */ (e).code ?? "")) throw e; }
+  finally { closeSync(dir); }
+}
+
+export function claimBuild(/** @type {string} */ pending) {
+  const buildDir = dirname(pending);
+  const resultsRoot = dirname(buildDir);
+  mkdirSync(buildDir, { recursive: true });
+  const token = `direct-build/v1 ${randomUUID()}\n`;
+  let fd;
+  try { fd = openSync(pending, "wx"); }
+  catch (e) {
+    if (/** @type {NodeJS.ErrnoException} */ (e).code === "EEXIST") throw new BuildCustodyError(buildPendingMessage);
+    throw e;
+  }
+  try { writeFileSync(fd, token); fsyncSync(fd); } finally { closeSync(fd); }
+  syncDirectory(buildDir);
+  syncDirectory(resultsRoot);
+  syncDirectory(dirname(resultsRoot));
+  return token;
+}
+
+export function releaseBuild(/** @type {string} */ pending, /** @type {string} */ token) {
+  if (readFileSync(pending, "utf8") !== token) throw new BuildCustodyError(buildPendingMessage);
+  unlinkSync(pending);
+  syncDirectory(dirname(pending));
+}
 
 export function buildInvocation() {
   const args = process.argv.slice(2);

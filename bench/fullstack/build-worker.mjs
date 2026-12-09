@@ -47,12 +47,12 @@
 // only with the same recorded inputs. Needs Docker with cgroup v2.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { tier, viaEdge } from "./apps.mjs";
-import { buildInvocation } from "./build-custody.mjs";
+import { BuildCustodyError, buildInvocation, claimBuild, releaseBuild, syncDirectory } from "./build-custody.mjs";
 import { archiveBuildTree } from "./build-source.mjs";
 import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, crateCost, median, oomKills, readStep, recipes, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen, verifySavedBuildImages } from "./builds.mjs";
 import { HALT_BUILD_EXIT, PENDING_DIRECT_BUILD } from "./round.mjs";
@@ -81,41 +81,6 @@ function buildImage(/** @type {string[]} */ args, /** @type {string} */ tag, /**
   // A nonzero client exit can also be a disconnected caller. A remaining tag (or its absence)
   // does not prove a BuildKit operation has ended; the CLI gives us no owned container to reap.
   if (r.status !== 0) throw new UnconfirmedBuildWork(`Docker image build completion unconfirmed: ${tag}`);
-}
-const pendingMessage = "build container custody is unresolved; reconcile the pending round on its original Docker host before continuing";
-
-function syncDirectory(/** @type {string} */ path) {
-  if (process.platform === "win32") return;
-  const dir = openSync(path, "r");
-  try { fsyncSync(dir); } catch (e) { if (!["EINVAL", "ENOTSUP"].includes(/** @type {NodeJS.ErrnoException} */ (e).code ?? "")) throw e; }
-  finally { closeSync(dir); }
-}
-
-// An unattended worker already holds the boot-bound journal. Direct and attended workers
-// both need this durable marker: their Docker daemon need not reboot with the client.
-function claimBuild(/** @type {string} */ pending) {
-  if (journaled) return null;
-  const buildDir = dirname(pending);
-  const resultsRoot = dirname(buildDir);
-  mkdirSync(buildDir, { recursive: true });
-  const token = `direct-build/v1 ${randomUUID()}\n`;
-  let fd;
-  try { fd = openSync(pending, "wx"); }
-  catch (e) {
-    if (/** @type {NodeJS.ErrnoException} */ (e).code === "EEXIST") throw new UnconfirmedBuildWork(pendingMessage);
-    throw e;
-  }
-  try { writeFileSync(fd, token); fsyncSync(fd); } finally { closeSync(fd); }
-  syncDirectory(buildDir);
-  syncDirectory(resultsRoot);
-  syncDirectory(dirname(resultsRoot));
-  return token;
-}
-
-function releaseBuild(/** @type {string} */ pending, /** @type {string} */ token) {
-  if (readFileSync(pending, "utf8") !== token) throw new UnconfirmedBuildWork(pendingMessage);
-  unlinkSync(pending);
-  syncDirectory(dirname(pending));
 }
 
 // The entry point has bound the recipes to this source. The remaining fields are comparisons of
@@ -456,7 +421,11 @@ function build(/** @type {string} */ name, /** @type {string} */ source, /** @ty
   // An app whose own build failed would fail these too.
   if (!entry.failed) {
     const diagnostic = (/** @type {string} */ label, /** @type {string} */ file, /** @type {string[]} */ extra = []) => {
-      const result = spawnSync(process.execPath, [join(here, file), round, name, ...extra], { stdio: "inherit" });
+      // The module resolves relative to this staged worker, not the mutable output checkout.
+      const context = { here, repo: source, source: { commit: inputs.commit?.slice(0, 8) ?? "", dirty: false } };
+      const result = spawnSync(process.execPath, ["--input-type=module", "-e",
+        "const [module, context, ...args] = process.argv.slice(1); await (await import(module)).runDiagnostic(JSON.parse(context), args)",
+        new URL(file, import.meta.url).href, JSON.stringify(context), round, name, ...extra], { stdio: "inherit" });
       if (result.status !== 0 || result.error) throw new UnconfirmedBuildWork(`${label} custody unconfirmed for ${name}`);
     };
     if (dockerRebuildApps.includes(name)) diagnostic("Docker rebuild", "docker-rebuild.mjs", [String(runs)]);
@@ -471,7 +440,8 @@ export function runBuild(/** @type {string} */ here, /** @type {Parameters<typeo
   try {
     const names = appsArg.split(",");
     for (const name of names) if (!Object.hasOwn(recipes, name)) throw new Error(`no build recipe for ${name}`);
-    const token = claimBuild(pending);
+    // An unattended worker has the durable boot-bound journal instead.
+    const token = journaled ? null : claimBuild(pending);
     let inputs, source;
     try {
       inputs = readInputs(bound);
@@ -488,7 +458,7 @@ export function runBuild(/** @type {string} */ here, /** @type {Parameters<typeo
     if (token !== null) releaseBuild(pending, token);
     finishHandoff?.();
   } catch (e) {
-    if (!(e instanceof UnconfirmedBuildWork)) throw e;
+    if (!(e instanceof UnconfirmedBuildWork || e instanceof BuildCustodyError)) throw e;
     console.error(e.message);
     process.exitCode = HALT_BUILD_EXIT;
     return;

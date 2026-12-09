@@ -2385,6 +2385,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
       join(import.meta.dirname, "apps/gin/Dockerfile"),
       join(import.meta.dirname, "apps/gin/views.templ"),
       join(checkout, "examples/card-market/src/views/alert.rs"),
+      join(import.meta.dirname, "apps/express/Dockerfile"),
       join(import.meta.dirname, "apps/express/views/item.ejs")]) {
       const copy = join(root, relative(checkout, file));
       mkdirSync(dirname(copy), { recursive: true });
@@ -2434,7 +2435,8 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
           appendFileSync(process.env.BUILD_TRACE, "tar scratch: " + dirname(args.at(-1)) + "\\n");
           return { status: 2, stdout: "", stderr: "fixture extraction failure" };
         }
-        if (command === process.execPath && ["docker-rebuild.mjs", "rust-analyzer.mjs"].includes(basename(args[0]))) {
+        if (command === process.execPath && args[0] === "--input-type=module" &&
+            ["docker-rebuild.mjs", "rust-analyzer.mjs"].includes(basename(args[3]))) {
           return spawnSync(command, ["--experimental-test-module-mocks", "--import", process.env.BUILD_FAKE, ...args], options);
         }
         if (command !== "docker") return spawnSync(command, args, options);
@@ -2447,6 +2449,10 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
           return { status: null, signal: "SIGTERM", stdout: "", stderr: "" };
         }
         if (args[0] === "buildx") {
+          if (args[1] === "build" && process.env.BUILD_SWITCH_TO) {
+            const view = readFileSync(join(args.at(-1), "views/item.ejs"), "utf8");
+            appendFileSync(process.env.BUILD_TRACE, "diagnostic context from " + /fixture-context-[AB]/.exec(view)?.[0] + "\\n");
+          }
           const id = args[1] === "create" ? args[args.indexOf("--name") + 1] : args.at(-1);
           appendFileSync(process.env.BUILD_TRACE, args[1] + " " + id + "\\n");
           const refused = args[1] === "build" || (args[1] === "rm" && process.env.BUILD_REBUILD_MODE === "rebuild-uncertain") ||
@@ -2454,6 +2460,10 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
           return { status: refused ? 1 : 0, stdout: "", stderr: refused ? "fixture buildx failure" : "" };
         }
         if (args[0] === "run") return { status: 0, stdout: "a".repeat(64) + "\\n", stderr: "" };
+        if (args[0] === "rm" && process.env.BUILD_RA_REMOVE_FAIL) {
+          appendFileSync(process.env.BUILD_TRACE, "remove " + args.at(-1) + "\\n");
+          return { status: 1, stdout: "", stderr: "fixture container removal failure" };
+        }
         if (args[0] === "exec") return args[1].startsWith("buildx_buildkit_")
           ? { status: 0, stdout: "usage_usec 1\\n", stderr: "" }
           : { status: 1, stdout: "", stderr: "fixture rust-analyzer setup failure" };
@@ -2505,7 +2515,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         env: { ...gitEnv, GIT_CONFIG_GLOBAL: globalConfig, GIT_ATTR_SOURCE: "HEAD",
           BENCH_TIER: "defaults", BENCH_EDGE: "", BENCH_APPS: "corten,fastapi,express",
           BENCH_BUILD_CPUS: cores, BENCH_BUILD_SCALE: "", BUILD_TRACE: trace, BUILD_FAKE: fakeDocker,
-          BENCH_DOCKER_REBUILD_APPS: round.startsWith("rebuild-") ? "fastapi" : "",
+          BENCH_DOCKER_REBUILD_APPS: round === "switch-test" ? "express" : round.startsWith("rebuild-") ? "fastapi" : "",
           BUILD_REBUILD_MODE: round, BUILD_INFO_FAIL: round === "info-timeout" ? "1" : "",
           TMPDIR: temp, TEMP: temp, TMP: temp,
           TAR_OPTIONS: "--exclude=item.html", BUILD_TAR_FAIL: failTar ? "1" : "", BUILD_SWITCH_TO: switchTo,
@@ -2622,6 +2632,10 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     // Switch revisions while A's recipe module is evaluating. A directory-identity check
     // alone cannot distinguish A's loaded recipe from B's clean checkout and HEAD.
     const recipePath = "bench/fullstack/builds.mjs";
+    const diagnosticPath = "bench/fullstack/docker-rebuild.mjs";
+    const diagnosticBody = readFileSync(join(root, diagnosticPath), "utf8") + `
+      if (process.env.BUILD_SWITCH_TO) (await import("node:fs")).appendFileSync(process.env.BUILD_TRACE, "diagnostic source A\\n");
+    `;
     const fixtureRecipe = readFileSync(join(root, recipePath), "utf8") + `
       import { spawnSync as switchFixture } from "node:child_process";
       if (process.env.BUILD_SWITCH_TO) {
@@ -2633,12 +2647,14 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     `;
     writeFileSync(join(root, recipePath), fixtureRecipe);
     writeFileSync(input, Buffer.concat([clean, Buffer.from("\nfixture-context-A\n")]));
-    git(["add", recipePath, view]);
+    writeFileSync(join(root, diagnosticPath), diagnosticBody);
+    git(["add", recipePath, diagnosticPath, view]);
     git([...commit, "fixture A"]);
     const a = git(["rev-parse", "HEAD"]);
     writeFileSync(join(root, recipePath), fixtureRecipe.replace("fixture-recipe-A", "fixture-recipe-B"));
     writeFileSync(input, Buffer.concat([clean, Buffer.from("\nfixture-context-B\n")]));
-    git(["add", recipePath, view]);
+    writeFileSync(join(root, diagnosticPath), diagnosticBody.replace("diagnostic source A", "diagnostic source B"));
+    git(["add", recipePath, diagnosticPath, view]);
     git([...commit, "fixture B"]);
     const b = git(["rev-parse", "HEAD"]);
     git(["checkout", "--quiet", "--detach", a]);
@@ -2653,7 +2669,13 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     const observed = readFileSync(trace, "utf8");
     assert.match(observed, /context from fixture-context-A/);
     assert.match(observed, /recipe from fixture-recipe-A/);
+    assert.match(observed, /diagnostic source A/);
+    assert.match(observed, /diagnostic context from fixture-context-A/);
+    assert.doesNotMatch(observed, /diagnostic source B/);
     assert.doesNotMatch(observed, /fixture-(?:context|recipe)-B/);
+    const diagnosed = JSON.parse(readFileSync(join(root, "bench/fullstack/results/switch-test/docker-rebuild.json"), "utf8")).express;
+    assert.equal(diagnosed.commit, a.slice(0, 8));
+    assert.equal(diagnosed.dirty, false);
     for (const [round, expected, removed] of /** @type {const} */ ([
       ["rebuild-settled", 0, true], ["rebuild-uncertain", 4, true], ["rebuild-unacknowledged", 4, false],
     ])) {
@@ -2671,6 +2693,30 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         rmSync(marker); // This builder existed only in the mock.
       }
     }
+    const direct = (/** @type {string} */ file, /** @type {string} */ app, /** @type {string} */ round,
+      /** @type {Record<string, string>} */ extra = {}) => {
+      writeFileSync(trace, "");
+      return spawnSync(process.execPath, ["--experimental-test-module-mocks", "--import", fakeDocker,
+        join(root, "bench/fullstack", file), round, app, "1"], { cwd: root, encoding: "utf8", timeout: 15_000,
+        env: { ...gitEnv, BUILD_TRACE: trace, TMPDIR: temp, TEMP: temp, TMP: temp, ...extra } });
+    };
+    const failed = direct("docker-rebuild.mjs", "fastapi", "direct-rebuild", { BUILD_REBUILD_MODE: "rebuild-uncertain" });
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.match(failed.stderr, /Docker rebuild builder custody unconfirmed/);
+    const pending = join(root, "bench/fullstack/results/direct-rebuild", PENDING_DIRECT_BUILD);
+    assert.match(readFileSync(pending, "utf8"), /^direct-build\/v1 /);
+    const blocked = direct("rust-analyzer.mjs", "corten", "direct-other");
+    assert.equal(blocked.status, 4, blocked.stderr);
+    assert.equal(readFileSync(trace, "utf8"), "", "the other direct diagnostic cannot pass the pending custody marker");
+    rmSync(pending); // There was no real Docker work.
+    const settled = direct("rust-analyzer.mjs", "corten", "direct-ra-settled");
+    assert.equal(settled.status, 0, settled.stderr);
+    assert.ok(!existsSync(join(root, "bench/fullstack/results/direct-ra-settled", PENDING_DIRECT_BUILD)));
+    const ra = direct("rust-analyzer.mjs", "corten", "direct-ra-uncertain", { BUILD_RA_REMOVE_FAIL: "1" });
+    assert.equal(ra.status, 1, ra.stderr);
+    assert.match(ra.stderr, /rust-analyzer Docker work unconfirmed/);
+    assert.match(readFileSync(trace, "utf8"), /^remove a{64}$/m);
+    assert.match(readFileSync(join(root, "bench/fullstack/results/direct-ra-uncertain", PENDING_DIRECT_BUILD), "utf8"), /^direct-build\/v1 /);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

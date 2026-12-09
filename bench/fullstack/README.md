@@ -1952,8 +1952,9 @@ three runs:
     rather than using a completed result or a reboot of the client as proof about Docker. A lock
     beside the checkout excludes competing local builds, round runners and remote replacement of
     the source. A build reads its source identity only after it has custody. In a Git checkout it
-    loads the worker and recipes from the same recorded commit as the archived Docker contexts.
-    Switching branches in place cannot pair the new commit with a recipe already loaded from the old one.
+    loads the worker, recipes and its two diagnostic scripts from the same recorded commit as the
+    archived Docker contexts. Switching branches in place cannot substitute a different script,
+    recipe or diagnostic context; the results still go to the invoking checkout.
     An uploaded checkout still loads its own recipes, and refuses before calling Docker or saving a
     result if its directory or upload stamp changes while loading them.
     A managed child consumes its own single-use handoff from the owning runner, not a shared
@@ -1978,7 +1979,9 @@ three runs:
     digests or a receipt for the network, cache, or base image used to create them.
     Historical rows without the IDs remain readable;
     start a new build round to record them. The separate Docker/BuildKit rebuild and
-    language-server probes retain their own inputs. A failed Docker rebuild with confirmed
+    language-server probes retain their own inputs. When run directly, each uses the working
+    tree but takes the same checkout lock and writes a pending marker before changing Docker.
+    A failed Docker rebuild with confirmed
     builder removal leaves the saved app build intact. If builder creation or removal
     is unconfirmed, stop the round and keep the builder name and scratch directory for
     reconciliation on the original host. Likewise, an unconfirmed rust-analyzer build, start,

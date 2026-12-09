@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 
-// The build worker and its relative imports. External diagnostics run separately on the working tree.
+// The build worker, diagnostics and their relative imports.
 export const buildWorkerFiles = ["scripts/fixture-git.mjs", ...[
   "build-worker", "build-source", "build-custody", "builds", "apps", "conformance",
   "inventory", "edge", "round", "count-perf", "count-progress",
+  "docker-rebuild", "rust-analyzer", "build-diagnostic",
 ].map((module) => `bench/fullstack/${module}.mjs`)];
 
 function git(/** @type {string} */ checkout, /** @type {string[]} */ args, { timeout = 15_000, env = fixtureGitEnv() } = {}) {
