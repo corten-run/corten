@@ -1427,7 +1427,7 @@ serving a buffered API answer directly, Corten can write the fixed security line
 response head rather than first copying them into the header map. The wire order and bytes are
 the same; public routers, outer layers, access logging and `corten dev` keep the ordinary path.
 So do requests other than `GET` or `POST`, answers with a status other than `200`, and answers
-that read the `Caller` or drew a submit key. A CORS scope, a coding offer, changed headers or an
+that read the `Caller` or drew a submit key. A CORS scope, a coding offer, final headers other than its `Content-Type` alone, or an
 ineligible body also keep the ordinary path ([design Choice 28](../design.md#choice-fixed-stages)).
 The original one-pass change was counted with
 `crates/corten/tests/router_cost.rs` the same way (the median of three runs each, which
