@@ -2730,7 +2730,7 @@ rules something out.
     in the map for compression. Public routers, outer layers, access logging and `corten dev`
     keep the ordinary path. So do a CORS scope, a coding offer, any method other than `GET` or
     `POST`, any status other than `200`, an answer that read the `Caller` or drew a submit key,
-    an answer whose final headers hold anything but its `Content-Type`, and ineligible bodies. The eligibility gate is a closed list kept by hand.
+    an answer whose headers before the policy is added are anything but none or a single `Content-Type`, and ineligible bodies. The eligibility gate is a closed list kept by hand.
     A new wrapper around the native router must build it with deferral off so the wrapper gets a
     complete header map; the check for a lost deferred policy runs only in debug and test builds.
     `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
