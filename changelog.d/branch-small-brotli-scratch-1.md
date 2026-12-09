@@ -1,0 +1,1 @@
+- Small dynamic Brotli responses reuse scratch memory per worker, not per connection. The compressed bytes and the starter's allocator settings are unchanged. For larger pages see [#1979 Keep brotli's buffers for a long page with a 512 KiB jemalloc thread cache in the starter's image](https://github.com/corten-run/corten/pull/1979).
