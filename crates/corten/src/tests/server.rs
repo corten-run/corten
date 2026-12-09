@@ -2187,6 +2187,89 @@ async fn a_switched_connection_after_a_step_counts_against_max_connections() {
     server.await.unwrap().unwrap();
 }
 
+#[tokio::test]
+async fn connect_work_uses_its_own_shutdown_signal_on_both_connections() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Draining is process-wide. Keep both connection checks inside one isolated test child.
+    const CHILD: &str = "CORTEN_TEST_CONNECT_DRAIN_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = tokio::time::timeout(
+            Duration::from_secs(15),
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::server::connect_work_uses_its_own_shutdown_signal_on_both_connections"])
+                .env(CHILD, "1")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("CONNECT shutdown test child settled")
+        .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let mut opened = Vec::new();
+    for own in [false, true] {
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let (ended, ends) = tokio::sync::mpsc::unbounded_channel();
+        let app = App::new(Routes::new()).own_http1(own).connect(move |mut req: Request<Body>| {
+            let (started, ended) = (started.clone(), ended.clone());
+            async move {
+                let deny = req.headers().contains_key("x-refuse");
+                let mut answer = crate::upgrade::tunnel(&mut req, move |mut stream, signal| async move {
+                    started.send(deny).unwrap();
+                    let reason = signal.aborted().await;
+                    stream.shutdown().await.unwrap();
+                    ended.send(reason).unwrap();
+                })
+                .unwrap();
+                if deny {
+                    *answer.status_mut() = StatusCode::FORBIDDEN;
+                }
+                answer
+            }
+        });
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+            let _ = stopped.await;
+        }));
+
+        let mut refused = tokio::net::TcpStream::connect(addr).await.unwrap();
+        refused.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\nx-refuse: yes\r\n\r\n").await.unwrap();
+        let mut refusal = String::new();
+        refused.read_to_string(&mut refusal).await.unwrap();
+        assert!(refusal.starts_with("HTTP/1.1 403"), "{refusal:?}");
+
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        assert!(head.starts_with(b"HTTP/1.1 200"), "{head:?}");
+        assert_eq!(starts.recv().await, Some(false), "refused CONNECT must not start");
+        opened.push((stream, starts, ends, stop, server));
+    }
+
+    crate::shutdown();
+    crate::shutdown_signal().await;
+    for (mut stream, mut starts, mut ends, stop, server) in opened {
+        assert_eq!(ends.recv().await, Some(crate::Abort::Shutdown));
+        assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+        assert!(starts.try_recv().is_err(), "only the successful CONNECT started");
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
+}
+
 /// A `2xx` to `CONNECT` switches the connection to a tunnel, as a `101` does, so
 /// `App::header_timeout` no longer bounds it: a tunnel carrying bytes both ways stays open past
 /// twice the timeout, and so does one where neither side sends (its idle time is the route's), and
