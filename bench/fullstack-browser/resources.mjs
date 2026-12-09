@@ -413,13 +413,13 @@ export class ResourceAudit {
   }
   async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false, svelteKit = false, hotwire = false, nuxt = false, livewireForm = false, home = "/" }) {
     const evidence = { outcome: "failed", before: null, navigation: null, retired: null, probe: null, after: null, failures: [] };
-    let handle;
+    let handle, livewireHandle;
     const offset = network.rows.length;
     let probeOffset = null;
     const hash = (value) => createHash("sha256").update(value).digest("hex");
     const observeForm = async (expected) => {
       try {
-        const state = await handle.evaluate(readLivewireForm, expected);
+        const state = await handle.evaluate(readLivewireForm, { form: livewireHandle, expected });
         return state && { ...state, scope: evidence.before.scope, at: performance.now() };
       } catch { return null; }
     };
@@ -446,7 +446,10 @@ export class ResourceAudit {
           evidence.leptosBeforeActionSha256 = hash(leptosAction);
         } catch { /* The detached read below requires the connected observation. */ }
       }
-      if (livewireForm) evidence.livewireForm = { before: await observeForm(null) };
+      if (livewireForm) {
+        livewireHandle = await handle.$(".marketplace__alert form").catch(() => null);
+        evidence.livewireForm = { before: livewireHandle ? await observeForm(null) : null };
+      }
       evidence.navigation = { via: "native-header-link", path: destination?.pathname ?? "/", at: performance.now() };
       await anchor.click(this.javaScriptEnabled ? {} : { timeout: timeoutMs });
       const deadline = (this.javaScriptEnabled ? performance.now() : evidence.navigation.at) + timeoutMs;
@@ -555,6 +558,7 @@ export class ResourceAudit {
         beforeSha256: hash(probe.before), immediateSha256: hash(probe.after), dispatched: probe.dispatched, owned: probe.owned };
       if (probe.windowEvents) evidence.probe.windowEvents = probe.windowEvents;
       await new Promise((r) => setTimeout(r, observationMs)); await network.drain();
+      if (evidence.livewireForm?.before) evidence.livewireForm.final = await observeForm(evidence.livewireForm.before.component);
       const html = await handle.evaluate((root) => root.outerHTML);
       try {
         const sameDocumentLeptos = leptosHome && evidence.released.realm === evidence.before.realm;
@@ -565,7 +569,6 @@ export class ResourceAudit {
         evidence.dom = { observer: randomUUID(), scope: evidence.before.scope, ...dom,
           ...(sameDocumentLeptos ? { leptosActionSha256: hash(leptosActionHref) } : {}) };
       } catch (error) { evidence.domError = error.message; }
-      if (evidence.livewireForm?.before) evidence.livewireForm.final = await observeForm(evidence.livewireForm.before.component);
       evidence.probe.afterSha256 = hash(html); evidence.probe.afterAt = performance.now();
       const final = await this.checkpoint();
       if (probe.windowEvents || hotwire) evidence.probe.resources = final;
@@ -581,6 +584,7 @@ export class ResourceAudit {
     finally {
       await network.drain(); network.annotate?.();
       evidence.requests = structuredClone(network.rows.slice(offset, probeOffset ?? network.rows.length));
+      if (livewireHandle) await livewireHandle.dispose().catch(() => {});
       if (handle) await handle.dispose().catch(() => {});
     }
     return evidence;

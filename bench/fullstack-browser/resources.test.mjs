@@ -21,21 +21,28 @@ test("read the same retained Livewire form before and after the runtime unregist
     await page.setContent('<article class="marketplace"><section wire:id="old" class="marketplace__alert">'
       + '<form method="post" wire:submit="save"></form></section></article>');
     const root = await page.locator("article").elementHandle();
+    const form = await root.$("form");
+    const observe = (expected) => root.evaluate(readLivewireForm, { form, expected });
     await root.evaluate((element) => {
       const owner = element.querySelector("section");
       globalThis.Livewire = { find: (id) => id === "old" ? { $el: owner } : undefined };
     });
-    assert.deepEqual(await root.evaluate(readLivewireForm, null),
+    assert.deepEqual(await observe(null),
       { component: "old", connected: true, registered: true });
     await root.evaluate((element) => element.remove());
-    assert.deepEqual(await root.evaluate(readLivewireForm, "old"),
+    assert.deepEqual(await observe("old"),
       { component: "old", connected: false, registered: true });
     await page.evaluate(() => { globalThis.Livewire.find = () => undefined; });
-    assert.deepEqual(await root.evaluate(readLivewireForm, "old"),
+    assert.deepEqual(await observe("old"),
       { component: "old", connected: false, registered: false });
-    assert.equal(await root.evaluate(readLivewireForm, "other"), null);
+    assert.equal(await observe("other"), null);
+    await root.evaluate((element) => {
+      const original = element.querySelector("form");
+      original.replaceWith(original.cloneNode(true));
+    });
+    assert.equal(await observe("old"), null, "a matching replacement cannot stand in for the original form");
     await page.evaluate(() => { delete globalThis.Livewire; });
-    assert.equal(await root.evaluate(readLivewireForm, "old"), null);
+    assert.equal(await observe("old"), null);
   } finally { await browser.close(); }
 });
 

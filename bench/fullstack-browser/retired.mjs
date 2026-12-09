@@ -1,8 +1,8 @@
 // Read the framework registry without invoking a component action or altering its markup.
-export function readLivewireForm(root, expected) {
+export function readLivewireForm(root, { form, expected }) {
   const forms = root.querySelectorAll(".marketplace__alert form");
-  if (forms.length !== 1) return null;
-  const form = forms[0], owner = form.closest("[wire\\:id]");
+  if (forms.length !== 1 || forms[0] !== form) return null;
+  const owner = form.closest("[wire\\:id]");
   const component = owner?.getAttribute("wire:id") ?? expected;
   const connected = root.isConnected;
   if (!/^[a-z0-9_-]{1,80}$/i.test(component ?? "") || form.getAttribute("wire:submit") !== "save" || form.method !== "post"
