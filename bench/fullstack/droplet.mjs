@@ -340,13 +340,23 @@ const downloadArchive = async (/** @type {string} */ remoteDir, /** @type {strin
   syncDirectory(stage);
   syncDirectory(diagnostics);
   syncDirectory(here);
-  return { archive, stage, extracted, local, result };
+  return { archive, stage, extracted, local, localName, result };
 };
 /** @typedef {Awaited<ReturnType<typeof downloadArchive>>} Download */
-const unpackDownload = (/** @type {Download} */ { archive, stage, extracted }) => {
+const unpackDownload = (/** @type {Download} */ { archive, stage, extracted, localName }) => {
   run("tar", ["-xzf", archive, "-C", stage], { timeout: 5 * minute });
   if (!lstatSync(extracted, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error("standalone archive does not contain the round directory");
+  }
+  if (suite === "browser") {
+    // Older collectors could create that directory themselves, with only run.log and host.txt.
+    const products = localName === "fullstack" ? ["browser.json"] : ["ops.json", "ssr.json", "dashboard.json", "summary.json"];
+    for (const name of products) {
+      const file = lstatSync(join(extracted, name), { throwIfNoEntry: false });
+      if (!file?.isFile() || !file.size) {
+        throw new Error(`Browser producer evidence is missing or unusable (${localName}/${name})`);
+      }
+    }
   }
 };
 const publishDownload = (/** @type {Download} */ { extracted, local, result }, /** @type {string} */ label) => {

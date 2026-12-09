@@ -1485,6 +1485,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.ok(r.downloaded && !r.deleted);
       assert.equal(target(), "other-controller");
     });
+    const browserProducts = { fullstack: ["browser.json"], browser: ["ops.json", "ssr.json", "dashboard.json", "summary.json"] };
     const prepareSuiteCollection = (/** @type {"live" | "harden" | "browser"} */ suite) => {
       const { argv, options } = prepare({ collect: true, fast: true, log: suite === "browser" ? "browser suite done\n" : done });
       argv.push("--suite", suite);
@@ -1501,6 +1502,9 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
         mkdirSync(result, { recursive: true });
         writeFileSync(join(dir, "results-r1.log"), suite === "browser" ? "browser suite done\n" : done);
         writeFileSync(join(result, "marker.txt"), app);
+        if (suite === "browser" && (app === "fullstack" || app === "browser")) {
+          for (const name of browserProducts[app]) writeFileSync(join(result, name), "{}\n");
+        }
         if (suite === "harden") writeFileSync(join(result, "hardening.json"), "{}\n");
       }
       const result = suite === "live" ? join(tree, "bench", "live", "results", "r1") : join(fullstack, "results", ".suites", suite, "r1");
@@ -1556,6 +1560,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       const { argv, options, outputs } = prepareSuiteCollection("browser");
       const missing = join(remote, "bench", "bench", "browser", "results", "r1");
       rmSync(join(missing, "marker.txt"));
+      for (const file of browserProducts.browser) rmSync(join(missing, file));
       rmdirSync(missing);
       const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
       assert.ok(!r.deleted, "a synthesized producer directory authorized DELETE");
@@ -1565,6 +1570,39 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.match(r.stdout, /archive kept at /);
       assert.match(r.stderr, /Browser producer round directory is absent/);
     });
+    for (const half of /** @type {const} */ (["fullstack", "browser"])) {
+      await t.test(`a diagnostics-only Browser ${half} directory authorizes neither publish nor delete`, () => {
+        const { argv, options, outputs } = prepareSuiteCollection("browser");
+        const result = join(remote, "bench", "bench", half, "results", "r1");
+        for (const file of ["marker.txt", ...browserProducts[half]]) rmSync(join(result, file));
+        writeFileSync(join(result, "run.log"), done);
+        writeFileSync(join(result, "host.txt"), "old collector diagnostics\n");
+        const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+        assert.notEqual(r.status, 0, r.stdout + r.stderr);
+        assert.ok(!r.deleted, "diagnostics alone authorized DELETE");
+        for (const output of outputs) assert.ok(!existsSync(output));
+        assert.equal((r.stdout.match(/archive kept at /g) ?? []).length, 2);
+        assert.match(r.stderr, /Browser producer evidence is missing or unusable/);
+      });
+    }
+    for (const invalid of ["empty", "symlink"]) {
+      await t.test(`an ${invalid} Browser producer file authorizes neither publish nor delete`, () => {
+        const { argv, options, outputs } = prepareSuiteCollection("browser");
+        const file = join(remote, "bench", "bench", "browser", "results", "r1", "ops.json");
+        if (invalid === "empty") writeFileSync(file, "");
+        else {
+          rmSync(file);
+          symlinkSync("summary.json", file);
+        }
+        const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+        assert.notEqual(r.status, 0, r.stdout + r.stderr);
+        assert.ok(!r.deleted && outputs.every((output) => !existsSync(output)));
+        const archives = [...r.stdout.matchAll(/archive kept at ([^\n]+)/g)].map((m) => m[1]);
+        assert.equal(archives.length, 2);
+        for (const archive of archives) assert.ok(existsSync(archive));
+        assert.match(r.stderr, /Browser producer evidence is missing or unusable \(browser\/ops\.json\)/);
+      });
+    }
     for (const census of ["empty", "multiple", "unreadable"]) {
       await t.test(`a lost create with ${census} census retains the exact reconciliation tag`, () => {
         const r = launch({ create: true, fast: true, fake: { FAKE_CREATE_CENSUS: census } });

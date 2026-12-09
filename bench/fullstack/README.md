@@ -1521,9 +1521,12 @@ three runs:
    would match again.
    Live, Browser, and Hardening also stage downloads under `bench/fullstack/diagnostics/`,
    and publish only into absent destinations after confirming the same ended unit and reservation.
-   Each Browser half must already have a producer round directory when packaged; collection does
-   not create a missing half from host diagnostics. Both archives must finish staging before
-   either result is published. The two directory
+   Each Browser half must already have a round directory when packaged. Before publishing
+   either half, the collector checks both staged archives for nonempty regular producer files:
+   Fullstack's `browser.json`, and Browser's `ops.json`, `ssr.json`, `dashboard.json`, and
+   `summary.json`. A directory left by an older collector with only `run.log` and `host.txt`
+   is not a result. Incomplete pairs remain diagnostic only and cannot authorize host deletion.
+   This checks that the expected files are present, not that their measurements qualify. The two directory
    moves are not atomic as a pair. If a move fails, the host and both archives are kept, and an
    already-moved directory can remain visible. Reconcile the two destinations against the retained
    archives before publishing again. A later collect never overlays that directory or fills in
