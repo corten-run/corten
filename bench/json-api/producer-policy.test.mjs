@@ -151,6 +151,9 @@ test("strict scheduled replay accepts the measured predecessor and refuses its r
     writeFileSync(join(dir, name), bytes);
     if (Object.hasOwn(historic.sources, name)) historic.sources[name] = sha256(bytes);
   }
+  const replacedClock = structuredClone(historic);
+  replacedClock.sources["load-resource-proof.mjs"] = "a".repeat(64);
+  assert.throws(() => verifyProducer(replacedClock), /timed producer source\/I\/O\/caps differ from verifier/);
   git(root, "init", "-q");
   const commit = (message) => {
     git(root, "add", "--", "bench/json-api");

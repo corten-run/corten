@@ -15,12 +15,13 @@ export const captureLimits = Object.freeze({ ...streamLimits, stderrBytes: 4 * 2
 export const producerSources = Object.freeze(["load.js", "load-outcome.js", "timed-load.js", "fixed-prototype-load.js", "upstream-observer.mjs"]);
 export const legacyProducerSchema = "json-api-producer/v2";
 const scheduledSources = Object.freeze([...producerSources, "run.mjs", "phase.mjs", "process.mjs", "load-resource-capture.mjs", "load-resource-proof.mjs"]);
-// Exact previously readable scheduled source pair (including r164). The old
+// Exact previously readable scheduled source hashes (including r164). The old
 // receipt did not carry contract.mjs, so strict replay checks its pinned blob
 // directly rather than requiring a new field in historical evidence.
 const beforeAppSocketPolicy = {
   "run.mjs": "51666369108b3e4db5c1d8e155ed0444334c25b9ecc297ffbfea194e6de7aca8",
   "contract.mjs": "76027a3624cb3db7ea9fcac1537b0338686ac293b87b8e4248dc37f1dc9b2ab4",
+  "load-resource-proof.mjs": "3f82c686d5343d8dab64148eed57155dd4388489d8cc4ce10625f5600db1fa70",
 };
 function producerSourceNames(schema, marked) {
   if (schema === scheduledProducerSchema) return marked ? [...scheduledSources, "contract.mjs"] : scheduledSources;
@@ -40,6 +41,7 @@ export function verifyProducer(value) {
     delete expected.appUpstreamSockets;
     delete expected.sources["contract.mjs"];
     expected.sources["run.mjs"] = beforeAppSocketPolicy["run.mjs"];
+    expected.sources["load-resource-proof.mjs"] = beforeAppSocketPolicy["load-resource-proof.mjs"];
   }
   same(value, expected, "timed producer source/I/O/caps differ from verifier");
 }
