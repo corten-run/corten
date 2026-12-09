@@ -2947,7 +2947,9 @@ allowed. The saved samples include the write, native development rebuild/update,
 polling through acquisition of the document with the edited heading. Before each write, an
 untimed check matches the original heading using the same predicate as the timed poll and the
 later fixture check: nonzero text geometry, CSS visibility and nonzero opacity, and nontransparent
-text fill. The timed poll does not read the shelf. These samples do not use the
+text fill. A main-frame navigation reported while checking the original heading refuses the
+write. The browser observation and file write are separate operations. The timed poll does not
+read the shelf. These samples do not use the
 earlier visibility-wait-only endpoint, and are not first-paint timestamps, production timings, or measurements of
 equal build work. Each heading observation, including the warm-up, retains the document that
 matched the home `h1` inside `main`. Immediately after the clock stops, before any app-specific readiness wait,

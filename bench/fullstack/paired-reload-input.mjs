@@ -329,11 +329,24 @@ export async function observePairedSave(page, { app, home, shelf, ...edit }, now
   };
   /** @type {import('@playwright/test').ElementHandle<Node> | null} */
   let root = null;
+  /** @type {import('@playwright/test').ElementHandle<Node> | null} */
+  let original = null;
+  const main = page.mainFrame();
+  let navigated = false;
+  const recordNavigation = (/** @type {import('@playwright/test').Frame} */ frame) => {
+    if (frame === main) navigated = true;
+  };
+  const release = (/** @type {typeof root} */ handle, /** @type {string} */ message) =>
+    handle ? bounded(() => handle.dispose(), edit.timeoutMs, message) : Promise.resolve();
   return withProbeCleanup(() => observeSave(page, edit, now, {
     headingSelector: homeHeading,
     async preflight(_matched, timeout, message) {
-      const original = await waitForHeading(edit.after, edit.before, timeout, message);
-      await bounded(() => original.dispose(), timeout, "Releasing the original document timed out");
+      page.on("framenavigated", recordNavigation);
+      original = await waitForHeading(edit.after, edit.before, timeout, message);
+      return () => {
+        page.off("framenavigated", recordNavigation);
+        if (navigated) throw new Error(`${app} document navigated before the save`);
+      };
     },
     async observe(_matched, timeout, message) {
       root = await waitForHeading(edit.before, edit.after, timeout, message);
@@ -342,8 +355,9 @@ export async function observePairedSave(page, { app, home, shelf, ...edit }, now
       if (!root) throw new Error(`${app} did not capture the observed document`);
       await verifyShelf(page, shelf, app, edit.timeoutMs, home, edit, root);
     },
-  }), () => {
-    const held = root;
-    if (held) return bounded(() => held.dispose(), edit.timeoutMs, "Releasing the observed document timed out");
-  }, "releasing the observed document");
+  }), async () => {
+    page.off("framenavigated", recordNavigation);
+    await withProbeCleanup(() => release(root, "Releasing the observed document timed out"),
+      () => release(original, "Releasing the original document timed out"), "releasing the original document");
+  }, "releasing the probe documents");
 }

@@ -621,6 +621,9 @@ test("a replaced staged file is left alone under the same lock", async (t) => {
 
 const fakePage = (waitFor) => ({
   getByRole: () => ({ and() { return this; } }),
+  mainFrame() { return this; },
+  on() {},
+  off() {},
   locator: () => ({ filter: () => ({
     waitFor,
   }) }),
@@ -631,11 +634,27 @@ const fakePage = (waitFor) => ({
   url: () => "http://127.0.0.1",
 });
 
+const probePageApi = (page) => ({
+  getByRole: page.getByRole.bind(page), locator: page.locator.bind(page), url: page.url.bind(page),
+  mainFrame: page.mainFrame.bind(page), on: page.on.bind(page), off: page.off.bind(page),
+  evaluate: page.evaluate.bind(page), waitForFunction: page.waitForFunction.bind(page),
+});
+
 test("a paired save only yields its visibility time if the observed shelf still matches", async () => {
   const shelf = [{ href: "/items/item_5", title: "Card Name 5" }];
   const attempt = (rendered, observedHeading = "New") => {
     let ms = 0;
     const page = fakePage(async () => { if (ms) ms = 7; });
+    const waitForFunction = page.waitForFunction;
+    page.waitForFunction = async () => {
+      const original = ms === 0;
+      const result = await waitForFunction();
+      return original ? { asElement: () => ({
+        async dispose() {
+          assert.equal(ms, 25, "releasing the original handle must not add a browser await before the write");
+        },
+      }) } : result;
+    };
     page.evaluate = async (_, { home, edit, observedRoot }) => {
       assert.equal(ms, 7, "the DOM is checked after heading visibility");
       assert.equal(home, "http://127.0.0.1/");
@@ -684,6 +703,38 @@ test("the matched shelf does not confirm an edited heading outside main", { time
   });
 });
 
+test("a paired save refuses a same-URL main document replacement during preflight", { timeout: 15_000 }, async () => {
+  await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
+    let loads = 0;
+    await page.route(fixtureHome, (route) => route.fulfill({
+      contentType: "text/html", body: `<main><h1>${++loads === 1 ? "Old" : "Wrong"}</h1></main>
+        <script>addEventListener("message", () => { document.querySelector("h1").textContent = "New"; });</script>`,
+    }));
+    await page.goto(fixtureHome);
+    let first = true, posted;
+    const input = {
+      ...probePageApi(page),
+      async waitForFunction(read, args, options) {
+        const handle = await page.waitForFunction(read, args, options);
+        if (first) {
+          first = false;
+          await page.reload();
+          assert.equal(page.url(), fixtureHome);
+          assert.equal(await page.locator("h1").textContent(), "Wrong");
+        }
+        return handle;
+      },
+    };
+    await assert.rejects(observePairedSave(input, {
+      app: "control", home: fixtureHome, shelf: [],
+      before: "Old", after: "New", timeoutMs: 5000,
+      save() { posted = page.evaluate(() => postMessage("save", location.origin)); },
+    }), /document navigated before the save/);
+    assert.equal(posted, undefined, "the observed original document must still be current before the write");
+    assert.equal(loads, 2);
+  });
+});
+
 test("a paired save does not write when the original heading is transparent", { timeout: 15_000 }, async () => {
   await withShelfPage(async (page) => {
     await page.setContent(`<main><h1 style="opacity:0">Old</h1><a href="/items/item_5"><strong>Card Name 5</strong></a></main>
@@ -714,8 +765,7 @@ test("a paired save does not time a transparent heading that only appears at con
       });</script>`);
     let confirmations = 0;
     const input = {
-      getByRole: page.getByRole.bind(page), locator: page.locator.bind(page), url: page.url.bind(page),
-      waitForFunction: page.waitForFunction.bind(page),
+      ...probePageApi(page),
       async evaluate(read, args) {
         confirmations += 1;
         await page.locator("h1").evaluate((h) => { h.style.opacity = "1"; });
@@ -739,8 +789,7 @@ test("a paired save refuses a heading hidden inside its visible box after timing
   await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
     await page.setContent('<main><h1 style="min-height:2em">Old</h1><a href="/items/item_5"><strong>Card Name 5</strong></a></main>');
     const input = {
-      getByRole: page.getByRole.bind(page), locator: page.locator.bind(page), url: page.url.bind(page),
-      waitForFunction: page.waitForFunction.bind(page),
+      ...probePageApi(page),
       async evaluate(read, edit) {
         await page.getByRole("heading", { name: "New", exact: true }).waitFor({ state: "visible", timeout: 5000 });
         await page.locator("h1").evaluate((h) => {
@@ -771,8 +820,7 @@ test("a paired save refuses a matching shelf reached by navigation after timing"
     }));
     await page.goto(home);
     const input = {
-      getByRole: page.getByRole.bind(page), locator: page.locator.bind(page), url: page.url.bind(page),
-      waitForFunction: page.waitForFunction.bind(page),
+      ...probePageApi(page),
       async evaluate(read, edit) {
         assert.equal(page.url(), home);
         await page.goto(other);
@@ -798,8 +846,7 @@ test("a paired save refuses a matching shelf in a replacement at the same URL", 
     }));
     await page.goto(home);
     const input = {
-      getByRole: page.getByRole.bind(page), locator: page.locator.bind(page), url: page.url.bind(page),
-      waitForFunction: page.waitForFunction.bind(page),
+      ...probePageApi(page),
       async evaluate(read, edit) {
         await page.reload();
         assert.equal(page.url(), home);
@@ -1126,8 +1173,7 @@ test("a save must change the visible heading in the existing tab", { timeout: 30
     assert.notEqual(await page.evaluate(() => performance.timeOrigin), original);
     before = "First save";
     const input = {
-      getByRole: page.getByRole.bind(page), locator: page.locator.bind(page), url: page.url.bind(page),
-      waitForFunction: page.waitForFunction.bind(page),
+      ...probePageApi(page),
       async evaluate(read, args) {
         const first = stream.beforeSave();
         await page.reload();
