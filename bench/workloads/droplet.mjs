@@ -17,6 +17,7 @@ import { auditDelivery, auditProtocol, auditScript } from "./cloud-audit.mjs";
 import { collectRefusal, inspectCampaign } from "./cloud-validation.mjs";
 import { captureValidation, validationTask } from "./cloud-validation-snapshot.mjs";
 import { idleArchiveScript, loadSealedCollectionMonitor, ownedR21, r21Validator, sealedUnit } from "./cloud-sealed-collection.mjs";
+import { firstDownloadArchiveScript } from "./cloud-sealed-first-download.mjs";
 import { mixedCancelScript, mixedSignalObservation, mixedWait, ownedMixedWait, verifyMixedCancellation, verifyMixedSignal } from "./cloud-cancellation.mjs";
 import { failedNativeArchive, failedNativeObservation, failedNativeScript, groupedFailure, groupedFailureCandidate, groupedPreplanFailure, launchHostKey, retainedInvalidOwner, setupEvidence,
   absentLaunchArchiveBounds, absentLaunchLocks, absentLaunchReceipt, failedSetupRetirementFile, readAbsentLaunchArchive, verifyAbsentLaunchTree, verifyFailedSetupRetirement,
@@ -2263,9 +2264,10 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
             assert.equal(terminal.campaign, recoveryApproval.campaign); assert.equal(terminal.sealSha256, recoveryApproval.sealSha256);
           }
           const files = remoteFiles(state), unitSha256 = digest(files[state.unit]);
-          idleScript = (pack, stamp) => idleArchiveScript(state, offline ? state.bootstrapReady.bootId : registration.host.bootId,
-            unitSha256, { pack, stamp, completedOnly: !!groupedCandidate || !!offline || sealedFirstDownload,
-              packSha256: sealedFirstDownload && pack ? digest(files["pack.sh"]) : undefined });
+          const bootId = offline ? state.bootstrapReady.bootId : registration.host.bootId;
+          idleScript = (pack, stamp) => sealedFirstDownload && pack
+            ? firstDownloadArchiveScript(state, bootId, unitSha256, digest(files["pack.sh"]))
+            : idleArchiveScript(state, bootId, unitSha256, { pack, stamp, completedOnly: !!groupedCandidate || !!offline });
           inspectUnit = async () => {
             if (offline) {
               // An audit-wait unit permits logins but its guardian rejects

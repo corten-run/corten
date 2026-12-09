@@ -57,11 +57,10 @@ export function sealedUnit(output, s) {
 
 // The registered guardian supplies the shell on stdin (not argv). An unrelated
 // host process working in /bench, including one outside the unit, blocks cleanup.
-export function idleArchiveScript(s, bootId, unitSha256, { pack = false, stamp, completedOnly = false, packSha256 } = {}) {
+export function idleArchiveScript(s, bootId, unitSha256, { pack = false, stamp, completedOnly = false } = {}) {
   full(bootId, /[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/, "registered boot required");
   full(unitSha256, /[a-f0-9]{64}/, "unit bytes required");
   if (stamp !== undefined) full(stamp, /[a-f0-9]{64}/, "hashed archive identity required");
-  if (packSha256 !== undefined) full(packSha256, /[a-f0-9]{64}/, "packer bytes required");
   return `test "$(hostname)" = '${s.name}'
 test "$(cat /proc/sys/kernel/random/boot_id)" = '${bootId}'
 test "$(curl --noproxy '*' --fail --silent --max-time 3 http://169.254.169.254/metadata/v1/id)" = '${s.id}'
@@ -102,18 +101,7 @@ if test "$absent" = yes; then${completedOnly ? `
   test ! -L /bench/exit-code
   test "$(stat -c '%s' /bench/exit-code)" = 2
   grep -qx '[01]' /bench/exit-code
-` : " "}${packSha256 === undefined ? "timeout 600 /bin/bash /bench/pack.sh; fi" : `
-  /usr/bin/python3 -I - <<'CORTEN_PACK'
-import hashlib, os, stat, subprocess
-fd = os.open('/bench/pack.sh', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-with os.fdopen(fd, 'rb') as packer:
-    info = os.fstat(packer.fileno())
-    assert stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 1024 * 1024
-    script = packer.read(1024 * 1024 + 1)
-assert len(script) == info.st_size and hashlib.sha256(script).hexdigest() == '${packSha256}'
-subprocess.run(['/usr/bin/timeout', '600', '/bin/bash', '-s'], input=script, check=True)
-CORTEN_PACK
-fi`}` : ""}
+` : " "}timeout 600 /bin/bash /bench/pack.sh; fi` : ""}
 test -f /bench/results.tgz
 test ! -L /bench/results.tgz
 test "$(stat -c '%h' /bench/results.tgz)" = 1
