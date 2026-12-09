@@ -2633,5 +2633,8 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
     let mut more = fixed.clone();
     more.append("x-served-by", http::HeaderValue::from_static("a"));
     more.append("cache-control", http::HeaderValue::from_static("no-transform"));
+    more.append("x-served-by", http::HeaderValue::from_static("a"));
     assert!(BesideATag::of(&more).holds());
+    let sent = one("nothing", &more);
+    assert_eq!(sent.headers().iter().collect::<Vec<_>>(), more.iter().collect::<Vec<_>>());
 }
