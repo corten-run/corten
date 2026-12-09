@@ -212,6 +212,7 @@ export function loadResourceInterval(previous, row) {
   const elapsedMin = Math.min(row.begin.at - previous.end.at - 1, row.begin.monotonic - previous.end.monotonic);
   const delta = row.usageUsec - previous.usageUsec;
   assert.ok(elapsedMin > 0 && delta >= 0, "overlapping load acquisitions or reset CPU counter");
+  if (interruptedClockReads.has(previous.end) || interruptedClockReads.has(row.begin)) clockDelta(previous.end, row.begin);
   return { elapsedMin, delta };
 }
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { inspect } from "node:util";
-import { acquireLoadResources, clockDelta, LoadResourceLifetimeEnded, loadResourceCaptureSchema, loadResourceFirstSlot, pairedLoadClock, replayLoadResources, replayScheduledLoadResources } from "./load-resource-proof.mjs";
+import { acquireLoadResources, clockDelta, LoadResourceLifetimeEnded, loadResourceCaptureSchema, loadResourceFirstSlot, loadResourceInterval, pairedLoadClock, replayLoadResources, replayScheduledLoadResources } from "./load-resource-proof.mjs";
 
 const id = "a".repeat(64), pid = 42, path = `/system.slice/docker-${id}.scope`;
 const mount = "36 27 0:29 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw";
@@ -104,6 +104,18 @@ test("a retried closing read cannot hide a step between the opening and closing 
   // The accepted close is within 2 ms, but the discarded one cannot be:
   // its wall clock moved 21 ms while its monotonic bracket allows at most 18 ms.
   assert.throws(() => sample(21, 23), /clock discontinuity/);
+});
+
+test("a wall step between acquisitions is refused when either adjoining read was retried", () => {
+  function row(sequence, wall, mono) {
+    return capture(sequence, { clock: () => pairedLoadClock(() => epoch + wall.shift(), () => mono.shift()) });
+  }
+  const previous = row(0, [101, 102, 111], [101, 101, 102, 110, 111, 111]);
+  const next = (step) => row(1, [1101 + step, 1103 + step], [1101, 1101, 1103, 1104]);
+  assert.equal(loadResourceInterval(previous, next(0)).delta, 250_000);
+  assert.throws(() => loadResourceInterval(previous, next(3)), /clock discontinuity/);
+  const saved = JSON.parse(JSON.stringify([previous, next(3)]));
+  assert.equal(loadResourceInterval(...saved).delta, 250_000);
 });
 
 test("saved load resource identities refuse mismatches without quoting the changed cgroup path", () => {
