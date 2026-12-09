@@ -971,6 +971,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       'script=$(printf "%s" "$script" | sed "s#/proc/uptime#$FAKE_REMOTE/uptime#g")',
       'case "$last" in *"--- corten-bench standalone resume ---"*) [ -z "$FAKE_BOUNDARY_REFUSAL" ] || exit "$FAKE_BOUNDARY_REFUSAL" ;; esac',
       'if [ -n "$FAKE_PARTIAL_LOG" ]; then script="$(printf "%s\\n%s" \'cat() { case "$1" in */results-r1.log) head -n 1 "$@"; return 1 ;; esac; command cat "$@"; }; export -f cat\' "$script")"; fi',
+      'if [ -n "$FAKE_LOG_COPY_FAIL" ]; then script="$(printf "%s\\n%s" \'cp() { for last; do :; done; if [ "$last" = results/r1/run.log ]; then echo truncated > "$last"; return 1; fi; command cp "$@"; }; export -f cp\' "$script")"; fi',
       'if [ -f "$FAKE_REMOTE/progress-read-error" ]; then script="$(printf "%s\\n%s" \'tail() { command tail "$@"; return 1; }; export -f tail\' "$script")"; fi',
       'if [ -f "$FAKE_REMOTE/progress-lookup-error" ]; then script="$(printf "%s\\n%s" \'find() { if [ "$1" = -H ]; then return 1; fi; command find "$@"; }; export -f find\' "$script")"; fi',
       // FAKE_START_IN_DOWNLOAD: a download's archive step makes that file, as a start of the unit
@@ -1926,6 +1927,15 @@ syncBuiltinESMExports();`;
       assert.doesNotMatch(collected.stdout, /downloading/);
       assert.ok(!collected.downloaded && !collected.deleted);
     });
+    await t.test("a failed Fullstack archive log copy is not transferred or retired", () => {
+      const collected = launch({ collect: true, log: done, fast: true, fake: { FAKE_LOG_COPY_FAIL: "1" } });
+      assert.notEqual(collected.status, 0, collected.stdout + collected.stderr);
+      assert.match(collected.stdout, /downloading the results/);
+      assert.ok(collected.calls.some((c) => c.includes("tar -czf /tmp/results.tgz")), "archive preparation was not attempted");
+      assert.equal(readFileSync(join(dirname(remoteProgress), "results", "r1", "run.log"), "utf8"), "truncated\n");
+      assert.ok(!collected.downloaded && !collected.deleted, collected.stdout);
+      assert.equal(readFileSync(remoteLog, "utf8"), done);
+    });
     // The unit exited without printing a new completion. Retain the old log,
     // but a marker from that log is not a finish for this start.
     const oldLog = `${done}\n--- corten-bench standalone resume ---\n${done}`;
@@ -2026,24 +2036,24 @@ syncBuiltinESMExports();`;
       assert.equal(r.calls.filter((c) => c.startsWith("doctl compute droplet-action power-cycle")).length, 0, "a detached launch watcher rebooted a host it no longer holds");
       assert.ok(!r.deleted && !r.downloaded);
       assert.notEqual(r.status, 0, r.stdout);
-      assert.match(r.stdout, /corten-bench-r1 on the droplet at 203\.0\.113\.9 could not be confirmed ended/);
+      assert.match(r.stdout, /collect it with/);
     });
-    // The control: the same, but the unit then reads ended: what the round has is downloaded and
-    // the droplet destroyed, as before.
-    const lostEnded = launch({ progress: unfinished(other), extra: ["--stall", "0.00001"], fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_DROP_WATCH: "1", FAKE_DOCTL_ACCOUNT: "1" }, create: true, detach: false, fast: true });
-    assert.notEqual(lostEnded.status, 0, lostEnded.stdout);
-    assert.match(lostEnded.stdout, /downloading what it has/, `${lostEnded.stdout}${lostEnded.stderr}`);
-    assert.ok(lostEnded.downloaded && lostEnded.deleted, lostEnded.calls.join("\n---\n").slice(0, 2000));
-    // The same, but a start of the unit runs during the download, after the snapshots that let it
-    // begin: the results come down, but the unit no longer reads ended after the download, so the
-    // droplet is left (the check after the download), with how to delete it.
-    const lostLate = launch({ progress: unfinished(other), extra: ["--stall", "0.00001"], fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_DROP_WATCH: "1", FAKE_DOCTL_ACCOUNT: "1", FAKE_START_IN_DOWNLOAD: join(root, "download-start") }, create: true, detach: false, fast: true });
-    assert.notEqual(lostLate.status, 0, lostLate.stdout);
-    assert.match(lostLate.stdout, /reads ended, so downloading what it has/, `${lostLate.stdout}${lostLate.stderr}`);
-    assert.ok(lostLate.downloaded, lostLate.calls.join("\n---\n").slice(0, 2000));
-    assert.ok(!lostLate.deleted, "a unit that started during the download after the watch gave up had its droplet deleted");
-    assert.match(lostLate.stdout, /corten-bench-r1 on the droplet at 203\.0\.113\.9 could not be confirmed ended after the download/);
-    assert.match(lostLate.stdout, /verify and retire that exact host separately/);
+    await t.test("an unanswered Fullstack log watch cannot retire an ended host", () => {
+      const lost = launch({ progress: unfinished(other), extra: ["--stall", "0.00001"], fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_DROP_WATCH: "1", FAKE_DOCTL_ACCOUNT: "1" }, create: true, detach: false, fast: true });
+      assert.notEqual(lost.status, 0, lost.stdout);
+      assert.ok(lost.started);
+      assert.ok(lost.calls.some((c) => c.includes("/proc/uptime")));
+      assert.ok(!lost.downloaded && !lost.deleted, lost.stdout);
+      assert.match(lost.stdout, /collect it with/);
+    });
+    // A fresh watch can read the ended unit and its complete log. A start during archive
+    // preparation still invalidates that snapshot and refuses DELETE after the transfer.
+    const restarted = launch({ progress: unfinished(other), fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_START_IN_DOWNLOAD: join(root, "download-start") }, create: true, detach: false, fast: true });
+    assert.notEqual(restarted.status, 0, restarted.stdout);
+    assert.match(restarted.stdout, /the round stopped before it finished; downloading what it has/);
+    assert.ok(restarted.downloaded && !restarted.deleted, restarted.stdout);
+    assert.match(restarted.stdout, /corten-bench-r1 on the droplet at 203\.0\.113\.9 could not be confirmed ended after the download/);
+    assert.match(restarted.stdout, /verify and retire that exact host separately/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
