@@ -277,7 +277,7 @@ const ownAnswer = {
 const parkedRefusals = new Set(["empty-leading-lines", "long-method-head", "short-method-head", "many-request-fields"]);
 
 /** Every case: switch-off first, then switch-on. @type {Record<string, Case>} */
-export const cases = {
+const historicalCases = {
   ...off,
   ...Object.fromEntries(OWN.map((name) => [`${name}-own`, {
     .../** @type {Case} */ (off[name]), ...ownAnswer[name], own: /** @type {const} */ (true),
@@ -307,6 +307,19 @@ export const cases = {
     request: offerRequests, body: "", type: "text/plain; charset=utf-8",
   },
 };
+
+/** Keep every reading slot, with the native request oracle and trace controls for each row. */
+const nativeCases = Object.fromEntries(Object.entries(historicalCases).map(([name, scenario]) => [
+  name, scenario.own ? scenario : historicalCases[`${name}-own`] ?? { ...scenario, own: /** @type {const} */ (true) },
+]));
+/** @param {boolean} native */
+export const casesFor = (native) => native ? nativeCases : historicalCases;
+export let cases = historicalCases;
+
+/** @param {boolean} native */
+export function selectConnection(native) {
+  cases = casesFor(native);
+}
 
 /** At pipeline depth, omit incompatible defaults but refuse an explicitly named incompatible case.
  * @param {string | undefined} list @param {number} depth */
@@ -471,7 +484,7 @@ export function recorded(name, bytes, expected = cases[name]) {
   if (expected?.turnover === "no-answer") return { bytes, why: checkAnswer(name, expected, bytes) };
   if (expected?.bodyReset) return { bytes, why: bytes.equals(Buffer.from(CONTINUE)) ? null : "not one exact 100 Continue before the reset" };
   if (expected?.turnover === "switch") {
-    const why = unexpected(name, bytes);
+    const why = unexpected(name, bytes, expected);
     return { why, bytes: why ? bytes : masked(bytes) };
   }
   const interim = expected?.discardUpload ? Buffer.from(CONTINUE) : undefined;

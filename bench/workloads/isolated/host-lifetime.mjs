@@ -436,13 +436,15 @@ export function captureBrowserParticipant(id, executables = new Map(), pending, 
   // A container's first process renames itself or execs its entrypoint just
   // after Docker reports it running. Only that identity churn on a container
   // Docker started within the continuity window is rechecked: the whole capture
-  // is taken again, with no new attempt after a fixed budget. Success must bind the same
-  // container start, PID and kernel start time; anything else stays a gap.
+  // is taken again. A closing name check can fail late in the first capture;
+  // budget that recheck from the failure, not the opening inspect. Never
+  // start outside the participant's one-second window or accept a different
+  // process. An earlier caller deadline still bounds the Docker reads.
   const began = performance.now();
-  let bound, failed;
+  let bound, failed, retryUntil;
   for (let attempts = 1; ; attempts++) {
     // The budget bounds when an attempt may start, so recheck it after each pause.
-    if (failed && performance.now() - began >= startupRetryMs) throw failed;
+    if (failed && performance.now() >= retryUntil) throw failed;
     // Bind identity before the executable transaction commits: a rejected
     // capture must pin no executable.
     const capture = () => {
@@ -458,10 +460,16 @@ export function captureBrowserParticipant(id, executables = new Map(), pending, 
       if (error instanceof ClosingDockerExit) return error.record;
       const churn = error && typeof error === "object" ? startupChurn.get(error) : undefined;
       if (bound && error && typeof error === "object") startupAttempts.set(error, attempts);
-      if (!churn || performance.now() - began >= startupRetryMs) throw error;
+      const failedAt = performance.now();
+      if (!churn || bound && failedAt >= retryUntil) throw error;
       if (bound) startupRecheck({ container: { state: { Running: true, Pid: churn.pid, StartedAt: churn.startedAt } },
         kernel: { stat: churn.stat } }, bound, attempts);
-      else if (!justStarted(churn.startedAt)) throw error;
+      else {
+        if (!justStarted(churn.startedAt)) throw error;
+        const retryBegan = churn.diagnostic.stage === "process-name-close" ? failedAt : began;
+        retryUntil = Math.min(retryBegan + startupRetryMs, began + maximumSampleGapMs);
+        if (failedAt >= retryUntil) throw error;
+      }
       bound ??= churn; failed = error;
       if (deadline !== undefined) checkBrowserSampleDeadline(deadline, performance.now() + 1);
       Atomics.wait(retryPause, 0, 0, 1);

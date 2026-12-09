@@ -47,8 +47,6 @@ dependencies = [
  "http-body",
  "httparse",
  "httpdate",
- "hyper",
- "hyper-util",
  "matchit",
  "memchr",
  "percent-encoding",
@@ -246,9 +244,7 @@ dependencies = [
  "h2",
  "http",
  "http-body",
- "httparse",
  "httpdate",
- "itoa",
  "pin-project-lite",
  "smallvec",
  "tokio",
@@ -266,7 +262,6 @@ dependencies = [
  "hyper",
  "pin-project-lite",
  "tokio",
- "tower-service",
 ]
 
 [[package]]
