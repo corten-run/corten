@@ -1,0 +1,1 @@
+- Idle HTTP connections no longer each retain their first 1 KiB answer buffer once their output is sent. [Connection handling](../docs/guide/app.md)

@@ -116,7 +116,8 @@
 //! client made it and no larger than a bound: the read buffer begins at [`FIRST`] bytes and
 //! grows when a read fills it, and one whose allocation may be more than [`KEPT_READ`] is given
 //! up when the connection waits with nothing unread; the buffer of answers begins at [`OUT_FIRST`]
-//! and one of more than [`OUT_KEPT`] is freed when the connection waits with nothing unsent.
+//! and, when nothing is left to send and the connection waits, one still at that size is offered
+//! to the thread's next writer and one of more than [`OUT_KEPT`] is freed.
 //! Beside them, the places of the last head's lines (32 bytes a line, and room for more than
 //! [`LINES_KEPT`] lines is freed there too) and the header map of the last answer, emptied, with
 //! the room that answer's headers made it take.
@@ -966,7 +967,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             self.indices = Vec::new();
         }
         let sent = self.out.is_empty() && self.large.is_none();
-        if sent && self.out.capacity() > OUT_KEPT {
+        if sent && self.out.capacity() == OUT_FIRST {
+            drop(std::mem::take(&mut self.out));
+        } else if sent && self.out.capacity() > OUT_KEPT {
             self.out.0 = Vec::new();
         }
         #[cfg(test)]
@@ -2394,6 +2397,26 @@ mod tests {
             tokio::time::advance(timeout + Duration::from_millis(1)).await;
             assert_eq!(conn.bound_wait(&mut cx, true).unwrap_err().kind(), io::ErrorKind::TimedOut);
         }
+    }
+
+    #[test]
+    fn a_waiting_connection_lends_only_a_flushed_starting_buffer() {
+        let mut conn = Conn::new(tokio::io::duplex(64).0, 64 * 1024, None, true);
+        conn.lend();
+        let allocation = conn.out.as_ptr();
+        conn.out.extend_from_slice(b"pending");
+        conn.rest();
+        assert_eq!(&conn.out[..], b"pending");
+        conn.out.clear();
+        conn.large = Some(Bytes::from_static(b"pending body"));
+        conn.rest();
+        assert_eq!(conn.out.as_ptr(), allocation);
+        conn.large = None;
+        conn.rest();
+        assert_eq!(conn.out.capacity(), 0);
+        let spare = SPARE_OUT.take();
+        assert_eq!(spare.as_ptr(), allocation);
+        assert!(spare.is_empty());
     }
 
     #[test]
