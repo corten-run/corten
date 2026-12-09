@@ -214,7 +214,7 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
       navigation: { via: "native-header-link", path: "/", at: 300 },
       after: { ...resourcesAtDOM, document: { path: "/" } },
       ...(hotwireHome ? { hotwireHomeResources: { ...resources, observer: dom.observer, document: { path: "/" } } }
-        : { svelteKitTerminalResources: { ...resources, observer: dom.observer } }), requests: home.requests };
+        : { svelteKitTerminalResources: { ...resources, observer: dom.observer, document: { path: "/" } } }), requests: home.requests };
   }
   add("unique-context-read-probe", 510, { realm: oldBinding.realm, uniqueId: oldBinding.uniqueId, finishedAt: 511, timeoutMs: 1000,
     outcome: "context-not-found", error: "Protocol error (Runtime.evaluate): uniqueContextId not found" });
@@ -364,6 +364,10 @@ test("a proved history route binds its item or Home icon without moving the wind
         : probe.evidence.nativeCleanup.svelteKitTerminalResources;
       sample.at = probe.terminal.receivedAt - 0.1;
       assert.notEqual(reconcileNativeNetwork(probe.evidence).outcome, "reconciled");
+      const wrongPath = input(architecture, home);
+      const cleanup = wrongPath.evidence.nativeCleanup;
+      (architecture === "hotwire" ? cleanup.hotwireHomeResources : cleanup.svelteKitTerminalResources).document.path = second;
+      assert.notEqual(reconcileNativeNetwork(wrongPath.evidence).outcome, "reconciled", `${architecture} terminal checkpoint names the outgoing document`);
     }
   }
 });

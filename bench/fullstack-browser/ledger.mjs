@@ -164,6 +164,7 @@ function bindSameDocumentReads(evidence, network) {
         && last.resources?.scope === before.scope && c.before?.scope === before.scope && c.before.realm === before.realm
         && c.after?.scope === doc.scope && c.after.realm === doc.realm && c.after.document?.path === "/"
         && before.scope !== doc.scope && terminal?.scope === doc.scope && terminal.realm === doc.realm && terminal.observer === doc.observer
+        && terminal.document?.path === "/"
         && ordered(before.identityObservation.finishedAt, c.before.at, c.navigation.at, request.dispatch.receivedAt,
           request.terminal.receivedAt, svelteKitHistory.receivedAt, c.after.at, terminal.at, doc.observedAt)
         && rows.length === 1 && final && !used.has(assigned.id) && data(final) && isDeepStrictEqual(final, assigned)
