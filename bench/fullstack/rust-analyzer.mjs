@@ -28,6 +28,7 @@
 // Each entry records the commit and whether the tree had changes, since the source is the
 // working tree's. Results merge into results/<round>/rust-analyzer.json.
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,7 +47,7 @@ const limit = 2 * minute;
 const experimental = process.env.RA_EXPERIMENTAL !== "off";
 // Every docker command ends well inside build.mjs's call limit (90 minutes), so a hang fails this
 // script's app, not the call.
-const docker = (/** @type {string[]} */ args, /** @type {string=} */ input, timeout = 10 * minute) => spawnSync("docker", args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout, input });
+const docker = (/** @type {string[]} */ args, /** @type {string=} */ input, timeout = 10 * minute) => spawnSync("docker", args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout, input, killSignal: "SIGKILL" });
 const must = (/** @type {string[]} */ args, /** @type {string=} */ input, timeout = 10 * minute) => {
   const r = docker(args, input, timeout);
   if (r.status !== 0) throw new Error(`docker ${args.slice(0, 3).join(" ")}: ${(r.stdout + r.stderr || r.error?.message || "").trim().slice(-3000)}`);
@@ -185,17 +186,20 @@ async function stop(/** @type {Server} */ server, /** @type {import("node:child_
 for (const name of apps) {
   const r = recipes[name];
   const ra = /** @type {NonNullable<typeof r.ra>} */ (r.ra);
-  const image = `bb-ra-${name}`;
-  const container = `bb-ra-${name}`;
+  const image = `bb-ra-${name}-${randomUUID()}`;
+  /** @type {string | null} */
+  let container = null;
+  let complete = false;
   /** @type {Record<string, any>} */
   const entry = { cores, memoryCap, hostCores, experimental, ...source, measuredAt: new Date().toISOString(), complete: false };
   out[name] = entry;
   const keep = (/** @type {string} */ key, /** @type {unknown} */ value) => { entry[key] = value; save(); return value; };
-  docker(["rm", "-f", container]);
   try {
     if (r.stage) must(["build", "-q", "--target", "tools", "-t", r.tools, join(repo, r.stage)], undefined, 20 * minute);
     must(["build", "-q", "-t", image, "-f", "-", join(repo, contextOf(name))], sourceDockerfile(name), 20 * minute);
-    must(["run", "-d", "--name", container, "--cpuset-cpus", cores, "--memory", String(memoryCap), image, "sleep", "infinity"]);
+    const id = must(["run", "-d", "--name", image, "--cpuset-cpus", cores, "--memory", String(memoryCap), image, "sleep", "infinity"]).trim();
+    if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Docker did not confirm the rust-analyzer container ID");
+    container = id;
     // Untimed: the dependencies' sources, and the server with the standard library's.
     must(["exec", container, "sh", "-c", `${r.deps} && rustup component add rust-analyzer rust-src`], undefined, 20 * minute);
     keep("version", must(["exec", container, "rust-analyzer", "--version"]).trim());
@@ -261,12 +265,18 @@ for (const name of apps) {
     const kb = [...hwm.matchAll(/VmHWM:\s+(\d+)/g)].reduce((sum, m) => sum + Number(m[1]), 0);
     keep("peakMiB", Math.round(kb / 1024));
     await stop(server, warm.child);
-    keep("complete", true);
+    complete = true;
   } catch (e) {
     keep("error", e instanceof Error ? e.message : String(e));
     console.log(`${name} failed: ${entry.error}`);
   } finally {
-    docker(["rm", "-f", container]);
-    docker(["rmi", "-f", image]);
+    if (container === null || docker(["rm", "-f", "-v", container]).status !== 0) {
+      console.error(`rust-analyzer Docker work unconfirmed: ${container ?? image}`);
+      process.exitCode = 1;
+    } else {
+      docker(["rmi", "-f", image]);
+      if (complete) keep("complete", true);
+    }
   }
+  if (process.exitCode) break;
 }

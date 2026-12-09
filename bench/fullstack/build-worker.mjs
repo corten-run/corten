@@ -454,11 +454,14 @@ function build(/** @type {string} */ name, /** @type {string} */ source, /** @ty
   // apps in BENCH_DOCKER_REBUILD_APPS (default the anchors, corten and axum-maud), and
   // rust-analyzer's latency for the Rust apps.
   // An app whose own build failed would fail these too.
-  if (!entry.failed && dockerRebuildApps.includes(name)) {
-    const result = spawnSync(process.execPath, [join(here, "docker-rebuild.mjs"), round, name, String(runs)], { stdio: "inherit" });
-    if (result.status !== 0 || result.error) throw new UnconfirmedBuildWork(`Docker rebuild custody unconfirmed for ${name}`);
+  if (!entry.failed) {
+    const diagnostic = (/** @type {string} */ label, /** @type {string} */ file, /** @type {string[]} */ extra = []) => {
+      const result = spawnSync(process.execPath, [join(here, file), round, name, ...extra], { stdio: "inherit" });
+      if (result.status !== 0 || result.error) throw new UnconfirmedBuildWork(`${label} custody unconfirmed for ${name}`);
+    };
+    if (dockerRebuildApps.includes(name)) diagnostic("Docker rebuild", "docker-rebuild.mjs", [String(runs)]);
+    if (r.ra) diagnostic("rust-analyzer", "rust-analyzer.mjs");
   }
-  if (!entry.failed && r.ra) spawnSync(process.execPath, [join(here, "rust-analyzer.mjs"), round, name], { stdio: "inherit" });
 }
 // Called only after the entry point has bound the loaded recipes to the held checkout.
 export function runBuild(/** @type {string} */ here, /** @type {Parameters<typeof readInputs>[0]} */ bound) {
@@ -485,6 +488,7 @@ export function runBuild(/** @type {string} */ here, /** @type {Parameters<typeo
     if (!(e instanceof UnconfirmedBuildWork)) throw e;
     console.error(e.message);
     process.exitCode = HALT_BUILD_EXIT;
+    return;
   } finally {
     try { if (scratch) rmSync(scratch, { recursive: true, force: true }); }
     catch (e) {

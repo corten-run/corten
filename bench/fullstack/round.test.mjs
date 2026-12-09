@@ -2378,6 +2378,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     const source = join(import.meta.dirname, "build.mjs");
     for (const file of [...importClosure(source),
       ...importClosure(join(import.meta.dirname, "docker-rebuild.mjs")),
+      ...importClosure(join(import.meta.dirname, "rust-analyzer.mjs")),
       join(import.meta.dirname, "apps/fastapi/Dockerfile"),
       join(import.meta.dirname, "apps/fastapi/templates/item.html"),
       join(import.meta.dirname, "apps/fastapi/.dockerignore"),
@@ -2433,7 +2434,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
           appendFileSync(process.env.BUILD_TRACE, "tar scratch: " + dirname(args.at(-1)) + "\\n");
           return { status: 2, stdout: "", stderr: "fixture extraction failure" };
         }
-        if (command === process.execPath && basename(args[0]) === "docker-rebuild.mjs") {
+        if (command === process.execPath && ["docker-rebuild.mjs", "rust-analyzer.mjs"].includes(basename(args[0]))) {
           return spawnSync(command, ["--experimental-test-module-mocks", "--import", process.env.BUILD_FAKE, ...args], options);
         }
         if (command !== "docker") return spawnSync(command, args, options);
@@ -2452,7 +2453,10 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
             (args[1] === "create" && process.env.BUILD_REBUILD_MODE === "rebuild-unacknowledged");
           return { status: refused ? 1 : 0, stdout: "", stderr: refused ? "fixture buildx failure" : "" };
         }
-        if (args[0] === "exec") return { status: 0, stdout: "usage_usec 1\\n", stderr: "" };
+        if (args[0] === "run") return { status: 0, stdout: "a".repeat(64) + "\\n", stderr: "" };
+        if (args[0] === "exec") return args[1].startsWith("buildx_buildkit_")
+          ? { status: 0, stdout: "usage_usec 1\\n", stderr: "" }
+          : { status: 1, stdout: "", stderr: "fixture rust-analyzer setup failure" };
         if (process.env.BUILD_SWITCH_TO && args[0] === "build" && args.some(arg => arg.startsWith("bb-express:src-"))) {
           const view = readFileSync(join(args.at(-1), "views/item.ejs"), "utf8");
           appendFileSync(process.env.BUILD_TRACE, "context from " + /fixture-context-[AB]/.exec(view)?.[0] + "\\n");

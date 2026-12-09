@@ -13,7 +13,7 @@ import { allApps } from "./apps.mjs";
 import { acceptBuild, offerBuild, ROUND_BUILD_ARG, ROUND_BUILD_TICKET, settleBuild, takeBuildCustody, withBuildCustody } from "./build-custody.mjs";
 import { buildWorkerFiles } from "./build-source.mjs";
 import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, copyFilter, crateCost, dockerfileOf, oomKills, compiledIn, ranARun, ranSteps, readStep, rebuildTimeoutMs, recipes, runChange, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
-import { JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, calls, compiledFirst, idleMinutes } from "./round.mjs";
+import { JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, buildStep, calls, compiledFirst, idleMinutes } from "./round.mjs";
 import { imageBuildTimeoutMs as catalogBuildTimeoutMs } from "../catalog/contract.mjs";
 import { imageBuildTimeoutMs as marketplaceBuildTimeoutMs } from "../marketplace/run-contract.mjs";
 import { nativeDeployment } from "../mixed-production/source-audit.mjs";
@@ -1419,13 +1419,14 @@ test("standalone build refuses a replaced checkout after loading its recipes", {
 
 test("standalone build steps consume the exact images emitted by their predecessors", {
   skip: process.platform === "win32" ? "the fake Docker command uses a POSIX executable shim" : false,
-}, () => {
+}, async () => {
   const root = mkdtempSync(join(tmpdir(), "corten-build-images-"));
   /** @type {string | undefined} */
   let held;
   try {
     copyBuildCLI(root);
     const fullstack = join(root, "bench/fullstack"), app = join(fullstack, "apps/gin");
+    cpSync(join(repo, "bench/fullstack/rust-analyzer.mjs"), join(fullstack, "rust-analyzer.mjs"));
     mkdirSync(app, { recursive: true });
     writeFileSync(join(app, "views.templ"), changeOf("gin").from);
     const rustApp = join(fullstack, "apps/axum-maud/src");
@@ -1476,6 +1477,9 @@ if (a[0] === "start" && process.env.STALL_MARKER) {
 } else if (a[0] === "start") console.log("BENCH ms 2\\nBENCH cpuUsec 100000\\nBENCH anonPeakBytes 1048576\\n   Compiling itempage v1.0");
 if (a[0] === "rm" && process.env.BAD_REMOVE) { console.error("removal refused"); process.exit(1); }
 if (a[0] === "container") console.log(512);
+if (a[0] === "run") console.log(process.env.BAD_RA_START ? "fixture no ID" : "a".repeat(64));
+if (a[0] === "exec") { console.error("fixture rust-analyzer setup failed"); process.exit(1); }
+if (a[0] === "rm" && process.env.BAD_RA_REMOVE && /^(?:bb-ra-|a{64}$)/.test(a.at(-1))) process.exit(1);
 `, { mode: 0o700 });
     const env = { ...process.env, PATH: `${root}:${dirname(process.execPath)}:${process.env.PATH}`,
       BUILD_TEST_TRACE: trace, BAD_BUILD: "", BENCH_TIER: "defaults", BENCH_EDGE: "", BENCH_APPS: "corten",
@@ -1497,7 +1501,7 @@ if (a[0] === "container") console.log(512);
       assert.equal(child.status, status, child.stderr);
       const calls = readFileSync(trace, "utf8").trim().split("\n").map((line) => JSON.parse(line));
       const rows = JSON.parse(readFileSync(join(fullstack, "results", round, "build.json"), "utf8"));
-      return { calls, row: rows[appName.split(",")[0]], rows, output: child.stdout };
+      return { calls, row: rows[appName.split(",")[0]], rows, output: child.stdout, status: child.status };
     };
     const existing = join(fullstack, "results", "existing");
     mkdirSync(existing, { recursive: true });
@@ -1589,6 +1593,39 @@ if (a[0] === "container") console.log(512);
     const imageMarker = join(fullstack, "results", "lost-image-build", PENDING_DIRECT_BUILD);
     assert.match(readFileSync(imageMarker, "utf8"), /^direct-build\/v1 [0-9a-f-]{36}\n$/);
     unlinkSync(imageMarker);
+    const ragged = join(fullstack, "results/ragged");
+    mkdirSync(ragged);
+    writeFileSync(join(ragged, "build.json"), JSON.stringify({ previous: { inputs: row.inputs, complete: true } }));
+    const stopped = run("ragged", { ...env, LOST_IMAGE_BUILD: "1" }, "gin,axum-maud", 4);
+    const raggedMarker = join(ragged, PENDING_DIRECT_BUILD);
+    assert.ok(existsSync(raggedMarker));
+    assert.deepEqual(Object.keys(stopped.rows), ["previous", "gin"]);
+    let callsAfter = 0;
+    await assert.rejects(buildStep([["build", 1, "build.mjs", "ragged", "gin"], ["build", 1, "build.mjs", "ragged", "axum-maud"]], [], {
+      minutes: () => 0, progress: () => {}, skip: () => {},
+      call: async () => { callsAfter += 1; return { code: stopped.status, stopped: null }; },
+      reset: () => assert.fail("do not reset following unconfirmed Docker work"),
+    }), /stopped on unresolved custody/);
+    assert.equal(callsAfter, 1);
+    unlinkSync(raggedMarker); // Synthetic lost image build.
+    for (const [kind, refused] of /** @type {const} */ ([["removed", false], ["not-removed", true], ["unbound", true]])) {
+      const round = `ra-cleanup-${kind}`;
+      const diagnostic = run(round, { ...env, BAD_RA_REMOVE: kind === "not-removed" ? "1" : "", BAD_RA_START: kind === "unbound" ? "1" : "" },
+        "axum-maud,gin", refused ? 4 : 0);
+      assert.equal(diagnostic.row.complete, true, "diagnostic failure cannot discard the measured build");
+      assert.equal(Object.hasOwn(diagnostic.rows, "gin"), !refused);
+      const started = diagnostic.calls.findIndex(([verb]) => verb === "run");
+      assert.ok(started >= 0, "exercise the actual diagnostic's start");
+      if (kind === "unbound") assert.equal(diagnostic.calls.length, started + 1, "do not guess a container target");
+      else assert.deepEqual(diagnostic.calls.slice(started + 1, started + 3).map(a => [a[0], a[0] === "rm" ? a.at(-1) : a[1]]),
+        [["exec", "a".repeat(64)], ["rm", "a".repeat(64)]]);
+      const raMarker = join(fullstack, "results", round, PENDING_DIRECT_BUILD);
+      assert.equal(existsSync(raMarker), refused);
+      if (kind === "not-removed") {
+        assert.equal(diagnostic.calls.at(-1)?.[0], "rm", "do not delete images or start another build");
+      }
+      if (refused) unlinkSync(raMarker); // Synthetic rust-analyzer container.
+    }
     for (const failsFirst of [false, true]) {
       const pending = run(`cleanup-${failsFirst}`, { ...env, BAD_REMOVE: "1", BAD_START: failsFirst ? "1" : "" }, "gin,axum-maud", 4);
       assert.deepEqual(Object.keys(pending.rows), ["gin"], "no later app starts after cleanup is unconfirmed");

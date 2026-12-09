@@ -1977,7 +1977,8 @@ three runs:
     language-server probes retain their own inputs. A failed Docker rebuild with confirmed
     builder removal leaves the saved app build intact. If builder creation or removal
     is unconfirmed, stop the round and keep the builder name and scratch directory for
-    reconciliation on the original host.
+    reconciliation on the original host. Likewise, an unconfirmed rust-analyzer build, start,
+    or container removal stops later work without discarding the app's saved build result.
     A checkout must have no tracked edits. `build.mjs` uses Git and
     `tar` to stage its Docker contexts from the named commit before measuring anything. Local
     untracked files, Git attributes outside the commit, and inherited tar options cannot change
