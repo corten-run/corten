@@ -297,7 +297,7 @@ the server what came with its head. The connection has no body-read timeout of i
 body is bounded by the
 request deadline and any limits the reader sets, but a background task that keeps the body
 unread after the answer can keep the connection open without a body-read deadline. When the
-app drops the reader of a body the connection has not read in full, Corten's own connection
+app drops the reader of a body the connection has not read to its end, Corten's own connection
 keeps the connection only if, checking without waiting, it finds the end within two pieces
 and 24 KiB. The last socket read or decoder step can go past this reuse threshold (item 5
 below). If the connection is not kept, it stops parsing the body; any read while the
@@ -341,7 +341,7 @@ limits and [host checks](#host-names) apply. The details are:
 4. An answer whose body fails before any of it had to be sent is not sent at all; preceding
    answers are sent and the connection closes. If the head and some of the body already went
    out, the answer is cut short.
-5. A body a handler dropped before the connection read it in full keeps the connection only if
+5. A body a handler dropped before the connection read it to its end keeps the connection only if
    the connection, checking without waiting, finds its end within two pieces and 24 KiB; 24 KiB
    is a threshold, not a cap on what the last socket read brings or the last decoder step
    consumes. Otherwise it closes behind the answer instead of parsing a new head (a read error
@@ -413,7 +413,7 @@ limits and [host checks](#host-names) apply. The details are:
    the answer. The server does not treat the LF as part of a trailer.
 10. The connection reads a body when the handler asks; the chunk boundaries the app reads
     need not match the boundaries a client wrote.
-11. When the handler drops a body it held unread and the connection had not read it in full,
+11. When the handler drops a body it held unread and the connection had not read it to its end,
     the connection can be kept only if its reuse check (item 5) finds the body's end.
 12. An unused switch offer does not take the socket. The connection still flushes a refusal
     of a later request. A refused CONNECT closes before reading a later head.
@@ -3104,12 +3104,12 @@ A request's `Connection: upgrade, close` can still switch: `close` ends HTTP per
 not the upgraded stream. Corten does not echo `close` into the 101 (RFC 9112, 9.6).
 
 If the handler read the body to its end, the connection had already read it to its end, or the
-dropped-body reuse check proves its end, the first byte the stream reads is the first byte
-after that body. If the body cannot be proved complete, the connection replaces the 101 with
-an empty 400 and closes (a read error while it checks ends the connection with neither). It
-also does so when the framing indicates content and `Expect: 100-continue` was not answered by
-ordinary body demand: RFC 9110, 7.8 requires the 100 before a 101. No late 100 is sent for a
-switch.
+dropped-body reuse check proves its end within its limits (item 5), the first byte the stream
+reads is the first byte after that body. If the body cannot be proved complete, the connection
+replaces the 101 with an empty 400 and closes (a read error while it checks ends the
+connection with neither). It also does so when the framing indicates content and
+`Expect: 100-continue` was not answered by ordinary body demand: RFC 9110, 7.8 requires the
+100 before a 101. No late 100 is sent for a switch.
 These 400s are for a switch that is otherwise valid: a 101 that does not carry this request's
 `Switch` is the 500 whatever the request's body or `Expect`. Without content framing, or with `Content-Length: 0`, the switch proceeds without a 100 (RFC 9110, 10.1.1). Replacement responses are private and not cacheable.
 
