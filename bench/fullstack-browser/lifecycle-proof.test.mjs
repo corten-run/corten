@@ -721,7 +721,7 @@ test("real no-JS document replacement proves only platform retirement and journa
       const audit = new ResourceAudit(page, cdp, false, journal), base = `http://127.0.0.1:${server.address().port}`;
       // Keep the real fixture body incomplete until the journal has seen its request's actual
       // ExtraInfo. Chromium can deliver that event on either side of the dispatch event.
-      const navigate = async (path) => {
+      const navigate = async (label, path) => {
         const gate = { ...Promise.withResolvers(), served: 0 };
         const terminal = Promise.withResolvers();
         const seen = new Set();
@@ -743,7 +743,8 @@ test("real no-JS document replacement proves only platform retirement and journa
         const timer = setTimeout(() => { gate.resolve(false); terminal.resolve(false); }, 8000);
         try {
           const [observed, completed] = await Promise.all([gate.promise, terminal.promise, page.goto(base + path, { timeout: 10000 })]);
-          assert.ok(observed && completed && gate.served === 1, "Wasm fixture did not complete with one matched pre-terminal ExtraInfo");
+          assert.deepEqual({ dispatch: id !== undefined, extraInfo: observed, finished: completed, served: gate.served },
+            { dispatch: true, extraInfo: true, finished: true, served: 1 }, `Wasm fixture request did not complete in ${label}`);
         } finally {
           clearTimeout(timer); gate.resolve(false); terminal.resolve(false); wasmGate = undefined;
           cdp.off("Network.requestWillBeSent", dispatch);
@@ -756,8 +757,8 @@ test("real no-JS document replacement proves only platform retirement and journa
         await journal.recordDocument({ observer: randomUUID(), scope: resources.scope, url: { path: new URL(page.url()).pathname }, native: await page.evaluate(nativeDOM) }, resources);
         return resources;
       };
-      await navigate("/r1"); const before = await observe(), retiredAt = performance.now();
-      await navigate("/after"); await observe();
+      await navigate("first navigation", "/r1"); const before = await observe(), retiredAt = performance.now();
+      await navigate("second navigation", "/after"); await observe();
       await journal.finishObservation({ observationMs: 25, realms: [before.realm] });
       const snapshot = journal.snapshot(), options = { realm: before.realm, retiredAt, observationMs: 25 }, original = JSON.stringify(snapshot);
       for (const doc of snapshot.documents) {
