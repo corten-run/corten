@@ -2943,8 +2943,10 @@ node bench/fullstack/paired-reload.mjs 18483 18484 4
 
 Chromium keeps a separate context per app, blocks service workers and off-origin HTTP requests,
 and disables the HTTP cache through request interception. Local dev SSE and WebSocket are
-allowed. The saved samples include the write, native development rebuild/update, and Playwright
-visibility polling through acquisition of the matching document element. They do not use the
+allowed. The saved samples include the write, native development rebuild/update, and Chromium
+polling through acquisition of the document with the edited heading. The timed poll requires the
+same nonzero text geometry and nontransparent heading as the untimed fixture check. It does not
+read the shelf. These samples do not use the
 earlier visibility-wait-only endpoint, and are not first-paint timestamps, production timings, or measurements of
 equal build work. Each heading observation, including the warm-up, retains the document that
 matched the home `h1` inside `main`. Immediately after the clock stops, before any app-specific readiness wait,

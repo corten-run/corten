@@ -623,12 +623,11 @@ const fakePage = (waitFor) => ({
   getByRole: () => ({ and() { return this; } }),
   locator: () => ({ filter: () => ({
     waitFor,
-    and() { return this; },
-    async elementHandle() {
-      await waitFor();
-      return { async dispose() {} };
-    },
   }) }),
+  async waitForFunction() {
+    await waitFor();
+    return { asElement() { return { async dispose() {} }; } };
+  },
   url: () => "http://127.0.0.1",
 });
 
@@ -685,11 +684,43 @@ test("the matched shelf does not confirm an edited heading outside main", { time
   });
 });
 
+test("a paired save does not time a transparent heading that only appears at confirmation", { timeout: 15_000 }, async () => {
+  await withShelfPage(async (page) => {
+    await page.setContent(`<main><h1>Old</h1><a href="/items/item_5"><strong>Card Name 5</strong></a></main>
+      <script>addEventListener("message", () => {
+        const heading = document.querySelector("h1");
+        heading.style.opacity = "0";
+        heading.textContent = "New";
+      });</script>`);
+    let confirmations = 0;
+    const input = {
+      getByRole: page.getByRole.bind(page), locator: page.locator.bind(page), url: page.url.bind(page),
+      waitForFunction: page.waitForFunction.bind(page),
+      async evaluate(read, args) {
+        confirmations += 1;
+        await page.locator("h1").evaluate((h) => { h.style.opacity = "1"; });
+        return page.evaluate(read, args);
+      },
+    };
+    let posted;
+    await assert.rejects(observePairedSave(input, {
+      app: "control", home: fixtureHome, shelf: [{ href: "/items/item_5", title: "Card Name 5" }],
+      before: "Old", after: "New", timeoutMs: 750,
+      save() { posted = page.evaluate(() => postMessage("save", location.origin)); },
+    }), /heading before the deadline/);
+    await posted;
+    assert.equal(confirmations, 0);
+    assert.equal(await page.locator("h1").textContent(), "New");
+    assert.equal(await page.locator("h1").isVisible(), true, "Playwright alone accepts the transparent box");
+  });
+});
+
 test("a paired save refuses a heading hidden inside its visible box after timing", { timeout: 15_000 }, async () => {
   await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
     await page.setContent('<main><h1 style="min-height:2em">Old</h1><a href="/items/item_5"><strong>Card Name 5</strong></a></main>');
     const input = {
       getByRole: page.getByRole.bind(page), locator: page.locator.bind(page), url: page.url.bind(page),
+      waitForFunction: page.waitForFunction.bind(page),
       async evaluate(read, edit) {
         await page.getByRole("heading", { name: "New", exact: true }).waitFor({ state: "visible", timeout: 5000 });
         await page.locator("h1").evaluate((h) => {
@@ -721,6 +752,7 @@ test("a paired save refuses a matching shelf reached by navigation after timing"
     await page.goto(home);
     const input = {
       getByRole: page.getByRole.bind(page), locator: page.locator.bind(page), url: page.url.bind(page),
+      waitForFunction: page.waitForFunction.bind(page),
       async evaluate(read, edit) {
         assert.equal(page.url(), home);
         await page.goto(other);
@@ -747,6 +779,7 @@ test("a paired save refuses a matching shelf in a replacement at the same URL", 
     await page.goto(home);
     const input = {
       getByRole: page.getByRole.bind(page), locator: page.locator.bind(page), url: page.url.bind(page),
+      waitForFunction: page.waitForFunction.bind(page),
       async evaluate(read, edit) {
         await page.reload();
         assert.equal(page.url(), home);
@@ -1074,6 +1107,7 @@ test("a save must change the visible heading in the existing tab", { timeout: 30
     before = "First save";
     const input = {
       getByRole: page.getByRole.bind(page), locator: page.locator.bind(page), url: page.url.bind(page),
+      waitForFunction: page.waitForFunction.bind(page),
       async evaluate(read, args) {
         const first = stream.beforeSave();
         await page.reload();
