@@ -167,7 +167,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     markerLock.own();
     assert.ok(regular(statePath, 1024 * 1024).equals(markerStateBytes), "marker recovery state changed; preserve custody");
   };
-  const writeState = (value, replace = renameSync, kind = value.control?.monitor?.phase === "invalid" ? "revoked" : undefined, beforeArchiveReceipt) => {
+  const writeState = (value, replace = renameSync, kind = value.control?.monitor?.phase === "invalid" ? "revoked" : undefined, beforeArchiveReceipt, retirementFence) => {
     controllerState(value, options.round);
     // An interrupted ordinary save can leave its exclusive staging file behind.
     // Never consume it or let it prevent a failure-only write under retained custody.
@@ -176,23 +176,41 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     if (!pinnedRetirement) {
       requireSealedState();
       requireMarkerState();
-      const publish = () => {
+      const publish = (guard = () => {}) => {
         const authored = markerStateBytes && Buffer.from(bytes);
         if (authored) assert.ok(regular(staging, authored.length).equals(authored), "marker recovery state stage changed; preserve custody");
         requireMarkerState();
+        guard();
         replace(staging, statePath); syncDirectory(local);
         if (authored) markerStateBytes = authored;
       };
-      if (beforeArchiveReceipt) {
+      if (beforeArchiveReceipt || retirementFence) {
+        const changed = retirementFence ? "retirement state stage changed; preserve custody" : "archive transfer receipt stage changed; preserve custody";
         const fd = openSync(staging, "wx", 0o600);
         try {
           writeFileSync(fd, bytes); fsyncSync(fd); syncDirectory(local);
           const staged = handoffStateSnapshot(staging);
           assert.ok(sameStateVersion(staged.stat, fstatSync(fd, { bigint: true })) && staged.bytes.equals(Buffer.from(bytes)),
-            "archive transfer receipt stage changed; preserve custody");
-          requireSealedState(); beforeArchiveReceipt();
-          assert.ok(sameStateVersion(staged.stat, lstatSync(staging, { bigint: true })), "archive transfer receipt stage changed; preserve custody");
-          publish();
+            changed);
+          const unchanged = () => {
+            const current = lstatSync(staging, { bigint: true, throwIfNoEntry: false });
+            return current?.isFile() && sameStateVersion(staged.stat, current);
+          };
+          requireSealedState();
+          if (retirementFence) {
+            publish(() => {
+              try { retirementFence(); }
+              catch (error) {
+                if (unchanged()) unlinkSync(staging);
+                throw error;
+              }
+              assert.ok(unchanged(), changed);
+            });
+          } else {
+            beforeArchiveReceipt();
+            assert.ok(unchanged(), changed);
+            publish();
+          }
         } finally { closeSync(fd); }
       } else { durable(staging, bytes); requireSealedState(); publish(); }
       if (sealedStateBytes) sealedStateBytes = Buffer.from(bytes);
@@ -1200,10 +1218,8 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
   };
   const saveRetirementState = (kind, fence) => {
     check();
-    writeState(state, (stage, target) => {
-      try { fence(); } catch (error) { unlinkSync(stage); throw error; }
-      renameSync(stage, target);
-    }, kind);
+    assert.ok(!pinnedRetirement, "grouped handoff state has its own publication fence");
+    writeState(state, renameSync, kind, undefined, fence);
   };
   const finishRetirementAbsence = async (original) => {
     const held = retirementLock();
@@ -1372,7 +1388,8 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     };
     // A state save writes and syncs its stage before the rename that replaces state.json, so
     // custody is checked again between the two: a change made while the stage was written
-    // refuses before the rename, and the stage this call created is removed unread.
+    // refuses before the rename, removing only the stage if its identity and bytes
+    // still match what this call wrote.
     const saveState = (kind) => saveRetirementState(kind, requireCustody);
     // The provider read awaits, so custody is checked again after it and before each
     // publication below: a lock or reservation changed during the read refuses with
