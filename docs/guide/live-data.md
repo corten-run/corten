@@ -453,6 +453,12 @@ deserialized so it can check older patch values before admitting them to replay.
 feed loads rows successfully but refuses the retained patch batch, clients needing that history
 load a new snapshot instead.
 
+After upgrading from a version that could send mismatched ids, refresh any client known to have
+received a bad patch. Its cursor can match a fresh snapshot even though its rows differ, so just
+reconnecting the stream does not repair it. Reload the page for browser clients using
+`subscribe()`. For clients that manage their own replica, discard its rows and cursor, fetch the
+feed's snapshot, and start the live stream from that snapshot's cursor.
+
 The row type goes from the feed to the script, checked at each step. `Feed<Stock>` answers
 `FeedResponse<Stock>`; the route says `rows = Stock`, and a handler that answers with other rows
 (or a feed's route that names none) does not compile. The markup passes the route,

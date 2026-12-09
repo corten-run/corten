@@ -184,7 +184,7 @@ impl<S: Source> Hub<S> {
                     instance = %instance,
                     feed = %log_key,
                     error = %e,
-                    "no replay log from the outbox: clients moving to this instance resync"
+                    "no replay log from the outbox: clients needing that history resync"
                 );
             }
             (feed, replaced)
@@ -624,6 +624,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_rejected_split_id_tail_reloads_postgres_without_a_later_message() {
+        async fn first_chunk(response: corten::feed::FeedResponse<Item>) -> String {
+            let mut stream = corten::http::Body::new(response.into_body()).into_data_stream();
+            let bytes = tokio::time::timeout(std::time::Duration::from_secs(5), futures_util::StreamExt::next(&mut stream))
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            std::str::from_utf8(&bytes).unwrap().to_owned()
+        }
+
         let Ok(db) = std::env::var("CORTEN_TEST_DATABASE_URL") else {
             return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL");
         };
@@ -654,15 +664,30 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), done.wait_for(|loaded| *loaded)).await.unwrap().unwrap();
         assert_eq!(feed.seq(), committed);
         assert!(feed.read(|rows| rows.len() == 1 && rows.get("a").is_some_and(|row| row.n == 7)));
-        let cursor = corten::feed::Cursor::new(feed.generation(), 0);
-        let response = feed.live(corten::feed::Since(Some(cursor)));
-        let mut stream = corten::http::Body::new(response.into_body()).into_data_stream();
-        let bytes = tokio::time::timeout(std::time::Duration::from_secs(5), futures_util::StreamExt::next(&mut stream))
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let text = std::str::from_utf8(&bytes).unwrap();
+        let before = corten::feed::Cursor::new(feed.generation(), 0);
+        let text = first_chunk(feed.live(corten::feed::Since(Some(before)))).await;
         assert!(text.contains("event: sync") && !text.contains("event: patch"), "{text}");
+
+        // A client already at the old patch's cursor is indistinguishable from one that
+        // loaded a snapshot at that sequence. Reconnecting alone does not reload its rows.
+        let cursor = corten::feed::Cursor::new(feed.generation(), committed);
+        let text = first_chunk(feed.live(corten::feed::Since(Some(cursor.clone())))).await;
+        assert_eq!(text, "retry: 1000\n\n");
+
+        // Discarding the client copy and fetching a fresh snapshot yields only the trusted
+        // Postgres rows, at the same cursor. That replacement can resume the corrected log.
+        let snapshot: serde_json::Value = serde_json::from_str(&first_chunk(feed.snapshot()).await).unwrap();
+        assert_eq!(snapshot, serde_json::json!({ "epoch": &cursor.epoch, "seq": cursor.seq, "rows": [{ "id": "a", "n": 7 }] }));
+        let next = set(&pool, &key, 8, None).await.seq.unwrap();
+        let patch: String = sqlx::query_scalar("SELECT body FROM corten_outbox WHERE feed = $1 AND seq = $2")
+            .bind(&key)
+            .bind(i64::try_from(next).unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        hub.on_message(&key, Message { generation: cursor.epoch.clone(), update: Update::Patch(patch.clone()) });
+        let text = first_chunk(feed.live(corten::feed::Since(Some(cursor)))).await;
+        assert!(text.contains(&format!("event: patch\nid: {}-{next}\ndata: {patch}\n\n", feed.generation())), "{text}");
+        assert!(!text.contains("event: sync") && !text.contains("\"id\":\"old\""), "{text}");
     }
 }
