@@ -857,6 +857,26 @@ receipt and custody before a successor can allocate, using the complete account
 census to refuse the old ID, original name, or run tag. The receipt authorizes
 no SSH, delete, or publication; a retry needs a higher round and a new commit.
 
+The same v1 receipt can account for an already removed monitored host that
+stopped after workspace setup but before the first upload. Use the same
+`externalFailedHostBinding` helper while dispatch is stopped. Independently
+review the original stopped controller tree, a fresh, launch-key-pinned unused
+host observation before removal, and exact-ID 404 plus complete same-account
+inventory after removal. Bind that review in `operatorProofSha256` and keep its
+evidence outside Git and the reservation. There is no native archive to review
+in this case: refuse any evidence of an upload, start, queued work, or result.
+
+The reader accepts only a bound `preparing` attempt with a pending unregistered
+monitor and exactly two successful bootstrap SSH ledger entries: the no-op and
+the exact launch workspace command. It requires the original settled detach
+receipt with `controller-launch` and `account-request`/`request-error`. The child
+contains only `state.json`, `known_hosts`, and the staged `job.sh`, with no
+attempt or child locks; issuance also refuses a held shared lock. The receipt
+binds the exact launch, manifest, reservation, detach receipt, key, and staged
+job bytes. Later admission rechecks those bindings and the same-account census
+without opening archives. It neither retires nor qualifies the saved attempt,
+resumes its launch, nor sends a DELETE.
+
 If the workstation died after a supervised JSON API or Mixed Production audit
 delivery, it may have left the monitor `live` without writing close markers.
 Use `benchmark-external-failed-host/v2` only after independent review confirms
