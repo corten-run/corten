@@ -1309,10 +1309,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// Check for the end of a dropped body without waiting. Keep the connection only if the
     /// body ends within the piece budget and [`PASSED`] bytes. A read or decoder step can
     /// go past that threshold. Otherwise it marks the connection to end with this request's
-    /// answer (`ends`) and, unless the first piece was found wrong or cut short (below), that
-    /// answer to give up keep-alive if its head is not written yet (`unkept`); a read error is
-    /// returned instead. The remaining bytes are no longer parsed. Any
-    /// later reads on Corten's connection go through a separate discard path.
+    /// answer (`ends`), and that answer to give up keep-alive (`unkept`) except as the
+    /// paragraphs below say; a transport read error is returned. The remaining bytes are no
+    /// longer parsed. Any later reads on Corten's connection go through a separate discard path.
     ///
     /// A piece is what had arrived of the body, to the body's end or its chunk's; the line that
     /// ends a chunked body, with its trailers, is a piece of its own. Where a read of this
@@ -1654,7 +1653,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     }
 
     /// At the final response, after middleware. A transition is possible only at a proved
-    /// request boundary; a dropped body goes through the reuse check ([`Conn::pass`]).
+    /// request boundary; a dropped body's end can be proved only by the reuse check
+    /// ([`Conn::pass`]).
     #[cold]
     fn final_switch(&mut self, cx: &mut Context<'_>, answer: &mut http::Response<Answered>, asked: &mut Asked) -> io::Result<()> {
         let status = answer.status();

@@ -297,9 +297,9 @@ the server what came with its head. The connection has no body-read timeout of i
 body is bounded by the
 request deadline and any limits the reader sets, but a background task that keeps the body
 unread after the answer can keep the connection open without a body-read deadline. When the
-app drops the reader of an unfinished body, Corten's own connection checks for its end
-without waiting. It keeps the connection only if it finds the end within two pieces and
-24 KiB. The last socket read or decoder step can go past this reuse threshold (item 5
+app drops the reader of a body the connection has not read in full, Corten's own connection
+keeps the connection only if, checking without waiting, it finds the end within two pieces
+and 24 KiB. The last socket read or decoder step can go past this reuse threshold (item 5
 below). If the connection is not kept, it stops parsing the body; any read while the
 answer waits is a separate drain (item 8 below).
 
@@ -341,12 +341,10 @@ limits and [host checks](#host-names) apply. The details are:
 4. An answer whose body fails before any of it had to be sent is not sent at all; preceding
    answers are sent and the connection closes. If the head and some of the body already went
    out, the answer is cut short.
-5. After a handler drops a body the connection has not already read in full, the connection
-   checks for its end without waiting. (A body of a stated length that came whole with its
-   head, with no `Expect` and no switch offer, was read in full.)
-   It keeps the connection only if it finds the end within two pieces and 24 KiB; 24 KiB is a
-   threshold, not a cap on what the last socket read brings or the last decoder step consumes.
-   Otherwise it closes behind the answer instead of parsing a new head.
+5. A body a handler dropped before the connection read it in full keeps the connection only if
+   the connection, checking without waiting, finds its end within two pieces and 24 KiB; 24 KiB
+   is a threshold, not a cap on what the last socket read brings or the last decoder step
+   consumes. Otherwise it closes behind the answer instead of parsing a new head.
 6. Pipelining clients that read nothing can hold socket buffer space. Limit how many
    connections can hold it with `max_connections` and how long stalled writes can wait with
    `send_timeout`. [Choice 78](../design.md#choice-own-http1) records the flood measurement.
@@ -3104,8 +3102,9 @@ before handing over the socket.
 A request's `Connection: upgrade, close` can still switch: `close` ends HTTP persistence,
 not the upgraded stream. Corten does not echo `close` into the 101 (RFC 9112, 9.6).
 
-If the handler read the body to its end, or the dropped-body reuse check proves its end, the
-first byte the stream reads is the first byte after that body. If the body cannot be proved
+If the handler read the body to its end, the connection had already read it in full, or the
+dropped-body reuse check proves its end, the first byte the stream reads is the first byte
+after that body. If the body cannot be proved
 complete, the connection replaces the 101 with an empty 400 and closes. It also does so
 when the framing indicates content and `Expect: 100-continue` was not answered by ordinary
 body demand: RFC 9110, 7.8 requires the 100 before a 101. No late 100 is sent for a switch.
