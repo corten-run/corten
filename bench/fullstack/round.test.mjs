@@ -969,6 +969,8 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       // answer, as from a droplet that stopped answering; other calls go through.
       'case "$last" in */proc/uptime*) if [ -n "$FAKE_DROP_WATCH" ]; then if [ -n "$FAKE_PEER_WATCH" ]; then ln -s "$FAKE_PEER_WATCH" "$FAKE_REMOTE/lock/launch.lock" 2>/dev/null || :; fi; echo "ssh: connect to host 203.0.113.9 port 22: Connection timed out" >&2; exit 255; fi ;; esac',
       'script=$(printf "%s" "$script" | sed "s#/proc/uptime#$FAKE_REMOTE/uptime#g")',
+      'case "$last" in *"--- corten-bench standalone resume ---"*) [ -z "$FAKE_BOUNDARY_REFUSAL" ] || exit "$FAKE_BOUNDARY_REFUSAL" ;; esac',
+      'if [ -n "$FAKE_PARTIAL_LOG" ]; then script="$(printf "%s\\n%s" \'cat() { case "$1" in */results-r1.log) head -n 1 "$@"; return 1 ;; esac; command cat "$@"; }; export -f cat\' "$script")"; fi',
       'if [ -f "$FAKE_REMOTE/progress-read-error" ]; then script="$(printf "%s\\n%s" \'tail() { command tail "$@"; return 1; }; export -f tail\' "$script")"; fi',
       'if [ -f "$FAKE_REMOTE/progress-lookup-error" ]; then script="$(printf "%s\\n%s" \'find() { if [ "$1" = -H ]; then return 1; fi; command find "$@"; }; export -f find\' "$script")"; fi',
       // FAKE_START_IN_DOWNLOAD: a download's archive step makes that file, as a start of the unit
@@ -1901,6 +1903,29 @@ syncBuiltinESMExports();`;
     assert.match(keptMarker.stdout, /succeeded, but whether the unit was then active could not be confirmed/);
     assert.ok(!keptMarker.downloaded, "a watch that read the unit active downloaded results");
     assert.ok(!keptMarker.deleted, "a watch that read the unit active deleted the droplet");
+    await t.test("a failed existing-host resume before the boundary retains custody", () => {
+      const failures = /** @type {Record<string, string>[]} */ ([{ FAKE_BOUNDARY_REFUSAL: "4" }, { FAKE_BOUNDARY_REFUSAL: "75" }, { FAKE_DOCKER_RC: "1" }]);
+      for (const fake of failures) {
+        const resumed = launch({ progress: unfinished(other), log: done, extra: ["--from", "count"], fast: true, fake });
+        assert.notEqual(resumed.status, 0);
+        assert.ok(!resumed.started && !resumed.downloaded && !resumed.deleted);
+        assert.equal(readFileSync(remoteLog, "utf8"), done, JSON.stringify(fake));
+        const reservation = target();
+        assert.ok(reservation, `the existing resume reservation was released: ${JSON.stringify(fake)}`);
+        assert.doesNotMatch(resumed.stdout, /collect it with/);
+        const collected = launch({ held: reservation, log: done, collect: true, fast: true });
+        assert.ok(!collected.downloaded && !collected.deleted);
+        assert.equal(target(), reservation);
+      }
+    });
+    await t.test("a partial old log cannot classify the current resume as finished", () => {
+      const previous = `${done}\n--- corten-bench standalone resume ---\n`;
+      const collected = launch({ collect: true, log: previous, fast: true, fake: { FAKE_PARTIAL_LOG: "1" } });
+      assert.equal(collected.status, 3, collected.stdout + collected.stderr);
+      assert.match(collected.stdout, /could not read the complete log/);
+      assert.doesNotMatch(collected.stdout, /downloading/);
+      assert.ok(!collected.downloaded && !collected.deleted);
+    });
     // The unit exited without printing a new completion. Retain the old log,
     // but a marker from that log is not a finish for this start.
     const oldLog = `${done}\n--- corten-bench standalone resume ---\n${done}`;
