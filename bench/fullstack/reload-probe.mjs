@@ -289,14 +289,14 @@ export async function watchDevStream(page, url, timeoutMs) {
  * @param {import('@playwright/test').Page} page
  * @param {{before: string, after: string, save: () => void, timeoutMs: number, stream?: ReturnType<typeof watchDevStream>}} edit
  * @param {() => number} now
- * @param {{headingSelector?: string, observe?: typeof waitVisible, confirm?: () => Promise<void>}} hooks
+ * @param {{headingSelector?: string, preflight?: typeof waitVisible, observe?: typeof waitVisible, confirm?: () => Promise<void>}} hooks
  */
 export async function observeSave(page, { before, after, save, timeoutMs, stream }, now = () => performance.now(),
-    { headingSelector, observe = waitVisible, confirm } = {}) {
+    { headingSelector, preflight = waitVisible, observe = waitVisible, confirm } = {}) {
   if (!before || !after || before === after || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error("Save observation needs two distinct headings and a positive timeout");
   }
-  await waitVisible(documentWith(page, before, after, headingSelector), timeoutMs, "Expected only the original visible heading before the save");
+  await preflight(documentWith(page, before, after, headingSelector), timeoutMs, "Expected only the original visible heading before the save");
   const url = page.url();
   const previous = stream?.beforeSave() ?? "";
 

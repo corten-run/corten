@@ -684,6 +684,26 @@ test("the matched shelf does not confirm an edited heading outside main", { time
   });
 });
 
+test("a paired save does not write when the original heading is transparent", { timeout: 15_000 }, async () => {
+  await withShelfPage(async (page) => {
+    await page.setContent(`<main><h1 style="opacity:0">Old</h1><a href="/items/item_5"><strong>Card Name 5</strong></a></main>
+      <script>addEventListener("message", () => {
+        const heading = document.querySelector("h1");
+        heading.style.opacity = "1";
+        heading.textContent = "New";
+      });</script>`);
+    assert.equal(await page.locator("h1").isVisible(), true);
+    let posted;
+    await assert.rejects(observePairedSave(page, {
+      app: "control", home: fixtureHome, shelf: [{ href: "/items/item_5", title: "Card Name 5" }],
+      before: "Old", after: "New", timeoutMs: 750,
+      save() { posted = page.evaluate(() => postMessage("save", location.origin)); },
+    }), /original visible heading before the save/);
+    assert.equal(posted, undefined, "the probe must not write");
+    assert.equal(await page.locator("h1").textContent(), "Old");
+  });
+});
+
 test("a paired save does not time a transparent heading that only appears at confirmation", { timeout: 15_000 }, async () => {
   await withShelfPage(async (page) => {
     await page.setContent(`<main><h1>Old</h1><a href="/items/item_5"><strong>Card Name 5</strong></a></main>

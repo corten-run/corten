@@ -311,28 +311,32 @@ export async function verifyShelf(page, expected, app, timeoutMs, home, edit, ob
  * @param {Parameters<typeof observeSave>[1] & {app: string, home: string, shelf: ReturnType<typeof expectedShelf>}} sample
  * @param {() => number} [now] */
 export async function observePairedSave(page, { app, home, shelf, ...edit }, now) {
+  const waitForHeading = (/** @type {string} */ before, /** @type {string} */ after,
+      /** @type {number} */ timeout, /** @type {string} */ message) => {
+    let abandoned = false;
+    return bounded(async () => {
+      const handle = await page.waitForFunction(readShelfDocument, {
+        home, homeHeading, edit: { before, after }, headingOnly: true,
+      }, { timeout }).catch((error) => {
+        if (error.name !== "TimeoutError") throw error;
+        throw Object.assign(new Error(message, { cause: error }), { name: "TimeoutError" });
+      });
+      const element = handle.asElement();
+      if (abandoned || !element) await handle.dispose();
+      if (!element) throw new Error(`${app} did not capture the observed document`);
+      return element;
+    }, timeout, message).finally(() => { abandoned = true; });
+  };
   /** @type {import('@playwright/test').ElementHandle<Node> | null} */
   let root = null;
   return withProbeCleanup(() => observeSave(page, edit, now, {
     headingSelector: homeHeading,
+    async preflight(_matched, timeout, message) {
+      const original = await waitForHeading(edit.after, edit.before, timeout, message);
+      await bounded(() => original.dispose(), timeout, "Releasing the original document timed out");
+    },
     async observe(_matched, timeout, message) {
-      let abandoned = false;
-      try {
-        root = await bounded(async () => {
-          const handle = await page.waitForFunction(readShelfDocument, {
-            home, homeHeading, edit: { before: edit.before, after: edit.after }, headingOnly: true,
-          }, { timeout }).catch((error) => {
-            if (error.name !== "TimeoutError") throw error;
-            throw Object.assign(new Error(message, { cause: error }), { name: "TimeoutError" });
-          });
-          const element = handle.asElement();
-          if (abandoned || !element) await handle.dispose();
-          if (!element) throw new Error(`${app} did not capture the observed document`);
-          return element;
-        }, timeout, message);
-      } finally {
-        abandoned = true;
-      }
+      root = await waitForHeading(edit.before, edit.after, timeout, message);
     },
     async confirm() {
       if (!root) throw new Error(`${app} did not capture the observed document`);

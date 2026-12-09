@@ -2944,9 +2944,10 @@ node bench/fullstack/paired-reload.mjs 18483 18484 4
 Chromium keeps a separate context per app, blocks service workers and off-origin HTTP requests,
 and disables the HTTP cache through request interception. Local dev SSE and WebSocket are
 allowed. The saved samples include the write, native development rebuild/update, and Chromium
-polling through acquisition of the document with the edited heading. The timed poll requires the
-same nonzero text geometry and nontransparent heading as the untimed fixture check. It does not
-read the shelf. These samples do not use the
+polling through acquisition of the document with the edited heading. Before each write, an
+untimed check matches the original heading using the same predicate as the timed poll and the
+later fixture check: nonzero text geometry, CSS visibility and nonzero opacity, and nontransparent
+text fill. The timed poll does not read the shelf. These samples do not use the
 earlier visibility-wait-only endpoint, and are not first-paint timestamps, production timings, or measurements of
 equal build work. Each heading observation, including the warm-up, retains the document that
 matched the home `h1` inside `main`. Immediately after the clock stops, before any app-specific readiness wait,
@@ -2954,8 +2955,8 @@ the same untimed DOM read checks both apps. It checks that the observed document
 at its configured home URL and that the only `h1` inside `main` and the expected fixture links and titles
 are visible together, with nonzero text geometry and nontransparent text color. The links must
 resolve to the expected item paths on the configured home origin. A replacement
-at the same URL or a mismatch refuses the entire receipt. This checks DOM layout and text paint
-settings, not screen pixels, contrast, or every intervening frame.
+at the same URL or a mismatch refuses the entire receipt. The checks do not establish contrast,
+clipping, filter effects, occlusion, actual screen pixels, or every intervening frame.
 The probe checks for tracked changes before sampling and after restoring both
 edits. It compares contents through a temporary Git index without cached file metadata or
 replacement refs. Normal line-ending normalization is allowed; other Git content transformations
