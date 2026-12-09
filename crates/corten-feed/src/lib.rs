@@ -36,6 +36,7 @@
 //! feed; over HTTP/2 those share one connection.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     convert::Infallible,
     marker::PhantomData,
@@ -51,7 +52,7 @@ pub use corten_protocol::{patch_json, Applied, ApplyError, Change, Cursor, Row, 
 use futures_util::{stream, Stream, StreamExt};
 use http::{header, request::Parts, HeaderName, HeaderValue, Response};
 use http_body::{Frame, SizeHint};
-use serde::de::DeserializeOwned;
+use serde::{de::DeserializeOwned, Deserialize};
 use tokio::sync::{
     broadcast::{
         self,
@@ -147,6 +148,40 @@ fn check_patch_row_ids<T: Row>(patch: &Patch<T>) -> Result<(), ApplyError> {
         return Err(ApplyError::RowIdMismatch);
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum RetainedOp<'a, T> {
+    Upsert {
+        #[serde(borrow)]
+        id: Cow<'a, str>,
+        value: T,
+    },
+    Remove {
+        #[serde(borrow, rename = "id")]
+        _id: Cow<'a, str>,
+    },
+}
+
+#[derive(Deserialize)]
+struct RetainedPatch<'a, T> {
+    seq: u64,
+    #[serde(borrow)]
+    changes: Vec<RetainedOp<'a, T>>,
+}
+
+fn retained_seq<T: Row + DeserializeOwned>(json: &str) -> Result<u64, ApplyError> {
+    if json.contains('\n') {
+        return Err(ApplyError::Invalid("patch JSON must be one line".into()));
+    }
+    // Backfill keeps the original JSON, not these temporary operation keys. Deserialize all
+    // the changes and trailing input before calling the app's row accessor.
+    let patch: RetainedPatch<'_, T> = serde_json::from_str(json).map_err(|e| ApplyError::Invalid(e.to_string()))?;
+    if patch.changes.iter().any(|op| matches!(op, RetainedOp::Upsert { id, value } if id != value.id())) {
+        return Err(ApplyError::RowIdMismatch);
+    }
+    Ok(patch.seq)
 }
 
 impl<T: Row> Feed<T> {
@@ -346,9 +381,7 @@ impl<T: Row> Feed<T> {
     {
         let mut parsed = Vec::new();
         for json in patches {
-            let patch: Patch<T> = Patch::parse(&json)?;
-            check_patch_row_ids(&patch)?;
-            parsed.push((patch.seq, json));
+            parsed.push((retained_seq::<T>(&json)?, json));
         }
         let mut state = self.lock();
         if parsed.is_empty() {
@@ -1321,12 +1354,37 @@ mod tests {
         }
 
         let feed = Feed::<GuardedRow>::follow("g7", 12, []);
-        let malformed =
-            r#"{"seq":12,"changes":[{"op":"upsert","id":"unreachable","value":{"id":"unreachable"}},{"op":"invalid"}]}"#;
-        assert!(matches!(feed.backfill([malformed.into()]), Err(ApplyError::Invalid(_))));
-        assert!(feed.lock().log.is_empty());
+        for tail in [r#",{"op":"invalid"}]}"#, r#",{"op":"upsert","id":"later","value":{}}]}"#, r#"],"seq":12}"#, r#"]} null"#] {
+            let malformed =
+                format!(r#"{{"seq":12,"changes":[{{"op":"upsert","id":"unreachable","value":{{"id":"unreachable"}}}}{tail}"#);
+            assert!(matches!(feed.backfill([malformed]), Err(ApplyError::Invalid(_))), "{tail}");
+            assert!(feed.lock().log.is_empty(), "{tail}");
+        }
         let valid = r#"{"seq":12,"changes":[{"op":"upsert","id":"ok","value":{"id":"ok"}}]}"#;
         assert_eq!(feed.backfill([valid.into()]), Ok(1));
+    }
+
+    #[test]
+    fn retained_keys_borrow_plain_strings_and_keep_patch_acceptance() {
+        let plain = r#"{"seq":12,"changes":[{"op":"upsert","id":"i1","value":{"id":"i1","n":3}}]}"#;
+        let patch: RetainedPatch<'_, Item> = serde_json::from_str(plain).unwrap();
+        assert!(matches!(patch.changes.as_slice(), [RetainedOp::Upsert { id: Cow::Borrowed("i1"), .. }]));
+        for json in [
+            plain,
+            r#"{"changes":[{"value":{"id":"i1","n":3},"id":"i\u0031","op":"upsert"}],"seq":12}"#,
+            r#"[12,[{"op":"remove","id":"i1","value":{"ignored":true}}]]"#,
+            r#"{"seq":12,"changes":[{"op":"upsert","id":"split","value":{"id":"i1","n":3}}]}"#,
+            r#"{"seq":12,"changes":[{"op":"remove","id":"i1","id":"i2"}]}"#,
+            r#"{"seq":12,"changes":[{"op":"remove"}]}"#,
+        ] {
+            let owned = Patch::<Item>::parse(json).and_then(|p| check_patch_row_ids(&p).map(|()| p.seq));
+            match owned {
+                Err(ApplyError::Invalid(_)) => {
+                    assert!(matches!(retained_seq::<Item>(json), Err(ApplyError::Invalid(_))), "{json}")
+                }
+                _ => assert_eq!(retained_seq::<Item>(json), owned, "{json}"),
+            }
+        }
     }
 
     #[test]
