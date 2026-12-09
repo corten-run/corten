@@ -558,8 +558,11 @@ test("a torn destroyedAt save on an ordinary restart after a lost DELETE acknowl
 });
 
 for (const replacement of [false, true]) test(`an absence-only retry refuses a ${replacement ? "replaced" : "modified"} destroyedAt stage`, async (t) => {
-  const h = harness(t, { deleteLost: true }); h.seed();
-  await assert.rejects(h.task().collect(), /acknowledgement/);
+  const h = harness(t, { missingUnit: true, deleteLost: true });
+  h.seed(); h.change((s) => { s.status = "preparing"; });
+  await assert.rejects(h.task().collect(), /deletion acknowledgement lost/);
+  assert.equal(h.saved().status, "retired");
+  assert.equal(h.saved().destroyedAt, undefined);
   const intent = readFileSync(h.statePath);
   let stage, fd, tampered;
   t.mock.method(fs, "openSync", ((original) => (path, flags, ...rest) => {
