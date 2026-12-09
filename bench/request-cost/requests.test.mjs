@@ -26,6 +26,15 @@ test("the cookie and redirect captures require one exact UTF-8 value", () => {
       assert.equal(unexpected(name, wrong), `wrong or duplicate ${field}`);
       assert.equal(recorded(name, wrong).why, `wrong or duplicate ${field}`);
     }
+    const reason = "not one whole Content-Length answer and no more";
+    for (const wrong of [response(line + `Content-Length: ${body.length}\r\n`),
+      response(line + "Transfer-Encoding: chunked\r\n")]) {
+      assert.equal(unexpected(name, wrong), reason);
+      assert.equal(recorded(name, wrong).why, reason);
+    }
+    const missing = Buffer.from(`HTTP/1.1 ${status}\r\n${line}\r\n${body}`);
+    assert.equal(unexpected(name, missing), reason);
+    assert.throws(() => recorded(name, missing), /^Error: an answer without Content-Length:/);
   }
 });
 

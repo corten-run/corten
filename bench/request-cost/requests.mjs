@@ -390,9 +390,8 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
   const head = answer.latin1Slice(0, end);
   const version = quiet ?? (keep10 ? "1.0" : "1.1");
   if (!head.startsWith(`HTTP/${version} ${status} `)) return `not a ${status}: ${head.split("\r\n")[0]}`;
-  kept ||= turnover === "reset";
-  if ((kept || replyAfterFin || closingDrain || setCookie !== undefined || location !== undefined ||
-    (status !== 200 && status !== 101)) && !hasValidFields(head)) return "invalid response header field name";
+  kept ||= turnover === "reset" || setCookie !== undefined || location !== undefined;
+  if ((kept || replyAfterFin || closingDrain || (status !== 200 && status !== 101)) && !hasValidFields(head)) return "invalid response header field name";
   if ((replyAfterFin || closingDrain || discardUpload) && head.split("\r\n").some((line) => /[\x00-\x08\x0a-\x1f\x7f]/.test(line))) return "invalid response header byte";
   const one = (/** @type {string} */ field, /** @type {string} */ value, insensitive = false) => {
     const values = fieldValues(head, field);
