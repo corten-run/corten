@@ -2729,10 +2729,12 @@ rules something out.
     fixed policy lines directly from bytes compiled from that same slice; `Cache-Control` stays
     in the map for compression. Public routers, outer layers, access logging and `corten dev`
     keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
-    is the code, a closed list kept by hand, and the exact rule is read there: `staged` and
-    `Wire::of` (a scope fixed for the route, not found by the request's path, whose lines compile),
-    `At::run` (method, coding, status, personal mark, submit key, cache mark and body) and
-    `Applied::give` (the header map). Among what it excludes: a CORS scope, a method other than
+    is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
+    (the native server, without layers, access logging or `corten dev`), `staged` and `Wire::of`
+    (a scope fixed for the route, not found by the request's path, whose lines compile),
+    `Layer::secure`, which `At::run` calls (method, coding, status, personal mark and submit key),
+    `Applied::ready` (the header count) and `Applied::give` (the header name, the cache mark and,
+    through `Body::defer_policy`, the body). Among what it excludes: a CORS scope, a method other than
     `GET` or `POST`, a request that accepts a coding (with compression built in, one it
     negotiates; without it, any coding but identity the request names at a positive weight, a
     wildcard included), a status other than `200`, a request marked personal or that drew a
