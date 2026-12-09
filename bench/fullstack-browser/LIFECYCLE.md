@@ -194,6 +194,9 @@ If the real Chromium no-JavaScript loopback test cannot classify, it reports fix
 and count fields for the two Wasm fixtures: document binding, declaration, response and
 terminal, and the native ExtraInfo receipt, including its clock and arrival checks. This is
 diagnostic output only; no journal rows, IDs, URLs, or header values go in that message.
+For the positive loopback fixtures only, the server waits to finish each Wasm body until the
+observer receives its matching native request ExtraInfo. This controls browser event order in
+the test; a late, duplicate or missing receipt in a saved journal still refuses.
 Missing whole network streams, missing committed loaders and deleted asset responses are
 unknown coverage, not proof of no work. Page/Network enable receipts are required as well as
 the declared coverage flags. The Chromium apparatus tests exercise these deletions against

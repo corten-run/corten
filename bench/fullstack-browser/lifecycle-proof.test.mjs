@@ -684,13 +684,22 @@ test("filtered full Chromium discovery cannot hide a real application worker", {
 });
 
 test("real no-JS document replacement proves only platform retirement and journals parser failures", { timeout: 30000 }, async (t) => {
+  const wasmPath = "/page.wasm?secret=WASM-CANARY";
+  let wasmGate;
   const server = createServer((req, res) => {
     if (req.url === "/r1") { res.writeHead(302, { location: "/r2" }); res.end(); }
     else if (req.url === "/r2") { res.writeHead(307, { location: "/before?secret=SECRET" }); res.end(); }
     else if (req.url === "/site.css") { res.setHeader("content-type", "text/css"); res.end("body{color:black}"); }
     else if (req.url === "/module.js") { res.setHeader("content-type", "text/javascript"); res.end('throw new Error("must not execute")'); }
-    else if (req.url === "/page.wasm?secret=WASM-CANARY") {
-      res.setHeader("content-type", "application/wasm"); res.end(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+    else if (req.url === wasmPath) {
+      const gate = wasmGate;
+      if (!gate || ++gate.served !== 1) { res.destroy(); return; }
+      res.writeHead(200, { "content-type": "application/wasm", "cache-control": "no-store" });
+      res.flushHeaders();
+      gate.promise.then((observed) => {
+        if (observed && !res.destroyed) res.end(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+        else res.destroy();
+      });
     }
     else {
       res.setHeader("content-type", "text/html");
@@ -710,13 +719,46 @@ test("real no-JS document replacement proves only platform retirement and journa
       await journal.enable(); await journal.enableDomains(); await journal.startObservation();
       journal.markApplicationStart();
       const audit = new ResourceAudit(page, cdp, false, journal), base = `http://127.0.0.1:${server.address().port}`;
+      // Keep the real fixture body incomplete until the journal has seen its request's actual
+      // ExtraInfo. Chromium can deliver that event on either side of the dispatch event.
+      const navigate = async (label, path) => {
+        const gate = { ...Promise.withResolvers(), served: 0 };
+        const terminal = Promise.withResolvers();
+        const seen = new Set();
+        let id;
+        const dispatch = (e) => {
+          if (e.request.url !== base + wasmPath) return;
+          id = e.requestId;
+          if (seen.has(id)) gate.resolve(true);
+        };
+        const extra = (e) => {
+          seen.add(e.requestId);
+          if (e.requestId === id) gate.resolve(true);
+        };
+        const finished = (e) => { if (e.requestId === id) terminal.resolve(true); };
+        cdp.on("Network.requestWillBeSent", dispatch);
+        cdp.on("Network.requestWillBeSentExtraInfo", extra);
+        cdp.on("Network.loadingFinished", finished);
+        wasmGate = gate;
+        const timer = setTimeout(() => { gate.resolve(false); terminal.resolve(false); }, 8000);
+        try {
+          const [observed, completed] = await Promise.all([gate.promise, terminal.promise, page.goto(base + path, { timeout: 10000 })]);
+          assert.deepEqual({ dispatch: id !== undefined, extraInfo: observed, finished: completed, served: gate.served },
+            { dispatch: true, extraInfo: true, finished: true, served: 1 }, `Wasm fixture request did not complete in ${label}`);
+        } finally {
+          clearTimeout(timer); gate.resolve(false); terminal.resolve(false); wasmGate = undefined;
+          cdp.off("Network.requestWillBeSent", dispatch);
+          cdp.off("Network.requestWillBeSentExtraInfo", extra);
+          cdp.off("Network.loadingFinished", finished);
+        }
+      };
       const observe = async () => {
         const resources = await audit.checkpoint();
         await journal.recordDocument({ observer: randomUUID(), scope: resources.scope, url: { path: new URL(page.url()).pathname }, native: await page.evaluate(nativeDOM) }, resources);
         return resources;
       };
-      await page.goto(base + "/r1"); const before = await observe(), retiredAt = performance.now();
-      await page.goto(base + "/after"); await observe();
+      await navigate("first navigation", "/r1"); const before = await observe(), retiredAt = performance.now();
+      await navigate("second navigation", "/after"); await observe();
       await journal.finishObservation({ observationMs: 25, realms: [before.realm] });
       const snapshot = journal.snapshot(), options = { realm: before.realm, retiredAt, observationMs: 25 }, original = JSON.stringify(snapshot);
       for (const doc of snapshot.documents) {
