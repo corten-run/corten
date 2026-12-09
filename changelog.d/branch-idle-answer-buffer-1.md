@@ -1,1 +1,1 @@
-- Idle HTTP connections no longer each retain their first 1 KiB answer buffer once their output is sent. [Connection handling](../docs/guide/app.md)
+- A kept-alive connection waiting for its next request no longer holds its empty 1 KiB answer buffer; its worker thread lends it to the next connection that writes ([#3007 Share the initial answer buffer while connections are idle](https://github.com/corten-run/corten/pull/3007)).
