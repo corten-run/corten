@@ -11871,9 +11871,12 @@ rules something out.
     replay requirements and feature-specific pins belong to the judge.
 
     The HTTP/1.0 token difference is listed only on the final answer to a whole request that
-    both pipes accepted. Both connections must close before the probe, for a reason independent
-    of the token: the request does not permit persistence, the response says close, or the body
-    ends at EOF without a length. The judge walks the framing and accepts only removal of the
+    both pipes accepted, or to a final fixed-length upload cut after its complete head. Both
+    connections must close before the probe, for a reason independent of the token: the request
+    does not permit persistence, the response says close, the body ends at EOF without a
+    length, or both test clients sent FIN after the pipes accepted all their planned bytes.
+    The FIN case cannot excuse leaving another buffered request unanswered.
+    The judge walks the framing and accepts only removal of the
     exact `keep-alive` tokens with their separators or empty field in a canonically spaced list.
     The joined line cannot prove the boundaries of the app's original fields. Direct tests
     check that untouched fields keep their spacing and that an opaque member cannot hide a

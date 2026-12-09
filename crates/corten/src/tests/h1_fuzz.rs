@@ -160,8 +160,9 @@
 //!    empty lines before a head short of the limit ([`bodies_in_the_grammar`],
 //!    [`refused_as_a_head`]).
 //! 8. A final HTTP/1.0 answer that must close omits a misleading `keep-alive` token where
-//!    hyper leaves it in. Both sides must have accepted all answered requests, sent the same
-//!    bytes apart from that token (and its separator or otherwise empty field), and closed
+//!    hyper leaves it in. Both sides must have accepted every answered request, until the
+//!    client's recorded FIN if its final fixed-length upload was cut. They must have sent the
+//!    same bytes apart from that token (and its separator or otherwise empty field) and closed
 //!    before the probe ([`closing_http10_difference`]).
 //!
 //! The servers of a run are on one thread, the run's own, over pipes in memory, with tokio's time
@@ -434,6 +435,8 @@ pub(super) async fn exchange(connect: &tokio::sync::mpsc::UnboundedSender<Duplex
 struct Exchange<T = Outcome> {
     outcome: T,
     submitted: Vec<u8>,
+    /// The client shut its sending side after the pipe took all the planned writes.
+    sent_fin: bool,
     /// How many bytes of the last request the pipe accepted: none where it was not sent, fewer
     /// than all where the server closed while it was being sent.
     probe: usize,
@@ -488,9 +491,8 @@ async fn exchange_capturing<T>(
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    if stream.closes {
-        let _ = client.shutdown().await;
-    }
+    let sent_fin =
+        stream.closes && client.shutdown().await.is_ok() && submitted.len() == stream.writes.iter().map(Vec::len).sum::<usize>();
     let (first, closed) = Received::quiet(&received).await;
     let cut = first.len();
     let mut probe = 0;
@@ -503,7 +505,7 @@ async fn exchange_capturing<T>(
         (first, closed)
     };
     reader.abort();
-    Exchange { outcome: capture(cut, &all, closed, closed_after), submitted, probe }
+    Exchange { outcome: capture(cut, &all, closed, closed_after), submitted, sent_fin, probe }
 }
 
 /// Mask `Date` on the whole wire once, then split it at the mapped snapshot offset so that
@@ -1412,10 +1414,10 @@ const CLOSING_HTTP10: &str = "a closing HTTP/1.0 answer omits a misleading keep-
 
 /// Find the final answer by framing, not by searching for status lines in a body.
 /// Both clients saw EOF before the probe. The common accepted prefix must contain every
-/// answered request in full; a pipe may also have accepted bytes behind the closing answer's
-/// request. Require complete response framing where a length was sent and grounds for the close
-/// independent of the token being removed.
-fn closing_http10_difference(sent: &[u8], own_sent: &[u8], hyper: &Outcome, own: &Outcome) -> bool {
+/// answered request in full unless both clients sent FIN after the final request head and
+/// before the end of its fixed-length upload. Require complete response framing and grounds
+/// for the close independent of the token being removed.
+fn closing_http10_difference(sent: &[u8], own_sent: &[u8], hyper: &Outcome, own: &Outcome, both_sent_fin: bool) -> bool {
     if ![hyper, own].iter().all(|side| side.closed && side.closed_after && side.after.0.is_empty()) {
         return false;
     }
@@ -1427,7 +1429,7 @@ fn closing_http10_difference(sent: &[u8], own_sent: &[u8], hyper: &Outcome, own:
         return false;
     };
     let wire = hyper.before.0.as_slice();
-    let Some((from, line, value)) = closing_http10_line(common, wire) else { return false };
+    let Some((from, line, value)) = closing_http10_line(common, wire, both_sent_fin && sent == own_sent) else { return false };
     let tokens: Vec<_> = value.split(|byte| *byte == b',').map(<[u8]>::trim_ascii).collect();
     // The joined wire field does not identify the app's original field boundaries. Only
     // normalize a list whose spacing is already canonical; the encoder can preserve the
@@ -1449,7 +1451,7 @@ fn closing_http10_difference(sent: &[u8], own_sent: &[u8], hyper: &Outcome, own:
     expected == own.before.0
 }
 
-fn closing_http10_line<'a>(mut sent: &[u8], wire: &'a [u8]) -> Option<(usize, usize, &'a [u8])> {
+fn closing_http10_line<'a>(mut sent: &[u8], wire: &'a [u8], sent_fin: bool) -> Option<(usize, usize, &'a [u8])> {
     let mut pos = 0;
     loop {
         let reply = wire.get(pos..)?;
@@ -1465,16 +1467,17 @@ fn closing_http10_line<'a>(mut sent: &[u8], wire: &'a [u8]) -> Option<(usize, us
         }
         let mut fields = [httparse::EMPTY_HEADER; 100];
         let mut request = httparse::Request::new(&mut fields);
-        if code < 200 || !request.parse(sent).ok()?.is_complete() || request.method == Some("CONNECT") && code < 300 {
+        let httparse::Status::Complete(request_head) = request.parse(sent).ok()? else { return None };
+        if code < 200 || request.method == Some("CONNECT") && code < 300 {
             return None;
         }
         let has_body = request.method != Some("HEAD") && !matches!(code, 204 | 304);
         let end = if has_body { response_body_size(&response, body, true)? } else { 0 };
         let rest = body.get(end..)?;
-        let next = unanswered_from(sent, 1)?;
+        let next = unanswered_from(sent, 1);
         if !rest.is_empty() {
             pos += head + end;
-            sent = &sent[next..];
+            sent = &sent[next?..];
             continue;
         }
         if response.version != Some(0) || request.version != Some(0) || named("transfer-encoding") {
@@ -1483,13 +1486,36 @@ fn closing_http10_line<'a>(mut sent: &[u8], wire: &'a [u8]) -> Option<(usize, us
         if response.headers.iter().filter(|field| field.name.eq_ignore_ascii_case("connection")).count() != 1 {
             return None;
         }
+        // A successful half-close can explain the final answer closing. If the final request
+        // did not finish, prove its head and one decimal length with too few body bytes, not
+        // a malformed body boundary or a missing pipelined answer.
+        let final_fin =
+            sent_fin && !request.headers.iter().any(|field| field.name.eq_ignore_ascii_case("transfer-encoding")) && {
+                let mut lengths = request.headers.iter().filter(|field| field.name.eq_ignore_ascii_case("content-length"));
+                let received = sent.len() - request_head;
+                match lengths.next() {
+                    None => received == 0,
+                    Some(length) => {
+                        lengths.next().is_none()
+                            && length.value.iter().all(u8::is_ascii_digit)
+                            && std::str::from_utf8(length.value)
+                                .ok()
+                                .and_then(|value| value.parse::<usize>().ok())
+                                .is_some_and(|size| size >= received)
+                    }
+                }
+            };
+        if next.is_none() && !final_fin {
+            return None;
+        }
         let says = |fields: &[httparse::Header<'_>], token: &[u8]| {
             fields
                 .iter()
                 .filter(|field| field.name.eq_ignore_ascii_case("connection"))
                 .any(|field| field.value.split(|byte| *byte == b',').any(|value| value.trim_ascii().eq_ignore_ascii_case(token)))
         };
-        if !says(request.headers, b"close")
+        if !final_fin
+            && !says(request.headers, b"close")
             && says(request.headers, b"keep-alive")
             && !says(response.headers, b"close")
             && (!has_body || named("content-length"))
@@ -1516,37 +1542,58 @@ fn closing_http10_lists_only_the_final_keep_alive_token_difference() {
     let keep = b"GET / HTTP/1.0\r\nconnection: keep-alive\r\n\r\n";
     let close = b"GET / HTTP/1.0\r\n\r\n";
     let outcome = |wire: &str| Outcome { before: wire.into(), closed: true, after: Sent::default(), closed_after: true };
+    let difference =
+        |sent: &[u8], other: &[u8], hyper: &Outcome, own: &Outcome| closing_http10_difference(sent, other, hyper, own, false);
     let hyper = outcome("HTTP/1.0 200 OK\r\nconnection: keep-alive\r\n\r\ndata");
     let own = outcome("HTTP/1.0 200 OK\r\n\r\ndata");
-    assert!(closing_http10_difference(keep, keep, &hyper, &own));
-    assert!(!closing_http10_difference(keep, close, &hyper, &own));
+    assert!(difference(keep, keep, &hyper, &own));
+    assert!(!difference(keep, close, &hyper, &own));
     let ahead = [keep.as_slice(), b"GET / HTTP/1.1\r\nhost: local\r\n\r\n"].concat();
-    assert!(closing_http10_difference(keep, &ahead, &hyper, &own));
-    assert!(!closing_http10_difference(&keep[..keep.len() - 1], &ahead, &hyper, &own));
-    assert!(!closing_http10_difference(keep, keep, &hyper, &Outcome { closed: false, ..own }));
+    assert!(difference(keep, &ahead, &hyper, &own));
+    assert!(!difference(&keep[..keep.len() - 1], &ahead, &hyper, &own));
+    assert!(!difference(keep, keep, &hyper, &Outcome { closed: false, ..own }));
     for different in ["HTTP/1.0 200 OK\r\nx-extra: yes\r\n\r\ndata", "HTTP/1.0 200 OK\r\n\r\nchanged"] {
-        assert!(!closing_http10_difference(keep, keep, &hyper, &outcome(different)));
+        assert!(!difference(keep, keep, &hyper, &outcome(different)));
     }
     for (value, result, listed) in
         [("keep-alive, X, Y", "X, Y", true), ("keep-alive, X  , Y", "X  , Y", false), ("keep-alive, X  , Y", "X, Y", false)]
     {
         let hyper = outcome(&format!("HTTP/1.0 200 OK\r\nconnection: {value}\r\n\r\ndata"));
         let own = outcome(&format!("HTTP/1.0 200 OK\r\nconnection: {result}\r\n\r\ndata"));
-        assert_eq!(closing_http10_difference(keep, keep, &hyper, &own), listed, "{value:?} to {result:?}");
+        assert_eq!(difference(keep, keep, &hyper, &own), listed, "{value:?} to {result:?}");
     }
     for length in [4, 5] {
         let hyper =
             outcome(&format!("HTTP/1.0 200 OK\r\nconnection: Keep-Alive, x-test\r\ncontent-length: {length}\r\n\r\ndata"));
         let own = outcome(&format!("HTTP/1.0 200 OK\r\nconnection: x-test\r\ncontent-length: {length}\r\n\r\ndata"));
-        assert!(!closing_http10_difference(keep, keep, &hyper, &own));
-        assert_eq!(closing_http10_difference(close, close, &hyper, &own), length == 4);
+        assert!(!difference(keep, keep, &hyper, &own));
+        assert_eq!(difference(close, close, &hyper, &own), length == 4);
     }
     let hyper = outcome("HTTP/1.1 200 OK\r\nconnection: keep-alive\r\n\r\ndata");
     let own = outcome("HTTP/1.1 200 OK\r\n\r\ndata");
-    assert!(!closing_http10_difference(close, close, &hyper, &own));
+    assert!(!difference(close, close, &hyper, &own));
     let hyper = outcome("HTTP/1.0 200 OK\r\n\r\nHTTP/1.0 200 OK\r\nconnection: keep-alive\r\n\r\n");
     let own = outcome("HTTP/1.0 200 OK\r\n\r\nHTTP/1.0 200 OK\r\n\r\n");
-    assert!(!closing_http10_difference(keep, keep, &hyper, &own));
+    assert!(!difference(keep, keep, &hyper, &own));
+}
+
+#[test]
+fn closing_http10_requires_both_fins_when_the_request_would_otherwise_keep_its_connection() {
+    let hyper = closed_with(b"HTTP/1.0 200 OK\r\ncontent-length: 4\r\nconnection: keep-alive\r\n\r\ndata");
+    let own = closed_with(b"HTTP/1.0 200 OK\r\ncontent-length: 4\r\n\r\ndata");
+    let get = b"GET / HTTP/1.0\r\nconnection: keep-alive\r\n\r\n";
+    let post = b"POST / HTTP/1.0\r\nconnection: keep-alive\r\ncontent-length: 5\r\n\r\npart";
+    for sent in [&get[..], &post[..]] {
+        assert!(closing_http10_difference(sent, sent, &hyper, &own, true));
+        assert!(!closing_http10_difference(sent, sent, &hyper, &own, false));
+    }
+    let pipelined = [get.as_slice(), get.as_slice()].concat();
+    assert!(!closing_http10_difference(&pipelined, &pipelined, &hyper, &own, true));
+    assert!(!closing_http10_difference(get, &pipelined, &hyper, &own, true));
+    let ambiguous = b"POST / HTTP/1.0\r\nconnection: keep-alive\r\ncontent-length: 5\r\ncontent-length: 6\r\n\r\npart";
+    assert!(!closing_http10_difference(ambiguous, ambiguous, &hyper, &own, true));
+    let cut = closed_with(b"HTTP/1.0 200 OK\r\ncontent-length: 4\r\n\r\ndat");
+    assert!(!closing_http10_difference(post, post, &hyper, &cut, true));
 }
 
 /// The probe uses a query that no generated request carries. `seen` includes that query, the
@@ -3238,6 +3285,7 @@ async fn judged(
     let index = stream.index;
     let (hyper_input, own_input) = (theirs.answered_input(), ours.answered_input());
     let (hyper_sent, own_sent) = (&theirs.submitted[..], &ours.submitted[..]);
+    let both_sent_fin = theirs.sent_fin && ours.sent_fin;
     let (theirs, ours) = (&theirs.outcome, &ours.outcome);
     let mut judged =
         Judged { verdict: Verdict::Same, replayed: false, replayed_refusals: 0, replayed_limits: 0, half_close_connects: 0 };
@@ -3269,7 +3317,9 @@ async fn judged(
         verdict => verdict,
     };
     let verdict = match verdict {
-        Verdict::Unlisted(_) if not_the_fixtures.is_none() && closing_http10_difference(hyper_sent, own_sent, theirs, ours) => {
+        Verdict::Unlisted(_)
+            if not_the_fixtures.is_none() && closing_http10_difference(hyper_sent, own_sent, theirs, ours, both_sent_fin) =>
+        {
             Verdict::Listed(CLOSING_HTTP10)
         }
         Verdict::Unlisted(_) | Verdict::Laxer(_) => {
@@ -4308,6 +4358,7 @@ async fn verdict_of(stream: &Stream, hyper: &Outcome, own: &Outcome, counted: Op
         Exchange {
             outcome: outcome.clone(),
             submitted: [stream.bytes(), last_request(stream.index).as_bytes()[..probe].to_vec()].concat(),
+            sent_fin: false,
             probe,
         }
     };
@@ -5533,7 +5584,7 @@ async fn a_long_method_behind_a_half_close_takes_the_replays_400_to_a_malformed_
     let ours = observed_exchange(&own, &stream).await;
     let refused = class_by_bytes(&stream.bytes(), &ours.outcome, limit(index));
     assert_eq!(refused.map(|(class, ..)| class), Some(LONG_METHOD), "{:?}", ours.outcome);
-    let silent = Exchange { outcome: closed_with(b""), submitted: stream.bytes(), probe: 0 };
+    let silent = Exchange { outcome: closed_with(b""), submitted: stream.bytes(), sent_fin: false, probe: 0 };
     let verdict = judged(&stream, [&hyper, &wide_hyper], &silent, &ours, Some(LONG_METHOD)).await.verdict;
     assert_eq!(verdict, Verdict::Listed(HALF_CLOSE));
 }
@@ -5873,6 +5924,7 @@ async fn a_tunnel_refusal_needs_the_whole_connect_on_each_connection() {
     let observed = |answer: &str, n| Exchange {
         outcome: Outcome { before: Sent::default(), closed: false, after: answer.into(), closed_after: true },
         submitted: [&stream.writes[0][..], &probe.as_bytes()[..n]].concat(),
+        sent_fin: false,
         probe: n,
     };
     let tunnel = "HTTP/1.1 200 OK\r\ndate: -\r\n\r\n";
@@ -5906,6 +5958,7 @@ async fn a_stricter_refusal_is_read_from_the_bytes_its_own_pipe_took() {
     let observed = |answer: &str, n| Exchange {
         outcome: Outcome { before: Sent::default(), closed: false, after: answer.into(), closed_after: true },
         submitted: [&stream.writes[0][..], &probe.as_bytes()[..n]].concat(),
+        sent_fin: false,
         probe: n,
     };
     let app = "HTTP/1.1 200 OK\r\nx-content-type-options: nosniff\r\ncontent-length: 6\r\ndate: -\r\n\r\nread 3";
