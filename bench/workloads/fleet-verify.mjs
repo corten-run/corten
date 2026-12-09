@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { bootstrapWorkspaceScript, fleetCreateMode, retainedDownloadReplacement, roundName, selection, stagedFleet, validateFleet } from "./cloud-contract.mjs";
+import { knownGuardianSource } from "./cloud-control-runtime.mjs";
 import { campaignOutcome, controllerState, full, providerDiagnostic } from "./cloud-options.mjs";
 import { livePeerLease, requireOrphanedAuditMonitor, requirePreplanJournal, requireStoppedJsonAuditWait, requireUnfinishedJournal, retainedTerminalDownload, settledMonitor, streamRecoveryReady } from "./cloud-control-stream.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
@@ -911,6 +912,7 @@ function externalPreUploadBinding(fleet, { group, stateRoot, local, state, state
   assert.ok(stagedFleet(manifest) && outcome === "available" && state.id && state.ip && state.launchHostKeySha256
     && monitor?.phase === "pending" && monitor.registrationSha256 === undefined && sealed.length === 0,
     "external pre-upload failure requires a bound, unlocked, unregistered attempt");
+  assert.ok(knownGuardianSource(state.control.helperSha256), "external pre-upload failure has an unknown saved control source");
   assert.ok(Object.keys(state).every((key) => [
     "schema", "round", "commit", "token", "name", "tag", "unit", "host", "selection", "group", "fleet", "createdAt",
     "status", "provider", "fullGroupQualified", "benchPackage", "gitSource", "trixieUpstream", "skipHostChromium", "quietBootstrap",
@@ -964,7 +966,7 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
   assert.ok(single && !single.offlineHandoff, "external failure requires a monitored independent attempt");
   const saved = readGroup(fleet, single.group), { group, local, state, stateSha256, outcome } = saved;
   if (!orphaned && !stoppedAuditWait && !collectedPreplan && state?.status === "preparing")
-    return { binding: externalPreUploadBinding(fleet, saved, historical) };
+    return { binding: externalPreUploadBinding(fleet, saved, historical), preUpload: true };
   if (!orphaned && !stoppedAuditWait && !collectedPreplan && state?.status === "creating" && state.createPending) {
     const monitor = state.control?.monitor;
     assert.ok(monitor?.phase === "pending" && monitor.registrationSha256 === undefined,
@@ -1143,7 +1145,7 @@ export function readExternalFailedHost(fleet, { processStart } = {}) {
   const schema = collectedPreplan ? "benchmark-external-failed-host/v4" : stoppedAuditWait ? "benchmark-external-failed-host/v3"
     : orphaned ? "benchmark-external-failed-host/v2" : "benchmark-external-failed-host/v1";
   assert.ok(record?.schema === schema, "external failure schema differs");
-  const { binding } = externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan },
+  const { binding, preUpload } = externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan },
     { processStart: processStart ?? windowsProcessStart, receipt }, processStart);
   const operatorProofSha256 = record?.operatorProofSha256;
   assert.ok(typeof operatorProofSha256 === "string" && /^[a-f0-9]{64}$/.test(operatorProofSha256), "external failure operator proof required");
@@ -1155,7 +1157,7 @@ export function readExternalFailedHost(fleet, { processStart } = {}) {
   const { round, group, accountId, id, manifestSha256, stateSha256, launch, nameSha256, tagSha256 } = binding;
   return { round, group, accountId, id, manifestSha256, stateSha256, launch, nameSha256, tagSha256,
     root: fleet.root, externalFailureSha256: digest(bytes), ...(stoppedAuditWait ? { stoppedAuditWait: true } : {}),
-    ...(collectedPreplan ? { collectedPreplan: true } : {}) };
+    ...(collectedPreplan ? { collectedPreplan: true } : {}), ...(preUpload ? { preUpload: true } : {}) };
 }
 
 export function recheckExternalFailedHost(root, row, successor) {

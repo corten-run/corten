@@ -867,15 +867,17 @@ evidence outside Git and the reservation. There is no native archive to review
 in this case: refuse any evidence of an upload, start, queued work, or result.
 
 The reader accepts only a bound `preparing` attempt with a pending unregistered
-monitor and exactly two successful bootstrap SSH ledger entries: the no-op and
-the exact launch workspace command. It requires the original settled detach
-receipt with `controller-launch` and `account-request`/`request-error`. The child
+monitor, a recognized guardian source, and exactly two successful bootstrap SSH
+ledger entries: the no-op and the exact launch workspace command. It requires
+the original settled detach receipt with `controller-launch` and
+`account-request`/`request-error`. The child
 contains only `state.json`, `known_hosts`, and the staged `job.sh`, with no
 attempt or child locks; issuance also refuses a held shared lock. The receipt
 binds the exact launch, manifest, reservation, detach receipt, key, and staged
 job bytes. Later admission rechecks those bindings and the same-account census
-without opening archives. It neither retires nor qualifies the saved attempt,
-resumes its launch, nor sends a DELETE.
+without opening archives. If the final local recheck refuses before the POST,
+the successor's unsent create intent is withdrawn. The receipt does not retire
+or qualify the saved attempt, resume its launch, or send a DELETE.
 
 If the workstation died after a supervised JSON API or Mixed Production audit
 delivery, it may have left the monitor `live` without writing close markers.
