@@ -295,10 +295,10 @@ function svelteKitNavigationTimerIndex(receipt) {
 const svelteKitSampleState = ({ observer, at, ...state }) => state;
 const svelteKitReceiptState = ({ observer, observedAt, ...state }) => state;
 
-export function svelteKitTimerReleaseAt(row, reread, observationMs) {
-  const { resourcesAtDOM: first, svelteKitRuntimeAtDOM: firstReceipt, dispatchStartedAt: start } = row;
-  const { before, receipt } = reread ?? {};
-  if (!first || !firstReceipt || !before || !receipt || Object.keys(reread).length !== 2
+export function svelteKitTimerReleaseAt(row, observationMs) {
+  const { resourcesAtDOM: first, svelteKitRuntimeAtDOM: firstReceipt, dispatchStartedAt: start,
+    resources: before, svelteKitRuntimeResources: receipt } = row;
+  if (!first || !firstReceipt || !before || !receipt
     || !Number.isFinite(observationMs) || observationMs <= 0 || svelteKitNavigationTimerIndex(receipt) < 0
     || !ordered(start, start + row.timing?.settledObservedMs, first.at, firstReceipt.observedAt, before.at, receipt.observedAt)
     || first.observer === before.observer
@@ -308,10 +308,12 @@ export function svelteKitTimerReleaseAt(row, reread, observationMs) {
 }
 
 // Capture and replay both require the same checkpoint delta, not merely clean endpoints.
-export function svelteKitTimerReleased(j, row, reread, after, afterReceipt, observationMs) {
-  const releaseAt = svelteKitTimerReleaseAt(row, reread, observationMs);
-  if (releaseAt === null || !after || !afterReceipt || !Array.isArray(j.events)) return false;
-  const first = row.resourcesAtDOM, { before, receipt } = reread;
+export function svelteKitTimerReleased(j, row, reread, observationMs) {
+  const releaseAt = svelteKitTimerReleaseAt(row, observationMs);
+  const { sample: after, receipt: afterReceipt } = reread ?? {};
+  if (releaseAt === null || !after || !afterReceipt || !Object.hasOwn(reread, "sample")
+    || !Object.hasOwn(reread, "receipt") || Object.keys(reread).length !== 2 || !Array.isArray(j.events)) return false;
+  const { resourcesAtDOM: first, resources: before, svelteKitRuntimeResources: receipt } = row;
   const timer = svelteKitNavigationTimerIndex(receipt), withoutTimer = (rows) => rows.filter((_, i) => i !== timer);
   return after.observer !== first.observer && after.observer !== before.observer
     && ordered(receipt.observedAt, after.at, afterReceipt.observedAt)
@@ -388,31 +390,32 @@ export function replaySvelteKitDocumentResources(e, profile, { actionTimeoutMs, 
   }
   if (j?.contextConfiguration?.svelteKitData !== true || j.observationFailures?.length !== 0
     || !Array.isArray(rows) || !rows.length || rows.length !== profile.steps.length) return refused;
+  let lastSettled;
   for (const [i, row] of rows.entries()) {
-    const first = row.resourcesAtDOM, last = row.resources, start = row.dispatchStartedAt;
+    const { resourcesAtDOM: first, resources: before, svelteKitRuntimeResources: receipt, dispatchStartedAt: start } = row;
     const end = Math.min(start + actionTimeoutMs, rows[i + 1]?.dispatchStartedAt ?? c?.before?.at);
     const reread = row.svelteKitTimerReread, hasReread = Object.hasOwn(row, "svelteKitTimerReread");
-    const lastReceipt = row.svelteKitRuntimeResources;
-    if (hasReread && (!svelteKitTimerReleased(j, row, reread, last, lastReceipt, observationMs)
-      || lastReceipt.observedAt >= end)) return refused;
+    if (hasReread && (!svelteKitTimerReleased(j, row, reread, observationMs) || reread.receipt.observedAt >= end)) return refused;
+    const last = hasReread ? reread.sample : before, lastReceipt = hasReread ? reread.receipt : receipt;
     if (!isDeepStrictEqual(row.action, profile.steps[i]) || !first || !last || !sameScope(first, last) || last.scope !== row.dom?.scope
-      || !checkpoint(first, row.svelteKitRuntimeAtDOM, row.action.path, start, hasReread ? reread.before.at : last.at, false)
-      || hasReread && !checkpoint(reread.before, reread.receipt, row.action.path, first.at, last.at, false)
-      || !checkpoint(last, lastReceipt, row.action.path, hasReread ? reread.before.at : first.at, end, true)) return refused;
+      || !checkpoint(first, row.svelteKitRuntimeAtDOM, row.action.path, start, before.at, false)
+      || hasReread && !checkpoint(before, receipt, row.action.path, first.at, last.at, false)
+      || !checkpoint(last, lastReceipt, row.action.path, hasReread ? before.at : first.at, end, true)) return refused;
+    lastSettled = last;
   }
   const actions = rows.map((row) => row.action.id), last = rows.at(-1), p = c?.probe, final = c?.svelteKitSettledResources;
   const cleanup = Boolean(p && c.dom && c.navigation?.via === "native-header-link" && c.navigation.path === "/"
-    && final && c.after && c.released && c.before && sameScope(c.before, last.resources)
+    && final && c.after && c.released && c.before && sameScope(c.before, lastSettled)
     && c.before.realm === c.after.realm && c.before.scope !== c.after.scope && sameScope(c.after, c.released) && sameScope(c.after, final)
     && c.retired?.probeAvailable === true && c.retired.scope === c.before.scope && c.retired.connected === false
     && p.kind === "retired-page-event" && p.scope === c.before.scope && c.dom.scope === c.before.scope
     && empty(c.retired.owned) && empty(p.owned) && empty(p.afterResources)
     && digest(p.beforeSha256) && p.beforeSha256 === p.immediateSha256 && p.beforeSha256 === p.afterSha256
     && Array.isArray(p.dispatched) && p.dispatched.length === 0 && p.requests?.length === 0 && p.errors?.length === 0
-    && ordered(last.resources.at, c.before.at, c.navigation.at, c.after.at, c.released.at, p.at, p.afterAt, b.terminalStartedAt, final.at, b.endedAt)
+    && ordered(lastSettled.at, c.before.at, c.navigation.at, c.after.at, c.released.at, p.at, p.afterAt, b.terminalStartedAt, final.at, b.endedAt)
     && p.afterAt - p.at >= observationMs && final.at - b.terminalStartedAt >= observationMs
     && c.released.at - c.navigation.at <= maxCleanupMs
-    && checkpoint(c.before, c.svelteKitRuntimeBefore, last.action.path, last.resources.at, c.navigation.at, true)
+    && checkpoint(c.before, c.svelteKitRuntimeBefore, last.action.path, lastSettled.at, c.navigation.at, true)
     && checkpoint(c.after, c.svelteKitRuntimeAfter, "/", c.navigation.at, c.released.at, false)
     && checkpoint(c.released, c.svelteKitRuntimeReleased, "/", c.after.at, p.at, false)
     && checkpoint(final, c.svelteKitRuntimeSettled, "/", b.terminalStartedAt + observationMs, b.endedAt, true, true)

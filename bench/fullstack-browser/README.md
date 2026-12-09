@@ -647,9 +647,11 @@ and retiring scope. The cleanup check recognizes the pinned router
 and form modules' document registrations only when their call sites and delivered response
 bodies match. If that exact one-shot timer is still present at both action samples, the
 runner allows one more resource read after the normal observation interval, outside the
-recorded action timing and within its original deadline. For a successful reread, replay
-checks the original sample and receipt, the full observation interval, and that only the
-timer disappeared. The document, scope, and other registrations must stay the same.
+recorded action timing and within its original deadline. The first settled checkpoint
+and its receipt stay in the action record; omitting the extra checkpoint leaves the timer
+active and replay refuses. Replay uses the extra checkpoint only after it proves the full
+observation interval and that only the timer disappeared. The document, scope, and other
+registrations must stay the same.
 Short navigation timers must be gone at the settled observation; a retained
 page callback, request, or unknown resource still refuses the case, even when a one-shot
 retired listener unregisters itself during the cleanup probe.

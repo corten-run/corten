@@ -692,8 +692,7 @@ export async function settleSvelteKitNavigationTimer(row, resources, lifecycle, 
   now = () => performance.now(), pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 } = {}) {
   const { resourcesAtDOM: first, svelteKitRuntimeAtDOM: firstReceipt, resources: before, svelteKitRuntimeResources: receipt } = row;
-  const reread = { before, receipt };
-  const releaseAt = svelteKitTimerReleaseAt(row, reread, settings.observationMs);
+  const releaseAt = svelteKitTimerReleaseAt(row, settings.observationMs);
   if (releaseAt === null || releaseAt >= deadline || now() >= deadline) return;
   const liveJournal = () => {
     const journal = lifecycle.snapshot();
@@ -724,12 +723,11 @@ export async function settleSvelteKitNavigationTimer(row, resources, lifecycle, 
     ]);
     if (now() >= deadline) return;
     const final = liveJournal();
+    const reread = { sample: after, receipt: afterReceipt };
     if (final.boundaries.endedAt >= deadline || !unchangedPage(final)
-      || !svelteKitTimerReleased(final, row, reread, after, afterReceipt, settings.observationMs)
+      || !svelteKitTimerReleased(final, row, reread, settings.observationMs)
       || !replaySvelteKitDocumentSample(final, after, afterReceipt, { start: before.at, end: final.boundaries.endedAt, settled: true })) return;
     row.svelteKitTimerReread = reread;
-    row.resources = after;
-    row.svelteKitRuntimeResources = afterReceipt;
   } finally { clearTimeout(timeout); }
 }
 
