@@ -386,7 +386,10 @@ mod small_brotli {
             let encoded = encode(&data).unwrap();
             SCRATCH.with_borrow(|s| {
                 assert!(s.output[encoded.len()..len].iter().all(|&b| b == 0), "every offered byte past the answer is zero");
-                assert!(s.output[len..room].iter().all(|&b| b == 0xFF), "nothing past the offered bytes is handed out");
+                assert!(
+                    s.output[len..room].iter().all(|&b| b == 0xFF),
+                    "the bytes past the offered length are left as they were"
+                );
             });
         }
 
