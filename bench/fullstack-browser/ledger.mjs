@@ -99,6 +99,23 @@ function bindLivewireHome(evidence, network, route, maxCleanupMs) {
     && clock.observedAfterNativeStart(r.terminal) && clock.latestHost(r.terminal) < c.before.at)
     && network.browserAttempts.filter(({ retainedHome }) => retainedHome === doc).length <= 1,
   "Livewire Home retains an unassigned native request or duplicate default icon");
+
+  // The earlier parser read cannot establish where the page is at the seal.
+  const { target, boundaries: b } = j, { documentSha256, uniqueId, finishedAt } = doc.identityObservation;
+  const [inventory, ...duplicates] = j.events.filter((r) => r.event === "Target.getTargets" && r.phase === "terminal");
+  const pages = inventory?.targets?.filter((r) => r.target === doc.frame) ?? [];
+  const contexts = inventory?.observedContexts?.filter((r) => r.frame === doc.frame && r.default === true) ?? [];
+  const binding = j.realms.find((r) => r.realm === doc.realm);
+  need(inventory && !duplicates.length && ordered(finishedAt, b.terminalStartedAt, inventory.startedAt, inventory.receivedAt, b.endedAt)
+    && doc.frame === target.target && text(target.context) && pages.length === 1
+    && pages[0].context === target.context && pages[0].type === "page"
+    && pages[0].scheme === "http:" && pages[0].path === "/" && pages[0].urlSha256 === documentSha256
+    && contexts.length === 1 && contexts[0].uniqueId === uniqueId && contexts[0].context === binding?.context
+    && !j.events.some((r) => r.receivedAt >= finishedAt && (
+      r.event === "Target.targetInfoChanged" && r.target === doc.frame && r.urlSha256 !== documentSha256
+      || r.event === "Target.targetDestroyed" && r.target === doc.frame
+      || ["Page.frameNavigated", "Page.frameDetached"].includes(r.event) && r.frame === doc.frame)),
+  "Exact Livewire Home did not remain the live document through the seal");
 }
 
 function bindSameDocumentReads(evidence, network, maxCleanupMs) {
@@ -438,8 +455,11 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
           need(!icons.has(r.request), "Post-seal network receipt contradicts a pre-wire icon attempt");
           need(!livewireHome || r.request !== livewireHome.request.dispatch.request,
             "Post-seal network receipt contradicts the sealed Livewire Home Fetch");
+          need(!livewireHome, "Unassigned native network receipt after the Livewire Home seal");
         }
       }
+      if (livewireHome) same(evidence.harnessClosedRequestLedger, evidence.requestLedger,
+        "Browser request ledger changed after the Livewire Home seal");
       const phases = (evidence.steps ?? []).map((step) => ({
         start: step.dispatchStartedAt, end: step.resources?.at, sample: step.resources, observer: step.dom?.observer, path: step.dom?.url?.path,
       }));

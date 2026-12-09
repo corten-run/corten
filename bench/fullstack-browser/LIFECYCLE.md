@@ -316,8 +316,13 @@ to the header click, the original item document and the distinct Home scope. The
 loopback Home address and its existing post-cleanup resource checkpoint must agree with
 the native parser read. The default Home icon can be attributed only if Chromium canceled
 it before reaching the HTTP stack, after the Fetch completed and before the checkpoint.
-The closure journal can contradict, but cannot supply, that cancellation. This proves
-network ownership only; it does not clear a retained listener, DOM change or resource gap.
+The terminal inventory must bind the same default context and the exact Home URL hash from
+the owned browser target, not just its pathname or the earlier parser read. An observed
+address detour after that read also refuses. No native network receipt, including a fresh
+Fetch or socket, or change in the browser request ledger is allowed between seal and context
+close. The closure journal can contradict, but cannot supply, the sealed icon cancellation.
+This proves network ownership only; it does not clear a retained listener, DOM change or
+resource gap.
 
 Read-only r163 evidence at measured source `6bb99172405e13fead92709ad4ceb729dd4babe3`
 showed these four reads in each of 12 Corten JS cells. This is evidence for the route check,
