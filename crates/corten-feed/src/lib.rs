@@ -1399,7 +1399,7 @@ mod tests {
 
     #[test]
     fn replay_boundary_backfill_frame_matches_live_published_bytes() {
-        let feed = Feed::<Item>::follow("long-epoch", u64::MAX, []);
+        let feed = Feed::<Item>::follow("long_epoch", u64::MAX, []);
         let short = r#"{"seq":12,"changes":[]}"#;
         let large = format!(r#"{{"seq":12,"changes":[{{"op":"remove","id":"{}"}}]}}"#, "\u{5b57}".repeat(8192));
         for seq in [0, 1, 9, 10, 999, 1000, u64::MAX] {
