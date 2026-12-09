@@ -1552,6 +1552,18 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       for (const output of outputs) assert.ok(!existsSync(output));
       assert.match(r.stderr, /archive does not contain the round directory/);
     });
+    await t.test("Browser collection cannot turn a missing producer result into a completed second half", () => {
+      const { argv, options, outputs } = prepareSuiteCollection("browser");
+      const missing = join(remote, "bench", "bench", "browser", "results", "r1");
+      rmSync(join(missing, "marker.txt"));
+      rmdirSync(missing);
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.ok(!r.deleted, "a synthesized producer directory authorized DELETE");
+      assert.notEqual(r.status, 0, r.stdout + r.stderr);
+      assert.ok(!existsSync(missing), "collection created the missing producer directory");
+      for (const output of outputs) assert.ok(!existsSync(output));
+      assert.match(r.stdout, /archive kept at /);
+    });
     for (const census of ["empty", "multiple", "unreadable"]) {
       await t.test(`a lost create with ${census} census retains the exact reconciliation tag`, () => {
         const r = launch({ create: true, fast: true, fake: { FAKE_CREATE_CENSUS: census } });
@@ -1604,14 +1616,15 @@ syncBuiltinESMExports();`;
       assert.ok(!existsSync(outputs[1]));
       for (const archive of archives) assert.ok(existsSync(archive));
     });
-    await t.test("an ended boot-enabled legacy unit can be downloaded but not automatically deleted", () => {
+    await t.test("an ended boot-enabled legacy unit is collected only into diagnostics", () => {
       const { argv, options, outputs, fragment } = prepareSuiteCollection("live");
       writeFileSync(fragment, "[Service]\nExecStart=/bin/bash /bench/round-r1.sh\n[Install]\nWantedBy=multi-user.target\n");
       options.env.FAKE_ENABLED = "enabled";
       const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
-      assert.ok(r.downloaded && existsSync(join(outputs[0], "marker.txt")), r.stdout + r.stderr);
       assert.ok(!r.deleted, "an inactive snapshot alone authorized DELETE of a legacy boot-enabled unit");
       assert.equal(r.status, 3, r.stdout + r.stderr);
+      assert.ok(r.downloaded && !existsSync(outputs[0]), r.stdout + r.stderr);
+      assert.match(r.stdout, /archive kept at /);
       assert.match(r.stdout, /could not prove the installed unit is fenced from a boot start/);
       assert.ok(!r.units.some((u) => /^(disable|stop) /.test(u)), r.units.join("\n"));
     });
