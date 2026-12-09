@@ -70,7 +70,7 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
     assert.deepEqual(jsNavigation, e.jsDocumentNavigationProof, "Stored JS document replacement proof differs from native receipts");
     assert.equal(jsNavigation.outcome, "proved", jsNavigation.reason);
   }
-  if (usesReplacementDocumentResources(app) && profile.js)
+  if ((usesReplacementDocumentResources(app) || usesReplacementDocumentResources(e.architecture)) && profile.js)
     assert.equal(jsNavigation?.replacementDocumentResources?.length, profile.steps.length, "Document resource proof unavailable");
   const leptos = app === "leptos" && profile.js
     ? replayLeptosDocumentResources(e, profile, { observationMs: settings.cleanupObservationMs, maxCleanupMs: settings.maxCleanupMs,

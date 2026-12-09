@@ -6,16 +6,14 @@ import { preloginUserData, roundName, savedLoadLayout, savedPlacement, savedRunt
 const browserKeepalive = "browser-5s";
 export function bootstrapSshKeepalive(fleet) {
   if (!stagedFleet(fleet) || !fleet.single || fleet.single.offlineHandoff) return;
-  if (fleet.single.group === "fullstack-browser") return browserKeepalive;
-  if (fleet.single.group === "json-api") return true;
+  if (fleet.single.group === "fullstack-browser" || fleet.single.group === "json-api") return browserKeepalive;
 }
 const keepaliveSuffix = "+ssh-keepalive";
 const browserKeepaliveSuffix = "+ssh-keepalive5";
 const modeSuffix = (mode) => typeof mode === "string"
   && [keepaliveSuffix, browserKeepaliveSuffix].find((suffix) => mode.endsWith(suffix));
 export function bootstrapProviderMode(mode, fleet) {
-  const policy = bootstrapSshKeepalive(fleet);
-  return policy === browserKeepalive ? mode + browserKeepaliveSuffix : policy ? mode + keepaliveSuffix : mode;
+  return bootstrapSshKeepalive(fleet) ? mode + browserKeepaliveSuffix : mode;
 }
 export function providerBaseMode(mode) {
   const suffix = modeSuffix(mode);
@@ -393,7 +391,7 @@ export function controllerState(s, round, options) {
   validateState(s, round, options);
   if (Object.hasOwn(s, "sshKeepalive")) {
     const policy = bootstrapSshKeepalive(s.fleet);
-    // Existing Browser hosts retain the original 10-second create payload.
+    // Existing Browser and JSON hosts retain the original 10-second create payload.
     assert.ok(policy && (s.sshKeepalive === true || s.sshKeepalive === policy) && s.quietBootstrap === "prelogin" && s.control?.monitor,
       "SSH keepalive requires monitored prelogin custody");
   }

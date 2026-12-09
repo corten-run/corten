@@ -13,7 +13,7 @@ defmodule NativeLive.MixProject do
         {:phoenix_html, "~> 4.4"},
         {:phoenix_live_view, "~> 1.2.15"},
         {:jason, "~> 1.4"},
-        {:bandit, "~> 1.14.1"},
+        {:bandit, "~> 1.15.0"},
         {:esbuild, "~> 0.10", runtime: false}
       ]
     ]

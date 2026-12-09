@@ -746,7 +746,8 @@ files) or to `bench/catalog/corten` selects Corten. The standalone Corten Cargo 
 select Corten and both JSON jobs. The standalone multicore topology checker
 (`bench/workloads/multicore/topology.mjs`) and its dedicated `multicore-topology.test.mjs`
 use the same selection and retain the workload and Benchmark Evidence checks. The fleet list
-includes `bench/workloads/fleet.mjs` and its unit test. The workload CI test (`ci.test.mjs`)
+includes `bench/workloads/fleet.mjs`, its unit test, and the production suite's
+`fleet-pre-upload-tests.mjs` helper. The workload CI test (`ci.test.mjs`)
 and the bootstrap tests (`cloud-bootstrap.test.mjs` and
 `cloud-bootstrap-execution.test.mjs`) also select Corten and both JSON jobs. All three still run in
 `npm run check:workloads`; the Linux SSH ingress check still runs in Benchmark Evidence.
