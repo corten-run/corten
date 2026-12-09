@@ -2416,8 +2416,11 @@ mod tests {
         conn.rest();
         assert_eq!(conn.out.as_ptr(), allocation);
         conn.large = None;
+        // A transport flush still owed does not hold the empty buffer back, and stays owed.
+        conn.unflushed = true;
         conn.rest();
         assert_eq!(conn.out.capacity(), 0);
+        assert!(conn.unflushed, "lending the buffer must not drop the owed flush");
         let spare = SPARE_OUT.take();
         assert_eq!(spare.as_ptr(), allocation);
         assert!(spare.is_empty());
