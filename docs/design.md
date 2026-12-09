@@ -3295,7 +3295,13 @@ rules something out.
     word). How the search is compiled decides more than the change does on a tagged
     page: at `dd17a6e8c`, which handed the stage the byte itself where `10bfc8a21` hands it by
     reference, `page-browser` counted 211,891, 55 more, the lookup of `Cache-Control` a call
-    there); value
+    there). A scope now keeps those lines in an ordered slice rather than the map used to build
+    them: a request copies every line in order and never looks up a name in the source. The
+    destination is still the ordinary response header map. With rustc 1.100.1 on x86-64 Linux
+    the scope is 256 bytes with `types` and 248 without (80 fewer in each); `own` and the tag
+    byte are still adjacent. Against `5b9c876e6d`, the request-cost probe's median of three
+    instruction counts fell by 91 on `get`, 90 on `post`, `text` and `text-browser`; `page`
+    counted 8 more and `page-browser` 5 more. Allocator calls were unchanged in all six; value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
@@ -3365,7 +3371,9 @@ rules something out.
     it kept what its lines say, or to keep that where a request reads nothing else, which
     `a_scope_s_layout` fails on.
 
-    Last checked: 2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
+    Last checked: 2026-12-09, the ordered scope lines at `225b24649` against `5b9c876e6d`
+    (the six request-cost cases and both scope layouts above); 2026-11-26, the tag of an
+    answer that took the pass at `10bfc8a21` against
     `e87ad02da`, instructions and allocations a request and idle memory by
     `bench/request-cost` (valgrind 3.24.0, rustc 1.100.0; no cycles), a scope's size and
     its fields' offsets on both, and the crate's tests against eleven ways of breaking it. Ten

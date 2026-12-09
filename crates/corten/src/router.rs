@@ -1607,10 +1607,9 @@ mod tests {
         // scope is as large as it was before it kept that, and a request that reads the byte
         // reads no cache line it did not read.
         //
-        // Measured on x86_64-unknown-linux-gnu with rustc 1.99.1, in a debug and a release
-        // build: with the `types` feature, 336 bytes, as before the byte was kept, `own` at 328
-        // and the byte at 329; without it (an API's `Mount` keeps no OpenAPI document), 328
-        // bytes, `own` at 320 and the byte at 321.
+        // Measured on x86_64-unknown-linux-gnu with rustc 1.100.1 after the scope's header map
+        // became an ordered slice: with `types`, 256 bytes, `own` at 248 and the byte at 249;
+        // without `types` (an API's `Mount` keeps no OpenAPI document), 248 bytes, at 240 and 241.
         //
         // The layout is the compiler's, so the test can fail in two ways:
         // - a scope grew, or the byte left `own`'s word, after a change to `Scope`: that makes
@@ -1619,7 +1618,7 @@ mod tests {
         //   the byte; a scope that only shrank needs the measurement lowered and nothing else;
         // - another toolchain moved the layout with no such change. Measure both profiles again
         //   and move the measurement and the version above with it.
-        const MEASURED: usize = if cfg!(feature = "types") { 336 } else { 328 };
+        const MEASURED: usize = if cfg!(feature = "types") { 256 } else { 248 };
         let size = std::mem::size_of::<crate::app::Scope>();
         let (own, beside_a_tag) = crate::app::Scope::OWN_AND_BESIDE_A_TAG;
         eprintln!("scope: {size} bytes; own at {own}; beside_a_tag at {beside_a_tag}");
