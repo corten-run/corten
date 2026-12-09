@@ -528,3 +528,12 @@ whose x/net requirement matches the app's existing 0.63.0 pin. The Live Gin
 lock, Go image, and workload are unchanged. This changes a dependency input for
 future builds, not the measured inputs of saved results. No performance effect
 was measured.
+
+## Fullstack Express Helmet (2026-12-09)
+
+The Fullstack Express app takes [Helmet 9.0.0](https://github.com/helmetjs/helmet/blob/v9.0.0/CHANGELOG.md#900---2026-12-08)
+for its matched profile. The pinned Node 26 already meets the new Node 22 minimum,
+and the profile supplies directive arrays and a nonempty referrer policy. The
+middleware settings, default profile, Live Express app and existing reservations
+are unchanged. This changes a dependency input to future builds, not earlier
+results. No performance effect was measured.
