@@ -1768,9 +1768,10 @@ rules something out.
        plain-text body is `Failure::Rejected { status: 501 }` for a browser and JSON for an API's
        client, as a handler's plain-text `501` is; and an empty body whose size is not known (a
        middleware that wraps or streams it) is sent as a bare `501` with no error page, as the
-       router's `404` and `405` are then. `CONNECT` is a `501` only in origin form (`CONNECT /items/7`); the
-       authority form a client sends (`CONNECT host:443`) names no path. Its admission and opt-in
-       endpoint are described in [Choice 78](#choice-own-http1).
+       router's `404` and `405` are then. An origin-form `CONNECT` that reaches this router
+       rule is from a request constructed in process or rewritten by the app. On the wire it
+       is a `400` at admission. The authority form (`CONNECT host:443`) names no path; its
+       opt-in endpoint is described in [Choice 78](#choice-own-http1).
        The methods some route has are gathered when the router is built, with `GET`, `HEAD` and
        `OPTIONS` always among them (`OPTIONS` because its caller asks what a resource allows,
        which the `405`'s `Allow` tells it, where a `501` would tell it nothing), and every method

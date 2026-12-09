@@ -3538,6 +3538,35 @@ mod tests {
         assert_eq!(twice(&[]), Asked::Here);
     }
 
+    #[test]
+    fn both_host_checks_require_authority_form_for_a_connect_read_from_the_wire() {
+        let policy = Policy::new();
+        for (target, expected) in [
+            ("/tunnel?sample=not-logged", Asked::Malformed),
+            ("http://localhost/tunnel", Asked::Malformed),
+            ("*", Asked::Malformed),
+            ("localhost:443", Asked::Tunnel),
+        ] {
+            let mut read = http::Request::builder()
+                .method("CONNECT")
+                .uri(target)
+                .header("host", "localhost")
+                .body(crate::http::Body::empty())
+                .unwrap();
+            mark_unnamed(&mut read);
+            read.extensions_mut().insert(crate::access::WireConnect);
+            assert_eq!(policy.host_check().asked(&read), expected, "{target}");
+            assert_eq!(policy.asked(&read, &mut Origin::new(read.headers())), expected, "{target}");
+            if expected == Asked::Malformed {
+                let reason = Refused::of(&read);
+                assert_eq!(reason, Refused::TunnelTarget, "{target}");
+                let line = reason.line(&read);
+                assert!(line.ends_with("its CONNECT request-target must be a host and port alone"), "{line}");
+                assert!(!line.contains("not-logged"), "{line}");
+            }
+        }
+    }
+
     /// What the log says of a refused request: its reason, each with a line of its own, and
     /// nothing of its query or of a user in its target.
     #[test]
