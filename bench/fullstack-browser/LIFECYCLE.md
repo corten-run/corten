@@ -308,6 +308,17 @@ The JS peer check reuses those action-bound matches only for that exact journal,
 its original completed Documents. It still checks workers, sockets, streams and unfinished
 requests independently. A saved match or a match from another journal is not proof.
 
+### Livewire Home network evidence
+
+The Livewire JS cleanup link can fetch Home HTML without replacing the document. Only a
+marked Livewire context can bind that one native Fetch and its matching browser response
+to the header click, the original item document and the distinct Home scope. The exact
+loopback Home address and its existing post-cleanup resource checkpoint must agree with
+the native parser read. The default Home icon can be attributed only if Chromium canceled
+it before reaching the HTTP stack, after the Fetch completed and before the checkpoint.
+The closure journal can contradict, but cannot supply, that cancellation. This proves
+network ownership only; it does not clear a retained listener, DOM change or resource gap.
+
 Read-only r163 evidence at measured source `6bb99172405e13fead92709ad4ceb729dd4babe3`
 showed these four reads in each of 12 Corten JS cells. This is evidence for the route check,
 not a new measurement or qualification of r163. Resource ownership, live landing, peer,

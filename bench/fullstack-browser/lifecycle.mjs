@@ -968,7 +968,14 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
           || e.event === "Runtime.executionContextsCleared"))) return null;
     const svelteKit = journal.contextConfiguration.svelteKitData === true;
     const hotwireHome = journal.contextConfiguration.hotwireHome === true && doc.path === "/";
+    const livewireHome = journal.contextConfiguration.livewireHome === true && doc.path === "/";
     if (hotwireHome && svelteKit) return null;
+    if (livewireHome) {
+      const port = doc.identityObservation.loopbackPort;
+      if (hotwireHome || svelteKit || !before.path.startsWith("/marketplace/") || before.scope === doc.scope
+        || !Number.isInteger(port) || port < 1 || port > 65535
+        || doc.identityObservation.documentSha256 !== urlHash(new URL(`http://127.0.0.1:${port}/`).href)) return null;
+    }
     const candidates = requests.filter(({ dispatch: d }) => d.frame === doc.frame && d.loader === doc.loader
       && (svelteKit ? d.svelteKitDestination?.urlSha256 : d.urlSha256) === doc.identityObservation.documentSha256
       && d.receivedAt >= before.identityObservation.finishedAt
@@ -1013,7 +1020,8 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
         || t.receivedAt > h.receivedAt || h.receivedAt > doc.observedAt) return null;
       return { before, doc, document, request, ...(hotwireHome ? { hotwireHistory: h } : { svelteKitHistory: h }) };
     }
-    return { before, doc, document, request };
+    if (livewireHome && d.initiator?.type !== "script") return null;
+    return { before, doc, document, request, ...(livewireHome ? { livewireHome } : {}) };
   }
   if (!Array.isArray(journal.documents)) reasons.push("Native parser inventory unavailable");
   else for (const doc of journal.documents) {
@@ -1145,7 +1153,7 @@ function canceledBrowserIcons(journal, requests, home, routes = []) {
   if (!candidates.size) return bound;
   const documents = requests.filter(({ dispatch, response, terminal }) =>
     dispatch.type === "Document" && response && terminal?.event === "Network.loadingFinished");
-  const seen = new Set(), clock = (home || routes.some(({ svelteKitHistory, hotwireHistory }) => svelteKitHistory || hotwireHistory))
+  const seen = new Set(), clock = (home || routes.some(({ svelteKitHistory, hotwireHistory, livewireHome }) => svelteKitHistory || hotwireHistory || livewireHome))
     && nativeRequestClock(journal.events);
   let commit = null;
   for (const e of journal.events) {
@@ -1174,11 +1182,13 @@ function canceledBrowserIcons(journal, requests, home, routes = []) {
         && clock?.dispatchedAfter(e, home.landing.receivedAt) && canceled.receivedAt <= home.doc.historyHome.seenAt)
         bound.set(e, home.doc);
       else {
-        const matched = routes.filter(({ doc, document, request, svelteKitHistory, hotwireHistory }) => {
+        const matched = routes.filter(({ doc, document, request, svelteKitHistory, hotwireHistory, livewireHome }) => {
           const history = svelteKitHistory ?? hotwireHistory;
-          return (doc.path !== "/" || history) && document === committed && defaultIconForDocument(e, doc)
+          return (doc.path !== "/" || history || livewireHome) && document === committed && defaultIconForDocument(e, doc)
             && request.terminal.at < e.at && request.terminal.receivedAt < e.receivedAt
             && (!history || history.receivedAt < e.receivedAt && clock?.dispatchedAfter(e, history.receivedAt))
+            && (!livewireHome || clock?.dispatchedAfter(e, request.terminal.receivedAt)
+              && clock.observedAfterNativeStart(canceled) && e.at <= canceled.at)
             && e.receivedAt <= canceled.receivedAt && canceled.receivedAt <= doc.observedAt;
         });
         if (matched.length === 1) bound.set(e, matched[0].doc.path === "/" ? matched[0].doc : null);

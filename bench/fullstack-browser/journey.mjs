@@ -215,6 +215,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   const traceLeptos = app === "leptos" && profile.js;
   const traceSvelteKit = app === "sveltekit" && profile.js;
   const traceHotwire = app === "rails" && profile.js;
+  const traceLivewire = app === "laravel" && profile.js;
   const traceNuxt = app === "nuxt" && profile.js;
   if (!traceCortenLanding && !traceAstro && !traceLeptos && !traceSvelteKit && !traceHotwire && !traceNuxt) await context.addInitScript(installResourceObserver);
   context.setDefaultTimeout(settings.actionTimeoutMs); context.setDefaultNavigationTimeout(settings.actionTimeoutMs);
@@ -249,6 +250,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: profile.js,
       ...(traceLeptos ? { leptosHome: true } : {}), ...(leptosWrites ? { leptosWrites } : {}),
       ...(traceSvelteKit ? { svelteKitData: true } : {}), ...(traceHotwire ? { hotwireHome: true } : {}),
+      ...(traceLivewire ? { livewireHome: true } : {}),
       ...(traceAstro ? { astroHistory: true } : {}),
       ...(app === "nuxt" ? { nuxtDocumentResources: true } : {}),
       ...(app === "nextjs" && profile.js ? { nextDocumentResources: true } : {}),
@@ -524,9 +526,13 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       if (documentLanding) evidence.nativeCleanup.landingResources = terminalResources;
       const { before, after, navigation } = evidence.nativeCleanup, path = new URL(page.url()).pathname;
       if (traceSvelteKit) evidence.nativeCleanup.svelteKitTerminalResources = terminalResources;
+      const livewireHome = traceLivewire && evidence.architecture === "livewire" && path === "/" && before?.scope
+        && before.realm === after.realm && before.scope !== after.scope
+        && navigation?.via === "native-header-link" && navigation.path === "/";
+      if (livewireHome) evidence.nativeCleanup.livewireHomeResources = terminalResources;
       const historyHome = traceLeptos && path === "/" && before?.scope && before.realm === after.realm && before.scope !== after.scope
         && navigation?.via === "native-header-link" && navigation.path === "/" ? { clickedAt: navigation.at, seenAt: after.at } : null;
-      lifecycle.recordDocument({ observer: documentLanding || traceSvelteKit || traceHotwire ? terminalResources.observer : randomUUID(), scope: terminalResources.scope, url: { path },
+      lifecycle.recordDocument({ observer: documentLanding || traceSvelteKit || traceHotwire || livewireHome ? terminalResources.observer : randomUUID(), scope: terminalResources.scope, url: { path },
         native: await page.evaluate(nativeDOM) }, terminalResources, historyHome);
       if (documentLanding && traceCortenLanding && terminalResources.unattributedDetails?.length)
         evidence.nativeCleanup.cortenRuntimeLanding = await lifecycle.cortenResourceReceipt(terminalResources);
