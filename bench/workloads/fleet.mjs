@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { isIPv4 } from "node:net";
 import { fleetCatalogCommand, fleetPlan, fleetRegion, jsonFleetPlacementFor, requireStagedFleet, roundName } from "./cloud-contract.mjs";
-import { digest, durable, physical, regular, syncDirectory } from "./cloud-local.mjs";
+import { digest, durable, evidenceFileIdentity, physical, regular, syncDirectory } from "./cloud-local.mjs";
 import { controllerFailure, fleetCatalogResult, full, providerAccount, providerFailure, providerIdentity } from "./cloud-options.mjs";
 import { controllerPaths, productionPlan, productionSignals } from "./cloud-production.mjs";
 import { providerFiles, providerTransport } from "./cloud-provider.mjs";
@@ -341,10 +341,15 @@ export async function fleetMain(args, deps = {}, preIntentFailures) {
   const locked = options.prepare || !!options.approval;
   let uncertain = false, attemptRoot = options.root, ownsLock = false, attemptLockOwned = false;
   let preIntentStage = "continuation-admission; lock-check";
-  const release = () => {
-    assert.equal(regular(lock, 1024).toString(), owner); unlinkSync(lock); ownsLock = false; syncDirectory(root);
+  const checkLockOwner = (identity) => {
+    assert.equal(regular(lock, 1024).toString(), owner);
+    if (identity !== undefined) assert.equal(evidenceFileIdentity(lock), identity, "continuation-lock-changed");
+  };
+  const release = (identity) => {
+    checkLockOwner(identity); unlinkSync(lock); ownsLock = false; syncDirectory(root);
   };
   try {
+    let lockIdentity;
     if (locked) {
       physical(root);
       try { durable(lock, owner); }
@@ -353,6 +358,7 @@ export async function fleetMain(args, deps = {}, preIntentFailures) {
         throw error;
       }
       ownsLock = true;
+      if (options.detach) lockIdentity = evidenceFileIdentity(lock);
     } else {
       const busy = present(lock);
       if (busy) preIntentStage = "continuation-admission; lock-busy";
@@ -404,6 +410,10 @@ export async function fleetMain(args, deps = {}, preIntentFailures) {
     preIntentStage = options.prepare ? "prepare-reservation" : undefined;
     return await runFleet({ ...options, root: attemptRoot }, deps, {
       ...continuation, onAttemptLock() { attemptLockOwned = true; },
+      releaseAfterPlacementRefusal(releaseAttempt) {
+        releaseAttempt(() => checkLockOwner(lockIdentity));
+        release(lockIdentity);
+      },
       onReady() {
         // The worker verified custody on its writing event loop. Every later
         // admission independently rechecks the peer; this only releases the gate.
@@ -503,6 +513,12 @@ async function runFleet(options, { repo = checkout, spawn, providerFactory, insp
     assert.equal(regular(lock, 1024 * 1024).toString(), owner, "fleet-lock-changed");
   };
   let uncertain = false, ownsLock = false;
+  const releaseAttempt = (identity, checkContinuation) => {
+    physical(root); assert.equal(regular(lock, 1024 * 1024).toString(), owner, "fleet-lock-changed");
+    checkContinuation?.();
+    if (identity !== undefined) assert.equal(evidenceFileIdentity(lock), identity, "fleet-lock-changed");
+    unlinkSync(lock); ownsLock = false; syncDirectory(root);
+  };
   let preIntentStage = continuation ? "initial-plan" : undefined;
   try {
     let preview;
@@ -530,6 +546,7 @@ async function runFleet(options, { repo = checkout, spawn, providerFactory, insp
     preIntentStage = continuation && options.detach ? "attempt-lock" : undefined;
     takeLock(lock, owner);
     ownsLock = true;
+    const lockIdentity = approvedIndependentDetach ? evidenceFileIdentity(lock) : undefined;
     if (continuation) preIntentStage = "locked-plan";
     const repeated = await fleetOperationPlan(options, preview ? { ...deps, reservedRegion: preview.subject.remainingRegion } : deps);
     if (approvedIndependentDetach) {
@@ -542,9 +559,21 @@ async function runFleet(options, { repo = checkout, spawn, providerFactory, insp
     if (continuation) preIntentStage = "final-pre-intent-recheck";
     if (options.detach || options["admit-remaining"]) {
       const { manifest } = repeated.fleet;
-      await readPlacement(manifest.provider, placement, repeated.subject.remainingRegion ?? manifest.host.region,
-        { remainingOnly: repeated.subject.action === "admit-remaining", staged: true, group: manifest.single?.group,
-          ...(manifest.single?.loadLayout ? { loadLayout: manifest.single.loadLayout } : {}) });
+      try {
+        await readPlacement(manifest.provider, placement, repeated.subject.remainingRegion ?? manifest.host.region,
+          { remainingOnly: repeated.subject.action === "admit-remaining", staged: true, group: manifest.single?.group,
+            ...(manifest.single?.loadLayout ? { loadLayout: manifest.single.loadLayout } : {}) });
+      } catch (error) {
+        // Only the read-only catalog worker could have started here. Its
+        // uncertain close cannot leave an allocation in flight.
+        if (approvedIndependentDetach && (error?.controlTreeUncertain || error?.controlUncertain)) {
+          try {
+            recheckLockedAttempt(repeated.fleet);
+            continuation.releaseAfterPlacementRefusal((checkContinuation) => releaseAttempt(lockIdentity, checkContinuation));
+          } catch { /* Preserve custody and report the original placement refusal. */ }
+        }
+        throw error;
+      }
       assert.equal(readFleet(root, options.round).manifestSha256, repeated.fleet.manifestSha256, "fleet-manifest-changed");
       assert.deepEqual(rootRecords(repeated.fleet), repeated.subject.records, "fleet-records-changed");
       assert.equal(regular(lock, 1024 * 1024).toString(), owner, "fleet-lock-changed");
@@ -701,10 +730,7 @@ async function runFleet(options, { repo = checkout, spawn, providerFactory, insp
     if (preIntentStage) preIntentFailures?.set(error, preIntentStage);
     throw error;
   } finally {
-    if (ownsLock && !uncertain) {
-      physical(root); assert.equal(regular(lock, 1024 * 1024).toString(), owner, "fleet-lock-changed");
-      unlinkSync(lock); syncDirectory(root);
-    }
+    if (ownsLock && !uncertain) releaseAttempt();
   }
 }
 
