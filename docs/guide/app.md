@@ -236,6 +236,10 @@ standard status reason phrase instead of an app's custom one. If a response need
 that metadata or text, put it in a response header or in the body. Request trailers are
 still available to the handler.
 
+For common response fields such as `Content-Type` and `Cache-Control`, Corten copies the
+field name and `: ` together. It still writes the values your app supplies, including empty
+values and repeated lines for those fields.
+
 A reply that sends a body of exact size can carry no `Content-Length`
 but that size: one that says another, or is not a number, is refused with none of the reply
 sent and the connection closed. When Corten's encoder refuses a reply's head, it logs one

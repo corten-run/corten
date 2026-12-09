@@ -1056,6 +1056,7 @@ fn native_field_prefixes_preserve_arbitrary_values_and_repeated_lines() {
         headers.append(name, ::http::HeaderValue::from_static(""));
     }
     headers.insert(header::DATE, ::http::HeaderValue::from_static("fixed"));
+    headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static("002"));
     let mut expected = b"HTTP/1.1 200 OK\r\n".to_vec();
     for (name, value) in &headers {
         expected.extend_from_slice(name.as_str().as_bytes());
@@ -1063,10 +1064,10 @@ fn native_field_prefixes_preserve_arbitrary_values_and_repeated_lines() {
         expected.extend_from_slice(value.as_bytes());
         expected.extend_from_slice(b"\r\n");
     }
-    expected.extend_from_slice(b"content-length: 2\r\n\r\n");
+    expected.extend_from_slice(b"\r\n");
     let mut wire = Vec::new();
-    let asked = Asked { head: false, http11: true, keep_alive: true };
-    write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked).unwrap();
+    let asked = Asked { head: true, http11: true, keep_alive: true };
+    write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Nothing, asked).unwrap();
     assert_eq!(wire, expected);
 }
 
