@@ -2269,7 +2269,7 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
             ("an API in the area", &*walled, false),
         ];
         for (scope, csp, page) in scopes {
-            let lines = applied.lines(csp, page);
+            let lines = crate::security::Lines::from(&applied.lines(csp, page));
             // One case of one answer: whether it was given the lines.
             let mut ready = |kind: &str, taken: bool, swap: bool, seen: Seen| {
                 let slot = page.then(|| NonceSlot::new(7, false));
@@ -2516,6 +2516,7 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_tagged_as_one_whose_li
             // one's answers are tagged without the search. A line that changes that sends them to
             // the search (the test below), which this then says, where only a count would.
             let beside = crate::cache::BesideATag::of(&lines);
+            let lines = crate::security::Lines::from(&lines);
             assert!(beside.holds(), "{name}, {scope}");
             for kind in LINES_KINDS {
                 for caller in [false, true] {
@@ -2591,7 +2592,8 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
     // The answer of `kind` as the pass leaves it with `lines`.
     let one = |kind: &str, lines: &http::HeaderMap| {
         let mut res = lines_answer(kind);
-        assert!(applied.ready(&mut res, lines, Some(&slot), csp, false), "{kind}: given its lines in one pass");
+        let lines = crate::security::Lines::from(lines);
+        assert!(applied.ready(&mut res, &lines, Some(&slot), csp, false), "{kind}: given its lines in one pass");
         res
     };
     // The scope's lines themselves: all an answer that brought none has.
