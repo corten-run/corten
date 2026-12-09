@@ -1052,6 +1052,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       'if [ -n "$FAKE_ARCHIVE_LOG_LINK" ]; then script="$(printf "%s\\n%s" \'tar() { mv results/r1/run.log results/r1/actual.log && ln -s actual.log results/r1/run.log && command tar "$@"; }; export -f tar\' "$script")"; fi',
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_ARCHIVE_LOG_REPLACE" ]; then printf "replaced log\\n" > "$FAKE_REMOTE/bench/bench/fullstack/results-r1.log"; fi ;; esac',
       'case "$last" in *"unproved() { exit 79; }"*) export FAKE_RETIREMENT=1 ;; esac',
+      'case "$last" in *"corten-bench launch to collection handoff"*) if [ -n "$FAKE_BEFORE_HANDOFF" ]; then sh "$FAKE_BEFORE_HANDOFF" || exit 1; fi ;; esac',
       // FAKE_DROP: a step whose script holds that text runs there, and then every reply is lost.
       'if [ -n "$FAKE_DROP" ]; then case "$last" in *"$FAKE_DROP"*) bash -c "$script" >/dev/null 2>&1; rc="${FAKE_DROP_STATUS:-255}"; if [ "$rc" = 255 ]; then echo "Connection to 203.0.113.9 closed by remote host." >&2; fi; exit "$rc" ;; esac; fi',
       'p="$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; if [ -n "$FAKE_RESTORE_FINISH" ] && grep -qx "t finished $FAKE_PROGRESS_AFTER_COPY" "$p"; then case "$last" in *"tail -n 1 -- "*) bash -c "$script"; rc=$?; printf "t finished %s\\n" "$FAKE_RESTORE_FINISH" > "$p"; exit "$rc" ;; esac; fi',
@@ -1589,6 +1590,29 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.match(r.stderr, /docker build/);
       assert.ok(!r.started && !r.downloaded && !r.deleted);
       assert.match(target() ?? "", /^collect-/, "leave the unacknowledged collection reservation untouched");
+    });
+    await t.test("failed-launch cleanup does not replace another controller's reservation", () => {
+      const hook = join(root, "replace-before-collection-handoff");
+      writeFileSync(hook, `ln -sfT other-controller ${quote(lock)}\n`);
+      const r = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1",
+        FAKE_BEFORE_HANDOFF: hook }, fast: true, create: true });
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, /docker build/);
+      assert.ok(!r.started && !r.downloaded && !r.deleted);
+      assert.equal(target(), "other-controller");
+    });
+    await t.test("failed-launch cleanup leaves an already-held direct build lock intact", () => {
+      const hook = join(root, "build-before-collection-handoff");
+      const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+      const held = `${join(remote, "bench")}.fullstack-custody-${boot}`;
+      writeFileSync(hook, `mkdir -- ${quote(held)}\n`);
+      const r = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1",
+        FAKE_BEFORE_HANDOFF: hook }, fast: true, create: true });
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, /docker build/);
+      assert.ok(!r.started && !r.downloaded && !r.deleted);
+      assert.ok(lstatSync(held).isDirectory());
+      assert.equal(target(), null, "release only the acknowledged collection reservation");
     });
     await t.test("a failed build with an unreadable checkout does not authorize cleanup", () => {
       const r = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1", FAKE_CHECKOUT_LOST: "1" }, fast: true, create: true });
