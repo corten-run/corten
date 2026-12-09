@@ -436,6 +436,30 @@ async fn stocks_live(State(m): State<Market>, since: Since) -> FeedResponse<Stoc
 market.stocks.write(|tx| if let Some(s) = tx.get_mut("s1") { s.set_price(13_250) });
 ```
 
+Keep a row's id stable while it is stored. To change it, remove the row under the old id and
+insert it under the new one in the same write. Changing a stored row's id through `get_mut`
+panics before publishing a patch. The feed refuses new row reads and further writes until
+you replace its rows from a trusted source. Read the last committed sequence with `Feed::seq`
+before loading those rows, then pass it and the rows to `Feed::recover`. Recovery advances the
+cursor as it replaces the rows, so a second recovery for the same cursor cannot overwrite
+the first and a disconnected client cannot resume on the old rows. At Rust's last sequence,
+`u64::MAX`, the Rust feed can still read its rows, but further writes need a new generation.
+This is not a browser cursor guarantee: the JavaScript client accepts only safe integer sequences.
+With a Postgres-backed clustered feed, `Write::commit` rolls the transaction back if an upsert's
+key differs from its row's id. A follower also refuses a live or retained patch with mismatched
+ids, reporting `ApplyError::RowIdMismatch`. A mismatched next patch makes the clustered follower
+reload from Postgres even if no later update arrives. `Feed::backfill` requires rows that can be
+deserialized so it can check older patch values before admitting them to replay. If a clustered
+feed loads rows successfully but refuses the retained patch batch, clients needing that history
+load a new snapshot instead.
+
+Once the upgraded server is serving trusted rows, refresh any replica that may have loaded an
+affected snapshot or applied a patch with mismatched ids. A replica can hold the wrong row even
+if it never saw the bad patch: a snapshot may have already used a different id from the patch
+stream. Its cursor can match a fresh snapshot, so reconnecting alone does not repair it. Reload
+the page for browser clients using `subscribe()`. For clients that manage their own replica,
+discard its rows and cursor, fetch the feed's snapshot, and resume from that snapshot's cursor.
+
 The row type goes from the feed to the script, checked at each step. `Feed<Stock>` answers
 `FeedResponse<Stock>`; the route says `rows = Stock`, and a handler that answers with other rows
 (or a feed's route that names none) does not compile. The markup passes the route,

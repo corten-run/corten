@@ -151,7 +151,7 @@ async fn asset_head_and_preconditions_on_a_kept_connection() {
          GET {path} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=2-3\r\nConnection: close\r\n\r\n"
     );
     for own in [true, false] {
-        let app = App::new(Routes::new()).assets(RefusedStatic).own_http1(own);
+        let app = App::new(Routes::new()).assets(RefusedStatic).test_connection(own);
         let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
         let addr = listeners[0].local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();

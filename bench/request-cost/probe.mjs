@@ -104,8 +104,11 @@ export async function start(binary, configuration, { cpu, port, hosts, own, stri
   if (accessLog) env.PROBE_ACCESS_LOG = "1";
   if (idleMemory) env.PROBE_IDLE_MEMORY = "1";
   const without = own && builtWithoutOwnHttp1(`${binary}.own-http1`);
+  // Old probes compile fin-reply out before checking the switch. Ask that same binary for
+  // the switch on a mode it recognizes; it must still print the exact refusal and exit 1.
+  const modeCheck = without && configuration === "fin-reply" ? "check-mode" : configuration;
   const order = strict ? ["--strict-pipelining"] : [];
-  const child = spawn("taskset", ["-c", cpu, ...under, binary, String(port), configuration, ...order], {
+  const child = spawn("taskset", ["-c", cpu, ...under, binary, String(port), modeCheck, ...order], {
     env,
     stdio: ["ignore", idleMemory ? "pipe" : "ignore", "pipe"],
     ...(deadline && { signal: deadline, killSignal: "SIGKILL" }),
@@ -312,8 +315,9 @@ export async function connect(name, port, from, deadline) {
  * requests.mjs) and as long as the first. Resolves to the first answer, masked.
  * @param {Connection} connection @param {string} name @param {number} count @param {number} [depth]
  * @param {ReturnType<typeof followReads>} [reads] Actual socket reads when the probe is under Valgrind.
+ * @param {Parameters<typeof unexpected>[2]} [expected] Release-only oracle for an ordinary kept case.
  */
-export async function send(connection, name, count, depth = 1, reads) {
+export async function send(connection, name, count, depth = 1, reads, expected) {
   const request = /** @type {typeof cases[string]} */ (cases[name]).request(connection.port);
   const batch = Buffer.concat(Array(depth).fill(request));
   /** @type {Buffer | undefined} */
@@ -332,7 +336,7 @@ export async function send(connection, name, count, depth = 1, reads) {
     } else connection.write(batch);
     for (let read = 0; read < depth; read += 1) {
       const answer = await connection.answer();
-      const wrong = unexpected(name, answer);
+      const wrong = unexpected(name, answer, expected);
       if (wrong) throw new Error(`${name}: ${wrong}\n${answer.subarray(0, 400).latin1Slice()}`);
       // A compressed body may differ between answers; an answer's length does not.
       const same = masked(answer);
@@ -345,8 +349,8 @@ export async function send(connection, name, count, depth = 1, reads) {
 
 /** Each request opens a socket: receive the complete answer through server EOF, or reset after the upload prefix or a whole kept answer.
  * @param {string} name @param {number} port @param {number} count @param {number} [patience]
- * @param {{ deadline?: AbortSignal, pace?: typeof TURNOVER_ALLOCATION_PACE, resetRead?: (signal: AbortSignal) => Promise<void>, headRead?: (socket: net.Socket) => Promise<void>, firstRead?: (socket: net.Socket) => Promise<void>, heldFin?: {waiting(signal: AbortSignal): Promise<void>, drained(signal: AbortSignal): Promise<void>} }} [how] */
-export async function sendEach(name, port, count, patience = 30_000, { deadline, pace, headRead, firstRead, heldFin, resetRead } = {}) {
+ * @param {{ deadline?: AbortSignal, check?: typeof recorded, pace?: typeof TURNOVER_ALLOCATION_PACE, resetRead?: (signal: AbortSignal) => Promise<void>, headRead?: (socket: net.Socket) => Promise<void>, firstRead?: (socket: net.Socket) => Promise<void>, heldFin?: {waiting(signal: AbortSignal): Promise<void>, drained(signal: AbortSignal): Promise<void>} }} [how] */
+export async function sendEach(name, port, count, patience = 30_000, { deadline, check = recorded, pace, headRead, firstRead, heldFin, resetRead } = {}) {
   const { request: wire, afterPost, quiet, replyAfterFin, discardUpload, closingDrain, bodyReset, stalledOffer } = /** @type {typeof cases[string]} */ (cases[name]);
   const upload = discardUpload ? abandonedUpload(port, true) : bodyReset ? resetUpload(port) : undefined;
   const request = upload ? Buffer.alloc(0) : wire(port);
@@ -411,7 +415,7 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
       if (await gone) throw new Error(`${name}: the probe connection did not close cleanly`);
       await heldFin?.drained(signal);
       const answer = Buffer.concat(chunks, size);
-      const { why, bytes: same } = recorded(name, answer);
+      const { why, bytes: same } = check(name, answer);
       if (why) throw new Error(`${name}: ${why}\n${answer.subarray(0, 400).latin1Slice()}`);
       first ??= same;
       if (!same.equals(first)) throw new Error(`${name}: an answer different from the first`);
@@ -441,9 +445,9 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
  * return that `pace`. Fails when the first thread did not serve, when the turnover sweep missed
  * a boundary, or on a kept connection when the other threads exceed the tick allowance.
  * @param {string} binary @param {string} name
- * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean, strict?: boolean }} how `scratch`: a directory for the dumps
+ * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean, strict?: boolean, expected?: Parameters<typeof unexpected>[2] }} how `scratch`: a directory for the dumps
  */
-export async function counted(binary, name, { cpu, port, depth, scratch, allocations = false, strict }) {
+export async function counted(binary, name, { cpu, port, depth, scratch, allocations = false, strict, expected }) {
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
@@ -493,8 +497,11 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
       await observed.through(prior + head + first, 30_000);
       prior += head + first + tail;
     } : undefined;
+    /** @type {typeof recorded | undefined} */
+    const check = expected && ((caseName, answer) => recorded(caseName, answer, expected));
     const requests = (/** @type {number} */ count, /** @type {typeof TURNOVER_ALLOCATION_PACE | undefined} */ pace = undefined) =>
-      connection ? send(connection, name, count, depth, reads) : sendEach(name, port, count, undefined, { pace, headRead, firstRead, heldFin, resetRead });
+      connection ? send(connection, name, count, depth, reads, expected)
+        : sendEach(name, port, count, undefined, { check, pace, headRead, firstRead, heldFin, resetRead });
     await requests(WARM);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();

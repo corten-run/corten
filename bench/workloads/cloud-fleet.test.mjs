@@ -1552,6 +1552,21 @@ for (const mode of ["drained", "lost-acknowledgement", "pending-monitor", "refus
           assert.ok(readFileSync(stage).equals(stageBytes));
         }
         h.hosts([]);
+        if (mode === "withdrawal-save-complete-absent") {
+          const edited = Buffer.concat([intentBytes, Buffer.from(" ")]);
+          let reads = 0;
+          const editOnAbsentRead = (binary, args, ...rest) => {
+            if (binary === "doctl" && args[2] === "get" && ++reads === 1) writeFileSync(statePath, edited);
+            return run(binary, args, ...rest);
+          };
+          await assert.rejects(h.task({ run: editOnAbsentRead }).collect(), /saved retirement reservation changed/);
+          assert.equal(reads, 1);
+          assert.ok(readFileSync(statePath).equals(edited));
+          assert.ok(readFileSync(stage).equals(stageBytes));
+          assert.ok(readFileSync(receipt).equals(old));
+          assert.equal(h.deletes, 0);
+          writeFileSync(statePath, intentBytes);
+        }
         assert.equal(await h.task({ run }).collect(), 1);
         const saved = h.saved();
         assert.ok(saved.destroyedAt);

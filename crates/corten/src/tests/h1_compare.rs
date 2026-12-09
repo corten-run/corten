@@ -127,7 +127,7 @@ impl Server {
                 let notes = next.lock().unwrap().take();
                 std::future::ready(Ok::<_, std::convert::Infallible>((ObservedIo { pipe, notes }, ())))
             };
-            let app = app.own_http1(own).max_request_head(limit);
+            let app = app.test_connection(own).max_request_head(limit);
             tokio::spawn(crate::app::run(vec![Piped(accepted)], wrap, app, std::future::pending()));
             connect
         } else {

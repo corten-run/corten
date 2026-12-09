@@ -950,8 +950,7 @@ try {
 
   // Requests a client sends in one write, one with a body among them, are each answered, in
   // order, with the bytes each gets alone on a connection of its own (all but `Date` and
-  // `Connection`). Corten's connection reads and answers them all, the one with the body too;
-  // with `OWN_HTTP1=0` the example uses hyper instead.
+  // `Connection`). Corten's connection reads and answers them all, the one with the body too.
   const { hostname, port, host } = new URL(base);
   const raw = (/** @type {string} */ text) =>
     /** @type {Promise<string>} */ (

@@ -1,0 +1,1 @@
+- Fullstack Browser can verify Next Pages cleanup when the original document is destroyed and the new Home stays clean. [#2965 Fullstack Browser needs applicable cleanup evidence after a document replacement](https://github.com/corten-run/corten/issues/2965)

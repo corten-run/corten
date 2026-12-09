@@ -393,6 +393,29 @@ test("settled unit-query failure records the exit and permits a fresh collection
   }
 });
 
+test("a settled lookup failure before SFTP leaves the original digest retryable", async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
+  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closedPath, JSON.stringify(closed));
+  const download = join(h.local, "results.tgz.download"), expected = join(h.local, "results.tgz.expected.sha256");
+  let refused = false, transfers = 0;
+  await assert.rejects(h.task({ run(binary, args, ...rest) {
+    if (binary === "doctl" && args[2] === "get" && existsSync(expected)) {
+      refused = true; throw new Error("settled exact host lookup failed");
+    }
+    if (binary === "scp") transfers++;
+    return h.run(binary, args, ...rest);
+  } }).collect(), /settled exact host lookup failed/);
+  assert.ok(refused);
+  const original = readFileSync(expected);
+  assert.equal(transfers, 0); assert.equal(h.deletes, 0);
+  assert.equal(h.saved().archiveSha256, undefined); assert.equal(h.saved().deletionIntentAt, undefined);
+  assert.ok(!existsSync(download)); assert.ok(!existsSync(join(h.local, "operation.lock")));
+  assert.ok(h.saved().control.ledger.every(row => row.request.epoch !== "collection" || row.request.invocation.channel === "ssh" && row.localTerminal));
+  assert.equal(await h.task().collect(), 1); assert.equal(h.deletes, 1);
+  assert.ok(readFileSync(expected).equals(original));
+});
+
 test("an unacknowledged terminal archive download retains custody and refuses a second collection", async t => {
   const h = harness(t, { round: "r129", active: true }); await h.launch().launch(); h.flags.active = false;
   const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));

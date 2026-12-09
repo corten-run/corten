@@ -360,8 +360,10 @@ one of the commands above with its output under `<run dir>/log`:
    answer with early hints differs from one without. The mask's checks (every masked header sent
    once, different in two starts, and within its stated range) read the final response's header
    block alone, from its status line to the blank line that ends it, so a masked header only an
-   interim response or a chunked trailer sends is sent 0 times. The comparison masks a header in
-   that final block alone, so an interim block and any trailers are compared with no header
+   interim response or a chunked trailer sends is sent 0 times. A value with a control byte
+   other than horizontal tab stops the check for any final header named in the mask, even without
+   a stated range and even if another line gives a valid value. The comparison masks well-formed values
+   in that final block alone, so an interim block and any trailers are compared with no header
    masked (every block, the final one included, is compared with each line's CR before its LF
    taken off and every `Date` line left out): two answers whose early hints preload different files differ, even when the plan masks
    `Link`, because nothing shows an interim block's value may differ between starts. Both scripts run `answers.mjs` with an

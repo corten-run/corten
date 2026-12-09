@@ -109,8 +109,9 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
   const ledger = [], steps = [];
   const clock = (host) => 1 + (host - 6) / 1000;
   const add = (event, receivedAt, fields) => events.push({ event, receivedAt, ...fields });
+  add("browser-bfcache-policy", 0.25, { startedAt: 0, target: target.target, context: target.context, disabled: true });
   add("Target.targetCreated", 0.5, target);
-  add("Target.setDiscoverTargets", 1, { startedAt: 0, params: { discover: true }, result: {} });
+  add("Target.setDiscoverTargets", 1, { startedAt: 0.4, params: { discover: true }, result: {} });
   for (const domain of ["Runtime", "Page", "Network"]) add("domain-enabled", 2, { domain });
   add("native-clock-sample", 4, { phase: "initial-native-clock", startedAt: 3, at: 1 });
   add("Target.getTargets", 6, { phase: "initial", startedAt: 5, targets: [target], observedContexts: [] });
