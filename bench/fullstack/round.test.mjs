@@ -374,6 +374,7 @@ const fakeSystemctl = [
   '  is-active) exit "${FAKE_ACTIVE_RC:-0}" ;;',
   '  list-jobs) [ -z "$FAKE_JOBS_FAIL" ] || exit 1; if [ -n "$FAKE_JOBS" ] && [ -e "$FAKE_JOBS" ]; then cat "$FAKE_JOBS"; fi ;;',
   '  list-units) [ -z "$FAKE_PEERS_FAIL" ] || exit 1; printf "%s\\n" "$FAKE_PEERS" ;;',
+  '  list-unit-files) [ -z "$FAKE_INSTALLED_FAIL" ] || exit 1; printf "%s\\n" "$FAKE_INSTALLED" ;;',
   '  daemon-reload) [ -z "$FAKE_RELOAD_HOOK" ] || sh "$FAKE_RELOAD_HOOK" ;;',
   '  is-enabled) echo "${FAKE_ENABLED-disabled}"; [ "${FAKE_ENABLED-disabled}" = enabled ] ;;',
   "esac",
@@ -494,7 +495,7 @@ test("a relaunch reads the round's progress file only once systemd confirms its 
     writeFileSync(join(cgroups, "cgroup.controllers"), "cpu io memory pids\n");
     // Confirmed: disabled, stopped, inactive, and its group empty to the bottom, or absent.
     const stopped = ok({}, "group empty");
-    assert.deepEqual(stopped.calls.slice(0, 5), ["list-units --all --plain --no-legend --no-pager corten-bench-*.service", "show -p LoadState --value corten-bench-r1.service", "disable --quiet corten-bench-r1.service", "stop corten-bench-r1.service", "is-enabled corten-bench-r1.service"]);
+    assert.deepEqual(stopped.calls.slice(0, 6), ["list-unit-files --type=service --no-legend --no-pager", "list-units --all --plain --no-legend --no-pager corten-bench-*.service", "show -p LoadState --value corten-bench-r1.service", "disable --quiet corten-bench-r1.service", "stop corten-bench-r1.service", "is-enabled corten-bench-r1.service"]);
     assert.equal(stopped.stdout, `${bootId}\nprogress-v1\nend progress\n`);
     assert.equal(relaunchError(stopped.stdout), null);
     // The requested r1 has no progress, but an interrupted count from r2 still owns this boot.
@@ -536,6 +537,9 @@ test("a relaunch reads the round's progress file only once systemd confirms its 
     assert.ok(existsSync(installedPeer));
     rmSync(installedPeer);
     stopsNothing(refused({ FAKE_PEERS: "corten-bench-r2.service loaded active running Peer" }, /different benchmark unit is loaded/, "loaded peer", observed), "loaded peer");
+    stopsNothing(refused({ FAKE_INSTALLED: "corten-bench-r2.service enabled enabled" }, /different benchmark unit is installed/, "unloaded installed peer"), "unloaded installed peer");
+    stopsNothing(refused({ FAKE_INSTALLED_FAIL: "1" }, /other installed benchmark units could not be checked/, "installed inventory failed", observed), "installed inventory failed");
+    ok({ FAKE_INSTALLED: "cron.service enabled enabled\ncorten-bench-r1.service enabled enabled" }, "other installed services are not standalone peers", observed);
     stopsNothing(refused({ FAKE_PEERS_FAIL: "1" }, /other loaded benchmark units could not be checked/, "peer inventory failed", observed), "peer inventory failed");
     ok({ FAKE_PEERS: "corten-bench-r1.service loaded inactive dead Round" }, "the target is the only loaded unit", observed);
     // A peer journal added after the first observation must fence the actual clear.
@@ -1463,6 +1467,13 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.equal(r.status, 3, r.stdout + r.stderr);
       assert.ok(!r.downloaded && !r.deleted);
       assert.equal(target(), null, "the refused collector should release only its own reservation");
+    });
+    await t.test("collect does not download or delete when an unloaded peer is in the installed unit inventory", () => {
+      const { argv, options } = prepare({ log: done, collect: true, fake: { FAKE_INSTALLED: "corten-bench-r2.service enabled enabled" } });
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.equal(r.status, 3, r.stdout + r.stderr);
+      assert.ok(!r.downloaded && !r.deleted);
+      assert.equal(target(), null);
     });
     await t.test("a replacement reservation during download prevents delete and survives cleanup", () => {
       const { argv, options } = prepare({ log: done, collect: true });

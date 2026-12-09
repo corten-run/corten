@@ -606,6 +606,12 @@ export const ownsLaunch = (lock, token) => [
 const peerUnitFence = (/** @type {string} */ service, /** @type {string} */ unitDir) => [
   `peers=$(find ${quote(unitDir)} -mindepth 1 -maxdepth 1 -name 'corten-bench-*.service' ! -name ${service} -printf x -quit) || refuse "other installed benchmark units could not be checked"`,
   `[ -z "$peers" ] || refuse "a different benchmark unit is installed for the shared checkout; use a fresh droplet or independently retire the other unit"`,
+  // A filtered list-unit-files can exit 1 for a normal empty match. Read the complete
+  // service-file inventory so a failed query cannot be mistaken for an absent peer.
+  `installed=$(systemctl list-unit-files --type=service --no-legend --no-pager) || refuse "other installed benchmark units could not be checked"`,
+  `while read -r other rest; do`,
+  `  case "$other" in ${service}) ;; corten-bench-*.service) refuse "a different benchmark unit is installed for the shared checkout; use a fresh droplet or independently retire the other unit" ;; esac`,
+  `done <<< "$installed"`,
   `loaded=$(systemctl list-units --all --plain --no-legend --no-pager 'corten-bench-*.service') || refuse "other loaded benchmark units could not be checked"`,
   `while read -r other rest; do`,
   `  case "$other" in ''|${service}) ;; *) refuse "a different benchmark unit is loaded for the shared checkout; use a fresh droplet or independently retire the other unit" ;; esac`,
