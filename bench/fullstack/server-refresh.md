@@ -10,9 +10,9 @@ native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 Both the item-page and Live Delivery apps require
 [Phoenix LiveView 1.2.16](https://hex.pm/packages/phoenix_live_view/1.2.16)
 for the [published security fix](https://osv.dev/vulnerability/EEF-CVE-2026-144442).
-Other locked versions, the builder and runtime images, and the workloads stay
-the same. Future builds use the new dependency; past comparisons keep the
-versions they recorded. This is not a performance comparison.
+Other locked versions, the pinned builder and runtime bases, and the workloads
+stay the same. Rebuilt app images include the new dependency; past comparisons
+keep the versions they recorded. This is not a performance comparison.
 
 ## Phoenix server dependency refresh, 2026-12-07
 
