@@ -212,12 +212,12 @@ const off = {
     request: (port) => Buffer.from(`OPTIONS * HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`),
   },
   "connect-tunnel": {
-    configuration: "api", status: 501, body: "Not implemented.",
-    request: (port) => Buffer.from(`CONNECT localhost:${port} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`),
+    configuration: "api", turnover: "close", status: 501, body: "Not implemented.",
+    request: (port) => Buffer.from(`CONNECT localhost:${port} HTTP/1.1\r\nHost: localhost:${port}\r\nConnection: close\r\n\r\n`),
   },
   "connect-portless": {
-    configuration: "api", status: 400, body: "Bad request.", type: "text/plain; charset=utf-8",
-    request: (port) => Buffer.from(`CONNECT localhost HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`),
+    configuration: "api", turnover: "close", status: 400, body: "Bad request.", type: "text/plain; charset=utf-8",
+    request: (port) => Buffer.from(`CONNECT localhost HTTP/1.1\r\nHost: localhost:${port}\r\nConnection: close\r\n\r\n`),
   },
   "empty-leading-lines": {
     configuration: "api", turnover: "close", body: "3",
@@ -335,9 +335,10 @@ export function named(list) {
  * What is wrong with an answer to a case, or null when it is the answer the case must get: a
  * 200 or a WebSocket 101, the case's headers and encoding, and exactly the expected bytes.
  * @param {string} name @param {Buffer} answer @returns {string | null}
+ * @param {Parameters<typeof checkAnswer>[1]} [expected]
  */
-export function unexpected(name, answer) {
-  return checkAnswer(name, /** @type {typeof cases[string]} */ (cases[name]), answer);
+export function unexpected(name, answer, expected = /** @type {typeof cases[string]} */ (cases[name])) {
+  return checkAnswer(name, expected, answer);
 }
 
 /** @param {Buffer} answer */

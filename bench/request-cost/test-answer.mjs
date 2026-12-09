@@ -26,7 +26,7 @@ export function answer(name) {
   const input = prefills[/** @type {keyof typeof prefills} */ (name)];
   const document = input ? `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title></head><body><main><label>Amount${input}</label></main></body></html>` : page;
   const sent = typeof body === "string" ? Buffer.from(body) : encoding ? zlib.zstdCompressSync(document) : Buffer.from(document);
-  const policy = name === "page-public" ? "cache-control: public, max-age=60\r\n" : type ? `content-type: ${type}\r\n` : turnover === "close" ? "connection: close\r\n" : keep10 ? "connection: keep-alive\r\n" : "";
+  const policy = name === "page-public" ? "cache-control: public, max-age=60\r\n" : turnover === "close" ? `${type ? `content-type: ${type}\r\n` : ""}connection: close\r\n` : type ? `content-type: ${type}\r\n` : keep10 ? "connection: keep-alive\r\n" : "";
   const reason = status === 400 ? "400 Bad Request" : status === 431 ? "431 Request Header Fields Too Large"
     : status === 501 ? "501 Not Implemented" : "200 OK";
   const reply = Buffer.concat([Buffer.from(`HTTP/${keep10 ? "1.0" : "1.1"} ${reason}\r\ncontent-length: ${sent.length}\r\n${encoding ? `content-encoding: ${encoding}\r\n` : ""}${policy}date: -\r\n\r\n`), sent]);

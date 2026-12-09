@@ -4,11 +4,13 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash, verifiedEvidenceTree } from "./cloud-local.mjs";
+import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash,
+  verifiedEvidenceTree, verifyArchiveTree } from "./cloud-local.mjs";
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
 import { bootstrapWorkspaceScript, portableEvidenceSegment, savedLoadLayout, savedPlacement, stagedFleet, terminalUnit } from "./cloud-contract.mjs";
 import { absentLaunchRow, beforeAbsentLaunch, preloginUserDataFor, unitQuery } from "./cloud-options.mjs";
 import { sealedMonitor, settledMonitor } from "./cloud-control-stream.mjs";
+import { idleArchiveScript } from "./cloud-sealed-collection.mjs";
 import { quote } from "./cloud-transport.mjs";
 import { acknowledgedBootstrapSeal, guardianSha256, guardianSource, knownGuardianSource, savedGuardianSource } from "./cloud-control-runtime.mjs";
 import { verifyControlSession, verifyControlSetupQuery } from "./cloud-control-session.mjs";
@@ -231,6 +233,10 @@ function preplanGroup(local, state, readGrouped = groupedFailure) {
 
 function originalFailedWrapper(local, state, verifyTree = verifyEvidenceTree, exit = 2) {
   assert.equal(fileHash(join(local, "results.tgz")), state.archiveSha256, "original failed archive changed");
+  return originalFailedExtraction(local, state, verifyTree, exit);
+}
+
+function originalFailedExtraction(local, state, verifyTree, exit) {
   const extracted = join(local, state.evidence); physical(extracted);
   const subtrees = verifyTree(extracted, state.evidenceSha256, "original failed extraction changed");
   assert.ok(regular(join(extracted, "exit-code"), 16).equals(Buffer.from(`${exit}\n`)), "custody requires the saved failure exit, not a successful report");
@@ -261,6 +267,19 @@ export function groupedPreplanFailure(local, state) {
   return grouped;
 }
 
+// Only v4 SOURCE binding needs to compare archive contents with the extraction.
+// The stopped-owner, receipt replay and admission checks keep their existing APIs.
+export async function verifyGroupedPreplanSourceArchive(local, state, checkOwner) {
+  const grouped = preplanGroup(local, state, checkOwner && ((dir, saved) => groupedFailureEvidence(dir, saved, checkOwner)));
+  const archive = join(local, "results.tgz"), identity = evidenceFileIdentity(archive);
+  const wrapper = originalFailedExtraction(local, state, verifiedEvidenceTree, 2);
+  verifyPreplanArchive(wrapper, state);
+  await verifyArchiveTree(archive, wrapper.extracted, state.archiveSha256);
+  wrapper.subtrees.unchanged();
+  assert.ok(evidenceFileIdentity(archive) === identity, "original failed archive changed during source binding");
+  return grouped;
+}
+
 export const handoffRetirementPolicy = "grouped-handoff-failure-existing-custody-only";
 export const failedExitOneAttempts = Object.freeze([
   Object.freeze({ round: "r78", group: "client-heavy", commit: "7c13920f87b6baa6c7f967027d2eff9358201e4c",
@@ -269,6 +288,8 @@ export const failedExitOneAttempts = Object.freeze([
     policy: "r175-fullstack-browser-sealed-exit-one-retirement-only" }),
   Object.freeze({ round: "r191", group: "fullstack-browser", commit: "b89c0b7d9d480ff69c54859276441c42c110bf3b",
     policy: "r191-fullstack-browser-sealed-exit-one-retirement-only" }),
+  Object.freeze({ round: "r196", group: "fullstack-browser", commit: "dc8e204b97584b7bae75183cc4f0d3583e49f1e9",
+    policy: "r196-fullstack-browser-sealed-exit-one-retirement-only" }),
 ]);
 export const isFailedExitOnePolicy = (policy) => failedExitOneAttempts.some((attempt) => attempt.policy === policy);
 export function failedExitOneScope(s) {
@@ -583,7 +604,7 @@ export function handoffLocks(local, holdingOperationLock = false, continuation =
 export const exitOneReadLocks = (local) => handoffLocks(local, false, true);
 
 // The receipt anchors this checkout-local fingerprint while the original bytes
-// are pinned. The child can then rescan metadata without reopening payloads.
+// are pinned. Strict retirement evidence verification checks it again.
 export function exitOneEvidenceFingerprint(local, state) {
   const archive = join(local, "results.tgz"), root = join(local, state.evidence);
   physical(root);
@@ -1211,6 +1232,48 @@ export function verifyFailedNativeReservation(state, prior, grouped) {
     current.control = { ...current.control, ledger: ledger.slice(0, count) };
   }
   assert.deepEqual(current, prior, "original measured reservation changed");
+}
+
+// The v4 receipt permits only the original wrapper collection and, with both
+// interrupted files, one appended probe. Do not filter out intervening epochs.
+export function verifyPreplanCollection(local, state, prior, registration, issuing) {
+  if (prior) verifyFailedNativeReservation(state, prior, true);
+  const { ledger, sealed } = (prior ?? state).control;
+  const first = ledger.findIndex(({ request }) => request.epoch !== "bootstrap");
+  const collection = first === -1 ? [] : ledger.slice(first);
+  const acknowledged = (row) => row.localTerminal === true && row.code === 0
+    && row.request.epoch === "collection" && row.request.seal === undefined;
+  assert.ok(sealed.length === 1 && sealed[0] === "bootstrap" && collection.every(acknowledged),
+    "pre-campaign wrapper collection requires only an acknowledged bootstrap and collection");
+  if (!prior && collection.length === 0) return;
+
+  const invocation = collection.map(({ request }) => request.invocation);
+  const command = (script) => digest(`set -euo pipefail\n${script}\n`);
+  const query = unitQuery(state) + " --all --property=Job --property=SubState --property=ControlPID";
+  const originalDownload = digest(JSON.stringify([`root@${state.ip}:/bench/results.tgz`, join(local, "results.tgz.download")]));
+  assert.ok(collection.length === 3
+    && invocation[0].channel === "ssh" && invocation[0].deadlineMs === 60000
+    && invocation[0].requestSha256 === command(query)
+    && invocation[1].channel === "ssh" && invocation[1].deadlineMs === 15 * 60000
+    && invocation[2].channel === "sftp" && invocation[2].deadlineMs === 15 * 60000
+    && invocation[2].requestSha256 === originalDownload,
+  "pre-campaign custody requires only the original wrapper collection");
+  // Replay binds the exact state approved at issuance. Do not regenerate
+  // historical shell commands using today's workload registry.
+  if (issuing) {
+    const archive = idleArchiveScript(state, registration.host.bootId, digest(remoteFiles(state)[state.unit]));
+    assert.ok(invocation[1].requestSha256 === command(archive), "pre-campaign original wrapper collection commands differ");
+  }
+  if (!prior) return;
+  const appended = state.control.ledger.slice(ledger.length), row = appended[0];
+  assert.ok(appended.length === 1 && acknowledged(row) && row.request.invocation.channel === "ssh"
+    && row.request.invocation.deadlineMs === 11 * 60000,
+  "interrupted custody requires exactly one acknowledged pre-campaign probe and no download command");
+  if (issuing) {
+    const grouped = preplanGroup(local, state, (dir, saved) => groupedFailureEvidence(dir, saved, () => {}));
+    assert.equal(row.request.invocation.requestSha256 === command(failedNativeScript(state, null, null, grouped)), true,
+      "interrupted custody probe command differs");
+  }
 }
 
 export function verifyFailedNativeCustody(local, state, capture, grouped, requireRetirement = false) {

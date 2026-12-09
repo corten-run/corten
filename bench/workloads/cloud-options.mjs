@@ -6,16 +6,14 @@ import { preloginUserData, roundName, savedLoadLayout, savedPlacement, savedRunt
 const browserKeepalive = "browser-5s";
 export function bootstrapSshKeepalive(fleet) {
   if (!stagedFleet(fleet) || !fleet.single || fleet.single.offlineHandoff) return;
-  if (fleet.single.group === "fullstack-browser") return browserKeepalive;
-  if (fleet.single.group === "json-api") return true;
+  if (fleet.single.group === "fullstack-browser" || fleet.single.group === "json-api") return browserKeepalive;
 }
 const keepaliveSuffix = "+ssh-keepalive";
 const browserKeepaliveSuffix = "+ssh-keepalive5";
 const modeSuffix = (mode) => typeof mode === "string"
   && [keepaliveSuffix, browserKeepaliveSuffix].find((suffix) => mode.endsWith(suffix));
 export function bootstrapProviderMode(mode, fleet) {
-  const policy = bootstrapSshKeepalive(fleet);
-  return policy === browserKeepalive ? mode + browserKeepaliveSuffix : policy ? mode + keepaliveSuffix : mode;
+  return bootstrapSshKeepalive(fleet) ? mode + browserKeepaliveSuffix : mode;
 }
 export function providerBaseMode(mode) {
   const suffix = modeSuffix(mode);
@@ -112,11 +110,12 @@ const providerCodes = ["provider-command", "provider-credential", "provider-outp
   "create-action-response", "create-action-pending", "create-action-errored", "create-errored-absent", "delete-request", "delete-http",
   "action-request", "action-http", "action-response", "bootstrap-marker"];
 const providerStatuses = [200, 201, 202, 204, 301, 302, 303, 304, 307, 308, 400, 401, 403, 404, 405, 408, 409, 410, 413, 415, 422, 429, 500, 501, 502, 503, 504];
-export const catalogClosureDetails = Object.freeze(["request-error", "response-error", "response-aborted"]);
+export const readClosureDetails = Object.freeze(["request-error", "response-error", "response-aborted"]);
 const providerDetails = {
   "account-request": ["internal-refusal", "connect", "send", "request-error", "response-error", "response-aborted",
     "response-status", "body-limit", "invalid-json", "deadline", "cancelled"],
-  "catalog-request": [...catalogClosureDetails, "internal-refusal", "connect", "send", "response-status", "body-limit", "deadline", "cancelled"],
+  "catalog-request": [...readClosureDetails, "internal-refusal", "connect", "send", "response-status", "body-limit", "deadline", "cancelled"],
+  "get-request": readClosureDetails,
   "create-request": ["internal-refusal", "connect", "send", "request-error", "response-error", "response-aborted",
     "response-status", "body-limit", "invalid-json", "deadline", "cancelled"],
   "create-link-href": ["non-string", "malformed-uri", "credentials-or-fragment", "foreign-origin",
@@ -392,7 +391,7 @@ export function controllerState(s, round, options) {
   validateState(s, round, options);
   if (Object.hasOwn(s, "sshKeepalive")) {
     const policy = bootstrapSshKeepalive(s.fleet);
-    // Existing Browser hosts retain the original 10-second create payload.
+    // Existing Browser and JSON hosts retain the original 10-second create payload.
     assert.ok(policy && (s.sshKeepalive === true || s.sshKeepalive === policy) && s.quietBootstrap === "prelogin" && s.control?.monitor,
       "SSH keepalive requires monitored prelogin custody");
   }

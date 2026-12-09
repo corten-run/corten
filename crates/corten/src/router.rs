@@ -66,6 +66,24 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
 /// The handler the router chose for a request, which the stages call last.
 pub(crate) type Route = Arc<dyn Endpoint>;
 
+/// The authority-form endpoint. Unlike a path handler it can receive the connection.
+pub(crate) struct TunnelHandler<H>(pub H);
+
+impl<H, F, R> Endpoint for TunnelHandler<H>
+where
+    H: Fn(Request) -> F + Send + Sync + 'static,
+    F: Future<Output = R> + Send + 'static,
+    R: IntoResponse,
+{
+    fn call(&self, mut req: Request) -> Answering {
+        if let Err(refusal) = crate::upgrade::admit_tunnel(&mut req) {
+            return Box::pin(std::future::ready(refusal.response()));
+        }
+        let answer = (self.0)(req);
+        Box::pin(async move { answer.await.into_response() })
+    }
+}
+
 /// A handler with the state it takes.
 struct Handled<H, T, S> {
     handler: H,
@@ -901,6 +919,7 @@ struct Dispatch {
     /// The app's stages for an unknown URL's `404`, and for a route given none of its own.
     stages: Option<Arc<dyn Stages>>,
     not_found: Route,
+    connect: Option<(Route, Arc<dyn Stages>)>,
     /// A method no route in the app has a handler for (`PROPFIND` with no `any` route): `501`.
     not_implemented: Route,
     known: Known,
@@ -953,7 +972,12 @@ impl Router {
     /// `table`'s routes, each through the stages `at` gives for its path, or `stages` where it
     /// gives none (and an unknown URL too, a `404`), unless it has a lane of its own. A path the
     /// router cannot hold beside another (`/a/{x}` beside `/a/{y}`) stops the app, naming it.
-    pub(crate) fn new(table: Table, stages: Option<Arc<dyn Stages>>, at: impl Fn(&str) -> Option<Arc<dyn Stages>>) -> Self {
+    pub(crate) fn new(
+        table: Table,
+        connect: Option<(Route, Arc<dyn Stages>)>,
+        stages: Option<Arc<dyn Stages>>,
+        at: impl Fn(&str) -> Option<Arc<dyn Stages>>,
+    ) -> Self {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());
         for Placed { path, methods, written, through } in table.routes {
@@ -988,8 +1012,11 @@ impl Router {
         }
         let not_found: Route = Arc::new(Status(StatusCode::NOT_FOUND));
         let not_implemented: Route = Arc::new(Unimplemented);
-        let known = Known::of(routes.iter());
-        let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known };
+        let mut known = Known::of(routes.iter());
+        if connect.is_some() {
+            known.slots |= 1 << CONNECT;
+        }
+        let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect };
         Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
     }
 
@@ -1053,7 +1080,7 @@ impl Router {
 #[cfg(test)]
 impl From<Table> for Router {
     fn from(table: Table) -> Router {
-        Router::new(table, None, |_| None)
+        Router::new(table, None, None, |_| None)
     }
 }
 
@@ -1095,8 +1122,20 @@ impl Dispatch {
     /// here, for the request that asks, so the router holds nothing more for it.
     #[cold]
     #[inline(never)]
-    fn unrouted(&self, req: Request, fix: Fix) -> RouterFuture {
+    fn unrouted(&self, mut req: Request, fix: Fix) -> RouterFuture {
         let star;
+        let tunnel = match *req.method() {
+            Method::CONNECT
+                if req.version() == http::Version::HTTP_11 && req.uri().authority().is_some() && req.uri().scheme().is_none() =>
+            {
+                self.connect.as_ref()
+            }
+            _ => None,
+        };
+        if let Some((route, stages)) = tunnel {
+            req.extensions_mut().insert(crate::upgrade::TunnelRoute::Selected);
+            return RouterFuture { answering: stages.clone().run(req, route), fix: Some(fix) };
+        }
         let route = if *req.method() == Method::OPTIONS && req.uri().path() == "*" {
             star = Arc::new(ServerWide(self.known.allow())) as Route;
             &star
@@ -1157,11 +1196,9 @@ impl Fix {
             // close the connection with no answer at all (#1915), so both go with the body. Its
             // other headers are left as they are.
             let headers = res.headers_mut();
-            let length = headers.remove(header::CONTENT_LENGTH).is_some();
-            let chunked = headers.remove(header::TRANSFER_ENCODING).is_some();
-            if length || chunked || res.body().size_hint().lower() != 0 {
-                res = res.map(|_| Body::empty());
-            }
+            headers.remove(header::CONTENT_LENGTH);
+            headers.remove(header::TRANSFER_ENCODING);
+            *res.body_mut() = Body::empty();
             return res;
         }
         if self.method == Asked::Head {
