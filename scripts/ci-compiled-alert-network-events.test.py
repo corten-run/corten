@@ -142,12 +142,12 @@ class SanitizedNetworkEvents(unittest.TestCase):
             await assert.rejects(observer.goto(async () => {
                 if (expectEvents) {
                     assert.equal(snapshot.received, 0);
-                    const deadline = performance.now() + 1500;
                     for (const args of [['link', 'set', 'dev', 'lo', 'up'],
                         ['-4', 'address', 'add', '192.0.2.1/24', 'dev', 'lo'],
                         ['-4', 'route', 'add', '198.51.100.0/24', 'dev', 'lo']]) {
                         execFileSync('/usr/sbin/ip', args, { timeout: 500 });
                     }
+                    const deadline = performance.now() + 1500;
                     while (performance.now() < deadline) {
                         const kinds = new Set(JSON.parse(await read()).events.map(([, kind]) => kind));
                         if (expected.every(kind => kinds.has(kind))) throw original;
