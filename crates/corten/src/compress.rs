@@ -202,7 +202,7 @@ mod small_brotli {
     use super::*;
     use brotli::enc::{
         encode::{BrotliEncoderDestroyInstance, BrotliEncoderOperation, BrotliEncoderParameter, BrotliEncoderStateStruct},
-        Allocator, CombiningAllocator, SliceWrapper, SliceWrapperMut, StandardAlloc,
+        Allocator, BrotliAlloc, CombiningAllocator, SliceWrapper, SliceWrapperMut, StandardAlloc,
     };
 
     pub(super) const LIMIT: usize = 16 << 10;
@@ -248,33 +248,56 @@ mod small_brotli {
     }
     thread_local! { static SCRATCH: RefCell<Scratch> = RefCell::default(); }
 
+    struct Encoder<A: BrotliAlloc>(BrotliEncoderStateStruct<A>);
+
+    impl<A: BrotliAlloc> Drop for Encoder<A> {
+        fn drop(&mut self) {
+            // Brotli's state has no Drop of its own to return cells to the scratch allocator.
+            BrotliEncoderDestroyInstance(&mut self.0);
+        }
+    }
+
+    fn encoder<'a>(
+        literals: &'a mut Buffer<u8>,
+        table: &'a mut Buffer<i32>,
+        commands: &'a mut Buffer<u32>,
+    ) -> Encoder<impl BrotliAlloc + 'a> {
+        let heap = StandardAlloc::default();
+        let alloc = CombiningAllocator::new(
+            literals, heap, table, commands, heap, heap, heap, heap, heap, heap, heap, heap, heap, heap, heap, heap, heap, heap,
+        );
+        let mut encoder = Encoder(BrotliEncoderStateStruct::new(alloc));
+        encoder.0.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_QUALITY, BROTLI_LEVEL);
+        encoder.0.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_LGWIN, 22);
+        encoder
+    }
+
+    impl<A: BrotliAlloc> Encoder<A> {
+        fn finish(&mut self, data: &[u8], block: &mut [u8]) -> Option<usize> {
+            // The entire input and enough output for its worst case are present. Finish this
+            // block directly instead of feeding a writer and asking it to close in a second call.
+            let (mut remaining, mut room, mut written) = (data.len(), block.len(), 0);
+            let ok = self.0.compress_stream(
+                BrotliEncoderOperation::BROTLI_OPERATION_FINISH,
+                &mut remaining,
+                data,
+                &mut 0,
+                &mut room,
+                block,
+                &mut written,
+                &mut None,
+                &mut |_, _, _, _| (),
+            );
+            (ok && remaining == 0 && self.0.is_finished()).then_some(written)
+        }
+    }
+
     /// `None` if the thread's scratch is already in use or the encoder did not finish in the
     /// offered space. Either way the caller uses a fresh writer.
     pub(super) fn encode(data: &[u8]) -> Option<Vec<u8>> {
         SCRATCH.with(|scratch| {
             let mut scratch = scratch.try_borrow_mut().ok()?;
             let s = &mut *scratch;
-            let heap = StandardAlloc::default();
-            let alloc = CombiningAllocator::new(
-                &mut s.literals,
-                heap,
-                &mut s.table,
-                &mut s.commands,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-            );
             // The fast encoder writes a whole block in place when it is offered `2 * block + 503`
             // bytes (`max_out_size` in brotli's `encode.rs`), and allocates its own storage
             // otherwise. The kept buffer grows in powers of two so mixed sizes settle quickly.
@@ -288,26 +311,10 @@ mod small_brotli {
             // is, so no byte of an earlier answer can reach this one whatever the encoder reads.
             let block = &mut s.output[..len];
             block.fill(0);
-            // The entire input and enough output for its worst case are present. Finish this
-            // block directly instead of feeding a writer and asking it to close in a second call.
-            let mut state = BrotliEncoderStateStruct::new(alloc);
-            state.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_QUALITY, BROTLI_LEVEL);
-            state.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_LGWIN, 22);
-            let (mut remaining, mut room, mut written) = (data.len(), block.len(), 0);
-            let ok = state.compress_stream(
-                BrotliEncoderOperation::BROTLI_OPERATION_FINISH,
-                &mut remaining,
-                data,
-                &mut 0,
-                &mut room,
-                block,
-                &mut written,
-                &mut None,
-                &mut |_, _, _, _| (),
-            );
-            let finished = ok && remaining == 0 && state.is_finished();
-            BrotliEncoderDestroyInstance(&mut state);
-            finished.then(|| block[..written].to_vec())
+            let mut encoder = encoder(&mut s.literals, &mut s.table, &mut s.commands);
+            let written = encoder.finish(data, block);
+            drop(encoder);
+            written.map(|n| block[..n].to_vec())
         })
     }
 
@@ -369,6 +376,24 @@ mod small_brotli {
             });
             assert!(unwound.is_err());
             assert_eq!(encode(&data), Some(stock(&data)), "the scratch is usable after an unwind");
+        }
+
+        #[test]
+        fn unwinding_through_a_live_encoder_returns_its_table_to_scratch() {
+            let mut s = Scratch::default();
+            let data = [42; 4096];
+            let mut block = [0; 2 * 4096 + 503];
+            let mut checked_out = None;
+            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut encoder = encoder(&mut s.literals, &mut s.table, &mut s.commands);
+                assert!(encoder.finish(&data, &mut block).is_some());
+                let table = encoder.0.large_table_.slice();
+                assert!(!table.is_empty());
+                checked_out = Some(table.as_ptr());
+                panic!("while the encoder holds the table");
+            }));
+            assert!(unwound.is_err());
+            assert_eq!(checked_out, Some(s.table.0.as_ptr()));
         }
 
         #[test]
