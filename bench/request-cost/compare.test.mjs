@@ -971,6 +971,10 @@ test("a body reset spread above the counted budget is inconclusive on either sid
   writeFileSync(join(head, file), printed(file, [40_201, 40_300, 40_401]));
   report = compare(base, head, { description: counting });
   assert.match(verdict(report.markdown), /`body-reset-own` runs 300 more instructions/);
+  writeFileSync(join(head, file), printed(file, [40_100, 40_200, 40_301]));
+  report = compare(base, head, { description: counting });
+  assert.equal(report.status, 1, "head's higher median does not enlarge the base budget");
+  assert.match(verdict(report.markdown), /`body-reset-own` is inconclusive: head's span 201 exceeds the budget of 200/);
   writeFileSync(join(head, file), printed(file, [40_100, 40_200, 40_300]));
   writeFileSync(join(base, "count-reset-own.json"), printed("count-reset-own.json", [40_500, 40_000, 40_300]));
   writeFileSync(join(head, "count-reset-own.json"), printed("count-reset-own.json", [40_300, 40_300, 40_300]));
