@@ -51,77 +51,36 @@ async fn public_server_serves_a_plain_service() {
 }
 
 #[tokio::test]
-async fn public_server_hands_off_only_a_claimed_connect_on_an_enabled_server() {
-    use crate::http::{Request, Response, StatusCode};
+async fn public_server_refuses_connect_and_upgrade_without_dispatch() {
+    use crate::http::{Request, Response};
     use std::convert::Infallible;
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let service = tower::service_fn(|mut req: Request| async move {
-        assert!(!req.headers().contains_key("content-length"), "invalid tunnel framing reached the service");
-        let status = match req.uri().authority().unwrap().as_str() {
-            "allowed.test:443" => {
-                let stream = crate::upgrade::on(&mut req);
-                tokio::spawn(async move {
-                    if let Ok(mut stream) = stream.await {
-                        let mut bytes = [0; 4];
-                        stream.read_exact(&mut bytes).await.unwrap();
-                        stream.write_all(&bytes).await.unwrap();
-                    }
-                });
-                StatusCode::OK
-            }
-            "unclaimed.test:443" => StatusCode::OK,
-            _ => StatusCode::FORBIDDEN,
-        };
-        Ok::<_, Infallible>(Response::builder().status(status).body(Body::empty()).unwrap())
-    });
-    let wait = Duration::from_secs(5);
-    for enabled in [false, true] {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (stop, stopped) = tokio::sync::oneshot::channel();
-        let server = crate::Server::default();
-        let server = if enabled { server.connect_tunnels() } else { server };
-        let server = tokio::spawn(server.serve_on(vec![listener], service, async {
-            let _ = stopped.await;
-        }));
-        for (target, headers, data, status) in [
-            ("allowed.test:443", "", "ping", if enabled { 200 } else { 501 }),
-            ("unclaimed.test:443", "", "", 501),
-            ("denied.test:443", "", "", 403),
-            ("allowed.test", "", "", 400),
-            ("allowed.test:443", "Content-Length: 4\r\n", "ping", 400),
-        ] {
-            if !enabled && !headers.is_empty() {
-                continue;
-            }
-            let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
-            client
-                .write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n{data}").as_bytes())
-                .await
-                .unwrap();
-            let mut reader = BufReader::new(client);
-            let mut line = String::new();
-            tokio::time::timeout(wait, reader.read_line(&mut line)).await.unwrap().unwrap();
-            assert!(line.starts_with(&format!("HTTP/1.1 {status} ")), "{target}: {line}");
-            if status == 200 {
-                loop {
-                    line.clear();
-                    let count = tokio::time::timeout(wait, reader.read_line(&mut line)).await.unwrap().unwrap();
-                    assert_ne!(count, 0);
-                    assert!(!line.to_ascii_lowercase().starts_with("content-length:"));
-                    if line == "\r\n" {
-                        break;
-                    }
-                }
-                let mut echo = [0; 4];
-                tokio::time::timeout(wait, reader.read_exact(&mut echo)).await.unwrap().unwrap();
-                assert_eq!(&echo, b"ping");
-            }
-        }
-        stop.send(()).unwrap();
-        tokio::time::timeout(wait, server).await.unwrap().unwrap().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    async fn unexpected(_: Request) -> Result<Response, Infallible> {
+        panic!("a refused request must not dispatch");
     }
+    let service = tower::service_fn(unexpected);
+    let server = tokio::spawn(crate::Server::default().serve_on(vec![listener], service, async {
+        let _ = stopped.await;
+    }));
+    for (head, status) in [
+        ("CONNECT dest.test:443 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501),
+        ("CONNECT dest.test HTTP/1.1\r\nHost: localhost\r\n\r\n", 400),
+        ("CONNECT dest.test:443 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\n", 400),
+        ("CONNECT dest.test:443 HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n", 400),
+        ("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n", 501),
+    ] {
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(head.as_bytes()).await.unwrap();
+        let mut wire = String::new();
+        tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut wire)).await.unwrap().unwrap();
+        assert!(wire.starts_with(&format!("HTTP/1.1 {status} ")), "{head:?}: {wire}");
+    }
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
 }
 
 mod admission {
@@ -227,44 +186,31 @@ mod admission {
     }
 }
 
-mod bare_server {
-    use crate::prelude::Params;
-
-    #[corten::routes]
-    pub(super) mod url {
-        #[route("/item/{id}", get = item)]
-        pub struct Item {
-            pub id: u32,
-        }
-    }
-
-    async fn item(Params(at): Params<url::Item>, crate::ConnectionInfo(label): crate::ConnectionInfo<&'static str>) -> String {
-        assert_eq!(super::on_per_core_worker(), cfg!(target_os = "linux"));
-        format!("{label}:{}", at.id)
-    }
-}
-
 #[tokio::test]
-async fn public_server_serves_a_bare_typed_router() {
+async fn public_server_passes_connection_metadata_to_a_plain_service() {
+    use crate::http::{Request, Response};
     use tokio::io::AsyncWriteExt;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel();
+    let service = tower::service_fn(|req: Request| async move {
+        assert_eq!(on_per_core_worker(), cfg!(target_os = "linux"));
+        let info = req.extensions().get::<crate::ConnectionInfo<&str>>().unwrap();
+        Ok::<_, std::convert::Infallible>(Response::new(info.0.into()))
+    });
     let server = tokio::spawn(crate::Server::default().per_core().serve_wrapped_with(
         vec![listener],
         |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, "worker"))),
-        crate::Router::bare(bare_server::url::router()),
+        service,
         async {
             let _ = stopped.await;
         },
     ));
     let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
-    client.write_all(b"GET /item/42 HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+    client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
     let wait = Duration::from_secs(5);
-    let (head, body) = tokio::time::timeout(wait, read_answer(&mut client)).await.unwrap();
-    assert!(!head.contains("x-content-type-options:"));
-    assert_eq!(body, "worker:42");
+    assert_eq!(tokio::time::timeout(wait, read_answer(&mut client)).await.unwrap().1, "worker");
     stop.send(()).unwrap();
     tokio::time::timeout(wait, server).await.unwrap().unwrap().unwrap();
 }

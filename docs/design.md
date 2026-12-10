@@ -1713,10 +1713,9 @@ rules something out.
     layer ([Limit 12](#limit-fixed-stages)), `corten::Router` is a `Service` (its `poll_ready`
     always ready) so an app's own loop or tower's tools can serve it, and the connection loop
     calls it so. `Server` opens the other side of that seam: it serves an infallible tower
-    `Service` over Corten's HTTP/1 connection, without a router or policy. `Router::bare` is
-    just typed dispatch and extraction, usable on either server. `App` still passes its
-    always-ready, policy-aware router to the same listener and connection code, without the
-    standalone service's target-check adapter. These are not competing HTTP implementations
+    `Service` over Corten's HTTP/1 connection, without a router or policy. `App` still passes
+    its always-ready, policy-aware router to the same listener and connection code, without
+    the standalone service's transport-only check. These are not competing HTTP implementations
     or ways to write handlers. The connection contract is [Choice 78](#choice-own-http1).
     No stage, route or handler is a `Service`. At that edge the router gives a `HEAD` the
     length its `GET`'s body has, where its `GET` says one (none for a `1xx`, a `204` or a
@@ -2247,7 +2246,7 @@ rules something out.
     replaced by an alert built from access logs, so neither alone reopens it.
 
     Last checked: 2026-12-09, the public seam in `crates/corten/src/app.rs` at `354465a55`,
-    with standalone service and bare-router loopback tests; 2026-12-08, step 2 and the native service
+    with standalone-service loopback tests; 2026-12-08, step 2 and the native service
     edge in `crates/corten/src/app.rs` at `211d98fd0`;
     2026-11-05, the split by crate on `b79a6b23`, recorded at `0154ac63`; 2026-11-06,
     the `original-uri` runs on `fa597483`; 2026-11-06, rustc 1.99.1's error for an argument no
@@ -2566,9 +2565,8 @@ rules something out.
 
 28. <a id="choice-fixed-stages"></a>**A request goes through fixed stages in one order, and the app's own steps are one
     `Middleware` tuple at one place in it; a route may say it goes through none.** The stages are
-    `corten::middleware`'s; the app's steps are resolved at compile time. This is `App`'s
-    policy; `Router::bare` runs no app stages, not a different order or a selection of stages
-    for `App` routes ([Choice 25](#choice-axum-router)). The page tag stage
+    `corten::middleware`'s; the app's steps are resolved at compile time. Standalone `Server`
+    does not select or order stages for `App` routes ([Choice 25](#choice-axum-router)). The page tag stage
     can skip the hash for a `GET`, but not for an otherwise taggable `HEAD`: without its
     validator, a cache could freshen an older page of the same length ([Limit 21](#limit-etag)).
     The stage future holds the request once. Each stage moves its handle to the next, and
@@ -11876,11 +11874,9 @@ rules something out.
 
     **CONNECT.** Authority form has no path. The [app-wide opt-in](guide/app.md#connect-tunnels)
     runs after the usual checks and app middleware, not through a path or prefix's policy. It
-    always uses document mode, even when middleware rewrites the method. With `Server`, the
-    service takes responsibility for the endpoint and enables handoff with `connect_tunnels`.
-    Either way the caller and exact destination must be authorized by the service or app.
-    The standalone service must also claim the socket with `upgrade::on`: an unclaimed `2xx`
-    is refused just as it is when the service never opted in.
+    always uses document mode, even when middleware rewrites the method. The app must
+    authorize the caller and exact destination. Standalone `Server` refuses CONNECT and Upgrade
+    requests without handing over a socket.
     On the wire, a CONNECT target must be a host and port alone
     (RFC 9110 9.3.6 and RFC 9112 3.2.3). A path, absolute URL or `*` gets `400` at
     the host and target check, before a route handler runs. Incorrect syntax or nonempty
@@ -12210,7 +12206,7 @@ rules something out.
     work and upstream pool limits. Revisit serialized accepts if turnover, rather than active
     requests, limits throughput with this setting.
 
-    Last checked: 2026-12-09, the standalone service and bare router running on Linux workers
+    Last checked: 2026-12-09, the standalone service running on Linux workers
     at `354465a55`; 2026-12-06, the shared and separate app modes on the same prototype
     binary at `abfc550a31`, the staged handlers on `79cb210472` and `4e3d0d8d00`, and the
     real entry on `79cb210472` and `2836c2a678` (three interleaved runs per mode including
@@ -12599,9 +12595,10 @@ by design; where it is known, a limit says what would lift it or why it is so.
     has) or 404 (the API's JSON under an
     API's prefix), a failure elsewhere is sent as its handler made it (plain text, not Problem
     Details), and a panic is logged and answered 500 (plain, or the API's JSON under its prefix).
-    This limit is on routes served by `App`; `Router::bare` has no app policy for any route.
+    This limit is on routes served by `App`.
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
-    relays only over HTTP/1.1 served by `corten::serve`; HTTP/2's extended `CONNECT` is not supported. On
+    relays only over HTTP/1.1 served by an `App`; standalone `Server` refuses protocol switches,
+    and HTTP/2's extended `CONNECT` is not supported. On
     Corten's connection a helper's work starts only for the final 101 the connection sends after
     middleware. It must carry this request's `Switch` and the helper's selection; a `Switch`
     dropped, replaced or lost to an error or a panic starts nothing. An invalid helper 101 gives

@@ -333,12 +333,10 @@ impl On {
     }
 }
 
-/// Only a selected authority-form endpoint or a standalone service with handoff enabled
-/// gets this mark; a path route cannot open a tunnel.
+/// Only the authority-form route gets this mark; a path route cannot open a tunnel.
 #[derive(Clone)]
 pub(crate) enum TunnelRoute {
     Selected,
-    Standalone,
     Admitted,
 }
 
@@ -403,28 +401,12 @@ pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), Tu
     Ok(())
 }
 
-/// The standalone server has already checked the target. Only an enabled wire offer can be
-/// selected, and selection does not admit it until the service explicitly takes the socket.
-pub(crate) fn select_standalone_tunnel(req: &mut crate::http::Request) -> Result<(), TunnelRefusal> {
-    if let Some(offer) = req.extensions().get::<TunnelNative>() {
-        if let Some(refusal) = offer.0 .0.tunnel_refusal {
-            return Err(refusal);
-        }
-        req.extensions_mut().insert(TunnelRoute::Standalone);
-    }
-    Ok(())
-}
-
-/// Takes the socket of an [`App::connect`](crate::App::connect) request or one served with
-/// [`Server::connect_tunnels`](crate::Server::connect_tunnels). Authorize the caller and
-/// destination first. Take the future before returning the response, then await it in the
-/// tunnel task, not in the handler. A non-success response or a closed connection fails the
-/// future. The stream retains the connection permit and includes any bytes read ahead.
+/// Takes the socket of an [`App::connect`](crate::App::connect) request. Take the future
+/// before returning the response, then await it in the tunnel task, not in the handler.
+/// A non-success response or a closed connection fails the future. The stream retains
+/// the connection permit and includes any bytes read ahead.
 /// Use [`crate::draining`] to end long-running work at shutdown.
 pub fn on(req: &mut crate::http::Request) -> impl Future<Output = io::Result<Stream>> + use<> {
-    if matches!(req.extensions().get::<TunnelRoute>(), Some(TunnelRoute::Standalone)) {
-        let _ = admit_tunnel(req);
-    }
     let mut native = None;
     #[cfg(test)]
     let mut hyper = None;

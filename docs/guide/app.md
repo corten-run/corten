@@ -1259,20 +1259,18 @@ The server checks HTTP framing, request-target and authority syntax, enforces co
 and drains accepted connections when asked. It waits for the service to be ready before dispatch,
 not before flushing a finished reply or closing a connection at the header timeout.
 
-Use `Router::bare(routes)` as the service for typed routing and handler extraction without the
-app stages. Neither the server nor the bare router supplies a host allowlist, origin policy,
-security headers, cache rules, error pages or request deadlines. Those are yours to provide;
-keep `corten::serve(App::new(routes))` for the full defaults, including state-changing routes
-that rely on the same-origin check.
+The server does not supply a host allowlist, origin policy, security headers, cache rules,
+error pages or request deadlines. The service owns those decisions. Keep
+`corten::serve(App::new(routes))` for the app defaults, including state-changing routes that
+rely on the same-origin check.
 
 `Server::serve_tcp` takes exclusive ownership of TCP sockets and stops them on shutdown even if
 an opted-in Linux worker is blocked. `serve_on`, `serve_wrapped` and `serve_wrapped_with` only
 close their copies of supplied listeners. The wrapped variants run a handshake under the same
 head timeout and cap; `serve_wrapped_with` gives each request its typed `ConnectionInfo<T>`.
 On Linux `Server::per_core()` uses the same workers as `App::per_core()`. The standalone server's
-drain uses `shutdown_grace` without extending it for an app deadline. A service that explicitly
-opts into CONNECT with `connect_tunnels()` must authorize the caller and destination, then take
-the socket with `corten::upgrade::on` before replying with success.
+drain uses `shutdown_grace` without extending it for an app deadline. Standalone `Server` refuses
+CONNECT and Upgrade requests; protocol handoff is available only when serving an `App`.
 
 ## One event loop per core
 

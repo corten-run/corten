@@ -624,11 +624,11 @@ impl Default for Connections {
 }
 
 /// Corten's HTTP/1 server and connection limits, without an [`App`]. It drives an infallible
-/// tower service on each connection; use [`Router::bare`] for routing alone or a service with
-/// no router at all. No application policy is added: the service owns origin checks, response
-/// security, cache policy, error handling, and any request deadline. The server enforces HTTP
-/// framing and checks the request target and authority without restricting which hosts are allowed.
-/// It shares the head and send limits, connection accounting, and graceful drain of [`serve`].
+/// tower service on each connection. No application policy is added: the service owns origin
+/// checks, response security, cache policy, error handling, and any request deadline. The server
+/// enforces HTTP framing and checks the request target and authority without restricting which
+/// hosts are allowed. It does not support CONNECT or protocol upgrades. It shares the head and
+/// send limits, connection accounting, and graceful drain of [`serve`].
 ///
 /// ```no_run
 /// use corten::{Server, http::{Request, Response}};
@@ -700,14 +700,6 @@ impl Server {
     /// See [`App::strict_pipelining`].
     pub fn strict_pipelining(mut self, enabled: bool) -> Self {
         self.0.strict_pipelining = enabled;
-        self
-    }
-
-    /// Enable HTTP/1 CONNECT handoff. The service must authorize the caller and destination,
-    /// then take the tunnel with [`crate::upgrade::on`] before returning a successful response.
-    /// Disabled by default.
-    pub fn connect_tunnels(mut self) -> Self {
-        self.0.tunnels = true;
         self
     }
 
@@ -913,15 +905,19 @@ impl<S: HttpService> tower_service::Service<Request> for CheckedTarget<S> {
         self.0.poll_ready(cx)
     }
 
-    fn call(&mut self, mut req: Request) -> Self::Future {
+    fn call(&mut self, req: Request) -> Self::Future {
         use futures_util::future::Either;
         if let Some(refusal) = crate::security::transport_refusal(&req) {
             return Either::Right(std::future::ready(Ok(refusal)));
         }
-        let tunnel =
-            if req.method() == http::Method::CONNECT { crate::upgrade::select_standalone_tunnel(&mut req) } else { Ok(()) };
-        if let Err(refusal) = tunnel {
-            return Either::Right(std::future::ready(Ok(refusal.response())));
+        let connect = req.method() == http::Method::CONNECT;
+        if connect || req.headers().contains_key(http::header::UPGRADE) {
+            let mut response = match connect.then(|| crate::upgrade::tunnel_framing(req.headers())).flatten() {
+                Some(refused) => refused.response(),
+                None => Response::builder().status(http::StatusCode::NOT_IMPLEMENTED).body(crate::body::Body::empty()).unwrap(),
+            };
+            response.headers_mut().insert(http::header::CONNECTION, http::HeaderValue::from_static("close"));
+            return Either::Right(std::future::ready(Ok(response)));
         }
         Either::Left(self.0.call(req))
     }
