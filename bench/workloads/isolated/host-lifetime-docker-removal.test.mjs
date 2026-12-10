@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
-import { browserCpus } from "../../fullstack-browser/contract.mjs";
+import { browserCpus, evidenceEpochMs } from "../../fullstack-browser/contract.mjs";
 import { EvidenceStore, openEvidence } from "../../fullstack-browser/native-evidence.mjs";
 import { ExecutionLedger, replayExecution } from "../../fullstack-browser/native-execution.mjs";
 import { groupQualificationPassed, OwnedDocker, run } from "../../fullstack-browser/run.mjs";
@@ -490,7 +490,8 @@ test("r212: slow exact stopped-container removal keeps the census running and co
     assert.equal(probe(gate), 0);
     phase = "removing"; child = cli; removeStarted();
   });
-  const owned = new OwnedDocker(removalTask, { append() {} }, true, gate);
+  const events = [];
+  const owned = new OwnedDocker(removalTask, { append(event) { events.push(event); } }, true, gate);
   owned.participant = async (target, phase, verify) => {
     assert.equal(target, id); assert.equal(phase, "terminal");
     verify(whileRunning);
@@ -519,6 +520,7 @@ test("r212: slow exact stopped-container removal keeps the census running and co
     await removal;
   }
   assert.equal(owned.containers.size, 0);
+  assert.deepEqual(events.map(({ at: _at, ...event }) => event), [{ event: "remove", kind: "container", id, code: 0, mode: "stopped" }]);
   assert.equal((await f.finish()).status, "verified", JSON.stringify(f.terminal.observerFailures));
 });
 
@@ -578,6 +580,34 @@ test("failed-run cleanup does not force-remove from a late ownership inspect", l
   assert.deepEqual(calls, [["inspect", id]]);
   assert.equal(owned.containers.has(id), true);
   assert.equal(probe(gate), 0);
+});
+
+for (const pending of ["container", "image"])
+test(`ordinary teardown refuses an unclosed terminal ${pending} inspect before any stop or removal`, linux, async (t) => {
+  const { gate } = anchor(t), owned = new OwnedDocker(removalTask, { append() { assert.fail("unexpected receipt"); } }, true, gate);
+  owned.containers.add(id);
+  const { promise: entered, resolve: enter } = Promise.withResolvers();
+  const calls = [];
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  fakeDocker(t, (args, child) => {
+    calls.push(args);
+    if (calls.length === 1 || calls.length === 2 && pending === "image") return [JSON.stringify([removalInfo])];
+    enter(child);
+  });
+  const removing = owned.remove(id);
+  const child = await entered;
+  const settled = removing.then(() => "unexpected success", (error) => error.message);
+  t.mock.timers.tick(30000);
+  try {
+    const outcome = await Promise.race([settled, new Promise((resolve) => setImmediate(() => resolve("still waiting for Docker close")))]);
+    assert.match(outcome, /teardown not acknowledged/);
+    assert.equal(owned.containers.has(id), true);
+    assert.deepEqual(calls, [["inspect", id], ["inspect", id], ...(pending === "image" ? [["image", "inspect", removalInfo.Image]] : [])]);
+    assert.equal(probe(gate), 0, "terminal observation must stay outside the census lock");
+  } finally {
+    child.stdout.end(""); child.stderr.end(); child.emit("close", 0, null);
+    await settled;
+  }
 });
 
 for (const timerFired of [false, true])
@@ -873,7 +903,7 @@ test("the Browser census fences exact removal across list and inspect; terminal 
   owned.record = (event) => events.push(event);
   owned.containers.add(id);
   await owned.remove(id, true); // Exercise the lock independently of the sample-slot control above.
-  assert.deepEqual(events, [{ event: "remove", kind: "container", id, code: 0 }]);
+  assert.deepEqual(events, [{ event: "remove", kind: "container", id, code: 0, mode: "forced" }]);
   assert.equal(owned.containers.size, 0);
   assert.equal(probe(runnerGate), 0);
   close(); // The real supervisor closes the writer before taking the final sample.
@@ -1461,7 +1491,7 @@ test("a refused removal gate leaves no duplicate terminal receipt after exact cl
   t.after(() => folder.remove());
   const store = new EvidenceStore(folder.path), commit = "d".repeat(40), app = "nextjs";
   const { key, source } = definition("fullstack-browser").cases[0];
-  const ledger = new ExecutionLedger(store, { task, commit, startedAt: Date.now() });
+  const ledger = new ExecutionLedger(store, { task, commit, startedAt: Date.now(), monotonicStartedAt: evidenceEpochMs(), removalModes: true });
   const owned = new OwnedDocker(task, ledger, true, gate);
   const image = { Id: "sha256:" + "b".repeat(64), Config: { Entrypoint: ["node"], Cmd: ["server.mjs"] } };
   const info = { Id: id, Name: "/synthetic-source", Image: image.Id, RestartCount: 0, Mounts: [],
@@ -1500,12 +1530,17 @@ test("a refused removal gate leaves no duplicate terminal receipt after exact cl
   assert.deepEqual(calls.filter(([command]) => command === "rm"), [["rm", "-f", "-v", id]]);
   assert.equal(owned.containers.has(id), false);
 
-  const ref = ledger.finish({ endedAt: Date.now() }); store.seal();
+  const ref = ledger.finish({ endedAt: Date.now(), monotonicEndedAt: evidenceEpochMs() }); store.seal();
   const reader = openEvidence(folder.path);
   const execution = replayExecution(reader, ref, { isolated: true });
   const events = reader.json(ref).events;
   assert.equal(events.filter(({ phase }) => phase === "terminal").length, 1);
-  assert.equal(events.filter(({ event }) => event === "remove").length, 1);
+  const removals = events.filter(({ event }) => event === "remove");
+  assert.equal(removals.length, 1);
+  assert.deepEqual(execution.participants[0].removal, { mode: "forced", at: removals[0].at });
+  const missingMode = structuredClone(reader.json(ref));
+  delete missingMode.events.find(({ event }) => event === "remove").mode;
+  assert.throws(() => replayExecution({ json: () => missingMode }, ref, { isolated: true }));
   assert.equal(execution.cleanupComplete, true); assert.deepEqual(execution.blocked, []);
   reader.finish();
   const cell = { case: key, outcome: "failed", qualificationPassed: false, evidence: null };

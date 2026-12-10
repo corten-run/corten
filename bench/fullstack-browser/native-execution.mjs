@@ -34,12 +34,14 @@ export async function collectDockerInventory(docker, kind, task, scope) {
   return { kind, scope, code: answer.code, ids };
 }
 
-function eventShape(e, paired) {
+function eventShape(e, paired, removalModes) {
+  const hasMode = removalModes && e.event === "remove" && e.kind === "container";
   const keys = { participant: ["phase", "role", "app", "case", "snapshot"],
     created: ["kind", "id", "owned"], remove: ["kind", "id", "code"], inventory: ["kind", "scope", "code", "ids"],
     command: ["operation", "role", "app", "case", "id", "code"],
     "browser-window": ["app", "case", "startedAt", "endedAt", ...(paired ? ["monotonicWindow"] : [])] }[e.event];
-  assert.ok(keys, "unknown native execution event"); exact(e, ["event", "seq", "at", ...keys]);
+  assert.ok(keys, "unknown native execution event"); exact(e, ["event", "seq", "at", ...keys, ...(hasMode ? ["mode"] : [])]);
+  if (hasMode) assert.ok(e.mode === "stopped" || e.mode === "forced", "Invalid Browser container removal mode");
   time(e.at);
   if (e.event === "command") {
     assert.ok(["create", "start", "build", "copy"].includes(e.operation));
@@ -89,14 +91,17 @@ function eventShape(e, paired) {
   if (e.event === "created") assert.equal(typeof e.owned, "boolean"); else assert.ok(Number.isInteger(e.code));
 }
 export class ExecutionLedger {
-  constructor(store, { task, commit, startedAt, monotonicStartedAt }) {
+  constructor(store, { task, commit, startedAt, monotonicStartedAt, removalModes = false }) {
     assert.match(task, /^browser-[a-f0-9-]+$/); assert.match(commit, /^[a-f0-9]{40}$/); time(startedAt);
-    this.store = store; this.value = { schema: "native-browser-execution/v2", task, commit, startedAt, endedAt: null, events: [] }; this.closed = false;
+    assert.ok(!removalModes || monotonicStartedAt !== undefined);
+    this.store = store; this.value = { schema: removalModes ? "native-browser-execution/v3" : "native-browser-execution/v2",
+      task, commit, startedAt, endedAt: null, events: [] }; this.closed = false;
     if (monotonicStartedAt !== undefined) this.value.monotonicWindow = { startedAt: monotonicStartedAt, endedAt: null };
   }
   append(event) {
     assert.equal(this.closed, false); assert.ok(this.value.events.length < 10000);
-    const e = structuredClone({ ...event, seq: this.value.events.length }); eventShape(e, this.value.monotonicWindow !== undefined);
+    const e = structuredClone({ ...event, seq: this.value.events.length });
+    eventShape(e, this.value.monotonicWindow !== undefined, this.value.schema === "native-browser-execution/v3");
     assert.ok(e.at >= (this.value.events.at(-1)?.at ?? this.value.startedAt));
     this.value.events.push(e); return e;
   }
@@ -120,9 +125,11 @@ const executionHistory = (snapshot) => snapshot.state.Running || snapshot.state.
   || !neverStarted(snapshot.state.StartedAt) || !neverStarted(snapshot.state.FinishedAt) || snapshot.state.Status !== "created";
 export function replayExecution(reader, receipt, { isolated = false } = {}) {
   const value = reader.json(receipt), paired = Object.hasOwn(value, "monotonicWindow");
+  const removalModes = value.schema === "native-browser-execution/v3";
   exact(value, ["schema", "task", "commit", "startedAt", "endedAt", "events", ...(paired ? ["monotonicWindow"] : [])]);
   if (paired) { assert.ok(isolated, "Unexpected paired Browser windows outside isolation"); monotonicBounds(value.monotonicWindow); }
-  assert.equal(value.schema, "native-browser-execution/v2"); assert.match(value.task, /^browser-[a-f0-9-]+$/); assert.match(value.commit, /^[a-f0-9]{40}$/);
+  assert.ok(removalModes ? isolated && paired : value.schema === "native-browser-execution/v2");
+  assert.match(value.task, /^browser-[a-f0-9-]+$/); assert.match(value.commit, /^[a-f0-9]{40}$/);
   time(value.startedAt); time(value.endedAt); assert.ok(value.endedAt >= value.startedAt);
   assert.ok(Array.isArray(value.events) && value.events.length <= 10000);
   const resources = new Map(), participants = new Map(), blocked = [], processWindows = [], inventories = new Map(), commands = [];
@@ -142,7 +149,7 @@ export function replayExecution(reader, receipt, { isolated = false } = {}) {
   const monotonic = paired ? { executionWindow: value.monotonicWindow, processWindows: [] } : null;
   let at = value.startedAt, monotonicEnd = monotonic?.executionWindow.startedAt;
   value.events.forEach((e, seq) => {
-    eventShape(e, paired); assert.equal(e.seq, seq); assert.ok(e.at >= at && e.at <= value.endedAt); at = e.at;
+    eventShape(e, paired, removalModes); assert.equal(e.seq, seq); assert.ok(e.at >= at && e.at <= value.endedAt); at = e.at;
     if (e.event === "command") {
       if (["create", "build"].includes(e.operation)) {
         if (e.id === null && e.code === 0) { unidentifiedCreation = true; block("successful-creation-original-id-missing"); }
@@ -211,6 +218,7 @@ export function replayExecution(reader, receipt, { isolated = false } = {}) {
       if (e.kind === "container" && !participants.get(e.id).terminal) block("participant-pre-removal-observation-missing");
       if (e.code === 0) {
         r.removedAt = e.at;
+        if (removalModes && e.kind === "container") participants.get(e.id).removal = { mode: e.mode, at: e.at };
         if (e.kind === "container") for (const mount of participants.get(e.id).terminal?.mounts ?? []) {
           // The acknowledged container removal includes -v. Each associated
           // anonymous volume still needs positive absence.
@@ -245,6 +253,7 @@ export function replayExecution(reader, receipt, { isolated = false } = {}) {
     ...(monotonic && { monotonic }),
     participants: [...participants.values()].map((p) => ({ id: p.id, role: p.role, app: p.app, case: p.case, imageId: p.imageId,
       // Cover the pre-start boundary too, not just the first post-start poll.
+      ...(removalModes && { removal: p.removal ?? null }),
       window: p.role === "artifact" && p.createdObserved && p.terminal && !p.artifactExecuted || p.role !== "artifact" && commands.some((e) => e.operation === "start" && e.id === p.id && e.code !== 0)
         && p.terminal?.state.Running === false && p.terminal.state.Pid === 0 && !p.runningAt
         ? null : { startedAt: p.createdAt, endedAt: p.terminalAt ?? value.endedAt }, terminal: p.terminal ?? null })),

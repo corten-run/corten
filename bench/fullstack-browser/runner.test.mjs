@@ -688,7 +688,7 @@ test("grouped Docker receipts stay on the host clock through a forward step", (t
   const base = evidenceEpochMs(), task = "browser-abcdef", app = "nextjs", profile = plan.cases[0], key = profile.key;
   const id = "a".repeat(64), imageId = "sha256:" + "b".repeat(64);
   const ledger = new ExecutionLedger({ record: (_name, value) => value },
-    { task, commit: "a".repeat(40), startedAt: base, monotonicStartedAt: base });
+    { task, commit: "a".repeat(40), startedAt: base, monotonicStartedAt: base, removalModes: true });
   const owned = new OwnedDocker(task, ledger, true);
   let wallAt = base;
   t.mock.method(Date, "now", () => wallAt);
@@ -710,7 +710,7 @@ test("grouped Docker receipts stay on the host clock through a forward step", (t
   record(550, { event: "browser-window", app, case: key, startedAt: base + 300, endedAt: base + 550,
     monotonicWindow: { startedAt: base + 200, endedAt: base + 450 } });
   assert.equal(record(610, participant("terminal", terminal)).at - Date.parse(terminal.FinishedAt), 10);
-  record(710, { event: "remove", kind: "container", id, code: 0 });
+  record(710, { event: "remove", kind: "container", id, code: 0, mode: "stopped" });
   record(720, { event: "inventory", kind: "container", scope: "all", code: 0, ids: [] });
   for (const kind of ["container", "network", "image", "volume"])
     record(730, { event: "inventory", kind, scope: "owned", code: 0, ids: [] });
@@ -720,6 +720,7 @@ test("grouped Docker receipts stay on the host clock through a forward step", (t
   assert.deepEqual(execution.blocked, []);
   const [p] = execution.participants;
   assert.equal(p.window.endedAt, base + 610);
+  assert.deepEqual(p.removal, { mode: "stopped", at: base + 710 });
   assert.equal(execution.processWindows[0].startedAt, base + 300);
 
   const context = { id: "clock-context", role: "application", app, case: key, source: profile.source, javaScriptEnabled: profile.js,
@@ -730,6 +731,8 @@ test("grouped Docker receipts stay on the host clock through a forward step", (t
   assert.equal(validateContextReceipts([context], closed, { ...execution, monotonic: undefined }), false);
   for (const change of [(v) => { delete v.monotonicWindow; },
     (v) => { delete v.events.find((e) => e.event === "browser-window").monotonicWindow; },
+    (v) => { delete v.events.find((e) => e.event === "remove").mode; },
+    (v) => { v.events.find((e) => e.event === "remove").mode = "unknown"; },
     (v) => { v.events.find((e) => e.event === "browser-window").monotonicWindow.endedAt = base + 701; }]) {
     const altered = structuredClone(value); change(altered);
     assert.throws(() => replay(altered));
@@ -747,8 +750,11 @@ test("grouped Docker receipts stay on the host clock through a forward step", (t
     { bootId: "boot", at: base + 351, stat, cgroup, groups: [group(path, "123")],
       ancestors: [group("/system.slice", ""), group("/", "", null, null)],
       processes: [{ stat, cgroup, executableSha256: "c".repeat(64) }] }), sample(700, terminal), sample(900)] };
-  const subject = { schema: "native-browser-host-subject/v2", ...execution };
+  const subject = { schema: "native-browser-host-subject/v3", ...execution };
   assert.equal(inspectBrowserParticipants(subject, observation), true);
+  const earlyRemoval = structuredClone(subject);
+  earlyRemoval.participants[0].removal.at = base + 699;
+  assert.equal(inspectBrowserParticipants(earlyRemoval, observation), false, "a stopped sample after the acknowledgement is not proof");
   const wrongClock = structuredClone(subject);
   wrongClock.participants[0].window.endedAt -= 100;
   assert.throws(() => inspectBrowserParticipants(wrongClock, observation), /invalid Browser Docker terminal receipt/);

@@ -543,6 +543,26 @@ function setStoppedRows(f, status, finishedAt, from = 3700) {
   }
 }
 
+for (const [mode, kept, passed] of [
+  ["stopped", "exited", true],
+  ["stopped", "removing", false],
+  ["stopped", null, false],
+  ["forced", null, true],
+])
+test(`Browser removal replay: ${mode} needs the matching observation (last: ${kept})`, (t) => {
+  const f = lifecycleBoundaryFixture(t, { exited: true });
+  const subject = f.native.hostSubject;
+  subject.schema = "native-browser-host-subject/v3";
+  subject.participants[0].removal = { mode, at: 3890 };
+  if (kept !== "exited") {
+    const sample = f.observation.samples.find((s) => s.at === 3800);
+    if (kept === "removing") sample.docker.participants[0].container.state.Status = "removing";
+    else f.observation.samples = f.observation.samples.filter((s) => s !== sample);
+    f.observation.samples = f.observation.samples.filter((s) => s.at !== 3700);
+  }
+  assert.equal(inspectBrowserParticipants(subject, replayBrowser(f)), passed);
+});
+
 for (const [Status, Dead] of [["exited", false], ["removing", false], ["removing", true]])
 test(`Browser replay refuses ${Status} with Dead=${Dead} after its exact ID was absent`, (t) => {
   const f = lifecycleBoundaryFixture(t, { exited: true });
@@ -787,8 +807,13 @@ test("a never-started artifact has no running OS claim, but cannot conceal actua
   const d = f.observation.samples[1].docker;
   d.participants[0].kernel = null; d.participants[0].container.state = structuredClone(p.terminal.state);
   assert.equal(inspectBrowserParticipants(f.native.hostSubject, f.observation), true);
+  const stoppedSubject = structuredClone(f.native.hostSubject);
+  stoppedSubject.schema = "native-browser-host-subject/v3";
+  stoppedSubject.participants[0].removal = { mode: "stopped", at: stoppedSubject.executionWindow.endedAt };
+  assert.equal(inspectBrowserParticipants(stoppedSubject, f.observation), true);
   d.participants = []; d.inventory = [];
   assert.equal(inspectBrowserParticipants(f.native.hostSubject, f.observation), true);
+  assert.equal(inspectBrowserParticipants(stoppedSubject, f.observation), false, "a new ordinary removal needs a created sample");
   for (const [key, value] of [["StartedAt", "2026-11-14T00:00:00Z"], ["FinishedAt", "2026-11-14T00:00:01Z"],
     ["Status", "exited"], ["Pid", 300], ["Running", true], ["Paused", true], ["Restarting", true], ["OOMKilled", true]]) {
     const before = p.terminal.state[key]; p.terminal.state[key] = value;

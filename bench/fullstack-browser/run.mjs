@@ -106,10 +106,10 @@ export class OwnedDocker {
       throw error;
     }
   }
-  async participant(id, phase, verify) {
-    const meta = this.participants.get(id), info = await inspect(id);
+  async participant(id, phase, verify, read = docker) {
+    const meta = this.participants.get(id), info = JSON.parse(await read(["inspect", id]))[0];
     verify?.(info);
-    const image = JSON.parse(await docker(["image", "inspect", info.Image]))[0];
+    const image = JSON.parse(await read(["image", "inspect", info.Image]))[0];
     const snapshot = participantSnapshot(info, image);
     this.record({ event: "participant", phase, ...meta, snapshot });
     this.volumes.set(id, snapshot.mounts.filter((m) => m.type === "volume").map((m) => m.volume));
@@ -185,12 +185,13 @@ export class OwnedDocker {
       assert.equal(info.Id, id);
       assert.equal(info.Config.Labels["agent.task"], this.task); assert.equal(info.Config.Labels["agent.owner"], "codex");
     };
-    const recordTerminal = async (verify) => {
+    const recordTerminal = async (verify, read) => {
       if (!this.ledger || this.#terminalRecorded.has(id)) return;
-      await this.participant(id, "terminal", verify);
+      await this.participant(id, "terminal", verify, read);
       this.#terminalRecorded.add(id);
     };
-    if (this.browserDockerGate && !unpaced) {
+    const stoppedRemoval = this.browserDockerGate && !unpaced;
+    if (stoppedRemoval) {
       // Until this removal is acknowledged, failure must not fall back to
       // force-removing an instance that the observer did not authorize.
       this.#retainedTeardownId = id;
@@ -224,13 +225,14 @@ export class OwnedDocker {
       // past the stop that the observer independently witnesses.
       let terminal = before;
       try {
+        const deadline = browserMonotonicMs() + 30000;
         await recordTerminal((next) => {
           try {
             terminal = sameInstance(next);
             if (terminal.state.Running) assert.equal(terminal.state.Pid, before.state.Pid);
             else assert.ok(browserRemovalStopped(terminal));
           } catch (cause) { throw unconfirmed(cause); }
-        });
+        }, async (args) => (await acknowledgedTeardown(args, { deadline })).stdout);
       } catch (cause) {
         if (cause instanceof BrowserIsolationError) throw cause;
         throw new BrowserIsolationError("Browser Docker terminal receipt unavailable", { cause });
@@ -272,7 +274,9 @@ export class OwnedDocker {
         } else removed = await commandResult("docker", args);
       } finally { unlock?.(); }
     }
-    if (!removed.timedOut && !removed.spawnError && !removed.signal && Number.isInteger(removed.code)) this.record({ event: "remove", kind: "container", id, code: removed.code });
+    if (!removed.timedOut && !removed.spawnError && !removed.signal && Number.isInteger(removed.code))
+      this.record({ event: "remove", kind: "container", id, code: removed.code,
+        ...(this.isolated && { mode: stoppedRemoval ? "stopped" : "forced" }) });
     assert.ok(!removed.timedOut && !removed.spawnError && !removed.signal && removed.code === 0, "Owned Docker removal not acknowledged");
     this.containers.delete(id); this.#terminalRecorded.delete(id);
     if (this.#retainedTeardownId === id) this.#retainedTeardownId = undefined;
@@ -432,7 +436,7 @@ export async function run(args) {
   const save = () => saveSummary(folder, summary);
   save();
   const store = new EvidenceStore(folder), ledger = new ExecutionLedger(store, { task, commit, startedAt: executionTime(options.isolated),
-    monotonicStartedAt: options.isolated ? evidenceEpochMs() : undefined });
+    monotonicStartedAt: options.isolated ? evidenceEpochMs() : undefined, removalModes: options.isolated === true });
   const readCell = (cell) => cell.evidence === null ? cell : { ...cell, evidence: store.readJSON(cell.evidence) };
   const owned = new OwnedDocker(task, ledger, options.isolated, browserDockerGate);
   const native = summary.native = { schema: "native-browser-run/v2", source: null, sourceBinding: null, inputsBefore: null, inputsAfter: null,

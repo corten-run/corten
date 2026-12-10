@@ -1376,8 +1376,9 @@ export function inspectLifetime(binding, invocation, directory, expected) {
 }
 
 export function inspectBrowserParticipants(subject, observation, cpus) {
-  assert.equal(subject.schema, "native-browser-host-subject/v2");
-  return inspectContainerParticipants(subject, observation, cpus, browserContainers, { terminalClockAfterInspect: true });
+  const removalModes = subject.schema === "native-browser-host-subject/v3";
+  assert.ok(removalModes || subject.schema === "native-browser-host-subject/v2");
+  return inspectContainerParticipants(subject, observation, cpus, browserContainers, { terminalClockAfterInspect: true, removalModes });
 }
 
 export function inspectLiveActors(binding, observation, tools, participants, windows) {
@@ -1427,7 +1428,7 @@ export function inspectLiveActors(binding, observation, tools, participants, win
   return byApp.size === observed.size;
 }
 
-function inspectContainerParticipants(subject, observation, cpus, containerBudgets, { terminalClockAfterInspect = false } = {}) {
+function inspectContainerParticipants(subject, observation, cpus, containerBudgets, { terminalClockAfterInspect = false, removalModes = false } = {}) {
   assert.ok(Array.isArray(subject.participants));
   const ids = new Set(), { samples } = observation;
   const baseline = new Set(observation.context.dockerBaseline);
@@ -1471,6 +1472,12 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       if (limits.CpusetCpus !== cpus[p.role] || limits.NanoCpus !== cpu * 1000000000 || limits.Memory !== memoryBytes) return false;
     }
     for (const key of ["Paused", "Restarting", "Dead"]) assert.equal(p.terminal.state[key], false);
+    if (removalModes) {
+      assert.ok(p.removal?.mode === "stopped" || p.removal?.mode === "forced");
+      assert.ok(Number.isSafeInteger(p.removal.at) && p.removal.at >= (p.window?.endedAt ?? subject.executionWindow.startedAt)
+        && p.removal.at <= subject.executionWindow.endedAt);
+    }
+    const stoppedRemoval = removalModes && p.removal.mode === "stopped";
     if (p.window === null) {
       assert.equal(p.terminal.restartCount, 0);
       assert.equal(p.terminal.state.Status, "created");
@@ -1478,7 +1485,7 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       assert.equal(p.terminal.state.ExitCode, 0);
       for (const key of ["Paused", "Restarting", "OOMKilled", "Dead"]) assert.equal(p.terminal.state[key], false);
       for (const key of ["StartedAt", "FinishedAt"]) assert.match(p.terminal.state[key], /^0001-01-01T00:00:00(?:\.0+)?Z$/);
-      let previousStatus, removalSeen = false, absentAfterArtifact = false;
+      let previousStatus, removalSeen = false, absentAfterArtifact = false, sawCreated = false;
       for (const sample of samples) {
         const r = sample.docker?.participants.find((r) => r.container.id === p.id);
         if (!r) {
@@ -1491,6 +1498,7 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
         const { Status: status } = r.container.state;
         if (status === "removing") {
           if (previousStatus !== "created" && previousStatus !== "removing") return false;
+          if (stoppedRemoval && !sawCreated) return false;
           assert.equal(typeof r.container.state.Dead, "boolean");
           removalSeen = true;
         } else if (status !== "created" || removalSeen || r.container.state.Dead !== false) return false;
@@ -1499,7 +1507,9 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
         assert.equal(r.container.state.ExitCode, 0);
         for (const key of ["Paused", "Restarting", "OOMKilled"]) assert.equal(r.container.state[key], false);
         for (const key of ["StartedAt", "FinishedAt"]) assert.equal(r.container.state[key], p.terminal.state[key]);
+        if (status === "created" && (!stoppedRemoval || r.endedAt <= p.removal.at)) sawCreated = true;
       }
+      if (stoppedRemoval && !sawCreated) return false;
       continue; // Replayed stopped extraction or witnessed failed start, not an OS quota claim.
     }
     assert.notEqual(p.role, "artifact");
@@ -1522,8 +1532,9 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
     let identity, previousEnd = -1, phase = 0, sawExited = false, absentAfterStop = false;
     let stopped = p.terminal.state.Running ? undefined : p.terminal.state;
     const live = [], accounting = new Map(), ancestorControls = new Map();
-    for (const r of records) {
+    for (const [i, r] of records.entries()) {
       if (!r) {
+        if (stoppedRemoval && phase === 1 && !samples[i].docker.inventory.includes(p.id)) return false;
         if (phase === 2) absentAfterStop = true;
         continue;
       }
@@ -1547,8 +1558,9 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       assert.equal(c.state.StartedAt, p.terminal.state.StartedAt);
       if (r.kernel === null) {
         if (phase === 0 || p.terminal.state.Running && r.startedAt <= endedAt) return false;
+        if (stoppedRemoval && state.Status === "removing" && !sawExited) return false;
         assert.ok(stoppedDockerState(state, r.endedAt, live.at(-1).endedAt), "invalid stopped Docker observation");
-        if (state.Status === "exited") sawExited = true;
+        if (state.Status === "exited" && (!stoppedRemoval || r.endedAt <= p.removal.at)) sawExited = true;
         phase = 2;
         if (r.endedAt < endedAt - maximumSampleGapMs) return false;
         stopped ??= c.state;
@@ -1616,6 +1628,7 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       live.push(r);
     }
     const lastLive = live.at(-1);
+    if (stoppedRemoval && !sawExited) return false;
     if (!live.length || !live.some((r) => r.kernel.at >= startedAt && r.kernel.at <= endedAt)
       || live[0].startedAt > startedAt + maximumSampleGapMs
       || lastLive.endedAt < endedAt - maximumSampleGapMs) return false;
@@ -1649,7 +1662,8 @@ export function composeHostProof(binding, native, observation) {
   assert.ok(samples[0].at <= subject.executionWindow.startedAt && samples.at(-1).at >= subject.executionWindow.endedAt);
   assert.match(subject.subjectSha256, /^[a-f0-9]{64}$/); assert.match(subject.filesSha256, /^[a-f0-9]{64}$/);
   if (browser) {
-    assert.equal(subject.schema, "native-browser-host-subject/v2");
+    if (subject.schema === "native-browser-host-subject/v3" && native.qualificationPassed
+      && subject.participants.some((p) => p.removal?.mode !== "stopped")) return incomplete;
     for (const key of ["node", "browser", "lockSha256"]) assert.match(subject.toolIdentities[key], /^[a-f0-9]{64}$/);
     assert.equal(observation.context.leaderIdentity.pid, observation.context.leaderPid);
   }

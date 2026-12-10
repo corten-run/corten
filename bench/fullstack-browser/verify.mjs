@@ -1136,7 +1136,10 @@ async function validateNativeV2(input) {
     same(sha256(JSON.stringify(targets)), summary.targetsSha256, "Bundled target manifest differs from run");
     const executionValue = root("execution", "execution"),
       execution = replayExecution(reader, n.execution, { isolated: summary.options?.isolated === true });
-    need(summary.options?.isolated !== true || execution.monotonic, "Missing monotonic Browser windows for isolated execution");
+    const removalModes = executionValue.schema === "native-browser-execution/v3";
+    need(summary.options?.isolated !== true || removalModes && execution.monotonic, "Missing Browser removal receipts for isolated execution");
+    need(!removalModes || summary.qualificationPassed !== true || execution.participants.every((p) => p.removal?.mode === "stopped"),
+      "Forced Browser cleanup cannot qualify an isolated run");
     const browserWindows = (execution.monotonic ?? execution).processWindows;
     same([executionValue.task, executionValue.commit], [summary.task, input.commit], "Native execution identity differs");
     need(Date.parse(summary.startedAt) <= execution.executionWindow.startedAt && execution.executionWindow.endedAt <= Date.parse(summary.finishedAt), "Native execution outside producer run");
@@ -1247,7 +1250,8 @@ async function validateNativeV2(input) {
     const outer = [...files.entries].filter(([, f]) => !f.directory).map(([path]) => ({ path, sha256: files.hash(path) }));
     files.unchanged();
     if (!execution.blocked.length && sourcesComplete && result.cleanupComplete && execution.participants.every((p) => p.imageId && p.terminal)) result.hostSubject = {
-      schema: "native-browser-host-subject/v2", executionWindow: execution.executionWindow, processWindows: execution.processWindows,
+      schema: removalModes ? "native-browser-host-subject/v3" : "native-browser-host-subject/v2",
+      executionWindow: execution.executionWindow, processWindows: execution.processWindows,
       toolIdentities, participants: execution.participants,
       subjectSha256: execution.subjectSha256, filesSha256: sha256(encoded(outer)) };
     if (!result.selectedComplete) block("selected-proof-incomplete");
