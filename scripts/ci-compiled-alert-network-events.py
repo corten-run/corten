@@ -26,6 +26,10 @@ def now_ms():
     return time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1_000_000
 
 
+class NotificationOverrun(Exception):
+    pass
+
+
 def event_kinds(data):
     kinds = []
     offset = 0
@@ -36,7 +40,7 @@ def event_kinds(data):
         if not HEADER.size <= size <= len(data) - offset:
             raise ValueError('invalid netlink message length')
         if kind == 4:  # NLMSG_OVERRUN
-            raise ValueError('netlink overrun message')
+            raise NotificationOverrun
         if kind in KINDS:
             kinds.append(KINDS[kind])
         offset += (size + 3) & ~3
@@ -48,6 +52,7 @@ class Recorder:
         self.started_at = started_at
         self.dropped = 0
         self.received = 0
+        self.overflow = False
         self.events = deque(maxlen=limit)
 
     def ingest(self, data, at, flags, sender):
@@ -55,6 +60,9 @@ class Recorder:
             if flags & socket.MSG_TRUNC or sender != 0:
                 raise ValueError('not an untruncated kernel notification')
             kinds = event_kinds(data)
+        except NotificationOverrun:
+            self.overflow = True
+            return
         except ValueError:
             self.dropped += 1
             return
@@ -64,7 +72,7 @@ class Recorder:
 
     def snapshot(self):
         return {'startedAt': self.started_at, 'received': self.received,
-                'dropped': min(self.dropped, 10**6), 'events': list(self.events)}
+                'dropped': min(self.dropped, 10**6), 'overflow': self.overflow, 'events': list(self.events)}
 
 
 def publish(path, snapshot):
@@ -76,7 +84,6 @@ def publish(path, snapshot):
 def watch(source, path, recorder, stop, time_namespace):
     last = time.monotonic()
     dirty = False
-    overflow = False
     try:
         while not stop.is_set():
             try:
@@ -89,11 +96,10 @@ def watch(source, path, recorder, stop, time_namespace):
             except OSError as error:
                 if error.errno != errno.ENOBUFS:
                     raise
-                overflow = dirty = True
+                recorder.overflow = dirty = True
             current = time.monotonic()
             if (dirty and current - last >= 0.1) or current - last >= 1:
-                publish(path, {**recorder.snapshot(), 'publishedAt': now_ms(), 'overflow': overflow,
-                               'timeNamespace': time_namespace})
+                publish(path, {**recorder.snapshot(), 'publishedAt': now_ms(), 'timeNamespace': time_namespace})
                 last, dirty = current, False
     except OSError:
         # This is diagnostic only. A publication failure can leave an older snapshot behind.
@@ -123,8 +129,7 @@ def run(argv):
                 source.bind((0, GROUPS))
                 source.settimeout(0.1)
                 recorder = Recorder(now_ms())
-                publish(path, {**recorder.snapshot(), 'publishedAt': now_ms(), 'overflow': False,
-                               'timeNamespace': time_namespace})
+                publish(path, {**recorder.snapshot(), 'publishedAt': now_ms(), 'timeNamespace': time_namespace})
                 stop = threading.Event()
                 worker = threading.Thread(target=watch, args=(source, path, recorder, stop, time_namespace), daemon=True)
                 worker.start()

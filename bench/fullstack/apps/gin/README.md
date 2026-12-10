@@ -154,7 +154,9 @@ snapshot cannot rule out a change, and a matching notification does not establis
 cause. The check can reread a stale snapshot within the existing diagnostic deadline
 without moving the cutoff. It keeps up to 128 eligible notifications from those reads,
 even if the listener ring evicts them before the next snapshot. The drop count still
-includes listener ring evictions. The listener and Node use Linux's monotonic clock,
+includes listener ring evictions. A kernel overrun sets the overflow flag, not a drop
+count, because the kernel does not say how many notifications were lost. The listener
+and Node use Linux's monotonic clock,
 so wall-clock corrections do not move notifications into the window. If they do not
 share a time namespace, the host correlation is unavailable. The namespace identity
 is not published. This evidence never changes the readiness verdict.
