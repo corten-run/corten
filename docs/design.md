@@ -10450,7 +10450,17 @@ rules something out.
     under Stands on are observations, not bounds. What is given up
     is a single turnover window resolving the budget, which
     [#2430 Single windows of the request-cost kit's turnover cases repeat to about 0.13%, wider than a quarter of the budget](https://github.com/corten-run/corten/issues/2430)
-    is for. The budget is not well over
+    is for. For [#3045 Request Cost's body-reset-own case varies between windows of one build by more than its budget](https://github.com/corten-run/corten/issues/3045),
+    two hosted base builds spanned 564 and 654 instructions a request, against a budget of about
+    207. The saved counters put the variation in serving instructions. Locally, the same probe
+    showed that Tokio's reactor and timer work varied with little change in which read calls
+    completed; waiting for the previous server-side socket close removed overlap but did not
+    tighten the spread in four paired observations. This does not establish the hosted cause or
+    a tolerance for all turnover cases. When either side of this row spans more than the same
+    budget, report both sets of windows and leave the comparison inconclusive, not a pass or
+    a cost attributed to the change. The measured way still applies; revisit this refusal when
+    the probe can show it counts repeatable work through the reset.
+    The budget is not well over
     what two builds can differ by. The kit's page
     records builds of one commit 32 to 37 instructions apart on seven cases, from the name of
     the build directory (`get` 19,019 against 18,987, 0.17%), which building both sides in one
@@ -11056,7 +11066,11 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-10, the third trend row at `940e4df7f` against `v0.3.2`, checked
+    Last checked: 2026-12-10, the upload-reset check above using probe `4986f1b30` and Valgrind
+    3.26.0. Three local windows on one build spanned 568 total instructions a request. In a
+    separate four-pair comparison, the ordinary windows spanned about 20 and those waiting
+    for server-side close about 74. That does not resolve what varied on the hosted runner;
+    2026-12-10, the third trend row at `940e4df7f` against `v0.3.2`, checked
     against its two gated reports. No workload was unread or past the threshold, and the table
     has three weekly rows, so the trend conditions above did not reopen the decision;
     2026-12-08, the request-cost kit's native-only mode at `211d98fd0` keeps every reading slot
