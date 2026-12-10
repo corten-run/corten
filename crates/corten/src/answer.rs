@@ -746,6 +746,7 @@ pub(crate) mod sealed {
     /// What `ToJson::__into_response` gives, the response `Json` sends. Only Corten can name it,
     /// so a `ToJson` of the app's own writes its value and no more: no whole response of its own
     /// (a `Public` one it converted) from a `Json<T>` route, whose handler is not watched.
+    #[cfg(feature = "json")]
     pub struct JsonBody(pub(crate) crate::response::Response);
 
     impl MayShare {

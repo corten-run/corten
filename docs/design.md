@@ -1432,9 +1432,10 @@ rules something out.
    took 11 that the probe's CPU time did not show (their rounds overlap), and kept more memory, so
    the limit stops at 512 KiB; a page of 984,641 bytes took 20 at both.
 
-   Not weighed: keeping the encoder's buffers between responses in `compress.rs` and leaving the
-   allocator's limit alone, which would reach an app on its own image and keep no other buffer; it
-   was not built or measured.
+   Not weighed when the setting was chosen: keeping the encoder's buffers between responses in
+   `compress.rs` and leaving the allocator's limit alone, which would reach an app on its own image
+   and keep no other buffer; it was not built or measured for the pages above. It has since been
+   built for small bodies only (below).
 
    The receipt is commit `a362507a3`, kept under the tag `evidence/thread-cache-1979-diagnostic`:
    the plans, the scripts as run and every result file. Its parent `5b38611b5`, under
@@ -1445,6 +1446,13 @@ rules something out.
    parent `5fcf9d73b`, under `evidence/thread-cache-1979-second`, is that receipt before the
    trial's logs were added. The third run's is commit `e3cdc9658`, under
    `evidence/thread-cache-1979-third`: its plan, its script, both hosts' logs and the readings.
+
+   Revisited for small Brotli responses: `compress.rs` now keeps its own scratch for whole bodies
+   up to 16 KiB at quality 1. On `a59d0b1656` it retained 180,727 requested heap bytes on one
+   thread after encoding lengths from 1,024 through 16,384 bytes, and none after that thread
+   exited (Rust allocation counter, not RSS). Keep the image setting: the 32,501-, 202,041- and
+   495,521-byte pages on which the larger cache saved cycles above still take the original path.
+   The short-body measurement does not establish the image's RSS after a mixed workload.
 
    Stands on: measured (memory after eight floods, three runs each, seven allocator settings; page
    faults a request, repeatable to 0.1 in every round; idle CPU, three rounds; instructions a
@@ -1474,8 +1482,8 @@ rules something out.
    readers, on eight CPUs); a run that can tell 1% on an uncompressed page shows it taking more
    cycles a request with this limit than with 64 KiB (the second declared run, which read 64 KiB
    against itself within 0.43%, had a bound of 0.20% more; the first's was 1.98% more, by a
-   protocol that read 64 KiB as 1.56% apart from itself); the encoder's buffers are kept in
-   `compress.rs`, which would leave this limit without its reason; a run under load on a quiet Linux
+   protocol that read 64 KiB as 1.56% apart from itself); `compress.rs` starts keeping the
+   encoder's buffers for the longer pages that benefit from this limit; a run under load on a quiet Linux
    host shows the image's settings taking more cycles a request than glibc's allocator (glibc was
    not in the cycles runs; the probe's CPU ticks had the two within their rounds for brotli pages
    from 20 KB with this limit); brotli pages past 200 KB are common enough to want 1 MiB; the brotli
@@ -1495,7 +1503,8 @@ rules something out.
    `src/tcache.c` and the size classes in jemalloc's manual as they read that day; 2026-11-23,
    the second declared run, card-market's image of `faba240cd` on three DigitalOcean c-16s (two
    with a Xeon Platinum 8280, one with an 8358), with that kernel, Docker, perf and `wrk`, and
-   the third on the two with an 8280, the same image.
+   the third on the two with an 8280, the same image; 2026-12-09, the small-body scratch bound
+   and the unchanged path for larger bodies on `a59d0b1656` with `brotli` 9.1.3 and 9.1.5.
 
 24. <a id="choice-openapi"></a>**An API's routes are described as an OpenAPI 3.1 document, with one extension for what it
    cannot say.** OpenAPI is the standard other services, gateways and client generators read, and
@@ -2774,6 +2783,14 @@ rules something out.
     `Cache-Control` that says `no-store` or `immutable`) and asserts that its answers are
     then the ones the search gives, and not what leaving the search out would give. The
     second of the pass's own two tests compares the tags through the router too.
+    Buffered compression uses the same one-pass proof when the answer did not go through page
+    tagging, which may replace it. Each scope checks its default lines for `no-transform`,
+    `Content-Encoding` and `Content-Range` at startup (`compress::BesideCoding`). If the answer
+    brought no line but its type, these fields can only have come from those defaults. CORS adds
+    neither a coding blocker nor a type. Compression still checks the final type and status,
+    leaves relays and streams on their own paths, and writes `Vary` on the same responses and in
+    the same place, including eligible responses too small to encode. A response with other
+    headers or one passed to page tagging still gets the ordinary final header checks.
     `unstaged` is no stage at all, which
     listings-feed's sequence route uses; its lane chooses nothing, only the checks no route goes
     without, the same for every unstaged route ([Choice 25](#choice-axum-router), step 2).
@@ -3319,7 +3336,13 @@ rules something out.
     there); measured (with compiled lines kept in an ordered slice, a scope is 256 bytes with
     `types` and 248 without it. The tag byte still follows `own`, at offsets 249 and 241
     respectively. One `a_scope_s_layout` test run per feature set, x86-64 Linux, rustc 1.100.1,
-    test profile); value
+    test profile); measured (buffered compression reusing scope defaults, `bench/request-cost`,
+    `65cfed591f` against `d000391f0d`, callgrind, median of three counts. Staged `get` went from
+    15,942 to 15,609 instructions a request, 333 fewer; `post`, `post-absolute` and `json` also
+    saved 333, `text` 334, `get-browser` 342, `text-browser` 34, `page` 24 and `page-browser` 16.
+    `unstaged` and `pipeline` were unchanged. Allocations and idle live memory did not rise, and
+    all 79 slots answered byte for byte with `Date` and `ETag` masked. See the full table in
+    [#3037 Reuse scope defaults in buffered compression](https://github.com/corten-run/corten/pull/3037#issuecomment-7572764510)); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
@@ -3389,9 +3412,17 @@ rules something out.
     instructions (565 at `10bfc8a21`); or when a scope comes to be larger than it was before
     it kept what its lines say, or to keep that where a request reads nothing else, which
     `a_scope_s_layout` fails on.
+    Reopen the buffered compression shortcut if any step between `Applied::ready` and
+    `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-09, the native and public read paths against base `257184eca7`,
-    including parameter, deadline and panic failures; 2026-12-09, the scope layout with ordered lines at `a756eddc09`, all features
+    Last checked: 2026-12-10, the native and public read paths at `a4c3ff385c` against
+    `257184eca7`, including parameter, deadline and panic failures. The planned read accepts no
+    compression offer. Offered encodings still use ordinary negotiation. A planned read's
+    failure takes compression's final header checks, not a proof about the successful body;
+    2026-12-09, buffered compression using scope defaults: the Request Cost counts at
+    `65cfed591f` against `d000391f0d`, and the test that compares the scope's proof with the
+    final header checks, including both orders of repeated `Cache-Control` lines;
+    2026-12-09, the scope layout with ordered lines at `a756eddc09`, all features
     and no default features; 2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
     `e87ad02da`, instructions and allocations a request and idle memory by
     `bench/request-cost` (valgrind 3.24.0, rustc 1.100.0; no cycles), a scope's size and
