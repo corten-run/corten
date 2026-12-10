@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash,
   verifiedEvidenceTree, verifyArchiveTree } from "./cloud-local.mjs";
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
-import { bootstrapWorkspaceScript, portableEvidenceSegment, savedLoadLayout, savedPlacement, stagedFleet, terminalUnit } from "./cloud-contract.mjs";
+import { bootstrapWorkspaceScript, portableEvidenceSegment, savedLoadLayout, savedPlacement, savedRuntimeObservations, stagedFleet, terminalUnit } from "./cloud-contract.mjs";
 import { absentLaunchRow, beforeAbsentLaunch, preloginUserDataFor, unitQuery } from "./cloud-options.mjs";
 import { sealedMonitor, settledMonitor } from "./cloud-control-stream.mjs";
 import { idleArchiveScript } from "./cloud-sealed-collection.mjs";
@@ -681,13 +681,18 @@ export function failedNativeArchive(local, state, grouped) {
 
 function failedNativeArchiveEvidence(local, state, grouped, readGrouped, verifyTree) {
   const roots = grouped?.roots ?? failedNativeRoots(state);
-  let retirementAllowed = true;
-  const wrapper = originalFailedWrapper(local, state, verifyTree, grouped?.exitOne ? 1 : 2), { folder } = wrapper;
+  const wrapper = originalFailedWrapper(local, state, verifyTree, grouped?.exitOne ? 1 : 2);
   if (grouped?.preplan === true) {
     assert.ok(isDeepStrictEqual(grouped, preplanGroup(local, state, readGrouped)), "grouped preplan identity differs");
     verifyPreplanArchive(wrapper, state);
-    return { roots, retirementAllowed };
+    return { roots, retirementAllowed: true };
   }
+  return archivedFailedCampaign(local, state, grouped, roots, wrapper);
+}
+
+function archivedFailedCampaign(local, state, grouped, roots, wrapper) {
+  const { folder } = wrapper;
+  let retirementAllowed = true;
   const names = readdirSync(folder), campaigns = names.filter((name) => new RegExp(`^${state.round}-[a-f0-9]{16}$`).test(name));
   assert.equal(campaigns.length, 1, "one original failed campaign required");
   assert.ok(names.every((name) => name === campaigns[0] || name === ".host-attempt.json"), "unknown campaign root");
@@ -760,6 +765,37 @@ function failedNativeArchiveEvidence(local, state, grouped, readGrouped, verifyT
   }
   return { campaign, roots, retirementAllowed, pending: result.status.uncollectedNativeRoots,
     ...(grouped?.exitOne ? { exitOneHashes: exitOneCampaign(state, grouped, wrapper, campaign, plan, result) } : {}) };
+}
+
+// No native timing interpretation: the original wrapper and the monitor's
+// archive seal already bind the recorded unsuccessful terminal outcome.
+export async function verifyExternalTerminalFailure(local, state) {
+  const grouped = groupedFailure(local, state);
+  assert.equal(grouped.terminal.kind, "terminal");
+  let unchanged;
+  const wrapper = originalFailedExtraction(local, state, (root, expected, message) => {
+    unchanged = pinEvidenceTree(root, expected, message);
+  }, 2);
+  const { campaign, pending } = archivedFailedCampaign(local, state, grouped, grouped.roots, wrapper);
+  const dir = join(wrapper.folder, campaign), read = name => JSON.parse(regular(join(dir, name)));
+  const plan = read("plan.json"), { selection, resources } = plan.bindings[0], [selected] = state.selection.groups;
+  const cpu = resources?.requestedCpuEnv;
+  assert.ok(selection?.registry === state.selection.schema && selection.group === selected.group
+    && selection.contractSha256 === selected.contractSha256 && isDeepStrictEqual(selection.apps, selected.apps)
+    && (cpu?.CATALOG_LOAD_LAYOUT ?? cpu?.JSON_API_LOAD_LAYOUT) === savedLoadLayout(state)
+    && plan.runtimeObservations === savedRuntimeObservations(state), "external terminal failure campaign recipe differs");
+  const { status } = read("campaign-result.json"), collection = read("collection-manifest.json");
+  const journal = readdirSync(dir).filter(name => /^\d{5}-[a-z-]+\.json$/.test(name)).sort();
+  const ended = read(journal.at(-1) ?? "missing"), command = read(journal.findLast(name => name.endsWith("-command-exited.json")) ?? "missing");
+  assert.ok(status.state === "finished" && status.nextGroup === null && pending.length === 0
+    && status.outcomes[0].outcome === "failed" && ended.kind === "finished" && isDeepStrictEqual(ended.status, status)
+    && isDeepStrictEqual(collection.status, status) && collection.deletionAuthorized === false && collection.wholeHostTerminal === "parent-must-observe"
+    && command.kind === "command-exited" && command.campaign === campaign && command.round === state.round
+    && command.campaignSha256 === status.campaignSha256 && command.terminal === true && command.success === false
+    && Number.isInteger(command.code) && command.code > 0 && command.signal === null && command.cancelled === false && command.forced === false,
+  "external terminal failure requires a recorded unsuccessful command and sealed failed outcome");
+  await verifyArchiveTree(join(local, "results.tgz"), wrapper.extracted, state.archiveSha256);
+  unchanged();
 }
 
 // Only trusted controller code runs remotely. Native files are opened as data,

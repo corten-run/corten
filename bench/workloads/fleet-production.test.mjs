@@ -24,7 +24,7 @@ import { idleArchiveScript } from "./cloud-sealed-collection.mjs";
 import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
 import { createErroredReceipt, createErroredRecord, failedNativeScript, groupedFailure, offlineNeverStarted, setupEvidence, terminalSetupScript, unusedEvidence, unusedHostScript } from "./cloud-retirement.mjs";
 import { continuationAdmission, continuationLock, inspectContinuation } from "./group-continuation.mjs";
-import { groupNames, jsonPreparationRound } from "./registry.mjs";
+import { campaignRounds, groupNames, jsonPreparationRound, nativeArtifactRoot } from "./registry.mjs";
 import { syntheticDependencies } from "./fleet-production-fixture.mjs";
 import { registerPreUploadTests } from "./fleet-pre-upload-tests.mjs";
 import { registration } from "./test-fixtures/control-stream-fixture.mjs";
@@ -1236,7 +1236,8 @@ function addPreplanControl(state, command, args, deadline, epoch = "collection")
 
 test("a sealed failed attempt can retry only after reviewed custody and provider absence", { timeout: 60000 }, async (t) => {
   const group = "json-api", round = "r20", next = "r21", source = "b".repeat(40);
-  const p = fixture(t, "ssh-late", group);
+  const p = fixture(t, "ssh-late", group, { path: [group, "receipts", "external-failed-host.json"],
+    retainedReceipt: true, group, round: "r22" });
   p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
   fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
   const { prepare, approve, seed } = externalFailureFixture(p);
@@ -1244,7 +1245,7 @@ test("a sealed failed attempt can retry only after reviewed custody and provider
   const fleet = readFleet(old, round), stateFile = path.join(local, "state.json");
   const closeFile = path.join(local, "monitor-local-closed.json"), terminalFile = path.join(local, "monitor-terminal.json");
   const close = JSON.parse(fs.readFileSync(closeFile));
-  const sealSha256 = "7".repeat(64), campaign = `${round}-${state.token}`;
+  const campaign = `${round}-0123456789abcdef`, seal = "synthetic monitor-bound seal", sealSha256 = digest(seal);
   fs.writeFileSync(closeFile, JSON.stringify({ ...close, code: 0 }));
   fs.writeFileSync(terminalFile, JSON.stringify({ id: close.id, binding: close.binding, campaign, sealSha256,
     nativeTerminal: true, localClosed: true, remoteDrained: false }));
@@ -1256,15 +1257,46 @@ test("a sealed failed attempt can retry only after reviewed custody and provider
   await assert.rejects(prepare(next, group), /uncollected|unresolved custody/);
   const { terminalFailureBinding } = await import("./fleet-verify.mjs");
   assert.equal(typeof terminalFailureBinding, "function", "the uncollected attempt needs a read-only terminal failure receipt");
-  const report = { schema: "benchmark-isolated-group-campaign-inspection/v1", scope: "intrinsic-evidence", status: "failed",
-    round, commit: source, campaign, selection: state.selection, controllerReady: false, qualified: false, deletionAuthorized: false,
-    collectionIntegrity: "manifest-verified", commandLifecycle: "observed-terminal", uncollectedNativeRoots: [],
-    supervisedTerminal: { registrationSha256: state.control.monitor.registrationSha256, sealSha256 } };
-  await assert.rejects(terminalFailureBinding(fleet, { inspect: async () => ({ ...report, status: "verified" }) }), /terminal failure replay/);
-  await assert.rejects(terminalFailureBinding(fleet, { inspect: async () => ({ ...report, supervisedTerminal: undefined }) }), /terminal failure replay/);
-  const binding = await terminalFailureBinding(fleet, { inspect: async () => report });
+  const archivePath = path.join(local, "results.tgz"), nativeRound = campaignRounds(round)[group];
+  const sealArchive = async ({ outcome = "failed", commandCode = 1, archivedSeal = seal, wrongRecipe = false } = {}) => {
+    const load = savedLoadLayout(state), planBody = { schema: "benchmark-isolated-group-campaign/v1", commit: source, round, order: [group],
+      bindings: [{ request: { group, commit: source, round: nativeRound }, campaignMode: load ?? "dedicated",
+        selection: { ...state.selection.groups[0], registry: state.selection.schema },
+        resources: { requestedCpuEnv: wrongRecipe ? { JSON_API_LOAD_LAYOUT: "wrong" } : load ? { JSON_API_LOAD_LAYOUT: load } : {} },
+        validation: { artifactRoot: nativeArtifactRoot(group, nativeRound) } }] };
+    const campaignSha256 = deploymentSha256(planBody);
+    const status = { schema: "benchmark-isolated-campaign-status/v1", executionVersion: 5, campaign, round, campaignSha256,
+      state: "finished", nextGroup: null, outcomes: [{ group, outcome }], uncollectedNativeRoots: [],
+      controllerReady: false, isolation: "unverified" };
+    const terminal = { status, deletionAuthorized: false, wholeHostTerminal: "parent-must-observe" };
+    const files = { "plan.json": { ...planBody, campaignSha256 }, "campaign-result.json": terminal,
+      "collection-manifest.json": terminal, "00000-command-exited.json": { kind: "command-exited", campaign, round, campaignSha256,
+        terminal: true, success: commandCode === 0, code: commandCode, signal: null, cancelled: false, forced: false },
+      "00001-finished.json": { kind: "finished", status } };
+    const wrapper = archive([{ name: "exit-code", body: "2\n" }, { name: "run.log", body: "fixture\n" },
+      { name: "host.txt", body: "fixture\n" }, { name: "campaign/.host-attempt.json", body: JSON.stringify({
+        schema: "benchmark-isolated-campaign-reservation/v1", id: campaign, commit: source, campaignSha256 }) },
+      { name: `campaign/${campaign}/control-stream-seal.json`, body: archivedSeal },
+      ...Object.entries(files).map(([name, body]) => ({ name: `campaign/${campaign}/${name}`, body: JSON.stringify(body) }))]);
+    fs.writeFileSync(archivePath, wrapper);
+    const extracted = fs.mkdtempSync(path.join(local, "evidence-"));
+    const evidence = path.basename(extracted), archiveSha256 = digest(wrapper);
+    const evidenceSha256 = await extractArchive(archivePath, extracted, archiveSha256);
+    Object.assign(state, { evidence, extractionAttempts: [evidence], archiveSha256, evidenceSha256 });
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+  };
+  await sealArchive({ outcome: "native-validated" });
+  await assert.rejects(terminalFailureBinding(fleet), /recorded unsuccessful command and sealed failed outcome/);
+  await sealArchive({ commandCode: 0 });
+  await assert.rejects(terminalFailureBinding(fleet), /recorded unsuccessful command and sealed failed outcome/);
+  await sealArchive({ archivedSeal: "different seal" });
+  await assert.rejects(terminalFailureBinding(fleet), /saved stream seal differs/);
+  await sealArchive({ wrongRecipe: true });
+  await assert.rejects(terminalFailureBinding(fleet), /campaign recipe differs/);
+  await sealArchive();
+  const binding = await terminalFailureBinding(fleet);
   assert.equal(readExternalFailedHost(fleet), undefined, "issuance is read-only");
-  const stateBytes = fs.readFileSync(stateFile), archivePath = path.join(local, "results.tgz");
+  const stateBytes = fs.readFileSync(stateFile);
   fs.writeFileSync(receiptFile, JSON.stringify({ schema: "benchmark-external-failed-host/v5", binding, operatorProofSha256: "c".repeat(64) }));
   assert.equal(readExternalFailedHost(fleet).group, group);
   fs.writeFileSync(path.join(local, "operation.lock"), "fixture custody");
@@ -1276,7 +1308,7 @@ test("a sealed failed attempt can retry only after reviewed custody and provider
   fs.truncateSync(archivePath, fs.statSync(archivePath).size - "changed".length);
   fs.unlinkSync(receiptFile);
   fs.writeFileSync(receiptFile, JSON.stringify({ schema: "benchmark-external-failed-host/v5",
-    binding: await terminalFailureBinding(fleet, { inspect: async () => report }), operatorProofSha256: "c".repeat(64) }));
+    binding: await terminalFailureBinding(fleet), operatorProofSha256: "c".repeat(64) }));
 
   p.deps.inspect = () => assert.fail("retry admission must not perform native replay");
   fs.renameSync(path.join(local, state.evidence), path.join(local, "offline-extraction"));
@@ -1286,8 +1318,17 @@ test("a sealed failed attempt can retry only after reviewed custody and provider
   assert.equal(await fleetMain(approved, p.deps), 2);
   assert.deepEqual(p.events().filter(({ method }) => method === "POST" || method === "DELETE"), []);
   fs.writeFileSync(p.hosts, "[]");
+  const reviewedBytes = fs.readFileSync(receiptFile);
   assert.equal(await prepare("r22", group), 3);
-  assert.equal(await fleetMain(await approve("r22", group), p.deps), 3);
+  assert.equal(await fleetMain(await approve("r22", group), p.deps), 2);
+  assert.notDeepEqual(fs.readFileSync(receiptFile), reviewedBytes, "injected at the final dispatch checkpoint");
+  const withheld = JSON.parse(fs.readFileSync(path.join(p.h.base, `${group}--r22`, group, "groups-r22", "state.json")));
+  assert.equal(withheld.status, "reserved");
+  assert.equal(withheld.createIntentAt, undefined);
+  assert.deepEqual(p.events().filter(({ method }) => method === "POST" || method === "DELETE"), []);
+  fs.writeFileSync(receiptFile, reviewedBytes);
+  assert.equal(await prepare("r23", group), 3);
+  assert.equal(await fleetMain(await approve("r23", group), p.deps), 3);
   assert.equal(p.events().filter(({ method }) => method === "POST").length, 1);
   assert.equal(p.events().filter(({ method }) => method === "DELETE").length, 0);
   assert.deepEqual(fs.readFileSync(stateFile), stateBytes);
