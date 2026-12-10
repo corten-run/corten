@@ -831,12 +831,13 @@ export async function verifyExternalTerminalFailure(local, state) {
     && audit[0].subject.review?.decision === "approved" && reserve[0].group === state.group
     && reserve[0].artifactRoot === grouped.phases.timing, "external terminal timing requires an accepted audit and reserved output");
   const deliveryBytes = regular(join(dir, "json-audit-delivery-retained.json"), streamLimits.deliveryBytes), delivery = JSON.parse(deliveryBytes);
+  const inboxBytes = regular(join(dir, "json-audit-delivery.json"), streamLimits.deliveryBytes);
   const subjectBytes = regular(join(dir, "json-audit-subject.json"), streamLimits.deliveryBytes);
   const { subjectSha256, ...subject } = JSON.parse(subjectBytes);
   assert.ok(audit[0].subject.auditSubjectSha256 === subjectSha256 && subject.campaignSha256 === plan.campaignSha256
     && subject.schema === "benchmark-json-audit-subject/v1" && subject.commit === state.commit
     && deploymentSha256(subject) === subjectSha256
-    && isDeepStrictEqual(read("json-audit-delivery.json"), delivery)
+    && isDeepStrictEqual(JSON.parse(inboxBytes), delivery)
     && delivery.subjectSha256 === subjectSha256 && isDeepStrictEqual(delivery.review, audit[0].subject.review)
     && entries.some(entry => entry.path === "json-audit-delivery-retained.json" && entry.sha256 === audit[0].subject.deliverySha256)
     && isDeepStrictEqual(read("json-native-audits.json"), delivery.bundle), "external terminal audit delivery differs");
@@ -847,8 +848,8 @@ export async function verifyExternalTerminalFailure(local, state) {
       assert.equal(deploymentSha256(receipt.identity), deploymentSha256(wanted), "sealed audit identity differs");
     }
   } catch (cause) { throw new Error("external terminal audit delivery differs", { cause }); }
-  // Delivery may already have been removed locally; its independent monitor frame
-  // still binds the exact received bytes. Verify this once, not on later launches.
+  // The monitor seals the original inbox bytes, not the campaign's reserialized
+  // copy. The local submission may be gone; the seal still binds the inbox.
   const localSubject = join(local, "monitor-audit-json-api", "json-audit-subject.json");
   const localReady = join(local, "monitor-audit-json-api-ready.json"), localDelivery = join(local, "monitor-delivery-json-api.json");
   const auditCustody = () => [evidenceFileIdentity(localSubject), evidenceFileIdentity(localReady),
@@ -859,7 +860,7 @@ export async function verifyExternalTerminalFailure(local, state) {
     const ready = { campaign, group: state.group, subjectSha256 };
     assert.deepEqual(JSON.parse(regular(localReady)), ready);
     assert.ok(regular(localSubject, streamLimits.deliveryBytes).equals(subjectBytes));
-    if (custody[2] !== null) assert.ok(regular(localDelivery, streamLimits.deliveryBytes).equals(deliveryBytes));
+    if (custody[2] !== null) assert.ok(regular(localDelivery, streamLimits.deliveryBytes).equals(inboxBytes));
     let sealed, terminal;
     scanEvidenceLines(join(local, "monitor-journal.jsonl"), line => {
       assert.ok(line.length <= streamLimits.frameBytes);
@@ -871,7 +872,7 @@ export async function verifyExternalTerminalFailure(local, state) {
       if (frame.kind !== "delivery-sealed") return;
       assert.ok(sealed === undefined && terminal === undefined && frame.schema === "benchmark-control-frame/v1" && frame.id === grouped.registration.id
         && Number.isSafeInteger(frame.sequence) && frame.sequence > 1);
-      assert.deepEqual(frame.payload, { ...ready, sha256: digest(deliveryBytes), bytes: deliveryBytes.length });
+      assert.deepEqual(frame.payload, { ...ready, sha256: digest(inboxBytes), bytes: inboxBytes.length });
       sealed = frame.sequence;
     }, streamLimits.journalBytes);
     assert.ok(sealed < terminal);

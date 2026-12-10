@@ -122,14 +122,16 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       const ready = { campaign, group, subjectSha256 };
       fs.writeFileSync(path.join(local, "monitor-audit-json-api-ready.json"), JSON.stringify(
         changedMonitor === "ready subject" ? { ...ready, subjectSha256: "f".repeat(64) } : ready));
-      const auditSeal = { ...ready, bytes: Buffer.byteLength(files["json-audit-delivery-retained.json"]),
-        sha256: changedMonitor === "seal digest" ? "f".repeat(64) : digest(files["json-audit-delivery-retained.json"]) };
+      const sealedDelivery = files[changedMonitor === "reserialized seal" ? "json-audit-delivery-retained.json" : "json-audit-delivery.json"];
+      const auditSeal = { ...ready, bytes: Buffer.byteLength(sealedDelivery),
+        sha256: changedMonitor === "seal digest" ? "f".repeat(64) : digest(sealedDelivery) };
       fs.writeFileSync(journalPath, frame(1, "registered", registration)
         + (changedMonitor === "missing seal" ? "" : frame(2, "delivery-sealed", auditSeal))
         + (changedMonitor === "duplicate seal" ? frame(3, "delivery-sealed", auditSeal) : "")
         + frame(4, "terminal", { id, campaign, sealSha256, nativeTerminal: true }));
       const localDelivery = path.join(local, "monitor-delivery-json-api.json");
-      if (changedMonitor === "retained delivery") fs.writeFileSync(localDelivery, "{}");
+      if (changedMonitor === "original delivery") fs.writeFileSync(localDelivery, files["json-audit-delivery.json"]);
+      else if (changedMonitor === "retained delivery") fs.writeFileSync(localDelivery, files["json-audit-delivery-retained.json"]);
       else if (fs.existsSync(localDelivery)) fs.unlinkSync(localDelivery);
       const events = [{ kind: "authorized" }, ...(omitAudit ? [] : [{ kind: "audit-staged", subject: { action: "stage-json-audit",
         campaignSha256, auditSubjectSha256: subjectSha256, deliverySha256: digest(files["json-audit-delivery-retained.json"]), review } }]),
@@ -178,7 +180,7 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       await sealArchive({ changedAudit });
       await assert.rejects(terminalFailureBinding(fleet), /audit delivery differs/);
     }
-    if (changed === "index.json") for (const changedMonitor of ["seal digest", "missing seal", "duplicate seal", "subject export", "ready subject", "retained delivery"]) {
+    if (changed === "index.json") for (const changedMonitor of ["seal digest", "reserialized seal", "missing seal", "duplicate seal", "subject export", "ready subject", "retained delivery"]) {
       await sealArchive({ changedMonitor });
       await assert.rejects(terminalFailureBinding(fleet), /monitor audit differs/);
     }
@@ -190,6 +192,10 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
     await assert.rejects(terminalFailureBinding(fleet), /command lifetime differs/);
     await sealArchive({ missingLeader: true });
     await assert.rejects(terminalFailureBinding(fleet), /command lifetime differs/);
+    if (changed === "index.json") {
+      await sealArchive({ changedMonitor: "original delivery" });
+      await terminalFailureBinding(fleet);
+    }
     await sealArchive();
     const expectedBytes = fs.readFileSync(expected);
     fs.writeFileSync(expected, `${"f".repeat(64)}  results.tgz\n`);
