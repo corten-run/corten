@@ -47,6 +47,9 @@ Checks from this directory:
    The qualifier starts the app and fixture upstream on separate kernel-assigned
    loopback ports. It reads each bound port from that child's stdout before
    sending requests, and checks that a failed bind cannot use another listener.
+   Next.js still uses its default internal port when initialized with port zero,
+   so this fixture does not verify internal absolute URLs for the bound port.
+   The production Docker recipe still configures a fixed port.
    The server started by `npm start` uses a private local connection to the test
    owner. Closing that connection stops the server even if npm exits before it
    announces a port. Startup and teardown have deadlines, including output drainage.
