@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { chromium } from "@playwright/test";
 import { waitForInitialReactHydration } from "./journey.mjs";
@@ -14,6 +15,29 @@ import { astroClientRouterPath } from "./navigation.mjs";
 import { nativeDOM, nativeForm, observeLivewireSubmit, observeNetwork } from "./observe.mjs";
 import { probeRetainedLivewireSubmit, readLivewireForm, readRetiredDOM } from "./retired.mjs";
 import { lacksLivewireRetirement, lacksLivewireWrite, projectForm, releasedLivewireForm } from "./capture.mjs";
+
+test("the Laravel hydration marker releases its listener and is not installed again in the same document", async () => {
+  const layout = readFileSync(new URL("../fullstack/apps/laravel/resources/views/components/layout.blade.php", import.meta.url), "utf8");
+  const script = layout.match(/<script>([^]*?)<\/script>/)?.[1];
+  assert.ok(script);
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.evaluate(installResourceObserver);
+    const listeners = () => page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint().unattributed.listeners);
+    const before = await listeners();
+    await page.addScriptTag({ content: script });
+    assert.equal(await listeners(), before + 1);
+    const first = await page.evaluate(() => {
+      document.dispatchEvent(new Event("livewire:initialized"));
+      return window.__hydratedAt;
+    });
+    assert.ok(Number.isFinite(first) && first >= 0);
+    await page.addScriptTag({ content: script });
+    assert.equal(await listeners(), before);
+    assert.equal(await page.evaluate(() => window.__hydratedAt), first);
+  } finally { await browser.close(); }
+});
 
 test("read the same retained Livewire form before and after the runtime unregisters it", async () => {
   const browser = await chromium.launch();
