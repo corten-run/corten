@@ -139,6 +139,18 @@ test("the retired probe refuses persistent and self-removing native submit handl
       assert.equal(await page.evaluate(() => globalThis.__retainedSubmitCalls), 0);
     }
     await form.evaluate((form) => { form.onsubmit = null; });
+    const wrap = await root.evaluateHandle((root) => {
+      const element = document.createElement("div");
+      element.append(root);
+      element.onsubmit = () => {
+        globalThis.__retainedSubmitCalls++;
+        element.onsubmit = null;
+      };
+      return element;
+    });
+    await assert.rejects(root.evaluate(probeRetainedLivewireSubmit, { form, scope }), /retains a native submit handler/);
+    assert.equal(await page.evaluate(() => globalThis.__retainedSubmitCalls), 0);
+    await wrap.evaluate((element) => { element.onsubmit = null; });
     const { probe, submitted } = await root.evaluate(probeRetainedLivewireSubmit, { form, scope });
     assert.equal(probe.owned.listeners, 0);
     assert.match(probe.before, />Original</);
