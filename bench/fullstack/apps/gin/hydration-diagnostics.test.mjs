@@ -93,6 +93,73 @@ test('unavailable or malformed host network input does not mask the original got
   }
 });
 
+test('fast goto failure can use a later snapshot without extending the failure cutoff', async () => {
+  const page = new FakePage(), epoch = 1_700_000_000_000;
+  let elapsed = 0, reads = 0;
+  const failure = new Error('page.goto: net::ERR_NETWORK_CHANGED at https://fixture.invalid');
+  const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
+    hostNetworkEvents: async () => reads++ === 0
+      ? JSON.stringify({ startedAt: epoch, observedAt: epoch, dropped: 0, overflow: false, events: [] })
+      : JSON.stringify({ startedAt: epoch, observedAt: epoch + 120, dropped: 0, overflow: false,
+        events: [[epoch + 20, 'link'], [epoch + 31, 'route']] }) });
+  await assert.rejects(diagnostics.goto(() => { elapsed = 30; throw failure; }), error => error === failure);
+  assert.equal(reads, 2);
+  const { hostNetwork } = JSON.parse(saved[0]);
+  assert.equal(hostNetwork.observedThroughMs, 30);
+  assert.deepEqual(hostNetwork.events, [{ ms: 20, kind: 'link' }]);
+});
+
+test('a stalled network snapshot retry keeps the last partial receipt', async () => {
+  const page = new FakePage(), epoch = 1_700_000_000_000;
+  let elapsed = 0, reads = 0, cancelled = false;
+  const failure = new Error('page.goto: net::ERR_NETWORK_CHANGED at https://fixture.invalid');
+  const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
+    hostNetworkEvents: async signal => {
+      if (reads++ === 0) return JSON.stringify({ startedAt: epoch, observedAt: epoch + 20,
+        dropped: 0, overflow: false, events: [[epoch + 10, 'link']] });
+      return new Promise(resolve => signal.addEventListener('abort', () => { cancelled = true; resolve(); }, { once: true }));
+    } });
+  await assert.rejects(diagnostics.goto(() => { elapsed = 30; throw failure; }), error => error === failure);
+  assert.equal(reads, 2);
+  assert.equal(cancelled, true);
+  const { hostNetwork } = JSON.parse(saved[0]);
+  assert.equal(hostNetwork.observedThroughMs, 20);
+  assert.deepEqual(hostNetwork.events, [{ ms: 10, kind: 'link' }]);
+});
+
+test('a full event journal retains the first network-change anchor until reset', async () => {
+  for (const reset of [false, true]) {
+    const page = new FakePage(), epoch = 1_700_000_000_000;
+    let elapsed = 0, reads = 0, errorReads = 0, urlReads = 0;
+    const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
+      hostNetworkEvents: async () => {
+        reads++;
+        return JSON.stringify({ startedAt: epoch, observedAt: epoch + 1000, dropped: 0, overflow: false, events: [] });
+      } });
+    await diagnostics.goto(() => {
+      for (let i = 0; i < diagnosticLimits.events; i++) page.emit('console', { type: () => 'info' });
+      for (const ms of [54, 80]) {
+        elapsed = ms;
+        page.emit('requestfailed', { failure: () => { errorReads++; return { errorText: 'net::ERR_NETWORK_CHANGED' }; },
+          url: () => { urlReads++; return 'https://fixture.invalid/CANARY'; } });
+      }
+    });
+    if (reset) diagnostics.reset();
+    elapsed = 1000;
+    await assert.rejects(diagnostics.wait(), error => error === page.error);
+    const detail = JSON.parse(saved[0]);
+    assert.equal(errorReads, 1);
+    assert.equal(urlReads, 0);
+    assert.equal(reads, reset ? 0 : 1);
+    if (reset) assert.equal('hostNetwork' in detail, false);
+    else {
+      assert.equal(detail.events.length, diagnosticLimits.events);
+      assert.equal(detail.dropped, 2);
+      assert.equal(detail.hostNetwork.fromMs, 54 - 2000);
+    }
+  }
+});
+
 for (const [kind, canary] of [['console', 'html-canary'], ['pageerror', 'error-canary'], ['response', 'short-canary']]) {
   test(`review regression: ${kind} must not retain private HTML or short path content`, async () => {
     const page = new FakePage();

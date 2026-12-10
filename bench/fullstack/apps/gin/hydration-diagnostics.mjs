@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { mkdir, open, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 export const diagnosticLimits = Object.freeze({ events: 32, eventBytes: 12 * 1024,
@@ -243,6 +244,24 @@ async function bounded(operation, milliseconds, controller = new AbortController
   } finally { clearTimeout(timer); }
 }
 
+async function hostNetworkContext(read, origin, failed, anchor) {
+  let best = { unavailable: true };
+  try {
+    await bounded(async signal => {
+      while (!signal.aborted) {
+        const snapshot = projectHostNetwork(await read(signal), origin, failed, anchor);
+        if (signal.aborted || snapshot.unavailable) return;
+        if (best.unavailable || snapshot.observedThroughMs >= best.observedThroughMs) best = snapshot;
+        if (best.observedThroughMs >= best.untilMs) return;
+        // The listener publishes asynchronously. Give a recent event a chance to reach
+        // the file without changing the failure cutoff or extending the diagnostic budget.
+        await delay(100, undefined, { signal });
+      }
+    }, diagnosticLimits.snapshotMs);
+  } catch { /* Keep the latest valid snapshot, even if the next read stalled. */ }
+  return best;
+}
+
 async function save(path, text, signal) {
   await mkdir(dirname(path), { recursive: true });
   signal.throwIfAborted();
@@ -265,6 +284,7 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
   now = () => performance.now(), wall = Date.now }) {
   let events = [], eventBytes = 2, dropped = 0, sequence = 0, navigation = null, navigationIndex = 1, stage = 'idle';
   let origin = { mono: now(), wall: wall() };
+  let networkFailureMs = null;
   const listeners = [];
   const add = event => {
     const record = { sequence: sequence = Math.min(sequence + 1, 1e9), ...event };
@@ -274,10 +294,12 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
     }
     events.push(record); eventBytes += bytes;
   };
-  const listen = (name, callback) => {
+  const listen = (name, callback, onFull) => {
     const handler = value => {
       if (name !== 'response' && events.length >= diagnosticLimits.events) {
-        sequence = Math.min(sequence + 1, 1e9); dropped = Math.min(dropped + 1, 1e9); return;
+        sequence = Math.min(sequence + 1, 1e9); dropped = Math.min(dropped + 1, 1e9);
+        try { onFull?.(value); } catch { /* The dropped record still stays dropped. */ }
+        return;
       }
       try { callback(value); } catch { dropped = Math.min(dropped + 1, 1e9); }
     };
@@ -289,12 +311,18 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
     add({ kind: 'console', level: ['error', 'warning', 'info', 'log', 'debug'].includes(level) ? level : 'other' });
   });
   listen('pageerror', error => add({ kind: 'pageerror', errorClass: errorClass(error) }));
+  const requestCode = request => {
+    try { return requestFailureCode(request.failure()?.errorText); } catch { return 'other'; }
+  };
   listen('requestfailed', request => {
-    let failure = 'other', resourceType = 'other';
-    try { failure = requestFailureCode(request.failure()?.errorText); } catch { /* A broken accessor is 'other'. */ }
-    try { resourceType = category(request.resourceType(), resourceTypes); } catch { /* Likewise. */ }
-    add({ kind: 'requestfailed', resourceKind: resourceKind(request.url()), resourceType, failure, stage, ms: offset(now() - origin.mono) });
-  });
+    const failure = requestCode(request), ms = offset(now() - origin.mono);
+    if (failure === 'ERR_NETWORK_CHANGED') networkFailureMs ??= ms;
+    let resourceType = 'other';
+    try { resourceType = category(request.resourceType(), resourceTypes); } catch { /* A broken accessor is 'other'. */ }
+    add({ kind: 'requestfailed', resourceKind: resourceKind(request.url()), resourceType, failure, stage, ms });
+  }, typeof hostNetworkEvents === 'function' ? request => {
+    if (networkFailureMs === null && requestCode(request) === 'ERR_NETWORK_CHANGED') networkFailureMs = offset(now() - origin.mono);
+  } : undefined);
   listen('response', response => {
     if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
       navigation = { status: status(response.status()) };
@@ -328,11 +356,9 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
     // deadline does not become the anchor when a browser request already named the class.
     let failure = null;
     if (failedStage === 'goto') { try { failure = gotoFailureCode(error?.message); } catch { failure = 'other'; } }
-    const failedRequest = events.find(event => event.kind === 'requestfailed' && event.failure === 'ERR_NETWORK_CHANGED');
-    const anchor = failedRequest?.ms ?? (failure === 'ERR_NETWORK_CHANGED' ? offset(failed.mono - origin.mono) : null);
+    const anchor = networkFailureMs ?? (failure === 'ERR_NETWORK_CHANGED' ? offset(failed.mono - origin.mono) : null);
     const network = typeof hostNetworkEvents === 'function' && anchor !== null
-      ? bounded(hostNetworkEvents, diagnosticLimits.snapshotMs)
-        .then(text => projectHostNetwork(text, origin.wall, failed.wall, anchor)).catch(() => ({ unavailable: true }))
+      ? hostNetworkContext(hostNetworkEvents, origin.wall, failed.wall, anchor)
       : undefined;
     let state;
     try {
@@ -403,7 +429,7 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
   return {
     dispose,
     reset() {
-      events = []; eventBytes = 2; dropped = 0; sequence = 0; navigation = null; navigationIndex++; stage = 'idle';
+      events = []; eventBytes = 2; dropped = 0; sequence = 0; navigation = null; networkFailureMs = null; navigationIndex++; stage = 'idle';
       origin = { mono: now(), wall: wall() };
     },
     // Runs the caller's own navigation unchanged and returns its result.

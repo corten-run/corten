@@ -148,8 +148,9 @@ address and route notifications. When a failed request or navigation reports
 `ERR_NETWORK_CHANGED`, the receipt shows only the notification kinds and times around
 that error, the observed window, and any known losses. It keeps no interface names,
 addresses or route destinations. A missing or partial snapshot cannot rule out a
-change, and a matching notification does not establish the cause. This evidence never
-changes the readiness verdict.
+change, and a matching notification does not establish the cause. Within the existing
+diagnostic deadline, the check can reread a stale snapshot without moving the failure
+cutoff. This evidence never changes the readiness verdict.
 
 The Docker events are host-wide: each keeps its type, an allowlisted action, its time and
 whether the container is one of the driver's own. To decide that, the read-only
