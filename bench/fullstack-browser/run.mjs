@@ -234,9 +234,18 @@ export class OwnedDocker {
         let unlock;
         try { unlock = lockBrowserDocker(this.browserDockerGate, true, performance.now() + (deadline - browserMonotonicMs())); }
         catch (error) { throw new BrowserIsolationError(error.message, { cause: error }); }
-        // The stop changes PID and cgroup membership; fence it within the
-        // fresh sample's existing short mutation window.
-        await acknowledgedTeardown(["stop", "--time", "0", id], deadline, unlock);
+        try {
+          // Bind the slot to the very same instance immediately before
+          // dispatch. A fresh startup in the same Docker ID is not this case.
+          const latest = await acknowledgedTeardown(["inspect", id], deadline);
+          const live = await prove(() => sameInstance(JSON.parse(latest.stdout)[0]));
+          if (live.state.Running) {
+            await prove(() => assert.deepEqual(live, terminal));
+            const release = unlock;
+            unlock = undefined; // Keep the census fenced until the stop CLI closes.
+            await acknowledgedTeardown(["stop", "--time", "0", id], deadline, release);
+          }
+        } finally { unlock?.(); }
       }
       const stopped = await prove(async () => owned(await inspect(id)));
       await slot();

@@ -768,8 +768,9 @@ function browserDocker(excluded, executables, pending, noteGap, noteRecheck, dea
         assert.ok(kernel === null && dockerExecutableOwners.get(container) === retiring.task);
         // The daemon can report removal in progress, but it must still describe
         // the exact stopped container the observer admitted.
+        assert.equal(typeof container.state.Dead, "boolean");
         const state = container.state.Status === "removing"
-          ? { ...container.state, Status: retiring.stopped.state.Status } : container.state;
+          ? { ...container.state, Status: retiring.stopped.state.Status, Dead: false } : container.state;
         assert.deepEqual({ ...container, state }, retiring.stopped);
       }
       if (startupRechecks.has(record)) noteRecheck(startupRechecks.get(record));
@@ -1480,12 +1481,13 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
         const { Status: status } = r.container.state;
         if (status === "removing") {
           if (previousStatus !== "created" && previousStatus !== "removing") return false;
+          assert.equal(typeof r.container.state.Dead, "boolean");
           removalSeen = true;
-        } else if (status !== "created" || removalSeen) return false;
+        } else if (status !== "created" || removalSeen || r.container.state.Dead !== false) return false;
         previousStatus = status;
         assert.equal(r.container.state.Running, false); assert.equal(r.container.state.Pid, 0);
         assert.equal(r.container.state.ExitCode, 0);
-        for (const key of ["Paused", "Restarting", "OOMKilled", "Dead"]) assert.equal(r.container.state[key], false);
+        for (const key of ["Paused", "Restarting", "OOMKilled"]) assert.equal(r.container.state[key], false);
         for (const key of ["StartedAt", "FinishedAt"]) assert.equal(r.container.state[key], p.terminal.state[key]);
       }
       continue; // Replayed stopped extraction or witnessed failed start, not an OS quota claim.
@@ -1507,7 +1509,7 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
     const records = samples.flatMap((s) => s.docker.participants.filter((r) => r.container.id === p.id));
     for (const s of samples.filter((s) => s.at >= startedAt && s.at <= endedAt))
       if (!s.docker.participants.some((r) => r.container.id === p.id)) return false;
-    let identity, previousEnd = -1, phase = 0;
+    let identity, previousEnd = -1, phase = 0, sawExited = false;
     let stopped = p.terminal.state.Running ? undefined : p.terminal.state;
     const live = [], accounting = new Map(), ancestorControls = new Map();
     for (const r of records) {
@@ -1516,7 +1518,9 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       if (r.endedAt - r.startedAt > maximumSampleGapMs) return false;
       const c = r.container;
       assert.equal(c.imageId, p.imageId); assert.equal(c.restartCount, 0);
-      for (const key of ["Paused", "Restarting", "Dead"]) assert.equal(c.state[key], false);
+      const disposing = terminalClockAfterInspect && sawExited && r.kernel === null && c.state.Status === "removing";
+      const state = disposing && c.state.Dead === true ? { ...c.state, Dead: false } : c.state;
+      for (const key of ["Paused", "Restarting", "Dead"]) assert.equal(state[key], false);
       if (r.kernel === null && c.state.Status === "created") {
         if (phase !== 0) return false;
         assert.equal(c.state.Running, false); assert.equal(c.state.Pid, 0); assert.equal(c.state.OOMKilled, false);
@@ -1528,7 +1532,8 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       assert.equal(c.state.StartedAt, p.terminal.state.StartedAt);
       if (r.kernel === null) {
         if (phase === 0 || p.terminal.state.Running && r.startedAt <= endedAt) return false;
-        assert.ok(stoppedDockerState(c.state, r.endedAt, live.at(-1).endedAt), "invalid stopped Docker observation");
+        assert.ok(stoppedDockerState(state, r.endedAt, live.at(-1).endedAt), "invalid stopped Docker observation");
+        if (state.Status === "exited") sawExited = true;
         phase = 2;
         if (r.endedAt < endedAt - maximumSampleGapMs) return false;
         stopped ??= c.state;

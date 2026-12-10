@@ -581,6 +581,14 @@ for (const workload of ["fullstack-browser", "live-delivery"]) {
       if (status === "removing") removing = r.container.state;
     }
     assert.equal(proof(f), true, "exited then removing with the same outcome is valid");
+    if (workload === "fullstack-browser") {
+      removing.Dead = true;
+      assert.equal(proof(f), true, "Docker marks the same stopped instance dead while removing it");
+    } else {
+      removing.Dead = true;
+      assert.throws(() => proof(f), "Live's stopped-state policy does not change");
+      removing.Dead = false;
+    }
     removing[field] = different;
     assert.throws(() => proof(f), { code: "ERR_ASSERTION", message: "stopped Docker observations disagree" });
   });
@@ -787,6 +795,7 @@ test("a never-started artifact must have a created sample before it can be seen 
   };
   setState(0, "created");
   setState(1, "removing");
+  samples[1].docker.participants[0].container.state.Dead = true;
   assert.equal(inspectBrowserParticipants(f.native.hostSubject, f.observation), true);
   samples[0].docker = { inventory: [], participants: [], gaps: [] };
   assert.equal(inspectBrowserParticipants(f.native.hostSubject, f.observation), false, "no prior stopped observation");

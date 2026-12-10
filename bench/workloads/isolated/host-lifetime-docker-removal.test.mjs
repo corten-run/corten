@@ -458,7 +458,7 @@ test("r212: slow exact stopped-container removal keeps the census running and co
     }
     assert.equal(target, id);
     if (!present) throw Object.assign(new Error("test lost the listed ID"), { status: 1 });
-    return JSON.stringify([{ ...removalInfo, State: { ...removalInfo.State, Status: phase } }]);
+    return JSON.stringify([{ ...removalInfo, State: { ...removalInfo.State, Status: phase, Dead: phase === "removing" } }]);
   };
   process.connected = true;
   t.after(() => { delete process.connected; delete process.send; });
@@ -509,6 +509,7 @@ test("r212: slow exact stopped-container removal keeps the census running and co
     for (let i = 0; i < 7; i++) { f.clock += 200; await f.tick(); }
     assert.ok(f.samples().at(-1).at - startedAt >= 1500);
     assert.equal(f.samples().at(-1).docker.participants[0].container.state.Status, "removing");
+    assert.equal(f.samples().at(-1).docker.participants[0].container.state.Dead, true);
     assert.equal(removed, false);
     race = true;
     f.clock += 100; await f.tick();
@@ -579,6 +580,32 @@ test("changed state after removal admission aborts isolation before another crea
   assert.deepEqual(calls, Array.from({ length: 3 }, () => ["inspect", id]));
 });
 
+test("the stop slot rechecks the running instance before it can send a stop", linux, async (t) => {
+  const { gate } = anchor(t), owned = new OwnedDocker(removalTask, null, true, gate);
+  owned.containers.add(id);
+  let slot = false, inspectedUnderLock = false;
+  process.connected = true;
+  process.send = ({ id, stop }) => {
+    assert.equal(stop, true);
+    slot = true;
+    process.emit("message", { type: "browser-teardown-slot-ack", id, ok: true, deadline: browserMonotonicMs() + 700 });
+  };
+  t.after(() => { delete process.connected; delete process.send; });
+  fakeDocker(t, (args) => {
+    assert.deepEqual(args, ["inspect", id], "the replacement PID is never stopped or removed");
+    if (slot) {
+      assert.equal(probe(gate, "-s"), 75);
+      inspectedUnderLock = true;
+    }
+    return [JSON.stringify([{ ...removalInfo, State: { ...removalInfo.State, Status: "running", Running: true, Pid: slot ? 6000 : 5000 } }])];
+  });
+  await assert.rejects(owned.remove(id), /stopped-container identity unconfirmed/);
+  assert.ok(inspectedUnderLock);
+  assert.equal(probe(gate), 0);
+  assert.deepEqual(await owned.cleanup(undefined, true), ["Browser Docker teardown not acknowledged"]);
+  assert.equal(owned.containers.has(id), true);
+});
+
 for (const op of ["stop", "rm"]) test(`a late successful Docker ${op} acknowledgement is not recorded or retried`, linux, async (t) => {
   const { gate } = anchor(t), owned = new OwnedDocker(removalTask, null, true, gate), calls = [], records = [];
   owned.containers.add(id);
@@ -606,7 +633,7 @@ for (const op of ["stop", "rm"]) test(`a late successful Docker ${op} acknowledg
   assert.deepEqual(records, []);
   assert.equal(owned.containers.has(id), true);
   await assert.rejects(owned.remove(id, true), /teardown not acknowledged/);
-  assert.deepEqual(calls, op === "stop" ? ["inspect", "stop"] : ["inspect", "inspect", "inspect", "rm"]);
+  assert.deepEqual(calls, op === "stop" ? ["inspect", "inspect", "stop"] : ["inspect", "inspect", "inspect", "rm"]);
   assert.equal(probe(gate), 0);
 });
 
