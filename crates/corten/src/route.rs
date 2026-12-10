@@ -5006,7 +5006,7 @@ pub mod __private {
         route.prefetch_by()
     }
 
-    pub use crate::form::de::{sorted_pairs, Pair};
+    pub use crate::form::de::{with_sorted_pairs, Pair};
     use crate::form::FormError;
 
     /// A path parameter followed by text in its segment (`{page}.xml`), read without the text,
