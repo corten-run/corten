@@ -4157,10 +4157,10 @@ async fn errors_rendered<S: crate::app::Steps>(
         });
         return answer.await;
     }
-    let dispatch = |pending| within_deadline(pending, next, deadline);
+    let dispatch = |pending| within(move || next.run(Inbound::take(pending)), deadline);
     if json {
         let shape = api.and_then(|mount| mount.errors.as_ref());
-        return crate::api::json_failure(run(pending, dispatch, deadline, signal).await, shared.dev, shape).await;
+        return crate::api::json_failure(run(pending, dispatch, deadline, Some(signal)).await, shared.dev, shape).await;
     }
     if shared.layout_reads.is_empty() || mode.swaps() {
         return page_or_error(shared, pending, dispatch, deadline, signal, page).await;
@@ -4216,7 +4216,7 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     // answers it as the whole document at the address it asked; its method, for what it is told.
     #[cfg(debug_assertions)]
     let plain = (page.accepts_html && !page.mode.1 && top_level(req.headers())).then(|| req.method().clone());
-    let res = run(pending, dispatch, deadline, signal).await;
+    let res = run(pending, dispatch, deadline, Some(signal)).await;
     #[cfg(debug_assertions)]
     let res = refresh_header_is_an_error(res, shared.dev);
     #[cfg(debug_assertions)]
@@ -4462,7 +4462,7 @@ pub(crate) async fn run<'r, F: Future<Output = Result<Response, Late>>>(
     mut pending: Inbound<'r>,
     dispatch: impl FnOnce(Inbound<'r>) -> F,
     deadline: Option<std::time::Duration>,
-    signal: &crate::Signal,
+    signal: Option<&crate::Signal>,
 ) -> Response {
     use std::{panic::AssertUnwindSafe, pin::pin, task::Poll};
     // For the log only: a method and a URI clone without allocating.
@@ -4502,9 +4502,12 @@ pub(crate) async fn run<'r, F: Future<Output = Result<Response, Late>>>(
 fn deadline_failure(
     Late(waited): Late,
     deadline: Option<std::time::Duration>,
-    signal: &crate::Signal,
+    signal: Option<&crate::Signal>,
     (method, uri): (&http::Method, &Uri),
 ) -> Response {
+    if let Some(signal) = signal {
+        signal.abort(crate::Abort::Deadline);
+    }
     match waited {
         // The handler was waiting for the client to send the rest of the body: the request had
         // not arrived whole in time, which is the client's 408 (a stalled upload with the
@@ -4512,13 +4515,11 @@ fn deadline_failure(
         // warned of, as the 503 is: a large upload still being sent says the deadline is short.
         Waited::Body => {
             let limit = deadline.expect("timed out");
-            signal.abort(crate::Abort::Deadline);
             tracing::warn!("corten: {method} {} passed its {limit:?} deadline waiting for the request's body", uri.path());
             Error::corten("the request's body did not arrive in time").with_status(StatusCode::REQUEST_TIMEOUT).into_response()
         }
         // A body over its limit, read past so the client reads the 413: still the 413.
         Waited::PastLimit(over) => {
-            signal.abort(crate::Abort::Deadline);
             // Corten's own errors ([`Error::corten`]).
             match over {
                 Over::Body(limit) => Error::from(crate::extract::BodyError::TooLarge { limit }),
@@ -4528,7 +4529,6 @@ fn deadline_failure(
         }
         Waited::Nothing => {
             let limit = deadline.expect("timed out");
-            signal.abort(crate::Abort::Deadline);
             tracing::warn!("corten: {method} {} passed its {limit:?} deadline", uri.path());
             let mut res = crate::cache::unshared(StatusCode::SERVICE_UNAVAILABLE.into_response());
             res.extensions_mut().insert(Cause::TimedOut);
@@ -4544,20 +4544,12 @@ fn deadline_failure(
 /// connection keeps one ([`crate::deadline`]). With a deadline, each poll starts with no wait for
 /// the body marked, so the mark read when the timer fires is that poll's; without one the dispatch
 /// is polled as it is.
-async fn within_deadline<S: crate::app::Steps>(
-    pending: Inbound<'_>,
-    next: Next<'_, S>,
-    deadline: Option<std::time::Duration>,
-) -> Result<Response, Late> {
-    within(next.run(pending.take()), deadline).await
-}
-
-pub(crate) async fn within(
-    future: impl Future<Output = Response>,
+pub(crate) async fn within<F: Future<Output = Response>>(
+    dispatch: impl FnOnce() -> F,
     deadline: Option<std::time::Duration>,
 ) -> Result<Response, Late> {
     use std::{pin::pin, task::Poll};
-    let mut fut = pin!(future);
+    let mut fut = pin!(dispatch());
     let mut timer = pin!(crate::deadline::Timer::Unset);
     std::future::poll_fn(|cx| {
         let Some(limit) = deadline else { return fut.as_mut().poll(cx).map(Ok) };

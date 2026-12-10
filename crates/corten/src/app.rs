@@ -3195,7 +3195,6 @@ pub(crate) struct JsonRead {
     fields: JsonFields,
     host: crate::security::HostCheck,
     bounds: bool,
-    shared: Arc<Shared>,
     scope: Arc<Scope>,
     failure: Box<dyn Fn(Response) -> crate::router::Answering + Send + Sync>,
 }
@@ -3222,14 +3221,7 @@ impl JsonRead {
                 }) as crate::router::Answering
             })
         };
-        Some(Arc::new(Self {
-            fields,
-            host: layer.policy.host_check(),
-            bounds: layer.bounds,
-            shared: layer.shared.clone(),
-            scope: scope.clone(),
-            failure,
-        }))
+        Some(Arc::new(Self { fields, host: layer.policy.host_check(), bounds: layer.bounds, scope: scope.clone(), failure }))
     }
 
     pub(crate) fn accepts(&self, req: &Request) -> bool {
@@ -3241,12 +3233,11 @@ impl JsonRead {
         if self.bounds {
             crate::client::answering(deadline);
         }
-        let watch = Watch(Signal::for_app(self.shared.clone(), self.scope.body_limit));
+        // No reader gets a signal and the answer cannot stream; nobody can observe one.
+        // The same deadline still polls the handler, which is dropped on cancellation.
         let mut held = Some(req);
-        let pending = Inbound(&mut held);
-        let res =
-            page::run(pending, |req| async move { page::within(handler(req.take()), deadline).await }, deadline, &watch.0).await;
-        let mut res = signal::follow(res, watch, false);
+        let mut res =
+            page::run(Inbound(&mut held), |req| page::within(move || handler(req.take()), deadline), deadline, None).await;
         if res.status() != http::StatusCode::OK {
             return (self.failure)(res).await;
         }

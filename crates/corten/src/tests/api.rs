@@ -49,6 +49,11 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         layered,
         app().middleware(Step("app", false)).router(),
         app().access_log(true).router(),
+        // Page routes may be tagged. A body reader needs the scope's body and deadline stages.
+        App::new(Routes::from(Table::new().route("/api/slow", crate::route::get(|| async { crate::Json(1_i64) }).0))).router(),
+        App::new(Routes::new())
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|_: crate::http::Bytes| async { crate::Json(1_i64) })))
+            .router(),
         App::new(Routes::new())
             .api::<ApiRoot>(|api| {
                 api.allow_origin("https://example.test").route::<ApiSlow>(crate::route::get(|| async { crate::Json(1_i64) }))

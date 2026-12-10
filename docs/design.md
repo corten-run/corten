@@ -2565,11 +2565,6 @@ rules something out.
     The public service, an outer layer, an access log, page tags, compression offers and error
     responses never receive deferred fields.
 
-    Stands on: the handler's concrete reader and return types, the existing route-to-scope
-    resolution, and an uninterrupted path to the native writer. Revisit when: a new response
-    reader enters that path, the scope's lines change, or a different answer class wins a
-    byte-identical comparison. Last checked: 2026-12-09 against the stages at `257184eca7`.
-
     The stage future holds the request once. Each stage moves its handle to the next, and
     dispatch consumes it to give the request to the first middleware or, when there is none,
     the route. The compiler rejects a stage that reads it after hand-off. An answer that is no handler's
@@ -3052,7 +3047,13 @@ rules something out.
     to the request path, also measure cycles under load as
     [CONTRIBUTING](../CONTRIBUTING.md#pull-requests) describes.
 
-    Stands on: measured (callgrind, release, five runs each, on a bench binary that is not in the
+    Stands on: the JSON read plan uses the handler's concrete reader and return types, the
+    existing route-to-scope resolution, and an uninterrupted path to the native writer. A
+    202-byte JSON answer on one kept connection took 17,465 versus 13,258 instructions per
+    request at depth 1, and 14,735 versus 10,497 at depth 16, ordinary stages versus the plan
+    (Callgrind, two fresh processes per cell, 96 warm and 480 counted requests per process;
+    the complete replies matched with only `Date` masked). For the other stages, measured
+    (callgrind, release, five runs each, on a bench binary that is not in the
     repository, against main `9200aae4`: a request in an area with a pass-through middleware,
     one boxed future, 21,374 to 21,511 instructions against 20,497 to 20,646 with none; a request
     outside that area 19,909 to 19,913 against 19,706, which was then a scan of the areas'
@@ -3319,7 +3320,8 @@ rules something out.
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
 
-    Revisit when: an app needs a step at a stage the tuple's place cannot reach and a tower
+    Revisit when: another reader enters the fixed JSON response path, its scope's lines change,
+    or a different answer class wins a byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
     layer around the app cannot serve it; or a route needs some stages and not others, and a flag
     for a group it can do without saves cycles a request under load beyond the spread of
     alternated rounds, after taking out the work the request or the route's declaration already
@@ -3384,7 +3386,8 @@ rules something out.
     it kept what its lines say, or to keep that where a request reads nothing else, which
     `a_scope_s_layout` fails on.
 
-    Last checked: 2026-12-09, the scope layout with ordered lines at `a756eddc09`, all features
+    Last checked: 2026-12-09, the native and public read paths against base `257184eca7`,
+    including parameter, deadline and panic failures; the scope layout with ordered lines at `a756eddc09`, all features
     and no default features; 2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
     `e87ad02da`, instructions and allocations a request and idle memory by
     `bench/request-cost` (valgrind 3.24.0, rustc 1.100.0; no cycles), a scope's size and
