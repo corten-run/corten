@@ -18,7 +18,8 @@ refusal, the test looks for late responses and terminals for up to 200 ms after 
 check, before closing the context. It distinguishes a late same-ID receipt for a single
 dispatch, ambiguous reuse and no receipt seen in that window. It reports response timing
 only for a matching frame, loader and resource type; a terminal is matched by request ID
-alone. A fixture label needs its exact URL digest; an ID already reused at the seal reports
+alone. Multiple sealed responses or terminals are reported as ambiguous without timing.
+A fixture label needs its exact URL digest; an ID already reused at the seal reports
 no hop attribution. The sealed proof never uses these later receipts. This does not change
 capture, replay or qualification.
 
