@@ -301,6 +301,23 @@ test("only a release can pair a hyper-only tag with a native-only candidate", (t
   assert.throws(() => extraHeader.seal(), /post-long-many-fields: response differs outside the declared wire change/);
 });
 
+test("the exact v0.3.2 patch keeps the checked mixed-transport differences", (t) => {
+  const identity = { ...RELEASE, tag: "v0.3.2", base: "124aafa8c937672c9bdc8f856751e51b8bb8a7ec" };
+  const changed = ["empty-leading-lines", "long-method-head", "post-long-many-fields", "post-long-method-byte"];
+  assert.deepEqual([...differences(identity, true).keys()], [...HISTORICAL, ...changed]);
+  assert.deepEqual([...differences(identity).keys()], HISTORICAL);
+  assert.deepEqual([...differences({ ...identity, base: "c".repeat(40) }, true).keys()], HISTORICAL);
+
+  const at = releaseBuilds(t, { identity, headNative: true });
+  at.seal();
+  const report = release.sealedReleaseReport(at.root, identity);
+  assert.ok(report.casesCompared.includes("get"));
+  for (const name of changed) {
+    assert.ok(report.notCompared.some((row) => row.case === name && row.answers?.length === 2), name);
+    assert.ok(!report.readings.some(({ file }) => file === `count-${name}.json`), name);
+  }
+});
+
 test("a mixed release counts matching historical answers while excluding both kinds of wire change", (t) => {
   const identity = { ...RELEASE, historical: { base: HISTORICAL, head: ["prefill-f32"] } };
   const at = releaseBuilds(t, { identity, headNative: true });
