@@ -892,6 +892,7 @@ async fn serve_service<L, W, F, Io, E, D, S>(
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
     S: TransportService,
+    Connection<S>: NativeService,
 {
     if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
         // Keep the workers' join set and registration state out of the default serving future.
@@ -954,34 +955,22 @@ impl<S> HttpService for S where
 {
 }
 
-/// Select the concrete connection service together with its readiness policy.
+/// Select the readiness policy for the concrete connection service.
 pub(crate) trait TransportService: HttpService {
     const MAY_WAIT: bool;
     type Held: crate::h1::PendingHead;
-    type Connected: NativeService;
 
-    fn connected(connection: Connection<Self>) -> Self::Connected;
     fn release(&mut self) {}
 }
 
 impl TransportService for Router {
     const MAY_WAIT: bool = false;
     type Held = ();
-    type Connected = Connection<Self>;
-
-    fn connected(connection: Connection<Self>) -> Self::Connected {
-        connection
-    }
 }
 
 impl<S: HttpService> TransportService for Standalone<S> {
     const MAY_WAIT: bool = true;
     type Held = crate::h1::HeldHead;
-    type Connected = Connection<Self>;
-
-    fn connected(connection: Connection<Self>) -> Self::Connected {
-        connection
-    }
 
     fn release(&mut self) {
         drop(self.0.take());
@@ -2439,6 +2428,7 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D, S>(
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
     S: TransportService,
+    Connection<S>: NativeService,
 {
     let limits = connections.limits(crate::h1::has_clock);
     serve_on_caller(listeners, wrap, service, connections.drain, stop, limits).await;
@@ -2459,6 +2449,7 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
     S: TransportService,
+    Connection<S>: NativeService,
 {
     use futures_util::future::{join, join_all};
     // When shutdown begins: when it began, and how long connections may go on from then.
@@ -2511,6 +2502,7 @@ pub(crate) async fn serve_per_core<L, W, F, Io, E, D, S>(
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
     S: TransportService,
+    Connection<S>: NativeService,
 {
     // Reserve the header/send clock before optional workers can use the last thread slot.
     let mut limits = connections.limits(|| true);
@@ -2540,6 +2532,7 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
     S: TransportService,
+    Connection<S>: NativeService,
 {
     let (stopped, watch) = tokio::sync::watch::channel(None);
     let wrap = Arc::new(wrap);
@@ -3029,6 +3022,7 @@ where
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
     S: TransportService,
+    Connection<S>: NativeService,
 {
     // Each connection holds a sender; the listener is done when every one has dropped. One
     // closed because shutdown's drain ran out sends first, to be counted.
@@ -3101,6 +3095,7 @@ impl OwnConnection {
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
         S: TransportService,
+        Connection<S>: NativeService,
     {
         tokio::spawn(crate::deadline::Keeps::new(self.serve(async move { wrap(io).await.ok() }, service, peer)));
     }
@@ -3113,6 +3108,7 @@ impl OwnConnection {
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
         S: TransportService,
+        Connection<S>: NativeService,
     {
         let OwnConnection { http, watch, bound, permit, alive, mut stop, tunnels } = self;
         async move {
@@ -3134,11 +3130,11 @@ impl OwnConnection {
             };
             // The connection is told that shutdown began by `ending`, and polled again.
             let ending = std::sync::atomic::AtomicBool::new(false);
-            let connection = S::connected(Connection { service, peer, watch: watch.clone(), bound: bound.clone() });
+            let connection = Connection { service, peer, watch: watch.clone(), bound: bound.clone() };
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };
             let switched = 'own: {
-                let mut conn = std::pin::pin!(crate::h1::serve_with_readiness::<_, _, D::Service<S::Connected>>(
+                let mut conn = std::pin::pin!(crate::h1::serve_with_readiness::<_, _, D::Service<Connection<S>>>(
                     io,
                     data.service(connection),
                     http,
@@ -3183,16 +3179,25 @@ impl OwnConnection {
     }
 }
 
-/// A published stop takes priority over dispatch of a standalone request waiting for readiness.
+/// Notify the standalone connection of a published stop before polling it again. A complete
+/// head can still dispatch if ready on that poll, but cannot wait any longer for readiness.
 async fn until_standalone_stopped<C: Future>(
     mut conn: std::pin::Pin<&mut C>,
     stop: &mut tokio::sync::watch::Receiver<Option<Closing>>,
 ) -> Result<C::Output, Option<Closing>> {
-    use std::task::Poll;
+    use std::{sync::atomic::Ordering, task::Poll};
+    let task = std::future::poll_fn(|cx| Poll::Ready(cx.waker().clone())).await;
+    let heard = Arc::new(Heard { woken: std::sync::atomic::AtomicBool::new(true), task });
+    let waker = std::task::Waker::from(heard.clone());
     let mut stopping = std::pin::pin!(stop.wait_for(Option::is_some));
     std::future::poll_fn(|cx| {
-        if let Poll::Ready(closing) = stopping.as_mut().poll(cx) {
-            return Poll::Ready(Err(closing.ok().and_then(|closing| *closing)));
+        if heard.woken.load(Ordering::Acquire) {
+            // Like the App wait, keep a wake during or after this poll.
+            heard.woken.store(false, Ordering::Release);
+            let mut cx = std::task::Context::from_waker(&waker);
+            if let Poll::Ready(closing) = stopping.as_mut().poll(&mut cx) {
+                return Poll::Ready(Err(closing.ok().and_then(|closing| *closing)));
+            }
         }
         conn.as_mut().poll(cx).map(Ok)
     })
