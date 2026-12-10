@@ -230,14 +230,18 @@ const synthetic = (${syntheticDependencies.toString()})({
 export async function productionMain(...args) {
   const dispatch = ${JSON.stringify(dispatch && !dispatch.changePreplanLaunch ? { path: path.join(h.base, ...dispatch.path), cancel: dispatch.cancel,
     quarantine: dispatch.quarantine, rewriteIntent: dispatch.rewriteIntent, retainedReceipt: dispatch.retainedReceipt, changeArchive: dispatch.changeArchive,
-    offlineReservation: dispatch.offlineReservation, afterIntent: dispatch.afterIntent,
+    offlineReservation: dispatch.offlineReservation, afterIntent: dispatch.afterIntent, beforeIntent: dispatch.beforeIntent,
     group: dispatch.group, round: dispatch.round } : undefined)};
   if (dispatch && (!dispatch.group || dispatch.group === syntheticGroup) && (!dispatch.round || dispatch.round === syntheticArgs[0])) {
     const previous = args[1].interrupted;
-    let afterIntent = 0;
+    let afterIntent = 0, edited = false;
     args[1].interrupted = () => {
       const target = syntheticPath.join(syntheticArgs[syntheticArgs.indexOf('--state-dir') + 1], 'groups-' + syntheticArgs[0], 'state.json');
-      if (syntheticFs.existsSync(target) && JSON.parse(syntheticFs.readFileSync(target, 'utf8')).createIntentAt
+      if (dispatch.beforeIntent && !edited && syntheticFs.existsSync(target)) {
+        edited = true;
+        syntheticFs.appendFileSync(dispatch.path, dispatch.changeArchive);
+      }
+      if (!dispatch.beforeIntent && syntheticFs.existsSync(target) && JSON.parse(syntheticFs.readFileSync(target, 'utf8')).createIntentAt
           && ++afterIntent >= (dispatch.afterIntent || dispatch.cancel || 1)) {
         if (dispatch.offlineReservation && afterIntent === 1) {
           const saved = JSON.parse(syntheticFs.readFileSync(target, 'utf8'));

@@ -212,7 +212,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     markerLock.own();
     assert.ok(regular(statePath, 1024 * 1024).equals(markerStateBytes), "marker recovery state changed; preserve custody");
   };
-  const writeState = (value, replace = renameSync, kind = value.control?.monitor?.phase === "invalid" ? "revoked" : undefined, beforeArchiveReceipt, retirementFence) => {
+  const writeState = (value, replace = renameSync, kind = value.control?.monitor?.phase === "invalid" ? "revoked" : undefined, beforeArchiveReceipt, publicationFence) => {
     controllerState(value, options.round);
     // An interrupted ordinary save can leave its exclusive staging file behind.
     // Never consume it or let it prevent a failure-only write under retained custody.
@@ -229,8 +229,9 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         replace(staging, statePath); syncDirectory(local);
         if (authored) markerStateBytes = authored;
       };
-      if (beforeArchiveReceipt || retirementFence) {
-        const changed = retirementFence ? "retirement state stage changed; preserve custody" : "archive transfer receipt stage changed; preserve custody";
+      if (beforeArchiveReceipt || publicationFence) {
+        const subject = kind?.startsWith("create-") ? "create state" : publicationFence ? "retirement state" : "archive transfer receipt";
+        const changed = `${subject} stage changed; preserve custody`;
         const fd = openSync(staging, "wx", 0o600);
         try {
           writeFileSync(fd, bytes); fsyncSync(fd); syncDirectory(local);
@@ -242,9 +243,9 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
             return current?.isFile() && sameStateVersion(staged.stat, current);
           };
           requireSealedState();
-          if (retirementFence) {
+          if (publicationFence) {
             publish(() => {
-              try { retirementFence(); }
+              try { publicationFence(); }
               catch (error) {
                 if (unchanged()) unlinkSync(staging);
                 throw error;
@@ -294,7 +295,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
   };
   const offlineBootstrapAck = () => state.control.sealed.includes("bootstrap")
     && acknowledgedBootstrapSeal(state.control.ledger.filter(({ request }) => request.epoch === "bootstrap"));
-  let launchPeers, recheckPriorRounds;
+  let launchPeers, recheckPriorRounds, launchReservation;
   // Cancellation forbids further work, not recording how the owned monitor ended.
   // Record only the ending and, if cancellation beat the live-state write,
   // the registration already received from this stream. Never adopt a file alone.
@@ -332,6 +333,13 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     }
     if (beforeDelete !== undefined) assert.ok(binary === "doctl" && args[2] === "delete" && typeof beforeDelete === "function");
     const guardedCreate = creating && preCreateAbsentIds.length > 0;
+    const createLock = guardedCreate ? heldLock : undefined;
+    const requireCreateState = (bytes) => {
+      boundary();
+      assert.equal(createLock?.name, "operation.lock", "create requires this reservation's operation lock");
+      createLock.own();
+      assert.ok(regular(statePath, 1024 * 1024).equals(bytes), "create reservation changed; preserve custody");
+    };
     let requireCreateIntent;
     const settleUnsentCreate = () => {
       try {
@@ -340,10 +348,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         if (requireCreateIntent) requireCreateIntent();
         else assert.ok(regular(statePath, 1024 * 1024).equals(Buffer.from(stateBytes(state))), "unsent create intent state changed");
         state.status = "reserved"; delete state.createIntentAt;
-        writeState(state, requireCreateIntent ? (staging, target) => {
-          requireCreateIntent();
-          renameSync(staging, target);
-        } : renameSync, "create-unsent");
+        writeState(state, renameSync, "create-unsent", undefined, requireCreateIntent);
       } catch (cause) { preserveOperationLock = true; throw cause; }
     };
     const invoke = async (argv, permittedFailure = false, expiry, beforeDispatch) => {
@@ -442,16 +447,14 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       // Check after the final account read, before recording or dispatching a create.
       launchPeers = checkFleetAdmission?.(true);
       recheckPriorRounds?.();
-      state.status = "creating"; state.createIntentAt = new Date().toISOString(); save();
+      if (guardedCreate) requireCreateState(launchReservation);
+      state.status = "creating"; state.createIntentAt = new Date().toISOString();
       if (guardedCreate) {
-        const held = heldLock, intent = Buffer.from(stateBytes(state));
-        requireCreateIntent = () => {
-          boundary();
-          assert.equal(held?.name, "operation.lock", "create requires this reservation's operation lock");
-          held.own();
-          assert.ok(regular(statePath, 1024 * 1024).equals(intent), "create intent changed; preserve custody");
-        };
-      }
+        check();
+        const intent = Buffer.from(stateBytes(state));
+        writeState(state, renameSync, "create-intent", undefined, () => requireCreateState(launchReservation));
+        requireCreateIntent = () => requireCreateState(intent);
+      } else save();
     }
     const expiry = prepareDelete ? await prepareDelete.expiresAt() : deleteProofExpiresAtMs;
     const result = await invoke(scoped(args), allowFail, expiry, beforeDelete);
@@ -1962,7 +1965,9 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
             ...(fleet?.single?.offlineHandoff ? {} :
               { monitor: { schema: "benchmark-supervised-control/v1", id: randomBytes(16).toString("hex"), phase: "pending" } }) } };
         controlEpoch = "bootstrap";
-        durable(statePath, `${JSON.stringify(state, null, 2)}\n`);
+        const reserved = Buffer.from(stateBytes(state));
+        durable(statePath, reserved);
+        if (preCreateAbsentIds.length) launchReservation = reserved;
         return await locked(async () => {
           assert.equal(realpathSync((await execute("git", ["rev-parse", "--show-toplevel"])).stdout.trim()), repo);
           assert.equal((await execute("git", ["rev-parse", "HEAD"])).stdout.trim(), state.commit, "measured HEAD differs");

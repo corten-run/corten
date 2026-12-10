@@ -10,15 +10,18 @@ import { productionPlan } from "./cloud-production.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { fleetMain } from "./fleet.mjs";
 import { publishTerminalFailureReceipt, readExternalFailedHost, readFleet, terminalFailureBinding } from "./fleet-verify.mjs";
+import { parseArgs as parseJsonOptions } from "../json-api/contract.mjs";
 import { campaignRounds, jsonTimingInvocation, nativeArtifactRoot } from "./registry.mjs";
 
 export function registerTerminalFailureTests({ fixture, externalFailureFixture }) {
-  for (const mutated of ["index.json", "state.json", "operation.lock"])
-  test(`a sealed failed attempt can retry only after reviewed custody and provider absence (${mutated})`, { timeout: 60000 }, async (t) => {
+  for (const changed of ["index.json", "state.json", "operation.lock", "reserved state.json"])
+  test(`a sealed failed attempt can retry only after reviewed custody and provider absence (${changed})`, { timeout: 60000 }, async (t) => {
     const group = "json-api", round = "r20", next = "r21", source = "b".repeat(40);
+    const beforeIntent = changed.startsWith("reserved "), mutated = changed.replace(/^reserved /, "");
     const successor = [`${group}--r22`, group, "groups-r22"];
     const mutationPath = mutated === "index.json" ? [mutated] : [...successor, mutated];
-    const p = fixture(t, "terminal-failure", group, { path: mutationPath, changeArchive: mutated === "state.json" ? "\n\t " : true, group, round: "r22" });
+    const p = fixture(t, "terminal-failure", group, { path: mutationPath, changeArchive: mutated === "state.json" ? "\n\t " : true,
+      beforeIntent, group, round: "r22" });
     p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
     fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
     const { prepare, approve, seed } = externalFailureFixture(p);
@@ -50,7 +53,7 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture }
     const archivePath = path.join(local, "results.tgz"), expected = archivePath + ".expected.sha256", nativeRound = campaignRounds(round)[group];
     const sealArchive = async ({ outcome = "failed", commandCode = 1, archivedSeal = seal, wrongRecipe = false,
       omitManifest = false, omitStart = false, omitAudit = false, wrongPhase = false, wrongLifetime = false,
-      wrongBoot = false, wrongInbox = false } = {}) => {
+      wrongBoot = false, wrongInbox = false, wrongBundle = false, missingLeader = false } = {}) => {
       const invocation = jsonTimingInvocation(nativeRound, `/bench/campaign/${campaign}/json-native-audits.json`);
       const load = savedLoadLayout(state), planBody = { schema: "benchmark-isolated-group-campaign/v1", commit: source, round, order: [group],
         bindings: [{ request: { group, commit: source, round: nativeRound }, campaignMode: load ?? "dedicated",
@@ -77,20 +80,35 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture }
       };
       const timing = "00-json-api-timing", host = `${timing}/command-0-host`;
       const bootId = wrongBoot ? "0".repeat(36) : registration.host.bootId;
+      const parent = `/system.slice/corten-bench-groups-${campaign}.service`, cgroup = `${parent}/native-0-0123456789abcdef`;
+      const groupAt = (path, pid) => ({ path, files: { "cgroup.procs": pid ? `${pid}\n` : "", "cgroup.events": `populated ${Number(!!pid)}\n`,
+        "cpu.stat": "usage_usec 10\n", "cpu.max": "max 100000\n", "cpuset.cpus.effective": "0-1\n", "memory.current": "10\n",
+        "memory.peak": "20\n", "memory.max": "max\n", "memory.events": "oom 0\noom_kill 0\n" } });
+      const ancestors = [parent, "/system.slice", "/"].map(name => groupAt(name));
+      const leader = { stat: `101 (node) S ${[1, ...Array(17).fill(0), 1010, 0].join(" ")}`,
+        cgroup: `0::${cgroup}\n`, executableSha256: "1".repeat(64) };
+      const samples = [0, 1, 2].map(at => ({ at, groups: [groupAt(cgroup, at === 1 && !missingLeader ? 101 : undefined)],
+        processes: at === 1 && !missingLeader ? [leader] : [] }));
+      const binding = { ...planBody.bindings[0], execution: { invocation, effectiveOptions: parseJsonOptions(invocation.argv.slice(1)) } };
       const exit = { terminal: true, success: commandCode === 0, code: commandCode, signal: null, error: null, cancelled: false, forced: false };
       files[`${host}/binding.json`] = JSON.stringify({ schema: "benchmark-isolated-host-lifetime/v1", campaign, group, round: nativeRound,
-        commit: source, leaderPid: wrongLifetime ? 102 : 101, invocation, bootId });
-      files[`${host}/terminal.json`] = JSON.stringify({ attached: true, empty: true, observerError: null, command: exit, bootId });
+        commit: source, command: 0, leaderPid: wrongLifetime ? 102 : 101, invocation, bootId, parent, path: cgroup, ancestors,
+        bindingSha256: deploymentSha256(binding) });
+      files[`${host}/terminal.json`] = JSON.stringify({ terminal: true, attached: true, empty: true, observerError: null, command: exit, bootId,
+        ancestors, samples: samples.length });
+      files[`${host}/samples.jsonl`] = samples.map(sample => JSON.stringify(sample) + "\n").join("");
       files[`${timing}/native/summary.json`] = "{}";
       const nativeEntries = rows(`${timing}/native`), nativeManifestSha256 = deploymentSha256(nativeEntries), phase = "timing";
       files[`${timing}/native-manifest.json`] = JSON.stringify({ entries: nativeEntries, sha256: nativeManifestSha256 });
       const phaseManifestSha256 = deploymentSha256(rows(timing)), hostManifestSha256 = deploymentSha256(rows(host));
-      const review = { decision: "approved" }, subjectSha256 = "a".repeat(64), artifactRoot = nativeArtifactRoot(group, nativeRound);
-      files["json-audit-subject.json"] = JSON.stringify({ subjectSha256, campaignSha256 });
-      const delivery = { subjectSha256, review };
+      const review = { decision: "approved" }, artifactRoot = nativeArtifactRoot(group, nativeRound);
+      const subject = { campaignSha256, identities: [{ app: "corten", key: "json" }] }, subjectSha256 = deploymentSha256(subject);
+      files["json-audit-subject.json"] = JSON.stringify({ ...subject, subjectSha256 });
+      const bundle = { schema: "json-api-native-audits/v2", receipts: [{ identity: subject.identities[0] }] };
+      const delivery = { subjectSha256, review, bundle };
       files["json-audit-delivery-retained.json"] = JSON.stringify(delivery) + "\n";
       files["json-audit-delivery.json"] = JSON.stringify(wrongInbox ? { ...delivery, subjectSha256: "b".repeat(64) } : delivery, null, 2);
-      files["json-native-audits.json"] = "{}";
+      files["json-native-audits.json"] = JSON.stringify(wrongBundle ? { ...bundle, receipts: [] } : bundle);
       const events = [{ kind: "authorized" }, ...(omitAudit ? [] : [{ kind: "audit-staged", subject: { action: "stage-json-audit",
         campaignSha256, auditSubjectSha256: subjectSha256, deliverySha256: digest(files["json-audit-delivery-retained.json"]), review } }]),
         { kind: "native-output-reserved", group, phase, artifactRoot }, { kind: "command-intent", group, invocation },
@@ -132,11 +150,15 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture }
     await assert.rejects(terminalFailureBinding(fleet), /requires an accepted audit/);
     await sealArchive({ wrongInbox: true });
     await assert.rejects(terminalFailureBinding(fleet), /audit delivery differs/);
+    await sealArchive({ wrongBundle: true });
+    await assert.rejects(terminalFailureBinding(fleet), /audit delivery differs/);
     await sealArchive({ wrongPhase: true });
     await assert.rejects(terminalFailureBinding(fleet), /timing phase seal differs/);
     await sealArchive({ wrongLifetime: true });
     await assert.rejects(terminalFailureBinding(fleet), /command lifetime differs/);
     await sealArchive({ wrongBoot: true });
+    await assert.rejects(terminalFailureBinding(fleet), /command lifetime differs/);
+    await sealArchive({ missingLeader: true });
     await assert.rejects(terminalFailureBinding(fleet), /command lifetime differs/);
     await sealArchive();
     const expectedBytes = fs.readFileSync(expected);
@@ -170,7 +192,8 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture }
     const approved = await approve(next, group);
     fs.writeFileSync(p.hosts, JSON.stringify([{ id: Number(state.id), name: "renamed-old", tags: [] }]));
     assert.equal(await fleetMain(approved, p.deps), 2);
-    assert.ok(p.events().some(({ method, path }) => method === "GET" && path === `/v2/droplets/${state.id}`));
+    assert.ok(p.events().some(({ method, path }) => method === "GET" && path === `/v2/droplets/${state.id}`),
+      JSON.stringify(p.refusals()));
     assert.deepEqual(p.events().filter(({ method }) => method === "POST" || method === "DELETE"), []);
     fs.writeFileSync(p.hosts, "[]");
     const index = path.join(p.h.base, "index.json"), reviewedBytes = fs.readFileSync(index);
@@ -181,8 +204,8 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture }
       const edited = fs.readFileSync(path.join(p.h.base, ...mutationPath), "utf8");
       assert.ok(edited.endsWith(mutated === "state.json" ? "\n\t " : "changed"));
       const withheld = JSON.parse(fs.readFileSync(path.join(p.h.base, ...successor, "state.json"), "utf8"));
-      assert.equal(withheld.status, "creating", "do not rewrite intent after loss of exact custody");
-      assert.ok(withheld.createIntentAt);
+      assert.equal(withheld.status, beforeIntent ? "reserved" : "creating", "do not rewrite state after loss of exact custody");
+      assert.equal(Boolean(withheld.createIntentAt), !beforeIntent);
       assert.deepEqual(fs.readFileSync(stateFile), stateBytes);
       return;
     }

@@ -958,18 +958,21 @@ the exact-ID 404, and the complete same-account inventory. Keep that proof and
 the original archive. The verifier checks the settled monitor and idle local
 custody and matches the archive to the extraction. The wrapper must have exited 2.
 This path supports the monitored v5 JSON timing recipe with `--pace-api-warmup`;
-earlier timing invocations are not supported here. The sealed inventory, audit,
-timing phase, command lifetime, monitor registration, and stream drain must
-corroborate an unsuccessful timing command with no pending native output.
+earlier timing invocations are not supported here. The sealed timing phase,
+monitor registration, and stream drain must corroborate an unsuccessful timing
+command with no pending native output. The retained approved delivery must match
+the staged audit bundle. The ordinary command-lifetime reader checks the saved
+leader and samples against the timing binding and the monitor's boot.
 The original download digest sidecar is required and must match the saved archive.
 This verifies the recorded failure, not the timing data. Later launch checks
 read only small custody records, the ends of the monitor journal and the
 archive's file identity, not its payload or extraction. The next create still
 requires an authenticated exact-ID 404 and a fresh complete same-account census
 excluding the old ID, name, and tag. A same-group retry needs a higher round
-and a different reviewed merged commit. Before dispatch to the provider worker,
-the controller also checks the successor's own lock and exact saved create
-intent. On a known-unsent refusal it withdraws the intent only if both still
+and a different reviewed merged commit. The controller checks the successor's
+own lock and exact saved reservation before writing the create intent, then
+checks the lock and intent again at dispatch to the provider worker. On a
+known-unsent refusal it withdraws the intent only if both still
 match; otherwise it leaves custody untouched. No original state is
 changed, no result is qualified, and this receipt never authorizes DELETE.
 
