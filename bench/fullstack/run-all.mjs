@@ -8,14 +8,14 @@
 //   --unattended: how droplet.mjs runs a round on a droplet, under a systemd unit that starts it
 //     again when the droplet restarts. Each call has a time limit (round.mjs) and may not go an
 //     hour without printing anything; one that does is stopped and the rest of its step skipped
-//     (a build call is one app's, so a stopped one, or one that exits with an error, skips that
-//     app alone).
+//     (a stopped build ends the round because killing its client cannot confirm container cleanup;
+//     an ordinary error exit after settled cleanup skips only that app).
 //     Progress goes to results-<round>.progress: started again after a restart (a lockup panics
 //     the kernel, which reboots), the round skips the step that was running and goes on from the
 //     next; in the build step it skips the app that was building and goes on with the next app.
-//     In the count step it goes on only where it started in another boot, by the boot's ID on the
-//     step's start line: a start again in the same boot, which cannot tell its perf is gone, ends
-//     the round (round.mjs, countRestartError), as does a progress file whose last line was cut
+//     In the count or build step it goes on only if the step started in another boot, by the ID
+//     on the start line. A start again in the same boot cannot tell that perf or Docker build
+//     containers are gone, and ends the round, as does a progress file whose last line was cut
 //     short, checked before the start writes anything; a cut file is left as it is, so every start
 //     refuses on it again. Each line is written whole and synced before its step starts (appendLine).
 //     A skipped step is written to the log and to results/<round>/skipped.txt
@@ -29,21 +29,27 @@
 // BENCH_PASSES (1 unless set, droplet.mjs --passes) runs each load phase that many times, the apps
 // taking turns, and summarize.mjs reports their median and range (passes.mjs).
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apiContainer, apps, network, pageApps, pageOnly, runArgs, tier, viaEdge } from "./apps.mjs";
+import { hasPendingBuild, offerBuild, ROUND_BUILD_ARG, ROUND_BUILD_TICKET, settleBuild, takeBuildCustody } from "./build-custody.mjs";
 import { admitCount, beginCount, COUNT_OUTPUT, COUNT_OUTPUT_ARG, countBoot, readCount, syncDirectory } from "./count-admission.mjs";
 import { edgeBase, reachApp, startEdge, stopEdge } from "./edge.mjs";
 import { passesOf } from "./passes.mjs";
-import { appendLine, buildStep, calls, countProgressSnapshot, countRestartError, hostCountError, idleMinutes, mayStart, readCountProgress, resumeAt, roundNameError, runSteps, startMinutes, steps, stepsUntil, superviseCall } from "./round.mjs";
+import { HALT_BUILD_EXIT, JOURNALED_BUILD_ARG, appendLine, buildRestartError, buildStep, calls, countProgressSnapshot, countRestartError, hostCountError, idleMinutes, mayStart, readCountProgress, resumeAt, roundDirectory, roundNameError, runSteps, startMinutes, steps, stepsUntil, superviseCall } from "./round.mjs";
 import { EVERY_EVENT } from "./count-perf.mjs";
 import { k6Image } from "./load-tool.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const checkout = join(here, "..", "..");
+/** @type {string | undefined} */
+let custody;
+let buildUnsettled = false;
 const unattended = process.argv.includes("--unattended");
 const [round = "r1", browserRuns = "10", from = steps[0], until = steps.at(-1)] = process.argv.slice(2).filter((a) => a !== "--unattended");
+if (!roundDirectory(round)) throw new Error("the round must be a single directory name using letters, digits, - or _ (r10)");
 if (!steps.includes(from)) throw new Error(`from must be one of ${steps.join(", ")}`);
 const untilError = stepsUntil(from, until).error;
 if (untilError) throw new Error(untilError);
@@ -56,19 +62,25 @@ const now = () => new Date().toISOString();
 const docker = (/** @type {string[]} */ ...args) => spawnSync("docker", args, { encoding: "utf8", timeout: 5 * minute });
 const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms));
 const progressFile = join(here, `results-${round}.progress`);
-const results = join(here, "results", round);
+const resultsRoot = join(here, "results");
+const results = join(resultsRoot, round);
+const refusePendingBuild = () => {
+  if (hasPendingBuild(resultsRoot)) {
+    throw new Error("build container custody is unresolved; reconcile the pending round on its original Docker host before continuing");
+  }
+};
 let countId = "";
 /** This boot's ID, or null where it cannot be read. */
 const bootId = () => { try { return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || null; } catch { return null; } };
 // Written whole or not at all (appendLine throws, and the step is not started), then synced to disk
 // (the file and, when it is new, its directory), so a line written just before a kernel panic is
-// still there after the reboot. The count step's start names the boot it started in, so a start
-// again in that boot does not go on past it (countRestartError).
+// still there after the reboot. The count and build steps' starts name their boot, so a start
+// again in that boot does not go on past an unfinished step.
 const progress = (/** @type {string} */ what) => {
   if (!unattended) return;
   const created = !existsSync(progressFile);
   const fd = openSync(progressFile, "a+");
-  const line = what === "start count" ? `${what} ${bootId() ?? ""}`.trimEnd()
+  const line = what === "start count" || what === "start build" ? `${what} ${bootId() ?? ""}`.trimEnd()
     : what === "boot" || what === "finished" ? `${what} ${countId}` : what;
   try { appendLine(fd, `${now()} ${line}`); fsyncSync(fd); } finally { closeSync(fd); }
   if (created) syncDirectory(here);
@@ -83,14 +95,15 @@ const skip = (/** @type {string} */ step, /** @type {string} */ why) => {
 
 // Runs one call and resolves to its exit code and, unattended, why it was stopped: past its
 // limit or quiet for too long, it is stopped with everything it started (its process group: perf,
-// the docker clients; the containers they started go in reset()), and an output something it
+// the docker clients; reset() only follows calls the round can safely continue past), and output something it
 // started holds open after it exits is released (round.mjs, superviseCall).
-const runCall = async (/** @type {number} */ limit, /** @type {string[]} */ args) => {
+const runCall = async (/** @type {number} */ limit, /** @type {string[]} */ args, /** @type {string | undefined} */ buildTicket = undefined) => {
   console.log(now(), "node", args.join(" "));
   // Only count-pairs.mjs sets this mode. A round never passes it to count.mjs.
-  const env = args[0] === "count.mjs" ? { ...process.env } : undefined;
+  const env = buildTicket ? { ...process.env, [ROUND_BUILD_TICKET]: buildTicket }
+    : args[0] === "count.mjs" ? { ...process.env } : undefined;
   if (env && Object.hasOwn(env, EVERY_EVENT)) console.log(`the round's count ignores ${EVERY_EVENT}`);
-  if (env) delete env[EVERY_EVENT];
+  if (env && args[0] === "count.mjs") delete env[EVERY_EVENT];
   // Unattended, its output passes through here so a quiet call can be told from a busy one.
   const child = spawn("node", args, { cwd: here, env, stdio: unattended ? ["ignore", "pipe", "pipe"] : "inherit", detached: unattended });
   const result = await superviseCall(child, {
@@ -105,6 +118,17 @@ const runCall = async (/** @type {number} */ limit, /** @type {string[]} */ args
 };
 
 const call = async (/** @type {number} */ limit, /** @type {string[]} */ args) => {
+  if (args[0] === "build.mjs") {
+    if (custody === undefined) throw new Error("Fullstack round has no build custody");
+    const ticket = offerBuild(custody, round, args[2]);
+    buildUnsettled = true;
+    const result = await runCall(limit, [...args, unattended ? JOURNALED_BUILD_ARG : ROUND_BUILD_ARG], ticket);
+    if (!result.live && !result.stopped && result.code !== null && result.code !== HALT_BUILD_EXIT) {
+      settleBuild(custody, ticket, round, args[2]);
+      buildUnsettled = false;
+    }
+    return result;
+  }
   if (args[0] !== "count.mjs") return runCall(limit, args);
   const stage = mkdtempSync(join(dirname(results), ".count-"));
   try {
@@ -131,6 +155,7 @@ const call = async (/** @type {number} */ limit, /** @type {string[]} */ args) =
 // directories. Then the item API starts again
 // on its cores.
 const reset = () => {
+  refusePendingBuild();
   // docker-rebuild.mjs's builders first, with their state volumes: their containers match bb- too,
   // and buildx rm on a builder whose container is gone leaves its volume.
   for (const builder of docker("buildx", "ls", "--format", "{{.Name}}").stdout?.split("\n").filter((n) => n.startsWith("bb-dr-")) ?? []) docker("buildx", "rm", "-f", builder);
@@ -219,8 +244,11 @@ function keepKernelLog(start) {
 }
 
 /** Whether a failed round may record "failed" in its progress file: not when that would end a line cut short (below). */
-let recordFailure = true;
+let recordFailure = false;
 try {
+  custody = takeBuildCustody(checkout);
+  refusePendingBuild();
+  recordFailure = true;
   /** @type {string | null} */
   let first = from;
   /** The apps whose builds have started, before a restart or in this start: none is built again. @type {string[]} */
@@ -237,16 +265,21 @@ try {
     }
     const text = snapshot.journals.get(name) ?? "";
     const state = resumeAt(text, from);
-    if (state.ended && text.endsWith("\n")) process.exit(0);
-    // Before anything is written or cleaned: a count step whose perf may still run ends the round,
-    // as a halt does. A progress file whose last line was cut short is left as it is: appending
+    if (state.ended && text.endsWith("\n")) {
+      recordFailure = false;
+      rmdirSync(custody);
+      process.exit(0);
+    }
+    // Before anything is written or cleaned: an unfinished count or build may still hold the
+    // host. A progress file whose last line was cut short is left as it is: appending
     // ends that line first, and a start stopped part way through the append would leave the next
     // one no cut line to read, so every start refuses on it again instead. Otherwise the refusal
     // is recorded as the round's failure, which no later start goes on past.
-    const halted = countRestartError(text, snapshot.boot);
+    const countHalted = countRestartError(text, snapshot.boot);
+    const halted = countHalted ?? buildRestartError(text, snapshot.boot);
     if (halted) {
       if (text.length && !text.endsWith("\n")) recordFailure = false;
-      skip("count", halted);
+      skip(countHalted ? "count" : "build", halted);
       throw new Error(halted);
     }
     const prior = countBoot(text);
@@ -279,10 +312,11 @@ try {
     progress,
     skip,
     reset: () => { if (unattended) reset(); },
-    // Each build is one app's: one stopped skips that app alone, and none starts past the budget.
+    // Each build is one app's. A forced stop ends the round; none starts past the budget.
     build: async (stepStarted) => { await buildStep(all, built, { minutes: () => (Date.now() - stepStarted) / minute, call, progress, skip, reset: () => { if (unattended) reset(); } }); },
     open: async (step) => (step === "browser" ? startEveryApp() : null),
     close: (step) => { if (step === "browser") stopEveryApp(); },
+    strictBrowser: from === "browser" && until === "browser",
     linux: process.platform === "linux",
     clock: () => Date.now(),
     summary: ["summarize.mjs", round],
@@ -291,5 +325,7 @@ try {
 } catch (e) {
   console.log(now(), `round failed: ${e instanceof Error ? e.message : e}`);
   if (recordFailure) progress("failed");
-  process.exit(1);
+  process.exitCode = 1;
+} finally {
+  if (custody !== undefined && !buildUnsettled) rmdirSync(custody);
 }
