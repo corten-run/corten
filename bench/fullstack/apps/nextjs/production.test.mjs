@@ -45,24 +45,28 @@ function child(script, args = [], env = {}, externalOwner = false) {
     } finally { clearTimeout(timer); }
   }
   const alive = () => process.pid !== undefined && process.exitCode === null && process.signalCode === null;
+  const announcement = (banner) => stdout.split(/\r?\n/).slice(0, -1).find((line) => line.startsWith(banner));
+  function decodePort(line, banner) {
+    if (!line) return;
+    const text = line.slice(banner.length);
+    if (/^[1-9]\d{0,4}$/.test(text) && Number(text) <= 65535) return Number(text);
+  }
   const deadline = performance.now() + 30_000;
   return {
     alive, log: () => log, deadline, settled: closeWithin,
+    announcedPort: (banner) => decodePort(announcement(banner), banner),
     port: async (banner) => {
       // Read the complete banner from this child's own stdout before making any HTTP request.
-      const announcement = () => stdout.split(/\r?\n/).slice(0, -1).find((line) => line.startsWith(banner));
       for (let left; (left = deadline - performance.now()) > 0;) {
         if (!alive()) {
           assert.ok(await closeWithin(Math.min(1000, left)), "exited child's output did not close before the startup deadline");
-          assert.ok(!announcement(), `child announced a port and then exited: ${log}`);
+          assert.ok(!announcement(banner), `child announced a port and then exited: ${log}`);
           assert.fail(`child exited before binding: ${log}`);
         }
-        const line = announcement();
+        const line = announcement(banner);
         if (line) {
-          const text = line.slice(banner.length);
-          assert.match(text, /^[1-9]\d{0,4}$/, "child's listening banner must name a bound port");
-          const port = Number(text);
-          assert.ok(port <= 65535, "child's listening port is out of range");
+          const port = decodePort(line, banner);
+          assert.ok(port, "child's listening banner must name a bound port");
           return port;
         }
         await delay(Math.min(25, left));
@@ -123,13 +127,34 @@ async function verifyPortClosed(port, stopBy) {
   assert.fail("npm start's announced port was not confirmed closed within the teardown deadline");
 }
 
+async function verifyAppClosed(app, port, stopBy, onClosed) {
+  // Teardown can use a valid banner even if the exited launcher refused readiness.
+  port ??= app?.announcedPort(appBanner);
+  if (port === undefined) return;
+  await verifyPortClosed(port, stopBy);
+  onClosed?.(port);
+}
+
+async function fixtureLifecycle(run, cleanup) {
+  const failures = [];
+  try { await run(); } catch (error) { failures.push(error); }
+  const stopBy = performance.now() + 5000;
+  for (const step of cleanup) {
+    try { await step(stopBy); } catch (error) { failures.push(error); }
+  }
+  if (failures.length > 1) {
+    throw new AggregateError(failures, "Next.js fixture had multiple failures", { cause: failures[0] });
+  }
+  if (failures.length) throw failures[0];
+}
+
 async function fixtureApp(profile, run, env = {}, npmStart = false,
   { path = "/api/marketplace/item_1", readyMs, onClosed } = {}) {
   const entry = npmStart ? process.env.npm_execpath : "server.mjs";
   assert.ok(entry, "run the normal-start regression through npm run test:production");
   const owner = npmStart ? await startOwner() : undefined;
   let app, port;
-  try {
+  await fixtureLifecycle(async () => {
     app = child(entry, npmStart ? ["start"] : [], {
       NODE_ENV: undefined, NEXT_TELEMETRY_DISABLED: "1", PROFILE: profile,
       PORT: "0", HOSTNAME: loopback, HOSTS: "localhost,127.0.0.1",
@@ -141,19 +166,8 @@ async function fixtureApp(profile, run, env = {}, npmStart = false,
     }, Boolean(owner));
     const { base } = await boundApp(app, { path, readyMs, onBound: (bound) => { port = bound; } });
     await run(base);
-  } finally {
-    const stopBy = performance.now() + 5000;
-    try {
-      try { await owner?.close(); }
-      finally { await app?.stop(stopBy); }
-    } finally {
-      // Launcher output can close before the server exits, including on failed readiness.
-      if (npmStart && port !== undefined) {
-        await verifyPortClosed(port, stopBy);
-        onClosed?.(port);
-      }
-    }
-  }
+  }, [() => owner?.close(), (stopBy) => app?.stop(stopBy),
+    (stopBy) => npmStart && verifyAppClosed(app, port, stopBy, onClosed)]);
 }
 
 test("only the marked cleanup request returns the scriptless Home shelf", { timeout: 45000 }, async () => {
@@ -422,13 +436,35 @@ if (profile) test("native matched bounded production qualification: a failed bin
 });
 
 if (profile) test("native matched bounded production qualification: a dead child cannot advertise readiness", { timeout: 10000 }, async () => {
-  const app = child("-e", [`console.log(${JSON.stringify(appBanner + "12345")}); process.exitCode = 1;`]);
-  try {
-    const bound = performance.now() + 5000;
-    while (app.alive() && performance.now() < bound) await delay(10);
-    assert.ok(!app.alive(), "the stand-in did not exit");
-    await assert.rejects(boundApp(app), /child announced a port and then exited/);
-  } finally { await app.stop(); }
+  const app = child("-e", [`
+    const server = require("node:net").createServer();
+    server.listen(0, ${JSON.stringify(loopback)}, () => {
+      require("node:fs").writeSync(1, ${JSON.stringify(appBanner)} + server.address().port + "\\n");
+      process.exit(1);
+    });
+  `]);
+  const confirmed = [];
+  await assert.rejects(fixtureLifecycle(async () => {
+    assert.ok(await app.settled(5000), "the stand-in did not exit");
+    await boundApp(app, { onBound: () => assert.fail("dead app became ready") });
+  }, [(stopBy) => app.stop(stopBy), (stopBy) => verifyAppClosed(app, undefined, stopBy, (port) => confirmed.push(port))]),
+  /child announced a port and then exited/);
+  assert.deepEqual(confirmed, [Number(app.log().trim().slice(appBanner.length))], "teardown verified the actual bound port");
+});
+
+if (profile) test("native matched bounded production qualification: teardown preserves the startup failure", async () => {
+  const primary = new Error("readiness refused");
+  const launcher = new Error("launcher did not settle");
+  const closure = new Error("port closure unconfirmed");
+  await assert.rejects(fixtureLifecycle(() => { throw primary; }, [
+    () => { throw launcher; },
+    () => { throw closure; },
+  ]), (error) => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.cause, primary);
+    assert.deepEqual(error.errors, [primary, launcher, closure]);
+    return true;
+  });
 });
 
 if (profile) test("native matched bounded production qualification: an orphan server without a port follows its original owner", { timeout: 15000 }, async (t) => {
