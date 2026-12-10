@@ -5,8 +5,10 @@ import { Answers, casesFor, prefill, recorded } from "./requests.mjs";
 
 const cases = casesFor(false);
 
-// Only the response observed on this exact published commit, never a fallback on a mismatch.
+// Select historical answers from this released source, never as a fallback on a mismatch.
 const V031 = "907da923b9088fde5f433be20d61613e41d91777";
+// The 0.3.2 patch has the same server source and Hyper pins as 0.3.1.
+const V032 = "124aafa8c937672c9bdc8f856751e51b8bb8a7ec";
 const wireChanges = {
   "prefill-f32": "f87898e654d979a219a98a7892468c02b29a5826",
   "prefill-f64": "36ff37162a58ec612c5213527c94d47ec57ad6ac",
@@ -92,7 +94,9 @@ export function historicalPlan(base, head, includes) {
 export function differences(identity, mixed = false) {
   const changed = new Map(identity.historical.base.filter((name) => !identity.historical.head.includes(name))
     .map((name) => [name, prior.get(name)]));
-  if (mixed && identity.base === V031) for (const [name, detail] of transport) changed.set(name, detail);
+  if (mixed && (identity.base === V031 || identity.base === V032)) {
+    for (const [name, detail] of transport) changed.set(name, detail);
+  }
   return changed;
 }
 

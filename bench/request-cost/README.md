@@ -542,9 +542,10 @@ The collector also binds the connection mode for each side. A candidate that los
 the tag's native support refuses the comparison. For a hyper-only tag and a
 native-only candidate, unsuffixed slots compare two different connections, hyper on
 the tag and Corten on the candidate. The report labels this release-only pairing.
-The tag must explicitly refuse the `-own` slots. For v0.3.1, the oracle checks the
-declared connection-dependent wire differences on both sides as well as the
-source-history differences. For each declared difference the report lists the reason
+The tag must explicitly refuse the `-own` slots. The exact published v0.3.1 and
+v0.3.2 commits share the declared mixed-connection differences; arbitrary descendants
+do not inherit them. The oracle checks both answers for those differences as well as
+for source-history differences. For each declared difference the report lists the reason
 and both answer digests instead of comparing counts. The remaining bytes must still
 agree after removing only the declared change and any verified build markers. An
 unexplained difference fails. Other cases must give the same complete answer with

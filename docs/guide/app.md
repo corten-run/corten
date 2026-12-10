@@ -414,7 +414,10 @@ limits and [host checks](#host-names) apply. The details are:
    normally, the server shuts its write side and checks once for unread input (on TCP by
    asking the kernel). If any was read or already buffered, it briefly drains without
    dispatching requests. Input arriving after that check or the drain's bound can still
-   cause a reset.
+   cause a reset. The drain begins with the connection's request state released: an answer
+   body that was never sent is dropped first, so a drop guard it owns runs before the wait,
+   and a request body still being read elsewhere ends with the closed-body error then, not
+   when the socket closes.
 9. A bare LF among chunk trailers fails the handler's read and closes the connection behind
    the answer. The server does not treat the LF as part of a trailer.
 10. The connection reads a body when the handler asks; the chunk boundaries the app reads
@@ -1536,7 +1539,8 @@ before it (a route that says `unstaged` goes through none;
    named non-identity coding with a positive weight counts, and so does a positive `*`.
    `304 Not Modified` replaces the body when the client's tag matches
    ([design Limit 21](../design.md#limit-etag)), then compression. A middleware sees the `200` with the
-   whole body, also when the client gets the `304`.
+   whole body, also when the client gets the `304`. On eligible buffered responses, compression still
+   adds `Vary: accept-encoding` even when sending the body as it is, such as when it is too small to encode.
 
 Corten's stages hold the request once and hand it to the first middleware, or straight to the
 handler when there is none. The outer stages keep only what they need to finish the response.

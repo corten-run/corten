@@ -1813,8 +1813,13 @@ impl PipelineIo {
     }
 
     async fn new(requests: usize, flush_credit: usize) -> (Self, tokio::io::DuplexStream) {
-        let (mut client, pipe) = tokio::io::duplex(8 * 1024);
+        let (io, mut client) = Self::with_capacity(8 * 1024, flush_credit);
         client.write_all(GET.repeat(requests).as_bytes()).await.unwrap();
+        (io, client)
+    }
+
+    fn with_capacity(capacity: usize, flush_credit: usize) -> (Self, tokio::io::DuplexStream) {
+        let (client, pipe) = tokio::io::duplex(capacity);
         let writes = Arc::new(std::sync::Mutex::new(PipelineWrites::with_flush_credit(flush_credit)));
         (Self::wrap(pipe, writes), client)
     }
@@ -2645,6 +2650,104 @@ async fn closing_drains_unread_input_after_shutdown_without_waiting_indefinitely
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_closing_drain_stops_at_its_byte_allowance_in_the_same_poll() {
+    const ALLOWANCE: usize = 24_576;
+    let request = format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n");
+    // Leave more than the allowance outside the inbox and keep the client's write side open.
+    let tail = vec![b'x'; ALLOWANCE + crate::h1::FIRST + 1];
+    let (io, mut client) = PipelineIo::with_capacity(request.len() + tail.len(), usize::MAX);
+    let writes = io.writes.clone();
+    client.write_all(request.as_bytes()).await.unwrap();
+    client.write_all(&tail).await.unwrap();
+    let ending = AtomicBool::new(false);
+    let service = Does(|_| Response::new(Body::from("closing")));
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+    let now = tokio::time::Instant::now();
+    let closed = poll_once(serving.as_mut()).await;
+    {
+        let io = writes.lock().unwrap();
+        assert!(io.shut, "the write side was shut before draining");
+        assert_eq!(io.drained, ALLOWANCE, "one probe byte plus the remaining discard allowance");
+    }
+    assert!(matches!(closed, std::task::Poll::Ready(None)), "the byte limit ends the drain in this poll");
+    assert_eq!(tokio::time::Instant::now(), now);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_closing_drain_ends_at_once_on_a_read_error() {
+    use std::task::Poll;
+    let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
+    let writes = io.writes.clone();
+    let request = format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n{}", GET.repeat(180));
+    client.write_all(request.as_bytes()).await.unwrap();
+    let ending = AtomicBool::new(false);
+    let service = Does(|_| Response::new(Body::from("closing")));
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+    let now = tokio::time::Instant::now();
+    assert!(poll_once(serving.as_mut()).await.is_pending(), "the drain waits for the client");
+    {
+        let mut io = writes.lock().unwrap();
+        assert!(io.drained > 1, "the drain read past the probe");
+        io.read_error = Some(std::io::ErrorKind::ConnectionReset);
+    }
+    assert!(matches!(poll_once(serving.as_mut()).await, Poll::Ready(None)), "the read error ends the drain in this poll");
+    assert_eq!(tokio::time::Instant::now(), now);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_detached_body_reader_is_closed_as_the_closing_drain_begins() {
+    let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
+    let writes = io.writes.clone();
+    let request = format!("POST / HTTP/1.1\r\n{HOST}content-length: 4096\r\n\r\n");
+    client.write_all(request.as_bytes()).await.unwrap();
+    client.write_all(&[b'x'; crate::h1::FIRST + 1]).await.unwrap();
+    let held = std::cell::RefCell::new(None);
+    let service = Does(|request: Request<Body>| {
+        held.replace(Some(request.into_body()));
+        let mut answer = Response::new(Body::from("closing"));
+        answer.headers_mut().insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static("1"));
+        answer
+    });
+    let ending = AtomicBool::new(false);
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending(), "the drain waits for the client");
+    {
+        let io = writes.lock().unwrap();
+        assert!(io.drained > 1, "the drain read past the probe");
+        assert!(io.writes.is_empty(), "the unsendable answer did not reach the transport");
+    }
+    let mut reader = std::pin::pin!(read_through(held.take().unwrap()));
+    assert_eq!(
+        poll_once(reader.as_mut()).await,
+        std::task::Poll::Ready(Some(crate::h1::body::Broken::Closed.to_string())),
+        "the detached reader gets the closed-body error while the drain is still waiting"
+    );
+}
+
+/// The closing drain needs only the IO and its timer: the connection gives back its buffer of
+/// answers to the thread's spare as the drain begins, not when the drain ends.
+#[tokio::test(start_paused = true)]
+async fn a_closing_drain_gives_back_the_connections_buffers_as_it_begins() {
+    let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
+    let writes = io.writes.clone();
+    let request = format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n{}", GET.repeat(180));
+    client.write_all(request.as_bytes()).await.unwrap();
+    let service = Does(|_| Response::new(Body::from("closing")));
+    let ending = AtomicBool::new(false);
+    drop(crate::h1::SPARE_OUT.take());
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending(), "the drain waits for the client");
+    assert!(writes.lock().unwrap().drained > 0, "the drain has begun");
+    let spare = crate::h1::SPARE_OUT.take();
+    assert_eq!(spare.capacity(), crate::h1::OUT_FIRST, "the buffer of answers was given back");
+    tokio::time::advance(Duration::from_millis(51)).await;
+    assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)), "the drain's time ran out");
+    let mut got = String::new();
+    client.read_to_string(&mut got).await.unwrap();
+    assert_eq!(statuses(&got), [200], "{got}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_closing_connection_waits_only_when_input_has_arrived() {
     use std::task::Poll;
     for pipeline in [false, true] {
@@ -2690,6 +2793,34 @@ async fn a_closing_connection_waits_only_when_input_has_arrived() {
         assert_eq!(statuses(&wire), [200]);
         assert!(wire.ends_with("closing"));
     }
+}
+
+/// On a runtime with no clock a close with input unread behind its answer has no drain: it shuts
+/// its write side, makes its one read, which finds a byte, and ends in the same poll, without
+/// making the drain's timer, which would panic there.
+#[test]
+fn a_close_with_unread_input_does_not_drain_where_the_runtime_has_no_clock() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap();
+    runtime.block_on(async {
+        let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
+        let writes = io.writes.clone();
+        let request = format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n{}", GET.repeat(180));
+        assert!((crate::h1::FIRST + 1..=8 * 1024).contains(&request.len()));
+        client.write_all(request.as_bytes()).await.unwrap();
+        let service = Does(|_| Response::new(Body::from("closing")));
+        let ending = AtomicBool::new(false);
+        let mut serving = std::pin::pin!(crate::h1::serve(io, service, OwnHttp1 { clock: false, ..HTTP }, None, false, &ending));
+        assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)), "nothing holds the close");
+        {
+            let io = writes.lock().unwrap();
+            assert!(io.shut, "the write side was shut");
+            assert_eq!((io.drain_reads, io.drained), (1, 1), "the one read that looks, and no drain");
+        }
+        let mut got = String::new();
+        client.read_to_string(&mut got).await.unwrap();
+        assert_eq!(statuses(&got), [200], "{got}");
+        assert!(got.ends_with("closing"), "{got}");
+    });
 }
 
 #[tokio::test]
@@ -3827,7 +3958,9 @@ async fn the_future_a_connection_is_served_in_is_small() {
     assert_eq!(statuses(&got), [200]);
     let size = crate::h1::SERVE.get();
     eprintln!("own HTTP/1.1 connection future: {size} bytes");
-    assert!((1..=1_024).contains(&size), "{size} bytes");
+    // Leave 16 bytes above the measured 720-byte debug layout on Linux x86-64.
+    let limit = if cfg!(all(target_os = "linux", target_arch = "x86_64")) { 736 } else { 1_024 };
+    assert!((1..=limit).contains(&size), "{size} bytes");
     own.stop().await;
 }
 
