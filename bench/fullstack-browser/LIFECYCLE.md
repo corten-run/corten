@@ -16,9 +16,11 @@ their IDs. It reports fixture/resource classes and receipt order relative to dis
 replacement commit and the journal seal, not raw URLs or timestamps. Only on a request
 refusal, the test looks for late responses and terminals for up to 200 ms after the proof
 check, before closing the context. It distinguishes a late same-ID receipt for a single
-dispatch, ambiguous reuse and no receipt seen in that window. A fixture label needs its
-exact URL digest; an ID already reused at the seal reports no hop attribution. The sealed
-proof never uses these later receipts. This does not change capture, replay or qualification.
+dispatch, ambiguous reuse and no receipt seen in that window. It reports response timing
+only for a matching frame, loader and resource type; a terminal is matched by request ID
+alone. A fixture label needs its exact URL digest; an ID already reused at the seal reports
+no hop attribution. The sealed proof never uses these later receipts. This does not change
+capture, replay or qualification.
 
 For new runs the launcher explicitly passes `--enable-automation` and
 `--disable-back-forward-cache`. Before enabling target discovery, the same

@@ -630,7 +630,7 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
   }
 });
 
-// Test output only. Report same-ID late receipts only for an unambiguous dispatch.
+// Test output only. Report receipt chronology only for an unambiguous dispatch.
 // Neither the late journal nor the summaries are passed back to the proof.
 function refusedRequestChronology(proof, sealed, base, afterSeal) {
   const seal = sealed.boundaries.endedAt;
@@ -666,6 +666,9 @@ function refusedRequestChronology(proof, sealed, base, afterSeal) {
     const fixture = known && (!known.requiredType || known.requiredType === dispatch.type) ? known.kind : "other";
     const type = ["Document", "Image", "Fetch", "XHR", "Script", "Stylesheet", "Other"].includes(dispatch.type) ? dispatch.type : "unrecognized";
     const delivery = (row) => row ? { replacement: relative(row.receivedAt, replacement), seal: relative(row.receivedAt, seal) } : null;
+    const matchingResponse = (row) => row && ["request", "frame", "loader", "type"]
+      .every((field) => typeof dispatch[field] === "string" && dispatch[field] !== "" && row[field] === dispatch[field]);
+    const responseDelivery = (row) => row && !matchingResponse(row) ? "identity-mismatch" : delivery(row);
     let late = null;
     if (afterSeal) {
       const matching = afterSeal.filter((row) => row.request === dispatch.request && relative(row.receivedAt, seal) === "after");
@@ -674,11 +677,11 @@ function refusedRequestChronology(proof, sealed, base, afterSeal) {
       const sends = (row) => row.event === "Network.requestWillBeSent" && row.request === dispatch.request;
       const ambiguous = afterSeal.some(sends) || responses.length > 1 || terminals.length > 1;
       late = ambiguous ? { state: "ambiguous" } : responses.length || terminals.length
-        ? { state: "same-id-receipt", response: delivery(responses[0]), terminal: delivery(terminals[0]), terminalKind: terminalKind(terminals[0]) }
+        ? { state: "same-id-receipt", response: responseDelivery(responses[0]), terminalById: delivery(terminals[0]), terminalKind: terminalKind(terminals[0]) }
         : { state: "not-observed" };
     }
-    rows.push({ fixture, type, dispatch: delivery(dispatch), response: delivery(response), terminal: delivery(terminal), terminalKind: terminalKind(terminal), late,
-      responseOrderFromDispatch: response ? relative(response.receivedAt, dispatch.receivedAt) : null,
+    rows.push({ fixture, type, dispatch: delivery(dispatch), response: responseDelivery(response), terminalById: delivery(terminal), terminalKind: terminalKind(terminal), late,
+      responseOrderFromDispatch: matchingResponse(response) ? relative(response.receivedAt, dispatch.receivedAt) : null,
       terminalOrderFromDispatch: terminal ? relative(terminal.receivedAt, dispatch.receivedAt) : null,
       terminalNativeOrderFromDispatch: terminal ? relative(terminal.at, dispatch.at) : null });
   }
@@ -697,8 +700,9 @@ test("refused request chronology is bounded and never reflects native strings", 
   const proof = { replacement: { commit: { receivedAt: 4 } }, requests: [], reasons: [] };
   for (let i = 0; i < 10; i++) {
     const request = `PRIVATE-ID-${i}`;
-    proof.requests.push({ dispatch: { request, path: "/PRIVATE-PATH", type: "PRIVATE-TYPE", receivedAt: 3, at: 2 },
-      response: { receivedAt: 4, mime: "PRIVATE-MIME" }, terminal: i === 0 ? { event: "PRIVATE-EVENT", receivedAt: 6, at: 1 } : null });
+    const identity = { request, frame: "PRIVATE-FRAME", loader: "PRIVATE-LOADER", type: "PRIVATE-TYPE" };
+    proof.requests.push({ dispatch: { ...identity, path: "/PRIVATE-PATH", receivedAt: 3, at: 2 },
+      response: { ...identity, receivedAt: 4, mime: "PRIVATE-MIME" }, terminal: i === 0 ? { event: "PRIVATE-EVENT", receivedAt: 6, at: 1 } : null });
     proof.reasons.push(`Request ${request} lacks an ordered terminal receipt`);
   }
   const sealed = { boundaries: { endedAt: 5 }, events: proof.requests.map(({ dispatch }) => ({ ...dispatch, event: "Network.requestWillBeSent" })) };
@@ -711,11 +715,11 @@ test("refused request chronology is bounded and never reflects native strings", 
   assert.equal(chronology.rows.length, 8);
   assert.doesNotMatch(JSON.stringify(chronology), /PRIVATE-/);
   assert.deepEqual(chronology.rows[0], { fixture: "other", type: "unrecognized", dispatch: { replacement: "before", seal: "before" },
-    response: { replacement: "at", seal: "before" }, terminal: { replacement: "after", seal: "after" }, terminalKind: "unrecognized",
+    response: { replacement: "at", seal: "before" }, terminalById: { replacement: "after", seal: "after" }, terminalKind: "unrecognized",
     late: { state: "not-observed" }, responseOrderFromDispatch: "after", terminalOrderFromDispatch: "after", terminalNativeOrderFromDispatch: "before" });
   assert.equal(chronology.rows[1].terminalKind, "missing");
-  assert.equal(chronology.rows[1].terminal, null);
-  assert.deepEqual(chronology.rows[1].late, { state: "same-id-receipt", response: null, terminal: { replacement: "after", seal: "after" }, terminalKind: "finished" });
+  assert.equal(chronology.rows[1].terminalById, null);
+  assert.deepEqual(chronology.rows[1].late, { state: "same-id-receipt", response: null, terminalById: { replacement: "after", seal: "after" }, terminalKind: "finished" });
   assert.deepEqual(chronology.rows[2].late, { state: "ambiguous" });
 });
 
@@ -735,6 +739,34 @@ test("refused request chronology does not pick a redirect hop or label a foreign
   assert.equal(chronology.total, 3);
   assert.deepEqual(chronology.rows[0], { state: "ambiguous-dispatch", dispatches: 2 });
   assert.deepEqual(chronology.rows.slice(1).map((row) => row.fixture), ["other", "fixture-icon"]);
+});
+
+test("refused request chronology distinguishes response identity from a terminal ID match", () => {
+  const base = "http://127.0.0.1:34567";
+  const identity = { request: "private-request", frame: "private-frame", loader: "private-loader", type: "Document" };
+  const dispatch = { ...identity, event: "Network.requestWillBeSent", receivedAt: 3,
+    urlSha256: createHash("sha256").update(base + "/after").digest("hex") };
+  const response = { ...identity, event: "Network.responseReceived", receivedAt: 4 };
+  const late = { ...response, receivedAt: 6 };
+  const terminal = { request: identity.request, event: "Network.loadingFinished", receivedAt: 7 };
+  const summarize = (sealedResponse, lateResponse) => {
+    const proof = { replacement: { commit: { receivedAt: 4 } }, requests: [{ dispatch, response: sealedResponse }],
+      reasons: [`Request ${identity.request} lacks an ordered terminal receipt`] };
+    const sealed = { boundaries: { endedAt: 5 }, events: [dispatch, sealedResponse] };
+    return refusedRequestChronology(proof, sealed, base, [lateResponse, terminal]).rows[0];
+  };
+  for (const field of ["frame", "loader", "type"]) {
+    const row = summarize({ ...response, [field]: "private-mismatch" }, { ...late, [field]: "private-mismatch" });
+    assert.equal(row.fixture, "replacement-document");
+    assert.equal(row.response, "identity-mismatch", field);
+    assert.equal(row.responseOrderFromDispatch, null, field);
+    assert.equal(row.late.response, "identity-mismatch", field);
+    assert.deepEqual(row.late.terminalById, { replacement: "after", seal: "after" });
+    assert.doesNotMatch(JSON.stringify(row), /private-/);
+  }
+  const matched = summarize(response, late);
+  assert.deepEqual(matched.response, { replacement: "at", seal: "before" });
+  assert.deepEqual(matched.late.response, { replacement: "after", seal: "after" });
 });
 
 test("pinned full Chromium accounts for its startup omnibox across a document replacement", { timeout: 30000 }, async (t) => {
@@ -1021,7 +1053,7 @@ test("real no-JS document replacement proves only platform retirement and journa
       const chronology = refusedRequestChronology(refused, unsealedRequest, base, []);
       assert.equal(chronology.total, 1);
       const [{ dispatch, response, responseOrderFromDispatch, ...kind }] = chronology.rows;
-      assert.deepEqual(kind, { fixture: "replacement-document", type: "Document", terminal: null,
+      assert.deepEqual(kind, { fixture: "replacement-document", type: "Document", terminalById: null,
         terminalKind: "missing", late: { state: "not-observed" }, terminalOrderFromDispatch: null, terminalNativeOrderFromDispatch: null });
       // Deliver one fixture terminal through the same CDP listener after the original seal.
       // It is not part of the genuine Chromium receipt used by the positive control.
@@ -1036,7 +1068,7 @@ test("real no-JS document replacement proves only platform retirement and journa
       assert.deepEqual(stillRefused.reasons, refused.reasons);
       assert.deepEqual(refusedRequestChronology(stillRefused, unsealedRequest, base, tail).rows,
         [{ ...chronology.rows[0], late: { state: "same-id-receipt", response: null, terminalKind: "finished",
-          terminal: { replacement: "after", seal: "after" } } }]);
+          terminalById: { replacement: "after", seal: "after" } } }]);
       assert.match(responseOrderFromDispatch, /^(after|at)$/);
       for (const receipt of [dispatch, response]) {
         assert.match(receipt.replacement, /^(before|at)$/);
