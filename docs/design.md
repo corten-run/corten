@@ -3309,7 +3309,13 @@ rules something out.
     there); measured (with compiled lines kept in an ordered slice, a scope is 256 bytes with
     `types` and 248 without it. The tag byte still follows `own`, at offsets 249 and 241
     respectively. One `a_scope_s_layout` test run per feature set, x86-64 Linux, rustc 1.100.1,
-    test profile); value
+    test profile); measured (buffered compression reusing scope defaults, `bench/request-cost`,
+    `65cfed591f` against `d000391f0d`, callgrind, median of three counts. Staged `get` went from
+    15,942 to 15,609 instructions a request, 333 fewer; `post`, `post-absolute` and `json` also
+    saved 333, `text` 334, `get-browser` 342, `text-browser` 34, `page` 24 and `page-browser` 16.
+    `unstaged` and `pipeline` were unchanged. Allocations and idle live memory did not rise, and
+    all 79 slots answered byte for byte with `Date` and `ETag` masked. See the full table in
+    [#3037 Reuse scope defaults in buffered compression](https://github.com/corten-run/corten/pull/3037#issuecomment-7572764510)); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
@@ -3378,8 +3384,13 @@ rules something out.
     instructions (565 at `10bfc8a21`); or when a scope comes to be larger than it was before
     it kept what its lines say, or to keep that where a request reads nothing else, which
     `a_scope_s_layout` fails on.
+    Reopen the buffered compression shortcut if any step between `Applied::ready` and
+    `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-09, the scope layout with ordered lines at `a756eddc09`, all features
+    Last checked: 2026-12-09, buffered compression using scope defaults: the Request Cost counts
+    at `65cfed591f` against `d000391f0d`, and the test that compares the scope's proof with the
+    final header checks, including both orders of repeated `Cache-Control` lines;
+    2026-12-09, the scope layout with ordered lines at `a756eddc09`, all features
     and no default features; 2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
     `e87ad02da`, instructions and allocations a request and idle memory by
     `bench/request-cost` (valgrind 3.24.0, rustc 1.100.0; no cycles), a scope's size and
