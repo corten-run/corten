@@ -18,7 +18,7 @@ import { cases } from "../request-cost/requests.mjs";
 import { capture, checkedVerdict, compare, create, handoff, masked, Refusal, sha256, turn } from "./answers.mjs";
 import { starts, stated } from "./mask.mjs";
 import { problems } from "./plan.mjs";
-import { checkScript, readBatch, requestScript, wireBytes, wireProof } from "./request.mjs";
+import { checkScript, headerBytes, maskBytes, readBatch, requestScript, wireBytes, wireProof } from "./request.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "placement-answers-")));
@@ -26,6 +26,35 @@ after(() => rmSync(tmp, { recursive: true, force: true }));
 let made = 0;
 const fresh = () => { const d = join(tmp, `a-${++made}`); mkdirSync(d); return d; };
 const LINUX = { skip: process.platform === "linux" && spawnSync("sh", ["-c", "command -v curl && command -v diff && command -v timeout"]).status === 0 ? false : "needs Linux with curl, diff and timeout" };
+
+test("planned GET preflight refuses mismatched effective inputs and returns only the verified headers", () => {
+  const d = fresh(), plan = join(d, "plan.json"), script = join(d, "request.lua"), headers = join(d, "headers.txt"), mask = join(d, "mask.json");
+  const goodHeaders = "Accept: text/plain\nX-Probe: exact\\value\n", goodMask = '[{"header":"x-nonce"}]\n';
+  const args = [plan, "plain", script, "200", "/page?view=small", headers, mask];
+  writeFileSync(plan, JSON.stringify({ workloads: [{ name: "plain", status: 200, request: {
+    path: args[4], headers: goodHeaders.trimEnd().split("\n"),
+  }, mask: JSON.parse(goodMask) }] }));
+  writeFileSync(script, requestScript({ path: args[4], headers: [] }));
+  writeFileSync(headers, goodHeaders);
+  writeFileSync(mask, goodMask);
+  const run = (argv = args) => spawnSync(process.execPath, [join(here, "answers.mjs"), "wire", "control", ...argv], { encoding: "utf8" });
+  const refuse = (field, argv) => {
+    const r = run(argv);
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.stdout, "");
+    assert.match(r.stderr, new RegExp(`effective GET ${field} differ`));
+  };
+  const yes = run();
+  assert.equal(yes.status, 0, yes.stderr);
+  assert.equal(yes.stdout, goodHeaders);
+  refuse("path", args.with(4, "/elsewhere"));
+  refuse("status", args.with(3, "418"));
+  writeFileSync(headers, goodHeaders.trimEnd().split("\n").reverse().join("\n") + "\n");
+  refuse("headers");
+  writeFileSync(headers, goodHeaders);
+  writeFileSync(mask, "[]\n");
+  refuse("mask");
+});
 
 /** A server on a port of its own: answer(q, s) answers each request. Resolves to { port, asked, close }. */
 async function serving(answer) {
@@ -624,7 +653,7 @@ test("304 saved comparison replay requires empty bodies and three actual 304 hea
       form: h => `${JSON.stringify({ ...h, wire, headers304 })}\n` });
     for (const name of ["A", "A-again", "B"]) writeFileSync(join(s.dir, `${name}.raw-headers`), name === "B" ? head : good);
     writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
-    const verify = () => checkedVerdict(s.dir, s.log, "turns: plain", ["same"], wire, 304);
+    const verify = () => checkedVerdict(s.dir, s.log, "turns: plain", ["same"], wire, { status: 304 });
     if (error) assert.throws(verify, error);
     else assert.equal(verify().bodies.bytes, 0);
   }
@@ -635,7 +664,7 @@ test("a compared 304 workload's own capture produces a replayable empty-body sea
   const dir = fresh(), ports = [s.port, s.port];
   const result = await compare({ dir, ports, request: REVALIDATE, status: 304, mask: [], say: () => {} });
   writeFileSync(join(dir, "verdict.txt"), "answers: same\n");
-  const h = checkedVerdict(dir, `turns: plain: handoff sha256 ${result.seal}\n`, "turns: plain", ["same"], wireProof(REVALIDATE), 304);
+  const h = checkedVerdict(dir, `turns: plain: handoff sha256 ${result.seal}\n`, "turns: plain", ["same"], wireProof(REVALIDATE), { status: 304 });
   assert.equal(h.bodies.bytes, 0);
   assert.deepEqual(s.requests, Array(3).fill(wireBytes(REVALIDATE, s.port)));
 });
@@ -680,10 +709,13 @@ test("an error workload must bind its exact timed status; ordinary GET scripts s
   const plan = JSON.parse(readFileSync(join(here, "example/plan.json")));
   const w = plan.workloads[0], r = w.request, original = readFileSync(join(here, "get.lua"));
   const dir = fresh(), saved = join(dir, "plan.json"), lua = join(dir, "request.lua");
+  const headers = join(dir, "headers.txt"), mask = join(dir, "mask.json");
   const admit = (script, status) => {
     writeFileSync(saved, JSON.stringify(plan));
     writeFileSync(lua, script);
-    return spawnSync(process.execPath, [join(here, "answers.mjs"), "wire", "start", saved, w.name, lua, status], { encoding: "utf8" });
+    writeFileSync(headers, headerBytes(r));
+    writeFileSync(mask, maskBytes(w.mask));
+    return spawnSync(process.execPath, [join(here, "answers.mjs"), "wire", "start", saved, w.name, lua, status, r.path, headers, mask], { encoding: "utf8" });
   };
   assert.deepEqual(requestScript(r), original);
   w.status = 404;
@@ -695,7 +727,7 @@ test("an error workload must bind its exact timed status; ordinary GET scripts s
   assert.throws(() => checkScript(r, original), /not the kit's script/);
   const exact = requestScript(r);
   assert.equal(admit(exact, "404").status, 0);
-  assert.match(admit(exact, "200").stderr, /effective status differs/);
+  assert.match(admit(exact, "200").stderr, /effective GET status differs/);
   assert.equal(checkScript(r, exact), null); // No change to the pre-turn single GET capture.
   r.batch = 1;
   assert.deepEqual(problems(plan), []);
