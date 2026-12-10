@@ -773,8 +773,8 @@ export async function verifyExternalTerminalFailure(local, state) {
   assert.equal(state.group, "json-api");
   // Issuance is local and one-time. A launch worker only reads the receipt and
   // must not load the archived-command and JSON runtime readers.
-  const [{ auditBundleSchemas, parseArgs: parseJsonOptions }, { inspectLifetime }] = await Promise.all([
-    import("../json-api/contract.mjs"), import("./isolated/host-lifetime.mjs"),
+  const [{ parseArgs: parseJsonOptions }, { inspectLifetime }, { replayAuditDelivery }] = await Promise.all([
+    import("../json-api/contract.mjs"), import("./isolated/host-lifetime.mjs"), import("./cloud-audit.mjs"),
   ]);
   const grouped = groupedFailure(local, state);
   assert.equal(grouped.terminal.kind, "terminal");
@@ -830,16 +830,22 @@ export async function verifyExternalTerminalFailure(local, state) {
     && audit[0].subject?.action === "stage-json-audit" && audit[0].subject.campaignSha256 === plan.campaignSha256
     && audit[0].subject.review?.decision === "approved" && reserve[0].group === state.group
     && reserve[0].artifactRoot === grouped.phases.timing, "external terminal timing requires an accepted audit and reserved output");
-  const delivery = read("json-audit-delivery-retained.json"), { subjectSha256, ...subject } = read("json-audit-subject.json");
+  const deliveryBytes = regular(join(dir, "json-audit-delivery-retained.json"), 16 * 1024 ** 2), delivery = JSON.parse(deliveryBytes);
+  const { subjectSha256, ...subject } = read("json-audit-subject.json");
   assert.ok(audit[0].subject.auditSubjectSha256 === subjectSha256 && subject.campaignSha256 === plan.campaignSha256
+    && subject.schema === "benchmark-json-audit-subject/v1" && subject.commit === state.commit
     && deploymentSha256(subject) === subjectSha256
     && isDeepStrictEqual(read("json-audit-delivery.json"), delivery)
     && delivery.subjectSha256 === subjectSha256 && isDeepStrictEqual(delivery.review, audit[0].subject.review)
     && entries.some(entry => entry.path === "json-audit-delivery-retained.json" && entry.sha256 === audit[0].subject.deliverySha256)
-    && Array.isArray(subject.identities) && subject.identities.length > 0
-    && auditBundleSchemas.includes(delivery.bundle?.schema)
-    && Array.isArray(delivery.bundle.receipts) && delivery.bundle.receipts.length === subject.identities.length
     && isDeepStrictEqual(read("json-native-audits.json"), delivery.bundle), "external terminal audit delivery differs");
+  try {
+    replayAuditDelivery(deliveryBytes, { campaign, auditGroup: state.group, approveSubject: subjectSha256 }, subject.identities);
+    for (const receipt of delivery.bundle.receipts) {
+      const wanted = subject.identities.find(({ app, key }) => app === receipt.identity.app && key === receipt.identity.key);
+      assert.equal(deploymentSha256(receipt.identity), deploymentSha256(wanted), "sealed audit identity differs");
+    }
+  } catch (cause) { throw new Error("external terminal audit delivery differs", { cause }); }
   const native = read(`${timing}/native-manifest.json`);
   assert.ok(phaseSeal?.kind === "phase-sealed" && phaseSeal.sequence === last + 1 && phaseSeal.group === state.group
     && phaseSeal.phase === "timing" && phaseSeal.artifactRoot === grouped.phases.timing

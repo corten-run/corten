@@ -368,25 +368,28 @@ export function productionDispatch({ processRun, provider, interrupted, historic
       }
     }
     const checkHistoricalDispatch = historicalDispatch();
-    if (creating && checkHistoricalDispatch) {
+    if (creating && !guardDispatch && checkHistoricalDispatch) {
       try { checkHistoricalDispatch(); } catch (error) {
         if (!dispatchRefusals.has(error)) throw error;
         return unsentCreate;
       }
     }
-    if (creating && guardDispatch !== undefined) {
-      try { guardDispatch(); } catch { return unsentCreate; }
-    }
+    const beforeSend = creating && guardDispatch !== undefined ? () => {
+      try { checkHistoricalDispatch?.(); } catch (error) {
+        if (!dispatchRefusals.has(error)) throw error;
+        return false;
+      }
+      try { guardDispatch(); } catch { return false; }
+    } : guardDispatch;
     // A supervised terminal archive transfer rechecks local custody after the last await before spawning SFTP.
     if (args[0] === "scp") args[5]?.beforeTransfer?.();
     if (args[0] === "ssh") args[5]?.beforeSshDispatch?.();
     if (recoveryProbe) recoveryProbe.beforeDispatch();
     let result, failure;
-    // An in-process provider engine awaits once more before its request, so it receives the
-    // same guard and calls it after that await. The private provider worker is another
-    // process: a function cannot cross its IPC, so there the fence above is the last one.
-    const send = (argv, ...rest) => guardDispatch === undefined || creating ? provider()(argv, ...rest)
-      : provider()(argv, rest[0], rest[1], rest[2], rest[3], guardDispatch);
+    // For a guarded create the transport checks after its last cancellation check,
+    // without passing a function across the private worker's IPC.
+    const send = (argv, ...rest) => beforeSend === undefined ? provider()(argv, ...rest)
+      : provider()(argv, rest[0], rest[1], rest[2], rest[3], beforeSend);
     try { result = args[0] === "doctl" ? await send(...args.slice(1, 6)) : await processRun(...args); } catch (error) { failure = error; }
     if (creating && result === unsentCreate) return result;
     // Hand custody back before cancellation: take the stream handle, record

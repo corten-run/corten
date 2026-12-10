@@ -174,6 +174,15 @@ function fixture(t, mode = "success", fakeRoleGroup, dispatch) {
   }
 `) + "\nimport { appendFileSync as appendOldLaunch } from 'node:fs';\nlet changedPreplanLaunch = false;\n";
     }
+    if (file === "bench/workloads/cloud-provider.mjs" && dispatch?.transportChange) {
+      const seam = 'const creating = allowFail && args?.[0] === "compute" && args[1] === "droplet" && args[2] === "create";';
+      assert.equal(source.split(seam).length, 2, "review provider transport injection");
+      source = source.replace(seam, seam + `
+    if (creating && providerWorker?.args[0] === ${JSON.stringify(dispatch.round)}
+        && providerWorker.args[providerWorker.args.indexOf('--group') + 1] === ${JSON.stringify(dispatch.group)})
+      appendAtSend(${JSON.stringify(path.join(h.base, ...dispatch.path))}, 'changed');
+`) + "\nimport { workerData as providerWorker } from 'node:worker_threads';\nimport { appendFileSync as appendAtSend } from 'node:fs';\n";
+    }
     if (file === "bench/workloads/cloud-production.mjs") {
       // Change defaults only. The actual productionMain body, approval gates,
       // transport, controller and worker protocol remain the production code.
@@ -228,7 +237,7 @@ const synthetic = (${syntheticDependencies.toString()})({
       assert.equal(source.split(entry).length, 2, "review refusal-recording seam");
       source = source.replace(entry, "async function syntheticProductionMain(") + `
 export async function productionMain(...args) {
-  const dispatch = ${JSON.stringify(dispatch && !dispatch.changePreplanLaunch ? { path: path.join(h.base, ...dispatch.path), cancel: dispatch.cancel,
+  const dispatch = ${JSON.stringify(dispatch && !dispatch.changePreplanLaunch && !dispatch.transportChange ? { path: path.join(h.base, ...dispatch.path), cancel: dispatch.cancel,
     quarantine: dispatch.quarantine, rewriteIntent: dispatch.rewriteIntent, retainedReceipt: dispatch.retainedReceipt, changeArchive: dispatch.changeArchive,
     offlineReservation: dispatch.offlineReservation, afterIntent: dispatch.afterIntent, beforeIntent: dispatch.beforeIntent,
     group: dispatch.group, round: dispatch.round } : undefined)};
