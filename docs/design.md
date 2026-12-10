@@ -2245,9 +2245,9 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-10, at the revision carrying this note: standalone loopback tests
+    Last checked: 2026-12-10, at the final revision of this change: standalone loopback tests
     (including `BoxCloneService`), and App's release parser, concrete router call and shutdown
-    wait. The implementation and regression tests are pinned at `06719c132`; 2026-12-08, step 2
+    wait. The checked implementation and tests are pinned at `963470237`; 2026-12-08, step 2
     and the native service edge in `crates/corten/src/app.rs` at `211d98fd0`;
     2026-11-05, the split by crate on `b79a6b23`, recorded at `0154ac63`; 2026-11-06,
     the `original-uri` runs on `fa597483`; 2026-11-06, rustc 1.99.1's error for an argument no
@@ -12089,10 +12089,10 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-10, at the revision carrying this note: standalone checks for held
+    Last checked: 2026-12-10, at the final revision of this change: standalone checks for held
     bodies, half-close and reset, buffered delivery, readiness at shutdown and expiry, and complete
-    admission `503` replies before drain. The implementation and regression tests are pinned at
-    `06719c132`. At `33d05f398`, shared permits, transport refusals, and blocked writes at the
+    admission `503` replies before drain. The checked implementation and tests are pinned at `963470237`.
+    At `33d05f398`, shared permits, transport refusals, and blocked writes at the
     send timeout, with independent uncommitted negative controls at `60b8b5b66`. On 2026-12-09,
     `468ae42586351e24a2502bf42b3f7510053813e6`: the
     [hosted release check](https://github.com/corten-run/corten/actions/runs/48308596493/job/148319427749)
