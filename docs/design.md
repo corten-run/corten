@@ -11858,15 +11858,17 @@ rules something out.
     long-idle connection gets only the remaining time to wait for readiness. Expiry without a
     complete head closes without a reply.
 
-    A complete head dispatches if its service is ready on that poll, even at published shutdown
-    or if the idle clock has just expired, as `App` answers the request it has already read. If
-    readiness is still pending at either boundary, the server sends an empty `503` with
-    `Cache-Control: private, no-store` and closes without dispatching. Both refusals stop the idle
-    clock so blocked delivery and the final drain still work (RFC 9112 section 9.6); the send and
-    drain limits still apply. The standalone service clone is dropped before flushing or draining,
-    so it cannot retain a Tower permit during close. The socket keeps its connection permit until
-    it closes. Both paths poll their stop watch only when its own waker fires; `App` keeps its
-    existing connection-first order.
+    Both App and standalone poll the connection before checking the stop watch, which they poll
+    at first and when its own waker fires. A head that arrives on the same wake as shutdown can
+    therefore be read and answered. A complete head dispatches if its service is ready on that
+    poll, even when shutdown has been observed or the idle clock has just expired. If readiness is
+    still pending at either boundary, the server sends an empty `503` with
+    `Cache-Control: private, no-store` and closes without dispatching. Shutdown grace covers work
+    already started, not another admission wait. Admission refusals and transport refusals of a
+    complete head stop the idle clock so blocked delivery and the final drain still work
+    (RFC 9112 section 9.6); the send and drain limits still apply. For an admission refusal the
+    standalone service clone drops before flushing or draining, so it cannot retain a Tower permit
+    during close. The socket keeps its connection permit until it closes.
 
     Corten drops response trailers and does not send `Trailer`. It writes standard status
     reason phrases rather than app-supplied ones. Apps that used the former fallback to send

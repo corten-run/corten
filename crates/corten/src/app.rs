@@ -713,9 +713,10 @@ impl Server {
 
     /// Serve a service on supplied listeners until `stop` resolves, then drop the server's copies
     /// of the listeners and drain accepted connections. A service clone belongs to one connection;
-    /// only a complete, valid request head waits for Tower readiness. After shutdown is published,
-    /// a complete head dispatches if the service is ready on that poll, as with `App`. If it is
-    /// still pending, the server sends `503` and closes without dispatching. In-progress calls
+    /// only a complete, valid request head waits for Tower readiness. Like `App`, it polls the
+    /// connection before observing shutdown, so it may answer a head arriving on the same wake.
+    /// A complete head dispatches if the service is ready on that poll; once shutdown is observed,
+    /// a still-pending head gets `503` and a close without dispatching. In-progress calls
     /// and writes have [`Server::shutdown_grace`] to finish; the server then drops their futures
     /// and sockets.
     ///
@@ -957,19 +958,10 @@ impl<S> HttpService for S where
 {
 }
 
-type StopReceiver = tokio::sync::watch::Receiver<Option<Closing>>;
-type Stopped<T> = Result<T, Option<Closing>>;
-
-/// Select the readiness policy and the shutdown future by the concrete service type. The
-/// connection task only stores its own shutdown future across the wait.
+/// Select the readiness policy for the concrete connection service.
 pub(crate) trait TransportService: HttpService {
     const MAY_WAIT: bool;
     type Held: crate::h1::PendingHead;
-
-    fn wait_for_stop<'a, C: Future + Send + 'a>(
-        conn: Pin<&'a mut C>,
-        stop: &'a mut StopReceiver,
-    ) -> impl Future<Output = Stopped<C::Output>> + Send + 'a;
 
     fn abandon(&mut self, _: Option<&crate::watch::Watch>) {}
 }
@@ -977,25 +969,11 @@ pub(crate) trait TransportService: HttpService {
 impl TransportService for Router {
     const MAY_WAIT: bool = false;
     type Held = ();
-
-    fn wait_for_stop<'a, C: Future + Send + 'a>(
-        conn: Pin<&'a mut C>,
-        stop: &'a mut StopReceiver,
-    ) -> impl Future<Output = Stopped<C::Output>> + Send + 'a {
-        until_stopped(conn, stop)
-    }
 }
 
 impl<S: HttpService> TransportService for Standalone<S> {
     const MAY_WAIT: bool = true;
     type Held = crate::h1::HeldHead;
-
-    fn wait_for_stop<'a, C: Future + Send + 'a>(
-        conn: Pin<&'a mut C>,
-        stop: &'a mut StopReceiver,
-    ) -> impl Future<Output = Stopped<C::Output>> + Send + 'a {
-        until_standalone_stopped(conn, stop)
-    }
 
     #[cold]
     fn abandon(&mut self, watch: Option<&crate::watch::Watch>) {
@@ -3172,7 +3150,7 @@ impl OwnConnection {
                     tunnels,
                     &ending,
                 ));
-                let stopped = S::wait_for_stop(conn.as_mut(), &mut stop).await;
+                let stopped = until_stopped(conn.as_mut(), &mut stop).await;
                 let closing = match stopped {
                     Ok(handed) => break 'own handed,
                     Err(closing) => closing,
@@ -3203,31 +3181,6 @@ impl OwnConnection {
             }
         }
     }
-}
-
-/// Notify the standalone connection of a published stop before polling it again. A complete
-/// head can still dispatch if ready on that poll, but cannot wait any longer for readiness.
-async fn until_standalone_stopped<C: Future>(
-    mut conn: std::pin::Pin<&mut C>,
-    stop: &mut tokio::sync::watch::Receiver<Option<Closing>>,
-) -> Result<C::Output, Option<Closing>> {
-    use std::{sync::atomic::Ordering, task::Poll};
-    let task = std::future::poll_fn(|cx| Poll::Ready(cx.waker().clone())).await;
-    let heard = Arc::new(Heard { woken: std::sync::atomic::AtomicBool::new(true), task });
-    let waker = std::task::Waker::from(heard.clone());
-    let mut stopping = std::pin::pin!(stop.wait_for(Option::is_some));
-    std::future::poll_fn(|cx| {
-        if heard.woken.load(Ordering::Acquire) {
-            // Like the App wait, keep a wake during or after this poll.
-            heard.woken.store(false, Ordering::Release);
-            let mut cx = std::task::Context::from_waker(&waker);
-            if let Poll::Ready(closing) = stopping.as_mut().poll(&mut cx) {
-                return Poll::Ready(Err(closing.ok().and_then(|closing| *closing)));
-            }
-        }
-        conn.as_mut().poll(cx).map(Ok)
-    })
-    .await
 }
 
 /// `conn` polled until it ends (`Ok`) or shutdown begins (`Err`, with the closing, or `None` when

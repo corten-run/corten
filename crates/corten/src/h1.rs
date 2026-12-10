@@ -707,10 +707,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// Standalone admission holds one complete request, without asking the service for a permit yet.
     /// Returns true if a transport refusal has already been written and the connection must close.
     #[inline(never)]
-    fn receive(&mut self, held: &mut impl PendingHead) -> Result<bool, Refusal> {
+    fn receive(&mut self, held: &mut impl PendingHead, watch: Option<&crate::watch::Watch>) -> Result<bool, Refusal> {
         if let Some((asked, received)) = self.parse::<_, false>(&mut ReceiveHead)? {
             let Ok(req) = received.into_inner();
             if let Some(status) = crate::security::transport_refusal(&req) {
+                if let Some(watch) = watch {
+                    watch.busy();
+                }
                 let mut headers = HeaderMap::new();
                 headers.insert(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE);
                 self.write_last(status, asked.http11, &mut headers);
@@ -2350,7 +2353,7 @@ where
                 let mut held = R::Held::default();
                 let (asked, answering) = loop {
                     if R::MAY_WAIT {
-                        match conn.receive(&mut held) {
+                        match conn.receive(&mut held, R::watch(&service)) {
                             Ok(true) => break 'closed conn.close().await,
                             Ok(false) => {}
                             Err(refusal) => break 'closed conn.refuse(refusal).await,
@@ -2579,7 +2582,7 @@ mod tests {
         let mut conn = Conn::new(io, 32 * 1024, None, true);
         assert!(poll_fn(|cx| conn.inbox.poll_fill(&mut conn.io, cx, conn.limit)).await.unwrap() > 0);
         let mut held = HeldHead::default();
-        assert!(!conn.receive(&mut held).unwrap() && held.occupied());
+        assert!(!conn.receive(&mut held, Some(&service.0)).unwrap() && held.occupied());
         // A tick may land after the transport saw the complete head but before dispatch.
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -2590,6 +2593,47 @@ mod tests {
         let stopping = AtomicBool::new(false);
         let admitted = poll_fn(|cx| poll_admission::<_, _, ReadyAtTick>(&mut conn, &mut service, &stopping, cx)).await;
         assert_eq!(admitted, Some(true));
+    }
+
+    #[tokio::test]
+    async fn public_server_a_transport_refusal_drains_after_the_idle_watch_expires() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let clock = crate::watch::Clock::start(Some(Duration::from_millis(20)), None).unwrap();
+        for (head, status) in [
+            ("GET / HTTP/1.1\r\nHost: bad/host\r\n\r\n", StatusCode::BAD_REQUEST),
+            (
+                "CONNECT localhost:80 HTTP/1.1\r\nHost: localhost:80\r\nExpect: 100-continue\r\n\r\n",
+                StatusCode::EXPECTATION_FAILED,
+            ),
+            ("CONNECT localhost:80 HTTP/1.1\r\nHost: localhost:80\r\n\r\n", StatusCode::NOT_IMPLEMENTED),
+        ] {
+            let (mut client, io) = tokio::io::duplex(512);
+            client.write_all(head.as_bytes()).await.unwrap();
+            let watch = clock.watch();
+            let io = crate::watch::Watched { io, watch: Some(watch.clone()), _open: None };
+            let mut conn = Conn::new(io, 32 * 1024, None, true);
+            assert_eq!(poll_fn(|cx| conn.inbox.poll_fill(&mut conn.io, cx, conn.limit)).await.unwrap(), head.len());
+            // The complete head was read in time, but its validation and its close run after expiry.
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                poll_fn(|cx| if watch.expired_or_register(cx) { Poll::Ready(()) } else { Poll::Pending }),
+            )
+            .await
+            .unwrap();
+            let tail = b"GET /unread HTTP/1.1\r\nHost: localhost\r\n\r\n";
+            client.write_all(tail).await.unwrap();
+            client.shutdown().await.unwrap();
+            let mut held = HeldHead::default();
+            assert!(conn.receive(&mut held, Some(&watch)).unwrap() && !held.occupied());
+            let DrainLeft(Some(left)) = conn.close().await else { panic!("{status} left the idle watch on") };
+            Drain::new(&mut conn.io, left).await;
+            assert_eq!(conn.io.io.read(&mut [0]).await.unwrap(), 0, "the refusal left unread bytes");
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).await.unwrap();
+            assert!(reply.starts_with(&format!("HTTP/1.1 {} ", status.as_u16())), "{reply}");
+            assert!(reply.ends_with("\r\n\r\n"), "{reply}");
+        }
     }
 
     /// A look past an upload given up (`ends`) that meets the header timeout ends the reading as

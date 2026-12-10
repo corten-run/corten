@@ -623,6 +623,34 @@ mod admission {
     }
 
     #[tokio::test]
+    async fn public_server_a_second_head_waits_only_for_the_remaining_idle_time() {
+        use super::super::h1_fuzz::Piped;
+        let (accept, pipes) = mpsc::unbounded_channel();
+        let (_permit, service) = Gated::after(1);
+        let waiting = service.waiting.clone();
+        let (stop, stopped) = oneshot::channel();
+        let idle = Duration::from_millis(600);
+        let server = tokio::spawn(crate::Server::default().header_timeout(idle).serve_on(vec![Piped(pipes)], service, async {
+            stopped.await.unwrap();
+        }));
+        let (mut client, io) = tokio::io::duplex(512);
+        client.write_all(b"GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        accept.send(io).unwrap();
+        assert_eq!(timeout(Duration::from_secs(2), read_answer(&mut client)).await.unwrap().1, "/first");
+        // Spend half the idle interval after the first reply flushes, before sending a new head.
+        tokio::time::sleep(idle / 2).await;
+        client
+            .write_all(b"GET /second HTTP/1.1\r\nHost: localhost\r\n\r\nGET /buffered HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        timeout(idle / 4, waiting.notified()).await.expect("the second head reached admission before expiry");
+        unavailable(timeout(idle * 3 / 4, read_answer(&mut client)).await.expect("the second head got a fresh idle timeout"));
+        assert_eq!(timeout(Duration::from_secs(2), client.read(&mut [0])).await.unwrap().unwrap(), 0);
+        stop.send(()).unwrap();
+        timeout(Duration::from_secs(2), server).await.unwrap().unwrap().unwrap();
+    }
+
+    #[tokio::test]
     async fn public_server_answers_503_for_buffered_readiness_at_stop() {
         use super::super::h1_fuzz::Piped;
         let (accept, pipes) = mpsc::unbounded_channel();
@@ -671,6 +699,39 @@ mod admission {
         assert!(head.starts_with("http/1.1 200 "), "{head}");
         assert_eq!(body, "/held");
         assert_eq!(timeout(Duration::from_secs(2), client.read(&mut [0])).await.unwrap().unwrap(), 0);
+        timeout(Duration::from_secs(2), server).await.unwrap().unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn public_server_answers_a_head_arriving_on_the_same_wake_as_stop() {
+        use super::super::h1_fuzz::Piped;
+        let (accept, pipes) = mpsc::unbounded_channel();
+        let (_permit, service) = Gated::after(1);
+        let stepped = Arc::new(Notify::new());
+        let observed = stepped.clone();
+        let (stop, stopped) = oneshot::channel();
+        let (client, io) = tokio::io::duplex(512);
+        let (mut read, mut write) = tokio::io::split(client);
+        let server = tokio::spawn(crate::Server::default().header_timeout(None).serve_wrapped(
+            vec![Piped(pipes)],
+            move |io| {
+                observed.notify_one();
+                std::future::ready(Ok::<_, Infallible>(io))
+            },
+            service,
+            async move {
+                stopped.await.unwrap();
+                // The empty pipe accepts this whole head without yielding before stop is published.
+                write.write_all(b"GET /arriving HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+            },
+        ));
+        accept.send(io).unwrap();
+        timeout(Duration::from_secs(2), stepped.notified()).await.unwrap();
+        stop.send(()).unwrap();
+        let (head, body) = timeout(Duration::from_secs(2), read_answer(&mut read)).await.unwrap();
+        assert!(head.starts_with("http/1.1 200 "), "{head}");
+        assert_eq!(body, "/arriving");
+        assert_eq!(timeout(Duration::from_secs(2), read.read(&mut [0])).await.unwrap().unwrap(), 0);
         timeout(Duration::from_secs(2), server).await.unwrap().unwrap().unwrap();
     }
 

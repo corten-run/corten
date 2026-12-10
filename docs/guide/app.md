@@ -1274,12 +1274,17 @@ previous reply's flush, not from when the new head arrives. A request on a long-
 gets only the remaining time to wait for readiness, not a new timeout. With no complete head
 when that clock expires, the connection closes without a reply.
 
-Like `App`, `Server` answers a complete head if its service is ready on that poll, even if
-shutdown was published or the idle clock just expired. If the service is still pending at either
-boundary, `Server` sends an empty `503` with `Cache-Control: private, no-store`, then closes
-without dispatching. It stops the idle clock and drops that service clone before flushing or
-draining. Blocked writes remain subject to `send_timeout`; the usual closing drain still
-applies to unread input.
+Like `App`, `Server` polls the connection before observing shutdown, so it may read and answer a
+head that arrives on the same wake. A complete head dispatches if its service is ready on that poll,
+even after shutdown is observed or the idle clock has just expired. If the service is still pending
+when either limit is reached, `Server` sends an empty `503` with `Cache-Control: private, no-store`
+and closes without dispatching. Shutdown grace covers calls and writes already in progress, not a
+further wait for service capacity. A saturated concurrency or rate limit can therefore turn queued
+admission into `503`s at idle expiry or shutdown.
+
+A transport refusal after parsing a complete head, or an admission `503`, stops the idle clock.
+On an admission `503`, the server also drops the service clone before flushing or draining. Blocked writes remain subject to `send_timeout`; the
+usual closing drain still applies to unread input.
 
 The server does not supply a host allowlist, origin policy, security headers, cache rules,
 error pages or request deadlines. A slow upload can keep a service permit. Set `max_connections`
