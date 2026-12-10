@@ -632,24 +632,38 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
 
 // Test output only. Report same-ID late receipts only for an unambiguous dispatch.
 // Neither the late journal nor the summaries are passed back to the proof.
-function refusedRequestChronology(proof, sealed, afterSeal) {
+function refusedRequestChronology(proof, sealed, base, afterSeal) {
   const seal = sealed.boundaries.endedAt;
   const reasons = new Set(proof.reasons);
   const replacement = proof.replacement?.commit.receivedAt;
   const relative = (at, boundary) => !Number.isFinite(at) || !Number.isFinite(boundary) ? "unknown"
     : at < boundary ? "before" : at === boundary ? "at" : "after";
   const rows = [];
+  const seen = new Set();
+  const dispatches = new Map();
+  for (const row of sealed.events) {
+    if (row.event === "Network.requestWillBeSent") dispatches.set(row.request, (dispatches.get(row.request) ?? 0) + 1);
+  }
+  const fixtureDigests = new Map([
+    ["/before", "initial-document", "Document"], ["/after", "replacement-document", "Document"], ["/favicon.ico", "fixture-icon"],
+  ].map(([path, kind, requiredType]) => [createHash("sha256").update(base + path).digest("hex"), { kind, requiredType }]));
   let total = 0;
   const terminalKind = (row) => row?.event === "Network.loadingFinished" ? "finished" : row?.event === "Network.loadingFailed" ? "failed"
     : row?.event === "native-redirect" ? "redirect" : row ? "unrecognized" : "missing";
   for (const { dispatch, response, terminal } of proof.requests) {
     const reason = `Request ${dispatch.request} lacks `;
     if (!reasons.has(`${reason}terminal/response evidence`) && !reasons.has(`${reason}an ordered terminal receipt`)) continue;
+    if (seen.has(dispatch.request)) continue;
+    seen.add(dispatch.request);
     total++;
     if (rows.length === 8) continue;
-    const fixture = dispatch.type === "Document" && dispatch.path === "/before" ? "initial-document"
-      : dispatch.type === "Document" && dispatch.path === "/after" ? "replacement-document"
-      : dispatch.path === "/favicon.ico" ? "fixture-icon" : "other";
+    const count = dispatches.get(dispatch.request) ?? 0;
+    if (count !== 1) {
+      rows.push({ state: "ambiguous-dispatch", dispatches: count });
+      continue;
+    }
+    const known = fixtureDigests.get(dispatch.urlSha256);
+    const fixture = known && (!known.requiredType || known.requiredType === dispatch.type) ? known.kind : "other";
     const type = ["Document", "Image", "Fetch", "XHR", "Script", "Stylesheet", "Other"].includes(dispatch.type) ? dispatch.type : "unrecognized";
     const delivery = (row) => row ? { replacement: relative(row.receivedAt, replacement), seal: relative(row.receivedAt, seal) } : null;
     let late = null;
@@ -658,8 +672,7 @@ function refusedRequestChronology(proof, sealed, afterSeal) {
       const responses = matching.filter((row) => row.event === "Network.responseReceived");
       const terminals = matching.filter((row) => row.event === "Network.loadingFinished" || row.event === "Network.loadingFailed");
       const sends = (row) => row.event === "Network.requestWillBeSent" && row.request === dispatch.request;
-      const ambiguous = afterSeal.some(sends) || responses.length > 1 || terminals.length > 1
-        || ((responses.length || terminals.length) && sealed.events.filter(sends).length !== 1);
+      const ambiguous = afterSeal.some(sends) || responses.length > 1 || terminals.length > 1;
       late = ambiguous ? { state: "ambiguous" } : responses.length || terminals.length
         ? { state: "same-id-receipt", response: delivery(responses[0]), terminal: delivery(terminals[0]), terminalKind: terminalKind(terminals[0]) }
         : { state: "not-observed" };
@@ -680,6 +693,7 @@ async function observeAfterRequestSeal(journal, saved) {
 }
 
 test("refused request chronology is bounded and never reflects native strings", () => {
+  const base = "http://127.0.0.1:34567";
   const proof = { replacement: { commit: { receivedAt: 4 } }, requests: [], reasons: [] };
   for (let i = 0; i < 10; i++) {
     const request = `PRIVATE-ID-${i}`;
@@ -688,7 +702,7 @@ test("refused request chronology is bounded and never reflects native strings", 
     proof.reasons.push(`Request ${request} lacks an ordered terminal receipt`);
   }
   const sealed = { boundaries: { endedAt: 5 }, events: proof.requests.map(({ dispatch }) => ({ ...dispatch, event: "Network.requestWillBeSent" })) };
-  const chronology = refusedRequestChronology(proof, sealed, [
+  const chronology = refusedRequestChronology(proof, sealed, base, [
     { request: "PRIVATE-ID-1", event: "Network.loadingFinished", receivedAt: 7 },
     { request: "PRIVATE-ID-2", event: "Network.requestWillBeSent", receivedAt: 6 },
     { request: "PRIVATE-ID-2", event: "Network.loadingFailed", receivedAt: 7 },
@@ -703,6 +717,24 @@ test("refused request chronology is bounded and never reflects native strings", 
   assert.equal(chronology.rows[1].terminal, null);
   assert.deepEqual(chronology.rows[1].late, { state: "same-id-receipt", response: null, terminal: { replacement: "after", seal: "after" }, terminalKind: "finished" });
   assert.deepEqual(chronology.rows[2].late, { state: "ambiguous" });
+});
+
+test("refused request chronology does not pick a redirect hop or label a foreign fixture path", () => {
+  const base = "http://127.0.0.1:34567";
+  const makeDispatch = (request, address, type) => ({ event: "Network.requestWillBeSent", request, type,
+    path: new URL(address).pathname, urlSha256: createHash("sha256").update(address).digest("hex"), receivedAt: 3 });
+  const first = makeDispatch("redirect", base + "/before", "Document"), second = makeDispatch("redirect", base + "/after", "Document");
+  const external = makeDispatch("external", "https://cdp.invalid/favicon.ico", "Other");
+  const local = makeDispatch("local", base + "/favicon.ico", "Other");
+  const sealed = { boundaries: { endedAt: 5 }, events: [first, second, external, local] };
+  const proof = { requests: [
+    { dispatch: first, terminal: { event: "native-redirect", receivedAt: 3 } }, { dispatch: second }, { dispatch: external }, { dispatch: local },
+  ], reasons: ["Request redirect lacks an ordered terminal receipt", "Request external lacks terminal/response evidence",
+    "Request local lacks terminal/response evidence"] };
+  const chronology = refusedRequestChronology(proof, sealed, base, []);
+  assert.equal(chronology.total, 3);
+  assert.deepEqual(chronology.rows[0], { state: "ambiguous-dispatch", dispatches: 2 });
+  assert.deepEqual(chronology.rows.slice(1).map((row) => row.fixture), ["other", "fixture-icon"]);
 });
 
 test("pinned full Chromium accounts for its startup omnibox across a document replacement", { timeout: 30000 }, async (t) => {
@@ -757,9 +789,9 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
         const saved = JSON.parse(JSON.stringify(journal.snapshot())), options = { realm, retiredAt, observationMs: 100 };
         const startup = saved.events.find((e) => e.event === "Target.targetCreated" && e.type === "browser_ui" && e.context === saved.target.context);
         const workers = replayWorkerAbsence(saved), platform = validatePlatformRetirement(saved, options);
-        if (!transientWorker && platform.outcome !== "proved" && refusedRequestChronology(platform, saved).total) {
+        if (!transientWorker && platform.outcome !== "proved" && refusedRequestChronology(platform, saved, base).total) {
           const afterSeal = await observeAfterRequestSeal(journal, saved);
-          const chronology = refusedRequestChronology(platform, saved, afterSeal);
+          const chronology = refusedRequestChronology(platform, saved, base, afterSeal);
           t.diagnostic(`Refused request chronology: ${JSON.stringify(chronology)}`);
         }
         if (startup && startup.startupOmnibox !== true) {
@@ -977,7 +1009,7 @@ test("real no-JS document replacement proves only platform retirement and journa
       assert.ok(!snapshot.events.some((e) => e.event === "Network.requestWillBeSent" && e.path === "/favicon.ico"));
       const proof = validatePlatformRetirement(snapshot, options);
       assert.equal(proof.outcome, "proved", JSON.stringify(proof.reasons));
-      assert.deepEqual(refusedRequestChronology(proof, snapshot), { total: 0, rows: [] });
+      assert.deepEqual(refusedRequestChronology(proof, snapshot, base), { total: 0, rows: [] });
       const unsealedRequest = structuredClone(snapshot);
       const landingRequest = proof.requests.find(({ dispatch }) => dispatch.path === "/after" && dispatch.type === "Document");
       assert.equal(landingRequest.terminal.event, "Network.loadingFinished");
@@ -986,7 +1018,7 @@ test("real no-JS document replacement proves only platform retirement and journa
       assert.equal(refused.outcome, "unknown");
       assert.ok(refused.reasons.some((reason) => reason.endsWith("lacks terminal/response evidence")));
       assert.ok(refused.reasons.some((reason) => reason.endsWith("lacks an ordered terminal receipt")));
-      const chronology = refusedRequestChronology(refused, unsealedRequest, []);
+      const chronology = refusedRequestChronology(refused, unsealedRequest, base, []);
       assert.equal(chronology.total, 1);
       const [{ dispatch, response, responseOrderFromDispatch, ...kind }] = chronology.rows;
       assert.deepEqual(kind, { fixture: "replacement-document", type: "Document", terminal: null,
@@ -1002,7 +1034,7 @@ test("real no-JS document replacement proves only platform retirement and journa
       const stillRefused = validatePlatformRetirement(withTardyTerminal, options);
       assert.equal(stillRefused.outcome, "unknown");
       assert.deepEqual(stillRefused.reasons, refused.reasons);
-      assert.deepEqual(refusedRequestChronology(stillRefused, unsealedRequest, tail).rows,
+      assert.deepEqual(refusedRequestChronology(stillRefused, unsealedRequest, base, tail).rows,
         [{ ...chronology.rows[0], late: { state: "same-id-receipt", response: null, terminalKind: "finished",
           terminal: { replacement: "after", seal: "after" } } }]);
       assert.match(responseOrderFromDispatch, /^(after|at)$/);
