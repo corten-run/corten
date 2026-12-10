@@ -56,6 +56,8 @@ Checks from this directory:
    loop cannot respond. Teardown checks that an announced port is closed even
    if the server never became ready. Startup and teardown have deadlines, including
    output drainage.
+   The `npm start` route checks also share a deadline after readiness. A stalled item
+   source verifies that this deadline still lets the launcher settle and the app's port close.
    The Home and legacy item checks use [one checked-in test item](production-item-fixture.json),
    not the generated fullstack benchmark fixture.
    Connection-flood resistance: not measured.

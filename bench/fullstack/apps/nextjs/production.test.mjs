@@ -321,21 +321,52 @@ test(`built ${profile || "default"} artifact preserves native not-found prerende
   assert.match(wrong.stderr, /PROFILE must match the Next build profile/);
 });
 
+async function checkStartPages(base, { paths = ["/marketplace/en-US/item_1", "/", "/items/item_1"], timeout = 5000 } = {}) {
+  // Leave time for teardown even after a slow startup; the same signal bounds all response bodies.
+  const signal = AbortSignal.timeout(timeout);
+  for (const path of paths) {
+    const response = await fetch(base + path, { signal });
+    const html = await response.text();
+    assert.equal(response.status, 200, path);
+    assert.doesNotMatch(html, /dispatcher\.getOwner/);
+    assert.match(html, /<h1\b/);
+    if (path === "/") assert.match(html, /href="\/items\/item_1"><strong>Loopback test item<\/strong>/);
+    if (path === "/items/item_1") assert.match(html, /<h1[^>]*>Loopback test item<\/h1>/);
+  }
+}
+
 test(`npm start entry with NODE_ENV unset: ${profile || "defaults"}`, { timeout: 45000 }, async () => {
   // npm does not set NODE_ENV. Exercise its real lifecycle command, not just node server.mjs.
   const { scripts } = JSON.parse(await readFile(new URL("./package.json", import.meta.url), "utf8"));
   assert.equal(scripts.start, "node server.mjs");
-  await fixtureApp(profile, async (base) => {
-    for (const path of ["/marketplace/en-US/item_1", "/", "/items/item_1"]) {
-      const response = await fetch(base + path);
-      const html = await response.text();
-      assert.equal(response.status, 200, path);
-      assert.doesNotMatch(html, /dispatcher\.getOwner/);
-      assert.match(html, /<h1\b/);
-      if (path === "/") assert.match(html, /href="\/items\/item_1"><strong>Loopback test item<\/strong>/);
-      if (path === "/items/item_1") assert.match(html, /<h1[^>]*>Loopback test item<\/h1>/);
+  await fixtureApp(profile, checkStartPages, {}, true);
+});
+
+test(`npm start entry with NODE_ENV unset: ${profile || "defaults"} cleans up after a stalled item response`,
+  { timeout: 45000 }, async () => {
+    const seen = [], closedPorts = [];
+    const upstream = createServer((req, res) => {
+      seen.push(req.url);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.write('{"catalog_item_id":');
+      // A setup or deadline regression must not leave the synthetic source open forever.
+      const release = setTimeout(() => res.end('"item_1","title":"Loopback test item"}'), 4500);
+      res.once("close", () => clearTimeout(release));
+    });
+    upstream.listen(0, loopback);
+    await once(upstream, "listening");
+    try {
+      await assert.rejects(fixtureApp(profile, (base) => checkStartPages(base, { paths: ["/items/item_1"], timeout: 2500 }),
+        { ITEM_SOURCE: "api", API_BASE: `http://${loopback}:${upstream.address().port}` }, true,
+        { onClosed: (port) => closedPorts.push(port) }), { name: "TimeoutError" });
+      assert.deepEqual(seen, ["/api/discovery/items/item_1"]);
+      assert.equal(closedPorts.length, 1, "teardown must confirm the ready app's port closed");
+    } finally {
+      const closed = once(upstream, "close");
+      upstream.close();
+      upstream.closeAllConnections();
+      await closed;
     }
-  }, {}, true);
 });
 
 test(`Chromium ${profile || "default"}: native 404 hydration and valid navigation`, { timeout: 60000 }, async () => {
