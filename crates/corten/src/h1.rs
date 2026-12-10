@@ -704,21 +704,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
     }
 
-    /// Dispatches a complete head in place. Only the handler's future and the facts needed to
-    /// write its answer leave here, not another copy of the request's parts.
-    #[inline(never)]
-    fn parse<S: tower_service::Service<http::Request<Body>>>(
-        &mut self,
-        service: &mut S,
-    ) -> Result<Option<(Asked, S::Future)>, Refusal> {
-        self.parse_with(|req| service.call(req))
-    }
-
     /// Standalone admission holds one complete request, without asking the service for a permit yet.
     /// Returns true if a transport refusal has already been written and the connection must close.
     #[inline(never)]
     fn receive(&mut self, held: &mut impl PendingHead) -> Result<bool, Refusal> {
-        if let Some((asked, req)) = self.parse_with(std::convert::identity)? {
+        if let Some((asked, received)) = self.parse(&mut ReceiveHead)? {
+            let Ok(req) = received.into_inner();
             if let Some(status) = crate::security::transport_refusal(&req) {
                 let mut headers = HeaderMap::new();
                 headers.insert(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE);
@@ -730,8 +721,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         Ok(false)
     }
 
-    #[inline(always)]
-    fn parse_with<T>(&mut self, call: impl FnOnce(http::Request<Body>) -> T) -> Result<Option<(Asked, T)>, Refusal> {
+    /// Dispatches a complete head in place. Only the handler's future and the facts needed to
+    /// write its answer leave here, not another copy of the request's parts.
+    #[inline(never)]
+    fn parse<S: tower_service::Service<http::Request<Body>>>(
+        &mut self,
+        service: &mut S,
+    ) -> Result<Option<(Asked, S::Future)>, Refusal> {
         let mut bytes = self.inbox.data();
         if bytes.is_empty() {
             return Ok(None);
@@ -805,9 +801,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.http11 = http11;
         let asked = Asked { head: parts.method == Method::HEAD, http11, keep_alive };
         let answering = if let Some(said) = body {
-            call(self.request(parts, said, bytes.len()))
+            service.call(self.request(parts, said, bytes.len()))
         } else {
-            call(http::Request::from_parts(parts, Body::empty()))
+            service.call(http::Request::from_parts(parts, Body::empty()))
         };
         Ok(Some((asked, answering)))
     }
@@ -2141,6 +2137,24 @@ pub(crate) trait Readiness<S> {
     const MAY_WAIT: bool;
     type Held: PendingHead;
     fn watch(service: &S) -> Option<&crate::watch::Watch>;
+}
+
+/// Reuse the App's parser unchanged. This service only returns the parsed request; the actual
+/// standalone service is asked to take it after transport validation.
+struct ReceiveHead;
+
+impl tower_service::Service<http::Request<Body>> for ReceiveHead {
+    type Response = http::Request<Body>;
+    type Error = Infallible;
+    type Future = std::future::Ready<Result<Self::Response, Self::Error>>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, req: http::Request<Body>) -> Self::Future {
+        std::future::ready(Ok(req))
+    }
 }
 
 /// Only a standalone connection has room for a request held across a wait.
