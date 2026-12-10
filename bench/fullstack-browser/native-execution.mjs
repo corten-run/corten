@@ -212,8 +212,8 @@ export function replayExecution(reader, receipt, { isolated = false } = {}) {
       if (e.code === 0) {
         r.removedAt = e.at;
         if (e.kind === "container") for (const mount of participants.get(e.id).terminal?.mounts ?? []) {
-          // Native removal is fixed rm -f -v. Its acknowledgement also covers
-          // associated anonymous volumes, but each still needs positive absence.
+          // The acknowledged container removal includes -v. Each associated
+          // anonymous volume still needs positive absence.
           if (mount.type === "volume" && /^[a-f0-9]{64}$/.test(mount.volume)) resources.get(`volume/${mount.volume}`).removedAt = e.at;
         }
       } else block("owned-removal-unacknowledged"); return;

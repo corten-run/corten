@@ -155,6 +155,8 @@ export class OwnedDocker {
     if (this.#retainedTeardownId) throw new BrowserIsolationError(browserTeardownUnsettled);
     let info, observationError, removed;
     try { info = await inspect(id); } catch (error) { observationError = error; }
+    if (this.browserDockerGate && !info)
+      throw new BrowserIsolationError("Browser Docker container unavailable before stop", { cause: observationError });
     const checkOwner = (info) => {
       assert.equal(info.Id, id);
       assert.equal(info.Config.Labels["agent.task"], this.task); assert.equal(info.Config.Labels["agent.owner"], "codex");
@@ -165,7 +167,6 @@ export class OwnedDocker {
       this.#terminalRecorded.add(id);
     };
     if (this.browserDockerGate && !unpaced) {
-      if (!info) throw new BrowserIsolationError("Browser Docker container unavailable before stop", { cause: observationError });
       // Until this removal is acknowledged, failure must not fall back to
       // force-removing an instance that the observer did not authorize.
       this.#retainedTeardownId = id;
@@ -256,6 +257,7 @@ export class OwnedDocker {
       const unlock = this.browserDockerGate && lockBrowserDocker(this.browserDockerGate, true);
       try {
         try { if (info) await recordTerminal(); } catch (error) { observationError = error; }
+        if (this.browserDockerGate) this.#retainedTeardownId = id;
         removed = await commandResult("docker", ["rm", "-f", "-v", id]);
       } finally { unlock?.(); }
     }

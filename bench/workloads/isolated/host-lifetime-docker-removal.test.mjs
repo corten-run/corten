@@ -543,6 +543,49 @@ test("a failed pre-dispatch inspect does not strand other owned Docker resources
   assert.equal(owned.containers.size, 0);
 });
 
+test("failed-run cleanup requires a fresh ownership inspect before forced removal", linux, async (t) => {
+  const { gate } = anchor(t), owned = new OwnedDocker(removalTask, null, true, gate);
+  owned.containers.add(id);
+  const calls = [];
+  fakeDocker(t, (args) => {
+    calls.push(args);
+    return args[0] === "inspect" ? ["", 1] : [""];
+  });
+  await assert.rejects(owned.remove(id), /unavailable before stop/);
+  const failures = await owned.cleanup(undefined, true);
+  assert.deepEqual(calls, [["inspect", id], ["inspect", id]]);
+  assert.deepEqual(failures, ["Browser Docker container unavailable before stop"]);
+  assert.equal(owned.containers.has(id), true);
+});
+
+test("failed-run cleanup never retries a force-removal with a late acknowledgement", linux, async (t) => {
+  const { gate } = anchor(t), owned = new OwnedDocker(removalTask, null, true, gate), other = "e".repeat(64);
+  owned.containers.add(id); owned.containers.add(other);
+  const mutations = [], events = [];
+  owned.record = (event) => events.push(event);
+  const { promise: dispatched, resolve: dispatch } = Promise.withResolvers();
+  let kills = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  fakeDocker(t, (args, child) => {
+    if (args[0] === "inspect") return [JSON.stringify([{ ...removalInfo, Id: args[1] }])];
+    mutations.push(args);
+    if (mutations.length !== 1) return [""];
+    child.kill = (signal) => { assert.equal(signal, "SIGKILL"); kills++; return true; };
+    dispatch(child);
+  });
+  const first = assert.rejects(owned.remove(id, true), /removal not acknowledged/);
+  const child = await dispatched;
+  t.mock.timers.tick(30000);
+  assert.equal(kills, 1);
+  child.stdout.end(); child.stderr.end(); child.emit("close", 0, null);
+  await first;
+  const failures = await owned.cleanup(undefined, true);
+  assert.deepEqual(mutations, [["rm", "-f", "-v", id]]);
+  assert.deepEqual(events, []);
+  assert.deepEqual([...owned.containers], [id, other]);
+  assert.deepEqual(failures, ["Browser Docker teardown not acknowledged"]);
+});
+
 test("a clean stopped-container observation never grants another task's removal", linux, async (t) => {
   const { gate } = anchor(t);
   const f = await fixture(t, [], true, undefined, 0, false, null, gate);

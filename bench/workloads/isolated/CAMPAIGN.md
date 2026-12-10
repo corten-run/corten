@@ -303,7 +303,8 @@ observed removing must first have been observed created. After the initial
 inspect succeeds, any failed teardown retains the ID and refuses retry or
 further resource mutation. A late daemon effect does not qualify the run.
 An initial inspect failure also refuses the case, but failed-run cleanup may
-recheck it because no teardown was dispatched.
+recheck ownership because no teardown was dispatched. If that recheck permits
+a forced removal, dispatch retains the ID until Docker acknowledges it too.
 Deadline faults use fixed codes for
 lock wait, list, inspect and post-capture (`deadline-lock-wait`, `deadline-list`,
 `deadline-inspect`, `deadline-post-capture`).
