@@ -644,7 +644,7 @@ test("refused request chronology is bounded and never reflects native strings", 
   assert.equal(chronology.rows[1].terminal, null);
 });
 
-test("pinned full Chromium accounts for its startup omnibox across a document replacement", { timeout: 30000 }, async () => {
+test("pinned full Chromium accounts for its startup omnibox across a document replacement", { timeout: 30000 }, async (t) => {
   const server = createServer((req, res) => {
     if (req.url === "/favicon.ico") { res.writeHead(204); res.end(); return; }
     res.setHeader("content-type", "text/html");
@@ -697,6 +697,10 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
         const startup = saved.events.find((e) => e.event === "Target.targetCreated" && e.type === "browser_ui" && e.context === saved.target.context);
         if (startup) assert.equal(startup.startupOmnibox, true);
         const workers = replayWorkerAbsence(saved), platform = validatePlatformRetirement(saved, options);
+        if (!transientWorker && platform.outcome !== "proved") {
+          const chronology = refusedRequestChronology(platform, saved.boundaries.endedAt);
+          if (chronology.total) t.diagnostic(`Refused request chronology: ${JSON.stringify(chronology)}`);
+        }
         if (transientWorker) {
           const initial = saved.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
           assert.ok(saved.events.slice(0, initial).some((e) => e.event === "Target.targetCreated" && e.target === workerId && e.context === saved.target.context));
@@ -708,8 +712,7 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
           continue;
         }
         assert.equal(workers.status, "verified", workers.blocked.join("; "));
-        if (platform.outcome !== "proved") assert.fail(`${platform.reasons.join("; ")}\nRefused request chronology: ${
-          JSON.stringify(refusedRequestChronology(platform, saved.boundaries.endedAt))}`);
+        assert.equal(platform.outcome, "proved", platform.reasons.join("; "));
         if (startup) observedStartup = true;
 
         const startupMutations = [
