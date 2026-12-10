@@ -13,7 +13,7 @@ const HYPER_BUFFER: usize = 8192 + 4096 * 100;
 pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
     wrap: Arc<W>,
     io: Raw,
-    connection: Connection<S, ()>,
+    connection: Connection<S>,
     head: usize,
     tunnels: bool,
     watch: Option<Arc<crate::watch::Watch>>,
@@ -51,12 +51,11 @@ pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
                 _ => return,
             }
         };
-        let Connection { service, peer, watch: own_watch, bound: own_bound, .. } = connection;
-        let connection = Connection { service, data, peer, watch: own_watch, bound: own_bound };
-        // Clone at dispatch and call the always-ready service at first poll. The answer
-        // takes this clone's watch and deadline instead of cloning them again.
-        let service = hyper::service::service_fn(move |req| {
+        // Clone the service and connection state at dispatch; the answer takes this clone's
+        // watch and deadline instead of cloning them again.
+        let service = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
             let connection = connection.clone();
+            data.insert(req.extensions_mut());
             async move { connection.hyper_answer(req, tunnels).await }
         });
         let io = hyper_util::rt::TokioIo::new(crate::watch::Watched { io, watch, _open: permit });
@@ -136,13 +135,12 @@ where
     }
 }
 
-impl<S: HttpService, D: ConnectionData> Connection<S, D> {
+impl<S: HttpService> Connection<S> {
     pub(super) fn hyper_answer(
         mut self,
-        mut req: hyper::Request<hyper::body::Incoming>,
+        req: hyper::Request<hyper::body::Incoming>,
         tunnels: bool,
     ) -> ReferenceAnswer<crate::client::WithPeer<S::Future>> {
-        self.data.insert(req.extensions_mut());
         // Marks a read of the body that waits for the client, for the deadline (#1061).
         let mut req = req.map(arriving);
         // An HTTP/1.1 message with no `Host` line, which only its reader knows of a request.

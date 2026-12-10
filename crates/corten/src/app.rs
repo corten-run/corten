@@ -945,28 +945,30 @@ impl<S> HttpService for S where
 {
 }
 
-/// The HTTP driver uses the router directly for App, and Tower for standalone services.
+/// Select the concrete connection service together with its readiness policy.
 pub(crate) trait TransportService: HttpService {
     const MAY_WAIT: bool;
+    type Connected: NativeService;
 
-    #[inline]
-    fn dispatch(&mut self, req: Request) -> Self::Future {
-        self.call(req)
-    }
+    fn connected(connection: Connection<Self>) -> Self::Connected;
 }
 
 impl TransportService for Router {
     const MAY_WAIT: bool = false;
+    type Connected = Connection<Self>;
 
-    #[inline(always)]
-    fn dispatch(&mut self, req: Request) -> Self::Future {
-        // Keep the request in place rather than copying it across the Tower call boundary.
-        self.answer(req)
+    fn connected(connection: Connection<Self>) -> Self::Connected {
+        connection
     }
 }
 
 impl<S: HttpService> TransportService for CheckedTarget<S> {
     const MAY_WAIT: bool = true;
+    type Connected = Connection<Self>;
+
+    fn connected(connection: Connection<Self>) -> Self::Connected {
+        connection
+    }
 }
 
 #[cfg(test)]
@@ -3040,7 +3042,7 @@ where
         let (alive, stop, wrap) = (alive.clone(), stop.clone(), wrap.clone());
         #[cfg(test)]
         if held.reference {
-            let connection = Connection { service: service.clone(), data: (), peer, watch: watch.clone(), bound: bound.clone() };
+            let connection = Connection { service: service.clone(), peer, watch: watch.clone(), bound: bound.clone() };
             oracle::spawn(wrap, io, connection, held.http.head, held.tunnels, watch, bound, permit, alive, stop);
             continue;
         }
@@ -3115,13 +3117,13 @@ impl OwnConnection {
             };
             // The connection is told that shutdown began by `ending`, and polled again.
             let ending = std::sync::atomic::AtomicBool::new(false);
-            let connection = Connection { service, data, peer, watch: watch.clone(), bound: bound.clone() };
+            let connection = S::connected(Connection { service, peer, watch: watch.clone(), bound: bound.clone() });
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };
             let switched = 'own: {
-                let mut conn = std::pin::pin!(crate::h1::serve_with_readiness::<_, _, Connection<S, D>>(
+                let mut conn = std::pin::pin!(crate::h1::serve_with_readiness::<_, _, D::Service<S::Connected>>(
                     io,
-                    connection,
+                    data.service(connection),
                     http,
                     send_timeout,
                     tunnels,
@@ -3193,9 +3195,8 @@ async fn until_stopped<C: Future>(
 /// request extension: `http`'s extensions box each value, and one more cost every request 497
 /// instructions whether anything read it or not; this costs 44 (callgrind, keep-alive over TCP).
 #[derive(Clone)]
-pub(crate) struct Connection<S, D> {
+pub(crate) struct Connection<S> {
     service: S,
-    data: D,
     peer: Peer,
     /// For [`App::header_timeout`] and [`App::send_timeout`].
     watch: Option<Arc<crate::watch::Watch>>,
@@ -3203,23 +3204,87 @@ pub(crate) struct Connection<S, D> {
     bound: Option<Arc<Bound>>,
 }
 
-/// Only the connection step that returns metadata inserts an extension.
+/// A service of the native HTTP driver, with its readiness policy and on-wire answer.
+pub(crate) trait NativeService:
+    tower_service::Service<Request, Response = http::Response<crate::watch::Answered>, Error = Infallible, Future: Send>
+    + crate::h1::Readiness<Self>
+    + Sized
+    + Send
+    + 'static
+{
+}
+
+impl<C> NativeService for C where
+    C: tower_service::Service<Request, Response = http::Response<crate::watch::Answered>, Error = Infallible, Future: Send>
+        + crate::h1::Readiness<C>
+        + Send
+        + 'static
+{
+}
+
+/// Select the metadata wrapper once at connection setup. A step with no data needs none.
 pub(crate) trait ConnectionData: Clone + Send + Sync + 'static {
+    type Service<C: NativeService>: NativeService;
+
+    fn service<C: NativeService>(self, connection: C) -> Self::Service<C>;
+
+    #[cfg(test)]
     fn insert(&self, extensions: &mut http::Extensions);
 }
 
 impl ConnectionData for () {
-    #[inline]
+    type Service<C: NativeService> = C;
+
+    fn service<C: NativeService>(self, connection: C) -> C {
+        connection
+    }
+
+    #[cfg(test)]
     fn insert(&self, _: &mut http::Extensions) {}
 }
 
 impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<T> {
+    type Service<C: NativeService> = Informed<C, T>;
+
+    fn service<C: NativeService>(self, connection: C) -> Self::Service<C> {
+        Informed { connection, info: self }
+    }
+
+    #[cfg(test)]
     fn insert(&self, extensions: &mut http::Extensions) {
         extensions.insert(self.clone());
     }
 }
 
-impl<S: TransportService, D> crate::h1::Readiness<Self> for Connection<S, D> {
+pub(crate) struct Informed<C, T> {
+    connection: C,
+    info: crate::ConnectionInfo<T>,
+}
+
+impl<C: NativeService, T> crate::h1::Readiness<Self> for Informed<C, T> {
+    const MAY_WAIT: bool = C::MAY_WAIT;
+
+    fn watch(service: &Self) -> Option<&crate::watch::Watch> {
+        C::watch(&service.connection)
+    }
+}
+
+impl<C: NativeService, T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Informed<C, T> {
+    type Response = C::Response;
+    type Error = C::Error;
+    type Future = C::Future;
+
+    fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
+        self.connection.poll_ready(cx)
+    }
+
+    fn call(&mut self, mut req: Request) -> Self::Future {
+        req.extensions_mut().insert(self.info.clone());
+        self.connection.call(req)
+    }
+}
+
+impl<S: TransportService> crate::h1::Readiness<Self> for Connection<S> {
     const MAY_WAIT: bool = S::MAY_WAIT;
 
     fn watch(service: &Self) -> Option<&crate::watch::Watch> {
@@ -3227,28 +3292,59 @@ impl<S: TransportService, D> crate::h1::Readiness<Self> for Connection<S, D> {
     }
 }
 
-impl<S: TransportService, D: ConnectionData> tower_service::Service<Request> for Connection<S, D> {
-    type Response = http::Response<crate::watch::Answered>;
-    type Error = Infallible;
-    type Future = crate::watch::Answer<crate::client::WithPeer<S::Future>>;
+type OwnAnswer<F> = crate::watch::Answer<crate::client::WithPeer<F>>;
+type AnswerWatch = Option<(Arc<crate::watch::Watch>, u64)>;
 
-    fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
-        self.service.poll_ready(cx)
-    }
-
-    fn call(&mut self, mut req: Request) -> Self::Future {
-        self.data.insert(req.extensions_mut());
+impl<S> Connection<S> {
+    #[inline(always)]
+    fn begin(&self, req: &mut Request) -> (AnswerWatch, bool) {
         // Only the wire reader knows when HTTP/1.1 arrived without a `Host` line.
-        crate::security::mark_unnamed(&mut req);
+        crate::security::mark_unnamed(req);
         let watch = self.watch.as_ref().map(|watch| (watch.clone(), watch.busy()));
         // A successful CONNECT ends HTTP; the connection checks the handoff before writing it.
         let connect = req.method() == http::Method::CONNECT;
         if let Some(bound) = &self.bound {
             bound.arrived();
         }
-        let call = self.service.dispatch(req);
+        (watch, connect)
+    }
+
+    #[inline(always)]
+    fn answer<F>(&self, call: F, watch: AnswerWatch, connect: bool) -> OwnAnswer<F> {
         let inner = crate::client::WithPeer::new(self.peer, self.bound.clone(), call);
         crate::watch::Answer { inner, watch, connect }
+    }
+}
+
+impl tower_service::Service<Request> for Connection<Router> {
+    type Response = http::Response<crate::watch::Answered>;
+    type Error = Infallible;
+    type Future = OwnAnswer<crate::router::RouterFuture>;
+
+    fn poll_ready(&mut self, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, mut req: Request) -> Self::Future {
+        let (watch, connect) = self.begin(&mut req);
+        // A concrete call hands the request to the router in place.
+        self.answer(self.service.answer(req), watch, connect)
+    }
+}
+
+impl<S: HttpService> tower_service::Service<Request> for Connection<CheckedTarget<S>> {
+    type Response = http::Response<crate::watch::Answered>;
+    type Error = Infallible;
+    type Future = OwnAnswer<<CheckedTarget<S> as tower_service::Service<Request>>::Future>;
+
+    fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
+        self.service.poll_ready(cx)
+    }
+
+    fn call(&mut self, mut req: Request) -> Self::Future {
+        let (watch, connect) = self.begin(&mut req);
+        let call = self.service.call(req);
+        self.answer(call, watch, connect)
     }
 }
 
