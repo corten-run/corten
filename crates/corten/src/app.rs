@@ -3183,7 +3183,12 @@ struct At<S> {
 /// selects this plan. The public router (including any outer service) takes the ordinary path.
 #[derive(Clone)]
 #[doc(hidden)]
-pub(crate) struct JsonFields(Arc<[u8]>);
+pub(crate) struct JsonFields(Arc<CompiledJson>);
+
+struct CompiledJson {
+    encoded: Box<[u8]>,
+    headers: http::HeaderMap,
+}
 
 /// Private output of a matched read. The parsed map stays in an HTTP message throughout.
 #[doc(hidden)]
@@ -3236,11 +3241,18 @@ impl JsonFields {
             bytes.extend_from_slice(value.as_bytes());
             bytes.extend_from_slice(b"\r\n");
         }
-        Some(Self(bytes.into()))
+        Some(Self(Arc::new(CompiledJson { encoded: bytes.into(), headers: fields })))
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
-        &self.0
+        &self.0.encoded
+    }
+
+    /// Restore the fields before the ordinary writer handles a changed response.
+    #[cold]
+    pub(crate) fn materialize(&self, headers: &mut http::HeaderMap) {
+        let overrides = std::mem::replace(headers, self.0.headers.clone());
+        headers.extend(overrides);
     }
 }
 
@@ -3280,7 +3292,8 @@ impl JsonRead {
     pub(crate) fn accepts(&self, req: &Request) -> bool {
         // The parser already counted fields in HeaderMap::append. One entry, the Host, excludes
         // credentials, encoding offers, framing and upgrades without scanning any header list.
-        req.version() == http::Version::HTTP_11
+        matches!(*req.method(), http::Method::GET | http::Method::HEAD)
+            && req.version() == http::Version::HTTP_11
             && req.headers().len() == 1
             && req.headers().contains_key(header::HOST)
             && self.host.asked(req) == crate::security::Asked::Here

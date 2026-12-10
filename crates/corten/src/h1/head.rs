@@ -639,17 +639,29 @@ std::thread_local! {
 impl Output<'_> {
     #[inline(never)]
     pub(crate) fn json(self, fields: &crate::app::JsonFields, length: u64) -> Written {
-        debug_assert!(self.asked.http11 && self.parts.status == StatusCode::OK);
+        if !self.asked.http11 || self.parts.version != Version::HTTP_11 || self.parts.status != StatusCode::OK {
+            return self.ordinary(fields, length);
+        }
         let headers = &mut self.parts.headers;
+        let head_length = if self.asked.head {
+            match headers.get(header::CONTENT_LENGTH) {
+                Some(value) if headers.len() == 1 && digits(value.as_bytes()).is_some() => Some(value),
+                _ => return self.ordinary(fields, length),
+            }
+        } else if headers.is_empty() {
+            None
+        } else {
+            return self.ordinary(fields, length);
+        };
         let out = self.out;
         #[cfg(all(test, feature = "json"))]
         PLANNED_WRITES.set(PLANNED_WRITES.get() + 1);
         out.reserve(fields.bytes().len() + 100);
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
         out.extend_from_slice(fields.bytes());
-        if self.asked.head {
+        if let Some(value) = head_length {
             out.extend_from_slice(b"content-length: ");
-            out.extend_from_slice(headers[header::CONTENT_LENGTH].as_bytes());
+            out.extend_from_slice(value.as_bytes());
             out.extend_from_slice(b"\r\n");
         }
         if !self.asked.keep_alive {
@@ -665,6 +677,13 @@ impl Output<'_> {
         date(out);
         out.extend_from_slice(b"\r\n\r\n");
         Ok((Coding::Length(length), !self.asked.keep_alive))
+    }
+
+    #[cold]
+    fn ordinary(self, fields: &crate::app::JsonFields, length: u64) -> Written {
+        fields.materialize(&mut self.parts.headers);
+        let known = if length == 0 { Known::Nothing } else { Known::Exactly(length) };
+        write(self.out, self.parts.status, self.parts.version, &mut self.parts.headers, known, self.asked)
     }
 }
 

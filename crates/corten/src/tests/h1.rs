@@ -115,6 +115,58 @@ async fn planned_json_pipeline_matches_the_ordinary_writer() {
     eager.stop().await;
 }
 
+/// A response that no longer fits the compiled writer still sends the same policy fields
+/// and framing as an eager response. Exercise the fallback even in a release test build.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_writer_falls_back_on_changed_response_parts() {
+    use crate::h1::head::{self, Asked, Known, Output, PLANNED_WRITES};
+    use http::Version::{HTTP_10, HTTP_11};
+    let app = || {
+        App::new(Routes::new())
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+    };
+    let (native, eager) = (app().build_router(true), app().router());
+    for (status, version, asked11, is_head, extra) in [
+        (StatusCode::CREATED, HTTP_11, true, false, false),
+        (StatusCode::OK, HTTP_10, true, false, false),
+        (StatusCode::OK, HTTP_11, false, false, false),
+        (StatusCode::OK, HTTP_11, true, true, false),
+        (StatusCode::OK, HTTP_11, true, false, true),
+    ] {
+        let request = || {
+            Request::builder()
+                .method(if is_head { "HEAD" } else { "GET" })
+                .uri("/api/slow")
+                .header("host", "localhost")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (mut actual, body) = native.clone().oneshot(request()).await.unwrap().into_parts();
+        let (mut expected, _) = eager.clone().oneshot(request()).await.unwrap().into_parts();
+        let fields = body.json_fields().expect("fixture used the planned handler");
+        for parts in [&mut actual, &mut expected] {
+            parts.status = status;
+            parts.version = version;
+            if is_head {
+                parts.headers.remove(header::CONTENT_LENGTH);
+            }
+            if extra {
+                parts.headers.insert("x-added", HeaderValue::from_static("kept"));
+            }
+        }
+        let asked = Asked { head: is_head, http11: asked11, keep_alive: true };
+        let (mut got, mut want) = (Vec::new(), Vec::new());
+        let before = PLANNED_WRITES.get();
+        let wrote = Output { out: &mut got, parts: &mut actual, asked }.json(fields, if is_head { 0 } else { 2 }).unwrap();
+        let known = if is_head { Known::Nothing } else { Known::Exactly(2) };
+        assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked).unwrap());
+        assert_eq!(PLANNED_WRITES.get(), before);
+        assert_eq!(undated(&got), undated(&want));
+    }
+}
+
 /// Compare complete replies through native connections on both sides. Half-close the client
 /// instead of adding a Connection header: admission must see exactly the fields under test.
 #[cfg(feature = "json")]
