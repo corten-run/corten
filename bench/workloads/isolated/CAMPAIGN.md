@@ -284,9 +284,9 @@ recorded fault, or if the settled command's ordinary final capture misses its
 deadline, finish gets one fresh gate budget of at most one second to record drain.
 Finish records faults without requesting another command stop. The original sample
 times and first fault remain; there is no clean terminal clock or qualification.
-For ordinary Browser teardown, the runner stops the exact owned container if
-it is running, within the existing short mutation slot from a clean sample.
-It records the terminal state and waits at most two seconds for
+For ordinary Browser teardown, the runner records the terminal receipt before
+stopping the exact owned container in the existing short mutation slot, if
+it is running. After checking the stopped state it waits at most two seconds for
 a clean sample to independently see that same task and full ID stopped. It
 then rechecks the exact state and invokes `docker rm -v <id>`, without force
 or the observer lock. Removal has its own 30-second cutoff; the stop must
@@ -299,8 +299,10 @@ its removal status still fault the observer. Replay still needs the original
 container's acknowledged removal and all-inventory absence, and a never-started
 container observed removing must first have been observed created. A missing
 observation refuses ordinary teardown. A stop or removal that is not
-acknowledged, or a changed stopped identity, retains the original ID and refuses retry or further resource
-mutation; a late daemon effect does not qualify the run.
+acknowledged, or a changed stopped identity, retains the original ID and
+refuses retry or further resource mutation; a late daemon effect does not
+qualify the run. An initial inspect that fails before any mutation also
+refuses the case, but the existing failed-run cleanup may recheck it.
 Deadline faults use fixed codes for
 lock wait, list, inspect and post-capture (`deadline-lock-wait`, `deadline-list`,
 `deadline-inspect`, `deadline-post-capture`).

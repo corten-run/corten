@@ -447,7 +447,8 @@ test("r212: slow exact stopped-container removal keeps the census running and co
   const { promise: waiting, resolve: waited } = Promise.withResolvers();
   const { promise: removing, resolve: removeStarted } = Promise.withResolvers();
   const startedAt = f.samples().at(-1).at;
-  let present = true, race = false, running = true, child, removed = false, phase = "exited";
+  let present = true, race = false, running = true, child, removed = false, phase = "exited", recorded = false;
+  const whileRunning = { ...removalInfo, State: { ...removalInfo.State, Status: "running", Running: true, Pid: 5000 } };
   f.docker = (args) => {
     const [op, target] = args.slice(3);
     if (op === "ls") {
@@ -476,11 +477,11 @@ test("r212: slow exact stopped-container removal keeps the census running and co
   };
   fakeDocker(t, (args, cli) => {
     if (args[0] === "inspect") {
-      const state = running ? { ...removalInfo.State, Status: "running", Running: true, Pid: 5000 } : removalInfo.State;
-      return [JSON.stringify([{ ...removalInfo, State: state }])];
+      return [JSON.stringify([running ? whileRunning : removalInfo])];
     }
     if (args[0] === "stop") {
       assert.deepEqual(args, ["stop", "--time", "0", id]);
+      assert.ok(recorded, "terminal receipt I/O completed while the container was still running");
       assert.equal(probe(gate, "-s"), 75, "a PID/cgroup sample cannot overlap the stop");
       running = false;
       return [""];
@@ -489,7 +490,15 @@ test("r212: slow exact stopped-container removal keeps the census running and co
     assert.equal(probe(gate), 0);
     phase = "removing"; child = cli; removeStarted();
   });
-  const owned = new OwnedDocker(removalTask, null, true, gate);
+  const owned = new OwnedDocker(removalTask, { append() {} }, true, gate);
+  owned.participant = async (target, phase, verify) => {
+    assert.equal(target, id); assert.equal(phase, "terminal");
+    verify(whileRunning);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(running);
+    recorded = true;
+  };
+  owned.inventories = async () => {};
   owned.containers.add(id);
   const removal = owned.remove(id).then(() => { removed = true; });
   await waiting;
@@ -510,6 +519,27 @@ test("r212: slow exact stopped-container removal keeps the census running and co
   }
   assert.equal(owned.containers.size, 0);
   assert.equal((await f.finish()).status, "verified", JSON.stringify(f.terminal.observerFailures));
+});
+
+test("a failed pre-dispatch inspect does not strand other owned Docker resources", linux, async (t) => {
+  const { gate } = anchor(t), owned = new OwnedDocker(removalTask, null, true, gate), other = "e".repeat(64);
+  owned.containers.add(id); owned.containers.add(other);
+  let initial = true;
+  const removals = [];
+  fakeDocker(t, (args) => {
+    if (args[0] === "inspect") {
+      if (initial) { initial = false; return ["", 1]; }
+      return [JSON.stringify([{ ...removalInfo, Id: args[1] }])];
+    }
+    assert.deepEqual(args.slice(0, 3), ["rm", "-f", "-v"]);
+    removals.push(args[3]);
+    return [""];
+  });
+  await assert.rejects(owned.remove(id), /container unavailable before stop/);
+  assert.deepEqual(removals, []);
+  assert.deepEqual(await owned.cleanup(undefined, true), []);
+  assert.deepEqual(removals, [id, other]);
+  assert.equal(owned.containers.size, 0);
 });
 
 test("a clean stopped-container observation never grants another task's removal", linux, async (t) => {

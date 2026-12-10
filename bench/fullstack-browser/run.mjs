@@ -169,23 +169,28 @@ export class OwnedDocker {
       this.#terminalRecorded.add(id);
     };
     if (this.browserDockerGate && !unpaced) {
+      if (!info) throw new BrowserIsolationError("Browser Docker container unavailable before stop", { cause: observationError });
+      const unconfirmed = (cause) => {
+        this.#retainedTeardownId = id;
+        return new BrowserIsolationError("Browser Docker stopped-container identity unconfirmed", { cause });
+      };
       const prove = async (check) => {
         try { return await check(); }
-        catch (cause) {
-          this.#retainedTeardownId = id;
-          throw new BrowserIsolationError("Browser Docker stopped-container identity unconfirmed", { cause });
-        }
+        catch (cause) { throw unconfirmed(cause); }
       };
       const before = await prove(() => {
-        if (!info) throw observationError;
         checkOwner(info);
         return containerState(info);
       });
-      const owned = (next) => {
+      const sameInstance = (next) => {
         checkOwner(next);
         const saved = containerState(next);
         assert.deepEqual([saved.imageId, saved.restartCount, saved.state.StartedAt],
           [before.imageId, before.restartCount, before.state.StartedAt]);
+        return saved;
+      };
+      const owned = (next) => {
+        const saved = sameInstance(next);
         assert.ok(browserRemovalStopped(saved), "Browser Docker container not stopped");
         return saved;
       };
@@ -208,7 +213,23 @@ export class OwnedDocker {
         try { return await requestBrowserTeardownSlot(this.task, id, options); }
         catch (error) { throw new BrowserIsolationError(error.message, { cause: error }); }
       };
-      if (info.State.Running) {
+      // Keep the terminal receipt at the end of the observed live work, as
+      // with forced removal. Image receipt I/O must not extend live coverage
+      // past the stop that the observer independently witnesses.
+      let terminal = before;
+      try {
+        await recordTerminal((next) => {
+          try {
+            terminal = sameInstance(next);
+            if (terminal.state.Running) assert.equal(terminal.state.Pid, before.state.Pid);
+            else assert.ok(browserRemovalStopped(terminal));
+          } catch (cause) { throw unconfirmed(cause); }
+        });
+      } catch (cause) {
+        if (cause instanceof BrowserIsolationError) throw cause;
+        throw new BrowserIsolationError("Browser Docker terminal receipt unavailable", { cause });
+      }
+      if (terminal.state.Running) {
         const deadline = await slot({ stop: true });
         let unlock;
         try { unlock = lockBrowserDocker(this.browserDockerGate, true, performance.now() + (deadline - browserMonotonicMs())); }
@@ -217,11 +238,7 @@ export class OwnedDocker {
         // fresh sample's existing short mutation window.
         await acknowledgedTeardown(["stop", "--time", "0", id], deadline, unlock);
       }
-      let stopped;
-      await prove(async () => {
-        await recordTerminal((next) => { stopped = owned(next); });
-        stopped ??= owned(await inspect(id));
-      });
+      const stopped = await prove(async () => owned(await inspect(id)));
       await slot();
       await prove(async () => assert.deepEqual(owned(await inspect(id)), stopped));
       // No force and no sampler lock: Docker itself must refuse a live target.
