@@ -9,7 +9,7 @@ import { performance } from "node:perf_hooks";
 import { chromium } from "@playwright/test";
 import { waitForInitialReactHydration } from "./journey.mjs";
 import { replacementHomeURL } from "./navigation.mjs";
-import { hotwireResourceObserverSource, installResourceObserver, livewireResourceObserverSource, ResourceAudit } from "./resources.mjs";
+import { hotwireResourceObserverSource, installResourceObserver, livewireResourceObserverSource, observeRetiredLivewireSubmit, ResourceAudit } from "./resources.mjs";
 import { hotwireResourceOwners, PlatformLifecycle } from "./lifecycle.mjs";
 import { astroClientRouterPath } from "./navigation.mjs";
 import { nativeDOM, nativeForm, observeLivewireSubmit, observeNetwork } from "./observe.mjs";
@@ -125,6 +125,8 @@ test("the retired probe refuses persistent and self-removing native submit handl
     await page.evaluate(installResourceObserver);
     const { scope } = await page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint());
     const root = await page.locator("article").elementHandle(), form = await root.$("form");
+    const probeSubmit = () => observeRetiredLivewireSubmit(page, () =>
+      root.evaluate(probeRetainedLivewireSubmit, { form, scope }));
     await root.evaluate((root) => root.remove());
     for (const selfRemoving of [false, true]) {
       await form.evaluate((form, selfRemoving) => {
@@ -135,7 +137,7 @@ test("the retired probe refuses persistent and self-removing native submit handl
         };
       }, selfRemoving);
       assert.equal(await page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint().unattributed.listeners), 0);
-      await assert.rejects(root.evaluate(probeRetainedLivewireSubmit, { form, scope }), /retains a native submit handler/);
+      await assert.rejects(probeSubmit(), /probe reached a submit handler/);
       assert.equal(await page.evaluate(() => globalThis.__retainedSubmitCalls), 0);
     }
     await form.evaluate((form) => { form.onsubmit = null; });
@@ -148,10 +150,24 @@ test("the retired probe refuses persistent and self-removing native submit handl
       };
       return element;
     });
-    await assert.rejects(root.evaluate(probeRetainedLivewireSubmit, { form, scope }), /retains a native submit handler/);
+    await assert.rejects(probeSubmit(), /probe reached a submit handler/);
     assert.equal(await page.evaluate(() => globalThis.__retainedSubmitCalls), 0);
     await wrap.evaluate((element) => { element.onsubmit = null; });
-    const { probe, submitted } = await root.evaluate(probeRetainedLivewireSubmit, { form, scope });
+    const hidden = await root.evaluateHandle((root) => {
+      const shadow = root.querySelector(".marketplace__alert").attachShadow({ mode: "closed" });
+      const element = shadow.appendChild(document.createElement("div"));
+      element.appendChild(document.createElement("slot"));
+      element.onsubmit = () => {
+        globalThis.__retainedSubmitCalls++;
+        element.onsubmit = null;
+      };
+      return element;
+    });
+    assert.equal(await form.evaluate((form) => form.assignedSlot), null);
+    await assert.rejects(probeSubmit(), /probe reached a submit handler/);
+    assert.equal(await page.evaluate(() => globalThis.__retainedSubmitCalls), 0);
+    await hidden.evaluate((element) => { element.onsubmit = null; });
+    const { probe, submitted } = await probeSubmit();
     assert.equal(probe.owned.listeners, 0);
     assert.match(probe.before, />Original</);
     assert.equal(probe.before, probe.after);

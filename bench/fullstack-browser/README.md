@@ -777,11 +777,10 @@ URL, POST body or call arguments are retained by this check. The detached method
 and fields must still match the connected form.
 If the submit observer's removal cannot be confirmed, the failed action is retained and the
 application context closes before terminal observation.
-The probe checks the native `onsubmit` property on the detached form and its ancestors before
-dispatching any retired-page events, then checks the same path again before a prevented submit,
-even when its listener ledger is empty. A retained handler can remove itself and is not an inert declaration.
-Saved evidence must record its absence before dispatch, an unchanged detached root, and no
-resources, requests, or errors.
+Chromium observes entry to any submit callback during the retired-page probes, including
+the prevented submit on the exact detached form. The probe stops before invoking a callback,
+even through a closed shadow slot and when the listener ledger is empty. Saved evidence
+must record no submit callback, an unchanged detached root, and no resources, requests, or errors.
 The declaration does not account for document-wide listeners, subscriptions or timers.
 Both strict export and saved replay require the same proof tying those registrations to the live
 document through the script and call sites.

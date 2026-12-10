@@ -14,24 +14,14 @@ export function readLivewireForm(root, { form, expected }) {
 }
 
 export function probeRetainedLivewireSubmit(root, { form, scope }) {
-  const getSubmit = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "onsubmit")?.get;
-  const requireNoHandler = () => {
+  const requireDetached = () => {
     const forms = root.querySelectorAll(".marketplace__alert form");
     if (root.isConnected || forms.length !== 1 || forms[0] !== form || form.isConnected)
       throw new Error("Retired Livewire form is not the exact detached element");
-    if (!getSubmit || form.getRootNode() instanceof ShadowRoot)
-      throw new Error("Retired Livewire submit path is not observable");
-    for (let target = form; target; target = target.parentElement) {
-      if (!(target instanceof HTMLElement) || target.assignedSlot)
-        throw new Error("Retired Livewire submit path is not observable");
-      if (getSubmit.call(target) !== null) throw new Error("Retired Livewire form path retains a native submit handler");
-    }
   };
-  // A callback can remove itself. Observe the bubbling path before either
-  // probe dispatches and again just before submit in the same turn.
-  requireNoHandler();
+  requireDetached();
   const probe = globalThis.__fullstackBrowserAudit.probe(scope);
-  requireNoHandler();
+  requireDetached();
   const event = new SubmitEvent("submit", { bubbles: true, cancelable: true });
   event.preventDefault();
   form.dispatchEvent(event);

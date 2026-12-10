@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { probeRetainedLivewireSubmit, readLivewireForm, readRetiredDOM } from "./retired.mjs";
-import { hotwireHomeTimers, hotwireResourceOwners, replacedRealm } from "./lifecycle.mjs";
+import { boundedSend, hotwireHomeTimers, hotwireResourceOwners, replacedRealm } from "./lifecycle.mjs";
 import { leptosCleanupAction, unattributedCleanup } from "./document-navigation.mjs";
 
 class DocumentRootNotReady extends Error {
@@ -395,6 +395,36 @@ function installHotwireResourceObserver(install, roles) {
 export const hotwireResourceObserverSource = `(${installHotwireResourceObserver.toString().replaceAll("\r\n", "\n")})(`
   + `${installResourceObserver.toString().replaceAll("\r\n", "\n")}, ${JSON.stringify(hotwireResourceOwners)});`;
 
+export async function observeRetiredLivewireSubmit(page, dispatch) {
+  const session = await page.context().newCDPSession(page);
+  let stopped, deadline;
+  session.on("Debugger.paused", () => {
+    // Chromium stops before a callback, including one behind a closed slot.
+    // Abort this dispatch before the retained handler runs or removes itself.
+    stopped ??= boundedSend(session, "Debugger.resume", { terminateOnResume: true }).then(() => true, () => false);
+  });
+  try {
+    await boundedSend(session, "Debugger.enable");
+    await boundedSend(session, "DOMDebugger.setEventListenerBreakpoint", { eventName: "submit" });
+    let result;
+    try {
+      result = await Promise.race([dispatch(), new Promise((_, reject) => {
+        deadline = setTimeout(() => reject(new Error("Retired Livewire submit observation deadline exceeded")), 5000);
+      })]);
+    } catch (error) {
+      if (!stopped) throw error;
+    }
+    if (stopped) {
+      if (!await stopped) throw new Error("Could not stop a retained Livewire submit handler");
+      throw new Error("Retired Livewire probe reached a submit handler");
+    }
+    return result;
+  } finally {
+    clearTimeout(deadline);
+    await session.detach();
+  }
+}
+
 export class ResourceAudit {
   constructor(page, cdp, javaScriptEnabled, lifecycle = null) {
     this.page = page; this.cdp = cdp; this.javaScriptEnabled = javaScriptEnabled; this.events = [];
@@ -572,7 +602,8 @@ export class ResourceAudit {
       probeOffset = network.rows.length;
       const errorsAt = runtimeErrors.length;
       const livewireProbe = evidence.livewireForm?.before
-        ? await handle.evaluate(probeRetainedLivewireSubmit, { form: livewireHandle, scope: evidence.before.scope }) : null;
+        ? await observeRetiredLivewireSubmit(this.page, () =>
+          handle.evaluate(probeRetainedLivewireSubmit, { form: livewireHandle, scope: evidence.before.scope })) : null;
       const probe = livewireProbe?.probe
         ?? await this.page.evaluate((scope) => globalThis.__fullstackBrowserAudit.probe(scope), evidence.before.scope);
       evidence.probe = { observer: randomUUID(), scope: evidence.before.scope, kind: "retired-page-event", at: performance.now(),
