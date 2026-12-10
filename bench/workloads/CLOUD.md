@@ -967,8 +967,10 @@ read only small custody records, the ends of the monitor journal and the
 archive's file identity, not its payload or extraction. The next create still
 requires an authenticated exact-ID 404 and a fresh complete same-account census
 excluding the old ID, name, and tag. A same-group retry needs a higher round
-and a different reviewed merged commit. A custody refusal at final dispatch
-withdraws the successor's known-unsent create intent. No original state is
+and a different reviewed merged commit. Before dispatch to the provider worker,
+the controller also checks the successor's own lock and exact saved create
+intent. On a known-unsent refusal it withdraws the intent only if both still
+match; otherwise it leaves custody untouched. No original state is
 changed, no result is qualified, and this receipt never authorizes DELETE.
 
 The same receipt can record external cleanup of a monitored attempt that stopped

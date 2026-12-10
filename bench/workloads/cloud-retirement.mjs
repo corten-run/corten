@@ -824,10 +824,11 @@ export async function verifyExternalTerminalFailure(local, state) {
     && audit[0].subject?.action === "stage-json-audit" && audit[0].subject.campaignSha256 === plan.campaignSha256
     && audit[0].subject.review?.decision === "approved" && reserve[0].group === state.group
     && reserve[0].artifactRoot === grouped.phases.timing, "external terminal timing requires an accepted audit and reserved output");
-  const delivery = read("json-audit-delivery.json"), subject = read("json-audit-subject.json");
+  const delivery = read("json-audit-delivery-retained.json"), subject = read("json-audit-subject.json");
   assert.ok(audit[0].subject.auditSubjectSha256 === subject.subjectSha256 && subject.campaignSha256 === plan.campaignSha256
+    && isDeepStrictEqual(read("json-audit-delivery.json"), delivery)
     && delivery.subjectSha256 === subject.subjectSha256 && isDeepStrictEqual(delivery.review, audit[0].subject.review)
-    && entries.some(entry => entry.path === "json-audit-delivery.json" && entry.sha256 === audit[0].subject.deliverySha256)
+    && entries.some(entry => entry.path === "json-audit-delivery-retained.json" && entry.sha256 === audit[0].subject.deliverySha256)
     && entries.some(entry => entry.path === "json-native-audits.json" && entry.type === "file"), "external terminal audit delivery differs");
   const native = read(`${timing}/native-manifest.json`);
   assert.ok(phaseSeal?.kind === "phase-sealed" && phaseSeal.sequence === last + 1 && phaseSeal.group === state.group
@@ -840,7 +841,8 @@ export async function verifyExternalTerminalFailure(local, state) {
   const { terminal: exited, code, signal, cancelled, forced, error, success } = command;
   assert.ok(command.hostManifestSha256 === tree(host) && context.schema === "benchmark-isolated-host-lifetime/v1"
     && context.campaign === campaign && context.group === state.group && context.round === grouped.round && context.commit === state.commit
-    && context.leaderPid === started.pid && isDeepStrictEqual(context.invocation, invocation) && terminal.bootId === context.bootId
+    && context.leaderPid === started.pid && isDeepStrictEqual(context.invocation, invocation)
+    && context.bootId === grouped.registration.host.bootId && terminal.bootId === context.bootId
     && terminal.attached === true && terminal.empty === true && terminal.observerError === null
     && isDeepStrictEqual(terminal.command, { terminal: exited, code, signal, cancelled, forced, error, success }),
   "external terminal command lifetime differs");

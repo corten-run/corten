@@ -244,7 +244,7 @@ export async function productionMain(...args) {
           saved.fleet.single.offlineHandoff = true;
           syntheticFs.writeFileSync(target, JSON.stringify(saved));
         } else if (dispatch.changeArchive && afterIntent === 1) {
-          syntheticFs.appendFileSync(dispatch.path, 'changed');
+          syntheticFs.appendFileSync(dispatch.path, typeof dispatch.changeArchive === 'string' ? dispatch.changeArchive : 'changed');
         } else if (dispatch.retainedReceipt && afterIntent === 1) {
           const record = JSON.parse(syntheticFs.readFileSync(dispatch.path, 'utf8'));
           record.operatorProofSha256 = '0'.repeat(64);

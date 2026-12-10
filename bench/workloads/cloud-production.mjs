@@ -357,7 +357,7 @@ export function productionDispatch({ processRun, provider, interrupted, historic
       throw error;
     }
     const guardDispatch = args[6];
-    if (guardDispatch !== undefined) {
+    if (guardDispatch !== undefined && !creating) {
       assert.ok(args[0] === "doctl" && args[1][2] === "delete");
       // The controller's local custody must still match after this last await,
       // before the private worker receives the mutation. A guard may throw; only
@@ -374,6 +374,9 @@ export function productionDispatch({ processRun, provider, interrupted, historic
         return unsentCreate;
       }
     }
+    if (creating && guardDispatch !== undefined) {
+      try { guardDispatch(); } catch { return unsentCreate; }
+    }
     // A supervised terminal archive transfer rechecks local custody after the last await before spawning SFTP.
     if (args[0] === "scp") args[5]?.beforeTransfer?.();
     if (args[0] === "ssh") args[5]?.beforeSshDispatch?.();
@@ -382,7 +385,7 @@ export function productionDispatch({ processRun, provider, interrupted, historic
     // An in-process provider engine awaits once more before its request, so it receives the
     // same guard and calls it after that await. The private provider worker is another
     // process: a function cannot cross its IPC, so there the fence above is the last one.
-    const send = (argv, ...rest) => guardDispatch === undefined ? provider()(argv, ...rest)
+    const send = (argv, ...rest) => guardDispatch === undefined || creating ? provider()(argv, ...rest)
       : provider()(argv, rest[0], rest[1], rest[2], rest[3], guardDispatch);
     try { result = args[0] === "doctl" ? await send(...args.slice(1, 6)) : await processRun(...args); } catch (error) { failure = error; }
     if (creating && result === unsentCreate) return result;

@@ -331,13 +331,19 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       assert.ok(prepareDelete || Number.isSafeInteger(deleteProofExpiresAtMs));
     }
     if (beforeDelete !== undefined) assert.ok(binary === "doctl" && args[2] === "delete" && typeof beforeDelete === "function");
+    const guardedCreate = creating && preCreateAbsentIds.length > 0;
+    let requireCreateIntent;
     const settleUnsentCreate = () => {
       try {
         boundary();
         assert.ok(creating && state.status === "creating" && state.createIntentAt && !state.id && !state.createPending);
-        assert.ok(regular(statePath, 1024 * 1024).equals(Buffer.from(stateBytes(state))), "unsent create intent state changed");
+        if (requireCreateIntent) requireCreateIntent();
+        else assert.ok(regular(statePath, 1024 * 1024).equals(Buffer.from(stateBytes(state))), "unsent create intent state changed");
         state.status = "reserved"; delete state.createIntentAt;
-        writeState(state, renameSync, "create-unsent");
+        writeState(state, requireCreateIntent ? (staging, target) => {
+          requireCreateIntent();
+          renameSync(staging, target);
+        } : renameSync, "create-unsent");
       } catch (cause) { preserveOperationLock = true; throw cause; }
     };
     const invoke = async (argv, permittedFailure = false, expiry, beforeDispatch) => {
@@ -384,7 +390,8 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       // scan after the transport awaits; its other local checks still run here.
       try {
         r = beforeDispatch?.(false) === false ? unsentDelete
-          : await run(binary, argv, limit, permittedFailure, expiry, registration, guardDispatch);
+          : await run(binary, argv, limit, permittedFailure, expiry, registration,
+            creating && argv[2] === "create" ? requireCreateIntent : guardDispatch);
       }
       catch (error) { if (error.controlTreeUncertain || error.controlUncertain) preserveOperationLock = true; throw error; }
       if (r === unsentCreate) {
@@ -436,6 +443,15 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       launchPeers = checkFleetAdmission?.(true);
       recheckPriorRounds?.();
       state.status = "creating"; state.createIntentAt = new Date().toISOString(); save();
+      if (guardedCreate) {
+        const held = heldLock, intent = Buffer.from(stateBytes(state));
+        requireCreateIntent = () => {
+          boundary();
+          assert.equal(held?.name, "operation.lock", "create requires this reservation's operation lock");
+          held.own();
+          assert.ok(regular(statePath, 1024 * 1024).equals(intent), "create intent changed; preserve custody");
+        };
+      }
     }
     const expiry = prepareDelete ? await prepareDelete.expiresAt() : deleteProofExpiresAtMs;
     const result = await invoke(scoped(args), allowFail, expiry, beforeDelete);

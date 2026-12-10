@@ -13,9 +13,12 @@ import { publishTerminalFailureReceipt, readExternalFailedHost, readFleet, termi
 import { campaignRounds, jsonTimingInvocation, nativeArtifactRoot } from "./registry.mjs";
 
 export function registerTerminalFailureTests({ fixture, externalFailureFixture }) {
-  test("a sealed failed attempt can retry only after reviewed custody and provider absence", { timeout: 60000 }, async (t) => {
+  for (const mutated of ["index.json", "state.json", "operation.lock"])
+  test(`a sealed failed attempt can retry only after reviewed custody and provider absence (${mutated})`, { timeout: 60000 }, async (t) => {
     const group = "json-api", round = "r20", next = "r21", source = "b".repeat(40);
-    const p = fixture(t, "terminal-failure", group, { path: ["index.json"], changeArchive: true, group, round: "r22" });
+    const successor = [`${group}--r22`, group, "groups-r22"];
+    const mutationPath = mutated === "index.json" ? [mutated] : [...successor, mutated];
+    const p = fixture(t, "terminal-failure", group, { path: mutationPath, changeArchive: mutated === "state.json" ? "\n\t " : true, group, round: "r22" });
     p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
     fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
     const { prepare, approve, seed } = externalFailureFixture(p);
@@ -46,7 +49,8 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture }
     await assert.rejects(prepare(next, group), /uncollected|unresolved custody/);
     const archivePath = path.join(local, "results.tgz"), expected = archivePath + ".expected.sha256", nativeRound = campaignRounds(round)[group];
     const sealArchive = async ({ outcome = "failed", commandCode = 1, archivedSeal = seal, wrongRecipe = false,
-      omitManifest = false, omitStart = false, omitAudit = false, wrongPhase = false, wrongLifetime = false } = {}) => {
+      omitManifest = false, omitStart = false, omitAudit = false, wrongPhase = false, wrongLifetime = false,
+      wrongBoot = false, wrongInbox = false } = {}) => {
       const invocation = jsonTimingInvocation(nativeRound, `/bench/campaign/${campaign}/json-native-audits.json`);
       const load = savedLoadLayout(state), planBody = { schema: "benchmark-isolated-group-campaign/v1", commit: source, round, order: [group],
         bindings: [{ request: { group, commit: source, round: nativeRound }, campaignMode: load ?? "dedicated",
@@ -71,7 +75,8 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture }
         };
         return assemble(prefix);
       };
-      const timing = "00-json-api-timing", host = `${timing}/command-0-host`, bootId = "fixture-boot";
+      const timing = "00-json-api-timing", host = `${timing}/command-0-host`;
+      const bootId = wrongBoot ? "0".repeat(36) : registration.host.bootId;
       const exit = { terminal: true, success: commandCode === 0, code: commandCode, signal: null, error: null, cancelled: false, forced: false };
       files[`${host}/binding.json`] = JSON.stringify({ schema: "benchmark-isolated-host-lifetime/v1", campaign, group, round: nativeRound,
         commit: source, leaderPid: wrongLifetime ? 102 : 101, invocation, bootId });
@@ -82,10 +87,12 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture }
       const phaseManifestSha256 = deploymentSha256(rows(timing)), hostManifestSha256 = deploymentSha256(rows(host));
       const review = { decision: "approved" }, subjectSha256 = "a".repeat(64), artifactRoot = nativeArtifactRoot(group, nativeRound);
       files["json-audit-subject.json"] = JSON.stringify({ subjectSha256, campaignSha256 });
-      files["json-audit-delivery.json"] = JSON.stringify({ subjectSha256, review });
+      const delivery = { subjectSha256, review };
+      files["json-audit-delivery-retained.json"] = JSON.stringify(delivery) + "\n";
+      files["json-audit-delivery.json"] = JSON.stringify(wrongInbox ? { ...delivery, subjectSha256: "b".repeat(64) } : delivery, null, 2);
       files["json-native-audits.json"] = "{}";
       const events = [{ kind: "authorized" }, ...(omitAudit ? [] : [{ kind: "audit-staged", subject: { action: "stage-json-audit",
-        campaignSha256, auditSubjectSha256: subjectSha256, deliverySha256: digest(files["json-audit-delivery.json"]), review } }]),
+        campaignSha256, auditSubjectSha256: subjectSha256, deliverySha256: digest(files["json-audit-delivery-retained.json"]), review } }]),
         { kind: "native-output-reserved", group, phase, artifactRoot }, { kind: "command-intent", group, invocation },
         ...(omitStart ? [] : [{ kind: "command-started", pid: 101 }]),
         { kind: "command-exited", ...exit, hostManifestSha256 },
@@ -123,9 +130,13 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture }
     await assert.rejects(terminalFailureBinding(fleet), /recorded unsuccessful command and sealed failed outcome/);
     await sealArchive({ omitAudit: true });
     await assert.rejects(terminalFailureBinding(fleet), /requires an accepted audit/);
+    await sealArchive({ wrongInbox: true });
+    await assert.rejects(terminalFailureBinding(fleet), /audit delivery differs/);
     await sealArchive({ wrongPhase: true });
     await assert.rejects(terminalFailureBinding(fleet), /timing phase seal differs/);
     await sealArchive({ wrongLifetime: true });
+    await assert.rejects(terminalFailureBinding(fleet), /command lifetime differs/);
+    await sealArchive({ wrongBoot: true });
     await assert.rejects(terminalFailureBinding(fleet), /command lifetime differs/);
     await sealArchive();
     const expectedBytes = fs.readFileSync(expected);
@@ -165,11 +176,20 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture }
     const index = path.join(p.h.base, "index.json"), reviewedBytes = fs.readFileSync(index);
     assert.equal(await prepare("r22", group), 3);
     assert.equal(await fleetMain(await approve("r22", group), p.deps), 2);
+    assert.deepEqual(p.events().filter(({ method }) => method === "POST" || method === "DELETE").map(({ method }) => method), []);
+    if (mutated !== "index.json") {
+      const edited = fs.readFileSync(path.join(p.h.base, ...mutationPath), "utf8");
+      assert.ok(edited.endsWith(mutated === "state.json" ? "\n\t " : "changed"));
+      const withheld = JSON.parse(fs.readFileSync(path.join(p.h.base, ...successor, "state.json"), "utf8"));
+      assert.equal(withheld.status, "creating", "do not rewrite intent after loss of exact custody");
+      assert.ok(withheld.createIntentAt);
+      assert.deepEqual(fs.readFileSync(stateFile), stateBytes);
+      return;
+    }
     assert.notDeepEqual(fs.readFileSync(index), reviewedBytes, "injected at the final dispatch checkpoint");
-    const withheld = JSON.parse(fs.readFileSync(path.join(p.h.base, `${group}--r22`, group, "groups-r22", "state.json")));
+    const withheld = JSON.parse(fs.readFileSync(path.join(p.h.base, ...successor, "state.json")));
     assert.equal(withheld.status, "reserved");
     assert.equal(withheld.createIntentAt, undefined);
-    assert.deepEqual(p.events().filter(({ method }) => method === "POST" || method === "DELETE"), []);
     fs.writeFileSync(index, reviewedBytes);
     assert.equal(await prepare("r23", group), 3);
     assert.equal(await fleetMain(await approve("r23", group), p.deps), 3);
