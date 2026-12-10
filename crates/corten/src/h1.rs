@@ -1941,6 +1941,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// Writes a piece of an answer's body, which is not empty, as the answer's coding frames it;
     /// `ends`: it is the body's last. `Some` when the body is written to its end: whether the
     /// connection can go on to another request.
+    #[inline(always)]
     fn piece(&mut self, mut piece: Bytes, ends: bool, coding: &mut Coding) -> Option<bool> {
         match coding {
             Coding::Length(left) => {

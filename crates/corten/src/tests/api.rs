@@ -11,6 +11,8 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     let request = |method: &'static str| Request::builder().method(method).uri("/api/slow").header("host", "localhost");
     let public = app().router();
     let router = app().build_router(true);
+    assert!(router.has_read_plan());
+    assert!(!public.has_read_plan());
     for method in ["GET", "HEAD"] {
         let make = || request(method).body(Body::empty()).unwrap();
         let eager = public.clone().oneshot(make()).await.unwrap();
@@ -34,6 +36,14 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     };
     for (name, value) in [("accept-encoding", "gzip"), ("authorization", "Bearer abc"), ("cookie", "a=b")] {
         eager(&router.clone().oneshot(request("GET").header(name, value).body(Body::empty()).unwrap()).await.unwrap());
+    }
+    for method in ["GET", "HEAD", "POST"] {
+        let req = || request(method).version(http::Version::HTTP_10).body(Body::empty()).unwrap();
+        let got = router.clone().oneshot(req()).await.unwrap();
+        let expected = public.clone().oneshot(req()).await.unwrap();
+        eager(&got);
+        assert_eq!(got.status(), expected.status());
+        assert_eq!(got.headers(), expected.headers());
     }
     let refused =
         router.clone().oneshot(request("GET").header("host", "other.example").body(Body::empty()).unwrap()).await.unwrap();
