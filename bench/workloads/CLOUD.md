@@ -948,6 +948,24 @@ check the saved reservation, monitor, locks, receipt and same-account census wit
 reopening the archive or walking the extraction.
 This does not qualify the attempt, and does not authorize DELETE.
 
+For an independently retired monitored attempt with a sealed but unsuccessful
+campaign, use `benchmark-external-failed-host/v5` with the v1 fields. Obtain
+`binding` with `await terminalFailureBinding(fleet)` from `fleet-verify.mjs`.
+Before writing the receipt, independently review
+the stopped controller, the original failure rather than a recoverable result,
+the exact-ID 404, and the complete same-account inventory. Keep that proof and
+the original archive. The read-only binding checks the settled monitor and idle
+local custody and matches the archive to the extraction. The wrapper must have
+exited 2, and the saved terminal campaign, command and monitor seal must agree
+that it finished unsuccessfully, with no pending native output. This verifies
+the recorded failure, not the timing data. Later launch checks read
+only small custody records and the original archive's file identity, not its
+payload or extraction. The next create still requires a fresh same-account census
+excluding the old ID, name, and tag, and a same-group retry needs a higher round
+and a different reviewed merged commit. A custody refusal at final dispatch
+withdraws the successor's known-unsent create intent. No original state is
+changed, no result is qualified, and this receipt never authorizes DELETE.
+
 The same receipt can record external cleanup of a monitored attempt that stopped
 after an accepted create but before binding the droplet. The original reservation
 must have the posted droplet and action IDs, the exact uncertain create-action

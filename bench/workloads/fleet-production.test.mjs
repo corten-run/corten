@@ -27,6 +27,7 @@ import { continuationAdmission, continuationLock, inspectContinuation } from "./
 import { groupNames, jsonPreparationRound } from "./registry.mjs";
 import { syntheticDependencies } from "./fleet-production-fixture.mjs";
 import { registerPreUploadTests } from "./fleet-pre-upload-tests.mjs";
+import { registerTerminalFailureTests } from "./fleet-terminal-failure-tests.mjs";
 import { registration } from "./test-fixtures/control-stream-fixture.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
 import { controller, publicError } from "./droplet.mjs";
@@ -1233,6 +1234,8 @@ function externalFailureFixture(p) {
 function addPreplanControl(state, command, args, deadline, epoch = "collection") {
   state.control.ledger.push({ request: controlRequest(state, command, args, deadline, epoch), localTerminal: true, code: 0 });
 }
+
+registerTerminalFailureTests({ fixture, externalFailureFixture });
 
 function addPreplanCollection(local, state, scope) {
   addPreplanControl(state, "ssh", [unitQuery(state) + " --all --property=Job --property=SubState --property=ControlPID"], 60000);
