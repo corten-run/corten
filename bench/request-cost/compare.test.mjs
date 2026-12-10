@@ -947,6 +947,36 @@ test("every body reset reading binds its warm and counted connections to the req
   }
 });
 
+test("a body reset spread above the counted budget is inconclusive on either side", (t) => {
+  const name = "body-reset-own", file = `count-${name}.json`;
+  const { base, head } = builds(t, (before, after) => {
+    before.count[name] = [41_745, 41_181, 41_471];
+    after.count[name] = [41_400, 41_400, 41_400];
+  });
+  let report = compare(base, head, { description: counting });
+  assert.equal(report.status, 1, "an apparent saving cannot pass on noisy base windows");
+  assert.match(verdict(report.markdown), /`body-reset-own` is inconclusive: base's span 564 exceeds the budget of 207/);
+  assert.match(report.markdown, /^\| `body-reset-own` \| 41,471 \| 41,400 \|\s*\|\s*\| 41745 41181 41471 \([^\n]+ \| 41400 41400 41400 \([^\n]+ \| inconclusive: within-build spread \|$/m);
+
+  writeFileSync(join(base, file), printed(file, [40_000, 39_900, 40_100]));
+  writeFileSync(join(head, file), printed(file, [40_500, 40_000, 40_300]));
+  report = compare(base, head, { description: counting });
+  assert.equal(report.status, 1);
+  assert.match(verdict(report.markdown), /`body-reset-own` is inconclusive: head's span 500 exceeds the budget of 200/);
+  assert.doesNotMatch(verdict(report.markdown), /runs 300 more instructions/);
+  report = compare(base, head, { description: measuring });
+  assert.equal(report.status, 0);
+  assert.equal(report.holds, false, "measured declarations still report the counted decision");
+
+  writeFileSync(join(head, file), printed(file, [40_201, 40_300, 40_401]));
+  report = compare(base, head, { description: counting });
+  assert.match(verdict(report.markdown), /`body-reset-own` runs 300 more instructions/);
+  writeFileSync(join(head, file), printed(file, [40_100, 40_200, 40_300]));
+  writeFileSync(join(base, "count-reset-own.json"), printed("count-reset-own.json", [40_500, 40_000, 40_300]));
+  writeFileSync(join(head, "count-reset-own.json"), printed("count-reset-own.json", [40_300, 40_300, 40_300]));
+  assert.equal(compare(base, head, { description: counting }).status, 0, "the exact budget still counts; the rule is only for body-reset-own");
+});
+
 test("the stalled-offer figure needs a bound wire receipt and one offer per warm and counted connection", () => {
   const name = "stalled-offer-own";
   for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {

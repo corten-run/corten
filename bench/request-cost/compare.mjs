@@ -579,6 +579,17 @@ export function compare(base, head, { description = "", names = { base: "base", 
     };
     if (single) return [label, h ? whole(h.median) : "none", runs(h)];
     if (!b || !h) return [label, b ? whole(b.median) : "none", h ? whole(h.median) : "none", "", "", runs(b), runs(h), waived ? "not compared" : "no figure"];
+    if (cases[name]?.bodyReset) {
+      const wide = SIDES.flatMap((side) => {
+        const counts = (side === "base" ? b : h).counts;
+        const span = Math.max(...counts) - Math.min(...counts);
+        return over(b.median, b.median + span) ? [`${side}'s span ${whole(span)}`] : [];
+      });
+      if (wide.length) {
+        against.push(`${label} is inconclusive: ${wide.join(" and ")} ${wide.length === 1 ? "exceeds" : "exceed"} the budget of ${whole(Math.floor(b.median / 200))} (+0.5%)`);
+        return [label, whole(b.median), whole(h.median), "", "", runs(b), runs(h), "inconclusive: within-build spread"];
+      }
+    }
     const high = over(b.median, h.median);
     // The budget in instructions is the most a case may rise by: 0.5% of base's, rounded down.
     if (high) against.push(`${label} runs ${whole(h.median - b.median)} more instructions ${perConnection(name) ? "per connection" : "a request"} than base's ${whole(b.median)}, over the budget of ${whole(Math.floor(b.median / 200))} (+0.5%)`);
