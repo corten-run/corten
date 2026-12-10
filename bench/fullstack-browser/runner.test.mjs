@@ -229,6 +229,30 @@ test("a cancellation queued during capture export is recorded before summary pub
   assert.equal(saved.qualificationPassed, false);
 });
 
+test("a cancellation delivered while the final summary is written is recorded before publication", async (t) => {
+  const records = await import("./cell-records.mjs"), nativeSource = await import("./native-source.mjs");
+  t.mock.module("./native-source.mjs", { exports: { ...nativeSource, captureSource: () => { throw new Error("Synthetic early run failure"); } } });
+  let delivered = false;
+  // A real signal sent during the synchronous final write is handled only after it returns.
+  const signalDuringFinalWrite = (summary) => {
+    if (summary.finishedAt && !delivered) process.nextTick(() => { delivered = true; process.emit("SIGTERM"); });
+  };
+  t.mock.module("./cell-records.mjs", { exports: { ...records,
+    saveSummary(folder, summary) { signalDuringFinalWrite(summary); return records.saveSummary(folder, summary); },
+    stageSummary(folder, summary) { signalDuringFinalWrite(summary); return records.stageSummary(folder, summary); } } });
+  const runner = await import("./run.mjs?final-write-cancellation-test");
+  t.mock.method(runner.OwnedDocker.prototype, "cleanup", async () => []);
+  using folder = mkdtempDisposableSync(join(tmpdir(), "browser-final-write-cancel-"));
+  const out = join(folder.path, "w1");
+  const summary = await runner.run(["w1", "--out", out, "--build"]);
+  assert.ok(delivered, "the signal was delivered during the final write");
+  assert.deepEqual(summary.failures, ["Synthetic early run failure", "Browser run interrupted"]);
+  const saved = JSON.parse(readFileSync(join(out, "summary.json"), "utf8"));
+  assert.deepEqual(saved.failures, summary.failures);
+  assert.equal(saved.qualificationPassed, false);
+  assert.equal(readdirSync(out).includes("summary.json.tmp"), false);
+});
+
 test("native host tool identities require complete canonical lock proof", () => {
   const tools = { node: "a".repeat(64), browser: "b".repeat(64), lockSha256: "c".repeat(64), benchLockSha256: "e".repeat(64) };
   const { benchLockSha256, ...handoff } = tools;

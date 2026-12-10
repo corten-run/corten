@@ -14,7 +14,7 @@ import { runJourney } from "./journey.mjs";
 import { nativeBuildArgs } from "./build.mjs";
 import { exportBrowserCaptures } from "./capture.mjs";
 import { cleanupObserved } from "./document-navigation.mjs";
-import { recordSchema, retainCell, saveSummary } from "./cell-records.mjs";
+import { recordSchema, retainCell, saveSummary, stageSummary } from "./cell-records.mjs";
 import { bindingArtifactFromImage } from "./binding-image.mjs";
 import { EvidenceStore } from "./native-evidence.mjs";
 import { captureSource, captureBuildContext, captureTools } from "./native-source.mjs";
@@ -618,14 +618,21 @@ export async function run(args) {
         const monotonicEndedAt = options.isolated ? evidenceEpochMs() : undefined;
         native.execution = ledger.finish({ endedAt: executionTime(options.isolated), monotonicEndedAt }); native.manifest = store.seal();
       } catch (error) { summary.failures.push(`Native evidence seal: ${error.message}`); summary.qualificationPassed = false; }
-      // Export and sealing are synchronous. Let the loop poll for signals
-      // and supervisor IPC even if this continuation started in the poll phase.
-      await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
-      if (interrupted) {
-        summary.failures.push("Browser run interrupted");
-        summary.qualificationPassed = false;
-      }
-      summary.finishedAt = new Date(executionTime(options.isolated)).toISOString(); save();
+      // Export, sealing and the summary write are synchronous. Let the loop poll
+      // for signals and supervisor IPC even if this continuation started in the poll phase.
+      const settle = () => new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+      const recordInterrupt = () => {
+        if (!interrupted || summary.failures.includes("Browser run interrupted")) return false;
+        summary.failures.push("Browser run interrupted"); summary.qualificationPassed = false; return true;
+      };
+      await settle(); recordInterrupt();
+      summary.finishedAt = new Date(executionTime(options.isolated)).toISOString();
+      // Stage the complete bytes, then check once more for a cancellation that
+      // arrived while they were written. The rename below is the publication point.
+      let publish = stageSummary(folder, summary);
+      await settle();
+      if (recordInterrupt()) publish = stageSummary(folder, summary);
+      publish();
     } finally {
       process.off("SIGINT", interrupt); process.off("SIGTERM", interrupt);
     }
