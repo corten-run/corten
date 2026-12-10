@@ -1180,8 +1180,8 @@ function parityEntries(app) {
     if (!run) return [];
     const command = run.replaceAll("${{ matrix.app }}", app);
     const entries = directory
-      ? [...command.matchAll(/^[ \t]*node[ \t]+([^\r\n]*)/gm)].flatMap(([, args]) =>
-        [...args.matchAll(/(?:^|\s)([\w./-]+\.mjs)(?=\s|$)/g)]
+      ? [...command.matchAll(/^[ \t]*(?:node[ \t]+([^\r\n]*)|npm exec --call 'node[ \t]+([^'\r\n]*)'[ \t]*$)/gm)]
+        .flatMap(([, direct, throughNpm]) => [...(direct ?? throughNpm).matchAll(/(?:^|\s)([\w./-]+\.mjs)(?=\s|$)/g)]
           .map(([, path]) => posix.join(directory.replaceAll("${{ matrix.app }}", app), path)))
       : [...command.matchAll(/(?:^|\s)(bench\/[^\s]+\.mjs)(?=\s|$)/g)].map(([, path]) => path);
     if (!entries.length || !condition) return entries;
@@ -1196,12 +1196,15 @@ function parityEntries(app) {
 }
 
 test("every local module used by Catalog parity selects each consuming matrix app", async () => {
-  assert.ok(parityEntries("nextjs").includes("bench/fullstack/apps/nextjs/production.test.mjs"),
+  const nextApp = "bench/fullstack/apps/nextjs/";
+  assert.ok(parityEntries("nextjs").includes(nextApp + "production.test.mjs"),
     "trace the app-relative test that imports the Browser DOM verifier");
   const missing = [];
   for (const app of allApps) {
     const entries = parityEntries(app);
     assert.ok(entries.length > 0, "no parity entries for " + app);
+    // The Next.js test executes these as child entry points rather than importing them.
+    if (app === "nextjs") entries.push(nextApp + "server.mjs", nextApp + "production-fixture-upstream.mjs");
     for (const input of await localImports(entries)) {
       if (!selectScope(allApps, [input]).apps.includes(app)) missing.push(`${app}: ${input}`);
     }
