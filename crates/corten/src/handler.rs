@@ -284,6 +284,11 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
         None
     }
 
+    /// Called only for a startup-proved JSON route with URL-only arguments.
+    fn read(self, req: Request, state: S, _: crate::app::JsonFields) -> impl Future<Output = Response> + Send + 'static {
+        self.call(req, state)
+    }
+
     /// The answer to `req`.
     fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static;
 }
@@ -298,6 +303,11 @@ where
     const DISCARDS_BARE_REQUEST: bool = true;
     const URL_ONLY: bool = true;
 
+    #[allow(clippy::manual_async_fn)]
+    fn read(self, _: Request, _: S, fields: crate::app::JsonFields) -> impl Future<Output = Response> + Send + 'static {
+        async move { self().await.__json_read(fields) }
+    }
+
     // Not an `async fn`: it would hold the request and the state in the future for nothing.
     #[allow(clippy::manual_async_fn)]
     #[inline]
@@ -307,6 +317,23 @@ where
 }
 
 macro_rules! handlers {
+    (@read $handler:ident, $req:ident, $state:ident, [$($ty:ident),*], $last:ident, $finish:ident($($arg:ident)?)) => {{
+        let (mut parts, body) = $req.into_parts();
+        async move {
+            $(
+                let $ty = match $ty::from_request_parts(&mut parts, &$state).await {
+                    Ok(value) => value,
+                    Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+                };
+            )*
+            let req = Request::from_parts(parts, body);
+            let $last = match $last::from_request(req, &$state).await {
+                Ok(value) => value,
+                Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+            };
+            $handler($($ty,)* $last,).await.$finish($($arg)?)
+        }
+    }};
     ([$($ty:ident),*], $last:ident) => {
         #[allow(non_snake_case, unused_mut)]
         impl<F, Fut, S, Res, M, $($ty,)* $last> Handler<(M, $($ty,)* $last,), S> for F
@@ -322,21 +349,11 @@ macro_rules! handlers {
             const URL_ONLY: bool = $($ty::URL_ONLY.0 &&)* $last::URL_ONLY.0;
 
             fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
-                let (mut parts, body) = req.into_parts();
-                async move {
-                    $(
-                        let $ty = match $ty::from_request_parts(&mut parts, &state).await {
-                            Ok(value) => value,
-                            Err(rejection) => return crate::cache::unshared(rejection.into_response()),
-                        };
-                    )*
-                    let req = Request::from_parts(parts, body);
-                    let $last = match $last::from_request(req, &state).await {
-                        Ok(value) => value,
-                        Err(rejection) => return crate::cache::unshared(rejection.into_response()),
-                    };
-                    self($($ty,)* $last,).await.into_response()
-                }
+                handlers!(@read self, req, state, [$($ty),*], $last, into_response())
+            }
+
+            fn read(self, req: Request, state: S, fields: crate::app::JsonFields) -> impl Future<Output = Response> + Send + 'static {
+                handlers!(@read self, req, state, [$($ty),*], $last, __json_read(fields))
             }
         }
     };

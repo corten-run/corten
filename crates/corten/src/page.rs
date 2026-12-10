@@ -4157,7 +4157,7 @@ async fn errors_rendered<S: crate::app::Steps>(
         });
         return answer.await;
     }
-    let dispatch = |pending| within(move || next.run(Inbound::take(pending)), deadline);
+    let dispatch = |pending| within_deadline(pending, next, deadline);
     if json {
         let shape = api.and_then(|mount| mount.errors.as_ref());
         return crate::api::json_failure(run(pending, dispatch, deadline, Some(signal)).await, shared.dev, shape).await;
@@ -4544,23 +4544,37 @@ fn deadline_failure(
 /// connection keeps one ([`crate::deadline`]). With a deadline, each poll starts with no wait for
 /// the body marked, so the mark read when the timer fires is that poll's; without one the dispatch
 /// is polled as it is.
+macro_rules! until_deadline {
+    ($dispatch:expr, $deadline:expr) => {{
+        use std::{pin::pin, task::Poll};
+        let mut fut = pin!($dispatch);
+        let mut timer = pin!(crate::deadline::Timer::Unset);
+        std::future::poll_fn(|cx| {
+            let Some(limit) = $deadline else { return fut.as_mut().poll(cx).map(Ok) };
+            // The mark at timeout belongs to this poll. A ready answer never registers a timer.
+            crate::extract::forget_wait();
+            if let Poll::Ready(out) = fut.as_mut().poll(cx) {
+                return Poll::Ready(Ok(out));
+            }
+            waited_until(timer.as_mut(), limit, cx)
+        })
+        .await
+    }};
+}
+
+async fn within_deadline<S: crate::app::Steps>(
+    pending: Inbound<'_>,
+    next: Next<'_, S>,
+    deadline: Option<std::time::Duration>,
+) -> Result<Response, Late> {
+    until_deadline!(next.run(pending.take()), deadline)
+}
+
 pub(crate) async fn within<F: Future<Output = Response>>(
     dispatch: impl FnOnce() -> F,
     deadline: Option<std::time::Duration>,
 ) -> Result<Response, Late> {
-    use std::{pin::pin, task::Poll};
-    let mut fut = pin!(dispatch());
-    let mut timer = pin!(crate::deadline::Timer::Unset);
-    std::future::poll_fn(|cx| {
-        let Some(limit) = deadline else { return fut.as_mut().poll(cx).map(Ok) };
-        // The mark at timeout belongs to this poll. A ready answer never registers a timer.
-        crate::extract::forget_wait();
-        if let Poll::Ready(out) = fut.as_mut().poll(cx) {
-            return Poll::Ready(Ok(out));
-        }
-        waited_until(timer.as_mut(), limit, cx)
-    })
-    .await
+    until_deadline!(dispatch(), deadline)
 }
 
 /// The deadline expired, and what the future's last poll waited for of the request body

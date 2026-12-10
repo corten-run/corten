@@ -121,8 +121,9 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
         let bound = Arc::new((self, plan.clone()));
         Some(Arc::new(Planned(move |req| {
             let bound = bound.clone();
-            Box::pin(async move { bound.1.run(req, |req| bound.0.handler.clone().call(req, bound.0.state.clone())).await })
-                as Answering
+            Box::pin(async move {
+                bound.1.run(req, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
+            }) as Answering
         })))
     }
 

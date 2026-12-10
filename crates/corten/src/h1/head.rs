@@ -632,6 +632,7 @@ pub(crate) struct Output<'a> {
 pub(crate) type Written = Result<(Coding, bool), Unsendable>;
 
 impl Output<'_> {
+    #[inline(always)]
     pub(crate) fn ordinary(self, known: Known) -> Written {
         write(self.out, self.parts.status, self.parts.version, &mut self.parts.headers, known, self.asked)
     }

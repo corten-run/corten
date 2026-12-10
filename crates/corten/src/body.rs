@@ -124,6 +124,7 @@ impl Piece for Whole<false, crate::app::JsonFields> {
 
 impl Body {
     /// Dispatch the writer with the body's existing vtable; ordinary answers never look for a plan.
+    #[inline(always)]
     pub(crate) fn write_head(&self, out: crate::h1::head::Output<'_>) -> crate::h1::head::Written {
         match &self.0 {
             Some(piece) => piece.write_head(out),

@@ -3158,7 +3158,8 @@ struct At<S> {
 /// A scope with no response reader after its JSON handler. Only the private native service
 /// selects this plan. The public router (including any outer service) takes the ordinary path.
 #[derive(Clone)]
-pub(crate) struct JsonFields(Arc<[u8]>);
+#[doc(hidden)]
+pub struct JsonFields(Arc<[u8]>);
 
 impl JsonFields {
     fn new(lines: &crate::security::Lines) -> Option<Self> {
@@ -3242,24 +3243,33 @@ impl JsonRead {
             && self.host.asked(req) == crate::security::Asked::Here
     }
 
-    pub(crate) async fn run<F: Future<Output = Response>>(&self, req: Request, handler: impl FnOnce(Request) -> F) -> Response {
+    pub(crate) async fn run<F: Future<Output = Response>>(
+        &self,
+        mut req: Request,
+        handler: impl FnOnce(Request, JsonFields) -> F,
+    ) -> Response {
         let deadline = self.scope.deadline;
         if self.bounds {
             crate::client::answering(deadline);
         }
         // No reader gets a signal and the answer cannot stream; nobody can observe one.
         // The same deadline still polls the handler, which is dropped on cancellation.
+        // A URL-only reader needs none of the admitted fields. Give their storage back to the
+        // connection in the reply instead of allocating and later clearing another map.
+        let mut headers = std::mem::take(req.headers_mut());
+        headers.clear();
         let mut held = Some(req);
-        let mut res =
-            page::run(Inbound(&mut held), |req| page::within(move || handler(req.take()), deadline), deadline, None).await;
+        let mut res = page::run(
+            Inbound(&mut held),
+            |req| page::within(move || handler(req.take(), self.fields.clone()), deadline),
+            deadline,
+            None,
+        )
+        .await;
         if res.status() != http::StatusCode::OK {
             return (self.failure)(res).await;
         }
-        // Json<T> contributed only its type. The block includes it, the scope lines and Vary;
-        // the HEAD fix and the writer still own length, connection handling and Date.
-        res.headers_mut().clear();
-        let bytes = res.body_mut().take_request_bytes().expect("buffered Json returned its bytes");
-        *res.body_mut() = crate::http::Body::planned_json(bytes, self.fields.clone());
+        *res.headers_mut() = headers;
         res
     }
 }

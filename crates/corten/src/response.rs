@@ -127,6 +127,15 @@ pub trait IntoResponse {
 
     /// The response.
     fn into_response(self) -> Response;
+
+    /// Only the native buffered JSON method binds fixed fields to its answer.
+    #[doc(hidden)]
+    fn __json_read(self, _: crate::app::JsonFields) -> Response
+    where
+        Self: Sized,
+    {
+        self.into_response()
+    }
 }
 
 /// A part of a response set on one another value makes, in a tuple before it: headers

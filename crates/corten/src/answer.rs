@@ -2907,6 +2907,11 @@ where
     }
 
     #[inline]
+    fn read(self, req: Request, state: S, fields: crate::app::JsonFields) -> impl Future<Output = Response> + Send + 'static {
+        Made::<_, O>::new(self.handler.read(req, state, fields))
+    }
+
+    #[inline]
     fn call(self, mut req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
         // A whole document's layout reads (`crate::LayoutRead`) start as its page route is called,
         // after the middleware, beside the handler's own reads.
