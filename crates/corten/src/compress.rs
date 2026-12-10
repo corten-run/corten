@@ -257,23 +257,21 @@ mod small_brotli {
         }
     }
 
-    fn encoder<'a>(
+    fn allocator<'a>(
         literals: &'a mut Buffer<u8>,
         table: &'a mut Buffer<i32>,
         commands: &'a mut Buffer<u32>,
-    ) -> Encoder<impl BrotliAlloc + 'a> {
+    ) -> impl BrotliAlloc + 'a {
         let heap = StandardAlloc::default();
-        let alloc = CombiningAllocator::new(
+        CombiningAllocator::new(
             literals, heap, table, commands, heap, heap, heap, heap, heap, heap, heap, heap, heap, heap, heap, heap, heap, heap,
-        );
-        let mut encoder = Encoder(BrotliEncoderStateStruct::new(alloc));
-        encoder.0.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_QUALITY, BROTLI_LEVEL);
-        encoder.0.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_LGWIN, 22);
-        encoder
+        )
     }
 
     impl<A: BrotliAlloc> Encoder<A> {
         fn finish(&mut self, data: &[u8], block: &mut [u8]) -> Option<usize> {
+            self.0.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_QUALITY, BROTLI_LEVEL);
+            self.0.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_LGWIN, 22);
             // The entire input and enough output for its worst case are present. Finish this
             // block directly instead of feeding a writer and asking it to close in a second call.
             let (mut remaining, mut room, mut written) = (data.len(), block.len(), 0);
@@ -311,9 +309,11 @@ mod small_brotli {
             // is, so no byte of an earlier answer can reach this one whatever the encoder reads.
             let block = &mut s.output[..len];
             block.fill(0);
-            let mut encoder = encoder(&mut s.literals, &mut s.table, &mut s.commands);
-            let written = encoder.finish(data, block);
-            drop(encoder);
+            let written = {
+                let alloc = allocator(&mut s.literals, &mut s.table, &mut s.commands);
+                let mut encoder = Encoder(BrotliEncoderStateStruct::new(alloc));
+                encoder.finish(data, block)
+            };
             written.map(|n| block[..n].to_vec())
         })
     }
@@ -385,7 +385,8 @@ mod small_brotli {
             let mut block = [0; 2 * 4096 + 503];
             let mut checked_out = None;
             let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut encoder = encoder(&mut s.literals, &mut s.table, &mut s.commands);
+                let alloc = allocator(&mut s.literals, &mut s.table, &mut s.commands);
+                let mut encoder = Encoder(BrotliEncoderStateStruct::new(alloc));
                 assert!(encoder.finish(&data, &mut block).is_some());
                 let table = encoder.0.large_table_.slice();
                 assert!(!table.is_empty());
