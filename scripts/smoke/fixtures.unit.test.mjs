@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { gateInitialLoad, retrying } from "../steady.mjs";
 import { openWatchlist } from "./fixtures.mjs";
-import { withSmokeBrowser } from "./helpers.mjs";
+import { watchRoute, withSmokeBrowser } from "./helpers.mjs";
 
 function fixture(page, close) {
   return {
@@ -218,6 +218,46 @@ for (const alsoFailRemoval of [false, true]) test(`A failed Chromium route callb
   assert.match(log.mock.calls[0].arguments[0], /FAIL .*a navigation Chromium aborted.*route abort rejected/);
   assert.deepEqual(diagnostics.mock.calls.map(({ arguments: args }) => args),
     alsoFailRemoval ? [["smoke cleanup:", removeError]] : []);
+});
+
+test("Route cleanup retains a response failure when removal and drain both fail", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const responseError = new Error("fixture response rejected");
+  const removalError = new Error("fixture removal rejected");
+  const diagnostics = t.mock.method(console, "error", () => {});
+  const stalled = Promise.withResolvers();
+  const blockedRoute = {};
+  let handle;
+  const fixture = watchRoute({
+    async route(_match, callback) { handle = callback; },
+    async unroute(_match, callback) { assert.equal(callback, handle); throw removalError; },
+  }, "probe", "**/probe", async (route) => {
+    if (route === blockedRoute) return stalled.promise;
+    throw responseError;
+  });
+  await fixture.install();
+  await handle({ async abort() {} });
+  const blocked = handle(blockedRoute);
+  let settled = false;
+  const removed = assert.rejects(fixture.remove(), (error) => error === responseError)
+    .finally(() => { settled = true; });
+  void removed.catch(() => {});
+  try {
+    await nextTurn();
+    t.mock.timers.tick(9_999);
+    await nextTurn();
+    assert.equal(settled, false, "drain still waits for the active callback");
+    t.mock.timers.tick(1);
+    await removed;
+    const calls = diagnostics.mock.calls;
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0].arguments, ["smoke cleanup:", removalError]);
+    assert.equal(calls[1].arguments[0], "smoke cleanup:");
+    assert.match(calls[1].arguments[1].message, /^probe: drain route callbacks timed out after 10000 ms$/);
+  } finally {
+    stalled.resolve();
+    await blocked;
+  }
 });
 
 test("Patch-order observations are reported even when removal of their route fails", async (t) => {

@@ -151,20 +151,24 @@ export function watchRoute(page, name, match, respond) {
   return {
     install: () => driverStep(`${name}: install route`, page.route(match, handler)),
     remove: async () => {
-      /** @type {{ error: unknown } | undefined} */
-      let removal;
+      /** @type {unknown[]} */
+      const errors = [];
       try {
         await driverStep(`${name}: remove route`, page.unroute(match, handler));
       } catch (error) {
-        removal = { error };
+        errors.push(error);
       }
-      // Stop new dispatch before draining, but prefer the response failure to a removal failure.
-      await withCleanup(async () => {
+      try {
         await driverStep(`${name}: drain route callbacks`, Promise.all(active), 10_000);
-        if (failure) throw failure.error;
-      }, async () => {
-        if (removal) throw removal.error;
-      });
+      } catch (error) {
+        errors.push(error);
+      }
+      // Check even if the drain timed out on a different callback.
+      if (failure) errors.unshift(failure.error);
+      if (errors.length) {
+        for (const secondary of errors.slice(1)) console.error("smoke cleanup:", secondary);
+        throw errors[0];
+      }
     },
   };
 }
