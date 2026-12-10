@@ -188,6 +188,8 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
               if (mode === "rebuild-client-timeout") return { ...ok("#1 [1/1] RUN partial\\n"),
                 error: Object.assign(new Error("fixture Buildx client deadline"), { code: "ETIMEDOUT" }) };
               if (mode === "rebuild-client-signal") return { ...ok(), status: null, signal: "SIGKILL" };
+              if (mode === "rebuild-client-wrapper-255") return { ...ok(), status: 255, signal: null };
+              if (mode === "rebuild-client-wrapper-143") return { ...ok(), status: 143, signal: null };
               if (mode === "rebuild-context-switched") { currentEndpoint = otherEndpoint; return refuse(); }
               if (mode === "rebuild-daemon-replaced") { replaced = true; return refuse(); }
               if (mode === "rebuild-later-failure" && builds < 3) return ok("#1 [1/1] RUN fixture\\n");
@@ -441,9 +443,10 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
       ["rebuild-restarted", 0, 1, 1, 1], ["rebuild-counter-regressed", 0, 1, 1, 1],
       ["rebuild-uncertain", 4, 1, 1, 0], ["rebuild-unacknowledged", 4, 1, 0, 0],
       ["rebuild-client-timeout", 4, 1, 0, 0], ["rebuild-client-signal", 4, 1, 0, 0],
+      ["rebuild-client-wrapper-255", 4, 1, 0, 0], ["rebuild-client-wrapper-143", 4, 1, 0, 0],
     ])) {
       const rebuild = run("fastapi", "0-3", root, false, round);
-      assert.equal(rebuild.status, expected, rebuild.stderr);
+      assert.equal(rebuild.status, expected, `${round}: ${rebuild.stderr}`);
       const calls = readFileSync(trace, "utf8");
       assert.doesNotMatch(calls, /^other daemon /m);
       const owned = [...calls.matchAll(/^create (bb-dr-[a-f0-9-]+) ([a-f0-9]{64})$/gm)];

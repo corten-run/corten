@@ -2018,6 +2018,8 @@ three runs:
     A failed Docker rebuild with confirmed
     builder removal leaves the saved app build intact. If builder creation, build command
     completion, or removal is unconfirmed, stop the round and leave its diagnostic incomplete.
+    A Docker CLI status that can encode an interrupted Buildx plugin (such as 143 or 255)
+    does not confirm completion even when no process signal reaches the diagnostic.
     Before registering a builder, the diagnostic saves a private note at
     `results/.docker-rebuild-<round>.pending.json` with the app, local Engine identity,
     expected resource names and ownership marker, and exact private Buildx directory.
