@@ -45,7 +45,7 @@ test('host network witness stays on the failed request window and does not echo 
   const page = new FakePage(), epoch = 1_700_000_000_000;
   let elapsed = 0;
   const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
-    hostNetworkEvents: async () => JSON.stringify({ startedAt: epoch - 5000, observedAt: epoch + 31_000,
+    hostNetworkEvents: async () => JSON.stringify({ startedAt: epoch - 5000, publishedAt: epoch + 31_000,
       dropped: 3, overflow: true, interface: 'host-network-canary', events: [
         [epoch - 3000, 'route'], [epoch - 1060, 'link'], [epoch + 25, 'address'], [epoch + 400, 'route'],
         [epoch + 700, 'link'], [epoch + 30_500, 'address'],
@@ -58,7 +58,8 @@ test('host network witness stays on the failed request window and does not echo 
   elapsed = 30_000;
   await assert.rejects(diagnostics.wait(), error => error === page.error);
   assert.deepEqual(JSON.parse(saved[0]).hostNetwork, {
-    history: 'best-effort', fromMs: -1946, untilMs: 554, observedFromMs: -5000, observedThroughMs: 30_000,
+    history: 'best-effort', timestampSource: 'listener-receive', fromMs: -1946, untilMs: 554,
+    listenerStartedMs: -5000, snapshotPublishedMs: 31_000,
     dropped: 3, overflow: true, events: [{ ms: -1060, kind: 'link' }, { ms: 25, kind: 'address' }, { ms: 400, kind: 'route' }],
   });
   assert.doesNotMatch(saved[0], /canary/);
@@ -82,7 +83,7 @@ test('host network witness does not change successful or unrelated readiness che
 test('unavailable or malformed host network input does not mask the original goto failure', async () => {
   const epoch = 1_700_000_000_000;
   for (const text of [undefined, 'x'.repeat(8193), JSON.stringify({
-    startedAt: epoch, observedAt: epoch, dropped: 0, overflow: false, events: [[epoch, 'private-kind-CANARY']],
+    startedAt: epoch, publishedAt: epoch, dropped: 0, overflow: false, events: [[epoch, 'private-kind-CANARY']],
   })]) {
     const page = new FakePage();
     const failure = new Error('page.goto: net::ERR_NETWORK_CHANGED at https://fixture.invalid/CANARY');
@@ -99,13 +100,15 @@ test('fast goto failure can use a later snapshot without extending the failure c
   const failure = new Error('page.goto: net::ERR_NETWORK_CHANGED at https://fixture.invalid');
   const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
     hostNetworkEvents: async () => reads++ === 0
-      ? JSON.stringify({ startedAt: epoch, observedAt: epoch, dropped: 0, overflow: false, events: [] })
-      : JSON.stringify({ startedAt: epoch, observedAt: epoch + 120, dropped: 0, overflow: false,
+      ? JSON.stringify({ startedAt: epoch, publishedAt: epoch, dropped: 0, overflow: false, events: [] })
+      : JSON.stringify({ startedAt: epoch, publishedAt: epoch + 120, dropped: 0, overflow: false,
         events: [[epoch + 20, 'link'], [epoch + 31, 'route']] }) });
   await assert.rejects(diagnostics.goto(() => { elapsed = 30; throw failure; }), error => error === failure);
   assert.equal(reads, 2);
   const { hostNetwork } = JSON.parse(saved[0]);
-  assert.equal(hostNetwork.observedThroughMs, 30);
+  assert.equal(hostNetwork.untilMs, 30);
+  assert.equal(hostNetwork.snapshotPublishedMs, 120);
+  assert.equal(Object.hasOwn(hostNetwork, 'observedThroughMs'), false);
   assert.deepEqual(hostNetwork.events, [{ ms: 20, kind: 'link' }]);
 });
 
@@ -115,15 +118,16 @@ test('a snapshot at the inclusive cutoff can precede a notification in that same
   const failure = new Error('page.goto: net::ERR_NETWORK_CHANGED at https://fixture.invalid');
   const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
     hostNetworkEvents: async () => reads++ === 0
-      ? JSON.stringify({ startedAt: epoch, observedAt: epoch + 30, dropped: 0, overflow: false, events: [] })
-      : JSON.stringify({ startedAt: epoch, observedAt: epoch + 31, dropped: 0, overflow: false,
+      ? JSON.stringify({ startedAt: epoch, publishedAt: epoch + 30, dropped: 0, overflow: false, events: [] })
+      : JSON.stringify({ startedAt: epoch, publishedAt: epoch + 31, dropped: 0, overflow: false,
         events: [[epoch + 30, 'link'], [epoch + 31, 'route']] }) });
   await assert.rejects(diagnostics.goto(() => { elapsed = 30; throw failure; }), error => error === failure);
   assert.equal(reads, 2);
   const { hostNetwork } = JSON.parse(saved[0]);
-  assert.equal(hostNetwork.observedThroughMs, 30);
+  assert.equal(hostNetwork.untilMs, 30);
+  assert.equal(hostNetwork.snapshotPublishedMs, 31);
   assert.deepEqual(hostNetwork.events, [{ ms: 30, kind: 'link' }]);
-  assert.equal(Object.hasOwn(hostNetwork, 'observedAt'), false);
+  assert.equal(Object.hasOwn(hostNetwork, 'publishedAt'), false);
 });
 
 test('a stalled network snapshot retry keeps the last partial receipt', async () => {
@@ -132,7 +136,7 @@ test('a stalled network snapshot retry keeps the last partial receipt', async ()
   const failure = new Error('page.goto: net::ERR_NETWORK_CHANGED at https://fixture.invalid');
   const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
     hostNetworkEvents: async signal => {
-      if (reads++ === 0) return JSON.stringify({ startedAt: epoch, observedAt: epoch + 20,
+      if (reads++ === 0) return JSON.stringify({ startedAt: epoch, publishedAt: epoch + 20,
         dropped: 0, overflow: false, events: [[epoch + 10, 'link']] });
       return new Promise(resolve => signal.addEventListener('abort', () => { cancelled = true; resolve(); }, { once: true }));
     } });
@@ -140,7 +144,7 @@ test('a stalled network snapshot retry keeps the last partial receipt', async ()
   assert.equal(reads, 2);
   assert.equal(cancelled, true);
   const { hostNetwork } = JSON.parse(saved[0]);
-  assert.equal(hostNetwork.observedThroughMs, 20);
+  assert.equal(hostNetwork.snapshotPublishedMs, 20);
   assert.deepEqual(hostNetwork.events, [{ ms: 10, kind: 'link' }]);
 });
 
@@ -151,7 +155,7 @@ test('a full event journal retains the first network-change anchor until reset',
     const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
       hostNetworkEvents: async () => {
         reads++;
-        return JSON.stringify({ startedAt: epoch, observedAt: epoch + 1000, dropped: 0, overflow: false, events: [] });
+        return JSON.stringify({ startedAt: epoch, publishedAt: epoch + 1000, dropped: 0, overflow: false, events: [] });
       } });
     await diagnostics.goto(() => {
       for (let i = 0; i < diagnosticLimits.events; i++) page.emit('console', { type: () => 'info' });

@@ -145,12 +145,14 @@ No URL, page text, console text, container name, image, label or ID is kept.
 
 On hosted Linux, a passive listener in Chromium's network namespace also records link,
 address and route notifications. When a failed request or navigation reports
-`ERR_NETWORK_CHANGED`, the receipt shows only the notification kinds and times around
-that error, the observed window, and any known losses. It keeps no interface names,
-addresses or route destinations. A missing or partial snapshot cannot rule out a
-change, and a matching notification does not establish the cause. Within the existing
-diagnostic deadline, the check can reread a stale snapshot without moving the failure
-cutoff. This evidence never changes the readiness verdict.
+`ERR_NETWORK_CHANGED`, the receipt shows only the notification kinds and listener
+receive times around that error, when the snapshot was published, and any known losses.
+It keeps no interface names, addresses or route destinations. The publication time is
+not proof the listener read every queued notification. A notification read after the
+cutoff is outside the window even if it was already queued. An empty or missing
+snapshot cannot rule out a change, and a matching notification does not establish the
+cause. The check can reread a stale snapshot within the existing diagnostic deadline
+without moving the cutoff. This evidence never changes the readiness verdict.
 
 The Docker events are host-wide: each keeps its type, an allowlisted action, its time and
 whether the container is one of the driver's own. To decide that, the read-only

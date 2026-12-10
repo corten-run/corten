@@ -51,7 +51,7 @@ function projectHostNetwork(text, origin, failed, anchor) {
     || !Number.isFinite(failed) || failed < origin || !Number.isFinite(anchor)) return;
   const raw = JSON.parse(text);
   const at = value => Number.isSafeInteger(value) && value >= 0;
-  if (!at(raw?.startedAt) || !at(raw?.observedAt) || raw.observedAt < raw.startedAt
+  if (!at(raw?.startedAt) || !at(raw?.publishedAt) || raw.publishedAt < raw.startedAt
     || count(raw.dropped) === null || typeof raw.overflow !== 'boolean' || !Array.isArray(raw.events)
     || raw.events.length > 128) return;
   const fromMs = anchor - 2000, untilMs = Math.min(anchor + 500, failed - origin), events = [];
@@ -59,13 +59,13 @@ function projectHostNetwork(text, origin, failed, anchor) {
   for (const event of raw.events) {
     if (!Array.isArray(event) || event.length !== 2) return;
     const [timestamp, kind] = event;
-    if (!at(timestamp) || timestamp < previous || timestamp > raw.observedAt || !hostNetworkKinds.includes(kind)) return;
+    if (!at(timestamp) || timestamp < previous || timestamp > raw.publishedAt || !hostNetworkKinds.includes(kind)) return;
     previous = timestamp;
     const ms = timestamp - origin;
     if (ms >= fromMs && ms <= untilMs) events.push({ ms, kind });
   }
-  return { observedAt: raw.observedAt, receipt: { history: 'best-effort', fromMs, untilMs,
-    observedFromMs: offset(raw.startedAt - origin), observedThroughMs: offset(Math.min(raw.observedAt, failed) - origin),
+  return { publishedAt: raw.publishedAt, receipt: { history: 'best-effort', timestampSource: 'listener-receive', fromMs, untilMs,
+    listenerStartedMs: offset(raw.startedAt - origin), snapshotPublishedMs: offset(raw.publishedAt - origin),
     dropped: raw.dropped, overflow: raw.overflow, events } };
 }
 
@@ -250,11 +250,12 @@ async function hostNetworkContext(read, origin, failed, anchor) {
       while (!signal.aborted) {
         const snapshot = projectHostNetwork(await read(signal), origin, failed, anchor);
         if (signal.aborted || !snapshot) return;
-        if (!best || snapshot.observedAt >= best.observedAt) best = snapshot;
-        // The cutoff is inclusive and a later notification can have the same millisecond.
-        if (best.observedAt - origin > best.receipt.untilMs) return;
-        // The listener publishes asynchronously. Give a recent event a chance to reach
-        // the file without changing the failure cutoff or extending the diagnostic budget.
+        if (!best || snapshot.publishedAt >= best.publishedAt) best = snapshot;
+        // Wait for publication of eligible reads, not proof the socket was drained.
+        // A later read stamped after the inclusive cutoff is outside the receipt,
+        // even if the datagram was already queued when the browser failed.
+        if (best.publishedAt - origin > best.receipt.untilMs) return;
+        // The listener publishes asynchronously; do not widen the window or budget.
         await delay(100, undefined, { signal });
       }
     }, diagnosticLimits.snapshotMs);

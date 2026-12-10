@@ -6,8 +6,11 @@ from pathlib import Path
 import runpy
 import socket
 import struct
+import subprocess
+import sys
+import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 module = runpy.run_path(str(Path(__file__).with_name('ci-compiled-alert-network-events.py')))
@@ -46,6 +49,67 @@ class SanitizedNetworkEvents(unittest.TestCase):
         self.assertEqual(snapshot, {'startedAt': 1000, 'dropped': 1,
                                     'events': [[1010, 'address'], [1011, 'route']]})
         self.assertNotIn('CANARY', json.dumps(snapshot))
+
+    def test_publication_does_not_certify_that_queued_notifications_were_read(self):
+        cutoff = 1100
+        # Both notifications are already queued at the cutoff. Only the first is
+        # read by then, even though the first snapshot is published after it.
+        queued = [message(16), message(24)]
+        stop = threading.Event()
+        source = Mock()
+        def read(_size):
+            data = queued.pop(0)
+            if not queued:
+                stop.set()
+            return data, [], 0, (0, 0)
+        source.recvmsg.side_effect = read
+        snapshots = []
+        watch = module['watch']
+        with patch.dict(watch.__globals__, {
+            'now_ms': Mock(side_effect=[cutoff, cutoff + 1, cutoff + 2, cutoff + 3]),
+            'publish': lambda _path, snapshot: snapshots.append(snapshot),
+        }), patch('time.monotonic', side_effect=[0, 0.2, 0.4]):
+            watch(source, None, record(1000), stop)
+        self.assertEqual(snapshots, [
+            {'startedAt': 1000, 'publishedAt': 1101, 'dropped': 0,
+             'events': [[1100, 'link']], 'overflow': False},
+            {'startedAt': 1000, 'publishedAt': 1103, 'dropped': 0,
+             'events': [[1100, 'link'], [1102, 'route']], 'overflow': False},
+        ])
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires the Linux netlink listener and Node reader')
+    def test_real_wrapper_publishes_a_snapshot_the_node_reader_accepts(self):
+        script = Path(__file__).resolve().with_name('ci-compiled-alert-network-events.py')
+        child = """
+            import assert from 'node:assert/strict';
+            import { EventEmitter } from 'node:events';
+            import { hostNetworkReader, observeHydration } from './bench/fullstack/apps/gin/hydration-diagnostics.mjs';
+            const snapshot = JSON.parse(await hostNetworkReader()());
+            assert.ok(Number.isSafeInteger(snapshot.startedAt));
+            assert.ok(Number.isSafeInteger(snapshot.publishedAt) && snapshot.publishedAt >= snapshot.startedAt);
+            assert.ok(Array.isArray(snapshot.events));
+            assert.equal(typeof snapshot.overflow, 'boolean');
+            const page = new EventEmitter();
+            page.evaluate = async () => undefined;
+            let receipt;
+            const observer = observeHydration(page, {
+                artifactPath: 'unused.json', app: 'gin', source: 'fixture', profile: 'matched',
+                hostNetworkEvents: hostNetworkReader(), log() {},
+                async write(_path, text) { receipt = JSON.parse(text).hostNetwork; },
+            });
+            const original = new Error('page.goto: net::ERR_NETWORK_CHANGED');
+            await assert.rejects(observer.goto(() => { throw original; }), error => error === original);
+            assert.equal(receipt.history, 'best-effort');
+            assert.equal(receipt.timestampSource, 'listener-receive');
+            process.stdout.write(process.env.COMPILED_ALERTS_HOST_NETWORK_LOG);
+            process.exitCode = 17;
+        """
+        env = {**os.environ, module['LOG_ENV']: '/tmp/ignored-inherited-path'}
+        result = subprocess.run([sys.executable, '-B', str(script), 'node', '--input-type=module', '--eval', child],
+                                cwd=script.parents[1], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 17)
+        self.assertRegex(result.stdout, r'^/tmp/corten-alert-net-[a-z0-9_]{8}/network\.json$')
+        self.assertFalse(Path(result.stdout).parent.exists())
 
     def test_unavailable_socket_preserves_child_status_and_ignores_inherited_path(self):
         with patch.dict(os.environ, {module['LOG_ENV']: '/tmp/inherited-CANARY'}), \

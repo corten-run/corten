@@ -78,6 +78,7 @@ def watch(source, path, recorder, stop):
         while not stop.is_set():
             try:
                 data, _, flags, sender = source.recvmsg(64 * 1024)
+                # This is when we read the datagram, not when the kernel sent it.
                 recorder.ingest(data, now_ms(), flags, sender[0])
                 dirty = True
             except TimeoutError:
@@ -88,11 +89,10 @@ def watch(source, path, recorder, stop):
                 overflow = dirty = True
             current = time.monotonic()
             if (dirty and current - last >= 0.1) or current - last >= 1:
-                publish(path, {**recorder.snapshot(), 'observedAt': now_ms(), 'overflow': overflow})
+                publish(path, {**recorder.snapshot(), 'publishedAt': now_ms(), 'overflow': overflow})
                 last, dirty = current, False
     except OSError:
-        # This is diagnostic only. A publication failure can leave the last snapshot behind;
-        # observedAt lets the reader identify how much of its window the witness reached.
+        # This is diagnostic only. A publication failure can leave an older snapshot behind.
         try:
             publish(path, {'unavailable': True})
         except OSError:
@@ -118,7 +118,7 @@ def run(argv):
                 source.bind((0, GROUPS))
                 source.settimeout(0.1)
                 recorder = Recorder(now_ms())
-                publish(path, {**recorder.snapshot(), 'observedAt': recorder.started_at, 'overflow': False})
+                publish(path, {**recorder.snapshot(), 'publishedAt': now_ms(), 'overflow': False})
                 stop = threading.Event()
                 worker = threading.Thread(target=watch, args=(source, path, recorder, stop), daemon=True)
                 worker.start()
