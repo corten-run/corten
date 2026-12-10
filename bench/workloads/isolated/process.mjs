@@ -29,12 +29,13 @@ export function waitForBrowserTeardownSample(identity, target, ready) {
   return () => { if (teardownWaiters.get(identity) === waiter) teardownWaiters.delete(identity); };
 }
 
-export function requestBrowserTeardownSlot(task, container, { stop = false, channel = process } = {}) {
+export function requestBrowserTeardownSlot(task, container, { stop = false, channel = process, deadline = Infinity } = {}) {
   return new Promise((resolve, reject) => {
+    const now = browserMonotonicMs(), cutoff = Math.min(now + 2000, deadline);
+    if (cutoff <= now) { reject(new Error(browserTeardownRefusal)); return; }
     const id = ++teardownSequence;
-    const cutoff = browserMonotonicMs() + 2000;
     const refuse = () => finish();
-    const timer = setTimeout(refuse, 2000);
+    const timer = setTimeout(refuse, cutoff - now);
     function finish(message) {
       clearTimeout(timer); channel.off("message", ack); channel.off("disconnect", refuse);
       const now = browserMonotonicMs();

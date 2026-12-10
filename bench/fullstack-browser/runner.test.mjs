@@ -7,7 +7,9 @@ import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { PassThrough } from "node:stream";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { candidates, emptyCells, parseOptions, publicURL, publicInput, publishPort, transportOf, validateTargets, nativeFailures, alertsFromReadback } from "./contract.mjs";
 import { createBrowserPlan } from "../workloads/browser.mjs";
 import { records } from "../marketplace/fixtures.mjs";
@@ -120,6 +122,112 @@ test("native caller v2 replays actual failed-start cleanup and rejects missing b
 const req = (options = {}) => ({ method: () => "GET", headers: () => ({}), isNavigationRequest: () => false,
   url: () => "http://127.0.0.1/marketplace/en-US/item_2", resourceType: () => "fetch", postData: () => "", ...options });
 const plan = createBrowserPlan({ records: records() });
+
+test("saved isolated replay retains the v2 host subject when monotonic windows are paired", async (t) => {
+  const { EvidenceStore } = await import("./native-evidence.mjs");
+  const { exportBrowserCaptures } = await import("./capture.mjs");
+  const { schema, settings, retainedFamilies, browserCpus } = await import("./contract.mjs");
+  const nativeSource = await import("./native-source.mjs");
+  const isolatedContract = await import("../workloads/isolated/contract.mjs");
+  const commit = "a".repeat(40), task = "browser-abcdef", fixture = records();
+  const files = ["package-lock.json", "bench/package-lock.json"].map((path) => ({ path, mode: "100644", sha256: sha256(path) }));
+  const binding = { commit, files }, browser = "b".repeat(64);
+  // Stub only source and installed-tool acquisition. The store, execution,
+  // capture files, summary reader and resulting host subject all use real replay.
+  t.mock.module("./native-source.mjs", { exports: { ...nativeSource, replaySource: () => binding,
+    replayTools: () => ({ node: "c".repeat(64), browser, lockSha256: files[0].sha256, benchLockSha256: files[1].sha256 }) } });
+  t.mock.module("../workloads/isolated/contract.mjs", { exports: { ...isolatedContract, captureSources: () => binding } });
+  const { validateSaved } = await import("./verify.mjs?legacy-execution-test");
+  using folder = mkdtempDisposableSync(join(tmpdir(), "browser-legacy-execution-"));
+  const app = "nextjs", profile = plan.cases[0], id = "d".repeat(64), imageId = "sha256:" + "e".repeat(64);
+  const image = { Id: imageId, Created: new Date(0).toISOString(), Architecture: "amd64", Os: "linux",
+    Config: { Entrypoint: ["node"], Cmd: ["server.mjs"], Labels: { "run.corten.browser.commit": commit, "run.corten.browser.dirty": "false" } } };
+  const snapshot = participantSnapshot({ Id: id, Image: imageId, Name: "/synthetic", Mounts: [], RestartCount: 0,
+    Config: { ...image.Config, Env: [`MARKETPLACE_SOURCE=${profile.source}`], Labels: { "agent.owner": "codex", "agent.task": task } },
+    State: { Status: "created", Running: false, Paused: false, Restarting: false, OOMKilled: false,
+      Dead: false, Pid: 0, ExitCode: 0, StartedAt: "", FinishedAt: "" },
+    HostConfig: { NanoCpus: 1e9, CpuQuota: 0, CpuPeriod: 0, CpusetCpus: browserCpus.application,
+      Memory: 2 ** 30, MemorySwap: 2 ** 31, ShmSize: 64 * 2 ** 20, PidsLimit: null, NetworkMode: "bridge" } }, image);
+  const actor = { role: "application", app, case: profile.key };
+  for (const mode of ["v2", "v3", "unpaired"]) {
+    const out = join(folder.path, mode); mkdirSync(out);
+    const store = new EvidenceStore(out), targets = { nextjs: { image: "cb-marketplace-nextjs", readback: { path: "/api/alerts" } } };
+    const inputs = files.map(({ path, sha256: canonicalSha256 }) => ({ path, canonicalSha256, body: store.blob(path) }));
+    const ledger = new ExecutionLedger(store, { task, commit, startedAt: 10, monotonicStartedAt: mode === "unpaired" ? undefined : 100,
+      removalModes: mode === "v3" });
+    ledger.append({ event: "created", kind: "image", id: imageId, owned: false, at: 11 });
+    ledger.append({ event: "command", operation: "create", ...actor, id, code: 0, at: 12 });
+    ledger.append({ event: "participant", phase: "created", ...actor, snapshot, at: 13 });
+    ledger.append({ event: "command", operation: "start", ...actor, id, code: 1, at: 14 });
+    ledger.append({ event: "participant", phase: "terminal", ...actor, snapshot, at: 15 });
+    ledger.append({ event: "remove", kind: "container", id, code: 0, at: 16, ...(mode === "v3" && { mode: "stopped" }) });
+    ledger.append({ event: "inventory", kind: "container", scope: "all", ids: [], code: 0, at: 17 });
+    for (const kind of ["container", "network", "image", "volume"])
+      ledger.append({ event: "inventory", kind, scope: "owned", ids: [], code: 0, at: 19 });
+    const native = { schema: "native-browser-run/v2", source: store.record("source", binding), sourceBinding: store.record("source-binding", binding),
+      inputsBefore: store.record("inputs-before", inputs), inputsAfter: store.record("inputs-after", inputs),
+      toolsBefore: store.record("tools-before", {}), toolsAfter: store.record("tools-after", {}),
+      targets: store.record("targets", targets), execution: ledger.finish({ endedAt: 20, monotonicEndedAt: 200 }), contexts: [],
+      browserTerminal: { closeStartedAt: 110, disconnectedAt: 120, closeCompletedAt: 130, connectedAfter: false, contextsBefore: [] },
+      manifest: store.seal() };
+    const summary = { schema, group: "fullstack-browser", task, effectivePlan: plan, settings,
+      startedAt: new Date(10).toISOString(), finishedAt: new Date(20).toISOString(),
+      code: { commit, dirty: false, status: "", runnerDiffSha256: sha256(""),
+        runnerFiles: Object.fromEntries(readdirSync(new URL(".", import.meta.url)).filter((p) => p.endsWith(".mjs"))
+          .map((p) => [p, sha256(readFileSync(new URL(p, import.meta.url)))])) },
+      host: { hostname: "unit", platform: process.platform, release: "unit", node: process.version },
+      browser: { engine: "chromium", version: "unit", playwright: "unit", executable: "chromium", executableSha256: browser, launch: { headless: true } },
+      fixtureSha256: sha256(JSON.stringify(fixture)), targetsSha256: sha256(JSON.stringify(targets)),
+      options: parseOptions(["w1", "--out", out, "--targets", "targets.json", "--apps", app, "--cases", profile.key, "--isolated"]),
+      cells: emptyCells(plan), images: { [app]: { ...imageEvidence(image, commit), sourceTreeSha256: sha256("synthetic app source") } },
+      builds: {}, failures: [], cleanupFailures: [], limits: [],
+      retainedFamilies: retainedFamilies.map((family) => ({ ...family, outcome: "not-run", reason: "Retained; not replaced by native browser diagnostics" })),
+      complete: true, qualificationPassed: false, readyForLoad: false, native,
+      strictCaptureExport: { manifest: "captures/manifest.json", functionalPassed: false, readyForLoad: false } };
+    Object.assign(summary.cells[app][0], { outcome: "failed", reason: "Synthetic failed start", qualificationPassed: false });
+    const { captures, manifest } = exportBrowserCaptures(summary, fixture);
+    mkdirSync(join(out, "captures"));
+    for (const [app, capture] of Object.entries(captures)) writeFileSync(join(out, "captures", app + ".json"), JSON.stringify(capture, null, 2) + "\n");
+    writeFileSync(join(out, "captures", "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+    writeFileSync(join(out, "marketplace.json"), JSON.stringify(fixture));
+    writeFileSync(join(out, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
+    const result = await validateSaved({ folder: out, round: "w1", commit });
+    if (mode === "unpaired") {
+      assert.deepEqual(result.invalid, ["Missing monotonic Browser windows for isolated execution"]);
+      assert.equal(result.hostSubject, null);
+    } else {
+      assert.deepEqual(result.invalid, [], mode);
+      assert.equal(result.cleanupComplete, true);
+      assert.equal(result.selectedComplete, true);
+      assert.equal(result.hostSubject?.schema, `native-browser-host-subject/${mode}`);
+      assert.equal(result.hostSubject.subjectSha256, native.execution.sha256);
+      assert.equal(result.hostSubject.participants[0]?.id, id);
+      assert.deepEqual(result.hostSubject.participants[0].removal, mode === "v3" ? { mode: "stopped", at: 16 } : undefined);
+      assert.equal(result.qualificationPassed, false);
+    }
+  }
+});
+
+test("a cancellation queued during capture export is recorded before summary publication", async (t) => {
+  const capture = await import("./capture.mjs"), nativeSource = await import("./native-source.mjs");
+  t.mock.module("./native-source.mjs", { exports: { ...nativeSource, captureSource: () => { throw new Error("Synthetic early run failure"); } } });
+  let delivered = false;
+  t.mock.module("./capture.mjs", { exports: { ...capture, exportBrowserCaptures(...args) {
+    process.nextTick(() => { delivered = true; process.emit("SIGTERM"); });
+    return capture.exportBrowserCaptures(...args);
+  } } });
+  const runner = await import("./run.mjs?queued-export-cancellation-test");
+  t.mock.method(runner.OwnedDocker.prototype, "cleanup", async () => []);
+  using folder = mkdtempDisposableSync(join(tmpdir(), "browser-export-cancel-"));
+  const out = join(folder.path, "w1");
+  const summary = await runner.run(["w1", "--out", out, "--build"]);
+  assert.ok(summary.strictCaptureExport, "the synchronous export completed");
+  assert.ok(delivered, "queued cancellation must be delivered before publishing");
+  assert.deepEqual(summary.failures, ["Synthetic early run failure", "Browser run interrupted"]);
+  const saved = JSON.parse(readFileSync(join(out, "summary.json"), "utf8"));
+  assert.deepEqual(saved.failures, summary.failures);
+  assert.equal(saved.qualificationPassed, false);
+});
 
 test("native host tool identities require complete canonical lock proof", () => {
   const tools = { node: "a".repeat(64), browser: "b".repeat(64), lockSha256: "c".repeat(64), benchLockSha256: "e".repeat(64) };

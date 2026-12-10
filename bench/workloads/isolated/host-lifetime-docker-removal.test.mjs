@@ -705,6 +705,48 @@ test("changed state after removal admission aborts isolation before another crea
   assert.deepEqual(calls, Array.from({ length: 3 }, () => ["inspect", id]));
 });
 
+for (const [label, spends, observerMs, passed] of [
+  ["before cutoff", [0, 14000, 14000], 1000, true],
+  ["two stopped-state inspections exceed cutoff", [0, 16000, 16000], 1, false],
+  ["observation reaches cutoff", [0, 29000], 1000, false],
+  ["initial inspect and stop slot exceed cutoff", [29500, 500], 0, false],
+])
+test(`ordinary teardown uses one deadline: ${label}`, linux, async (t) => {
+  const { gate } = anchor(t), owned = new OwnedDocker(removalTask, null, true, gate);
+  owned.containers.add(id);
+  let clock = 1000, inspect = 0;
+  const sent = [], running = spends[0] !== 0;
+  t.mock.method(process.hrtime, "bigint", () => BigInt(clock) * 1000000n);
+  process.connected = true;
+  process.send = ({ id, stop }) => {
+    assert.equal(stop, running);
+    clock += observerMs;
+    process.emit("message", { type: "browser-teardown-slot-ack", id, ok: true, ...(stop && { deadline: clock + 700 }) });
+  };
+  t.after(() => { delete process.connected; delete process.send; });
+  fakeDocker(t, (args) => {
+    sent.push([args[0], clock - 1000]);
+    if (args[0] === "inspect") {
+      clock += spends[inspect++] ?? 0;
+      return [JSON.stringify([running ? { ...removalInfo, State: { ...removalInfo.State, Status: "running", Running: true, Pid: 5000 } } : removalInfo])];
+    }
+    // Nothing is sent to a daemon; fail closed even on the old runner.
+    if (args[0] === "stop") return ["", 1];
+    assert.deepEqual(args, ["rm", "-v", id]);
+    return [""];
+  });
+  if (passed) {
+    await owned.remove(id);
+    assert.deepEqual(sent, [["inspect", 0], ["inspect", 0], ["inspect", 15000], ["rm", 29000]]);
+    assert.equal(owned.containers.has(id), false);
+  } else {
+    const result = await owned.remove(id).then(() => null, (error) => error);
+    assert.ok(sent.every(([op]) => op === "inspect"), JSON.stringify(sent));
+    assert.match(result?.message ?? "", /stopped-container (identity unconfirmed|observation unavailable)|teardown not acknowledged/);
+    assert.equal(owned.containers.has(id), true);
+  }
+});
+
 test("the stop slot rechecks the running instance before it can send a stop", linux, async (t) => {
   const { gate } = anchor(t), owned = new OwnedDocker(removalTask, null, true, gate);
   owned.containers.add(id);
@@ -1557,6 +1599,8 @@ test("an unacknowledged Docker removal retains the exact ID at its own timeout a
   const { gate } = anchor(t), records = [], signals = [];
   const owned = new OwnedDocker(removalTask, null, true, gate);
   owned.containers.add(id); owned.record = (event) => records.push(event);
+  // All preceding mock operations are instant on the teardown clock.
+  const clock = t.mock.method(process.hrtime, "bigint", () => 1000000000n);
   t.mock.timers.enable({ apis: ["setTimeout"] });
   process.connected = true;
   process.send = ({ id }) => process.emit("message", { type: "browser-teardown-slot-ack", id, ok: true });
@@ -1596,6 +1640,7 @@ test("an unacknowledged Docker removal retains the exact ID at its own timeout a
   await assert.rejects(owned.remove(id, true), { message: failure.message });
 
   t.mock.timers.reset();
+  clock.mock.restore();
   delete process.connected; delete process.send;
   let faults = 0, present = true;
   const f = await fixture(t, [], true, () => { faults++; }, 0, false, null, gate);

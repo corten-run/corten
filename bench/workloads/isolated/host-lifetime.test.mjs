@@ -573,12 +573,18 @@ test(`Browser replay refuses ${Status} with Dead=${Dead} after its exact ID was 
   Object.assign(record, { startedAt: 3876, endedAt: 3878 });
   Object.assign(record.container.state, { Status, Dead });
   samples.splice(39, 0, sample);
-  const proof = () => inspectBrowserParticipants(f.native.hostSubject, replayBrowser(f));
+  const legacy = structuredClone(f.native.hostSubject), subject = f.native.hostSubject;
+  subject.schema = "native-browser-host-subject/v3";
+  subject.participants[0].removal = { mode: "stopped", at: 3890 };
+  const proof = (value = subject) => inspectBrowserParticipants(value, replayBrowser(f));
   assert.equal(proof(), true, "same stopped ID can be observed throughout a slow removal");
+  if (Dead) assert.throws(() => proof(legacy), { code: "ERR_ASSERTION" }, "v2 still refuses Dead");
+  else assert.equal(proof(legacy), true);
   sample.at = 3950;
   Object.assign(record, { startedAt: 3951, endedAt: 3953 });
   [samples[39], samples[40]] = [absent, sample];
-  assert.throws(proof, { code: "ERR_ASSERTION" }, "confirmed absence cannot be followed by another stopped observation");
+  assert.throws(() => proof(), { code: "ERR_ASSERTION" }, "confirmed absence cannot be followed by another stopped observation");
+  if (!Dead) assert.equal(proof(legacy), true, "v2 did not add this reappearance check");
 });
 
 for (const workload of ["fullstack-browser", "live-delivery"]) {
@@ -621,7 +627,10 @@ for (const workload of ["fullstack-browser", "live-delivery"]) {
     assert.equal(proof(f), true, "exited then removing with the same outcome is valid");
     if (workload === "fullstack-browser") {
       removing.Dead = true;
-      assert.equal(proof(f), true, "Docker marks the same stopped instance dead while removing it");
+      assert.throws(() => proof(f), "v2 still refuses Dead");
+      f.native.hostSubject.schema = "native-browser-host-subject/v3";
+      f.native.hostSubject.participants[0].removal = { mode: "stopped", at: 3890 };
+      assert.equal(proof(f), true, "v3 permits Docker marking the same stopped instance dead while removing it");
     } else {
       removing.Dead = true;
       assert.throws(() => proof(f), "Live's stopped-state policy does not change");
@@ -839,12 +848,22 @@ test("a never-started artifact must have a created sample before it can be seen 
   setState(0, "created");
   setState(1, "removing");
   samples[1].docker.participants[0].container.state.Dead = true;
-  assert.equal(inspectBrowserParticipants(f.native.hostSubject, f.observation), true);
+  const legacy = f.native.hostSubject, subject = structuredClone(legacy);
+  subject.schema = "native-browser-host-subject/v3";
+  subject.participants[0].removal = { mode: "stopped", at: subject.executionWindow.endedAt };
+  const proof = (value = subject) => inspectBrowserParticipants(value, f.observation);
+  assert.throws(() => proof(legacy), { code: "ERR_ASSERTION" }, "v2 never admitted a removing artifact");
+  assert.equal(proof(), true);
   samples[0].docker = { inventory: [], participants: [], gaps: [] };
-  assert.equal(inspectBrowserParticipants(f.native.hostSubject, f.observation), false, "no prior stopped observation");
+  assert.equal(proof(), false, "no prior stopped observation");
   setState(0, "created");
   setState(2, "created");
-  assert.equal(inspectBrowserParticipants(f.native.hostSubject, f.observation), false, "removing cannot return to created");
+  const absent = { inventory: [], participants: [], gaps: [] };
+  samples.push({ at: 110, docker: absent });
+  assert.equal(proof(), false, "removing cannot return to created");
+  samples[1].docker = absent;
+  assert.equal(proof(legacy), true, "v2 admitted a created observation after an absence");
+  assert.throws(() => proof(), /reappeared after removal/);
 });
 
 test("Browser removal replay allows an in-flight inspect, not presence in a later inspect or final inventory", (t) => {

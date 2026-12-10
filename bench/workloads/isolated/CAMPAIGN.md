@@ -290,18 +290,22 @@ it is running. A bounded inspect under that lock must still match the receipt
 before stop is sent. After checking the stopped state it waits at most two seconds for
 a clean sample to independently see that same task and full ID stopped. It
 then rechecks the exact state and invokes `docker rm -v <id>`, without force
-or the observer lock. Removal has its own 30-second cutoff; the stop must
-finish before the sample's mutation slot expires.
+or the observer lock. One 30-second cutoff spans the ordinary teardown from its
+first inspect through observer admission and removal. A live stop must also
+finish before the sample's shorter mutation slot expires.
 The observer keeps sampling at its unchanged one-second continuity bound;
 it can accept the admitted stopped ID disappearing between list and inspect
 only if another complete list confirms its absence and no other change.
 Other inspection failures and changes beyond Docker's `removing` status and
 its associated `Dead` flag still fault the observer. Replay still needs the original
-container's acknowledged removal and all-inventory absence. An ID seen gone
+container's acknowledged removal and all-inventory absence for a v3 host
+subject. An ID seen gone
 after its stopped observation cannot reappear. A never-started container
 observed removing must first have been observed created. After the initial
 inspect succeeds, any failed teardown retains the ID and refuses retry or
 further resource mutation. A late daemon effect does not qualify the run.
+Cancellation delivered during capture export or evidence sealing is checked
+before the final summary can qualify.
 An initial inspect failure also refuses the case, but failed-run cleanup may
 recheck ownership because no teardown was dispatched. If that recheck permits
 a forced removal, dispatch retains the ID until Docker acknowledges it too.

@@ -153,6 +153,8 @@ export class OwnedDocker {
   async remove(id, unpaced = false) {
     assert.ok(this.containers.has(id), "refusing cleanup of an unowned container");
     if (this.#retainedTeardownId) throw new BrowserIsolationError(browserTeardownUnsettled);
+    const stoppedRemoval = this.browserDockerGate && !unpaced;
+    const ordinaryDeadline = stoppedRemoval ? browserMonotonicMs() + 30000 : undefined;
     const unsettled = () => new BrowserIsolationError(browserTeardownUnsettled);
     const acknowledgedTeardown = async (args, { deadline = browserMonotonicMs() + 30000, takeLock, allowFailure = false } = {}) => {
       let timer, closed = true, release;
@@ -178,7 +180,7 @@ export class OwnedDocker {
     };
     const teardownInspect = async (options) => JSON.parse((await acknowledgedTeardown(["inspect", id], options)).stdout)[0];
     let info, observationError, removed;
-    try { info = await (this.browserDockerGate ? teardownInspect() : inspect(id)); } catch (error) { observationError = error; }
+    try { info = await (this.browserDockerGate ? teardownInspect({ deadline: ordinaryDeadline }) : inspect(id)); } catch (error) { observationError = error; }
     if (this.browserDockerGate && !info)
       throw new BrowserIsolationError("Browser Docker container unavailable before stop", { cause: observationError });
     const checkOwner = (info) => {
@@ -190,7 +192,6 @@ export class OwnedDocker {
       await this.participant(id, "terminal", verify, read);
       this.#terminalRecorded.add(id);
     };
-    const stoppedRemoval = this.browserDockerGate && !unpaced;
     if (stoppedRemoval) {
       // Until this removal is acknowledged, failure must not fall back to
       // force-removing an instance that the observer did not authorize.
@@ -217,7 +218,7 @@ export class OwnedDocker {
         return saved;
       };
       const slot = async (options) => {
-        try { return await requestBrowserTeardownSlot(this.task, id, options); }
+        try { return await requestBrowserTeardownSlot(this.task, id, { ...options, deadline: ordinaryDeadline }); }
         catch (error) { throw new BrowserIsolationError(error.message, { cause: error }); }
       };
       // Keep the terminal receipt at the end of the observed live work, as
@@ -225,20 +226,19 @@ export class OwnedDocker {
       // past the stop that the observer independently witnesses.
       let terminal = before;
       try {
-        const deadline = browserMonotonicMs() + 30000;
         await recordTerminal((next) => {
           try {
             terminal = sameInstance(next);
             if (terminal.state.Running) assert.equal(terminal.state.Pid, before.state.Pid);
             else assert.ok(browserRemovalStopped(terminal));
           } catch (cause) { throw unconfirmed(cause); }
-        }, async (args) => (await acknowledgedTeardown(args, { deadline })).stdout);
+        }, async (args) => (await acknowledgedTeardown(args, { deadline: ordinaryDeadline })).stdout);
       } catch (cause) {
         if (cause instanceof BrowserIsolationError) throw cause;
         throw new BrowserIsolationError("Browser Docker terminal receipt unavailable", { cause });
       }
       if (terminal.state.Running) {
-        const deadline = await slot({ stop: true });
+        const deadline = Math.min(await slot({ stop: true }), ordinaryDeadline);
         let unlock;
         try { unlock = lockBrowserDocker(this.browserDockerGate, true, performance.now() + (deadline - browserMonotonicMs())); }
         catch (error) { throw new BrowserIsolationError(error.message, { cause: error }); }
@@ -254,11 +254,11 @@ export class OwnedDocker {
           }
         } finally { unlock?.(); }
       }
-      const stopped = await prove(async () => owned(await teardownInspect()));
+      const stopped = await prove(async () => owned(await teardownInspect({ deadline: ordinaryDeadline })));
       await slot();
-      await prove(async () => assert.deepEqual(owned(await teardownInspect()), stopped));
+      await prove(async () => assert.deepEqual(owned(await teardownInspect({ deadline: ordinaryDeadline })), stopped));
       // No force and no sampler lock: Docker itself must refuse a live target.
-      removed = await acknowledgedTeardown(["rm", "-v", id]);
+      removed = await acknowledgedTeardown(["rm", "-v", id], { deadline: ordinaryDeadline });
     } else {
       if (info) checkOwner(info);
       // Already-failed invocation or standalone cleanup. The live observer
@@ -594,32 +594,41 @@ export async function run(args) {
     summary.complete = true;
   } catch (e) { summary.failures.push(e.message); }
   finally {
-    let browserClosed = !browser;
-    if (browser) try {
-      native.browserTerminal = { closeStartedAt: evidenceEpochMs(), contextsBefore: browser.contexts().map((c) => observation.byContext.get(c)?.id ?? null), disconnectedAt: null, closeCompletedAt: null, connectedAfter: null };
-      await browser.close(); native.browserTerminal.closeCompletedAt = evidenceEpochMs(); native.browserTerminal.connectedAfter = browser.isConnected();
-      browserClosed = native.browserTerminal.connectedAfter === false;
-    } catch (e) { summary.cleanupFailures.push(e.message); }
-    summary.cleanupFailures.push(...await owned.cleanup(browserDockerGate && (browserClosed ? requestBrowserExecutableSeal : () => { throw new Error(browserSealRefusal); }),
-      interrupted || summary.failures.length > 0 || summary.cleanupFailures.length > 0));
-    let qualificationReports;
     try {
-      const exported = exportBrowserCaptures(summary, records, readCell), captureDir = join(folder, "captures"); mkdirSync(captureDir);
-      for (const [app, capture] of Object.entries(exported.captures)) writeFileSync(join(captureDir, `${app}.json`), JSON.stringify(capture, null, 2) + "\n");
-      writeFileSync(join(captureDir, "manifest.json"), JSON.stringify(exported.manifest, null, 2) + "\n");
-      summary.strictCaptureExport = { manifest: "captures/manifest.json", functionalPassed: Object.values(exported.manifest.reports).every((report) => report.validation.functionalPassed), readyForLoad: false };
-      qualificationReports = exported.manifest.reports;
-    } catch (error) { summary.failures.push(`Strict capture export: ${error.message}`); }
-    process.off("SIGINT", interrupt); process.off("SIGTERM", interrupt);
-    if (interrupted) summary.failures.push("Browser run interrupted");
-    summary.qualificationPassed = groupQualificationPassed(summary, qualificationReports, readCell, { interrupted, events: ledger.value.events });
-    try {
-      if (source) native.inputsAfter = store.record("inputs-after", captureLiveInputs(store, source));
-      if (summary.browser) native.toolsAfter = store.record("tools-after", captureTools(store, { browserExecutable: summary.browser.executable }));
-      const monotonicEndedAt = options.isolated ? evidenceEpochMs() : undefined;
-      native.execution = ledger.finish({ endedAt: executionTime(options.isolated), monotonicEndedAt }); native.manifest = store.seal();
-    } catch (error) { summary.failures.push(`Native evidence seal: ${error.message}`); summary.qualificationPassed = false; }
-    summary.finishedAt = new Date(executionTime(options.isolated)).toISOString(); save();
+      let browserClosed = !browser;
+      if (browser) try {
+        native.browserTerminal = { closeStartedAt: evidenceEpochMs(), contextsBefore: browser.contexts().map((c) => observation.byContext.get(c)?.id ?? null), disconnectedAt: null, closeCompletedAt: null, connectedAfter: null };
+        await browser.close(); native.browserTerminal.closeCompletedAt = evidenceEpochMs(); native.browserTerminal.connectedAfter = browser.isConnected();
+        browserClosed = native.browserTerminal.connectedAfter === false;
+      } catch (e) { summary.cleanupFailures.push(e.message); }
+      summary.cleanupFailures.push(...await owned.cleanup(browserDockerGate && (browserClosed ? requestBrowserExecutableSeal : () => { throw new Error(browserSealRefusal); }),
+        interrupted || summary.failures.length > 0 || summary.cleanupFailures.length > 0));
+      let qualificationReports;
+      try {
+        const exported = exportBrowserCaptures(summary, records, readCell), captureDir = join(folder, "captures"); mkdirSync(captureDir);
+        for (const [app, capture] of Object.entries(exported.captures)) writeFileSync(join(captureDir, `${app}.json`), JSON.stringify(capture, null, 2) + "\n");
+        writeFileSync(join(captureDir, "manifest.json"), JSON.stringify(exported.manifest, null, 2) + "\n");
+        summary.strictCaptureExport = { manifest: "captures/manifest.json", functionalPassed: Object.values(exported.manifest.reports).every((report) => report.validation.functionalPassed), readyForLoad: false };
+        qualificationReports = exported.manifest.reports;
+      } catch (error) { summary.failures.push(`Strict capture export: ${error.message}`); }
+      summary.qualificationPassed = groupQualificationPassed(summary, qualificationReports, readCell, { interrupted, events: ledger.value.events });
+      try {
+        if (source) native.inputsAfter = store.record("inputs-after", captureLiveInputs(store, source));
+        if (summary.browser) native.toolsAfter = store.record("tools-after", captureTools(store, { browserExecutable: summary.browser.executable }));
+        const monotonicEndedAt = options.isolated ? evidenceEpochMs() : undefined;
+        native.execution = ledger.finish({ endedAt: executionTime(options.isolated), monotonicEndedAt }); native.manifest = store.seal();
+      } catch (error) { summary.failures.push(`Native evidence seal: ${error.message}`); summary.qualificationPassed = false; }
+      // Export and sealing are synchronous. Let the loop poll for signals
+      // and supervisor IPC even if this continuation started in the poll phase.
+      await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+      if (interrupted) {
+        summary.failures.push("Browser run interrupted");
+        summary.qualificationPassed = false;
+      }
+      summary.finishedAt = new Date(executionTime(options.isolated)).toISOString(); save();
+    } finally {
+      process.off("SIGINT", interrupt); process.off("SIGTERM", interrupt);
+    }
   }
   return summary;
 }

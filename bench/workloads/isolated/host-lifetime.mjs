@@ -1488,18 +1488,23 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       for (const key of ["Paused", "Restarting", "OOMKilled", "Dead"]) assert.equal(p.terminal.state[key], false);
       for (const key of ["StartedAt", "FinishedAt"]) assert.match(p.terminal.state[key], /^0001-01-01T00:00:00(?:\.0+)?Z$/);
       let previousStatus, removalSeen = false, absentAfterArtifact = false, sawCreated = false;
-      for (const sample of samples) {
-        const r = sample.docker?.participants.find((r) => r.container.id === p.id);
+      for (const r of samples.flatMap((s) => {
+        const matches = s.docker?.participants.filter((r) => r.container.id === p.id) ?? [];
+        return removalModes && !matches.length ? [null] : matches;
+      })) {
         if (!r) {
           absentAfterArtifact ||= previousStatus !== undefined;
           previousStatus = undefined;
           continue;
         }
-        if (terminalClockAfterInspect) assert.ok(!absentAfterArtifact, "Browser Docker ID reappeared after removal");
+        if (removalModes) assert.ok(!absentAfterArtifact, "Browser Docker ID reappeared after removal");
         if (removalModes && r.startedAt > p.removal.at) return false;
         assert.equal(r.kernel, null); assert.equal(r.container.imageId, p.imageId); assert.equal(r.container.restartCount, 0);
         const { Status: status } = r.container.state;
-        if (status === "removing") {
+        if (!removalModes) {
+          assert.equal(status, "created");
+          assert.equal(r.container.state.Dead, false);
+        } else if (status === "removing") {
           if (previousStatus !== "created" && previousStatus !== "removing") return false;
           if (stoppedRemoval && !sawCreated) return false;
           assert.equal(typeof r.container.state.Dead, "boolean");
@@ -1529,26 +1534,29 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       || s.at <= startedAt && samples[i + 1]?.at >= startedAt
       || s.at >= endedAt && samples[i - 1]?.at <= endedAt);
     if (covering.length < 2 || covering.some((s) => !s.docker || s.docker.gaps.includes(p.id))) return false;
-    const records = samples.map((s) => s.docker.participants.find((r) => r.container.id === p.id));
+    const records = samples.flatMap((s) => {
+      const matches = s.docker.participants.filter((r) => r.container.id === p.id);
+      return removalModes && !matches.length ? [[s, null]] : matches.map((r) => [s, r]);
+    });
     for (const s of samples.filter((s) => s.at >= startedAt && s.at <= endedAt))
       if (!s.docker.participants.some((r) => r.container.id === p.id)) return false;
     let identity, previousEnd = -1, phase = 0, sawExited = false, absentAfterStop = false;
     let stopped = p.terminal.state.Running ? undefined : p.terminal.state;
     const live = [], accounting = new Map(), ancestorControls = new Map();
-    for (const [i, r] of records.entries()) {
+    for (const [sample, r] of records) {
       if (!r) {
-        if (stoppedRemoval && phase === 1 && !samples[i].docker.inventory.includes(p.id)) return false;
+        if (stoppedRemoval && phase === 1 && !sample.docker.inventory.includes(p.id)) return false;
         if (phase === 2) absentAfterStop = true;
         continue;
       }
-      if (terminalClockAfterInspect) assert.ok(!absentAfterStop, "Browser Docker ID reappeared after removal");
+      if (removalModes) assert.ok(!absentAfterStop, "Browser Docker ID reappeared after removal");
       if (removalModes && r.startedAt > p.removal.at) return false;
       assert.ok(Number.isSafeInteger(r.startedAt) && Number.isSafeInteger(r.endedAt) && r.endedAt >= r.startedAt
         && r.startedAt >= previousEnd); previousEnd = r.endedAt;
       if (r.endedAt - r.startedAt > maximumSampleGapMs) return false;
       const c = r.container;
       assert.equal(c.imageId, p.imageId); assert.equal(c.restartCount, 0);
-      const disposing = terminalClockAfterInspect && sawExited && r.kernel === null && c.state.Status === "removing";
+      const disposing = removalModes && sawExited && r.kernel === null && c.state.Status === "removing";
       const state = disposing && c.state.Dead === true ? { ...c.state, Dead: false } : c.state;
       for (const key of ["Paused", "Restarting", "Dead"]) assert.equal(state[key], false);
       if (r.kernel === null && c.state.Status === "created") {

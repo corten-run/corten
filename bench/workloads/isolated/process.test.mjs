@@ -62,6 +62,28 @@ test("the Browser runner rejects a refusal and ignores unrelated replies", async
   assert.equal(channel.listenerCount("message"), 0);
 });
 
+test("the Browser teardown wait uses the remaining caller budget and sends nothing once expired", async (t) => {
+  const channel = new EventEmitter(), sends = [];
+  channel.connected = true;
+  channel.send = (message, sent) => { sends.push(message); sent(null); };
+  t.mock.method(process.hrtime, "bigint", () => 1000000000n);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const request = (deadline) => requestBrowserTeardownSlot(sealTask, sealContainers[0], { channel, deadline });
+  const refused = assert.rejects(request(1030), { message: browserTeardownRefusal });
+  t.mock.timers.tick(29);
+  assert.equal(channel.listenerCount("message"), 1);
+  t.mock.timers.tick(1);
+  // Assert synchronously before awaiting so the regression cannot hang.
+  const listeners = channel.listenerCount("message");
+  if (listeners) channel.emit("disconnect");
+  await refused;
+  assert.equal(listeners, 0);
+  const expired = assert.rejects(request(1000), { message: browserTeardownRefusal });
+  channel.emit("disconnect");
+  await expired;
+  assert.equal(sends.length, 1);
+});
+
 for (const mode of ["on time", "timeout", "late completion"]) test(`Browser supervisor checkpoint: ${mode} with separate startup and checkpoint bounds`, { timeout: 3000 }, async (t) => {
   let now = 100;
   t.mock.method(performance, "now", () => now);

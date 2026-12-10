@@ -574,9 +574,10 @@ to `{event,at,seq}`:
 
 New isolated runs use `native-browser-execution/v3`. Container removal receipts
 must say `mode: stopped` (ordinary non-force removal) or `mode: forced`
-(failed-run cleanup, never qualified). The ordinary path gives both terminal
-inspection reads one deadline and does not hold the census lock for them.
-Standalone receipts and retained measured-source readers are unchanged.
+(failed-run cleanup, never qualified). Ordinary teardown gives the inspections,
+observer waits and removal one 30-second deadline; the live stop still has a
+shorter mutation slot. Saved isolated v2 execution with paired monotonic windows
+still replays with a v2 host subject and its original checks.
 
 Roles are application/upstream/artifact. Application app/case must be fixed
 candidate/registry keys; upstream app/case are null; artifact app is a candidate,

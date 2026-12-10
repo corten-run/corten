@@ -1137,7 +1137,7 @@ async function validateNativeV2(input) {
     const executionValue = root("execution", "execution"),
       execution = replayExecution(reader, n.execution, { isolated: summary.options?.isolated === true });
     const removalModes = executionValue.schema === "native-browser-execution/v3";
-    need(summary.options?.isolated !== true || removalModes && execution.monotonic, "Missing Browser removal receipts for isolated execution");
+    need(summary.options?.isolated !== true || execution.monotonic, "Missing monotonic Browser windows for isolated execution");
     need(!removalModes || summary.qualificationPassed !== true || execution.participants.every((p) => p.removal?.mode === "stopped"),
       "Forced Browser cleanup cannot qualify an isolated run");
     const browserWindows = (execution.monotonic ?? execution).processWindows;
