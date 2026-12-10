@@ -948,6 +948,51 @@ check the saved reservation, monitor, locks, receipt and same-account census wit
 reopening the archive or walking the extraction.
 This does not qualify the attempt, and does not authorize DELETE.
 
+For an independently retired monitored JSON API attempt with a sealed but unsuccessful
+campaign, use `benchmark-external-failed-host/v5` with the v1 fields. Use
+`await publishTerminalFailureReceipt(fleet, operatorProofSha256)` from `fleet-verify.mjs`;
+do not assemble the record by hand. It verifies the original and publishes exclusively.
+Before writing the receipt, independently review
+the stopped controller, the original failure rather than a recoverable result,
+the exact-ID 404, and the complete same-account inventory. Keep that proof and
+the original archive. The verifier checks the settled monitor and idle local
+custody and matches the archive to the extraction. The wrapper must have exited 2.
+This path supports the monitored v5 JSON timing recipe with `--pace-api-warmup`;
+earlier timing invocations are not supported here. The sealed timing phase,
+monitor registration, and stream drain must corroborate an unsuccessful timing
+command in the reservation's exact unit with no pending native output. Issuance
+checks the saved bootstrap admission against the monitor registration, replays
+the producer's ordered preparation, review and stream admission, and binds the
+approved subject to its sealed preparation, source and image records. The retained approved delivery
+must match the staged audit bundle, with no unresolved review findings and
+every delivered receipt passing the producer's native audit validation against
+its exact identity and sealed source files. The local subject
+export and ready record must agree with the archive. The monitor's delivery seal and any
+remaining local delivery file bind the original archived inbox bytes, not the
+campaign's reserialized copy. When publication is interrupted with both hard
+links still present, repeat issuance with the same operator proof. It rechecks
+the original evidence and only removes the staging link if the two names refer
+to the same file with the exact receipt bytes. The ordinary command-lifetime reader
+checks the saved leader and samples against the full timing binding and the monitor's boot.
+The verifier reconstructs that binding from the sealed plan's JSON defaults and the
+exact v5 timing arguments, not today's defaults. Missing or inconsistent recipes refuse.
+Receipt verification and publication report fixed refusal text without printing underlying
+archive values or parser excerpts. A refusal without a recognized stage reports that the
+evidence is unreadable or differs.
+The original download digest sidecar is required and must match the saved archive.
+This verifies the recorded failure, not the timing data. Later launch checks
+read only small custody records, the ends of the monitor journal and the
+archive's file identity, not its payload or extraction. The next create still
+requires an authenticated exact-ID 404 and a fresh complete same-account census
+excluding the old ID, name, and tag. A same-group retry needs a higher round
+and a different reviewed merged commit. The controller checks the successor's
+own lock and exact saved reservation before writing the create intent, then
+checks the lock, intent and historical custody after the transport's final
+cancellation check and before dispatch to the provider worker. On a
+known-unsent refusal it withdraws the intent only if both still
+match; otherwise it leaves custody untouched. No original state is
+changed, no result is qualified, and this receipt never authorizes DELETE.
+
 The same receipt can record external cleanup of a monitored attempt that stopped
 after an accepted create but before binding the droplet. The original reservation
 must have the posted droplet and action IDs, the exact uncertain create-action
