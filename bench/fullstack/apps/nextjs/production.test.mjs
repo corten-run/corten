@@ -69,8 +69,7 @@ function child(script, args = [], env = {}, externalOwner = false) {
       }
       assert.fail(`child did not publish its bound port: ${log}`);
     },
-    stop: async () => {
-      const stopBy = performance.now() + 5000;
+    stop: async (stopBy = performance.now() + 5000) => {
       try {
         // An external owner closes the server's lease first, without looking up its PID.
         if (!externalOwner && alive()) process.kill("SIGTERM");
@@ -86,28 +85,46 @@ function child(script, args = [], env = {}, externalOwner = false) {
   };
 }
 
-async function ready(base, process, path = "/health/live") {
-  for (let left; (left = process.deadline - performance.now()) > 0;) {
+async function ready(base, process, path = "/health/live", readyMs = Infinity) {
+  const deadline = Math.min(process.deadline, performance.now() + readyMs);
+  for (let left; (left = deadline - performance.now()) > 0;) {
     assert.ok(process.alive(), process.log());
     try {
       const response = await fetch(base + path, { signal: AbortSignal.timeout(Math.min(1000, Math.ceil(left))) });
       await response.text();
-      if (response.status === 200 && process.alive() && performance.now() < process.deadline) return;
+      if (response.status === 200 && process.alive() && performance.now() < deadline) return;
     } catch {}
-    await delay(Math.max(0, Math.min(250, process.deadline - performance.now())));
+    await delay(Math.max(0, Math.min(250, deadline - performance.now())));
   }
   assert.fail("server did not become live: " + process.log());
 }
 
-async function boundApp(app, { path, upstreamPort } = {}) {
+async function boundApp(app, { path, upstreamPort, readyMs, onBound } = {}) {
   const port = await app.port(appBanner);
   assert.notEqual(port, upstreamPort, "app and upstream own different bound loopback ports");
+  onBound?.(port);
   const base = `http://${loopback}:${port}`;
-  await ready(base, app, path);
+  await ready(base, app, path, readyMs);
   return { base, port };
 }
 
-async function fixtureApp(profile, run, env = {}, npmStart = false) {
+async function verifyPortClosed(port, stopBy) {
+  for (let left; (left = stopBy - performance.now()) > 0;) {
+    const listening = await new Promise((resolve, reject) => {
+      const socket = connect({ host: loopback, port });
+      socket.once("connect", () => { socket.destroy(); resolve(true); });
+      socket.once("error", (error) => error.code === "ECONNREFUSED" ? resolve(false) : reject(error));
+      socket.setTimeout(Math.min(1000, Math.ceil(left)),
+        () => socket.destroy(new Error("cleanup connection check timed out")));
+    });
+    if (!listening) return;
+    await delay(Math.max(0, Math.min(25, stopBy - performance.now())));
+  }
+  assert.fail("npm start's announced port was not confirmed closed within the teardown deadline");
+}
+
+async function fixtureApp(profile, run, env = {}, npmStart = false,
+  { path = "/api/marketplace/item_1", readyMs, onClosed } = {}) {
   const entry = npmStart ? process.env.npm_execpath : "server.mjs";
   assert.ok(entry, "run the normal-start regression through npm run test:production");
   const owner = npmStart ? await startOwner() : undefined;
@@ -122,20 +139,19 @@ async function fixtureApp(profile, run, env = {}, npmStart = false) {
       ...(owner ? { CORTEN_NEXT_FIXTURE_OWNER: owner.path, NODE_OPTIONS: [env.NODE_OPTIONS ?? process.env.NODE_OPTIONS,
         `--import=${new URL("./production-owner.mjs", import.meta.url).href}`].filter(Boolean).join(" ") } : {}),
     }, Boolean(owner));
-    const { base, port: bound } = await boundApp(app, { path: "/api/marketplace/item_1" });
-    port = bound;
+    const { base } = await boundApp(app, { path, readyMs, onBound: (bound) => { port = bound; } });
     await run(base);
   } finally {
-    try { await owner?.close(); }
-    finally { await app?.stop(); }
-    if (npmStart && port !== undefined) {
-      // The output pipes closed; also check that no server remains at the announced address.
-      await new Promise((resolve, reject) => {
-        const socket = connect({ host: loopback, port });
-        socket.on("connect", () => { socket.destroy(); reject(new Error("npm start server survived cleanup")); });
-        socket.on("error", (error) => error.code === "ECONNREFUSED" ? resolve() : reject(error));
-        socket.setTimeout(1000, () => socket.destroy(new Error("cleanup connection check timed out")));
-      });
+    const stopBy = performance.now() + 5000;
+    try {
+      try { await owner?.close(); }
+      finally { await app?.stop(stopBy); }
+    } finally {
+      // Launcher output can close before the server exits, including on failed readiness.
+      if (npmStart && port !== undefined) {
+        await verifyPortClosed(port, stopBy);
+        onClosed?.(port);
+      }
     }
   }
 }
@@ -475,6 +491,14 @@ if (profile) test("native matched bounded production qualification: a stuck serv
       if (app) assert.ok(await app.settled(1500), "stuck server survived owner disconnect");
     } finally { await app?.stop(); }
   }
+});
+
+if (profile) test("native matched bounded production qualification: npm start closes a bound but unready server", { timeout: 45000 }, async () => {
+  const closed = [];
+  await assert.rejects(fixtureApp(profile, () => assert.fail("missing item became ready"), {}, true, {
+    path: "/api/marketplace/no-such-item", readyMs: 700, onClosed: (port) => closed.push(port),
+  }), /server did not become live:.*Next.js listening on 127\.0\.0\.1:\d+/s);
+  assert.equal(closed.length, 1, "teardown did not confirm that the announced port had closed");
 });
 
 for (const source of profile ? ["fixture", "api"] : []) {
