@@ -4458,7 +4458,7 @@ fn sign_in_loops(path: &str, to: &HeaderValue) -> Option<String> {
 
 /// The handler's response, its deadline failure or, if it panics, a 500 whose message only
 /// `corten dev` shows.
-async fn run<'r, F: Future<Output = Result<Response, Late>>>(
+pub(crate) async fn run<'r, F: Future<Output = Result<Response, Late>>>(
     mut pending: Inbound<'r>,
     dispatch: impl FnOnce(Inbound<'r>) -> F,
     deadline: Option<std::time::Duration>,
@@ -4549,8 +4549,15 @@ async fn within_deadline<S: crate::app::Steps>(
     next: Next<'_, S>,
     deadline: Option<std::time::Duration>,
 ) -> Result<Response, Late> {
+    within(next.run(pending.take()), deadline).await
+}
+
+pub(crate) async fn within(
+    future: impl Future<Output = Response>,
+    deadline: Option<std::time::Duration>,
+) -> Result<Response, Late> {
     use std::{pin::pin, task::Poll};
-    let mut fut = pin!(next.run(pending.take()));
+    let mut fut = pin!(future);
     let mut timer = pin!(crate::deadline::Timer::Unset);
     std::future::poll_fn(|cx| {
         let Some(limit) = deadline else { return fut.as_mut().poll(cx).map(Ok) };
@@ -4566,7 +4573,7 @@ async fn within_deadline<S: crate::app::Steps>(
 
 /// The deadline expired, and what the future's last poll waited for of the request body
 /// ([`crate::extract::Arriving`]).
-struct Late(Waited);
+pub(crate) struct Late(Waited);
 
 /// Like `within_deadline`, with one more possible stage: filling a page that no typed route has filled.
 async fn within_late<S: crate::app::Steps>(

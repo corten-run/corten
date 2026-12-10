@@ -3889,6 +3889,7 @@ where
     R::Params: Send,
 {
     type Rejection = ParamsRejection;
+    const URL_ONLY: crate::handler::UrlOnly = crate::handler::UrlOnly(true);
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, ParamsRejection> {
         let path = <R::Path as __private::ReadPath>::read(parts).await?;

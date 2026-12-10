@@ -87,6 +87,9 @@ pub enum Format {
     note = "return `HtmlResult` (a page, a patch, a redirect), `JsonResult<T>`, or `Public<..>` of one; `Response` and `impl IntoResponse` hide what the route answers"
 )]
 pub trait Answer: IntoResponse + Sized {
+    /// The unwrapped, buffered JSON value. Other answers may set arbitrary response fields.
+    #[doc(hidden)]
+    const FIXED_JSON: sealed::Whole = sealed::Whole(false);
     /// How the route's failures are answered.
     const FORMAT: Format;
     /// What the handler may read: [`AnyInputs`], or [`AnonymousInputs`] for an answer that is
@@ -1431,6 +1434,7 @@ impl<A: Answer> Answer for std::result::Result<A, JsonError> {
 
 #[cfg(feature = "json")]
 impl<T: crate::json::ToJson> Answer for crate::Json<T> {
+    const FIXED_JSON: sealed::Whole = T::__KEPT;
     const FORMAT: Format = Format::Json;
     const WHOLE: sealed::Whole = T::__KEPT;
     type Inputs = AnyInputs;
@@ -2879,6 +2883,7 @@ where
     T: 'static,
 {
     const ACTION_PATCHES: bool = <O::Kind as AnswerKind>::PATCHES;
+    const JSON_READ: bool = O::FIXED_JSON.0 && H::URL_ONLY;
     const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
 
     fn keeps(&self) -> Option<crate::kept::Shape> {

@@ -2939,7 +2939,7 @@ impl tower_service::Service<Request> for Connection {
         if let Some(bound) = &self.bound {
             bound.arrived();
         }
-        let call = tower_service::Service::<Request>::call(&mut self.router, req);
+        let call = self.router.native_answer(req);
         let inner = crate::client::WithPeer::new(self.peer, self.bound.clone(), call);
         crate::watch::Answer { inner, watch, connect }
     }
@@ -3143,6 +3143,110 @@ impl NotPages {
 struct At<S> {
     layer: Arc<Layer<S>>,
     scope: Option<Arc<Scope>>,
+    json: Option<Arc<JsonRead>>,
+}
+
+/// A scope with no response reader after its JSON handler. Only the private native service
+/// selects this plan. The public router (including any outer service) takes the ordinary path.
+#[derive(Clone)]
+pub(crate) struct JsonFields(Arc<[u8]>);
+
+impl JsonFields {
+    fn new(lines: &crate::security::Lines) -> Option<Self> {
+        let mut bytes = b"content-type: application/json\r\n".to_vec();
+        for (name, value) in lines.iter() {
+            // Never bypass the writer for a framing field, even if scope defaults change.
+            match name.as_str() {
+                "content-security-policy"
+                | "content-security-policy-report-only"
+                | "x-content-type-options"
+                | "referrer-policy"
+                | "x-frame-options"
+                | "cross-origin-opener-policy"
+                | "strict-transport-security" => (),
+                "cache-control" if value == cache::PRIVATE => (),
+                _ => return None,
+            }
+            bytes.extend_from_slice(name.as_str().as_bytes());
+            bytes.extend_from_slice(b": ");
+            bytes.extend_from_slice(value.as_bytes());
+            bytes.extend_from_slice(b"\r\n");
+        }
+        #[cfg(feature = "compress")]
+        bytes.extend_from_slice(b"vary: accept-encoding\r\n");
+        Some(Self(bytes.into()))
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+pub(crate) struct JsonRead {
+    fields: JsonFields,
+    host: crate::security::HostCheck,
+    bounds: bool,
+    shared: Arc<Shared>,
+    scope: Arc<Scope>,
+    failure: Box<dyn Fn(Response) -> crate::router::Answering + Send + Sync>,
+}
+
+impl JsonRead {
+    fn for_scope<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>) -> Option<Arc<Self>> {
+        let mount = scope.mount.as_ref()?;
+        if layer.shared.dev || !mount.origins().is_empty() || S::has_middleware(&layer.steps.scope(scope)) {
+            return None;
+        }
+        let fields = JsonFields::new(&scope.lines)?;
+        let failure = {
+            let (layer, scope) = (layer.clone(), scope.clone());
+            Box::new(move |res| {
+                let (layer, scope) = (layer.clone(), scope.clone());
+                Box::pin(async move {
+                    let shape = scope.mount.as_ref().and_then(|mount| mount.errors.as_ref());
+                    let mut res = crate::api::json_failure(res, false, shape).await;
+                    layer.policy.headers(&mut res, None, &scope.csp, false);
+                    cache::settle_refused(&mut res);
+                    #[cfg(feature = "compress")]
+                    let res = crate::compress::finish(res, crate::compress::negotiate(&http::HeaderMap::new()), None).await;
+                    res
+                }) as crate::router::Answering
+            })
+        };
+        Some(Arc::new(Self {
+            fields,
+            host: layer.policy.host_check(),
+            bounds: layer.bounds,
+            shared: layer.shared.clone(),
+            scope: scope.clone(),
+            failure,
+        }))
+    }
+
+    pub(crate) fn accepts(&self, req: &Request) -> bool {
+        req.headers().keys().all(|name| name == header::HOST) && self.host.asked(req) == crate::security::Asked::Here
+    }
+
+    pub(crate) async fn run<F: Future<Output = Response>>(&self, req: Request, handler: impl FnOnce(Request) -> F) -> Response {
+        let deadline = self.scope.deadline;
+        if self.bounds {
+            crate::client::answering(deadline);
+        }
+        let watch = Watch(Signal::for_app(self.shared.clone(), self.scope.body_limit));
+        let mut held = Some(req);
+        let pending = Inbound(&mut held);
+        let res =
+            page::run(pending, |req| async move { page::within(handler(req.take()), deadline).await }, deadline, &watch.0).await;
+        let mut res = signal::follow(res, watch, false);
+        if res.status() != http::StatusCode::OK {
+            return (self.failure)(res).await;
+        }
+        // Json<T> contributed only its type. The block includes it, the scope lines and Vary;
+        // the HEAD fix and the writer still own length, connection handling and Date.
+        res.headers_mut().clear();
+        res.extensions_mut().insert(self.fields.clone());
+        res
+    }
 }
 
 /// A handle to the request held once in the stage future. Each stage moves it to the next,
@@ -3181,6 +3285,12 @@ const _: fn() = || {
 /// beside the handler's own. Not axum's `from_fn`, which boxes the rest of the stack again for
 /// every request (`Next`) on top of the future.
 impl<S: Steps> crate::router::Stages for At<S> {
+    fn json_plan(&self, path: &str) -> Option<&Arc<JsonRead>> {
+        let plan = self.json.as_ref()?;
+        let mount = plan.scope.mount.as_ref()?;
+        (!mount.exposed || mount.contains(path)).then_some(plan)
+    }
+
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
         let route = route.clone();
         // Capture the slot directly instead of moving a captured request into it.
@@ -3214,7 +3324,8 @@ impl<S: Steps> crate::router::Stages for At<S> {
 fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>) -> Router {
     let layer = Arc::new(layer);
     let at = |scope: Option<&Arc<Scope>>| -> Arc<dyn crate::router::Stages> {
-        Arc::new(At { layer: layer.clone(), scope: scope.cloned() })
+        let json = scope.and_then(|scope| JsonRead::for_scope(&layer, scope));
+        Arc::new(At { layer: layer.clone(), scope: scope.cloned(), json })
     };
     // One for each scope, which all its routes share.
     let scopes = &layer.scopes;

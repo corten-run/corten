@@ -48,6 +48,11 @@ pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
 pub(crate) trait Endpoint: Send + Sync + 'static {
     fn call(&self, req: Request) -> Answering;
 
+    /// Bind the concrete handler future to this scope's stages before type erasure.
+    fn json_read(self: Arc<Self>, _: &Arc<crate::app::JsonRead>) -> Option<Route> {
+        None
+    }
+
     fn action_patches(&self) -> bool {
         false
     }
@@ -84,6 +89,14 @@ where
     }
 }
 
+struct Planned<F>(F);
+
+impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for Planned<F> {
+    fn call(&self, req: Request) -> Answering {
+        (self.0)(req)
+    }
+}
+
 /// A handler with the state it takes.
 struct Handled<H, T, S> {
     handler: H,
@@ -95,6 +108,18 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
     #[inline]
     fn call(&self, req: Request) -> Answering {
         Box::pin(self.handler.clone().call(req, self.state.clone()))
+    }
+
+    fn json_read(self: Arc<Self>, plan: &Arc<crate::app::JsonRead>) -> Option<Route> {
+        if !H::JSON_READ {
+            return None;
+        }
+        let bound = Arc::new((self, plan.clone()));
+        Some(Arc::new(Planned(move |req| {
+            let bound = bound.clone();
+            Box::pin(async move { bound.1.run(req, |req| bound.0.handler.clone().call(req, bound.0.state.clone())).await })
+                as Answering
+        })))
     }
 
     fn action_patches(&self) -> bool {
@@ -882,6 +907,11 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
 /// by [`crate::App::router`] with what the area or API each route is in sets, or an unstaged
 /// route's lane ([`crate::route::Lane`]) in their place.
 pub(crate) trait Stages: Send + Sync + 'static {
+    /// The fixed API scope's plan, if these stages admit one for this route.
+    fn json_plan(&self, _: &str) -> Option<&Arc<crate::app::JsonRead>> {
+        None
+    }
+
     /// The request through the stages, `route` last.
     fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering;
 }
@@ -927,6 +957,7 @@ struct Dispatch {
 
 /// A path's handlers, ready to answer.
 struct Entry {
+    reads: Option<Box<Reads>>,
     path: Arc<str>,
     slots: [Option<Route>; 9],
     other: OtherMethods,
@@ -934,6 +965,34 @@ struct Entry {
     /// The stages its requests go through: the app's, with what the area or API it is in sets,
     /// or its lane in their place.
     stages: Option<Arc<dyn Stages>>,
+}
+
+struct Reads {
+    plan: Arc<crate::app::JsonRead>,
+    get: Option<Route>,
+    head: Option<Route>,
+}
+
+impl Reads {
+    fn new(slots: &[Option<Route>; 9], stages: Option<&Arc<dyn Stages>>, path: &str) -> Option<Box<Self>> {
+        let plan = stages?.json_plan(path)?;
+        let bind = |route: &Route| route.clone().json_read(plan);
+        let get = slots[GET].as_ref().and_then(bind);
+        let head = match &slots[HEAD] {
+            Some(head) => bind(head),
+            None => get.clone(),
+        };
+        (get.is_some() || head.is_some()).then(|| Box::new(Self { plan: plan.clone(), get, head }))
+    }
+
+    fn for_request(&self, req: &Request) -> Option<&Route> {
+        let route = match *req.method() {
+            Method::GET => self.get.as_ref(),
+            Method::HEAD => self.head.as_ref(),
+            _ => None,
+        }?;
+        self.plan.accepts(req).then_some(route)
+    }
 }
 
 enum OtherMethods {
@@ -1008,7 +1067,8 @@ impl Router {
                     slots = slots.map(|slot| slot.map(|inner| Arc::new(Posts { inner }) as Route));
                 }
             }
-            routes.push(Entry { path, slots, other, written, stages: around });
+            let reads = Reads::new(&slots, around.as_ref(), &path);
+            routes.push(Entry { reads, path, slots, other, written, stages: around });
         }
         let not_found: Route = Arc::new(Status(StatusCode::NOT_FOUND));
         let not_implemented: Route = Arc::new(Unimplemented);
@@ -1064,10 +1124,20 @@ impl Router {
         Router { inner: Inner::Layered(Arc::new(Around(layer.layer(inside)))), edge: true }
     }
 
+    /// Only a router directly inside the native writer can give it pre-encoded fields. An
+    /// access log or tower layer stays on the ordinary service path, including its inner router.
+    #[inline]
+    pub(crate) fn native_answer(&self, req: Request) -> RouterFuture {
+        match &self.inner {
+            Inner::Routes(dispatch) if self.edge => dispatch.answer::<true>(req, true),
+            _ => self.answer(req),
+        }
+    }
+
     #[inline]
     fn answer(&self, req: Request) -> RouterFuture {
         match &self.inner {
-            Inner::Routes(dispatch) => dispatch.answer(req, self.edge),
+            Inner::Routes(dispatch) => dispatch.answer::<false>(req, self.edge),
             Inner::Layered(outer) => {
                 let fix = self.edge.then(|| Fix::of(req.method(), true));
                 RouterFuture { answering: outer.call(req), fix }
@@ -1086,7 +1156,7 @@ impl From<Table> for Router {
 
 impl Dispatch {
     #[inline]
-    fn answer(&self, mut req: Request, edge: bool) -> RouterFuture {
+    fn answer<const NATIVE: bool>(&self, mut req: Request, edge: bool) -> RouterFuture {
         let fix = Fix::of(req.method(), edge);
         let path = req.uri().path();
         let routed = match self.paths.at(path) {
@@ -1097,7 +1167,15 @@ impl Dispatch {
                 // route's, whatever the method; no other route answers it either.
                 let route = match entry.written {
                     Some(written) if !crate::route::routes_path(written, path) => &self.not_found,
-                    _ => entry.pick(req.method(), self),
+                    _ => {
+                        if NATIVE {
+                            if let Some(route) = entry.reads.as_ref().and_then(|reads| reads.for_request(&req)) {
+                                req.extensions_mut().insert(matched);
+                                return RouterFuture { answering: route.call(req), fix: Some(fix) };
+                            }
+                        }
+                        entry.pick(req.method(), self)
+                    }
                 };
                 Some((route, entry.stages.as_ref(), matched))
             }

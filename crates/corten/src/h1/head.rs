@@ -635,6 +635,18 @@ pub(crate) fn write(
     body: Known,
     asked: Asked,
 ) -> Result<(Coding, bool), Unsendable> {
+    write_planned(out, status, version, headers, body, asked, None)
+}
+
+pub(crate) fn write_planned(
+    out: &mut Vec<u8>,
+    status: StatusCode,
+    version: Version,
+    headers: &mut HeaderMap,
+    body: Known,
+    asked: Asked,
+    fixed: Option<&crate::app::JsonFields>,
+) -> Result<(Coding, bool), Unsendable> {
     let start = out.len();
     let sent = final_status(status, asked.http11);
     let mut keep_alive = asked.keep_alive;
@@ -664,7 +676,8 @@ pub(crate) fn write(
         last = true;
     }
     let status = sent;
-    out.reserve(30 + headers.len() * 30);
+    let fixed = fixed.map(crate::app::JsonFields::bytes).unwrap_or_default();
+    out.reserve(30 + headers.len() * 30 + fixed.len());
     if version != Version::HTTP_10 && status == StatusCode::OK {
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
     } else {
@@ -674,6 +687,7 @@ pub(crate) fn write(
         out.extend_from_slice(status.canonical_reason().unwrap_or("<none>").as_bytes());
         out.extend_from_slice(b"\r\n");
     }
+    out.extend_from_slice(fixed);
     let content = can_chunk(status, asked);
     let chunks = version != Version::HTTP_10 && content;
     let mut coding = Coding::Length(0);

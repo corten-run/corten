@@ -20,6 +20,10 @@ use crate::{
 /// A request as a handler or a middleware takes it whole.
 pub type Request<T = crate::body::Body> = http::Request<T>;
 
+/// Private-module proof; an app cannot classify its extractor as a built-in URL reader.
+#[doc(hidden)]
+pub struct UrlOnly(pub(crate) bool);
+
 /// A value read from a request's head (its method, URL and headers, and what the stages put in
 /// its extensions), which a handler takes as an argument. A refusal is `Rejection`, answered as
 /// it is.
@@ -30,6 +34,10 @@ pub type Request<T = crate::body::Body> = http::Request<T>;
 pub trait FromRequestParts<S>: Sized {
     /// What answers the request when the value cannot be read.
     type Rejection: IntoResponse;
+
+    /// Only Corten's URL readers set this. Other extractors may observe the signal or the caller.
+    #[doc(hidden)]
+    const URL_ONLY: crate::handler::UrlOnly = UrlOnly(false);
 
     /// Reads the value from the request's head.
     fn from_request_parts(parts: &mut Parts, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send;
@@ -66,12 +74,16 @@ pub trait FromRequest<S, M = private::ViaRequest>: Sized {
     /// What answers the request when the value cannot be read.
     type Rejection: IntoResponse;
 
+    #[doc(hidden)]
+    const URL_ONLY: UrlOnly = UrlOnly(false);
+
     /// Reads the value from the request.
     fn from_request(req: Request, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send;
 }
 
 impl<S: Send + Sync, T: FromRequestParts<S>> FromRequest<S, private::ViaParts> for T {
     type Rejection = <T as FromRequestParts<S>>::Rejection;
+    const URL_ONLY: UrlOnly = T::URL_ONLY;
 
     fn from_request(req: Request, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
         let (mut parts, _) = req.into_parts();
@@ -239,6 +251,9 @@ impl<S> std::ops::DerefMut for State<S> {
 /// impl from another's. Public in a private module: functions an app calls name it as a bound,
 /// and an app cannot name or implement it.
 pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
+    const URL_ONLY: bool = false;
+    const JSON_READ: bool = false;
+
     /// The typed route's answer is a patch in action mode.
     const ACTION_PATCHES: bool = false;
 
@@ -271,6 +286,7 @@ where
     Res: IntoResponse,
 {
     const DISCARDS_BARE_REQUEST: bool = true;
+    const URL_ONLY: bool = true;
 
     // Not an `async fn`: it would hold the request and the state in the future for nothing.
     #[allow(clippy::manual_async_fn)]
@@ -293,6 +309,8 @@ macro_rules! handlers {
             $( $ty: FromRequestParts<S> + Send + 'static, )*
             $last: FromRequest<S, M> + Send + 'static,
         {
+            const URL_ONLY: bool = $($ty::URL_ONLY.0 &&)* $last::URL_ONLY.0;
+
             fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
                 let (mut parts, body) = req.into_parts();
                 async move {
