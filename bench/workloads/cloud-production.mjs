@@ -456,6 +456,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
   const admission = manifest && !preview ? readAdmission() : undefined;
   const unconfirmed = manifest?.single ? admission?.subject.continuation.unconfirmed ?? [] : [];
   const externalFailures = unconfirmed.filter((row) => row.externalFailureSha256 !== undefined);
+  const terminalFailures = externalFailures.filter((row) => row.terminalFailure);
   const setupAttempts = unconfirmed.filter((row) => row.root !== undefined && row.externalFailureSha256 === undefined);
   // Every posted droplet of an earlier provider-errored attempt, in any group, is fenced
   // too, by ID alone: a renamed or untagged droplet with that ID still refuses the create.
@@ -593,7 +594,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     checkHistoricalDispatch = () => {
       try { return checkFleetAdmission("dispatch"); } catch (error) {
         // A local admission refusal here is positively before provider dispatch.
-        if ((quarantined.length || retainedDownload || indexedCatalog) && error instanceof Error) createDispatchRefusals.add(error);
+        if ((quarantined.length || retainedDownload || indexedCatalog || terminalFailures.length) && error instanceof Error) createDispatchRefusals.add(error);
         throw error;
       }
     };
@@ -693,6 +694,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
   const task = controller({ ...options, stateDir: plan.subject.stateRoot }, { run: authorizedRun, repo, inspect, captureReplay, sleep, interrupted,
     mergedHead: remoteHead, settle: () => providerRun.close(), authorizeAudit: authorizeLocked, approvedFleetSha256: plan.subject.fleetSha256, remainingAdmission,
     inspectPreCreateInventory, preCreateCensusTargets: censusTargets.map(({ nameSha256, tagSha256 }) => `${nameSha256}:${tagSha256}`),
+    preCreateAbsentIds: terminalFailures.map(({ id }) => id),
     ...(admission ? { checkFleetAdmission, ...(stagedSibling
       ? { remainingPlacement: { region: admission.placement.region, intentSha256: admission.sha256 } } : {}) } : {}),
     ...(options.unusedBootstrapKnownHosts === undefined ? {} : { unusedBootstrapApproval: {

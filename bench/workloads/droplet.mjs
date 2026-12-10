@@ -128,7 +128,7 @@ const createErroredStop = () => Object.assign(new Error("provider create errored
 export function controller(input, { run = command, repo = checkout, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   inspect, captureReplay = captureValidation, interrupted = () => false, settle = async () => {}, mergedHead = "origin/main", now = () => Date.now(), recoveryApproval, authorizeAudit,
   authorizeRecovery = authorizeAudit, unusedBootstrapApproval, approvedFleetSha256, remainingAdmission = false, remainingPlacement, checkFleetAdmission,
-  inspectPreCreateInventory, preCreateCensusTargets = [],
+  inspectPreCreateInventory, preCreateCensusTargets = [], preCreateAbsentIds = [],
   renameBootstrapSeal = process.platform === "win32" ? renameSync : undefined, monotonicNow = () => performance.now(),
   createReappearedIo = { durable, rename: renameSync } } = {}) {
   const options = validateOptions(input); repo = realpathSync(repo);
@@ -447,6 +447,10 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     const d = JSON.parse((await execute("doctl", ["compute", "droplet", "list", "--output", "json"])).stdout);
     assert.ok(Array.isArray(d)); return d;
   };
+  const absentGet = result => {
+    const diagnostic = providerFailure(result);
+    return result.status === 1 && !result.error && diagnostic?.code === "get-http" && diagnostic.httpStatus === 404;
+  };
   // A provider-errored create retires only on positive absence: exact-ID 404, then a
   // single-response census (the whole inventory in one provider response) whose every
   // row has an inspectable ID, name and tags, none of them this create's. execute()
@@ -456,13 +460,12 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
   // when the reads settle nothing. Only absence can record or keep a failure receipt.
   const providerAbsence = async ({ dropletId }) => {
     const exact = await execute("doctl", ["compute", "droplet", "get", dropletId, "--output", "json"], 60000, true);
-    const diagnostic = providerFailure(exact);
     if (exact.status === 0 && !exact.error) {
       let rows;
       try { rows = JSON.parse(exact.stdout); } catch { return undefined; }
       return Array.isArray(rows) && rows.length === 1 && String(rows[0]?.id) === dropletId ? { witnessed: { via: "exact-get", droplet: rows[0] } } : undefined;
     }
-    if (!(exact.status === 1 && !exact.error && diagnostic?.code === "get-http" && diagnostic.httpStatus === 404)) return undefined;
+    if (!absentGet(exact)) return undefined;
     const rows = JSON.parse((await execute("doctl", ["compute", "droplet", "list", "--single-response", "--output", "json"])).stdout);
     const text = (value) => typeof value === "string" && value.length > 0;
     assert.ok(Array.isArray(rows) && rows.every((d) => Number.isSafeInteger(d?.id) && d.id > 0 && text(d.name) && Array.isArray(d.tags) && d.tags.every(text)),
@@ -1951,6 +1954,10 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           await execute("git", ["merge-base", "--is-ancestor", state.commit, mergedHead]);
           for (const path of ["bench/workloads/droplet.mjs", "bench/workloads/cloud-contract.mjs", "bench/workloads/isolated/campaign-entry.mjs", "bench/workloads/isolated/campaign-verify.mjs", ...benchPackagePaths])
             await execute("git", ["cat-file", "-e", `${state.commit}:${path}`]);
+          for (const id of preCreateAbsentIds) {
+            const exact = await execute("doctl", ["compute", "droplet", "get", id, "--output", "json"], 60000, true);
+            assert.ok(absentGet(exact), "externally retired host did not return exact-ID absence; preserve reservation");
+          }
           // With historical custody, sightings and ordinary pre-create predicates
           // use the same account-bracketed response. Only completeness proves absence.
           const strictCensus = preCreateCensusTargets.length > 0;

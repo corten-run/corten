@@ -1,7 +1,7 @@
 // Read-only fleet inventory. Receipts are diagnostics, never evidence authority.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -10,7 +10,7 @@ import { knownGuardianSource } from "./cloud-control-runtime.mjs";
 import { campaignOutcome, controllerState, full, providerDiagnostic } from "./cloud-options.mjs";
 import { livePeerLease, requireOrphanedAuditMonitor, requirePreplanJournal, requireStoppedJsonAuditWait, requireUnfinishedJournal, retainedTerminalDownload, sealedMonitor, settledMonitor, streamRecoveryReady } from "./cloud-control-stream.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
-import { digest, durable, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, resolveStateRoot, treeHash, verifyArchiveTree } from "./cloud-local.mjs";
+import { digest, durable, durableNew, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, resolveStateRoot, treeHash, verifyArchiveTree } from "./cloud-local.mjs";
 import { inspectCampaign } from "./cloud-validation.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { absentLaunchLocks, createContradiction, createErroredCustody, failedSetupRetirementFile, readRetainedInvalidLocks, retainedInvalidOwner, verifyCreateErrored, verifyFailedNativeRetirement, verifyFailedSetupRetirement,
@@ -920,7 +920,7 @@ function terminalFailureSnapshot(fleet, issuance) {
   return { binding, state, local };
 }
 
-export async function terminalFailureBinding(fleet) {
+async function verifyTerminalFailureBinding(fleet) {
   const { binding, state, local } = terminalFailureSnapshot(fleet, true);
   const receipt = join(fleet.root, "receipts", externalFailedHostFile);
   const unchanged = () => {
@@ -930,7 +930,22 @@ export async function terminalFailureBinding(fleet) {
   unchanged();
   await verifyExternalTerminalFailure(local, state);
   unchanged();
-  return binding;
+  return { binding, receipt, unchanged };
+}
+
+export async function terminalFailureBinding(fleet) {
+  return (await verifyTerminalFailureBinding(fleet)).binding;
+}
+
+// The operator reviews the stopped owner and authenticated absence independently.
+// Publish only after the controller verifies the actual failed archive under custody.
+export async function publishTerminalFailureReceipt(fleet, operatorProofSha256) {
+  full(operatorProofSha256, /[a-f0-9]{64}/, "external failure operator proof required");
+  const { binding, receipt, unchanged } = await verifyTerminalFailureBinding(fleet);
+  if (!present(dirname(receipt))) mkdirSync(dirname(receipt), { mode: 0o700 });
+  const bytes = `${JSON.stringify({ schema: "benchmark-external-failed-host/v5", binding, operatorProofSha256 }, null, 2)}\n`;
+  durableNew(receipt, bytes, unchanged);
+  return digest(bytes);
 }
 
 function requireAuditWaitCollectionQuery(state) {

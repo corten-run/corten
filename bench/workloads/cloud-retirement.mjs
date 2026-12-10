@@ -801,8 +801,8 @@ export async function verifyExternalTerminalFailure(local, state) {
       && path === `${String(sequence).padStart(5, "0")}-${event.kind}.json`, "external terminal campaign journal differs");
     return event;
   });
-  const ended = journal.at(-1);
-  const stream = journal.at(-2), last = journal.findLastIndex(event => event.kind.startsWith("command-"));
+  const [phaseSeal, finished, stream, ended] = journal.slice(-4);
+  const last = journal.findLastIndex(event => event.kind.startsWith("command-"));
   const [intent, started, command] = journal.slice(Math.max(0, last - 2), last + 1);
   const invocation = jsonTimingInvocation(grouped.round, `/bench/campaign/${campaign}/json-native-audits.json`);
   assert.ok(status.state === "finished" && status.nextGroup === null && pending.length === 0
@@ -816,6 +816,34 @@ export async function verifyExternalTerminalFailure(local, state) {
     && Number.isInteger(command.code) && command.code > 0 && command.code <= 255 && command.signal === null
     && command.error === null && command.cancelled === false && command.forced === false,
   "external terminal failure requires a recorded unsuccessful command and sealed failed outcome");
+  const timing = "00-json-api-timing", host = `${timing}/command-${journal.slice(0, last).filter(event => event.kind === "command-intent").length - 1}-host`;
+  const tree = prefix => deploymentSha256(entries.filter(({ path }) => path === prefix || path.startsWith(`${prefix}/`))
+    .map(entry => ({ ...entry, path: entry.path.slice(prefix.length + 1) })));
+  const audit = journal.filter(event => event.kind === "audit-staged"), reserve = journal.filter(event => event.kind === "native-output-reserved" && event.phase === "timing");
+  assert.ok(audit.length === 1 && reserve.length === 1 && audit[0].sequence < reserve[0].sequence && reserve[0].sequence < intent.sequence
+    && audit[0].subject?.action === "stage-json-audit" && audit[0].subject.campaignSha256 === plan.campaignSha256
+    && audit[0].subject.review?.decision === "approved" && reserve[0].group === state.group
+    && reserve[0].artifactRoot === grouped.phases.timing, "external terminal timing requires an accepted audit and reserved output");
+  const delivery = read("json-audit-delivery.json"), subject = read("json-audit-subject.json");
+  assert.ok(audit[0].subject.auditSubjectSha256 === subject.subjectSha256 && subject.campaignSha256 === plan.campaignSha256
+    && delivery.subjectSha256 === subject.subjectSha256 && isDeepStrictEqual(delivery.review, audit[0].subject.review)
+    && entries.some(entry => entry.path === "json-audit-delivery.json" && entry.sha256 === audit[0].subject.deliverySha256)
+    && entries.some(entry => entry.path === "json-native-audits.json" && entry.type === "file"), "external terminal audit delivery differs");
+  const native = read(`${timing}/native-manifest.json`);
+  assert.ok(phaseSeal?.kind === "phase-sealed" && phaseSeal.sequence === last + 1 && phaseSeal.group === state.group
+    && phaseSeal.phase === "timing" && phaseSeal.artifactRoot === grouped.phases.timing
+    && phaseSeal.phaseManifestSha256 === tree(timing) && phaseSeal.nativeManifestSha256 === tree(`${timing}/native`)
+    && native.sha256 === phaseSeal.nativeManifestSha256 && Array.isArray(native.entries) && deploymentSha256(native.entries) === native.sha256
+    && finished?.kind === "group-finished" && finished.group === state.group && finished.outcome === "failed"
+    && finished.nativeManifestSha256 === phaseSeal.nativeManifestSha256, "external terminal timing phase seal differs");
+  const context = read(`${host}/binding.json`), terminal = read(`${host}/terminal.json`);
+  const { terminal: exited, code, signal, cancelled, forced, error, success } = command;
+  assert.ok(command.hostManifestSha256 === tree(host) && context.schema === "benchmark-isolated-host-lifetime/v1"
+    && context.campaign === campaign && context.group === state.group && context.round === grouped.round && context.commit === state.commit
+    && context.leaderPid === started.pid && isDeepStrictEqual(context.invocation, invocation) && terminal.bootId === context.bootId
+    && terminal.attached === true && terminal.empty === true && terminal.observerError === null
+    && isDeepStrictEqual(terminal.command, { terminal: exited, code, signal, cancelled, forced, error, success }),
+  "external terminal command lifetime differs");
   await verifyArchiveTree(join(local, "results.tgz"), wrapper.extracted, state.archiveSha256);
   unchanged();
 }
