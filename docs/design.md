@@ -2245,8 +2245,8 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-10, the public `Server` seam and standalone loopback tests at `aca7d5ae1`,
-    including its `BoxCloneService` input and App's concrete router call; 2026-12-08, step 2 and the native service
+    Last checked: 2026-12-10, standalone loopback tests and the App release parser and concrete
+    router call at `33d05f398`, including standalone `BoxCloneService` input; 2026-12-08, step 2 and the native service
     edge in `crates/corten/src/app.rs` at `211d98fd0`;
     2026-11-05, the split by crate on `b79a6b23`, recorded at `0154ac63`; 2026-11-06,
     the `original-uri` runs on `fa597483`; 2026-11-06, rustc 1.99.1's error for an argument no
@@ -12079,7 +12079,8 @@ rules something out.
 
     Last checked: 2026-12-10, the standalone checks for shared permits, transport refusals,
     buffered input at header expiry, pending readiness at shutdown, and blocked writes at the
-    send timeout at `aca7d5ae1`, in `crates/corten/src/tests/server.rs`. On 2026-12-09,
+    send timeout at `33d05f398`, with independent uncommitted negative controls at `60b8b5b66`.
+    On 2026-12-09,
     `468ae42586351e24a2502bf42b3f7510053813e6`: the
     [hosted release check](https://github.com/corten-run/corten/actions/runs/48308596493/job/148319427749)
     ran the CONNECT admission tests and both canonical HTTP/1.1 comparisons. Each feature set
@@ -12211,7 +12212,7 @@ rules something out.
     requests, limits throughput with this setting.
 
     Last checked: 2026-12-10, a standalone boxed service and wrapped connection metadata
-    on Linux workers at `aca7d5ae1`; 2026-12-06, the shared and separate app modes on the same prototype
+    on Linux workers at `33d05f398`; 2026-12-06, the shared and separate app modes on the same prototype
     binary at `abfc550a31`, the staged handlers on `79cb210472` and `4e3d0d8d00`, and the
     real entry on `79cb210472` and `2836c2a678` (three interleaved runs per mode including
     ntex, every response body checked). Each stack comparison sampled the 16 serving workers
