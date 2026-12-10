@@ -17,7 +17,7 @@ use tokio::net::TcpStream;
 /// How long a client waits for a server that should answer, or close, at once.
 const SOON: Duration = Duration::from_secs(5);
 
-const HTTP: OwnHttp1 = OwnHttp1 { head: 32 * 1024, clock: true, ahead: AHEAD, read_plans: false };
+const HTTP: OwnHttp1 = OwnHttp1 { head: 32 * 1024, clock: true, ahead: AHEAD };
 
 /// hyper's connection, then Corten's own.
 const BOTH: [bool; 2] = [false, true];
@@ -79,6 +79,36 @@ async fn read(client: &mut TcpStream, wait: Duration) -> (String, bool) {
     });
     let closed = closed.await.is_ok();
     (String::from_utf8_lossy(&got).into_owned(), closed)
+}
+
+/// A planned HEAD carries the GET's length but no body, even in the middle of a pipeline.
+/// The next GET must retain its own framing and no recycled request fields.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_pipeline_matches_the_ordinary_writer() {
+    let app = || {
+        App::new(Routes::new())
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+    };
+    let planned = Served::start(app(), true).await;
+    let eager =
+        Served::start(app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })), true)
+            .await;
+    let request = concat!(
+        "GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        "HEAD /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        "GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        "GET /api/slow HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    );
+    let got = planned.closed(request).await;
+    let expected = eager.closed(request).await;
+    assert_eq!(statuses(&got), [200; 4]);
+    assert_eq!(got.matches("content-length: 2\r\n").count(), 4);
+    assert_eq!(got.matches("\r\n\r\n42").count(), 3);
+    assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()));
+    planned.stop().await;
+    eager.stop().await;
 }
 
 /// One answer that says its length, as `client` receives it.

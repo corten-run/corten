@@ -1517,14 +1517,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// again ([`Conn::poll_feed`]), [`TURN`] times at the most before other tasks run. Where
     /// that read fails, the handler is polled once more to see the error, and whatever it
     /// answers is dropped unwritten.
-    fn poll_answer<F>(
+    fn poll_answer<const PLANNED: bool, F>(
         &mut self,
         cx: &mut Context<'_>,
         mut answering: Pin<&mut Option<F>>,
         mut asked: Asked,
         closing: &AtomicBool,
         turn: &mut u32,
-        write: WriteHead<I>,
     ) -> Poll<io::Result<Written>>
     where
         F: Future<Output = Result<http::Response<Answered>, Infallible>>,
@@ -1559,7 +1558,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.ends = true;
                 }
                 answering.set(None);
-                return Poll::Ready(Ok(write(self, answer, asked, closing, turn)));
+                return Poll::Ready(Ok(self.write_head::<false, PLANNED>(answer, asked, closing, turn)));
             }
             match self.poll_feed(cx, true) {
                 Fed::Again => {
@@ -2108,7 +2107,21 @@ pub(crate) fn has_clock() -> bool {
 }
 
 type Written = (Answered, Option<(Coding, bool)>);
-type WriteHead<I> = fn(&mut Conn<I>, http::Response<Answered>, Asked, &AtomicBool, &mut u32) -> Written;
+#[cfg(test)]
+pub(crate) fn serve<'a, I, S>(
+    io: I,
+    service: S,
+    http: crate::app::OwnHttp1,
+    send_timeout: Option<Duration>,
+    tunnels: bool,
+    closing: &'a AtomicBool,
+) -> impl Future<Output = Option<(I, Bytes, Offered)>> + 'a
+where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + 'a,
+{
+    serve_routes::<false, _, _>(io, service, http, send_timeout, tunnels, closing)
+}
 
 /// Serves one connection until the client closes it, a request or its answer ends it, an error
 /// does, or `closing` is set and the request in progress, if any, has been answered. Setting
@@ -2123,7 +2136,7 @@ type WriteHead<I> = fn(&mut Conn<I>, http::Response<Answered>, Asked, &AtomicBoo
 /// room for each argument twice, as it was passed and as it is used), and what a request needs
 /// only until its handler is called, or an answer only until its head is written, is in a block
 /// that ends before the next wait.
-pub(crate) fn serve<'a, I, S>(
+pub(crate) fn serve_routes<'a, const PLANNED: bool, I, S>(
     io: I,
     mut service: S,
     http: crate::app::OwnHttp1,
@@ -2137,9 +2150,6 @@ where
 {
     let mut conn = Conn::new(io, http.head, send_timeout, http.clock);
     conn.tunnels = tunnels;
-    // Keep one connection loop. Its ordinary writer is selected before any request is read,
-    // and neither inspects an extension nor passes an empty field block on each response.
-    let write: WriteHead<I> = if http.read_plans { Conn::write_head::<false, true> } else { Conn::write_head::<false, false> };
     let serve = async move {
         let mut first = true;
         // How many requests have been answered since the task last waited.
@@ -2192,7 +2202,7 @@ where
             let answered = {
                 let mut answering = pin!(Some(answering));
                 let answer = poll_fn(|cx| {
-                    let answer = conn.poll_answer(cx, answering.as_mut(), asked, closing, &mut turn, write);
+                    let answer = conn.poll_answer::<PLANNED, _>(cx, answering.as_mut(), asked, closing, &mut turn);
                     conn.waited |= answer.is_pending();
                     answer
                 });
