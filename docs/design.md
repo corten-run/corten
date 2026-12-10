@@ -3424,10 +3424,14 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-10, the native and public read paths at `a4c3ff385c` against
-    `257184eca7`, including parameter, deadline and panic failures. The planned read accepts no
-    compression offer. Offered encodings still use ordinary negotiation. A planned read's
-    failure takes compression's final header checks, not a proof about the successful body;
+    Last checked: 2026-12-10, historical Request Cost counts at `a4c3ff385c` against
+    `257184eca7` (no instruction row over budget). At `1660a54193`, the parameter rejection,
+    timeout and panic replies matched the ordinary stages on the wire, including field order,
+    except for `Date`. The final code at `6913d53a88` in the head of
+    [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049/commits)
+    also requires the declared answer to equal the concrete handler's output before it can select
+    these stages. Offered encodings still use ordinary negotiation. A planned read's failure
+    takes compression's final header checks, not a proof about the successful body;
     2026-12-09, buffered compression using scope defaults: the Request Cost counts at
     `65cfed591f` against `d000391f0d`, and the test that compares the scope's proof with the
     final header checks, including both orders of repeated `Cache-Control` lines;
