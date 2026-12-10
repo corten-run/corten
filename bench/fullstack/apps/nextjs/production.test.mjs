@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { connect } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { chromium } from "@playwright/test";
@@ -17,16 +18,10 @@ import { qualify } from "../../../marketplace/qualify.mjs";
 
 const directory = fileURLToPath(new URL(".", import.meta.url));
 const fixture = fileURLToPath(new URL("../../../marketplace/fixtures/marketplace.json", import.meta.url));
-const upstreamScript = fileURLToPath(new URL("../../../marketplace/upstream.mjs", import.meta.url));
 const profile = process.env.PROFILE === "matched" ? "matched" : "";
-
-async function freePort() {
-  const server = createServer();
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = server.address().port;
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
+const loopback = "127.0.0.1";
+const appBanner = `Next.js listening on ${loopback}:`;
+const upstreamBanner = `Marketplace fixture listening on ${loopback}:`;
 
 function child(script, args = [], env = {}, processTree = false) {
   const environment = { ...globalThis.process.env, ...env };
@@ -36,12 +31,35 @@ function child(script, args = [], env = {}, processTree = false) {
     detached: processTree && globalThis.process.platform !== "win32", windowsHide: true,
   });
   let log = "";
+  let stdout = "";
   for (const stream of [process.stdout, process.stderr]) stream.on("data", (part) => log = (log + part).slice(-16384));
+  process.stdout.on("data", (part) => stdout = (stdout + part).slice(-16384));
   const exit = once(process, "exit");
+  void exit.catch(() => {});
+  const alive = () => process.pid !== undefined && process.exitCode === null && process.signalCode === null;
+  const deadline = performance.now() + 30_000;
   return {
-    process, log: () => log,
+    alive, log: () => log, deadline,
+    port: async (banner) => {
+      // Read the complete banner from this child's own stdout before making any HTTP request.
+      for (let left; (left = deadline - performance.now()) > 0;) {
+        assert.ok(alive(), `child exited before binding: ${log}`);
+        const lines = stdout.split(/\r?\n/);
+        lines.pop();
+        const line = lines.find((line) => line.startsWith(banner));
+        if (line) {
+          const text = line.slice(banner.length);
+          assert.match(text, /^[1-9]\d{0,4}$/, "child's listening banner must name a bound port");
+          const port = Number(text);
+          assert.ok(port <= 65535, "child's listening port is out of range");
+          return port;
+        }
+        await delay(Math.min(25, left));
+      }
+      assert.fail(`child did not publish its bound port: ${log}`);
+    },
     stop: async () => {
-      if (process.exitCode === null) {
+      if (alive()) {
         if (processTree && globalThis.process.platform === "win32") {
           const killer = spawn("taskkill.exe", ["/PID", String(process.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
           await once(killer, "exit");
@@ -59,38 +77,40 @@ function child(script, args = [], env = {}, processTree = false) {
 }
 
 async function ready(base, process, path = "/health/live") {
-  for (let i = 0; i < 120; i++) {
-    assert.equal(process.process.exitCode, null, process.log());
+  for (let left; (left = process.deadline - performance.now()) > 0;) {
+    assert.ok(process.alive(), process.log());
     try {
-      const response = await fetch(base + path, { signal: AbortSignal.timeout(1000) });
+      const response = await fetch(base + path, { signal: AbortSignal.timeout(Math.min(1000, Math.ceil(left))) });
       await response.text();
-      if (response.status === 200) return;
+      if (response.status === 200 && process.alive() && performance.now() < process.deadline) return;
     } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await delay(Math.max(0, Math.min(250, process.deadline - performance.now())));
   }
   assert.fail("server did not become live: " + process.log());
 }
 
 async function fixtureApp(profile, run, env = {}, npmStart = false) {
-  const port = await freePort(), base = `http://127.0.0.1:${port}`;
   const entry = npmStart ? process.env.npm_execpath : "server.mjs";
   assert.ok(entry, "run the normal-start regression through npm run test:production");
   const app = child(entry, npmStart ? ["start"] : [], {
     NODE_ENV: undefined, NEXT_TELEMETRY_DISABLED: "1", PROFILE: profile,
-    PORT: String(port), HOSTNAME: "127.0.0.1", HOSTS: "localhost,127.0.0.1",
+    PORT: "0", HOSTNAME: loopback, HOSTS: "localhost,127.0.0.1",
     MARKETPLACE_SOURCE: "fixture", MARKETPLACE_FIXTURE_PATH: fixture,
     ITEM_SOURCE: "fixture", FIXTURE_PATH: fileURLToPath(new URL("../../fixtures/items.json", import.meta.url)),
     ...env,
   }, npmStart);
+  let port;
   try {
+    port = await app.port(appBanner);
+    const base = `http://${loopback}:${port}`;
     await ready(base, app, "/api/marketplace/item_1");
     await run(base);
   } finally {
     await app.stop();
-    if (npmStart) {
+    if (npmStart && port !== undefined) {
       // Verify the outcome, not taskkill's racy per-process exit code: npm and its server are gone.
       await new Promise((resolve, reject) => {
-        const socket = connect({ host: "127.0.0.1", port });
+        const socket = connect({ host: loopback, port });
         socket.on("connect", () => { socket.destroy(); reject(new Error("npm start server survived cleanup")); });
         socket.on("error", (error) => error.code === "ECONNREFUSED" ? resolve() : reject(error));
         socket.setTimeout(1000, () => socket.destroy(new Error("cleanup connection check timed out")));
@@ -348,17 +368,41 @@ test("Chromium records and replays the Marketplace 404 in both JavaScript modes"
   }, { NODE_ENV: "production" });
 });
 
-for (const source of profile ? ["fixture", "api"] : []) {
-  test(`native matched bounded production qualification: ${source}`, { timeout: 150000 }, async () => {
-    const upstreamPort = await freePort(), port = await freePort();
-    const upstreamBase = `http://127.0.0.1:${upstreamPort}`, base = `http://127.0.0.1:${port}`;
-    const upstream = child(upstreamScript, [], { PORT: String(upstreamPort), MARKETPLACE_FIXTURE_PATH: fixture });
+if (profile) test("native matched bounded production qualification: a failed bind cannot use the existing listener", { timeout: 45000 }, async () => {
+  let requests = 0;
+  const other = createServer((_req, res) => { requests++; res.end("other listener"); });
+  other.listen(0, loopback);
+  await once(other, "listening");
+  const { port } = other.address();
+  try {
     const app = child("server.mjs", [], {
-      NODE_ENV: undefined, NEXT_TELEMETRY_DISABLED: "1", PROFILE: "matched", HOSTNAME: "127.0.0.1",
-      PORT: String(port), HOSTS: "localhost,127.0.0.1", MAX_CONNECTIONS: "1000",
-      API_BASE: upstreamBase, MARKETPLACE_SOURCE: source, MARKETPLACE_FIXTURE_PATH: fixture,
+      NODE_ENV: undefined, NEXT_TELEMETRY_DISABLED: "1", PROFILE: profile,
+      HOSTNAME: loopback, PORT: String(port), HOSTS: loopback,
     });
     try {
+      await assert.rejects(app.port(appBanner), /child exited before binding:[\s\S]*EADDRINUSE/);
+      assert.equal(requests, 0, "startup never probed the other listener");
+    } finally { await app.stop(); }
+    const stillOwned = await fetch(`http://${loopback}:${port}`, { signal: AbortSignal.timeout(1000) });
+    assert.equal(await stillOwned.text(), "other listener");
+  } finally { await new Promise((resolve) => other.close(resolve)); }
+});
+
+for (const source of profile ? ["fixture", "api"] : []) {
+  test(`native matched bounded production qualification: ${source}`, { timeout: 150000 }, async () => {
+    const upstream = child("production-fixture-upstream.mjs", [], { MARKETPLACE_FIXTURE_PATH: fixture });
+    let app;
+    try {
+      const upstreamPort = await upstream.port(upstreamBanner);
+      const upstreamBase = `http://${loopback}:${upstreamPort}`;
+      app = child("server.mjs", [], {
+        NODE_ENV: undefined, NEXT_TELEMETRY_DISABLED: "1", PROFILE: "matched", HOSTNAME: loopback,
+        PORT: "0", HOSTS: "localhost,127.0.0.1", MAX_CONNECTIONS: "1000",
+        API_BASE: upstreamBase, MARKETPLACE_SOURCE: source, MARKETPLACE_FIXTURE_PATH: fixture,
+      });
+      const port = await app.port(appBanner);
+      assert.notEqual(port, upstreamPort, "app and upstream own different bound loopback ports");
+      const base = `http://${loopback}:${port}`;
       await ready(base, app);
       const result = await qualify({ base, source, upstream: upstreamBase });
       await mkdir(new URL("./work/", import.meta.url), { recursive: true });
@@ -430,6 +474,6 @@ for (const source of profile ? ["fixture", "api"] : []) {
       assert.equal(live.status, 200);
       assert.equal(await live.text(), "ok");
       console.log(`${source}: bounded qualification passed. Connection-flood resistance: not measured.`);
-    } finally { await Promise.all([app.stop(), upstream.stop()]); }
+    } finally { await Promise.all([app?.stop(), upstream.stop()]); }
   });
 }

@@ -44,6 +44,9 @@ Checks from this directory:
    Then set `PROFILE=matched` and run both commands again on a fresh matched build.
    The production suite runs the bounded marketplace qualifier for fixture and
    API sources, checks script nonces, and checks liveness after qualification.
+   The qualifier starts the app and fixture upstream on separate kernel-assigned
+   loopback ports. It reads each bound port from that child's stdout before
+   sending requests, and checks that a failed bind cannot use another listener.
    Connection-flood resistance: not measured.
    Each artifact checks its prerender manifest, rejects the opposite runtime
    profile, checks the normal start entry with `NODE_ENV` absent, and captures
