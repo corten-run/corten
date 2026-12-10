@@ -1,0 +1,1 @@
+- Staged routes reuse [precomputed scope defaults](https://github.com/corten-run/corten/pull/2194) to skip redundant compression checks on simple buffered answers, without changing their bytes or `Vary` headers.

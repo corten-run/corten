@@ -2764,6 +2764,14 @@ rules something out.
     `Cache-Control` that says `no-store` or `immutable`) and asserts that its answers are
     then the ones the search gives, and not what leaving the search out would give. The
     second of the pass's own two tests compares the tags through the router too.
+    Buffered compression uses the same one-pass proof when the answer did not go through page
+    tagging, which may replace it. Each scope checks its default lines for `no-transform`,
+    `Content-Encoding` and `Content-Range` at startup (`compress::BesideCoding`). If the answer
+    brought no line but its type, these fields can only have come from those defaults. CORS adds
+    neither a coding blocker nor a type. Compression still checks the final type and status,
+    leaves relays and streams on their own paths, and writes `Vary` on the same responses and in
+    the same place, including eligible responses too small to encode. A response with other
+    headers or one passed to page tagging still gets the ordinary final header checks.
     `unstaged` is no stage at all, which
     listings-feed's sequence route uses; its lane chooses nothing, only the checks no route goes
     without, the same for every unstaged route ([Choice 25](#choice-axum-router), step 2).

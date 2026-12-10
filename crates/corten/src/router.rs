@@ -1605,7 +1605,9 @@ mod tests {
         // docs/design.md#choice-fixed-stages) in a byte of room it had, in the word that holds
         // `own`, which the last stage reads for every request before it reaches the tag. So a
         // scope is as large as it was before it kept that, and a request that reads the byte
-        // reads no cache line it did not read.
+        // reads no cache line it did not read. What they say of buffered coding (`beside_coding`,
+        // read by compression for an answer given its scope's lines in one pass) is a byte in the
+        // same word, for the same reason.
         //
         // Measured on x86_64-unknown-linux-gnu with rustc 1.100.1 after the scope's header map
         // became an ordered slice: with `types`, 256 bytes, `own` at 248 and the byte at 249;
@@ -1633,5 +1635,11 @@ mod tests {
             beside_a_tag / 8,
             "`beside_a_tag` at {beside_a_tag} is not in the word of `own` at {own}: see this test's comment"
         );
+        #[cfg(feature = "compress")]
+        {
+            let beside_coding = crate::app::Scope::BESIDE_CODING;
+            eprintln!("beside_coding at {beside_coding}");
+            assert_eq!(own / 8, beside_coding / 8, "`beside_coding` at {beside_coding} is not in the word of `own` at {own}");
+        }
     }
 }

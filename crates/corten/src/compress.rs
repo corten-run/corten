@@ -253,7 +253,7 @@ pub(crate) struct Accepts([u16; 3]);
 impl Accepts {
     /// Whether the request accepts a coding a page is compressed with.
     pub(crate) fn any(self) -> bool {
-        self.now().is_some()
+        self.0 != [0; 3]
     }
 
     /// The coding for a body compressed as it is sent: the highest q-value, then the server's order.
@@ -296,10 +296,26 @@ pub(crate) fn negotiate(headers: &HeaderMap) -> Accepts {
     Accepts(q)
 }
 
+/// Whether a scope's default lines leave buffered coding up to the response's own type.
+#[derive(Clone, Copy)]
+pub(crate) struct BesideCoding(bool);
+
+impl BesideCoding {
+    pub(crate) fn of(lines: &HeaderMap) -> Self {
+        Self(!blocks_buffered_coding(lines))
+    }
+}
+
 /// `res` compressed for what the request accepts when it is worth it: a body compressed before
 /// ([`Stored`]) is sent in the form made for it, anything else is compressed now.
-pub(crate) async fn finish(mut res: Response, accepts: Accepts, pending: Option<Box<PendingMatch>>) -> Response {
-    let coding = accepts.now();
+/// `given` is only supplied for an answer that brought no line but its type, received its
+/// scope's default lines, and did not go through the page tag stage. CORS adds no coding blockers.
+pub(crate) async fn finish(
+    mut res: Response,
+    accepts: Accepts,
+    pending: Option<Box<PendingMatch>>,
+    given: Option<BesideCoding>,
+) -> Response {
     // Another server's answer goes on as it came: its encoding is the upstream's (#205).
     if res.extensions().get::<crate::answer::Relayed>().is_some() {
         return res;
@@ -323,15 +339,15 @@ pub(crate) async fn finish(mut res: Response, accepts: Accepts, pending: Option<
         }
         return stream(res, accepts.streamed(), pending.as_deref());
     }
-    if !varies_as(essence, headers)
-        || headers.contains_key(header::CONTENT_ENCODING)
-        || headers.contains_key(header::CONTENT_RANGE)
+    if !compressible(essence)
+        || given.map_or_else(|| blocks_buffered_coding(headers), |given| !given.0)
         || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
     {
         return finish_unencoded(res, pending.as_deref());
     }
     vary(res.headers_mut());
-    let coding = coding.filter(|_| res.body().size_hint().exact().is_some_and(|n| n >= MIN_SIZE));
+    let coding =
+        if accepts.any() && res.body().size_hint().exact().is_some_and(|n| n >= MIN_SIZE) { accepts.now() } else { None };
     if pending.is_some_and(|pending| crate::assets::finish_match(&pending, &mut res, coding.is_some())) {
         return res;
     }
@@ -574,7 +590,15 @@ pub(crate) fn varies(content_type: &str, headers: &HeaderMap) -> bool {
 
 /// [`varies`], for a media type already read from its `Content-Type`.
 fn varies_as(essence: &str, headers: &HeaderMap) -> bool {
-    compressible(essence) && !headers.get(header::CACHE_CONTROL).is_some_and(no_transform)
+    compressible(essence) && !forbids_transform(headers)
+}
+
+fn forbids_transform(headers: &HeaderMap) -> bool {
+    headers.get(header::CACHE_CONTROL).is_some_and(no_transform)
+}
+
+fn blocks_buffered_coding(headers: &HeaderMap) -> bool {
+    forbids_transform(headers) || headers.contains_key(header::CONTENT_ENCODING) || headers.contains_key(header::CONTENT_RANGE)
 }
 
 /// Whether a `Cache-Control` line says `no-transform`. The line the stages give an answer that
@@ -799,7 +823,7 @@ mod tests {
         async fn oneshot(self, req: Request) -> Result<Response, std::convert::Infallible> {
             let coding = negotiate(req.headers());
             let res = tower::ServiceExt::oneshot(self.0, req).await?;
-            Ok(finish(res, coding, None).await)
+            Ok(finish(res, coding, None, None).await)
         }
     }
 

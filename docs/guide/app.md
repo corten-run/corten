@@ -1510,7 +1510,8 @@ before it (a route that says `unstaged` goes through none;
    named non-identity coding with a positive weight counts, and so does a positive `*`.
    `304 Not Modified` replaces the body when the client's tag matches
    ([design Limit 21](../design.md#limit-etag)), then compression. A middleware sees the `200` with the
-   whole body, also when the client gets the `304`.
+   whole body, also when the client gets the `304`. On eligible buffered responses, compression still
+   adds `Vary: accept-encoding` even when sending the body as it is, such as when it is too small to encode.
 
 Corten's stages hold the request once and hand it to the first middleware, or straight to the
 handler when there is none. The outer stages keep only what they need to finish the response.

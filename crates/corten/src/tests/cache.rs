@@ -8036,8 +8036,8 @@ async fn compression_keeps_the_bytes_and_headers_for_whole_and_exact_frame_bodie
     let mut frames = Frames::new(&[], None);
     frames.length = length;
     frames.frames.extend([left, right].map(|bytes| Ok(http_body::Frame::data(bytes))));
-    let whole = finish(make(Body::from(original)), accepts, None).await;
-    let split = finish(make(Body::new(frames)), accepts, None).await;
+    let whole = finish(make(Body::from(original)), accepts, None, None).await;
+    let split = finish(make(Body::new(frames)), accepts, None, None).await;
     for res in [whole, split] {
         let (parts, body) = res.into_parts();
         assert_eq!(parts.status, StatusCode::OK);
@@ -8066,7 +8066,7 @@ async fn compression_leaves_empty_and_drained_bodies_uncoded() {
     assert_eq!(drained.frame().await.unwrap().unwrap().into_data().unwrap(), "held");
     for body in [Body::empty(), drained] {
         let res = Response::builder().header(header::CONTENT_TYPE, "text/plain").body(body).unwrap();
-        let answer = finish(res, accepts, None).await;
+        let answer = finish(res, accepts, None, None).await;
         assert_eq!(answer.status(), StatusCode::OK);
         assert_eq!(answer.headers()[header::VARY], "accept-encoding");
         assert!(!answer.headers().contains_key(header::CONTENT_ENCODING));
@@ -8087,17 +8087,17 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     let mut request = http::HeaderMap::new();
     request.insert(header::ACCEPT_ENCODING, http::HeaderValue::from_static("br, zstd"));
     let accepts = negotiate(&request);
-    assert_eq!(finish(fresh(), accepts, None).await.headers()[header::CONTENT_ENCODING], "zstd");
-    finish(fresh(), accepts, None).await;
+    assert_eq!(finish(fresh(), accepts, None, None).await.headers()[header::CONTENT_ENCODING], "zstd");
+    finish(fresh(), accepts, None, None).await;
     raw.wait_stored();
-    let stored = finish(fresh(), accepts, None).await;
+    let stored = finish(fresh(), accepts, None, None).await;
     assert_eq!(stored.headers()[header::CONTENT_ENCODING], "br");
     let stored = stored.into_body().collect().await.unwrap().to_bytes();
 
     let tagged = crate::cache::tag(fresh(), &[], None).await;
     assert_eq!(tagged.body().held().unwrap().as_ptr(), raw.as_bytes().as_ptr());
     let tag = tagged.headers()[header::ETAG].clone();
-    let sent = finish(tagged, accepts, None).await;
+    let sent = finish(tagged, accepts, None, None).await;
     assert_eq!(sent.headers()[header::CONTENT_ENCODING], "br");
     assert_eq!(sent.headers()[header::ETAG], tag);
     assert_eq!(sent.into_body().collect().await.unwrap().to_bytes(), stored);
@@ -8108,7 +8108,7 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     let shortened = original.slice(..original.len() - 1);
     assert_eq!(shortened.as_ptr(), original.as_ptr());
     *changed.body_mut() = Body::from(shortened.clone());
-    let sent = finish(changed, accepts, None).await;
+    let sent = finish(changed, accepts, None, None).await;
     assert_eq!(sent.headers()[header::CONTENT_ENCODING], "zstd");
     let coded = sent.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(zstd::bulk::decompress(&coded, shortened.len()).unwrap(), shortened.as_ref());
