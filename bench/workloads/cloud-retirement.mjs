@@ -830,8 +830,9 @@ export async function verifyExternalTerminalFailure(local, state) {
     && audit[0].subject?.action === "stage-json-audit" && audit[0].subject.campaignSha256 === plan.campaignSha256
     && audit[0].subject.review?.decision === "approved" && reserve[0].group === state.group
     && reserve[0].artifactRoot === grouped.phases.timing, "external terminal timing requires an accepted audit and reserved output");
-  const deliveryBytes = regular(join(dir, "json-audit-delivery-retained.json"), 16 * 1024 ** 2), delivery = JSON.parse(deliveryBytes);
-  const { subjectSha256, ...subject } = read("json-audit-subject.json");
+  const deliveryBytes = regular(join(dir, "json-audit-delivery-retained.json"), streamLimits.deliveryBytes), delivery = JSON.parse(deliveryBytes);
+  const subjectBytes = regular(join(dir, "json-audit-subject.json"), streamLimits.deliveryBytes);
+  const { subjectSha256, ...subject } = JSON.parse(subjectBytes);
   assert.ok(audit[0].subject.auditSubjectSha256 === subjectSha256 && subject.campaignSha256 === plan.campaignSha256
     && subject.schema === "benchmark-json-audit-subject/v1" && subject.commit === state.commit
     && deploymentSha256(subject) === subjectSha256
@@ -846,6 +847,36 @@ export async function verifyExternalTerminalFailure(local, state) {
       assert.equal(deploymentSha256(receipt.identity), deploymentSha256(wanted), "sealed audit identity differs");
     }
   } catch (cause) { throw new Error("external terminal audit delivery differs", { cause }); }
+  // Delivery may already have been removed locally; its independent monitor frame
+  // still binds the exact received bytes. Verify this once, not on later launches.
+  const localSubject = join(local, "monitor-audit-json-api", "json-audit-subject.json");
+  const localReady = join(local, "monitor-audit-json-api-ready.json"), localDelivery = join(local, "monitor-delivery-json-api.json");
+  const auditCustody = () => [evidenceFileIdentity(localSubject), evidenceFileIdentity(localReady),
+    lstatSync(localDelivery, { throwIfNoEntry: false }) ? evidenceFileIdentity(localDelivery) : null];
+  const custody = auditCustody();
+  const checkAudit = () => assert.deepEqual(auditCustody(), custody, "external terminal monitor audit changed");
+  try {
+    const ready = { campaign, group: state.group, subjectSha256 };
+    assert.deepEqual(JSON.parse(regular(localReady)), ready);
+    assert.ok(regular(localSubject, streamLimits.deliveryBytes).equals(subjectBytes));
+    if (custody[2] !== null) assert.ok(regular(localDelivery, streamLimits.deliveryBytes).equals(deliveryBytes));
+    let sealed, terminal;
+    scanEvidenceLines(join(local, "monitor-journal.jsonl"), line => {
+      assert.ok(line.length <= streamLimits.frameBytes);
+      const frame = JSON.parse(line);
+      if (frame.kind === "terminal") {
+        assert.ok(terminal === undefined && Number.isSafeInteger(frame.sequence));
+        terminal = frame.sequence;
+      }
+      if (frame.kind !== "delivery-sealed") return;
+      assert.ok(sealed === undefined && terminal === undefined && frame.schema === "benchmark-control-frame/v1" && frame.id === grouped.registration.id
+        && Number.isSafeInteger(frame.sequence) && frame.sequence > 1);
+      assert.deepEqual(frame.payload, { ...ready, sha256: digest(deliveryBytes), bytes: deliveryBytes.length });
+      sealed = frame.sequence;
+    }, streamLimits.journalBytes);
+    assert.ok(sealed < terminal);
+    checkAudit();
+  } catch (cause) { throw new Error("external terminal monitor audit differs", { cause }); }
   const native = read(`${timing}/native-manifest.json`);
   assert.ok(phaseSeal?.kind === "phase-sealed" && phaseSeal.sequence === last + 1 && phaseSeal.group === state.group
     && phaseSeal.phase === "timing" && phaseSeal.artifactRoot === grouped.phases.timing
@@ -857,7 +888,8 @@ export async function verifyExternalTerminalFailure(local, state) {
     // Rebuild the v5 timing binding from the archived plan and invocation,
     // without loading the campaign runner or interpreting its timing results.
     const saved = plan.bindings[0];
-    const binding = { ...saved, execution: { ...saved.execution, invocation, effectiveOptions: parseJsonOptions(invocation.argv.slice(1)) },
+    const effectiveOptions = { ...parseJsonOptions(invocation.argv.slice(1)), apps: [...selected.apps] };
+    const binding = { ...saved, execution: { ...saved.execution, invocation, effectiveOptions },
       validation: { ...saved.validation, artifactRoot: grouped.phases.timing } };
     const { terminal, code, signal, cancelled, forced, error, success } = command;
     const lifetime = inspectLifetime(binding, invocation, join(dir, host),
@@ -867,6 +899,8 @@ export async function verifyExternalTerminalFailure(local, state) {
   } catch (cause) { throw new Error("external terminal command lifetime differs", { cause }); }
   await verifyArchiveTree(join(local, "results.tgz"), wrapper.extracted, state.archiveSha256);
   unchanged();
+  checkAudit();
+  return checkAudit;
 }
 
 // Only trusted controller code runs remotely. Native files are opened as data,

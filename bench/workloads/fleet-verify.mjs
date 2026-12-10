@@ -923,12 +923,14 @@ function terminalFailureSnapshot(fleet, issuance) {
 async function verifyTerminalFailureBinding(fleet) {
   const { binding, state, local } = terminalFailureSnapshot(fleet, true);
   const receipt = join(fleet.root, "receipts", externalFailedHostFile);
+  let checkAudit;
   const unchanged = () => {
     assert.ok(!present(receipt), "external terminal failure already has a receipt");
     assert.deepEqual(terminalFailureSnapshot(fleet, true).binding, binding, "external terminal failure custody changed");
+    checkAudit?.();
   };
   unchanged();
-  await verifyExternalTerminalFailure(local, state);
+  checkAudit = await verifyExternalTerminalFailure(local, state);
   unchanged();
   return { binding, receipt, unchanged };
 }

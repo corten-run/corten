@@ -13,7 +13,7 @@ import { publishTerminalFailureReceipt, readExternalFailedHost, readFleet, termi
 import { parseArgs as parseJsonOptions } from "../json-api/contract.mjs";
 import { campaignRounds, jsonTimingInvocation, nativeArtifactRoot } from "./registry.mjs";
 
-export function registerTerminalFailureTests({ fixture, externalFailureFixture }) {
+export function registerTerminalFailureTests({ fixture, externalFailureFixture, futureCatalogController }) {
   for (const changed of ["index.json", "transport index.json", "state.json", "operation.lock", "reserved state.json"])
   test(`a sealed failed attempt can retry only after reviewed custody and provider absence (${changed})`, { timeout: 60000 }, async (t) => {
     const group = "json-api", round = "r20", next = "r21", source = "b".repeat(40);
@@ -52,9 +52,11 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture }
 
     await assert.rejects(prepare(next, group), /uncollected|unresolved custody/);
     const archivePath = path.join(local, "results.tgz"), expected = archivePath + ".expected.sha256", nativeRound = campaignRounds(round)[group];
+    const auditDir = path.join(local, "monitor-audit-json-api");
+    if (!fs.existsSync(auditDir)) fs.mkdirSync(auditDir);
     const sealArchive = async ({ outcome = "failed", commandCode = 1, archivedSeal = seal, wrongRecipe = false,
       omitManifest = false, omitStart = false, omitAudit = false, wrongPhase = false, wrongLifetime = false,
-      wrongBoot = false, wrongInbox = false, wrongBundle = false, missingLeader = false, changedAudit } = {}) => {
+      wrongBoot = false, wrongInbox = false, wrongBundle = false, missingLeader = false, changedAudit, changedMonitor } = {}) => {
       const invocation = jsonTimingInvocation(nativeRound, `/bench/campaign/${campaign}/json-native-audits.json`);
       const load = savedLoadLayout(state), planBody = { schema: "benchmark-isolated-group-campaign/v1", commit: source, round, order: [group],
         bindings: [{ request: { group, commit: source, round: nativeRound }, campaignMode: load ?? "dedicated",
@@ -115,6 +117,20 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture }
       files["json-audit-delivery-retained.json"] = JSON.stringify(delivery) + "\n";
       files["json-audit-delivery.json"] = JSON.stringify(wrongInbox ? { ...delivery, subjectSha256: "b".repeat(64) } : delivery, null, 2);
       files["json-native-audits.json"] = JSON.stringify(wrongBundle ? { ...bundle, receipts: [] } : bundle);
+      fs.writeFileSync(path.join(auditDir, "json-audit-subject.json"),
+        files["json-audit-subject.json"] + (changedMonitor === "subject export" ? " " : ""));
+      const ready = { campaign, group, subjectSha256 };
+      fs.writeFileSync(path.join(local, "monitor-audit-json-api-ready.json"), JSON.stringify(
+        changedMonitor === "ready subject" ? { ...ready, subjectSha256: "f".repeat(64) } : ready));
+      const auditSeal = { ...ready, bytes: Buffer.byteLength(files["json-audit-delivery-retained.json"]),
+        sha256: changedMonitor === "seal digest" ? "f".repeat(64) : digest(files["json-audit-delivery-retained.json"]) };
+      fs.writeFileSync(journalPath, frame(1, "registered", registration)
+        + (changedMonitor === "missing seal" ? "" : frame(2, "delivery-sealed", auditSeal))
+        + (changedMonitor === "duplicate seal" ? frame(3, "delivery-sealed", auditSeal) : "")
+        + frame(4, "terminal", { id, campaign, sealSha256, nativeTerminal: true }));
+      const localDelivery = path.join(local, "monitor-delivery-json-api.json");
+      if (changedMonitor === "retained delivery") fs.writeFileSync(localDelivery, "{}");
+      else if (fs.existsSync(localDelivery)) fs.unlinkSync(localDelivery);
       const events = [{ kind: "authorized" }, ...(omitAudit ? [] : [{ kind: "audit-staged", subject: { action: "stage-json-audit",
         campaignSha256, auditSubjectSha256: subjectSha256, deliverySha256: digest(files["json-audit-delivery-retained.json"]), review } }]),
         { kind: "native-output-reserved", group, phase, artifactRoot }, { kind: "command-intent", group, invocation },
@@ -162,6 +178,10 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture }
       await sealArchive({ changedAudit });
       await assert.rejects(terminalFailureBinding(fleet), /audit delivery differs/);
     }
+    if (changed === "index.json") for (const changedMonitor of ["seal digest", "missing seal", "duplicate seal", "subject export", "ready subject", "retained delivery"]) {
+      await sealArchive({ changedMonitor });
+      await assert.rejects(terminalFailureBinding(fleet), /monitor audit differs/);
+    }
     await sealArchive({ wrongPhase: true });
     await assert.rejects(terminalFailureBinding(fleet), /timing phase seal differs/);
     await sealArchive({ wrongLifetime: true });
@@ -176,6 +196,14 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture }
     await assert.rejects(terminalFailureBinding(fleet), /original archive hash differs/);
     fs.writeFileSync(expected, expectedBytes);
     await terminalFailureBinding(fleet);
+    if (changed === "index.json") {
+      const future = await futureCatalogController(group, true);
+      try {
+        assert.throws(() => future.verify.readFleet(old, round), /selection|contract/);
+        const historical = future.verify.readFleet(old, round, { priorSelection: true });
+        assert.deepEqual(await future.verify.terminalFailureBinding(historical), await terminalFailureBinding(fleet));
+      } finally { future.close(); }
+    }
     assert.equal(readExternalFailedHost(fleet), undefined, "issuance is read-only");
     const stateBytes = fs.readFileSync(stateFile);
     await publishTerminalFailureReceipt(fleet, "c".repeat(64));

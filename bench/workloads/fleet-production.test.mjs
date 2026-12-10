@@ -520,10 +520,11 @@ function interruptDownload(slot, group, round) {
   return { local, savePath, state, download, lock };
 }
 
-async function futureCatalogController(changedGroup = "catalog-page") {
+async function futureCatalogController(changedGroup = "catalog-page", growJsonOptions = false) {
   const files = ["group-continuation.mjs", "fleet-verify.mjs", "cloud-contract.mjs", "fleet.mjs"];
   if (changedGroup === "json-api") files.push("cloud-options.mjs", "cloud-remote.mjs", "cloud-retirement.mjs");
-  const suffix = `?future-${changedGroup}-roster`;
+  if (growJsonOptions) files.push("../json-api/contract.mjs");
+  const suffix = `?future-${changedGroup}-roster${growJsonOptions ? "-timing" : ""}`;
   const aliases = new Map(files.map((file) => {
     const original = new URL(file, import.meta.url).href;
     return [original, original + suffix];
@@ -539,6 +540,12 @@ async function futureCatalogController(changedGroup = "catalog-page") {
     load(url, context, next) {
       if (!url.endsWith(suffix)) return next(url, context);
       let source = fs.readFileSync(new URL(url), "utf8");
+      if (url === aliases.get(new URL("../json-api/contract.mjs", import.meta.url).href)) {
+        const parse = "export function parseArgs(args)";
+        assert.equal(source.split(parse).length, 2);
+        source = source.replace(parse, "function parseOriginalArgs(args)")
+          + '\nexport function parseArgs(args) { const old = parseOriginalArgs(args); return { ...old, apps: [...old.apps, "future-adapter"] }; }\n';
+      }
       if (url === aliases.get(new URL("cloud-contract.mjs", import.meta.url).href)) {
         const roster = "group, contractSha256: contractSha256(group), apps: selectedApps(group),";
         assert.equal(source.split(roster).length, 2);
@@ -1248,7 +1255,7 @@ function addPreplanControl(state, command, args, deadline, epoch = "collection")
   state.control.ledger.push({ request: controlRequest(state, command, args, deadline, epoch), localTerminal: true, code: 0 });
 }
 
-registerTerminalFailureTests({ fixture, externalFailureFixture });
+registerTerminalFailureTests({ fixture, externalFailureFixture, futureCatalogController });
 
 function addPreplanCollection(local, state, scope) {
   addPreplanControl(state, "ssh", [unitQuery(state) + " --all --property=Job --property=SubState --property=ControlPID"], 60000);

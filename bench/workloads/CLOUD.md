@@ -963,7 +963,9 @@ monitor registration, and stream drain must corroborate an unsuccessful timing
 command with no pending native output. The retained approved delivery must match
 the staged audit bundle. Issuance checks that the approved review names the
 archived subject with no unresolved findings, and that every delivered receipt
-matches its exact archived audit identity. The ordinary command-lifetime reader
+matches its exact archived audit identity. The local subject export, ready
+record and monitor's delivery seal must agree with the archive, as must any
+remaining local delivery file. The ordinary command-lifetime reader
 checks the saved leader and samples against the timing binding and the monitor's boot.
 The original download digest sidecar is required and must match the saved archive.
 This verifies the recorded failure, not the timing data. Later launch checks
