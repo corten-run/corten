@@ -23,7 +23,7 @@ LOG_ENV = 'COMPILED_ALERTS_HOST_NETWORK_LOG'
 
 
 def now_ms():
-    return time.time_ns() // 1_000_000
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1_000_000
 
 
 def event_kinds(data):
@@ -73,7 +73,7 @@ def publish(path, snapshot):
     stage.replace(path)
 
 
-def watch(source, path, recorder, stop):
+def watch(source, path, recorder, stop, time_namespace):
     last = time.monotonic()
     dirty = False
     overflow = False
@@ -92,7 +92,8 @@ def watch(source, path, recorder, stop):
                 overflow = dirty = True
             current = time.monotonic()
             if (dirty and current - last >= 0.1) or current - last >= 1:
-                publish(path, {**recorder.snapshot(), 'publishedAt': now_ms(), 'overflow': overflow})
+                publish(path, {**recorder.snapshot(), 'publishedAt': now_ms(), 'overflow': overflow,
+                               'timeNamespace': time_namespace})
                 last, dirty = current, False
     except OSError:
         # This is diagnostic only. A publication failure can leave an older snapshot behind.
@@ -118,12 +119,14 @@ def run(argv):
             return subprocess.call(argv, env=env)
         with source:
             try:
+                time_namespace = os.readlink('/proc/self/ns/time')
                 source.bind((0, GROUPS))
                 source.settimeout(0.1)
                 recorder = Recorder(now_ms())
-                publish(path, {**recorder.snapshot(), 'publishedAt': now_ms(), 'overflow': False})
+                publish(path, {**recorder.snapshot(), 'publishedAt': now_ms(), 'overflow': False,
+                               'timeNamespace': time_namespace})
                 stop = threading.Event()
-                worker = threading.Thread(target=watch, args=(source, path, recorder, stop), daemon=True)
+                worker = threading.Thread(target=watch, args=(source, path, recorder, stop, time_namespace), daemon=True)
                 worker.start()
             except (OSError, RuntimeError):
                 return subprocess.call(argv, env=env)

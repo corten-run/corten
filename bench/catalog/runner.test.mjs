@@ -187,6 +187,17 @@ test("catalog CI takes Chromium from Playwright's image, not the runner's apt mi
     const step = after("parity", parity.at, (candidate) => candidate.name === expected.name, expected.name);
     assert.deepEqual(step, expected);
   }
+  const linkControl = "Prove the compiled-alert observer captures a real link notification";
+  assert.deepEqual(after("parity", parity.at, (step) => step.name === linkControl, linkControl), {
+    name: linkControl, if: "matrix.app == 'gin'", "timeout-minutes": 1,
+    run: [
+      "parent_net=$(readlink /proc/self/ns/net)",
+      "sudo -n -- unshare --net -- env \\",
+      '  "CORTEN_ALERT_TEST_PARENT_NET=${parent_net:?}" "CORTEN_ALERT_TEST_NODE=$(command -v node)" \\',
+      '  "$(command -v python3)" -B scripts/ci-compiled-alert-network-events.test.py \\',
+      "  SanitizedNetworkEvents.test_real_link_notification_survives_to_the_node_receipt", "",
+    ].join("\n"),
+  });
 });
 
 test("matched Topcoat HTTP and Chromium parity use the built Marketplace bundle after image setup", () => {

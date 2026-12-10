@@ -65,27 +65,43 @@ class SanitizedNetworkEvents(unittest.TestCase):
             return data, [], 0, (0, 0)
         source.recvmsg.side_effect = read
         snapshots = []
+        time_namespace = 'time:[12]'
         watch = module['watch']
         with patch.dict(watch.__globals__, {
             'now_ms': Mock(side_effect=[cutoff, cutoff + 1, cutoff + 2, cutoff + 3]),
             'publish': lambda _path, snapshot: snapshots.append(snapshot),
         }), patch('time.monotonic', side_effect=[0, 0.2, 0.4]):
-            watch(source, None, record(1000), stop)
+            watch(source, None, record(1000), stop, time_namespace)
         self.assertEqual(snapshots, [
             {'startedAt': 1000, 'publishedAt': 1101, 'received': 1, 'dropped': 0,
-             'events': [[1100, 'link']], 'overflow': False},
+             'events': [[1100, 'link']], 'overflow': False, 'timeNamespace': time_namespace},
             {'startedAt': 1000, 'publishedAt': 1103, 'received': 2, 'dropped': 0,
-             'events': [[1100, 'link'], [1102, 'route']], 'overflow': False},
+             'events': [[1100, 'link'], [1102, 'route']], 'overflow': False, 'timeNamespace': time_namespace},
         ])
 
     @unittest.skipUnless(sys.platform == 'linux', 'requires the Linux netlink listener and Node reader')
     def test_real_wrapper_publishes_a_snapshot_the_node_reader_accepts(self):
+        self.check_real_wrapper(expect_link=False)
+
+    @unittest.skipUnless(sys.platform == 'linux' and os.environ.get('CORTEN_ALERT_TEST_PARENT_NET'),
+                         'requires the isolated CI network namespace')
+    def test_real_link_notification_survives_to_the_node_receipt(self):
+        self.assertRegex(os.environ['CORTEN_ALERT_TEST_PARENT_NET'], r'^net:\[\d+\]$')
+        self.assertNotEqual(os.readlink('/proc/self/ns/net'), os.environ['CORTEN_ALERT_TEST_PARENT_NET'])
+        self.assertEqual([name for _, name in socket.if_nameindex()], ['lo'])
+        self.check_real_wrapper(expect_link=True)
+
+    def check_real_wrapper(self, expect_link):
         script = Path(__file__).resolve().with_name('ci-compiled-alert-network-events.py')
         child = """
             import assert from 'node:assert/strict';
+            import { execFileSync } from 'node:child_process';
             import { EventEmitter } from 'node:events';
+            import { setTimeout as delay } from 'node:timers/promises';
             import { hostNetworkReader, observeHydration } from './bench/fullstack/apps/gin/hydration-diagnostics.mjs';
-            const snapshot = JSON.parse(await hostNetworkReader()());
+            const expectLink = process.argv[1] === 'link';
+            const read = hostNetworkReader();
+            const snapshot = JSON.parse(await read());
             assert.ok(Number.isSafeInteger(snapshot.startedAt));
             assert.ok(Number.isSafeInteger(snapshot.publishedAt) && snapshot.publishedAt >= snapshot.startedAt);
             assert.ok(Number.isSafeInteger(snapshot.received) && snapshot.received >= snapshot.events.length);
@@ -96,20 +112,35 @@ class SanitizedNetworkEvents(unittest.TestCase):
             let receipt;
             const observer = observeHydration(page, {
                 artifactPath: 'unused.json', app: 'gin', source: 'fixture', profile: 'matched',
-                hostNetworkEvents: hostNetworkReader(), log() {},
+                hostNetworkEvents: read, log() {},
                 async write(_path, text) { receipt = JSON.parse(text).hostNetwork; },
             });
             const original = new Error('page.goto: net::ERR_NETWORK_CHANGED');
-            await assert.rejects(observer.goto(() => { throw original; }), error => error === original);
+            await assert.rejects(observer.goto(async () => {
+                if (expectLink) {
+                    assert.equal(snapshot.received, 0);
+                    execFileSync('/usr/sbin/ip', ['link', 'set', 'dev', 'lo', 'up'], { timeout: 1000 });
+                    const deadline = performance.now() + 1500;
+                    while (performance.now() < deadline) {
+                        if (JSON.parse(await read()).events.some(([, kind]) => kind === 'link')) throw original;
+                        await delay(20);
+                    }
+                    assert.fail('no real link notification was published');
+                }
+                throw original;
+            }), error => error === original);
             assert.equal(receipt.history, 'best-effort');
             assert.equal(receipt.timestampSource, 'listener-receive');
+            if (expectLink) assert.ok(receipt.events.some(event => event.kind === 'link' && event.ms >= 0));
             process.stdout.write(process.env.COMPILED_ALERTS_HOST_NETWORK_LOG);
             process.exitCode = 17;
         """
         env = {**os.environ, module['LOG_ENV']: '/tmp/ignored-inherited-path'}
-        result = subprocess.run([sys.executable, '-B', str(script), 'node', '--input-type=module', '--eval', child],
+        node = os.environ['CORTEN_ALERT_TEST_NODE'] if expect_link else 'node'
+        result = subprocess.run([sys.executable, '-B', str(script), node, '--input-type=module', '--eval', child,
+                                 'link' if expect_link else 'passive'],
                                 cwd=script.parents[1], env=env, capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 17)
+        self.assertEqual(result.returncode, 17, result.stderr)
         self.assertRegex(result.stdout, r'^/tmp/corten-alert-net-[a-z0-9_]{8}/network\.json$')
         self.assertFalse(Path(result.stdout).parent.exists())
 

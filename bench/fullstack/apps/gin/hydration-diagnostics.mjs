@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { mkdir, open, writeFile } from 'node:fs/promises';
+import { mkdir, open, readlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -28,8 +28,9 @@ const networkActions = ['create', 'connect', 'disconnect', 'destroy', 'remove'];
 const hostNetworkKinds = ['link', 'address', 'route'];
 const hostNetworkBytes = 8 * 1024;
 const hostNetworkEventLimit = 128;
-const hostNetworkClockSlackMs = 5; // Allow rounding and nearby reads of two different clocks.
-const wallAgrees = (start, end) => Math.abs((end.wall - start.wall) - (end.mono - start.mono)) <= hostNetworkClockSlackMs;
+// On Linux libuv's precise clock is CLOCK_MONOTONIC, the same clock as the listener.
+const hostClockMs = () => Number(process.hrtime.bigint() / 1_000_000n);
+const hostTimeNamespace = () => readlink('/proc/self/ns/time');
 
 // Only the hosted wrapper's private, atomic snapshots are an input. Check descriptor type
 // without following a final symlink or waiting on a FIFO; the capture also has its own deadline.
@@ -49,15 +50,14 @@ export function hostNetworkReader(env = process.env) {
   };
 }
 
-function projectHostNetwork(text, origin, failed, anchor) {
-  if (typeof text !== 'string' || Buffer.byteLength(text) > hostNetworkBytes || !Number.isFinite(origin)
-    || !Number.isFinite(failed) || failed < origin || !Number.isFinite(anchor)) return;
+function projectHostNetwork(text, origin, failed, anchor, timeNamespace) {
+  if (typeof text !== 'string' || Buffer.byteLength(text) > hostNetworkBytes) return;
   const raw = JSON.parse(text);
   const at = value => Number.isSafeInteger(value) && value >= 0;
-  if (!at(raw?.startedAt) || !at(raw?.publishedAt) || raw.publishedAt < raw.startedAt
+  if (raw?.timeNamespace !== timeNamespace || !at(raw.startedAt) || !at(raw.publishedAt) || raw.publishedAt < raw.startedAt
     || count(raw.dropped) === null || typeof raw.overflow !== 'boolean' || !Array.isArray(raw.events)
     || !at(raw.received) || raw.events.length !== Math.min(raw.received, hostNetworkEventLimit)) return;
-  const fromMs = anchor - 2000, untilMs = Math.min(anchor + 500, failed - origin), events = [];
+  const fromMs = anchor - origin - 2000, untilMs = Math.min(anchor + 500, failed) - origin, events = [];
   let index = raw.received - raw.events.length;
   let previous = raw.startedAt;
   for (const event of raw.events) {
@@ -249,18 +249,18 @@ async function bounded(operation, milliseconds, controller = new AbortController
   } finally { clearTimeout(timer); }
 }
 
-async function hostNetworkContext(read, origin, failed, anchor, clock) {
-  const clockChanged = { unavailable: true, reason: 'clock-changed' };
-  if (!wallAgrees(origin, anchor) || !wallAgrees(anchor, failed)) return clockChanged;
+async function hostNetworkContext(read, origin, failed, anchor, clockNamespace) {
+  if (![origin, anchor, failed].every(Number.isSafeInteger) || origin < 0 || anchor < origin || failed < anchor) return { unavailable: true };
   let best;
   let events = [];
   try {
-    const disagreement = await bounded(async signal => {
+    await bounded(async signal => {
+      const timeNamespace = await clockNamespace();
+      if (typeof timeNamespace !== 'string' || !/^time:\[\d+\]$/.test(timeNamespace)) return;
       while (!signal.aborted) {
         const text = await read(signal);
         if (signal.aborted) return;
-        if (!wallAgrees(failed, clock())) return clockChanged;
-        const snapshot = projectHostNetwork(text, origin.wall, failed.wall, anchor.wall - origin.wall);
+        const snapshot = projectHostNetwork(text, origin, failed, anchor, timeNamespace);
         if (!snapshot) return;
         if (!best || (snapshot.startedAt === best.startedAt && snapshot.received >= best.received
           && snapshot.publishedAt >= best.publishedAt)) {
@@ -276,12 +276,11 @@ async function hostNetworkContext(read, origin, failed, anchor, clock) {
         // Wait for publication of eligible reads, not proof the socket was drained.
         // A later read stamped after the inclusive cutoff is outside the receipt,
         // even if the datagram was already queued when the browser failed.
-        if (best.publishedAt - origin.wall > best.receipt.untilMs) return;
+        if (best.publishedAt - origin > best.receipt.untilMs) return;
         // The listener publishes asynchronously; do not widen the window or budget.
         await delay(100, undefined, { signal });
       }
     }, diagnosticLimits.snapshotMs);
-    if (disagreement) return disagreement;
   } catch { /* Keep the latest valid snapshot, even if the next read stalled. */ }
   return best ? { ...best.receipt, events } : { unavailable: true };
 }
@@ -305,9 +304,11 @@ async function save(path, text, signal) {
 // { disabled: true }.
 export function observeHydration(page, { artifactPath, app, source, profile, write = save,
   log = summary => console.error(JSON.stringify(summary)), timeline, dockerEvents, hostNetworkEvents,
-  now = () => performance.now(), wall = Date.now }) {
+  now = () => performance.now(), wall = Date.now, hostClock = hostClockMs, clockNamespace = hostTimeNamespace }) {
+  const networkEnabled = typeof hostNetworkEvents === 'function';
+  const readClocks = () => ({ mono: now(), wall: wall(), network: networkEnabled ? hostClock() : undefined });
   let events = [], eventBytes = 2, dropped = 0, sequence = 0, navigation = null, navigationIndex = 1, stage = 'idle';
-  let origin = { mono: now(), wall: wall() };
+  let origin = readClocks();
   let networkFailure = null;
   const listeners = [];
   const add = event => {
@@ -338,15 +339,15 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
   const requestCode = request => {
     try { return requestFailureCode(request.failure()?.errorText); } catch { return 'other'; }
   };
-  const rememberNetworkFailure = mono => { networkFailure ??= { mono, wall: wall() }; };
+  const rememberNetworkFailure = () => { networkFailure ??= hostClock(); };
   listen('requestfailed', request => {
     const failure = requestCode(request), mono = now(), ms = offset(mono - origin.mono);
-    if (failure === 'ERR_NETWORK_CHANGED' && typeof hostNetworkEvents === 'function') rememberNetworkFailure(mono);
+    if (failure === 'ERR_NETWORK_CHANGED' && networkEnabled) rememberNetworkFailure();
     let resourceType = 'other';
     try { resourceType = category(request.resourceType(), resourceTypes); } catch { /* A broken accessor is 'other'. */ }
     add({ kind: 'requestfailed', resourceKind: resourceKind(request.url()), resourceType, failure, stage, ms });
-  }, typeof hostNetworkEvents === 'function' ? request => {
-    if (networkFailure === null && requestCode(request) === 'ERR_NETWORK_CHANGED') rememberNetworkFailure(now());
+  }, networkEnabled ? request => {
+    if (networkFailure === null && requestCode(request) === 'ERR_NETWORK_CHANGED') rememberNetworkFailure();
   } : undefined);
   listen('response', response => {
     if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
@@ -381,9 +382,9 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
     // deadline does not become the anchor when a browser request already named the class.
     let failure = null;
     if (failedStage === 'goto') { try { failure = gotoFailureCode(error?.message); } catch { failure = 'other'; } }
-    const anchor = networkFailure ?? (failure === 'ERR_NETWORK_CHANGED' ? failed : null);
-    const network = typeof hostNetworkEvents === 'function' && anchor !== null
-      ? hostNetworkContext(hostNetworkEvents, origin, failed, anchor, () => ({ mono: now(), wall: wall() }))
+    const anchor = networkFailure ?? (failure === 'ERR_NETWORK_CHANGED' ? failed.network : null);
+    const network = networkEnabled && anchor !== null
+      ? hostNetworkContext(hostNetworkEvents, origin.network, failed.network, anchor, clockNamespace)
       : undefined;
     let state;
     try {
@@ -444,7 +445,7 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
 
   async function fail(error, failedStage) {
     let failed;
-    try { failed = { mono: now(), wall: wall() }; } catch { failed = { mono: NaN, wall: NaN }; }
+    try { failed = readClocks(); } catch { failed = { mono: NaN, wall: NaN }; }
     stage = 'idle';
     try { dispose(); } catch { /* Original error wins even if the page is broken. */ }
     try { await capture(error, failedStage, failed); } catch { /* Diagnostics must never replace the gate's exception. */ }
@@ -455,11 +456,11 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
     dispose,
     reset() {
       events = []; eventBytes = 2; dropped = 0; sequence = 0; navigation = null; networkFailure = null; navigationIndex++; stage = 'idle';
-      origin = { mono: now(), wall: wall() };
+      origin = readClocks();
     },
     // Runs the caller's own navigation unchanged and returns its result.
     async goto(navigate) {
-      origin = { mono: now(), wall: wall() }; stage = 'goto';
+      origin = readClocks(); stage = 'goto';
       let response;
       try { response = await navigate(); } catch (error) { return fail(error, 'goto'); }
       stage = 'idle';

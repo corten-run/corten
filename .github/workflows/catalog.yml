@@ -427,6 +427,15 @@ jobs:
       - name: Qualify the matched Drogon marketplace image with both sources
         if: matrix.app == 'drogon'
         run: ${PLAYWRIGHT_WITH_DOCKER:?} node bench/fullstack/apps/drogon/tests/marketplace-matched.mjs cb-marketplace-drogon bench/marketplace/results/w1/drogon-matched
+      - name: Prove the compiled-alert observer captures a real link notification
+        if: matrix.app == 'gin'
+        timeout-minutes: 1
+        run: |
+          parent_net=$(readlink /proc/self/ns/net)
+          sudo -n -- unshare --net -- env \
+            "CORTEN_ALERT_TEST_PARENT_NET=${parent_net:?}" "CORTEN_ALERT_TEST_NODE=$(command -v node)" \
+            "$(command -v python3)" -B scripts/ci-compiled-alert-network-events.test.py \
+            SanitizedNetworkEvents.test_real_link_notification_survives_to_the_node_receipt
       - name: Test native Gin production boundaries and matched forms
         if: matrix.app == 'gin'
         run: |
