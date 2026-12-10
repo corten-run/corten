@@ -48,8 +48,8 @@ pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
 pub(crate) trait Endpoint: Send + Sync + 'static {
     fn call(&self, req: Request) -> Answering;
 
-    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, route: &Route, fix: Fix) -> RouterFuture {
-        stages.clone().start(req, route, fix)
+    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, route: &Route) -> Answering {
+        stages.clone().run(req, route)
     }
 
     /// Bind the concrete handler future to this scope's stages before type erasure.
@@ -114,12 +114,10 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
         Some(Arc::new(ReadMethod {
             plan: plan.clone(),
             ordinary: self,
-            planned: move |req, fix: Fix| {
+            planned: move |req| {
                 let bound = bound.clone();
                 Box::pin(async move {
-                    let res =
-                        bound.1.run(req, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await;
-                    fix.apply::<true>(res)
+                    bound.1.run(req, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
                 }) as Answering
             },
         }))
@@ -910,11 +908,6 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
 /// by [`crate::App::router`] with what the area or API each route is in sets, or an unstaged
 /// route's lane ([`crate::route::Lane`]) in their place.
 pub(crate) trait Stages: Send + Sync + 'static {
-    #[inline]
-    fn start(self: Arc<Self>, req: Request, route: &Route, fix: Fix) -> RouterFuture {
-        RouterFuture { answering: self.run(req, route), fix: Some(fix) }
-    }
-
     /// The request through the stages, `route` last.
     fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering;
 }
@@ -991,12 +984,8 @@ impl Reads {
 }
 
 impl Stages for Reads {
-    fn start(self: Arc<Self>, req: Request, route: &Route, fix: Fix) -> RouterFuture {
-        route.planned_or(req, &self.0, route, fix)
-    }
-
     fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering {
-        self.0.clone().run(req, route)
+        route.planned_or(req, &self.0, route)
     }
 }
 
@@ -1006,7 +995,7 @@ struct ReadMethod<F> {
     ordinary: Route,
 }
 
-impl<F: Fn(Request, Fix) -> Answering + Send + Sync + 'static> Endpoint for ReadMethod<F> {
+impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMethod<F> {
     fn call(&self, req: Request) -> Answering {
         self.ordinary.call(req)
     }
@@ -1014,11 +1003,11 @@ impl<F: Fn(Request, Fix) -> Answering + Send + Sync + 'static> Endpoint for Read
     // Keep request eligibility and construction of the planned future out of ordinary dispatch.
     // This method may be hot on a JSON API, so it is not marked cold.
     #[inline(never)]
-    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, _: &Route, fix: Fix) -> RouterFuture {
+    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, _: &Route) -> Answering {
         if self.plan.accepts(&req) {
-            RouterFuture { answering: (self.planned)(req, fix), fix: None }
+            (self.planned)(req)
         } else {
-            stages.clone().start(req, &self.ordinary, fix)
+            stages.clone().run(req, &self.ordinary)
         }
     }
 }
@@ -1198,10 +1187,11 @@ impl Dispatch {
             return self.unrouted(req, fix);
         };
         req.extensions_mut().insert(matched);
-        match stages {
-            Some(stages) => stages.clone().start(req, route, fix),
-            None => RouterFuture { answering: route.call(req), fix: Some(fix) },
-        }
+        let answering = match stages {
+            Some(stages) => stages.clone().run(req, route),
+            None => route.call(req),
+        };
+        RouterFuture { answering, fix: Some(fix) }
     }
 
     /// The answer to a target no route has: a `404`, but for `OPTIONS *`, which asks what the
@@ -1252,7 +1242,7 @@ impl Dispatch {
 /// (docs/design.md#choice-axum-router). So an answer taken from the router without Corten's
 /// server, by a test or an app's own loop, says its length in its body's `size_hint`,
 /// not in a header, unless its handler set the header itself.
-pub(crate) struct Fix {
+struct Fix {
     method: Asked,
 }
 
@@ -1278,7 +1268,7 @@ impl Fix {
 
     // Always, as `RouterFuture::poll`, its one caller in the source, which says why.
     #[inline(always)]
-    fn apply<const PLANNED: bool>(self, mut res: Response) -> Response {
+    fn apply(self, mut res: Response) -> Response {
         use http_body::Body as _;
         if self.method == Asked::Connect && res.status().is_success() {
             // RFC 9110 9.3.6: a `2xx` to `CONNECT` switches the connection to a tunnel, so it has no
@@ -1306,11 +1296,7 @@ impl Fix {
                     res.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(length));
                 }
             }
-            if PLANNED {
-                res.body_mut().empty_for_head();
-            } else {
-                *res.body_mut() = Body::empty();
-            }
+            res.body_mut().empty_for_head();
         }
         res
     }
@@ -1335,7 +1321,7 @@ impl Future for RouterFuture {
         let this = self.get_mut();
         let res = std::task::ready!(this.answering.as_mut().poll(cx));
         Poll::Ready(Ok(match this.fix.take() {
-            Some(fix) => fix.apply::<false>(res),
+            Some(fix) => fix.apply(res),
             None => res,
         }))
     }

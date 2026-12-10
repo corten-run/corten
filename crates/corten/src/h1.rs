@@ -1630,6 +1630,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             asked.keep_alive = false;
         }
         let (mut parts, body) = answer.into_parts();
+        use http_body::Body;
         let shape = body.body.framing();
         if self.waited {
             head::tick();
@@ -1646,9 +1647,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             crate::body::Framing::Ordinary(known) => {
                 head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
             }
-            crate::body::Framing::Json(read) => {
-                read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
-            }
+            crate::body::Framing::Json(fields) => head::Output { out: &mut self.out, parts: &mut parts, asked: framing }
+                .json(fields, body.size_hint().exact().expect("planned JSON is buffered")),
         }
         .map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {
