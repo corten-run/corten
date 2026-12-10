@@ -445,6 +445,10 @@ The legacy validator has no positive qualification path. It does not repair a pr
 qualify a historical run or authorize load. Keep a saved folder immutable while replaying;
 identity/metadata checks detect changes but cannot lock out a hostile concurrent writer.
 
+When the Corten runtime digest changes, recheck the native History Entry listener site
+alongside the document and hover sites. The replay test reads that site from the shipped
+bundle; only a listener on the exact live entry at the pinned site is accepted.
+
 ### Native v2 Integration
 
 New runs retain the reviewed [v2 leaf evidence](NATIVE-V2.md) and use awaitable saved replay.
