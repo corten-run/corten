@@ -93,14 +93,6 @@ where
     }
 }
 
-struct Planned<F>(F);
-
-impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for Planned<F> {
-    fn call(&self, req: Request) -> Answering {
-        (self.0)(req)
-    }
-}
-
 /// A handler with the state it takes.
 struct Handled<H, T, S> {
     handler: H,
@@ -118,13 +110,17 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
         if !H::JSON_READ {
             return None;
         }
-        let bound = Arc::new((self, plan.clone()));
-        Some(Arc::new(Planned(move |req| {
-            let bound = bound.clone();
-            Box::pin(async move {
-                bound.1.run(req, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
-            }) as Answering
-        })))
+        let bound = Arc::new((self.clone(), plan.clone()));
+        Some(Arc::new(ReadMethod {
+            plan: plan.clone(),
+            ordinary: self,
+            planned: move |req| {
+                let bound = bound.clone();
+                Box::pin(async move {
+                    bound.1.run(req, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
+                }) as Answering
+            },
+        }))
     }
 
     fn action_patches(&self) -> bool {
@@ -912,11 +908,6 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
 /// by [`crate::App::router`] with what the area or API each route is in sets, or an unstaged
 /// route's lane ([`crate::route::Lane`]) in their place.
 pub(crate) trait Stages: Send + Sync + 'static {
-    /// The fixed API scope's plan, if these stages admit one for this route.
-    fn json_plan(&self, _: &str) -> Option<&Arc<crate::app::JsonRead>> {
-        None
-    }
-
     /// The request through the stages, `route` last.
     fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering;
 }
@@ -977,12 +968,16 @@ struct Entry {
 struct Reads(Arc<dyn Stages>);
 
 impl Reads {
-    fn bind(slots: &mut [Option<Route>; 9], stages: Arc<dyn Stages>, path: &str, has_read_plan: &mut bool) -> Arc<dyn Stages> {
-        let Some(plan) = stages.json_plan(path) else { return stages };
+    fn bind(
+        slots: &mut [Option<Route>; 9],
+        stages: Arc<dyn Stages>,
+        plan: &Arc<crate::app::JsonRead>,
+        has_read_plan: &mut bool,
+    ) -> Arc<dyn Stages> {
         let mut any = false;
         for route in slots[..=HEAD].iter_mut().flatten() {
             if let Some(planned) = route.clone().json_read(plan) {
-                *route = Arc::new(ReadMethod { plan: plan.clone(), planned, ordinary: route.clone() });
+                *route = planned;
                 any = true;
             }
         }
@@ -1001,20 +996,20 @@ impl Stages for Reads {
     }
 }
 
-struct ReadMethod {
+struct ReadMethod<F> {
     plan: Arc<crate::app::JsonRead>,
-    planned: Route,
+    planned: F,
     ordinary: Route,
 }
 
-impl Endpoint for ReadMethod {
+impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMethod<F> {
     fn call(&self, req: Request) -> Answering {
         self.ordinary.call(req)
     }
 
     fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, _: &Route) -> Answering {
         if self.plan.accepts(&req) {
-            self.planned.call(req)
+            (self.planned)(req)
         } else {
             stages.clone().run(req, &self.ordinary)
         }
@@ -1061,7 +1056,7 @@ impl Router {
         table: Table,
         connect: Option<(Route, Arc<dyn Stages>)>,
         stages: Option<Arc<dyn Stages>>,
-        at: impl Fn(&str) -> Option<Arc<dyn Stages>>,
+        at: impl Fn(&str) -> Option<(Arc<dyn Stages>, Option<Arc<crate::app::JsonRead>>)>,
     ) -> Self {
         let mut paths = matchit::Router::new();
         let mut has_read_plan = false;
@@ -1077,9 +1072,9 @@ impl Router {
                     OtherMethods::Refuse(Arc::new(WrongMethod(allow)))
                 }
             };
-            let around = match through {
-                Through::App => at(&path).or_else(|| stages.clone()),
-                Through::Lane(lane) => Some(lane as Arc<dyn Stages>),
+            let (around, plan) = match through {
+                Through::App => at(&path).map_or_else(|| (stages.clone(), None), |(stages, plan)| (Some(stages), plan)),
+                Through::Lane(lane) => (Some(lane as Arc<dyn Stages>), None),
             };
             let mut slots = methods.slots.map(|slot| slot.map(Slot::route));
             // A page's named posts: its `POST` handler chooses among them by the post's `do`, so
@@ -1094,7 +1089,10 @@ impl Router {
                     slots = slots.map(|slot| slot.map(|inner| Arc::new(Posts { inner }) as Route));
                 }
             }
-            let stages = around.map(|stages| Reads::bind(&mut slots, stages, &path, &mut has_read_plan));
+            let stages = match (around, plan) {
+                (Some(stages), Some(plan)) => Some(Reads::bind(&mut slots, stages, &plan, &mut has_read_plan)),
+                (stages, _) => stages,
+            };
             routes.push(Entry { path, slots, other, written, stages });
         }
         let not_found: Route = Arc::new(Status(StatusCode::NOT_FOUND));

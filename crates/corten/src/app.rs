@@ -3167,7 +3167,6 @@ impl NotPages {
 struct At<S> {
     layer: Arc<Layer<S>>,
     scope: Option<Arc<Scope>>,
-    json: Option<Arc<JsonRead>>,
 }
 
 /// A scope with no response reader after its JSON handler. Only the private native service
@@ -3325,12 +3324,6 @@ const _: fn() = || {
 /// beside the handler's own. Not axum's `from_fn`, which boxes the rest of the stack again for
 /// every request (`Next`) on top of the future.
 impl<S: Steps> crate::router::Stages for At<S> {
-    fn json_plan(&self, path: &str) -> Option<&Arc<JsonRead>> {
-        let plan = self.json.as_ref()?;
-        let mount = plan.scope.mount.as_ref()?;
-        (!mount.exposed || mount.contains(path)).then_some(plan)
-    }
-
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
         let route = route.clone();
         // Capture the slot directly instead of moving a captured request into it.
@@ -3364,22 +3357,22 @@ impl<S: Steps> crate::router::Stages for At<S> {
 fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direct: bool) -> Router {
     let layer = Arc::new(layer);
     let at = |scope: Option<&Arc<Scope>>| -> Arc<dyn crate::router::Stages> {
-        let json = scope.filter(|_| direct).and_then(|scope| JsonRead::for_scope(&layer, scope));
-        Arc::new(At { layer: layer.clone(), scope: scope.cloned(), json })
+        Arc::new(At { layer: layer.clone(), scope: scope.cloned() })
     };
     // One for each scope, which all its routes share.
     let scopes = &layer.scopes;
-    let each: Vec<(&Arc<Scope>, Arc<dyn crate::router::Stages>)> = [&scopes.own, &scopes.app]
+    let each: Vec<_> = [&scopes.own, &scopes.app]
         .into_iter()
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
-        .map(|scope| (scope, at(Some(scope))))
+        .map(|scope| (scope, at(Some(scope)), direct.then(|| JsonRead::for_scope(&layer, scope)).flatten()))
         .collect();
     // The tunnel endpoint has no path. Fix its scope at registration, not for every empty path.
     let connect = connect.map(|route| (route, at(Some(&scopes.app))));
     Router::new(table, connect, Some(at(None)), |path| {
         let scope = scopes.of_route(path)?;
-        let (_, stages) = each.iter().find(|(each, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
-        Some(stages.clone())
+        let (_, stages, plan) = each.iter().find(|(each, _, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
+        let plan = plan.as_ref().filter(|p| p.scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));
+        Some((stages.clone(), plan.cloned()))
     })
 }
 

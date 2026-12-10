@@ -926,6 +926,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// complete answer in the queue; unlike a reset, it does not end a pending delivery. A read
     /// that fails there is not followed by a send: the answers are offered once, by what ends the
     /// connection ([`Conn::offer`]).
+    #[inline(always)] // Keep this in the poller for either writer, as for a single writer.
     fn poll_head(&mut self, cx: &mut Context<'_>, closing: &AtomicBool, first: bool) -> Poll<io::Result<usize>> {
         let waited = self.stalled;
         if !waited {
@@ -1861,6 +1862,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// handler already looked in [`Conn::poll_answer`]. The ordinary path pays for the flag
     /// check (historically counted at 3 instructions a request, 10 for a 12 KB page) rather than
     /// polling the read side twice.
+    #[inline(always)] // Both route sets keep the ordinary ready-body poll in the connection loop.
     fn poll_body(
         &mut self,
         cx: &mut Context<'_>,

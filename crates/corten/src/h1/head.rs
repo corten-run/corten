@@ -947,7 +947,7 @@ fn digits(value: &[u8]) -> Option<u64> {
 }
 
 /// `number` in decimal.
-#[inline]
+#[inline(always)]
 fn number(out: &mut Vec<u8>, mut number: u64) {
     let mut text = [0u8; 20];
     let mut at = text.len();
