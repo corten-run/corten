@@ -316,6 +316,23 @@ test("standalone Fullstack build and droplet tooling keep Corten parity and the 
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/check-app.mjs"]), { apps: allApps, json: true });
 });
 
+test("the standalone Fullstack round resume change keeps Corten, JSON and the evidence gates", () => {
+  const round = "bench/fullstack/round.mjs";
+  const resume = [round, "bench/fullstack/README.md", "bench/fullstack/droplet.mjs", "bench/fullstack/round.test.mjs",
+    "changelog.d/branch-i2202-standalone-resume-log-1.md"];
+  const expected = { apps: ["corten"], json: true };
+  for (const paths of [[round], resume]) {
+    assert.deepEqual(selectScope(allApps, paths), expected);
+    assert.equal(selectEvidence(paths), true);
+    assert.equal(selectKernel(paths), true);
+    assert.equal(selectRequestCost(paths), false);
+  }
+  assert.deepEqual(selectScope(allApps, [...resume, "bench/fullstack/apps/astro/package-lock.json"]),
+    { apps: ["corten", "astro"], json: true });
+  for (const shared of ["bench/fullstack/check-app.mjs", round + ".bak"])
+    assert.deepEqual(selectScope(allApps, [...resume, shared]), { apps: allApps, json: true });
+});
+
 test("a standalone Fullstack summary change keeps Corten parity, JSON and the evidence gates", () => {
   const summary = "bench/fullstack/summarize.mjs";
   const roundTest = "bench/fullstack/round.test.mjs";
