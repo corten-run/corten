@@ -63,11 +63,11 @@ trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
 /// The body supplies its framing in one virtual call. Only a matched read can supply fixed fields.
 pub(crate) enum Framing<'a> {
     Ordinary(crate::h1::head::Known),
-    Json(&'a crate::app::JsonFields),
+    Json(&'a Whole<false, crate::app::JsonFields>),
 }
 
 /// The whole body, sent as one piece.
-struct Whole<const RECEIVED: bool, M = ()>(Bytes, M);
+pub(crate) struct Whole<const RECEIVED: bool, M = ()>(Bytes, M);
 
 impl<const RECEIVED: bool, M: Unpin> http_body::Body for Whole<RECEIVED, M> {
     type Data = Bytes;
@@ -114,9 +114,15 @@ impl Piece for Whole<false, Option<Box<PendingMatch>>> {
     }
 }
 
+impl Whole<false, crate::app::JsonFields> {
+    pub(crate) fn write(&self, out: crate::h1::head::Output<'_>) -> crate::h1::head::Written {
+        out.json(&self.1, self.0.len() as u64)
+    }
+}
+
 impl Piece for Whole<false, crate::app::JsonFields> {
     fn framing(&self) -> Framing<'_> {
-        Framing::Json(&self.1)
+        Framing::Json(self)
     }
 
     fn empty_for_head(self: Pin<&mut Self>) -> bool {
