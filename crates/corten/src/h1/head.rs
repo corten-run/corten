@@ -631,12 +631,19 @@ pub(crate) struct Output<'a> {
 
 pub(crate) type Written = Result<(Coding, bool), Unsendable>;
 
+#[cfg(all(test, feature = "json"))]
+std::thread_local! {
+    pub(crate) static PLANNED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Output<'_> {
     #[inline(never)]
     pub(crate) fn json(self, fields: &crate::app::JsonFields, length: u64) -> Written {
         debug_assert!(self.asked.http11 && self.parts.status == StatusCode::OK);
         let headers = &mut self.parts.headers;
         let out = self.out;
+        #[cfg(all(test, feature = "json"))]
+        PLANNED_WRITES.set(PLANNED_WRITES.get() + 1);
         out.reserve(fields.bytes().len() + 100);
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
         out.extend_from_slice(fields.bytes());
