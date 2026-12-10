@@ -1517,7 +1517,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// again ([`Conn::poll_feed`]), [`TURN`] times at the most before other tasks run. Where
     /// that read fails, the handler is polled once more to see the error, and whatever it
     /// answers is dropped unwritten.
-    fn poll_answer<const PLANNED: bool, F>(
+    fn poll_answer<F>(
         &mut self,
         cx: &mut Context<'_>,
         mut answering: Pin<&mut Option<F>>,
@@ -1547,7 +1547,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.final_switch(cx, &mut answer, &mut asked)?;
                     if matches!(&self.switch, Some(SwitchRequest::Offered(offer)) if offer.tunnel) {
                         answering.set(None);
-                        return Poll::Ready(Ok(self.write_head::<true, false>(answer, asked, closing, turn)));
+                        return Poll::Ready(Ok(self.write_head::<true>(answer, asked, closing, turn)));
                     }
                 } else if answer.status() == StatusCode::SWITCHING_PROTOCOLS {
                     // HTTP/1.0 has no switch: the encoder replaces this `101` with an empty `500`
@@ -1558,7 +1558,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.ends = true;
                 }
                 answering.set(None);
-                return Poll::Ready(Ok(self.write_head::<false, PLANNED>(answer, asked, closing, turn)));
+                return Poll::Ready(Ok(self.write_head::<false>(answer, asked, closing, turn)));
             }
             match self.poll_feed(cx, true) {
                 Fed::Again => {
@@ -1606,22 +1606,6 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         Poll::Pending
     }
 
-    // Keep the planned writer out of the ordinary response poll's inline budget.
-    #[inline(never)]
-    fn poll_with_reads<F>(
-        &mut self,
-        cx: &mut Context<'_>,
-        answering: Pin<&mut Option<F>>,
-        asked: Asked,
-        closing: &AtomicBool,
-        turn: &mut u32,
-    ) -> Poll<io::Result<Written>>
-    where
-        F: Future<Output = Result<http::Response<Answered>, Infallible>>,
-    {
-        self.poll_answer::<true, _>(cx, answering, asked, closing, turn)
-    }
-
     /// The handler is given up while it waits. Where the quiet bound did it, the 503 goes in the
     /// place of its answer, behind the answers before it ([`Conn::unavailable`]).
     #[cold]
@@ -1634,7 +1618,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
 
     /// Write the completed answer where it was polled. Only its body and framing travel back
     /// to the loop; no whole response moves through the switch check's return path.
-    fn write_head<const TUNNEL: bool, const PLANNED: bool>(
+    fn write_head<const TUNNEL: bool>(
         &mut self,
         answer: http::Response<Answered>,
         mut asked: Asked,
@@ -1647,13 +1631,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         let (mut parts, body) = answer.into_parts();
         use http_body::Body;
-        let known = if PLANNED {
-            head::Known::Unknown
-        } else if body.is_end_stream() {
-            head::Known::Nothing
-        } else {
-            body.size_hint().exact().map_or(head::Known::Unknown, head::Known::Exactly)
-        };
+        let shape = body.body.framing();
         if self.waited {
             head::tick();
             self.waited = false;
@@ -1665,10 +1643,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // encoding as HEAD so the encoder does not synthesize Content-Length: 0; unlike
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
-        let written = if PLANNED {
-            body.body.write_head(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
-        } else {
-            head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
+        let written = match shape {
+            crate::body::Framing::Ordinary(known) => {
+                head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
+            }
+            crate::body::Framing::Json(fields) => head::Output { out: &mut self.out, parts: &mut parts, asked: framing }
+                .json(fields, body.size_hint().exact().expect("planned JSON is buffered")),
         }
         .map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {
@@ -2204,11 +2184,7 @@ where
             let answered = {
                 let mut answering = pin!(Some(answering));
                 let answer = poll_fn(|cx| {
-                    let answer = if http.read_plans {
-                        conn.poll_with_reads(cx, answering.as_mut(), asked, closing, &mut turn)
-                    } else {
-                        conn.poll_answer::<false, _>(cx, answering.as_mut(), asked, closing, &mut turn)
-                    };
+                    let answer = conn.poll_answer(cx, answering.as_mut(), asked, closing, &mut turn);
                     conn.waited |= answer.is_pending();
                     answer
                 });

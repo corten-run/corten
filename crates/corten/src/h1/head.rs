@@ -632,12 +632,8 @@ pub(crate) struct Output<'a> {
 pub(crate) type Written = Result<(Coding, bool), Unsendable>;
 
 impl Output<'_> {
-    #[inline(always)]
-    pub(crate) fn ordinary(self, known: Known) -> Written {
-        write(self.out, self.parts.status, self.parts.version, &mut self.parts.headers, known, self.asked)
-    }
-
-    pub(crate) fn json(self, fields: &crate::app::JsonFields, length: usize) -> Written {
+    #[inline(never)]
+    pub(crate) fn json(self, fields: &crate::app::JsonFields, length: u64) -> Written {
         debug_assert!(self.asked.http11 && self.parts.status == StatusCode::OK);
         let headers = &mut self.parts.headers;
         let out = self.out;
@@ -654,14 +650,14 @@ impl Output<'_> {
         }
         if !self.asked.head {
             out.extend_from_slice(b"content-length: ");
-            number(out, length as u64);
+            number(out, length);
             out.extend_from_slice(b"\r\n");
         }
         headers.clear();
         out.extend_from_slice(b"date: ");
         date(out);
         out.extend_from_slice(b"\r\n\r\n");
-        Ok((Coding::Length(length as u64), !self.asked.keep_alive))
+        Ok((Coding::Length(length), !self.asked.keep_alive))
     }
 }
 

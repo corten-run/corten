@@ -27,13 +27,6 @@ pub struct Body(Option<Pin<Box<dyn Piece>>>);
 
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
 trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
-    fn write_head(&self, out: crate::h1::head::Output<'_>) -> crate::h1::head::Written {
-        use crate::h1::head::Known;
-        let known =
-            if self.is_end_stream() { Known::Nothing } else { self.size_hint().exact().map_or(Known::Unknown, Known::Exactly) };
-        out.ordinary(known)
-    }
-
     fn empty_for_head(self: Pin<&mut Self>) -> bool {
         false
     }
@@ -56,6 +49,21 @@ trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
     fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
         None
     }
+
+    fn framing(&self) -> Framing<'_> {
+        use crate::h1::head::Known;
+        Framing::Ordinary(if self.is_end_stream() {
+            Known::Nothing
+        } else {
+            self.size_hint().exact().map_or(Known::Unknown, Known::Exactly)
+        })
+    }
+}
+
+/// The body supplies its framing in one virtual call. Only a matched read can supply fixed fields.
+pub(crate) enum Framing<'a> {
+    Ordinary(crate::h1::head::Known),
+    Json(&'a crate::app::JsonFields),
 }
 
 /// The whole body, sent as one piece.
@@ -107,8 +115,8 @@ impl Piece for Whole<false, Option<Box<PendingMatch>>> {
 }
 
 impl Piece for Whole<false, crate::app::JsonFields> {
-    fn write_head(&self, out: crate::h1::head::Output<'_>) -> crate::h1::head::Written {
-        out.json(&self.1, self.0.len())
+    fn framing(&self) -> Framing<'_> {
+        Framing::Json(&self.1)
     }
 
     fn empty_for_head(self: Pin<&mut Self>) -> bool {
@@ -123,13 +131,9 @@ impl Piece for Whole<false, crate::app::JsonFields> {
 }
 
 impl Body {
-    /// Dispatch the writer with the body's existing vtable; ordinary answers never look for a plan.
-    #[inline(always)]
-    pub(crate) fn write_head(&self, out: crate::h1::head::Output<'_>) -> crate::h1::head::Written {
-        match &self.0 {
-            Some(piece) => piece.write_head(out),
-            None => out.ordinary(crate::h1::head::Known::Nothing),
-        }
+    #[inline]
+    pub(crate) fn framing(&self) -> Framing<'_> {
+        self.0.as_ref().map_or(Framing::Ordinary(crate::h1::head::Known::Nothing), |piece| piece.framing())
     }
 
     #[cfg(feature = "json")]

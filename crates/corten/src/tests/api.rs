@@ -11,8 +11,7 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     let request = |method: &'static str| Request::builder().method(method).uri("/api/slow").header("host", "localhost");
     let public = app().router();
     let router = app().build_router(true);
-    assert!(router.has_read_plan());
-    assert!(!public.has_read_plan());
+    // Inspect the returned bodies themselves: a public router must never defer fields.
     for method in ["GET", "HEAD"] {
         let make = || request(method).body(Body::empty()).unwrap();
         let eager = public.clone().oneshot(make()).await.unwrap();
