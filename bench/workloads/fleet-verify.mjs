@@ -15,7 +15,7 @@ import { inspectCampaign } from "./cloud-validation.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { absentLaunchLocks, createContradiction, createErroredCustody, failedSetupRetirementFile, readRetainedInvalidLocks, retainedInvalidOwner, verifyCreateErrored, verifyFailedNativeRetirement, verifyFailedSetupRetirement,
   exitOneReadLocks, exitOneTerminalSha256, failedExitOneCandidate, failedExitOneScope, handoffLocks, verifyExternalTerminalFailure, verifyFailedExitOneRetirement, verifyGroupedPreplanSourceArchive, verifyHistoricalFailedNativeRetirement,
-  verifyPreplanCollection, verifySettledNativeRetirement, verifyUnusedEvidence } from "./cloud-retirement.mjs";
+  verifyPreplanCollection, verifySealedRetirementJournal, verifySettledNativeRetirement, verifyUnusedEvidence } from "./cloud-retirement.mjs";
 
 export const outside = (root, path) => { const r = relative(root, path); return isAbsolute(r) || r === ".." || r.startsWith(`..${sep}`); };
 export function fleetRoot(path, repo) {
@@ -885,7 +885,7 @@ export async function collectedPreplanFailureBinding(fleet, { processStart } = {
 
 function terminalFailureSnapshot(fleet, issuance) {
   const { root, path, manifestSha256, manifest: { round, provider, single } } = fleet;
-  assert.ok(single && !single.offlineHandoff, "external terminal failure requires a monitored independent attempt");
+  assert.ok(single?.group === "json-api" && !single.offlineHandoff, "external terminal failure requires a monitored independent JSON API attempt");
   const { group, local, state, stateSha256 } = readGroup(fleet, single.group);
   handoffLocks(local, false, !issuance);
   assert.ok(state?.id && state.ip && state.status === "running" && state.control?.monitor?.phase === "closed"
@@ -906,8 +906,15 @@ function terminalFailureSnapshot(fleet, issuance) {
     "external terminal failure has a different host or campaign");
   assert.deepEqual(monitorSha256(), monitor, "external terminal monitor changed during read");
   const launch = readLaunchIntent(fleet).sha256, archive = join(local, "results.tgz");
+  const expected = join(local, "results.tgz.expected.sha256"), hashRecord = Buffer.from(`${state.archiveSha256}  results.tgz\n`);
+  const observed = lockEvidence(expected, hashRecord.length);
+  assert.ok(observed.bytes.equals(hashRecord), "external terminal original archive hash differs");
+  const journal = join(local, "monitor-journal.jsonl"), journalIdentity = evidenceFileIdentity(journal);
+  verifySealedRetirementJournal(journal, state, terminal);
+  assert.equal(evidenceFileIdentity(journal), journalIdentity, "external terminal monitor journal changed");
   const binding = { round, group, accountId: provider.accountId, id: state.id, manifestSha256, stateSha256, launch,
-    nameSha256: digest(state.name), tagSha256: digest(state.tag), monitor, archiveIdentity: evidenceFileIdentity(archive) };
+    nameSha256: digest(state.name), tagSha256: digest(state.tag), monitor, journalIdentity,
+    remoteHashSha256: observed.sha256, archiveIdentity: evidenceFileIdentity(archive) };
   assert.equal(readGroup(fleet, group).stateSha256, stateSha256, "external terminal reservation changed during read");
   handoffLocks(local, false, !issuance);
   return { binding, state, local };

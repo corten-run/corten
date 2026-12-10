@@ -18,7 +18,7 @@ import { verifyControlWatcher } from "./isolated/control-admission.mjs";
 import setupDrainSource from "./cloud-setup-drain-source.mjs";
 import { streamLimits, verifyStreamDrain, verifyStreamSeal } from "./isolated/control-stream.mjs";
 import { hostObservationBytes, processIdentity, processRecordKey } from "./isolated/host-observation.mjs";
-import { campaignRounds, jsonPreparationRound, nativeArtifactRoot } from "./registry.mjs";
+import { campaignRounds, jsonPreparationRound, jsonTimingInvocation, nativeArtifactRoot } from "./registry.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { cancellationState, mixedDigest, mixedWait, originalMixedControls, ownedMixedWait, verifyMixedCancellation, verifyMixedSignal } from "./cloud-cancellation.mjs";
 
@@ -509,7 +509,7 @@ export const exitOneTerminalSha256 = ({ id, campaign, sealSha256 }) => digest(JS
 // The append-only monitor journal independently recorded the seal before writing
 // the terminal sidecar. The receipt anchors the registration and archive, not a
 // journal digest. Check the first and last frames, not the intervening progress.
-function verifySealedRetirementJournal(path, state, terminal) {
+export function verifySealedRetirementJournal(path, state, terminal) {
   const { id, registrationSha256 } = state.control.monitor;
   const prefix = state.round + "-";
   assert.ok(terminal.id === id && typeof terminal.campaign === "string" && terminal.campaign.startsWith(prefix)
@@ -770,6 +770,7 @@ function archivedFailedCampaign(local, state, grouped, roots, wrapper) {
 // No native timing interpretation: the original wrapper and the monitor's
 // archive seal already bind the recorded unsuccessful terminal outcome.
 export async function verifyExternalTerminalFailure(local, state) {
+  assert.equal(state.group, "json-api");
   const grouped = groupedFailure(local, state);
   assert.equal(grouped.terminal.kind, "terminal");
   let unchanged;
@@ -784,15 +785,36 @@ export async function verifyExternalTerminalFailure(local, state) {
     && selection.contractSha256 === selected.contractSha256 && isDeepStrictEqual(selection.apps, selected.apps)
     && (cpu?.CATALOG_LOAD_LAYOUT ?? cpu?.JSON_API_LOAD_LAYOUT) === savedLoadLayout(state)
     && plan.runtimeObservations === savedRuntimeObservations(state), "external terminal failure campaign recipe differs");
-  const { status } = read("campaign-result.json"), collection = read("collection-manifest.json");
-  const journal = readdirSync(dir).filter(name => /^\d{5}-[a-z-]+\.json$/.test(name)).sort();
-  const ended = read(journal.at(-1) ?? "missing"), command = read(journal.findLast(name => name.endsWith("-command-exited.json")) ?? "missing");
+  const { status } = read("campaign-result.json"), collection = read("collection-manifest.json"), { entries, sha256 } = collection.manifest ?? {};
+  assert.ok(Array.isArray(entries) && entries.length <= evidenceEnvelope.nodes && deploymentSha256(entries) === sha256,
+    "external terminal failure collection manifest differs");
+  verifyExitOneManifest(dir, entries);
+  const seal = read("control-stream-seal.json"), drain = read("control-stream-drain.json");
+  assert.deepEqual(seal.registration, grouped.registration, "external terminal failure registration differs");
+  verifyStreamSeal(grouped.registration.binding, seal);
+  verifyStreamDrain(grouped.registration.binding, grouped.registration, drain);
+  assert.ok(BigInt(drain.monoNs) >= BigInt(seal.sealedMonoNs), "external terminal failure drain predates seal");
+  const journal = entries.filter(({ path }) => /^\d{5}-[a-z-]+\.json$/.test(path)).map(({ path }, sequence) => {
+    const event = read(path);
+    assert.ok(event.schema === "benchmark-isolated-campaign-event/v1" && event.sequence === sequence
+      && event.campaign === campaign && event.round === state.round && event.campaignSha256 === plan.campaignSha256
+      && path === `${String(sequence).padStart(5, "0")}-${event.kind}.json`, "external terminal campaign journal differs");
+    return event;
+  });
+  const ended = journal.at(-1);
+  const stream = journal.at(-2), last = journal.findLastIndex(event => event.kind.startsWith("command-"));
+  const [intent, started, command] = journal.slice(Math.max(0, last - 2), last + 1);
+  const invocation = jsonTimingInvocation(grouped.round, `/bench/campaign/${campaign}/json-native-audits.json`);
   assert.ok(status.state === "finished" && status.nextGroup === null && pending.length === 0
-    && status.outcomes[0].outcome === "failed" && ended.kind === "finished" && isDeepStrictEqual(ended.status, status)
+    && status.outcomes[0].outcome === "failed" && ended?.kind === "finished" && isDeepStrictEqual(ended.status, status)
     && isDeepStrictEqual(collection.status, status) && collection.deletionAuthorized === false && collection.wholeHostTerminal === "parent-must-observe"
-    && command.kind === "command-exited" && command.campaign === campaign && command.round === state.round
-    && command.campaignSha256 === status.campaignSha256 && command.terminal === true && command.success === false
-    && Number.isInteger(command.code) && command.code > 0 && command.signal === null && command.cancelled === false && command.forced === false,
+    && stream?.kind === "stream-sealed" && stream.path === "control-stream-seal.json" && stream.sha256 === grouped.terminal.sealSha256
+    && isDeepStrictEqual(stream.binding, grouped.registration.binding)
+    && intent?.kind === "command-intent" && intent.group === state.group && isDeepStrictEqual(intent.invocation, invocation)
+    && started?.kind === "command-started" && Number.isSafeInteger(started.pid) && started.pid > 0
+    && command?.kind === "command-exited" && command.terminal === true && command.success === false
+    && Number.isInteger(command.code) && command.code > 0 && command.code <= 255 && command.signal === null
+    && command.error === null && command.cancelled === false && command.forced === false,
   "external terminal failure requires a recorded unsuccessful command and sealed failed outcome");
   await verifyArchiveTree(join(local, "results.tgz"), wrapper.extracted, state.archiveSha256);
   unchanged();
