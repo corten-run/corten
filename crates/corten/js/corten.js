@@ -1680,14 +1680,72 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
   return true;
 }
 
+/** A nav link the runtime keeps `aria-current` on (`Req::nav`). */
+const NAV = "a[href][data-nav]";
+// A value selector can read the wrong attribute when two namespaces use the same local name.
+const MARKED_NAV = `${NAV}[aria-current]`;
+const ARIA_CURRENT = "aria-current";
+const PAGE_MARK = ' aria-current="page"';
+const HTML_NS = "http://www.w3.org/1999/xhtml";
+// The serializer can omit descendants of these elements, even when a patch inserted them.
+const OMITTED_CHILDREN = "template,area,base,basefont,bgsound,br,col,embed,frame,hr,img,input,keygen,link,meta,param,source,track,wbr";
+
+/** @param {string | null} ns */
+const navNamespace = (ns) => ns === HTML_NS || ns === "http://www.w3.org/2000/svg";
+
+/** @param {Element} link */
+const navPageMark = (link) => navNamespace(link.namespaceURI) &&
+  elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT) === "page";
+
 /**
  * An element's markup as the server drew it, comparable between this document and a page parsed
  * with DOMParser: a `<noscript>`'s content and a nonce are dropped, as one or the other hides them,
- * and `aria-current="page"`, which the runtime moves to the page's link after each navigation
+ * and an enrolled link's `aria-current="page"`, which the runtime moves after each navigation
  * (`markCurrent`).
  * @param {Element} el
  */
-const markupOf = (el) => comparable(outerOf(el));
+const markupOf = (el) => comparable(withoutNavMark(el));
+/** @type {Document | undefined} */
+let comparisonDocument;
+/**
+ * Ignore a page mark only on a link the runtime ranks. Bind the decision to actual attributes and
+ * the anchor's namespace, not to what its serialized label or another attribute happens to say.
+ * When every occurrence in the serialization belongs to an enrolled link, remove them together.
+ * Otherwise use an inert copy rather than removing and restoring attributes on the page.
+ * @param {Element} el
+ */
+function withoutNavMark(el) {
+  const html = outerOf(el);
+  const first = html.indexOf(PAGE_MARK);
+  if (first < 0 || !html.includes(' data-nav="')) return html;
+  if (html.indexOf(PAGE_MARK, first + PAGE_MARK.length) === -1) {
+    const link = queryOne(el, MARKED_NAV) ?? (matchesOf(el, MARKED_NAV) ? el : null);
+    if (!link) return html;
+    // A serialized enrolled link accounts for the only occurrence; no second serialization needed.
+    if (navPageMark(link) && (link === el || !closestOf(link, OMITTED_CHILDREN))) {
+      return html.slice(0, first) + html.slice(first + PAGE_MARK.length);
+    }
+  }
+  // Each serialized enrolled link contributes one occurrence. More occurrences than links
+  // mean there is a mark or text to keep, and the string alone cannot say which.
+  const advance = (/** @type {number} */ at) => html.indexOf(PAGE_MARK, at + PAGE_MARK.length);
+  let next = matchesOf(el, MARKED_NAV) && navPageMark(el) ? advance(first) : first;
+  for (const link of queryAll(el, MARKED_NAV)) {
+    if (!navPageMark(link)) continue;
+    if (next < 0 || closestOf(link, OMITTED_CHILDREN)) return withoutAmbiguousNavMark(el);
+    next = advance(next);
+  }
+  return next < 0 ? html.replaceAll(PAGE_MARK, "") : next === first ? html : withoutAmbiguousNavMark(el);
+}
+
+/** @param {Element} el */
+function withoutAmbiguousNavMark(el) {
+  // A form named "implementation" can shadow the live document's getter.
+  const copy = (comparisonDocument ??= Reflect.get(Document.prototype, "implementation", document).createHTMLDocument()).importNode(el, true);
+  if (matchesOf(copy, MARKED_NAV) && navPageMark(copy)) elementOwn.removeAttributeNS.call(copy, null, ARIA_CURRENT);
+  for (const link of queryAll(copy, MARKED_NAV)) if (navPageMark(link)) elementOwn.removeAttributeNS.call(link, null, ARIA_CURRENT);
+  return outerOf(copy);
+}
 /**
  * Each pattern runs only on markup that holds its start: a load compares the head's tags, which
  * hold none, and a pattern's first use costs more than the rest of the load's comparison.
@@ -1696,7 +1754,6 @@ const markupOf = (el) => comparable(outerOf(el));
 const comparable = (html) => {
   if (/<noscript/i.test(html)) html = html.replace(/<noscript\b([^>]*)>[\s\S]*?<\/noscript>/gi, "<noscript$1></noscript>");
   if (html.includes(' nonce="')) html = html.replace(/ nonce="[^"]*"/g, "");
-  if (html.includes("<a")) html = html.replace(/<a\b[^>]*>/g, (tag) => (tag.includes(" data-nav") ? tag.replace(' aria-current="page"', "") : tag));
   return html;
 };
 
@@ -1786,9 +1843,9 @@ function drawnAs(was) {
   return was.startsWith("\0") ? null : was;
 }
 for (let el = document.querySelector("main"); el && el !== document.body; el = parentElementOf(el)) {
-  // As sent, made comparable only if a write's page is compared with it, so a load pays for the copy alone.
+  // Take the server's markup before ranking changes it; the other comparisons are deferred to a write.
   const parent = parentElementOf(el);
-  for (const beside of parent ? Array.from(childrenOf(parent)) : []) if (beside !== el) drawn.set(beside, outerOf(beside));
+  for (const beside of parent ? Array.from(childrenOf(parent)) : []) if (beside !== el) drawn.set(beside, withoutNavMark(beside));
 }
 for (const part of Array.from(document.querySelectorAll("[data-corten-page]"))) partSent.set(part, markupOf(part)), notePart(part);
 
@@ -1857,8 +1914,8 @@ function layoutChanges(doc, notice, covers) {
       if (el === here) continue;
       if (!their || localNameOf(el) !== localNameOf(their)) return null;
       const was = drawn.get(el);
-      const as = was === undefined ? "" : drawnAs(was);
-      if (as === null || comparable(as) !== markupOf(their) || shows(their, said)) changed.push([el, their, was]);
+      const before = was === undefined ? "" : typeof was !== "string" ? markupOf(was.copy) : was.startsWith("\0") ? null : comparable(was);
+      if (before === null || before !== markupOf(their) || shows(their, said)) changed.push([el, their, was]);
     }
     here = up;
     there = upThere;
@@ -1962,7 +2019,7 @@ function drawLayout(old, fresh, before, said, inside = false) {
       return;
     }
     const fresh = /** @type {Element} */ (there);
-    const same = was instanceof Element && localNameOf(was) === localNameOf(n) && comparable(outerOf(was)) === markupOf(fresh);
+    const same = was instanceof Element && localNameOf(was) === localNameOf(n) && markupOf(was) === markupOf(fresh);
     if (!same || shows(fresh, said)) drawLayout(n, fresh, was instanceof Element ? was : null, said, true);
   });
 }
@@ -2183,9 +2240,6 @@ function preload(content) {
   }
 }
 
-/** A nav link the runtime keeps `aria-current` on (`Req::nav`). */
-const NAV = "a[href][data-nav]";
-
 /**
  * True when `el` is or holds a nav link. Called through the prototype: a form's field named
  * `matches` would hide the form's own.
@@ -2222,8 +2276,8 @@ function markCurrent(kept = []) {
   for (const link of Array.from(document.querySelectorAll(NAV))) {
     // An anchor adopted from another document can keep its original realm's prototype.
     const ns = link.namespaceURI;
-    const html = ns === "http://www.w3.org/1999/xhtml";
-    if (!html && ns !== "http://www.w3.org/2000/svg") continue;
+    if (!navNamespace(ns)) continue;
+    const html = ns === HTML_NS;
     const named = link.getAttribute("data-nav-group");
     const group = named ?? link;
     let depth = -1;
@@ -2240,12 +2294,13 @@ function markCurrent(kept = []) {
   /** Each link to bring into view, and the rows to leave as they are for it. @type {[Element, Element[]][]} */
   const made = [];
   for (const [link, group, depth] of links) {
+    const current = elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT);
     if (depth >= 0 && depth === deepest.get(group)) {
-      if (link.getAttribute("aria-current") !== "page") {
-        link.setAttribute("aria-current", "page");
+      if (current !== "page") {
+        elementOwn.setAttributeNS.call(link, null, ARIA_CURRENT, "page");
         made.push([link, []]);
       } else if (!seenNav.has(link)) made.push([link, kept]);
-    } else if (link.hasAttribute("aria-current")) link.removeAttribute("aria-current");
+    } else if (current !== null) elementOwn.removeAttributeNS.call(link, null, ARIA_CURRENT);
     seenNav.add(link);
   }
   // In the next frame, once the page is laid out.
