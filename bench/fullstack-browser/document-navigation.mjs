@@ -205,8 +205,9 @@ const livewireSites = new Set(["document:click:12:34849", "document:touchmove:12
   "window:online:117:6879", "document:visibilitychange:117:6959", "document:DOMContentLoaded:117:8897",
   "window:focusin:12:15324", "window:popstate:12:78457", "header-link:click:12:79978",
   "header-link:mousedown:12:79978", "header-link:keydown:12:79978", "document:MutationObserver:0:17700"]);
+const livewireClocks = new Set(["116:16393:0", "116:5837:0", "116:25163:0", "4:7161:0", "116:17764:0", "12:84719:150"]);
 
-export function replayLivewireDocumentSample(j, sample, receipt, start, end, throughSeal = false) {
+export function replayLivewireDocumentSample(j, sample, receipt, start, end, throughSeal = false, clocksAfter) {
   const active = sample?.unattributedDetails, rows = receipt?.registrations;
   if (receipt?.observerSha256 !== livewireObserverSha256 || !Array.isArray(active) || !Array.isArray(rows)
     || !rows.length || rows.length !== active.length || rows.length > 64) return null;
@@ -223,7 +224,14 @@ export function replayLivewireDocumentSample(j, sample, receipt, start, end, thr
     if (!positive(id) || !positive(target) || i && id <= rows[i - 1][1]
       || kind !== active[i]?.kind || !isDeepStrictEqual(active[i].documentTarget, [id, target, type])
       || source !== url || body !== livewireScript || !Number.isSafeInteger(line) || !Number.isSafeInteger(col)
-      || !livewireSites.has(site) || !ordered(binding.created.receivedAt, observedAt, sample.at)) return null;
+      || !ordered(binding.created.receivedAt, observedAt, sample.at)) return null;
+    if (kind === "timers") {
+      if (type !== "one-shot-clock" || event !== "Timeout" || !ordered(clocksAfter, observedAt, sample.at)
+        || !livewireClocks.has(`${line}:${col}:${instance}`)) return null;
+      counts.timers++;
+      continue;
+    }
+    if (!livewireSites.has(site)) return null;
     if (event === "MutationObserver") {
       if (kind !== "subscriptions" || !positive(instance) || subscription) return null;
       subscription = { id, target, instance, observedAt };
@@ -249,12 +257,12 @@ export function replayLivewireDocumentResources(e, profile, { actionTimeoutMs, o
   if (app !== "laravel" || e?.architecture !== "livewire" || profile.js !== true || j?.contextConfiguration?.livewireHome !== true
     || j.observationFailures?.length !== 0 || !Array.isArray(rows) || !rows.length || rows.length !== profile.steps.length) return result;
   const observers = new Set(), registrations = new Map();
-  function read(sample, receipt, path, from, end, terminal = false) {
+  function read(sample, receipt, path, from, end, terminal = false, clocksAfter) {
     if (sample?.document?.path !== path || !Array.isArray(sample.scopes) || observers.has(sample.observer)
       || new Set(sample.scopes.map(s => s.scope)).size !== sample.scopes.length
       || sample.scopes.filter(s => s.scope === sample.scope && s.connected === true).length !== 1
       || sample.scopes.some(s => s.scope !== sample.scope && (s.connected !== false || !empty(s.owned)))) return null;
-    const proof = replayLivewireDocumentSample(j, sample, receipt, from, end, terminal);
+    const proof = replayLivewireDocumentSample(j, sample, receipt, from, end, terminal, clocksAfter);
     if (!proof) return null;
     observers.add(sample.observer);
     const seen = registrations.get(sample.realm) ?? new Map();
@@ -285,11 +293,13 @@ export function replayLivewireDocumentResources(e, profile, { actionTimeoutMs, o
     && [after, released, p.resources, final].every(sample => sameScope(sample, after)
       && sample.scopes?.some(s => s.scope === c.before.scope && s.connected === false && empty(s.owned))))) return result;
   const before = read(c.before, c.livewireRuntimeBefore, last.action.path, last.resources.at, c.navigation.at)?.subscription;
-  const renewed = read(released, c.livewireRuntimeReleased, "/", after.at, p.at)?.subscription;
-  const afterProbe = read(p.resources, p.livewireRuntime, "/", p.afterAt, b.terminalStartedAt)?.subscription;
+  const detached = read(after, c.livewireRuntimeAfter, "/", c.navigation.at, released.at, false, c.navigation.at);
+  const renewed = read(released, c.livewireRuntimeReleased, "/", after.at, p.at, false, c.navigation.at)?.subscription;
+  const afterProbe = read(p.resources, p.livewireRuntime, "/", p.afterAt, b.terminalStartedAt, false, c.navigation.at)?.subscription;
   const settled = read(final, c.livewireRuntimeSettled, "/", b.terminalStartedAt + observationMs, b.endedAt, true)?.subscription;
-  result.cleanup = Boolean(before && renewed && before.id !== renewed.id && before.instance === renewed.instance && before.target === renewed.target
+  result.cleanup = Boolean(before && detached && renewed && before.id !== renewed.id && before.instance === renewed.instance && before.target === renewed.target
     && ordered(c.navigation.at, renewed.observedAt, released.at)
+    && (!detached.subscription || isDeepStrictEqual(renewed, detached.subscription))
     && isDeepStrictEqual(renewed, afterProbe) && isDeepStrictEqual(renewed, settled));
   return result;
 }

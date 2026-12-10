@@ -108,9 +108,10 @@ export function installResourceObserver(mode = false) {
     const tooling = source.some((line) => /InjectedScript\._setup(?:GlobalListenersRemovalDetection|HitTargetInterceptors)/.test(line));
     const value = { kind, target: target ? new WeakRef(target) : null, scope: scopeOf(target), active: true, source, tooling };
     if (eventType !== null) value.type = eventType;
-    if ((traceCortenLanding || traceSvelteKit) && traceRegistration && oneShotClock && !tooling && !value.scope) {
+    if ((traceCortenLanding || traceSvelteKit || traceLivewire) && traceRegistration && oneShotClock && !tooling && !value.scope) {
       value.documentTarget = [entries.length + 1, ++targetSequence, "one-shot-clock"];
-      traceRegistration(documentRegistration, ...value.documentTarget);
+      if (traceLivewire) traceRegistration("livewire-document-registration", ...value.documentTarget, "Timeout", observerIdentity);
+      else traceRegistration(documentRegistration, ...value.documentTarget);
     }
     if (!tooling && !value.scope && (kind === "listeners" || kind === "subscriptions")) {
       const type = documentTarget(target, kind, eventType);
@@ -179,8 +180,10 @@ export function installResourceObserver(mode = false) {
     if (!original) continue;
     const timers = timerFamilies[start.includes("Animation") ? "animation" : start.includes("Idle") ? "idle" : "clock"];
     globalThis[start] = function(callback, ...args) {
-      const clock = traceSvelteKit ? args[0] === 0 || args[0] === 100 || args[0] === 3600000 : args[0] === 65;
-      const owned = entry("timers", null, null, start === "setTimeout" && clock && typeof callback === "function"); let id;
+      const delay = args[0] === undefined ? 0 : args[0];
+      const clock = traceLivewire ? delay === 0 || delay === 150
+        : traceSvelteKit ? args[0] === 0 || args[0] === 100 || args[0] === 3600000 : args[0] === 65;
+      const owned = entry("timers", null, null, start === "setTimeout" && clock && typeof callback === "function", null, traceLivewire ? delay : null); let id;
       const wrapped = typeof callback === "function" ? function(...values) {
         if (!repeat) { owned.active = false; timers.delete(id); }
         return invoke(owned, callback, this, values);
@@ -492,6 +495,8 @@ export class ResourceAudit {
       }
       if (pendingRealm && !after) throw new Error("Cleanup landing document root unavailable before deadline");
       evidence.after = after;
+      if (livewireForm && after?.realm === evidence.before.realm)
+        evidence.livewireRuntimeAfter = await this.lifecycle.documentResourceReceipt(after);
       evidence.retired = this.retired(evidence.before, after);
       if (svelteKit && after?.realm === evidence.before.realm)
         evidence.svelteKitRuntimeAfter = await this.lifecycle.svelteKitResourceReceipt(after);

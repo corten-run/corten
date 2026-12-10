@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nativeOriginId } from "./cancellations.mjs";
-import { replayAstroActionResources, replayAstroDocumentSample, replayNuxtDocumentSample, replaySvelteKitDocumentResources, replaySvelteKitDocumentSample } from "./document-navigation.mjs";
-import { nuxtObserverSha256 } from "./lifecycle.mjs";
+import { replayAstroActionResources, replayAstroDocumentSample, replayLivewireDocumentSample,
+  replayNuxtDocumentSample, replaySvelteKitDocumentResources, replaySvelteKitDocumentSample } from "./document-navigation.mjs";
+import { livewireObserverSha256, nuxtObserverSha256 } from "./lifecycle.mjs";
 import { settleSvelteKitNavigationTimer } from "./journey.mjs";
 
 const router = "a013bd32d197e2f76230fcf737ddfe497cdfeb5a0759aabffc8056ea511326a6", url = "a".repeat(64);
@@ -38,6 +39,44 @@ function fixture(clock = false) {
 function check({ j, sample, receipt, window }) {
   return replaySvelteKitDocumentSample(j, sample, receipt, window);
 }
+
+test("Livewire replay requires the exact served script, caller and Document observer", () => {
+  const good = fixture(), { sample, receipt, body, dispatch } = good;
+  dispatch.path = "/livewire-3aecfb46/livewire.min.js";
+  body.bodySha256 = "7724a616d08bf1339f27f1fe9ce2517bbfa95cd9d0edcfb2b70e78bdb21d312a";
+  receipt.observerSha256 = livewireObserverSha256;
+  receipt.registrations = [
+    ["subscriptions", 1, 2, "document", 0, 17700, url, body.bodySha256, "MutationObserver", 3, 30],
+    ["listeners", 4, 2, "document", 12, 34849, url, body.bodySha256, "click", null, 31],
+  ];
+  Object.assign(sample, { unattributed: { subscriptions: 1, connections: 0, listeners: 1, timers: 0, pendingTasks: 0 },
+    unattributedDetails: receipt.registrations.map(([kind, ...rest]) => ({ kind, documentTarget: rest.slice(0, 3) })) });
+  const read = ({ j, sample, receipt, window }) => replayLivewireDocumentSample(j, sample, receipt, window.start, window.end);
+  assert.deepEqual(read(good), { subscription: { id: 1, target: 2, instance: 3, observedAt: 30 } });
+  for (const [name, edit] of [
+    ["same event from another caller", x => { x.receipt.registrations[1][5]++; }],
+    ["another observer type", x => { x.receipt.registrations[0][8] = "ResizeObserver"; }],
+    ["missing observer identity", x => { x.receipt.registrations[0][9] = null; }],
+    ["listener pretending its target was the document", x => { x.sample.unattributedDetails[1].documentTarget[2] = "window"; }],
+    ["sample from a different context", x => { x.receipt.uniqueId = "foreign"; }],
+    ["same URL with another body", x => { x.body.bodySha256 = "b".repeat(64); }],
+    ["same script served to another loader", x => { x.body.loader = "foreign"; }],
+    ["unaccounted timer", x => { x.sample.unattributed.timers = 1; }],
+    ["birth outside the sample", x => { x.receipt.registrations[1][10] = x.sample.at + 1; }],
+  ]) {
+    const altered = structuredClone(good); edit(altered);
+    assert.equal(read(altered), null, name);
+  }
+  sample.unattributed.timers = 1;
+  sample.unattributedDetails.push({ kind: "timers", documentTarget: [5, 6, "one-shot-clock"] });
+  receipt.registrations.push(["timers", 5, 6, "one-shot-clock", 12, 84719, url, body.bodySha256, "Timeout", 150, 36]);
+  assert.equal(read(good), null, "A known timer cannot qualify an ordinary action or terminal sample");
+  const home = (clickedAt) => replayLivewireDocumentSample(good.j, sample, receipt, good.window.start, good.window.end, false, clickedAt);
+  assert.ok(home(35));
+  assert.equal(home(37), null, "The timer must have started after Home was clicked");
+  receipt.registrations.at(-1)[9] = 0;
+  assert.equal(home(35), null, "The clock must use the reviewed delay");
+});
 
 test("Nuxt binds five exact listener births to one live default context and delivered body", () => {
   const good = fixture(), { sample, receipt, body, dispatch } = good;

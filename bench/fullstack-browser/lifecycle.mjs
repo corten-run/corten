@@ -119,10 +119,10 @@ export function svelteKitDataDestination(value) {
 }
 // The frozen replay source set excludes resources.mjs. Capture checks this
 // pin against the exact source it sends, and replay checks the saved receipt.
-export const leptosObserverSha256 = "0dcc7da1342bfe97f34f023ac419a87da57d365886ac91719e8744707abaef6c";
-export const hotwireObserverSha256 = "0b3c551a31156a3239fa92f1390e7d00ed8dcaae4761961b726b2cd2feeafc10";
-export const nuxtObserverSha256 = "b5408a8758f5fa4450bd340125436f4edb212b6ed6e734d771b1412765dc3832";
-export const livewireObserverSha256 = "7977d6a259ea0e5f47d6c57b721a395ffcce02d1404825f0ed6c5a9c381d37d7";
+export const leptosObserverSha256 = "b0e7c02f099495d4060a3b2713631c74c39fb513e09a0314b87a15b7b3b1a444";
+export const hotwireObserverSha256 = "add7c7ac0d65da98fb799fb8f1cdfa7b4e6e8d5f038c6b25a0d0d86936dbe2b3";
+export const nuxtObserverSha256 = "29417723db701515fd0686bd8138ae924908446abd4d8a3a4f60fde03acb257e";
+export const livewireObserverSha256 = "06089de08911f7682b0a7de0f5d7c2e2cd1605fc96da5c0d73d3d22047771991";
 const hotwireTurboSha256 = "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f";
 const hotwireStimulusSha256 = "65673dff8b9041eb1d415c9648f261b64e59031f8dab3fb9ed60b820a10058eb";
 export const hotwireModulePaths = Object.freeze({
@@ -680,9 +680,10 @@ export class PlatformLifecycle {
       if (![registration, target].every((n) => Number.isSafeInteger(n) && n > 0)
         || !(["document", "window", "navigation", "document-element", "history-entry", "one-shot-clock"].includes(kind)
           || nuxt && kind === "network-information" || livewire && kind === "header-link")) return;
-      if ((nuxt || livewire) && (kind === "one-shot-clock" || typeof detail !== "string" || !/^[A-Za-z:-]{1,32}$/.test(detail))) return;
-      if (livewire && (observerIdentity !== null
-        && !(kind === "document" && Number.isSafeInteger(observerIdentity) && observerIdentity > 0))) return;
+      if ((nuxt || livewire) && (typeof detail !== "string" || !/^[A-Za-z:-]{1,32}$/.test(detail))) return;
+      if (nuxt && kind === "one-shot-clock") return;
+      if (livewire && (kind === "one-shot-clock" ? detail !== "Timeout" || ![0, 150].includes(observerIdentity)
+        : observerIdentity !== null && !(kind === "document" && Number.isSafeInteger(observerIdentity) && observerIdentity > 0))) return;
       if (!this.cortenRegistrations.has(executionContextId)) this.cortenRegistrations.set(executionContextId, []);
       const rows = this.cortenRegistrations.get(executionContextId);
       if (rows.length <= 64) rows.push({ target: [registration, target, kind], ...(nuxt || livewire ? { detail, at: performance.now() } : {}),
