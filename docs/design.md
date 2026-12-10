@@ -11860,7 +11860,8 @@ rules something out.
     always uses document mode, even when middleware rewrites the method. With `Server`, the
     service takes responsibility for the endpoint and enables handoff with `connect_tunnels`.
     Either way the caller and exact destination must be authorized by the service or app.
-    Without an opt-in, a well-formed authority-form request cannot hand off a connection.
+    The standalone service must also claim the socket with `upgrade::on`: an unclaimed `2xx`
+    is refused just as it is when the service never opted in.
     On the wire, a CONNECT target must be a host and port alone
     (RFC 9110 9.3.6 and RFC 9112 3.2.3). A path, absolute URL or `*` gets `400` at
     the host and target check, before a route handler runs. Incorrect syntax or nonempty

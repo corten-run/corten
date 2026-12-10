@@ -50,6 +50,80 @@ async fn public_server_serves_a_plain_service() {
     assert_eq!(tokio::time::timeout(wait, client.read(&mut [0])).await.unwrap().unwrap(), 0);
 }
 
+#[tokio::test]
+async fn public_server_hands_off_only_a_claimed_connect_on_an_enabled_server() {
+    use crate::http::{Request, Response, StatusCode};
+    use std::convert::Infallible;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let service = tower::service_fn(|mut req: Request| async move {
+        assert!(!req.headers().contains_key("content-length"), "invalid tunnel framing reached the service");
+        let status = match req.uri().authority().unwrap().as_str() {
+            "allowed.test:443" => {
+                let stream = crate::upgrade::on(&mut req);
+                tokio::spawn(async move {
+                    if let Ok(mut stream) = stream.await {
+                        let mut bytes = [0; 4];
+                        stream.read_exact(&mut bytes).await.unwrap();
+                        stream.write_all(&bytes).await.unwrap();
+                    }
+                });
+                StatusCode::OK
+            }
+            "unclaimed.test:443" => StatusCode::OK,
+            _ => StatusCode::FORBIDDEN,
+        };
+        Ok::<_, Infallible>(Response::builder().status(status).body(Body::empty()).unwrap())
+    });
+    let wait = Duration::from_secs(5);
+    for enabled in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let server = crate::Server::default();
+        let server = if enabled { server.connect_tunnels() } else { server };
+        let server = tokio::spawn(server.serve_on(vec![listener], service, async {
+            let _ = stopped.await;
+        }));
+        for (target, headers, data, status) in [
+            ("allowed.test:443", "", "ping", if enabled { 200 } else { 501 }),
+            ("unclaimed.test:443", "", "", 501),
+            ("denied.test:443", "", "", 403),
+            ("allowed.test", "", "", 400),
+            ("allowed.test:443", "Content-Length: 4\r\n", "ping", 400),
+        ] {
+            if !enabled && !headers.is_empty() {
+                continue;
+            }
+            let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+            client
+                .write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n{data}").as_bytes())
+                .await
+                .unwrap();
+            let mut reader = BufReader::new(client);
+            let mut line = String::new();
+            tokio::time::timeout(wait, reader.read_line(&mut line)).await.unwrap().unwrap();
+            assert!(line.starts_with(&format!("HTTP/1.1 {status} ")), "{target}: {line}");
+            if status == 200 {
+                loop {
+                    line.clear();
+                    let count = tokio::time::timeout(wait, reader.read_line(&mut line)).await.unwrap().unwrap();
+                    assert_ne!(count, 0);
+                    assert!(!line.to_ascii_lowercase().starts_with("content-length:"));
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut echo = [0; 4];
+                tokio::time::timeout(wait, reader.read_exact(&mut echo)).await.unwrap().unwrap();
+                assert_eq!(&echo, b"ping");
+            }
+        }
+        stop.send(()).unwrap();
+        tokio::time::timeout(wait, server).await.unwrap().unwrap().unwrap();
+    }
+}
+
 mod admission {
     use super::*;
     use crate::http::{Request, Response};

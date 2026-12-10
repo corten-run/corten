@@ -703,8 +703,9 @@ impl Server {
         self
     }
 
-    /// Enable HTTP/1 CONNECT handoff for a service that authorizes and handles tunnels.
-    /// Disabled unless the service explicitly takes responsibility for that endpoint.
+    /// Enable HTTP/1 CONNECT handoff. The service must authorize the caller and destination,
+    /// then take the tunnel with [`crate::upgrade::on`] before returning a successful response.
+    /// Disabled by default.
     pub fn connect_tunnels(mut self) -> Self {
         self.0.tunnels = true;
         self
@@ -912,12 +913,17 @@ impl<S: HttpService> tower_service::Service<Request> for CheckedTarget<S> {
         self.0.poll_ready(cx)
     }
 
-    fn call(&mut self, req: Request) -> Self::Future {
+    fn call(&mut self, mut req: Request) -> Self::Future {
         use futures_util::future::Either;
-        match crate::security::transport_refusal(&req) {
-            Some(refusal) => Either::Right(std::future::ready(Ok(refusal))),
-            None => Either::Left(self.0.call(req)),
+        if let Some(refusal) = crate::security::transport_refusal(&req) {
+            return Either::Right(std::future::ready(Ok(refusal)));
         }
+        let tunnel =
+            if req.method() == http::Method::CONNECT { crate::upgrade::select_standalone_tunnel(&mut req) } else { Ok(()) };
+        if let Err(refusal) = tunnel {
+            return Either::Right(std::future::ready(Ok(refusal.response())));
+        }
+        Either::Left(self.0.call(req))
     }
 }
 

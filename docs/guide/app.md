@@ -1267,7 +1267,9 @@ an opted-in Linux worker is blocked. `serve_on`, `serve_wrapped` and `serve_wrap
 close their copies of supplied listeners. The wrapped variants run a handshake under the same
 head timeout and cap; `serve_wrapped_with` gives each request its typed `ConnectionInfo<T>`.
 On Linux `Server::per_core()` uses the same workers as `App::per_core()`. The standalone server's
-drain uses `shutdown_grace` without extending it for an app deadline.
+drain uses `shutdown_grace` without extending it for an app deadline. A service that explicitly
+opts into CONNECT with `connect_tunnels()` must authorize the caller and destination, then take
+the socket with `corten::upgrade::on` before replying with success.
 
 ## One event loop per core
 
