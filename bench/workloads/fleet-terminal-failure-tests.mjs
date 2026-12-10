@@ -240,6 +240,10 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
         { kind: "finished", status }];
       for (const [sequence, event] of events.entries()) files[`${String(sequence).padStart(5, "0")}-${event.kind}.json`] = JSON.stringify({
         schema: "benchmark-isolated-campaign-event/v1", sequence, campaign, round, campaignSha256, ...event });
+      if (malformedAudit === "audit-staged") {
+        const path = Object.keys(files).find(name => name.endsWith("-audit-staged.json"));
+        files[path] = privateAuditFinding;
+      }
       const entries = rows();
       files["collection-manifest.json"] = JSON.stringify({ ...terminal, ...(omitManifest ? {} : { manifest: { entries, sha256: deploymentSha256(entries) } }) });
       const wrapper = archive([{ name: "exit-code", body: "2\n" }, { name: "run.log", body: "fixture\n" },
@@ -282,14 +286,17 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
     }
     if (check === "malformed private audit JSON") {
       for (const malformedAudit of ["json-audit-subject.json", "json-audit-delivery-retained.json",
-        "json-audit-delivery.json", "json-native-audits.json"]) {
+        "json-audit-delivery.json", "json-native-audits.json", "audit-staged", "plan.json"]) {
         await sealArchive({ malformedAudit });
-        await assert.rejects(publishTerminalFailureReceipt(fleet, "c".repeat(64)), error => {
+        const refusal = error => {
           assert.equal(inspect(error, { depth: null, showHidden: true }).includes(privateAuditFinding), false,
             `inspected refusal exposed malformed ${malformedAudit}`);
-          assert.equal(error.message, "external terminal audit delivery differs");
+          assert.equal(error.message, ["audit-staged", "plan.json"].includes(malformedAudit)
+            ? "external terminal failure evidence unreadable or differs" : "external terminal audit delivery differs");
           return true;
-        });
+        };
+        await assert.rejects(terminalFailureBinding(fleet), refusal);
+        await assert.rejects(publishTerminalFailureReceipt(fleet, "c".repeat(64)), refusal);
         assert.equal(readExternalFailedHost(fleet), undefined, "refused publication leaves no receipt");
       }
       return;

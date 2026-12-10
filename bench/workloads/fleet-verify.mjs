@@ -938,23 +938,58 @@ async function verifyTerminalFailureBinding(fleet, allowPublicationRecovery = fa
   return { binding, receipt, unchanged, recover };
 }
 
+// Both operator-facing receipt entry points can encounter raw JSON exceptions,
+// assertion diffs and nested filesystem errors. Only expose fixed stage text.
+const terminalFailureMessages = new Set([
+  "external terminal failure requires a monitored independent JSON API attempt",
+  "external terminal failure requires one uncollected archive and no settlement",
+  "external terminal failure has competing create custody",
+  "external terminal original archive hash differs",
+  "original failed extraction changed",
+  "saved stream seal differs",
+  "external terminal failure campaign recipe differs",
+  "external terminal failure collection manifest differs",
+  "external terminal failure registration differs",
+  "external terminal failure drain predates seal",
+  "external terminal campaign journal differs",
+  "external terminal failure requires a recorded unsuccessful command and sealed failed outcome",
+  "external terminal timing requires an accepted audit and reserved output",
+  "external terminal audit delivery differs",
+  "external terminal monitor audit differs",
+  "external terminal timing phase seal differs",
+  "external terminal command lifetime differs",
+  "external terminal preparation differs",
+  "external terminal failure already has a receipt",
+  "external terminal failure custody changed",
+  "external failure operator proof required",
+  "interrupted publication digest differs",
+  "interrupted external terminal publication changed",
+]);
+function terminalFailureRefusal(error) {
+  const message = typeof error?.message === "string" ? error.message.split("\n", 1)[0] : "";
+  return new Error(terminalFailureMessages.has(message) ? message : "external terminal failure evidence unreadable or differs");
+}
+
 export async function terminalFailureBinding(fleet) {
-  return (await verifyTerminalFailureBinding(fleet)).binding;
+  try { return (await verifyTerminalFailureBinding(fleet)).binding; }
+  catch (error) { throw terminalFailureRefusal(error); }
 }
 
 // The operator reviews the stopped owner and authenticated absence independently.
 // Publish only after the controller verifies the actual failed archive under custody.
 export async function publishTerminalFailureReceipt(fleet, operatorProofSha256) {
-  full(operatorProofSha256, /[a-f0-9]{64}/, "external failure operator proof required");
-  const { binding, receipt, unchanged, recover } = await verifyTerminalFailureBinding(fleet, true);
-  if (!present(dirname(receipt))) mkdirSync(dirname(receipt), { mode: 0o700 });
-  const bytes = `${JSON.stringify({ schema: "benchmark-external-failed-host/v5", binding, operatorProofSha256 }, null, 2)}\n`;
-  const sha256 = digest(bytes);
-  if (recover) {
-    finishLinkedPublication(receipt, sha256, 8192, unchanged);
-    assert.equal(fileHash(receipt, 8192), sha256, "interrupted external terminal publication changed");
-  } else durableNew(receipt, bytes, unchanged);
-  return sha256;
+  try {
+    full(operatorProofSha256, /[a-f0-9]{64}/, "external failure operator proof required");
+    const { binding, receipt, unchanged, recover } = await verifyTerminalFailureBinding(fleet, true);
+    if (!present(dirname(receipt))) mkdirSync(dirname(receipt), { mode: 0o700 });
+    const bytes = `${JSON.stringify({ schema: "benchmark-external-failed-host/v5", binding, operatorProofSha256 }, null, 2)}\n`;
+    const sha256 = digest(bytes);
+    if (recover) {
+      finishLinkedPublication(receipt, sha256, 8192, unchanged);
+      assert.equal(fileHash(receipt, 8192), sha256, "interrupted external terminal publication changed");
+    } else durableNew(receipt, bytes, unchanged);
+    return sha256;
+  } catch (error) { throw terminalFailureRefusal(error); }
 }
 
 function requireAuditWaitCollectionQuery(state) {
