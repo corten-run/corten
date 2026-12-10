@@ -565,7 +565,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     if (!traceLeptos && !traceSvelteKit && !traceHotwire && !traceLivewire && evidence.nativeCleanup.outcome === "failed") evidence.failures.push(...evidence.nativeCleanup.failures);
   } catch (e) {
     evidence.failures.push(e.message);
-    if (e instanceof LeptosSubmitTeardownError || e instanceof NuxtSubmitTeardownError) {
+    if (e instanceof LeptosSubmitTeardownError || e instanceof LivewireSubmitTeardownError || e instanceof NuxtSubmitTeardownError) {
       evidence.steps.at(-1).failures.push(e.message);
       await closeCaseContext();
     }

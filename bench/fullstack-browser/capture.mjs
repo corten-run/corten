@@ -6,7 +6,8 @@ import { leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navi
 import { nuxtActionWriteEndpoint } from "./binding-window.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, replayDocumentNavigation, replayJSReplacement,
-  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
+  replayHotwireDocumentResources, replayLeptosDocumentResources, replayLivewireDocumentResources,
+  replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { replayActionBinding } from "./binding-window.mjs";
 import { validateBindingArtifact } from "./binding-artifact.mjs";
@@ -140,6 +141,11 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
     assert.ok(hotwire.actions.length === profile.steps.length && hotwire.cleanup, hotwire.reason ?? "Hotwire resource proof unavailable");
     assert.equal(jsNavigation?.outcome, "proved", "Hotwire document replacement proof unavailable");
   }
+  const livewire = app === "laravel" && profile.js ? replayLivewireDocumentResources(e, profile, {
+    observationMs: settings.cleanupObservationMs, maxCleanupMs: settings.maxCleanupMs, actionTimeoutMs: nativeSettings.actionTimeoutMs,
+  }, app) : null;
+  if (livewire)
+    assert.ok(livewire.actions.length === profile.steps.length && livewire.cleanup, "Livewire document registration proof unavailable");
   const classes = new Map(navigation?.requests.map((r) => [r.request, r.classification]));
   const request = (r, env) => {
     const classification = classes.get(r.id);
@@ -178,7 +184,7 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   const steps = e.steps.map((row, index) => {
     assert.deepEqual(row.failures, []); assert.deepEqual(row.lifecycleFailures, []);
     assert.equal(row.resourcesAtDOM?.scope, row.dom?.scope, "DOM and resource scope differ");
-    if (!leptos && !svelteKit && !hotwire && !accountsForActionResources(jsNavigation, row.action.id)) empty(row.resources.unattributed);
+    if (!leptos && !svelteKit && !hotwire && !livewire && !accountsForActionResources(jsNavigation, row.action.id)) empty(row.resources.unattributed);
     assert.deepEqual(row.resources.unsupported, []);
     const env = { app, architecture: e.architecture, js: profile.js, form: row.formBefore };
     if (row.action.input) assert.ok(!lacksLivewireWrite(e.steps[index - 1]?.dom, row,

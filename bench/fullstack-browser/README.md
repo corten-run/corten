@@ -775,11 +775,14 @@ submit in that action, match the observed same-origin update URL digest, and cal
 on the bound component. A separate fetch with no trusted submit is not enough. No full
 URL, POST body or call arguments are retained by this check. The detached method, action
 and fields must still match the connected form.
+If the submit observer's removal cannot be confirmed, the failed action is retained and the
+application context closes before terminal observation.
 The probe dispatches a prevented submit on that exact detached form, even when its listener
 ledger is empty. A retained native `onsubmit` is not an inert declaration. The probe must
 still show an unchanged detached root and no resources, requests, or errors.
 The declaration does not account for document-wide listeners, subscriptions or timers.
-The script and call sites must independently bind those registrations to the live document.
+Both strict export and saved replay require the same proof tying those registrations to the live
+document through the script and call sites.
 Known one-shot progress timers may be present only during Home cleanup, and none may
 remain when the final sample is sealed.
 For an ordinary no-JS full-document journey, native CDP destruction and the replacement
