@@ -26,28 +26,35 @@ function uncoveredTargetDiagnostic(journal) {
   const { events, boundaries, target: page } = journal;
   const initial = events.find((e) => e.event === "Target.getTargets" && e.phase === "initial");
   const terminal = events.find((e) => e.event === "Target.getTargets" && e.phase === "terminal");
-  const omnibox = startupOmniboxTarget(journal, initial, terminal, unfilteredTargetDiscovery(events, initial));
+  const discovery = unfilteredTargetDiscovery(events, initial);
+  const omnibox = startupOmniboxTarget(journal, initial, terminal, discovery);
+  const discoveryIndex = events.indexOf(discovery);
   const types = ["browser_ui", "iframe", "other", "background_page", "webview", "portal", "prerender"];
   const schemes = ["chrome:", "chrome-untrusted:", "about:", "http:", "https:", "data:", "blob:", "devtools:"];
-  const rows = new Map();
-  function observe(t, observation, phase) {
+  const rows = new Map(), subjects = new Map();
+  function observe(t, observation, phase, index) {
     if (rows.size === 8 || !t?.target || !t.type || t.target === omnibox
       || ["page", "browser", "tab"].includes(t.type) || /worker/.test(t.type)) return;
     const scope = t.context === page.context ? "app-context" : t.context === null ? "contextless"
       : t.opener === page.target ? "app-opener" : null;
     if (!scope) return;
-    const row = { observation, phase, type: types.includes(t.type) ? t.type : "unrecognized",
-      scheme: schemes.includes(t.scheme) ? t.scheme : t.scheme === null ? "absent" : "unrecognized", scope };
+    if (!subjects.has(t.target)) subjects.set(t.target, subjects.size + 1);
+    const row = { subject: subjects.get(t.target), observation, phase,
+      discovery: discoveryIndex < 0 ? "missing" : index < discoveryIndex ? "before-ack" : "after-ack",
+      type: types.includes(t.type) ? t.type : "unrecognized",
+      scheme: schemes.includes(t.scheme) ? t.scheme : t.scheme === null ? "absent" : "unrecognized", scope,
+      omniboxMarked: t.startupOmnibox === true, openerPresent: typeof t.opener === "string",
+      openerFramePresent: typeof t.openerFrame === "string" };
     rows.set(JSON.stringify(row), row);
   }
-  for (const e of events) {
+  for (const [index, e] of events.entries()) {
     if (e.receivedAt > boundaries.endedAt || rows.size === 8) break;
-    if (e === initial) for (const t of e.targets) observe(t, "initial", "startup");
-    if (e === terminal) for (const t of e.targets) observe(t, "terminal", "terminal");
+    if (e === initial) for (const t of e.targets) observe(t, "initial", "startup", index);
+    if (e === terminal) for (const t of e.targets) observe(t, "terminal", "terminal", index);
     if (e.event === "Target.targetCreated" || e.event === "Target.targetInfoChanged") {
       const phase = e.receivedAt < boundaries.applicationStartedAt ? "startup"
         : e.receivedAt < boundaries.terminalStartedAt ? "application" : "terminal";
-      observe(e, e.event === "Target.targetCreated" ? "created" : "changed", phase);
+      observe(e, e.event === "Target.targetCreated" ? "created" : "changed", phase, index);
     }
   }
   return [...rows.values()];
@@ -99,17 +106,32 @@ test("uncovered target diagnostic reports bounded classes without reflecting jou
     return detail;
   }
   const reason = `JS replacement worker/long-lived peer absence unproved: ${blocked.join("; ")}`;
+  const targetDetails = { subject: 1, discovery: "after-ack", type: "unrecognized", scheme: "unrecognized",
+    scope: "app-opener", omniboxMarked: false, openerPresent: true, openerFramePresent: true };
   assert.deepEqual(failureDetails(reason).uncoveredTargets, [
-    { observation: "created", phase: "application", type: "unrecognized", scheme: "unrecognized", scope: "app-opener" },
-    { observation: "changed", phase: "application", type: "unrecognized", scheme: "unrecognized", scope: "app-opener" },
-    { observation: "terminal", phase: "terminal", type: "unrecognized", scheme: "unrecognized", scope: "app-opener" },
+    { ...targetDetails, observation: "created", phase: "application" },
+    { ...targetDetails, observation: "changed", phase: "application" },
+    { ...targetDetails, observation: "terminal", phase: "terminal" },
   ]);
   assert.ok(!Object.hasOwn(failureDetails("JS replacement native observation is unbounded"), "uncoveredTargets"));
+  // The exact mark can persist even when the startup history is not admitted.
+  const changedOmnibox = { ...omnibox, event: "Target.targetInfoChanged", receivedAt: 2 };
+  journal.events.splice(journal.events.findIndex((e) => e.phase === "initial"), 0, changedOmnibox);
+  assert.deepEqual(replayWorkerAbsence(journal).blocked, ["uncovered-native-target-type"]);
+  const diagnosed = failureDetails(reason).uncoveredTargets;
+  assert.deepEqual(diagnosed.filter((r) => r.subject === 1).map(({ observation, discovery, omniboxMarked }) =>
+    [observation, discovery, omniboxMarked]), [
+    ["created", "before-ack", true], ["changed", "after-ack", true],
+    ["initial", "after-ack", true], ["terminal", "after-ack", true],
+  ]);
+  assert.ok(diagnosed.filter((r) => r.subject === 2).every((r) => !r.omniboxMarked));
+  journal.events.splice(journal.events.indexOf(changedOmnibox), 1);
   journal.events.splice(-2, 0, ...["chrome:", "chrome-untrusted:", "about:", "http:", "https:", "data:", "blob:", "devtools:"]
     .map((scheme) => created({ ...target, type: "browser_ui", scheme, context: null }, 9)));
   const bounded = failureDetails(reason).uncoveredTargets;
   assert.equal(bounded.length, 8);
-  assert.deepEqual(bounded[2], { observation: "created", phase: "application", type: "browser_ui", scheme: "chrome:", scope: "contextless" });
+  assert.deepEqual(bounded[2], { ...targetDetails, observation: "created", phase: "application", type: "browser_ui",
+    scheme: "chrome:", scope: "contextless" });
 });
 
 test("context closure records both clocks at the same boundaries", async (t) => {

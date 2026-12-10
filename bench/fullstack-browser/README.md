@@ -20,6 +20,9 @@ isolated performance measurements.
 The runner passes the installed Chromium executable explicitly to the headless launch and
 records that same executable. Playwright's default headless launch selects a different
 binary, Headless Shell, whose renderer does not match the recorded Chromium executable.
+On an uncovered-target refusal, the hosted Home fixture uses local row numbers to connect
+each target's events and inventories. It reports discovery order and the existing omnibox
+and opener observations, not target IDs or URLs. The refusal and replay rules are unchanged.
 
 The [isolated campaign](../workloads/isolated/CAMPAIGN.md) adds `--isolated`. Its
 delegated command cgroup places Chromium and the Node driver on logical CPUs 4-7;
