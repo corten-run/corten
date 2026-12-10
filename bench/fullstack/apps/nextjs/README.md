@@ -56,6 +56,8 @@ Checks from this directory:
    loop cannot respond. Teardown checks that an announced port is closed even
    if the server never became ready. Startup and teardown have deadlines, including
    output drainage.
+   The Home and legacy item checks use [one checked-in test item](production-item-fixture.json),
+   not the generated fullstack benchmark fixture.
    Connection-flood resistance: not measured.
    Each artifact checks its prerender manifest, rejects the opposite runtime
    profile, checks the normal start entry with `NODE_ENV` absent, and captures

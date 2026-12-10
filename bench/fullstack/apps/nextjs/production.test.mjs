@@ -21,6 +21,7 @@ import { startOwner } from "./production-owner.mjs";
 
 const directory = fileURLToPath(new URL(".", import.meta.url));
 const fixture = fileURLToPath(new URL("../../../marketplace/fixtures/marketplace.json", import.meta.url));
+const itemFixture = fileURLToPath(new URL("./production-item-fixture.json", import.meta.url));
 const profile = process.env.PROFILE === "matched" ? "matched" : "";
 const loopback = "127.0.0.1";
 const appBanner = `Next.js listening on ${loopback}:`;
@@ -183,7 +184,7 @@ async function fixtureApp(profile, run, env = {}, npmStart = false,
       NODE_ENV: undefined, NEXT_TELEMETRY_DISABLED: "1", PROFILE: profile,
       PORT: "0", HOSTNAME: loopback, HOSTS: "localhost,127.0.0.1",
       MARKETPLACE_SOURCE: "fixture", MARKETPLACE_FIXTURE_PATH: fixture,
-      ITEM_SOURCE: "fixture", FIXTURE_PATH: fileURLToPath(new URL("../../fixtures/items.json", import.meta.url)),
+      ITEM_SOURCE: "fixture", FIXTURE_PATH: itemFixture,
       ...env,
       ...(owner ? { CORTEN_NEXT_FIXTURE_OWNER: owner.path, NODE_OPTIONS: [env.NODE_OPTIONS ?? process.env.NODE_OPTIONS,
         `--import=${new URL("./production-owner.mjs", import.meta.url).href}`].filter(Boolean).join(" ") } : {}),
@@ -331,6 +332,8 @@ test(`npm start entry with NODE_ENV unset: ${profile || "defaults"}`, { timeout:
       assert.equal(response.status, 200, path);
       assert.doesNotMatch(html, /dispatcher\.getOwner/);
       assert.match(html, /<h1\b/);
+      if (path === "/") assert.match(html, /href="\/items\/item_1"><strong>Loopback test item<\/strong>/);
+      if (path === "/items/item_1") assert.match(html, /<h1[^>]*>Loopback test item<\/h1>/);
     }
   }, {}, true);
 });
