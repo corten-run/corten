@@ -10,7 +10,7 @@ import { productionPlan } from "./cloud-production.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { fleetMain } from "./fleet.mjs";
 import { publishTerminalFailureReceipt, readExternalFailedHost, readFleet, terminalFailureBinding } from "./fleet-verify.mjs";
-import { descriptor, parseArgs as parseJsonOptions } from "../json-api/contract.mjs";
+import { descriptor, parseArgs as parseJsonOptions, payloads, receiptSchema } from "../json-api/contract.mjs";
 import { campaignRounds, jsonPreparationInvocation, jsonPreparationRound, jsonTimingInvocation, nativeArtifactRoot } from "./registry.mjs";
 
 export function registerTerminalFailureTests({ fixture, externalFailureFixture, futureCatalogController }) {
@@ -58,13 +58,17 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       omitManifest = false, omitStart = false, omitAudit = false, wrongPhase = false, wrongLifetime = false,
       wrongBoot = false, wrongInbox = false, wrongBundle = false, missingLeader = false, changedPreparation, changedAudit, changedMonitor } = {}) => {
       const invocation = jsonTimingInvocation(nativeRound, `/bench/campaign/${campaign}/json-native-audits.json`);
-      const sourceBody = "synthetic audited source\n", sourceFile = { path: "bench/json-api/fixture-source.mjs", sha256: digest(sourceBody) };
+      const apps = state.selection.groups[0].apps, cases = descriptor().cases.map(({ key, payload, source, locale, target }) => ({ key, payload, source, locale, target }));
+      const auditedSource = (app, payload) => app === "corten" ? `bench/${payloads[payload].path}/corten/fixture.mjs` : `bench/fullstack/apps/${app}/fixture.mjs`;
+      const sourceBody = "synthetic audited source\n";
+      const sourceFiles = [...new Set(apps.flatMap(app => cases.map(({ payload }) => auditedSource(app, payload))))].sort()
+        .map(path => ({ path, sha256: digest(sourceBody) }));
       const load = savedLoadLayout(state), planBody = { schema: "benchmark-isolated-group-campaign/v1", commit: source, round, order: [group],
         sourceSha256: digest(sourceBody),
         bindings: [{ request: { group, commit: source, round: nativeRound }, campaignMode: load ?? "dedicated",
           selection: { ...state.selection.groups[0], registry: state.selection.schema },
           resources: { requestedCpuEnv: wrongRecipe ? { JSON_API_LOAD_LAYOUT: "wrong" } : load ? { JSON_API_LOAD_LAYOUT: load } : {} },
-          preparation: { fixtures: [] }, sources: { files: [sourceFile] },
+          preparation: { fixtures: [] }, sources: { files: sourceFiles },
           execution: { invocation }, validation: { artifactRoot: nativeArtifactRoot(group, nativeRound) } }] };
       const campaignSha256 = deploymentSha256(planBody);
       const status = { schema: "benchmark-isolated-campaign-status/v1", executionVersion: 5, campaign, round, campaignSha256,
@@ -86,7 +90,8 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       };
       const timing = "00-json-api-timing", host = `${timing}/command-1-host`;
       const bootId = wrongBoot ? "0".repeat(36) : registration.host.bootId;
-      const parent = `/system.slice/corten-bench-groups-${campaign}.service`, cgroup = `${parent}/native-1-0123456789abcdef`;
+      const parent = `/system.slice/${changedPreparation === "wrong unit" ? `corten-bench-groups-${round}-1111111111111111.service` : state.unit}`;
+      const cgroup = `${parent}/native-1-0123456789abcdef`;
       const groupAt = (path, pid) => ({ path, files: { "cgroup.procs": pid ? `${pid}\n` : "", "cgroup.events": `populated ${Number(!!pid)}\n`,
         "cpu.stat": "usage_usec 10\n", "cpu.max": "max 100000\n", "cpuset.cpus.effective": "0-1\n", "memory.current": "10\n",
         "memory.peak": "20\n", "memory.max": "max\n", "memory.events": "oom 0\noom_kill 0\n" } });
@@ -109,18 +114,17 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       const phaseManifestSha256 = deploymentSha256(rows(timing)), hostManifestSha256 = deploymentSha256(rows(host));
       const artifactRoot = nativeArtifactRoot(group, nativeRound);
       const prepare = "00-json-api-prepare", prepareRound = jsonPreparationRound(round);
-      const prepareRoot = nativeArtifactRoot(group, prepareRound), apps = state.selection.groups[0].apps;
-      const cases = descriptor().cases.map(({ key, payload, source, locale, target }) => ({ key, payload, source, locale, target }));
+      const prepareRoot = nativeArtifactRoot(group, prepareRound);
       const images = apps.flatMap(app => [...new Set(cases.map(row => row.payload))]
         .map(payload => ({ app, payload, imageId: `sha256:${digest(`${app}/${payload}`)}` })));
       files[`${prepare}/images.json`] = JSON.stringify(images);
       files[`${prepare}/native/summary.json`] = JSON.stringify({ round: prepareRound, commit: source });
       const prepareEntries = rows(`${prepare}/native`), prepareManifest = { entries: prepareEntries, sha256: deploymentSha256(prepareEntries) };
       files[`${prepare}/native-manifest.json`] = JSON.stringify(prepareManifest);
-      const storedAs = `blobs/${sourceFile.sha256}`;
+      const storedAs = `blobs/${digest(sourceBody)}`;
       files[`audit-sources/${storedAs}`] = sourceBody;
       const sourceEntries = rows("audit-sources"), snapshot = { entries: sourceEntries, sha256: deploymentSha256(sourceEntries) };
-      const sources = { files: [{ ...sourceFile, bytes: Buffer.byteLength(sourceBody), storedAs }], snapshot };
+      const sources = { files: sourceFiles.map(file => ({ ...file, bytes: Buffer.byteLength(sourceBody), storedAs })), snapshot };
       const identities = apps.flatMap(app => cases.map(row => ({ app, ...row, commit: source,
         imageId: images.find(image => image.app === app && image.payload === row.payload).imageId })));
       const subject = { schema: "benchmark-json-audit-subject/v1", commit: source, campaignSha256, round: prepareRound,
@@ -136,7 +140,14 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
         findings: changedAudit === "review findings" ? ["unresolved"] : [], reviewer: "synthetic reviewer", reviewedAt: "2026-11-17T12:00:00.000Z" };
       const identity = { ...subject.identities[0], ...(changedAudit === "member" ? { app: "fastapi" } : {}),
         ...(changedAudit === "member provenance" ? { commit: "c".repeat(40) } : {}) };
-      const bundle = { schema: "json-api-native-audits/v2", receipts: [{ identity }, ...subject.identities.slice(1).map(identity => ({ identity }))] };
+      const receipts = [identity, ...subject.identities.slice(1)].map((identity, i) =>
+        changedAudit === "identity only" && i === 0 ? { identity } : {
+          schema: receiptSchema, identity, auditor: "synthetic reviewer", auditedAt: review.reviewedAt, findings: [],
+          verified: { typedCompleteRecord: true, nativeSerialization: true, noOutputCache: true, noJsonPassthrough: true,
+            fixtureParsedAtStartup: true, requestTimeFetchParse: true, upstreamErrors: true },
+          sourceFiles: [{ path: auditedSource(identity.app, identity.payload), sha256: digest(sourceBody) }],
+        });
+      const bundle = { schema: "json-api-native-audits/v2", receipts };
       const delivery = { schema: "benchmark-json-audit-delivery/v1", subjectSha256, review, bundle };
       files["json-audit-delivery-retained.json"] = JSON.stringify(delivery) + "\n";
       files["json-audit-delivery.json"] = JSON.stringify(wrongInbox ? { ...delivery, subjectSha256: "b".repeat(64) } : delivery, null, 2);
@@ -158,11 +169,15 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       else if (changedMonitor === "retained delivery") fs.writeFileSync(localDelivery, files["json-audit-delivery-retained.json"]);
       else if (fs.existsSync(localDelivery)) fs.unlinkSync(localDelivery);
       const admissionPath = "control-audit-json-api.json";
+      const bootstrapPath = "control-bootstrap.json";
+      const bootstrap = JSON.stringify({ binding: registration.binding,
+        apparatus: changedPreparation === "wrong bootstrap" ? { ...registration, id: "f".repeat(32) } : registration });
+      if (changedPreparation !== "missing bootstrap") files[bootstrapPath] = bootstrap;
       files[admissionPath] = JSON.stringify({ binding: registration.binding, id, registrationSha256, renewal: 1, monoNs: "1500000",
         intent: { ...ready, bytes: Buffer.byteLength(files["json-audit-delivery.json"]),
           sha256: changedPreparation === "wrong control bytes" ? "f".repeat(64) : digest(files["json-audit-delivery.json"]) } });
       const events = [{ kind: "authorized" },
-        { kind: "control-admitted", epoch: "bootstrap", path: "control-bootstrap.json", sha256: digest("{}"), binding: registration.binding },
+        { kind: "control-admitted", epoch: "bootstrap", path: bootstrapPath, sha256: digest(bootstrap), binding: registration.binding },
         { kind: "started" },
         { kind: "native-output-reserved", group, phase: "prepare", artifactRoot: prepareRoot },
         { kind: "command-intent", group, invocation: jsonPreparationInvocation(round) },
@@ -191,7 +206,7 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
         { name: "host.txt", body: "fixture\n" }, { name: "campaign/.host-attempt.json", body: JSON.stringify({
           schema: "benchmark-isolated-campaign-reservation/v1", id: campaign, commit: source, campaignSha256 }) },
         ...Object.entries(files).map(([name, body]) => name === `audit-sources/${storedAs}`
-          ? { name: sourceFile.sha256, prefix: `campaign/${campaign}/audit-sources/blobs`, body }
+          ? { name: digest(sourceBody), prefix: `campaign/${campaign}/audit-sources/blobs`, body }
           : { name: `campaign/${campaign}/${name}`, body })]);
       fs.writeFileSync(archivePath, wrapper);
       const extracted = fs.mkdtempSync(path.join(local, "evidence-"));
@@ -235,6 +250,16 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
     await assert.rejects(terminalFailureBinding(fleet), /command lifetime differs/);
     await sealArchive({ missingLeader: true });
     await assert.rejects(terminalFailureBinding(fleet), /command lifetime differs/);
+    if (changed === "index.json") {
+      await sealArchive({ changedPreparation: "wrong unit" });
+      await assert.rejects(terminalFailureBinding(fleet), /command lifetime differs/);
+      await sealArchive({ changedAudit: "identity only" });
+      await assert.rejects(terminalFailureBinding(fleet), /audit delivery differs/);
+      for (const changedPreparation of ["wrong bootstrap", "missing bootstrap"]) {
+        await sealArchive({ changedPreparation });
+        await assert.rejects(terminalFailureBinding(fleet), /external terminal preparation differs/);
+      }
+    }
     if (changed === "index.json") for (const changedPreparation of ["missing seal", "missing review", "missing control", "wrong control bytes", "partial roster"]) {
       await sealArchive({ changedPreparation });
       await assert.rejects(terminalFailureBinding(fleet), /external terminal preparation differs/);

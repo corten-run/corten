@@ -773,8 +773,9 @@ export async function verifyExternalTerminalFailure(local, state) {
   assert.equal(state.group, "json-api");
   // Issuance is local and one-time. A launch worker only reads the receipt and
   // must not load the archived-command and JSON runtime readers.
-  const [{ parseArgs: parseJsonOptions, descriptor }, { inspectLifetime }, { replayAuditDelivery }, { replayJournal }] = await Promise.all([
+  const [{ parseArgs: parseJsonOptions, descriptor }, { inspectLifetime }, { replayAuditDelivery }, { replayJournal }, { validateAuditDelivery }] = await Promise.all([
     import("../json-api/contract.mjs"), import("./isolated/host-lifetime.mjs"), import("./cloud-audit.mjs"), import("./isolated/campaign-journal.mjs"),
+    import("./isolated/json-staging.mjs"),
   ]);
   const grouped = groupedFailure(local, state);
   assert.equal(grouped.terminal.kind, "terminal");
@@ -896,7 +897,8 @@ export async function verifyExternalTerminalFailure(local, state) {
     const { terminal, code, signal, cancelled, forced, error, success } = command;
     const lifetime = inspectLifetime(binding, invocation, join(dir, host),
       { campaign, command: number, pid: started.pid, result: { terminal, code, signal, cancelled, forced, error, success }, phase: "timing" });
-    assert.ok(lifetime.context.bootId === grouped.registration.host.bootId && command.hostManifestSha256 === tree(host)
+    assert.ok(lifetime.context.bootId === grouped.registration.host.bootId && posix.basename(lifetime.context.parent) === state.unit
+      && command.hostManifestSha256 === tree(host)
       && lifetime.manifestSha256 === command.hostManifestSha256 && lifetime.status === "verified" && lifetime.cleanupComplete);
   } catch (cause) { throw new Error("external terminal command lifetime differs", { cause }); }
   try {
@@ -904,6 +906,12 @@ export async function verifyExternalTerminalFailure(local, state) {
     const replay = replayJournal(plan, campaign, journal, status);
     const prepare = "00-json-api-prepare", phase = replay.phases.get(prepare), review = replay.reviewNeeded;
     const admission = replay.controlAdmissions.get("audit-json-api");
+    const bootstrap = replay.controlAdmissions.get("bootstrap");
+    assert.equal(bootstrap?.path, "control-bootstrap.json");
+    assert.deepEqual(bootstrap.binding, grouped.registration.binding);
+    const bootstrapBytes = regular(join(dir, bootstrap.path));
+    assert.equal(digest(bootstrapBytes), bootstrap.sha256);
+    assert.deepEqual(JSON.parse(bootstrapBytes).apparatus, grouped.registration);
     const native = read(`${prepare}/native-manifest.json`);
     // Like phaseSnapshot, exclude the image record added after preparation sealed.
     const preparationSha256 = deploymentSha256(members(prepare).filter(({ path }) => path !== "images.json"));
@@ -937,6 +945,9 @@ export async function verifyExternalTerminalFailure(local, state) {
     assert.equal(proof.intent.sha256, digest(inboxBytes));
     assert.equal(proof.intent.bytes, inboxBytes.length);
   } catch (cause) { throw new Error("external terminal preparation differs", { cause }); }
+  try {
+    validateAuditDelivery(delivery, { ...subject, subjectSha256 }, join(dir, "audit-sources"));
+  } catch (cause) { throw new Error("external terminal audit delivery differs", { cause }); }
   await verifyArchiveTree(join(local, "results.tgz"), wrapper.extracted, state.archiveSha256);
   unchanged();
   checkAudit();

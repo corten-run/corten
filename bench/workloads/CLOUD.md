@@ -960,11 +960,13 @@ custody and matches the archive to the extraction. The wrapper must have exited 
 This path supports the monitored v5 JSON timing recipe with `--pace-api-warmup`;
 earlier timing invocations are not supported here. The sealed timing phase,
 monitor registration, and stream drain must corroborate an unsuccessful timing
-command with no pending native output. Issuance replays the producer's ordered
-preparation, review and stream admission, and binds the approved subject to its
-sealed preparation, source and image records. The retained approved delivery
+command in the reservation's exact unit with no pending native output. Issuance
+checks the saved bootstrap admission against the monitor registration, replays
+the producer's ordered preparation, review and stream admission, and binds the
+approved subject to its sealed preparation, source and image records. The retained approved delivery
 must match the staged audit bundle, with no unresolved review findings and
-every delivered receipt matching its exact audit identity. The local subject
+every delivered receipt passing the producer's native audit validation against
+its exact identity and sealed source files. The local subject
 export and ready record must agree with the archive. The monitor's delivery seal and any
 remaining local delivery file bind the original archived inbox bytes, not the
 campaign's reserialized copy. When publication is interrupted with both hard
