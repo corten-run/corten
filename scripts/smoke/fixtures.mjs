@@ -67,6 +67,7 @@ export async function openWatchlist(browser) {
     }
   }
   const name = "Watchlist startup";
+  seen(`${name}: open the shared context`);
   const { context, init, close } = await openOwnedContext(browser, name);
   let ready = false;
   return withCleanup(async () => {
@@ -195,6 +196,7 @@ async function prepareWatchlist(browser, page, bug) {
   // WebKit's swaps are checked from inside the page here; the rest of the run hides the API, so
   // its navigations are full page loads, the documented fallback.
   if (webkit) {
+    seen("WebKit navigation probe: open the probe context");
     await withPage(browser, "WebKit navigation probe", async (probe) => {
       await driverStep("WebKit navigation probe: open Watchlist", probe.goto(base), navigationMs);
       if (!await driverStep("WebKit navigation probe: read Navigation API presence", probe.evaluate(() => "navigation" in window))) return;
@@ -224,7 +226,9 @@ async function prepareWatchlist(browser, page, bug) {
     }));
   }
 
+  seen("Watchlist startup: open Watchlist");
   await driverStep("Watchlist startup: open Watchlist", page.goto(base), navigationMs);
+  seen("Scoped document probe: open the probe context");
   await withPage(browser, "Scoped document probe", async (scoped) => {
     await driverStep("Scoped document probe: open document", scoped.goto(`${base}/smoke/scoped`), navigationMs);
     await driverStep("Scoped document probe: wait for standards mode",

@@ -183,16 +183,22 @@ test("The Chromium probe allows two slow navigations and the error-page wait", a
   assert.equal(closed, true);
 });
 
-test("A failed Chromium route callback belongs to the probe and does not escape its dispatcher", async (t) => {
+for (const alsoFailRemoval of [false, true]) test(`A failed Chromium route callback belongs to the probe (removal ${alsoFailRemoval ? "fails" : "passes"})`, async (t) => {
   const refused = new Error("route abort rejected");
+  const removeError = new Error("route removal rejected");
   const calls = [];
   const log = t.mock.method(console, "log", () => {});
+  const diagnostics = t.mock.method(console, "error", () => {});
   let handler;
   const page = {
     on() {}, off() {}, url: () => "about:blank",
     async reload() { assert.fail("unexpected reload"); },
     async route(_match, callback) { handler = callback; },
-    async unroute(_match, callback) { assert.equal(callback, handler); calls.push("remove route"); },
+    async unroute(_match, callback) {
+      assert.equal(callback, handler);
+      calls.push("remove route");
+      if (alsoFailRemoval) throw removeError;
+    },
     async goto() {
       await handler({
         async abort(reason) {
@@ -210,6 +216,8 @@ test("A failed Chromium route callback belongs to the probe and does not escape 
   await assert.rejects(openWatchlist(browser), (error) => error === refused);
   assert.deepEqual(calls, ["abort failed response", "dispatcher settled", "remove route", "close context"]);
   assert.match(log.mock.calls[0].arguments[0], /FAIL .*a navigation Chromium aborted.*route abort rejected/);
+  assert.deepEqual(diagnostics.mock.calls.map(({ arguments: args }) => args),
+    alsoFailRemoval ? [["smoke cleanup:", removeError]] : []);
 });
 
 test("Patch-order observations are reported even when removal of their route fails", async (t) => {

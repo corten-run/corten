@@ -150,13 +150,22 @@ export function watchRoute(page, name, match, respond) {
   };
   return {
     install: () => driverStep(`${name}: install route`, page.route(match, handler)),
-    remove: () => cleanUp(
-      () => driverStep(`${name}: remove route`, page.unroute(match, handler)),
-      async () => {
+    remove: async () => {
+      /** @type {{ error: unknown } | undefined} */
+      let removal;
+      try {
+        await driverStep(`${name}: remove route`, page.unroute(match, handler));
+      } catch (error) {
+        removal = { error };
+      }
+      // Stop new dispatch before draining, but prefer the response failure to a removal failure.
+      await withCleanup(async () => {
         await driverStep(`${name}: drain route callbacks`, Promise.all(active), 10_000);
         if (failure) throw failure.error;
-      },
-    ),
+      }, async () => {
+        if (removal) throw removal.error;
+      });
+    },
   };
 }
 

@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 
-test("Watchlist startup reports progress across both kinds of long, bounded probes", async (t) => {
+test("Watchlist startup reports progress across long, bounded probes", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   let watchdog;
   t.mock.method(globalThis, "setInterval", (check) => {
@@ -76,6 +76,46 @@ test("Watchlist startup reports progress across both kinds of long, bounded prob
   assert.equal(exit.mock.callCount(), 0, "legal progress never looks stalled");
   assert.deepEqual(closed, [1, 2]);
   assert.equal(log.mock.calls.filter(({ arguments: [line] }) => /^ok .*a navigation Chromium aborted/.test(line)).length, 2);
+
+  const webkitClosed = [];
+  const noNavigation = new Error("stop at scoped document acquisition");
+  const webkitMain = {
+    on() {}, addInitScript: () => delay(4_000), route: () => delay(4_000), goto: () => delay(88_000),
+  };
+  const webkitProbe = {
+    goto: () => delay(88_000), evaluate: async () => { await delay(4_000); return false; },
+  };
+  const webkitPages = [["main", webkitMain], ["probe", webkitProbe]];
+  const webkit = {
+    browserType: () => ({ name: () => "webkit" }),
+    version: () => "not the CSP reporter version",
+    async newContext() {
+      await delay(28_000);
+      const next = webkitPages.shift();
+      if (!next) throw noNavigation;
+      const [name, page] = next;
+      return {
+        async newPage() { await delay(28_000); return page; },
+        async close() { await delay(28_000); webkitClosed.push(name); },
+      };
+    },
+  };
+  const webkitStarted = Date.now();
+  let webkitSettled = false;
+  const webkitDone = assert.rejects(openWatchlist(webkit), (error) => error === noNavigation)
+    .finally(() => { webkitSettled = true; });
+  void webkitDone.catch(() => {});
+  await nextTurn();
+  for (let i = 0; i < 500 && !webkitSettled; i++) {
+    t.mock.timers.tick(1000);
+    await nextTurn();
+    if (i % 5 === 0) watchdog();
+  }
+  assert.equal(webkitSettled, true, "the startup without the Navigation API settles");
+  await webkitDone;
+  assert(Date.now() - webkitStarted > 300_000, "the WebKit startup actually exceeded five minutes");
+  assert.equal(exit.mock.callCount(), 0, "no Navigation API verdict is needed to advance the watchdog");
+  assert.deepEqual(webkitClosed, ["probe", "main"]);
 
   // Every slow step is individually legal. The very first Shared refs verdict comes after
   // more than five minutes, even though its driver commands have kept completing.
