@@ -27,6 +27,7 @@ const containerActions = ['create', 'start', 'restart', 'die', 'kill', 'stop', '
 const networkActions = ['create', 'connect', 'disconnect', 'destroy', 'remove'];
 const hostNetworkKinds = ['link', 'address', 'route'];
 const hostNetworkBytes = 8 * 1024;
+const hostNetworkEventLimit = 128;
 
 // Only the hosted wrapper's private, atomic snapshots are an input. Check descriptor type
 // without following a final symlink or waiting on a FIFO; the capture also has its own deadline.
@@ -53,8 +54,9 @@ function projectHostNetwork(text, origin, failed, anchor) {
   const at = value => Number.isSafeInteger(value) && value >= 0;
   if (!at(raw?.startedAt) || !at(raw?.publishedAt) || raw.publishedAt < raw.startedAt
     || count(raw.dropped) === null || typeof raw.overflow !== 'boolean' || !Array.isArray(raw.events)
-    || raw.events.length > 128) return;
+    || !at(raw.received) || raw.events.length !== Math.min(raw.received, hostNetworkEventLimit)) return;
   const fromMs = anchor - 2000, untilMs = Math.min(anchor + 500, failed - origin), events = [];
+  let index = raw.received - raw.events.length;
   let previous = raw.startedAt;
   for (const event of raw.events) {
     if (!Array.isArray(event) || event.length !== 2) return;
@@ -62,11 +64,13 @@ function projectHostNetwork(text, origin, failed, anchor) {
     if (!at(timestamp) || timestamp < previous || timestamp > raw.publishedAt || !hostNetworkKinds.includes(kind)) return;
     previous = timestamp;
     const ms = timestamp - origin;
-    if (ms >= fromMs && ms <= untilMs) events.push({ ms, kind });
+    if (ms >= fromMs && ms <= untilMs) events.push([index, { ms, kind }]);
+    index++;
   }
-  return { publishedAt: raw.publishedAt, receipt: { history: 'best-effort', timestampSource: 'listener-receive', fromMs, untilMs,
+  return { startedAt: raw.startedAt, publishedAt: raw.publishedAt, received: raw.received, events,
+    receipt: { history: 'best-effort', timestampSource: 'listener-receive', fromMs, untilMs,
     listenerStartedMs: offset(raw.startedAt - origin), snapshotPublishedMs: offset(raw.publishedAt - origin),
-    dropped: raw.dropped, overflow: raw.overflow, events } };
+    dropped: raw.dropped, overflow: raw.overflow } };
 }
 
 export function hydrationArtifactPath(app, source, profile) {
@@ -245,12 +249,23 @@ async function bounded(operation, milliseconds, controller = new AbortController
 
 async function hostNetworkContext(read, origin, failed, anchor) {
   let best;
+  let events = [];
   try {
     await bounded(async signal => {
       while (!signal.aborted) {
         const snapshot = projectHostNetwork(await read(signal), origin, failed, anchor);
         if (signal.aborted || !snapshot) return;
-        if (!best || snapshot.publishedAt >= best.publishedAt) best = snapshot;
+        if (!best || (snapshot.startedAt === best.startedAt && snapshot.received >= best.received
+          && snapshot.publishedAt >= best.publishedAt)) {
+          // Snapshot indexes count parsed notifications, including evicted ones. Keep
+          // earlier eligible reads without duplicating an overlapping ring entry.
+          for (const [index, event] of snapshot.events) {
+            if (!best || index >= best.received) events.push(event);
+          }
+          // The newest snapshot already accounts for ring evictions.
+          if (events.length > hostNetworkEventLimit) events = events.slice(-hostNetworkEventLimit);
+          best = snapshot;
+        }
         // Wait for publication of eligible reads, not proof the socket was drained.
         // A later read stamped after the inclusive cutoff is outside the receipt,
         // even if the datagram was already queued when the browser failed.
@@ -260,7 +275,7 @@ async function hostNetworkContext(read, origin, failed, anchor) {
       }
     }, diagnosticLimits.snapshotMs);
   } catch { /* Keep the latest valid snapshot, even if the next read stalled. */ }
-  return best?.receipt ?? { unavailable: true };
+  return best ? { ...best.receipt, events } : { unavailable: true };
 }
 
 async function save(path, text, signal) {

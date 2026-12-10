@@ -47,6 +47,7 @@ class Recorder:
     def __init__(self, started_at, limit=MAX_EVENTS):
         self.started_at = started_at
         self.dropped = 0
+        self.received = 0
         self.events = deque(maxlen=limit)
 
     def ingest(self, data, at, flags, sender):
@@ -58,10 +59,12 @@ class Recorder:
             self.dropped += 1
             return
         self.dropped += max(0, len(self.events) + len(kinds) - self.events.maxlen)
+        self.received += len(kinds)
         self.events.extend([at, kind] for kind in kinds)
 
     def snapshot(self):
-        return {'startedAt': self.started_at, 'dropped': min(self.dropped, 10**6), 'events': list(self.events)}
+        return {'startedAt': self.started_at, 'received': self.received,
+                'dropped': min(self.dropped, 10**6), 'events': list(self.events)}
 
 
 def publish(path, snapshot):

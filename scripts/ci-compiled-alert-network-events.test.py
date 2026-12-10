@@ -32,21 +32,21 @@ class SanitizedNetworkEvents(unittest.TestCase):
     def test_malformed_record_discards_its_whole_datagram(self):
         events = record(1000)
         events.ingest(message(16) + message(20, b'abcd')[:-2], 1010, 0, 0)
-        self.assertEqual(events.snapshot(), {'startedAt': 1000, 'dropped': 1, 'events': []})
+        self.assertEqual(events.snapshot(), {'startedAt': 1000, 'received': 0, 'dropped': 1, 'events': []})
 
     def test_truncated_datagram_and_non_kernel_sender_are_not_evidence(self):
         events = record(1000)
         events.ingest(message(16), 1010, socket.MSG_TRUNC, 0)
         events.ingest(message(16), 1011, 0, 42)
         events.ingest(message(16) + message(4), 1012, 0, 0)
-        self.assertEqual(events.snapshot(), {'startedAt': 1000, 'dropped': 3, 'events': []})
+        self.assertEqual(events.snapshot(), {'startedAt': 1000, 'received': 0, 'dropped': 3, 'events': []})
 
     def test_eviction_has_a_fixed_bound_and_counts_losses(self):
         events = record(1000, limit=2)
         events.ingest(message(16) + message(20), 1010, 0, 0)
         events.ingest(message(25, b'CANARY'), 1011, 0, 0)
         snapshot = events.snapshot()
-        self.assertEqual(snapshot, {'startedAt': 1000, 'dropped': 1,
+        self.assertEqual(snapshot, {'startedAt': 1000, 'received': 3, 'dropped': 1,
                                     'events': [[1010, 'address'], [1011, 'route']]})
         self.assertNotIn('CANARY', json.dumps(snapshot))
 
@@ -71,9 +71,9 @@ class SanitizedNetworkEvents(unittest.TestCase):
         }), patch('time.monotonic', side_effect=[0, 0.2, 0.4]):
             watch(source, None, record(1000), stop)
         self.assertEqual(snapshots, [
-            {'startedAt': 1000, 'publishedAt': 1101, 'dropped': 0,
+            {'startedAt': 1000, 'publishedAt': 1101, 'received': 1, 'dropped': 0,
              'events': [[1100, 'link']], 'overflow': False},
-            {'startedAt': 1000, 'publishedAt': 1103, 'dropped': 0,
+            {'startedAt': 1000, 'publishedAt': 1103, 'received': 2, 'dropped': 0,
              'events': [[1100, 'link'], [1102, 'route']], 'overflow': False},
         ])
 
@@ -87,6 +87,7 @@ class SanitizedNetworkEvents(unittest.TestCase):
             const snapshot = JSON.parse(await hostNetworkReader()());
             assert.ok(Number.isSafeInteger(snapshot.startedAt));
             assert.ok(Number.isSafeInteger(snapshot.publishedAt) && snapshot.publishedAt >= snapshot.startedAt);
+            assert.ok(Number.isSafeInteger(snapshot.received) && snapshot.received >= snapshot.events.length);
             assert.ok(Array.isArray(snapshot.events));
             assert.equal(typeof snapshot.overflow, 'boolean');
             const page = new EventEmitter();
@@ -113,6 +114,7 @@ class SanitizedNetworkEvents(unittest.TestCase):
 
     def test_unavailable_socket_preserves_child_status_and_ignores_inherited_path(self):
         with patch.dict(os.environ, {module['LOG_ENV']: '/tmp/inherited-CANARY'}), \
+                patch.multiple(socket, AF_NETLINK=object(), NETLINK_ROUTE=object(), create=True), \
                 patch('socket.socket', side_effect=OSError('unavailable')), \
                 patch('subprocess.call', return_value=17) as child:
             self.assertEqual(module['run'](['test-command', 'arg']), 17)

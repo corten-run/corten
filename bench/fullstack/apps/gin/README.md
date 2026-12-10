@@ -152,7 +152,9 @@ not proof the listener read every queued notification. A notification read after
 cutoff is outside the window even if it was already queued. An empty or missing
 snapshot cannot rule out a change, and a matching notification does not establish the
 cause. The check can reread a stale snapshot within the existing diagnostic deadline
-without moving the cutoff. This evidence never changes the readiness verdict.
+without moving the cutoff. It keeps up to 128 eligible notifications from those reads,
+even if the listener ring evicts them before the next snapshot. The drop count still
+includes listener ring evictions. This evidence never changes the readiness verdict.
 
 The Docker events are host-wide: each keeps its type, an allowlisted action, its time and
 whether the container is one of the driver's own. To decide that, the read-only
