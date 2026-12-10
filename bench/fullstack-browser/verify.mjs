@@ -12,7 +12,8 @@ import { recordSchema, cellReader, cellRecordName } from "./cell-records.mjs";
 import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { lateHomeFailure, replayCanceledHomeClose, replayLateHomeTail } from "./late-home.mjs";
 import { accountsForActionResources, cleanupObserved, oldHomeCancellation, replayDocumentNavigation, replayJSReplacement,
-  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
+  replayHotwireDocumentResources, replayLeptosDocumentResources, replayLivewireDocumentResources,
+  replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { expectedMutationBaseline, fallbackProbeKinds, leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, writeDestination } from "./navigation.mjs";
@@ -659,6 +660,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   const leptos = app === "leptos" && profile.js ? replayLeptosDocumentResources(e, profile, settings, app) : null;
   const svelteKit = app === "sveltekit" && profile.js ? replaySvelteKitDocumentResources(e, profile, settings, app) : null;
   const hotwire = app === "rails" && profile.js ? replayHotwireDocumentResources(e, profile, settings, app) : null;
+  const livewire = app === "laravel" && profile.js ? replayLivewireDocumentResources(e, profile, settings, app) : null;
   let provedActions = jsNavigation;
   if (jsNavigation) {
     same(e.jsDocumentNavigationProof, jsNavigation, "Stored JS document replacement proof differs from native receipts");
@@ -679,6 +681,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
       need(hotwire.actions.length === profile.steps.length && hotwire.cleanup, hotwire.reason ?? "Hotwire resource proof unavailable");
       need(jsNavigation?.outcome === "proved", "Hotwire document replacement proof unavailable");
     }
+    else if (livewire) need(livewire.actions.length === profile.steps.length && livewire.cleanup, "Livewire document registration proof unavailable");
     else for (const row of e.steps) if (row.resources)
       need(Object.values(row.resources.unattributed).every((n) => n === 0)
         || accountsForActionResources(jsNavigation, row.action.id), "Captured case retains unattributed native resources");
@@ -741,7 +744,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
       missingLivewireRetirement);
     counts(c.probe.afterResources); counts(c.retired.owned); counts(c.probe.owned);
     need([...Object.values(c.probe.afterResources), ...Object.values(c.retired.owned), ...Object.values(c.probe.owned)].every((n) => n === 0), "Claimed cleanup retains resources");
-    const documentResources = leptos ?? svelteKit ?? hotwire;
+    const documentResources = leptos ?? svelteKit ?? hotwire ?? livewire;
     need(c.retired.connected === false && c.retired.scope === c.before?.scope && c.probe.scope === c.before.scope
       && (documentResources ? documentResources.cleanup : Object.values(c.after.unattributed).every((n) => n === 0)) && !c.after.unsupported.length,
     "Claimed cleanup lacks attributed native retirement");
