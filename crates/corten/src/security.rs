@@ -2572,6 +2572,12 @@ fn refused_host_line(host: &[u8]) -> String {
     format!("corten: refused a request for host {host} (421): if the app is served under that name, list it with Policy::host")
 }
 
+/// Refuse malformed targets for a service with no App policy. A well-formed CONNECT is still
+/// the service's to authorize or refuse, as is any host name.
+pub(crate) fn transport_refusal(req: &Request) -> Option<Response> {
+    (asked(req, || host_lines(req.headers()), None) == Asked::Malformed).then(|| Asked::Malformed.refused())
+}
+
 /// [`Policy::asked`], held apart from the policy: the names the app answers to, or `None` when
 /// it answers to any.
 #[derive(Clone)]

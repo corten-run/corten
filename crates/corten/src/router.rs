@@ -969,6 +969,19 @@ impl OtherMethods {
 }
 
 impl Router {
+    /// Routes as a tower service without an [`App`](crate::App). Only dispatch and typed handler
+    /// extraction run: there are no app routes, security or cache defaults, errors in a layout,
+    /// or app cancellation/deadline stages. The caller owns those policies, including protection
+    /// of state-changing routes; this is not a substitute for production `App` defaults.
+    /// A handler that needs what a stage supplies (such as `Req` or `Signal`) needs an `App`.
+    pub fn bare(routes: crate::Routes) -> Self {
+        let crate::Routes(mut table, _, unstaged) = routes;
+        for route in unstaged.0 {
+            table = table.written(route.path, route.written, route.methods);
+        }
+        Router::from(table)
+    }
+
     /// `table`'s routes, each through the stages `at` gives for its path, or `stages` where it
     /// gives none (and an unknown URL too, a `404`), unless it has a lane of its own. A path the
     /// router cannot hold beside another (`/a/{x}` beside `/a/{y}`) stops the app, naming it.
@@ -1076,8 +1089,7 @@ impl Router {
     }
 }
 
-/// A test's routes served as they are, with no stage around them.
-#[cfg(test)]
+/// Routes served as they are, with no stage around them.
 impl From<Table> for Router {
     fn from(table: Table) -> Router {
         Router::new(table, None, None, |_| None)

@@ -473,15 +473,18 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Watched<I> {
     }
 }
 
-/// A request's answer. Its body marks the watch as draining when dropped ([`Watch::idle`]);
-/// the next successful flush makes it idle ([`Watch::flushed`]). A `101` or a `2xx` to `CONNECT`
-/// does not arm the header timeout: a committed switch hands the connection to the route.
-pub(crate) struct Answer<F> {
-    pub inner: F,
-    /// The connection's watch and the head's number.
-    pub watch: Option<(Arc<Watch>, u64)>,
-    /// The request is a `CONNECT`, which a 2xx switches (RFC 9110 9.3.6).
-    pub connect: bool,
+pin_project_lite::pin_project! {
+    /// A request's answer. Its body marks the watch as draining when dropped ([`Watch::idle`]);
+    /// the next successful flush makes it idle ([`Watch::flushed`]). A `101` or a `2xx` to `CONNECT`
+    /// does not arm the header timeout: a committed switch hands the connection to the route.
+    pub(crate) struct Answer<F> {
+        #[pin]
+        pub inner: F,
+        // The connection's watch and the head's number.
+        pub watch: Option<(Arc<Watch>, u64)>,
+        // The request is a CONNECT, which a 2xx switches (RFC 9110 9.3.6).
+        pub connect: bool,
+    }
 }
 
 /// Returns HTTP/1.1 for an answer of a version HTTP/1.1 cannot say (HTTP/0.9, HTTP/3), as hyper writes
@@ -497,13 +500,13 @@ pub(crate) fn said_as_http11(version: http::Version) -> http::Version {
 
 impl<F> Future for Answer<F>
 where
-    F: Future<Output = Result<crate::response::Response, std::convert::Infallible>> + Unpin,
+    F: Future<Output = Result<crate::response::Response, std::convert::Infallible>>,
 {
     type Output = Result<http::Response<Answered>, std::convert::Infallible>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        let mut res = match std::task::ready!(Pin::new(&mut this.inner).poll(cx)) {
+        let this = self.project();
+        let mut res = match std::task::ready!(this.inner.poll(cx)) {
             Ok(res) => res,
             Err(never) => match never {},
         };
@@ -515,7 +518,7 @@ where
             *res.version_mut() = said_as_http11(version);
         }
         let status = res.status();
-        let switched = status == http::StatusCode::SWITCHING_PROTOCOLS || (this.connect && status.is_success());
+        let switched = status == http::StatusCode::SWITCHING_PROTOCOLS || (*this.connect && status.is_success());
         let watch = this.watch.take().filter(|_| !switched);
         Poll::Ready(Ok(res.map(|body| Answered { body, watch })))
     }

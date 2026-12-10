@@ -10,10 +10,10 @@ use std::{pin::Pin, task::Poll};
 const HYPER_BUFFER: usize = 8192 + 4096 * 100;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn spawn<W, Raw, F, Io, E, D>(
+pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
     wrap: Arc<W>,
     io: Raw,
-    connection: Connection,
+    connection: Connection<S, ()>,
     head: usize,
     tunnels: bool,
     watch: Option<Arc<crate::watch::Watch>>,
@@ -27,6 +27,7 @@ pub(super) fn spawn<W, Raw, F, Io, E, D>(
     F: Future<Output = Result<(Io, D), E>> + Send + 'static,
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
+    S: HttpService,
 {
     let mut http = hyper::server::conn::http1::Builder::new();
     http.max_header_size(head);
@@ -50,10 +51,14 @@ pub(super) fn spawn<W, Raw, F, Io, E, D>(
                 _ => return,
             }
         };
-        let service = data.service(connection);
+        let Connection { service, peer, watch: own_watch, bound: own_bound, .. } = connection;
+        let connection = Connection { service, data, peer, watch: own_watch, bound: own_bound };
         // Clone at dispatch and call the always-ready service at first poll. The answer
         // takes this clone's watch and deadline instead of cloning them again.
-        let service = hyper::service::service_fn(move |req| hyper_call::<D>(service.clone(), req, tunnels));
+        let service = hyper::service::service_fn(move |req| {
+            let connection = connection.clone();
+            async move { connection.hyper_answer(req, tunnels).await }
+        });
         let io = hyper_util::rt::TokioIo::new(crate::watch::Watched { io, watch, _open: permit });
         // With the timer its requests' deadlines wait on, kept from one to the next.
         let mut conn = std::pin::pin!(crate::deadline::Keeps::new(http.serve_connection(io, service).with_upgrades()));
@@ -87,46 +92,27 @@ std::thread_local! {
     pub(crate) static HYPER_CONNECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Gives hyper its final response and starts a checked switch.
-pub(crate) type HyperAnswer = ReferenceAnswer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>;
-
-/// Hold the request or its answer, never space for both on an idle connection. Hyper drops
-/// the completed future before it writes the response; a cancelled future also drops its offer.
-fn hyper_call<D: ConnectionData>(
-    service: D::Service,
-    req: hyper::Request<hyper::body::Incoming>,
-    tunnels: bool,
-) -> impl Future<Output = Result<http::Response<crate::watch::Answered>, Infallible>> {
-    use futures_util::future::Either;
-    let mut state = Either::Left(Some((service, req)));
-    std::future::poll_fn(move |cx| loop {
-        match &mut state {
-            Either::Left(request) => {
-                let (service, req) = request.take().expect("the request is taken once");
-                state = Either::Right(D::reference_answer(service, req, tunnels));
-            }
-            Either::Right(answer) => return std::pin::Pin::new(answer).poll(cx),
-        }
-    })
-}
-
-pub(crate) struct ReferenceAnswer<F> {
-    inner: F,
-    watch: Option<(Arc<crate::watch::Watch>, u64)>,
-    connect: bool,
-    offer: Option<crate::upgrade::oracle::HyperOffer>,
-    version: http::Version,
+pin_project_lite::pin_project! {
+    /// Gives hyper its final response and starts a checked switch.
+    pub(crate) struct ReferenceAnswer<F> {
+        #[pin]
+        inner: F,
+        watch: Option<(Arc<crate::watch::Watch>, u64)>,
+        connect: bool,
+        offer: Option<crate::upgrade::oracle::HyperOffer>,
+        version: http::Version,
+    }
 }
 
 impl<F> Future for ReferenceAnswer<F>
 where
-    F: Future<Output = Result<crate::response::Response, std::convert::Infallible>> + Unpin,
+    F: Future<Output = Result<crate::response::Response, std::convert::Infallible>>,
 {
     type Output = Result<http::Response<Answered>, std::convert::Infallible>;
 
     fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
-        let this = self.get_mut();
-        let mut res = match std::task::ready!(std::pin::Pin::new(&mut this.inner).poll(cx)) {
+        let this = self.project();
+        let mut res = match std::task::ready!(this.inner.poll(cx)) {
             Ok(res) => res,
             Err(never) => match never {},
         };
@@ -137,8 +123,8 @@ where
             *res.version_mut() = crate::watch::said_as_http11(version);
         }
         let status = res.status();
-        let switched = if this.connect {
-            crate::upgrade::oracle::finish_hyper_connect(this.offer.as_ref(), this.version, &mut res)
+        let switched = if *this.connect {
+            crate::upgrade::oracle::finish_hyper_connect(this.offer.as_ref(), *this.version, &mut res)
         } else if status == http::StatusCode::SWITCHING_PROTOCOLS {
             crate::upgrade::oracle::finish_hyper(this.offer.as_ref(), &mut res, |body| *body = crate::body::Body::empty());
             res.status() == status
@@ -150,8 +136,13 @@ where
     }
 }
 
-impl Connection {
-    pub(super) fn hyper_answer(mut self, req: hyper::Request<hyper::body::Incoming>, tunnels: bool) -> HyperAnswer {
+impl<S: HttpService, D: ConnectionData> Connection<S, D> {
+    pub(super) fn hyper_answer(
+        mut self,
+        mut req: hyper::Request<hyper::body::Incoming>,
+        tunnels: bool,
+    ) -> ReferenceAnswer<crate::client::WithPeer<S::Future>> {
+        self.data.insert(req.extensions_mut());
         // Marks a read of the body that waits for the client, for the deadline (#1061).
         let mut req = req.map(arriving);
         // An HTTP/1.1 message with no `Host` line, which only its reader knows of a request.
@@ -171,7 +162,7 @@ impl Connection {
         if let Some(bound) = &self.bound {
             bound.arrived();
         }
-        let call = tower_service::Service::<Request>::call(&mut self.router, req);
+        let call = self.service.call(req);
         let inner = crate::client::WithPeer::new(self.peer, self.bound, call);
         ReferenceAnswer { inner, watch, connect, offer, version }
     }
