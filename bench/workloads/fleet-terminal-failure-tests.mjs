@@ -1,16 +1,18 @@
 // Registered with the captured production worker fixtures.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import test from "node:test";
 import { archive } from "./cloud-fixtures.mjs";
 import { savedLoadLayout } from "./cloud-contract.mjs";
 import { digest, extractArchive } from "./cloud-local.mjs";
+import { guardianSource } from "./cloud-control-runtime.mjs";
 import { productionPlan } from "./cloud-production.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { fleetMain } from "./fleet.mjs";
 import { publishTerminalFailureReceipt, readExternalFailedHost, readFleet, terminalFailureBinding } from "./fleet-verify.mjs";
-import { descriptor, parseArgs as parseJsonOptions, payloads, receiptSchema } from "../json-api/contract.mjs";
+import { cpuSettings, descriptor, identity, parseArgs as parseJsonOptions, payloads, receiptSchema } from "../json-api/contract.mjs";
 import { campaignRounds, jsonPreparationInvocation, jsonPreparationRound, jsonTimingInvocation, nativeArtifactRoot } from "./registry.mjs";
 
 export function registerTerminalFailureTests({ fixture, externalFailureFixture, futureCatalogController }) {
@@ -32,6 +34,13 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
     const close = JSON.parse(fs.readFileSync(closeFile));
     const campaign = `${round}-0123456789abcdef`;
     const registration = JSON.parse(fs.readFileSync(path.join(local, "monitor-registration.json"))), { host, listener, id } = registration;
+    const controlFixture = spawnSync(process.platform === "win32" ? "python" : "python3",
+      ["-I", "bench/workloads/test-fixtures/control-session-kernel.py"], {
+        input: JSON.stringify({ source: guardianSource, mode: "normal", reservation: { ...registration.binding, host } }),
+        encoding: "utf8", timeout: 30000, maxBuffer: 512 * 1024,
+      });
+    assert.equal(controlFixture.status, 0, controlFixture.error?.message || controlFixture.stderr);
+    const { admission: bootstrapAdmission } = JSON.parse(controlFixture.stdout);
     const registrationSha256 = digest(JSON.stringify(registration));
     const seal = JSON.stringify({ schema: "benchmark-control-stream-seal/v1", registration, sealedMonoNs: "2000000",
       lease: { id, host, expiresMonoNs: "1000000000" }, observations: [{ sequence: 1, monoNs: "2000000", registrationSha256 }] });
@@ -58,16 +67,16 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       omitManifest = false, omitStart = false, omitAudit = false, wrongPhase = false, wrongLifetime = false,
       wrongBoot = false, wrongInbox = false, wrongBundle = false, missingLeader = false, changedPreparation, changedAudit, changedMonitor } = {}) => {
       const invocation = jsonTimingInvocation(nativeRound, `/bench/campaign/${campaign}/json-native-audits.json`);
-      const apps = state.selection.groups[0].apps, cases = descriptor().cases.map(({ key, payload, source, locale, target }) => ({ key, payload, source, locale, target }));
+      const apps = state.selection.groups[0].apps, jsonGroup = descriptor(state.selection.groups[0].contractSha256), { cases } = jsonGroup;
       const auditedSource = (app, payload) => app === "corten" ? `bench/${payloads[payload].path}/corten/fixture.mjs` : `bench/fullstack/apps/${app}/fixture.mjs`;
       const sourceBody = "synthetic audited source\n";
       const sourceFiles = [...new Set(apps.flatMap(app => cases.map(({ payload }) => auditedSource(app, payload))))].sort()
         .map(path => ({ path, sha256: digest(sourceBody) }));
-      const load = savedLoadLayout(state), planBody = { schema: "benchmark-isolated-group-campaign/v1", commit: source, round, order: [group],
+      const load = savedLoadLayout(state), expectedCpus = cpuSettings({}), planBody = { schema: "benchmark-isolated-group-campaign/v1", commit: source, round, order: [group],
         sourceSha256: digest(sourceBody),
         bindings: [{ request: { group, commit: source, round: nativeRound }, campaignMode: load ?? "dedicated",
           selection: { ...state.selection.groups[0], registry: state.selection.schema },
-          resources: { requestedCpuEnv: wrongRecipe ? { JSON_API_LOAD_LAYOUT: "wrong" } : load ? { JSON_API_LOAD_LAYOUT: load } : {} },
+          resources: { expectedCpus, requestedCpuEnv: wrongRecipe ? { JSON_API_LOAD_LAYOUT: "wrong" } : load ? { JSON_API_LOAD_LAYOUT: load } : {} },
           preparation: { fixtures: [] }, sources: { files: sourceFiles },
           execution: { invocation }, validation: { artifactRoot: nativeArtifactRoot(group, nativeRound) } }] };
       const campaignSha256 = deploymentSha256(planBody);
@@ -118,15 +127,22 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       const images = apps.flatMap(app => [...new Set(cases.map(row => row.payload))]
         .map(payload => ({ app, payload, imageId: `sha256:${digest(`${app}/${payload}`)}` })));
       files[`${prepare}/images.json`] = JSON.stringify(images);
-      files[`${prepare}/native/summary.json`] = JSON.stringify({ round: prepareRound, commit: source });
+      const nativeSummary = { round: prepareRound, commit: source, group: jsonGroup, measurement: { cpus: expectedCpus },
+        apps: Object.fromEntries(apps.map(app => [app, { images: Object.fromEntries(images.filter(image => image.app === app)
+          .map(({ payload, imageId }) => [payload, { imageId }])) }])) };
+      files[`${prepare}/native/summary.json`] = JSON.stringify(nativeSummary);
       const prepareEntries = rows(`${prepare}/native`), prepareManifest = { entries: prepareEntries, sha256: deploymentSha256(prepareEntries) };
       files[`${prepare}/native-manifest.json`] = JSON.stringify(prepareManifest);
       const storedAs = `blobs/${digest(sourceBody)}`;
       files[`audit-sources/${storedAs}`] = sourceBody;
       const sourceEntries = rows("audit-sources"), snapshot = { entries: sourceEntries, sha256: deploymentSha256(sourceEntries) };
       const sources = { files: sourceFiles.map(file => ({ ...file, bytes: Buffer.byteLength(sourceBody), storedAs })), snapshot };
-      const identities = apps.flatMap(app => cases.map(row => ({ app, ...row, commit: source,
-        imageId: images.find(image => image.app === app && image.payload === row.payload).imageId })));
+      const identities = apps.flatMap(app => cases.map(row => identity(nativeSummary, app, row)));
+      if (changedPreparation === "missing identity binding") for (const row of identities) {
+        delete row.contractSha256;
+        delete row.cpus;
+        delete row.nativeProfile;
+      }
       const subject = { schema: "benchmark-json-audit-subject/v1", commit: source, campaignSha256, round: prepareRound,
         sourceSha256: planBody.sourceSha256, nativeManifest: prepareManifest, images, qualified: false,
         sourcesManifest: { ...sources, sha256: deploymentSha256(sources) },
@@ -138,9 +154,9 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       files["json-audit-subject.json"] = JSON.stringify({ ...subject, subjectSha256 });
       const review = { subjectSha256: changedAudit === "review subject" ? "e".repeat(64) : subjectSha256, decision: "approved",
         findings: changedAudit === "review findings" ? ["unresolved"] : [], reviewer: "synthetic reviewer", reviewedAt: "2026-11-17T12:00:00.000Z" };
-      const identity = { ...subject.identities[0], ...(changedAudit === "member" ? { app: "fastapi" } : {}),
+      const firstIdentity = { ...subject.identities[0], ...(changedAudit === "member" ? { app: "fastapi" } : {}),
         ...(changedAudit === "member provenance" ? { commit: "c".repeat(40) } : {}) };
-      const receipts = [identity, ...subject.identities.slice(1)].map((identity, i) =>
+      const receipts = [firstIdentity, ...subject.identities.slice(1)].map((identity, i) =>
         changedAudit === "identity only" && i === 0 ? { identity } : {
           schema: receiptSchema, identity, auditor: "synthetic reviewer", auditedAt: review.reviewedAt, findings: [],
           verified: { typedCompleteRecord: true, nativeSerialization: true, noOutputCache: true, noJsonPassthrough: true,
@@ -170,8 +186,9 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       else if (fs.existsSync(localDelivery)) fs.unlinkSync(localDelivery);
       const admissionPath = "control-audit-json-api.json";
       const bootstrapPath = "control-bootstrap.json";
-      const bootstrap = JSON.stringify({ binding: registration.binding,
-        apparatus: changedPreparation === "wrong bootstrap" ? { ...registration, id: "f".repeat(32) } : registration });
+      const bootstrap = JSON.stringify({ ...(changedPreparation === "incomplete bootstrap" ? {} : bootstrapAdmission),
+        apparatus: changedPreparation === "wrong bootstrap" ? { ...registration, id: "f".repeat(32) } : registration,
+        apparatusSample: { host: registration.host, monoNs: registration.createdMonoNs, members: registration.members, listener } });
       if (changedPreparation !== "missing bootstrap") files[bootstrapPath] = bootstrap;
       files[admissionPath] = JSON.stringify({ binding: registration.binding, id, registrationSha256, renewal: 1, monoNs: "1500000",
         intent: { ...ready, bytes: Buffer.byteLength(files["json-audit-delivery.json"]),
@@ -238,7 +255,7 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       await sealArchive({ changedAudit });
       await assert.rejects(terminalFailureBinding(fleet), /audit delivery differs/);
     }
-    if (changed === "index.json") for (const changedMonitor of ["seal digest", "reserialized seal", "missing seal", "duplicate seal", "subject export", "ready subject", "retained delivery"]) {
+    if (changed === "transport index.json") for (const changedMonitor of ["seal digest", "reserialized seal", "missing seal", "duplicate seal", "subject export", "ready subject", "retained delivery"]) {
       await sealArchive({ changedMonitor });
       await assert.rejects(terminalFailureBinding(fleet), /monitor audit differs/);
     }
@@ -255,12 +272,12 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       await assert.rejects(terminalFailureBinding(fleet), /command lifetime differs/);
       await sealArchive({ changedAudit: "identity only" });
       await assert.rejects(terminalFailureBinding(fleet), /audit delivery differs/);
-      for (const changedPreparation of ["wrong bootstrap", "missing bootstrap"]) {
+      for (const changedPreparation of ["wrong bootstrap", "missing bootstrap", "incomplete bootstrap"]) {
         await sealArchive({ changedPreparation });
         await assert.rejects(terminalFailureBinding(fleet), /external terminal preparation differs/);
       }
     }
-    if (changed === "index.json") for (const changedPreparation of ["missing seal", "missing review", "missing control", "wrong control bytes", "partial roster"]) {
+    if (changed === "state.json") for (const changedPreparation of ["missing seal", "missing review", "missing control", "wrong control bytes", "partial roster", "missing identity binding"]) {
       await sealArchive({ changedPreparation });
       await assert.rejects(terminalFailureBinding(fleet), /external terminal preparation differs/);
     }

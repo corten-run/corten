@@ -14,7 +14,7 @@ import { idleArchiveScript } from "./cloud-sealed-collection.mjs";
 import { quote } from "./cloud-transport.mjs";
 import { acknowledgedBootstrapSeal, guardianSha256, guardianSource, knownGuardianSource, savedGuardianSource } from "./cloud-control-runtime.mjs";
 import { verifyControlSession, verifyControlSetupQuery } from "./cloud-control-session.mjs";
-import { verifyControlWatcher } from "./isolated/control-admission.mjs";
+import { verifyControlAdmission, verifyControlWatcher } from "./isolated/control-admission.mjs";
 import setupDrainSource from "./cloud-setup-drain-source.mjs";
 import { streamLimits, verifyStreamAudit, verifyStreamDrain, verifyStreamSeal } from "./isolated/control-stream.mjs";
 import { hostObservationBytes, processIdentity, processRecordKey } from "./isolated/host-observation.mjs";
@@ -773,7 +773,7 @@ export async function verifyExternalTerminalFailure(local, state) {
   assert.equal(state.group, "json-api");
   // Issuance is local and one-time. A launch worker only reads the receipt and
   // must not load the archived-command and JSON runtime readers.
-  const [{ parseArgs: parseJsonOptions, descriptor }, { inspectLifetime }, { replayAuditDelivery }, { replayJournal }, { validateAuditDelivery }] = await Promise.all([
+  const [{ parseArgs: parseJsonOptions, descriptor, identity }, { inspectLifetime }, { replayAuditDelivery }, { replayJournal }, { validateAuditDelivery }] = await Promise.all([
     import("../json-api/contract.mjs"), import("./isolated/host-lifetime.mjs"), import("./cloud-audit.mjs"), import("./isolated/campaign-journal.mjs"),
     import("./isolated/json-staging.mjs"),
   ]);
@@ -911,7 +911,9 @@ export async function verifyExternalTerminalFailure(local, state) {
     assert.deepEqual(bootstrap.binding, grouped.registration.binding);
     const bootstrapBytes = regular(join(dir, bootstrap.path));
     assert.equal(digest(bootstrapBytes), bootstrap.sha256);
-    assert.deepEqual(JSON.parse(bootstrapBytes).apparatus, grouped.registration);
+    const bootstrapProof = JSON.parse(bootstrapBytes);
+    assert.deepEqual(bootstrapProof.apparatus, grouped.registration);
+    verifyControlAdmission(bootstrap.binding, "bootstrap", bootstrapProof);
     const native = read(`${prepare}/native-manifest.json`);
     // Like phaseSnapshot, exclude the image record added after preparation sealed.
     const preparationSha256 = deploymentSha256(members(prepare).filter(({ path }) => path !== "images.json"));
@@ -932,11 +934,16 @@ export async function verifyExternalTerminalFailure(local, state) {
       assert.deepEqual(blobs.get(storedAs), { path: storedAs, type: "file", bytes, sha256 });
     }
     assert.deepEqual(subject.images, read(`${prepare}/images.json`));
-    const cases = descriptor(selected.contractSha256).cases.map(({ key, payload, source, locale, target }) => ({ key, payload, source, locale, target }));
-    assert.deepEqual(subject.identities.map(({ app, key, payload, source, locale, target }) => ({ app, key, payload, source, locale, target })),
-      selected.apps.flatMap(app => cases.map(row => ({ app, ...row }))));
-    assert.ok(subject.identities.every(identity => identity.commit === state.commit
-      && subject.images.some(image => image.app === identity.app && image.payload === identity.payload && image.imageId === identity.imageId)));
+    const preparation = read(`${prepare}/native/summary.json`), recipe = descriptor(selected.contractSha256);
+    assert.equal(preparation.round, subject.round);
+    assert.equal(preparation.commit, state.commit);
+    assert.equal(preparation.group.contractSha256, recipe.contractSha256);
+    assert.equal(preparation.group.nativeProfile, recipe.nativeProfile);
+    assert.ok(resources.expectedCpus);
+    assert.deepEqual(preparation.measurement.cpus, resources.expectedCpus);
+    assert.deepEqual(subject.identities, selected.apps.flatMap(app => recipe.cases.map(profile => identity(preparation, app, profile))));
+    assert.ok(subject.identities.every(({ app, payload, imageId }) =>
+      subject.images.some(image => image.app === app && image.payload === payload && image.imageId === imageId)));
     assert.deepEqual(admission.binding, grouped.registration.binding);
     const proofBytes = regular(join(dir, admission.path)), proof = JSON.parse(proofBytes);
     assert.equal(digest(proofBytes), admission.sha256);
