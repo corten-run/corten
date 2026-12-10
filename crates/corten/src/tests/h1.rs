@@ -121,7 +121,7 @@ async fn planned_json_pipeline_matches_the_ordinary_writer() {
 #[tokio::test]
 async fn planned_json_writer_falls_back_on_changed_response_parts() {
     use crate::h1::head::{self, Asked, Known, Output, PLANNED_WRITES};
-    use http::Version::{HTTP_10, HTTP_11};
+    use ::http::{HeaderValue, Version};
     let app = || {
         App::new(Routes::new())
             .dev(false)
@@ -129,11 +129,11 @@ async fn planned_json_writer_falls_back_on_changed_response_parts() {
     };
     let (native, eager) = (app().build_router(true), app().router());
     for (status, version, asked11, is_head, extra) in [
-        (StatusCode::CREATED, HTTP_11, true, false, false),
-        (StatusCode::OK, HTTP_10, true, false, false),
-        (StatusCode::OK, HTTP_11, false, false, false),
-        (StatusCode::OK, HTTP_11, true, true, false),
-        (StatusCode::OK, HTTP_11, true, false, true),
+        (StatusCode::CREATED, Version::HTTP_11, true, false, false),
+        (StatusCode::OK, Version::HTTP_10, true, false, false),
+        (StatusCode::OK, Version::HTTP_11, false, false, false),
+        (StatusCode::OK, Version::HTTP_11, true, true, false),
+        (StatusCode::OK, Version::HTTP_11, true, false, true),
     ] {
         let request = || {
             Request::builder()
