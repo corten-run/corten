@@ -2470,6 +2470,40 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_sent_as_one_each_line_
     assert!(marked * 2 > compared && compared > 20_000, "{marked} of {compared} answers had the one more line");
 }
 
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn buffered_coding_preserves_vary_with_or_without_scope_defaults() {
+    let app = lines_app(crate::security::Policy::default(), false).router();
+    let values = |sent: &LinesSent, name: &str| {
+        sent.1.iter().filter(|(key, _)| key == name).map(|(_, value)| value.clone()).collect::<Vec<_>>()
+    };
+    let coded = [("accept-encoding", "zstd")];
+    let small = lines_sent(&app, "GET", "/closed/text", &coded).await;
+    assert!(values(&small, "content-encoding").is_empty());
+    assert_eq!(values(&small, "vary"), [b"accept-encoding"]);
+    assert_eq!(small.2, b"ok");
+
+    let identity = lines_sent(&app, "GET", "/open/long", &[("origin", "https://partner.example")]).await;
+    let compressed = lines_sent(&app, "GET", "/open/long", &coded).await;
+    for sent in [&identity, &compressed] {
+        assert_eq!(values(sent, "vary"), [b"origin".as_slice(), b"accept-encoding"]);
+    }
+    assert!(values(&identity, "content-encoding").is_empty());
+    assert_eq!(values(&compressed, "content-encoding"), [b"zstd"]);
+    assert_eq!(identity.2, b"long ".repeat(400));
+    assert_eq!(zstd::bulk::decompress(&compressed.2, identity.2.len()).unwrap(), identity.2);
+
+    for kind in ["png", "empty-text", "relayed-bare", "no-transform", "ranged", "encoded"] {
+        let answer = lines_sent(&app, "GET", &format!("/closed/{kind}"), &coded).await;
+        assert!(values(&answer, "vary").is_empty(), "{kind}");
+        if kind == "encoded" {
+            assert_eq!(values(&answer, "content-encoding"), [b"gzip"]);
+        } else {
+            assert!(values(&answer, "content-encoding").is_empty(), "{kind}");
+        }
+    }
+}
+
 /// What [`crate::cache::tag`] makes of an answer: its status, its lines in the order they are
 /// sent and its body. `given` is what its scope's lines say of a tag when it was given them in
 /// one pass, so `None` has every line of it searched.
