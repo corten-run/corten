@@ -1105,7 +1105,7 @@ test("runner lock refusals never run or acknowledge rm, and keep ownership for c
   fakeDocker(t, (args) => {
     calls.push(args);
     assert.deepEqual(args, ["inspect", id]);
-    return [JSON.stringify([{ Config: { Labels: labels } }])];
+    return [JSON.stringify([{ Id: id, Config: { Labels: labels } }])];
   });
   const exec = childProcess.execFileSync;
   let error, attempted = 0, fd;
@@ -1140,7 +1140,7 @@ test("a bound runner releases after an unsuccessful rm and keeps the existing lo
   let retry = false;
   fakeDocker(t, (args) => {
     if (args[0] === "inspect") return retry ? ["", 1]
-      : [JSON.stringify([{ Config: { Labels: { "agent.task": task, "agent.owner": "codex" } } }])];
+      : [JSON.stringify([{ Id: id, Config: { Labels: { "agent.task": task, "agent.owner": "codex" } } }])];
     assert.deepEqual(args, ["rm", "-f", "-v", id]); assert.equal(probe(gate, "-s"), 75);
     return ["", retry ? 0 : 1];
   });
