@@ -348,6 +348,15 @@ do not qualify. The exact main base must have a successful CI push with a comple
 `rust-release` job and passing release suite, long gate and more-seeds steps in that attempt.
 A successful workflow with a skipped release job is not evidence.
 
+A `codex/catalog-scope-` branch can reuse both Rust lanes for regular-file modifications
+to the Catalog selector (`scripts/catalog-scope.mjs`), the shared scope module
+(`scripts/benchmark-scope.mjs`), its test (`scripts/benchmark-scope.test.mjs`) and the
+[Catalog guide](bench/catalog/README.md), with optional changelog fragments. No Rust job reads
+these files; `npm run check` and the Catalog workflow still run the selector and its tests.
+New paths, removals, moves and any other change, including the Rust and example scope tools,
+do not qualify. The exact main base must have a successful CI push in which `rust-checks` and
+`rust-release` both completed, with every check step of each passing in that attempt.
+
 Other branches do not start
 the scope job. The branch name is not proof: the exact base's
 selector must verify the candidate merge's diff, and that base's full main CI push must

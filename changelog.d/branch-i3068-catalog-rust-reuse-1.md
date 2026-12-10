@@ -1,0 +1,1 @@
+- Catalog selector-only pull requests on a `codex/catalog-scope-` branch reuse both Rust CI jobs from their verified main base instead of rebuilding them. [#3068 Reuse the verified Rust release job for audited Catalog selector-only edits](https://github.com/corten-run/corten/issues/3068)
