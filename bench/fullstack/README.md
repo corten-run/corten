@@ -2021,7 +2021,9 @@ three runs:
     For `buildx build`, only a successful command lets the diagnostic proceed to verification
     and cleanup. Docker can return the same exit status 1 for a build error or a forced plugin
     shutdown without waiting for the plugin. A nonzero status therefore keeps custody, even if
-    no process signal reaches the diagnostic. A later measurement refusal after a successful
+    no process signal reaches the diagnostic. The failed build row and log identify the client's
+    timeout, signal, exit status, or other bounded failure without copying command output.
+    A later measurement refusal after a successful
     command still permits the usual ownership checks and cleanup.
     Before registering a builder, the diagnostic saves a private note at
     `results/.docker-rebuild-<round>.pending.json` with the app, local Engine identity,

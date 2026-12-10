@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { constants } from "node:os";
 
 /** The client did not acknowledge command completion. A descendant can still hold its pipes. */
-export class RebuildCommandUnsettled extends Error {}
+export class RebuildCommandUnsettled extends Error {
+  /** @param {string} message @param {ErrorOptions} [options] @param {string} [buildOutcome] */
+  constructor(message, options, buildOutcome) {
+    super(message, options);
+    this.buildOutcome = buildOutcome;
+  }
+}
 
 /** @param {string} command @param {string[]} args @param {number} timeout */
 export function runRebuildCommand(command, args, timeout, env = process.env) {
@@ -11,12 +18,18 @@ export function runRebuildCommand(command, args, timeout, env = process.env) {
   const { error, status, signal, stdout, stderr } = result;
   // The client can exit zero while its descendant still holds an output pipe.
   if (error || status !== 0 || signal) {
-    const outcome = error?.message ?? (signal ? `terminated by ${signal}` : `exit ${status}`);
-    const tail = ((stdout ?? "") + (stderr ?? "")).trim().slice(-3000);
     // Docker can force-stop the Buildx plugin and exit 1 without waiting for it. A failed
     // build command gives no acknowledgement that daemon work stopped, regardless of status.
-    const failedBuild = args[0] === "buildx" && args[1] === "build";
-    const Failure = error || signal || status === null || failedBuild ? RebuildCommandUnsettled : Error;
+    if (args[0] === "buildx" && args[1] === "build") {
+      const code = /** @type {NodeJS.ErrnoException | undefined} */ (error)?.code;
+      const outcome = code === "ETIMEDOUT" ? "client timeout" : code === "ENOBUFS" ? "client output limit" :
+        error ? "client error" : signal && Object.hasOwn(constants.signals, signal) ? `client signal ${signal}` :
+          Number.isInteger(status) ? `client exit ${status}` : "client outcome unavailable";
+      throw new RebuildCommandUnsettled(`Buildx build: ${outcome}`, { cause: error }, outcome);
+    }
+    const outcome = error?.message ?? (signal ? `terminated by ${signal}` : `exit ${status}`);
+    const tail = ((stdout ?? "") + (stderr ?? "")).trim().slice(-3000);
+    const Failure = error || signal || status === null ? RebuildCommandUnsettled : Error;
     throw new Failure(`${command} ${args.slice(0, 3).join(" ")}: ${outcome}${tail ? `\n${tail}` : ""}`, { cause: error });
   }
   return { stdout, stderr };

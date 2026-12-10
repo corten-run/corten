@@ -113,7 +113,8 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
       output = must(["buildx", "build", "--builder", name, "--progress", "plain", "--output", "type=cacheonly", "-f", dockerfile, ...extra, context], rebuildTimeoutMs);
     } catch (cause) {
       if (cause instanceof RebuildCommandUnsettled) {
-        throw new RebuildCustodyError([cause], `BuildKit builder ${name}: build completion unconfirmed; daemon resources retained`, { cause });
+        const outcome = cause.buildOutcome ?? "client outcome unavailable";
+        throw new RebuildCustodyError([cause], `BuildKit builder ${name}: build completion unconfirmed; daemon resources retained (${outcome})`, { cause });
       }
       throw cause;
     }

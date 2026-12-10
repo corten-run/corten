@@ -185,10 +185,10 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
                 const view = readFileSync(join(args.at(-1), "views/item.ejs"), "utf8");
                 appendFileSync(process.env.BUILD_TRACE, "diagnostic context from " + /fixture-context-[AB]/.exec(view)?.[0] + "\\n");
               }
-              if (mode === "rebuild-client-timeout") return { ...ok("#1 [1/1] RUN partial\\n"),
-                error: Object.assign(new Error("fixture Buildx client deadline"), { code: "ETIMEDOUT" }) };
-              if (mode === "rebuild-client-signal") return { ...ok(), status: null, signal: "SIGKILL" };
-              if (mode === "rebuild-client-wrapper-1") return { ...refuse(), signal: null };
+              if (mode === "rebuild-client-timeout") return { ...ok("private-buildx-CANARY"),
+                error: Object.assign(new Error("private-buildx-CANARY"), { code: "ETIMEDOUT" }) };
+              if (mode === "rebuild-client-signal") return { ...ok("private-buildx-CANARY"), status: null, signal: "SIGKILL" };
+              if (mode === "rebuild-client-wrapper-1") return { ...refuse(), stderr: "private-buildx-CANARY", signal: null };
               if (mode === "rebuild-client-wrapper-255") return { ...ok(), status: 255, signal: null };
               if (mode === "rebuild-client-wrapper-143") return { ...ok(), status: 143, signal: null };
               if (mode === "rebuild-context-switched") { currentEndpoint = otherEndpoint; return ok(); }
@@ -480,6 +480,11 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
       if (round === "rebuild-daemon-replaced") assert.match(rows.fastapi.error, /Engine identity changed or is unconfirmed/);
       if (round.startsWith("rebuild-client-")) {
         assert.match(rows.fastapi.error, /completion unconfirmed.*daemon resources retained/);
+        const outcome = round === "rebuild-client-timeout" ? "client timeout" : round === "rebuild-client-signal"
+          ? "client signal SIGKILL" : "client exit " + round.split("-").at(-1);
+        assert.ok(rows.fastapi.error.endsWith(`(${outcome})`), `saved diagnostic should name ${outcome}`);
+        assert.ok((rebuild.stdout + rebuild.stderr).includes(outcome), `run output should name ${outcome}`);
+        assert.doesNotMatch(JSON.stringify(rows) + rebuild.stdout + rebuild.stderr, /private-buildx-CANARY/);
         assert.equal(rows.fastapi.cold, undefined, "no partial measured build from an unacknowledged command");
       }
       if (round === "rebuild-restarted" || round === "rebuild-counter-regressed") {
