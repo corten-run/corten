@@ -2,7 +2,7 @@
 //! Why Corten uses it:
 //! `docs/design.md#choice-own-http1`.
 //!
-//! [`serve_with_watch`] is one connection: a loop that reads a request's head ([`head`]), calls the
+//! [`serve_with_readiness`] is one connection: a loop that reads a request's head ([`head`]), calls the
 //! connection's service with it, reads the request's body as the app asks for it ([`body`]),
 //! writes the answer, and goes on to the next request, including on a kept HTTP/1.0 connection.
 //! A committed 101 or successful CONNECT takes the watched IO and unread bytes instead,
@@ -203,7 +203,7 @@ std::thread_local! {
     pub(crate) static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The most room a read buffer of this thread had that was made for a look, which had none.
     pub(crate) static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// The largest future [`serve_with_watch`] has made on this thread, in bytes.
+    /// The largest future [`serve_with_readiness`] has made on this thread, in bytes.
     pub(crate) static SERVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times a connection of this thread began to wait for a request with nothing unread
     /// and nothing unsent, the most room its two buffers had as it did, and the most header lines
@@ -920,7 +920,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// (`first`: no request has been read yet, so the one arriving is read and answered). A send
     /// that failed ends it as these do (`Ok(0)`), as it did before a read error had a way of its
     /// own: the delivery behind it ([`Conn::deliver`]) finds the failure again. `Err` is the read's
-    /// alone, a failed read's or the header timeout's ([`serve_with_watch`] tells them apart).
+    /// alone, a failed read's or the header timeout's ([`serve_with_readiness`] tells them apart).
     ///
     /// Where the send before this one waited, the read comes first. A clean end leaves every
     /// complete answer in the queue; unlike a reset, it does not end a pending delivery. A read
@@ -958,6 +958,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     }
 
     /// `Some(false)` for more bytes, `Some(true)` for a clean close, `None` for a failed read.
+    #[inline(always)] // Keep the ordinary head read and its result handling in the same poll.
     fn more_head(&mut self, cx: &mut Context<'_>, closing: &AtomicBool, first: bool) -> Poll<Option<bool>> {
         let read = self.poll_head(cx, closing, first);
         self.waited |= read.is_pending();
@@ -1122,7 +1123,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         matches!(&self.quiet, Quiet::Timed(timed) if timed.timer.is_elapsed())
     }
 
-    /// How [`serve_with_watch`] ends a connection whose answer cannot go on ([`End`]). After a failed read
+    /// How [`serve_with_readiness`] ends a connection whose answer cannot go on ([`End`]). After a failed read
     /// the answers already made are offered once ([`Conn::offer`]), and nothing waits. Out of
     /// line and boxed, so these rare endings add no states or code of their own to the serving
     /// future's ordinary path.
@@ -1184,7 +1185,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// that waits for the client is marked for the deadline ([`crate::extract::Arriving`]).
     ///
     /// Apart from the path of a request that has no body, which is made where it was before
-    /// bodies were read ([`serve_with_watch`]).
+    /// bodies were read ([`serve_with_readiness`]).
     #[cold]
     #[inline(never)]
     fn request(&mut self, parts: http::request::Parts, said: head::Said, head: usize) -> http::Request<Body> {
@@ -1527,7 +1528,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// handler and the answers before it. A handler still waiting after EOF or the discard cap
     /// is held to the quiet bound once those earlier answers are flushed. A failure ends the
     /// handler before it is polled; the answers before it go out if they can without waiting
-    /// ([`serve_with_watch`]).
+    /// ([`serve_with_readiness`]).
     ///
     /// A handler that waits for its request's body is given the next piece of it and polled
     /// again ([`Conn::poll_feed`]), [`TURN`] times at the most before other tasks run. Where
@@ -1785,7 +1786,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// What an answer's body gives next: a piece, or `None` at its end (and at its trailers, which
     /// are not sent: the body ends there). `Err` when the body fails, and when it panics: the
     /// panic has been reported where it happened, and it ends this answer as a failure does, not
-    /// the task, which has the answers before this one to send ([`serve_with_watch`]).
+    /// the task, which has the answers before this one to send ([`serve_with_readiness`]).
     fn poll_piece(cx: &mut Context<'_>, body: &mut Answered) -> Poll<io::Result<Option<Bytes>>> {
         use http_body::Body;
         let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Pin::new(&mut *body).poll_frame(cx)));
@@ -1905,7 +1906,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             // written behind it: a client that reads slowly holds the stream back. The body is
             // asked first for what follows, once, and that is kept until what is written has
             // gone. So a body that fails there has failed before any of its answer had to go,
-            // and the answer is not begun ([`serve_with_watch`]), as with hyper, which asks a body for
+            // and the answer is not begun ([`serve_with_readiness`]), as with hyper, which asks a body for
             // more before it flushes; and one that waits there is sent as far as it has come.
             if self.large.is_some() || self.out.len() - self.sent >= FLUSH_AT {
                 if ahead.is_none() {
@@ -2115,6 +2116,12 @@ pub(crate) fn has_clock() -> bool {
 
 type Written = (Answered, Option<(Coding, bool)>);
 
+/// A service's readiness policy, chosen by type so App does not need the standby path.
+pub(crate) trait Readiness<S> {
+    const MAY_WAIT: bool;
+    fn watch(service: &S) -> Option<&crate::watch::Watch>;
+}
+
 // The direct connection fixtures use unwrapped IO, without a listener's header watch.
 #[cfg(test)]
 pub(crate) fn serve<'a, I, S>(
@@ -2129,7 +2136,16 @@ where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + 'a,
 {
-    serve_with_watch(io, service, http, send_timeout, tunnels, closing, |_| None)
+    struct Immediate;
+    impl<S> Readiness<S> for Immediate {
+        const MAY_WAIT: bool = false;
+
+        fn watch(_: &S) -> Option<&crate::watch::Watch> {
+            None
+        }
+    }
+
+    serve_with_readiness::<_, _, Immediate>(io, service, http, send_timeout, tunnels, closing)
 }
 
 /// Serves one connection until the client closes it, a request or its answer ends it, an error
@@ -2145,18 +2161,18 @@ where
 /// room for each argument twice, as it was passed and as it is used), and what a request needs
 /// only until its handler is called, or an answer only until its head is written, is in a block
 /// that ends before the next wait.
-pub(crate) fn serve_with_watch<'a, I, S>(
+pub(crate) fn serve_with_readiness<'a, I, S, R>(
     io: I,
     mut service: S,
     http: crate::app::OwnHttp1,
     send_timeout: Option<Duration>,
     tunnels: bool,
     closing: &'a AtomicBool,
-    watch: impl Fn(&I) -> Option<&crate::watch::Watch> + 'a,
 ) -> impl Future<Output = Option<(I, Bytes, Offered)>> + 'a
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + 'a,
+    R: Readiness<S>,
 {
     let mut conn = Conn::new(io, http.head, send_timeout, http.clock);
     conn.tunnels = tunnels;
@@ -2165,37 +2181,42 @@ where
         // How many requests have been answered since the task last waited.
         let mut turn = 0;
         let offer = loop {
-            // Keep the ready path and its batching. A service permit gates dispatch, not the
-            // transport: while waiting for one, flush completed answers and keep the idle bound.
-            let mut waiting = false;
-            let admitted = poll_fn(|cx| {
-                if waiting && (closing.load(Relaxed) || watch(&conn.io).is_some_and(crate::watch::Watch::expired)) {
-                    return Poll::Ready(Some(false));
-                }
-                if let Poll::Ready(Ok(())) = service.poll_ready(cx) {
-                    return Poll::Ready(Some(true));
-                }
-                waiting = true;
-                conn.waited = true;
-                if conn.inbox.is_empty() {
-                    match conn.more_head(cx, closing, first) {
-                        Poll::Ready(None) => return Poll::Ready(None),
-                        Poll::Ready(Some(true)) => return Poll::Ready(Some(false)),
-                        _ => {}
+            if R::MAY_WAIT {
+                // A service permit gates dispatch, not the transport: flush completed answers
+                // and keep the idle bound even when readiness has not arrived.
+                let mut waiting = false;
+                let admitted = poll_fn(|cx| {
+                    if waiting && (closing.load(Relaxed) || R::watch(&service).is_some_and(crate::watch::Watch::expired)) {
+                        return Poll::Ready(Some(false));
                     }
-                } else if let Poll::Ready(Err(_)) = conn.poll_send(cx) {
-                    return Poll::Ready(None);
+                    if let Poll::Ready(Ok(())) = service.poll_ready(cx) {
+                        return Poll::Ready(Some(true));
+                    }
+                    waiting = true;
+                    conn.waited = true;
+                    if conn.inbox.is_empty() {
+                        match conn.more_head(cx, closing, first) {
+                            Poll::Ready(None) => return Poll::Ready(None),
+                            Poll::Ready(Some(true)) => return Poll::Ready(Some(false)),
+                            _ => {}
+                        }
+                    } else if let Poll::Ready(Err(_)) = conn.poll_send(cx) {
+                        return Poll::Ready(None);
+                    }
+                    // Do not read past buffered input just to register the timeout.
+                    if closing.load(Relaxed) || R::watch(&service).is_some_and(|w| w.expired_or_register(cx)) {
+                        return Poll::Ready(Some(false));
+                    }
+                    Poll::Pending
+                });
+                if !admitted.await? {
+                    if conn.deliver().await {
+                        conn.close().await;
+                    }
+                    return None;
                 }
-                // Do not read past buffered input just to register the timeout.
-                if closing.load(Relaxed) || watch(&conn.io).is_some_and(|w| w.expired_or_register(cx)) {
-                    return Poll::Ready(Some(false));
-                }
-                Poll::Pending
-            });
-            if !admitted.await? {
-                if conn.deliver().await {
-                    conn.close().await;
-                }
+            } else if poll_fn(|cx| service.poll_ready(cx)).await.is_err() {
+                // Asked before a head is read, with no request held across the wait.
                 return None;
             }
             let (asked, answering) = loop {

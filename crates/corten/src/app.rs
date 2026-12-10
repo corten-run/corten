@@ -890,7 +890,7 @@ async fn serve_service<L, W, F, Io, E, D, S>(
     F: Future<Output = Result<(Io, D), E>> + Send + 'static,
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
-    S: HttpService,
+    S: TransportService,
 {
     if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
         // Keep the workers' join set and registration state out of the default serving future.
@@ -943,6 +943,19 @@ impl<S> HttpService for S where
         + Sync
         + 'static
 {
+}
+
+/// Only standalone services can make the HTTP driver wait for readiness.
+pub(crate) trait TransportService: HttpService {
+    const MAY_WAIT: bool;
+}
+
+impl TransportService for Router {
+    const MAY_WAIT: bool = false;
+}
+
+impl<S: HttpService> TransportService for CheckedTarget<S> {
+    const MAY_WAIT: bool = true;
 }
 
 #[cfg(test)]
@@ -2395,7 +2408,7 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D, S>(
     F: Future<Output = Result<(Io, D), E>> + Send + 'static,
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
-    S: HttpService,
+    S: TransportService,
 {
     let limits = connections.limits(crate::h1::has_clock);
     serve_on_caller(listeners, wrap, service, connections.drain, stop, limits).await;
@@ -2415,7 +2428,7 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
     F: Future<Output = Result<(Io, D), E>> + Send + 'static,
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
-    S: HttpService,
+    S: TransportService,
 {
     use futures_util::future::{join, join_all};
     // When shutdown begins: when it began, and how long connections may go on from then.
@@ -2467,7 +2480,7 @@ pub(crate) async fn serve_per_core<L, W, F, Io, E, D, S>(
     F: Future<Output = Result<(Io, D), E>> + Send + 'static,
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
-    S: HttpService,
+    S: TransportService,
 {
     // Reserve the header/send clock before optional workers can use the last thread slot.
     let mut limits = connections.limits(|| true);
@@ -2496,7 +2509,7 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
     F: Future<Output = Result<(Io, D), E>> + Send + 'static,
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
-    S: HttpService,
+    S: TransportService,
 {
     let (stopped, watch) = tokio::sync::watch::channel(None);
     let wrap = Arc::new(wrap);
@@ -2985,7 +2998,7 @@ where
     F: Future<Output = Result<(Io, D), E>> + Send + 'static,
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
-    S: HttpService,
+    S: TransportService,
 {
     // Each connection holds a sender; the listener is done when every one has dropped. One
     // closed because shutdown's drain ran out sends first, to be counted.
@@ -3057,7 +3070,7 @@ impl OwnConnection {
         F: Future<Output = Result<(Io, D), E>> + Send + 'static,
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
-        S: HttpService,
+        S: TransportService,
     {
         tokio::spawn(crate::deadline::Keeps::new(self.serve(async move { wrap(io).await.ok() }, service, peer)));
     }
@@ -3069,7 +3082,7 @@ impl OwnConnection {
         F: Future<Output = Option<(Io, D)>> + Send + 'static,
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
-        S: HttpService,
+        S: TransportService,
     {
         let OwnConnection { http, watch, bound, permit, alive, mut stop, tunnels } = self;
         async move {
@@ -3095,10 +3108,14 @@ impl OwnConnection {
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };
             let switched = 'own: {
-                let mut conn =
-                    std::pin::pin!(crate::h1::serve_with_watch(io, connection, http, send_timeout, tunnels, &ending, |io| io
-                        .watch
-                        .as_deref()));
+                let mut conn = std::pin::pin!(crate::h1::serve_with_readiness::<_, _, Connection<S, D>>(
+                    io,
+                    connection,
+                    http,
+                    send_timeout,
+                    tunnels,
+                    &ending,
+                ));
                 let closing = match until_stopped(conn.as_mut(), &mut stop).await {
                     Ok(handed) => break 'own handed,
                     Err(closing) => closing,
@@ -3188,6 +3205,14 @@ impl ConnectionData for () {
 impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<T> {
     fn insert(&self, extensions: &mut http::Extensions) {
         extensions.insert(self.clone());
+    }
+}
+
+impl<S: TransportService, D> crate::h1::Readiness<Self> for Connection<S, D> {
+    const MAY_WAIT: bool = S::MAY_WAIT;
+
+    fn watch(service: &Self) -> Option<&crate::watch::Watch> {
+        service.watch.as_deref()
     }
 }
 
