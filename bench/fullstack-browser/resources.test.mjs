@@ -164,6 +164,7 @@ test("the retired probe refuses persistent and self-removing native submit handl
       return element;
     });
     assert.equal(await form.evaluate((form) => form.assignedSlot), null);
+    await form.evaluate((form) => { form.dispatchEvent = () => true; });
     await assert.rejects(probeSubmit(), /probe reached a submit handler/);
     assert.equal(await page.evaluate(() => globalThis.__retainedSubmitCalls), 0);
     await hidden.evaluate((element) => { element.onsubmit = null; });
@@ -172,6 +173,8 @@ test("the retired probe refuses persistent and self-removing native submit handl
     assert.match(probe.before, />Original</);
     assert.equal(probe.before, probe.after);
     assert.equal(probe.after, submitted);
+    await assert.rejects(observeRetiredLivewireSubmit(page, () => page.evaluate(() => { debugger; })),
+      /unrelated debugger pause/);
   } finally { await browser.close(); }
 });
 

@@ -17,6 +17,8 @@ export function installResourceObserver(mode = false) {
   if (globalThis.__fullstackBrowserAudit) return;
   const entries = [], roots = new Map(), rootIds = new WeakMap(), callbacks = new WeakMap();
   const add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener;
+  const dispatch = EventTarget.prototype.dispatchEvent, prevent = Event.prototype.preventDefault;
+  const NativeSubmit = SubmitEvent, apply = Reflect.apply, select = Element.prototype.querySelectorAll;
   const targetIds = new WeakMap(), doc = document, win = window, nav = window.navigation;
   const traceCortenLanding = mode === true, traceLeptos = mode === "leptos", traceSvelteKit = mode === "sveltekit";
   const traceNuxt = mode === "nuxt", traceLivewire = mode === "livewire";
@@ -284,7 +286,7 @@ export function installResourceObserver(mode = false) {
     return result;
   };
   let astroAnnouncements, nextAstroAnnouncement = 0;
-  Object.defineProperty(globalThis, "__fullstackBrowserAudit", { value: {
+  const audit = {
     astroRoute() {
       const announcer = doc.querySelector(".astro-route-announcer[aria-live=assertive]"), root = documentElement.call(doc);
       if (!announcer || !root) return { realm, announcement: null, settled: false };
@@ -324,8 +326,25 @@ export function installResourceObserver(mode = false) {
       }
       return { before, after: root.outerHTML, dispatched, owned: counts(scope), windowEvents };
     },
+    probeSubmit(scope, root, form) {
+      const requireDetached = () => {
+        const forms = apply(select, root, [".marketplace__alert form"]);
+        if (roots.get(scope)?.deref() !== root || apply(isConnected, root, []) || forms.length !== 1
+          || forms[0] !== form || apply(isConnected, form, []))
+          throw new Error("Retired Livewire form is not the exact detached element");
+      };
+      requireDetached();
+      const probe = audit.probe(scope);
+      requireDetached();
+      const event = new NativeSubmit("submit", { bubbles: true, cancelable: true });
+      apply(prevent, event, []);
+      apply(dispatch, form, [event]);
+      return { probe, submitted: root.outerHTML };
+    },
     root(scope) { return roots.get(scope)?.deref() ?? null; },
-  }, configurable: false, writable: false });
+  };
+  Object.defineProperty(globalThis, "__fullstackBrowserAudit", { value: traceLivewire ? Object.freeze(audit) : audit,
+    configurable: false, writable: false });
 }
 
 export const leptosResourceObserverSource = `(${installResourceObserver.toString().replaceAll("\r\n", "\n")})("leptos");`;
@@ -397,8 +416,9 @@ export const hotwireResourceObserverSource = `(${installHotwireResourceObserver.
 
 export async function observeRetiredLivewireSubmit(page, dispatch) {
   const session = await page.context().newCDPSession(page);
-  let stopped, deadline;
-  session.on("Debugger.paused", () => {
+  let stopped, deadline, submitHit = false;
+  session.on("Debugger.paused", (event) => {
+    submitHit ||= event.reason === "EventListener" && event.data?.eventName === "listener:submit";
     // Chromium stops before a callback, including one behind a closed slot.
     // Abort this dispatch before the retained handler runs or removes itself.
     stopped ??= boundedSend(session, "Debugger.resume", { terminateOnResume: true }).then(() => true, () => false);
@@ -415,8 +435,9 @@ export async function observeRetiredLivewireSubmit(page, dispatch) {
       if (!stopped) throw error;
     }
     if (stopped) {
-      if (!await stopped) throw new Error("Could not stop a retained Livewire submit handler");
-      throw new Error("Retired Livewire probe reached a submit handler");
+      if (!await stopped) throw new Error("Could not stop the paused Livewire submit probe");
+      throw new Error(submitHit ? "Retired Livewire probe reached a submit handler"
+        : "Retired Livewire submit probe stopped at an unrelated debugger pause");
     }
     return result;
   } finally {
