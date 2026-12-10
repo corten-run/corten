@@ -63,7 +63,12 @@ pull requests merged since the row before it, or since the release when the draf
 opens nothing.
 
 A row's figures are read from the run's directory, each part's `results` as the kit leaves
-them. Whoever makes the run keeps that directory under the tag `evidence/trend-<the run's date>`.
+them. The tag `evidence/trend-<the run's date>` keeps the reports, per-placement summaries,
+plan, row, answer-check results and run logs. Raw captures and per-turn logs go in an archive
+outside Git, in a store the maintainer chooses (currently [corten-evidence](https://github.com/corten-run/corten-evidence)).
+The tag's README records the archive's download location and SHA-256, as
+[Benchmark results](../../../CONTRIBUTING.md#benchmark-results) requires. The tags for
+2026-11-26 and 2026-12-03 predate this archive arrangement.
 
 | run | base | head | workloads: lower bound to bound, `main` against the release | reading |
 | --- | --- | --- | --- | --- |
