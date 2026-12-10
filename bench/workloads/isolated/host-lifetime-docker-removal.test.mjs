@@ -16,7 +16,7 @@ import { removeOwnedLiveContainer } from "../../live/parity.mjs";
 import { definition } from "../registry.mjs";
 import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, composeHostProof, inspectBrowserParticipants,
   lockBrowserDocker, reopenBrowserDockerGate } from "./host-lifetime.mjs";
-import { supervise, waitForBrowserTeardownSample } from "./process.mjs";
+import { browserMonotonicMs, supervise, waitForBrowserTeardownSample } from "./process.mjs";
 import { fixture, stat } from "./test-fixtures/host-lifetime-observer.mjs";
 
 const linux = { skip: process.platform !== "linux" };
@@ -461,8 +461,13 @@ test("r212: slow exact stopped-container removal keeps the census running and co
   };
   process.connected = true;
   t.after(() => { delete process.connected; delete process.send; });
-  process.send = ({ type, id, task, container }) => {
+  process.send = ({ type, id, task, container, stop }) => {
     assert.equal(type, "browser-teardown-slot");
+    if (stop) {
+      assert.equal(running, true);
+      process.emit("message", { type: "browser-teardown-slot-ack", id, ok: true, deadline: browserMonotonicMs() + 500 });
+      return;
+    }
     assert.equal(running, false);
     const unregister = waitForBrowserTeardownSample(gate.identity, { task, container },
       () => process.emit("message", { type: "browser-teardown-slot-ack", id, ok: true }));
@@ -476,7 +481,7 @@ test("r212: slow exact stopped-container removal keeps the census running and co
     }
     if (args[0] === "stop") {
       assert.deepEqual(args, ["stop", "--time", "0", id]);
-      assert.equal(probe(gate), 0);
+      assert.equal(probe(gate, "-s"), 75, "a PID/cgroup sample cannot overlap the stop");
       running = false;
       return [""];
     }
@@ -517,6 +522,62 @@ test("a clean stopped-container observation never grants another task's removal"
   assert.equal(f.samples().at(-1).docker.participants[0].container.id, id);
   assert.equal(granted, false);
   assert.equal((await f.finish()).status, "verified");
+});
+
+test("changed state after removal admission aborts isolation before another create", linux, async (t) => {
+  const { gate } = anchor(t), owned = new OwnedDocker(removalTask, null, true, gate);
+  const calls = [];
+  owned.containers.add(id);
+  let admitted = false;
+  process.connected = true;
+  process.send = ({ id, stop }) => {
+    assert.equal(stop, false);
+    admitted = true;
+    process.emit("message", { type: "browser-teardown-slot-ack", id, ok: true });
+  };
+  t.after(() => { delete process.connected; delete process.send; });
+  fakeDocker(t, (args) => {
+    calls.push(args);
+    assert.deepEqual(args, ["inspect", id]);
+    return [JSON.stringify([{ ...removalInfo, RestartCount: admitted ? 1 : 0 }])];
+  });
+  await assert.rejects(owned.remove(id), (error) => error.constructor.name === "BrowserIsolationError"
+    && error.message === "Browser Docker stopped-container identity unconfirmed");
+  await assert.rejects(owned.start("next-case", [], removalInfo.Image), /teardown not acknowledged/);
+  assert.deepEqual(await owned.cleanup(undefined, true), ["Browser Docker teardown not acknowledged"]);
+  assert.equal(owned.containers.has(id), true);
+  assert.deepEqual(calls, Array.from({ length: 3 }, () => ["inspect", id]));
+});
+
+for (const op of ["stop", "rm"]) test(`a late successful Docker ${op} acknowledgement is not recorded or retried`, linux, async (t) => {
+  const { gate } = anchor(t), owned = new OwnedDocker(removalTask, null, true, gate), calls = [], records = [];
+  owned.containers.add(id);
+  owned.record = (event) => records.push(event);
+  const clock = process.hrtime.bigint;
+  let late = false;
+  t.mock.method(process.hrtime, "bigint", () => clock() + (late ? 31000000000n : 0n));
+  process.connected = true;
+  process.send = ({ id, stop }) => process.emit("message", { type: "browser-teardown-slot-ack", id, ok: true,
+    ...(stop && { deadline: browserMonotonicMs() + 500 }) });
+  t.after(() => { delete process.connected; delete process.send; });
+  const { promise: entered, resolve: enter } = Promise.withResolvers();
+  fakeDocker(t, (args, child) => {
+    calls.push(args[0]);
+    if (args[0] === "inspect") return [JSON.stringify([{ ...removalInfo, State: op === "stop"
+      ? { ...removalInfo.State, Status: "running", Running: true, Pid: 5000 } : removalInfo.State }])];
+    assert.equal(args[0], op);
+    enter(child);
+  });
+  const rejected = assert.rejects(owned.remove(id), /teardown not acknowledged/);
+  const child = await entered;
+  late = true;
+  child.stdout.end(); child.stderr.end(); child.emit("close", 0, null);
+  await rejected;
+  assert.deepEqual(records, []);
+  assert.equal(owned.containers.has(id), true);
+  await assert.rejects(owned.remove(id, true), /teardown not acknowledged/);
+  assert.deepEqual(calls, op === "stop" ? ["inspect", "stop"] : ["inspect", "inspect", "inspect", "rm"]);
+  assert.equal(probe(gate), 0);
 });
 
 test("the Browser census fences exact removal across list and inspect; terminal census keeps its own anchor", linux, async (t) => {

@@ -12,13 +12,14 @@ import { deploymentSha256 } from "../deployments.mjs";
 import { ExecutableHelperUnsettled, executableIdentity, executableProofFailure, executableProofFailureMessage, executableReference, hashExecutableDescriptor, participantExecutables } from "./participant-executables.mjs";
 import { browserContainers } from "../../fullstack-browser/contract.mjs";
 import { commandCpuSet as boundCommandCpuSet, cpuRanges, cpuSetWithin, liveApplication, liveGroup, nativeControlPartition } from "./native-roles.mjs";
-import { browserSealRefusal, publishBrowserTeardownSample, validBrowserSeal } from "./process.mjs";
+import { browserMonotonicMs, browserSealRefusal, publishBrowserTeardownSample, validBrowserSeal } from "./process.mjs";
 
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const serial = (v) => `${JSON.stringify(v)}\n`;
 const fields = ["cgroup.procs", "cgroup.events", "cpu.stat", "cpu.max", "cpuset.cpus.effective", "memory.current", "memory.peak", "memory.max", "memory.events"];
 const root = "/sys/fs/cgroup";
 const sampleIntervalMs = 100, maximumSampleGapMs = 1000;
+const browserTeardownReserveMs = 200, browserTeardownMarginMs = 50;
 const browserStorageYieldMs = 50;
 const browserDockerCaptureReserveMs = 50;
 const observationOperations = new WeakMap();
@@ -992,8 +993,10 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
   }
   function sample(timing, terminalGateDeadline) {
     const previous = lastSampleAt;
-    let scope;
-    const capture = browserSeal ? () => collectSample(timing, terminalGateDeadline, (processes) => { scope = processes; })
+    let scope, captureStarted;
+    const capture = browserSeal ? () => collectSample(timing, terminalGateDeadline, (processes, started) => {
+      scope = processes; captureStarted = started;
+    })
       : timing !== undefined || terminalGateDeadline !== undefined ? () => collectSample(timing, terminalGateDeadline) : collectSample;
     const observed = pending ? pending.transaction(capture) : capture();
     // Admission and capture commit precede notification: startup cancellation
@@ -1008,11 +1011,18 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
       sealSamples.emit("sample", discontinuity || !!observed.docker.gaps.length);
       if (!closed && !observerError && !faultNotified && !discontinuity && !observed.docker.gaps.length) {
         if (retiring && !observed.docker.inventory.includes(retiring.stopped.id)) retiring = undefined;
-        publishBrowserTeardownSample(captureGate.identity, ({ task, container }) => {
+        publishBrowserTeardownSample(captureGate.identity, ({ task, container, stop }) => {
           if (retiring) return false;
-          const target = observed.docker.participants.find((p) => p.container.id === container && p.kernel === null
-            && dockerExecutableOwners.get(p.container) === task && browserRemovalStopped(p.container));
+          const target = observed.docker.participants.find((p) => p.container.id === container
+            && dockerExecutableOwners.get(p.container) === task);
           if (!target) return false;
+          if (stop) {
+            const grantedFrom = browserMonotonicMs(), now = performance.now();
+            const reserve = Math.max(browserTeardownReserveMs, now - captureStarted + browserTeardownMarginMs);
+            const remaining = Math.floor(captureStarted + maximumSampleGapMs - reserve - now);
+            return remaining >= sampleIntervalMs && grantedFrom + remaining;
+          }
+          if (target.kernel !== null || !browserRemovalStopped(target.container)) return false;
           retiring = { task, stopped: target.container };
           return true;
         });
@@ -1045,6 +1055,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
       const reserve = terminalGateDeadline === undefined && !(browser && timing !== undefined);
       return lockBrowserDocker(captureGate, false, gateDeadline, reserve ? browserDockerCaptureReserveMs + browserStorageYieldMs : 0);
     });
+    const captureStarted = recordScope && performance.now();
     try {
       observed = snapshot(path, executables, pending, lastSampleAt, timing, previousCensusProcesses, inline, gateDeadline);
       observedMono = captureGate ? performance.now() : undefined;
@@ -1084,7 +1095,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
     admitInlineLookups();
     if (executableCensus || inline) previousCensusProcesses = processes;
     samples++; lastSampleAt = observed.at; lastSampleMono = observedMono;
-    recordScope?.(processes);
+    recordScope?.(processes, captureStarted);
     return observed;
   }
   // The fresh bootstrap still waits for IPC outside this empty command scope.
@@ -1461,9 +1472,17 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       assert.equal(p.terminal.state.ExitCode, 0);
       for (const key of ["Paused", "Restarting", "OOMKilled", "Dead"]) assert.equal(p.terminal.state[key], false);
       for (const key of ["StartedAt", "FinishedAt"]) assert.match(p.terminal.state[key], /^0001-01-01T00:00:00(?:\.0+)?Z$/);
-      for (const r of samples.flatMap((s) => s.docker?.participants.filter((r) => r.container.id === p.id) ?? [])) {
+      let previousStatus, removalSeen = false;
+      for (const sample of samples) {
+        const r = sample.docker?.participants.find((r) => r.container.id === p.id);
+        if (!r) { previousStatus = undefined; continue; }
         assert.equal(r.kernel, null); assert.equal(r.container.imageId, p.imageId); assert.equal(r.container.restartCount, 0);
-        assert.ok(["created", "removing"].includes(r.container.state.Status));
+        const { Status: status } = r.container.state;
+        if (status === "removing") {
+          if (previousStatus !== "created" && previousStatus !== "removing") return false;
+          removalSeen = true;
+        } else if (status !== "created" || removalSeen) return false;
+        previousStatus = status;
         assert.equal(r.container.state.Running, false); assert.equal(r.container.state.Pid, 0);
         assert.equal(r.container.state.ExitCode, 0);
         for (const key of ["Paused", "Restarting", "OOMKilled", "Dead"]) assert.equal(r.container.state[key], false);

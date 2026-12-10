@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { browserDockerGateEnv, browserSealRefusal, browserSealUnsettled, browserTeardownRefusal, limits,
+import { browserDockerGateEnv, browserMonotonicMs, browserSealRefusal, browserSealUnsettled, browserTeardownRefusal, limits,
   publishBrowserTeardownSample, requestBrowserExecutableSeal, requestBrowserTeardownSlot, startupOutcome, supervise } from "./process.mjs";
 import { fakeChild } from "./test-fixtures/process.mjs";
 
@@ -27,8 +27,8 @@ test("the Browser supervisor relays one stopped-container observation for the bo
     log() {}, signal: abort.signal, onBrowserExecutableSeal() {} });
   try {
     await ready.promise;
-    const container = sealContainers[0], target = { task: sealTask, container };
-    const request = (id, exact = container) => child.emit("message", { type: "browser-teardown-slot", id, task: sealTask, container: exact });
+    const container = sealContainers[0], target = { task: sealTask, container, stop: false };
+    const request = (id, exact = container, stop = false) => child.emit("message", { type: "browser-teardown-slot", id, task: sealTask, container: exact, stop });
     const admit = (seen) => { assert.deepEqual(seen, target); return true; };
     publishBrowserTeardownSample(gate, admit);
     request(0, "a-short-id");
@@ -39,10 +39,14 @@ test("the Browser supervisor relays one stopped-container observation for the bo
     assert.deepEqual(acks, []);
     publishBrowserTeardownSample(gate, admit);
     publishBrowserTeardownSample(gate, admit);
+    request(4, container, true);
+    const deadline = browserMonotonicMs() + 500;
+    publishBrowserTeardownSample(gate, (seen) => { assert.deepEqual(seen, { ...target, stop: true }); return deadline; });
     request(2); abort.abort();
     publishBrowserTeardownSample(gate, admit);
     request(3);
-    assert.deepEqual(acks, [{ type: "browser-teardown-slot-ack", id: 1, ok: true }, { type: "browser-teardown-slot-ack", id: 3 }]);
+    assert.deepEqual(acks, [{ type: "browser-teardown-slot-ack", id: 1, ok: true },
+      { type: "browser-teardown-slot-ack", id: 4, ok: true, deadline }, { type: "browser-teardown-slot-ack", id: 3 }]);
   } finally { child.close(0); await running; }
 });
 
@@ -54,7 +58,7 @@ test("the Browser runner rejects a refusal and ignores unrelated replies", async
     channel.emit("message", { type: "browser-teardown-slot-ack", id: id + 1, ok: true });
     channel.emit("message", { type: "browser-teardown-slot-ack", id });
   };
-  await assert.rejects(requestBrowserTeardownSlot(sealTask, sealContainers[0], channel), { message: browserTeardownRefusal });
+  await assert.rejects(requestBrowserTeardownSlot(sealTask, sealContainers[0], { channel }), { message: browserTeardownRefusal });
   assert.equal(channel.listenerCount("message"), 0);
 });
 

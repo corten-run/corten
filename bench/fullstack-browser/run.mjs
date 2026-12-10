@@ -22,7 +22,7 @@ import { ExecutionLedger, participantSnapshot, participantLimitsMatch, collectDo
 import { readRegular } from "../workloads/isolated/evidence.mjs";
 import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, browserRemovalStopped, containerState, lockBrowserDocker,
   requireBrowserCommandCpuSet, requireBrowserContainerCpuSet } from "../workloads/isolated/host-lifetime.mjs";
-import { browserSealRefusal, requestBrowserExecutableSeal,
+import { browserMonotonicMs, browserSealRefusal, requestBrowserExecutableSeal,
   requestBrowserTeardownSlot } from "../workloads/isolated/process.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -129,6 +129,7 @@ export class OwnedDocker {
     return name;
   }
   async create(name, args, image, commandArgs = [], meta = { role: "upstream", app: null, case: null }) {
+    if (this.#retainedTeardownId) throw new BrowserIsolationError(browserTeardownUnsettled);
     // Register the ID before start. A failed start is still cleaned up; a name
     // collision never registers someone else's container for removal.
     const id = await this.acknowledged("create", { ...meta, id: null }, ["create", "--pull=never", "--name", name, ...this.labels, ...args, image, ...commandArgs]);
@@ -154,10 +155,10 @@ export class OwnedDocker {
     if (this.#retainedTeardownId) throw new BrowserIsolationError(browserTeardownUnsettled);
     let info, observationError, removed;
     try { info = await inspect(id); } catch (error) { observationError = error; }
-    if (info) {
+    const checkOwner = (info) => {
       assert.equal(info.Id, id);
       assert.equal(info.Config.Labels["agent.task"], this.task); assert.equal(info.Config.Labels["agent.owner"], "codex");
-    }
+    };
     const unsettled = (cause) => {
       this.#retainedTeardownId = id;
       return new BrowserIsolationError(browserTeardownUnsettled, { cause });
@@ -168,37 +169,65 @@ export class OwnedDocker {
       this.#terminalRecorded.add(id);
     };
     if (this.browserDockerGate && !unpaced) {
-      if (!info) throw new BrowserIsolationError("Browser Docker container unavailable before stop", { cause: observationError });
-      const before = containerState(info);
+      const prove = async (check) => {
+        try { return await check(); }
+        catch (cause) {
+          this.#retainedTeardownId = id;
+          throw new BrowserIsolationError("Browser Docker stopped-container identity unconfirmed", { cause });
+        }
+      };
+      const before = await prove(() => {
+        if (!info) throw observationError;
+        checkOwner(info);
+        return containerState(info);
+      });
       const owned = (next) => {
+        checkOwner(next);
         const saved = containerState(next);
-        assert.deepEqual([saved.id, saved.imageId, saved.restartCount, saved.state.StartedAt],
-          [before.id, before.imageId, before.restartCount, before.state.StartedAt]);
-        assert.equal(next.Config.Labels["agent.task"], this.task);
-        assert.equal(next.Config.Labels["agent.owner"], "codex");
+        assert.deepEqual([saved.imageId, saved.restartCount, saved.state.StartedAt],
+          [before.imageId, before.restartCount, before.state.StartedAt]);
         assert.ok(browserRemovalStopped(saved), "Browser Docker container not stopped");
         return saved;
       };
-      const acknowledgedTeardown = async (args) => {
-        const timeout = 30000;
-        let timer;
+      const acknowledgedTeardown = async (args, deadline = browserMonotonicMs() + 30000, unlock) => {
+        let timer, closing;
         try {
-          const result = await Promise.race([commandResult("docker", args, { timeout }),
+          const timeout = deadline - browserMonotonicMs();
+          if (timeout < 1) throw unsettled();
+          closing = commandResult("docker", args, { timeout }).finally(() => unlock?.());
+          const ack = await Promise.race([closing,
             new Promise((_, reject) => { timer = setTimeout(() => reject(unsettled()), timeout); })]);
-          if (result.timedOut || result.spawnError || result.signal || result.code !== 0) throw unsettled();
-          return result;
-        } finally { clearTimeout(timer); }
+          if (browserMonotonicMs() >= deadline || ack.timedOut || ack.spawnError || ack.signal || ack.code !== 0) throw unsettled();
+          return ack;
+        } finally {
+          clearTimeout(timer);
+          if (!closing) unlock?.();
+        }
       };
-      if (info.State.Running) await acknowledgedTeardown(["stop", "--time", "0", id]);
+      const slot = async (options) => {
+        try { return await requestBrowserTeardownSlot(this.task, id, options); }
+        catch (error) { throw new BrowserIsolationError(error.message, { cause: error }); }
+      };
+      if (info.State.Running) {
+        const deadline = await slot({ stop: true });
+        let unlock;
+        try { unlock = lockBrowserDocker(this.browserDockerGate, true, performance.now() + (deadline - browserMonotonicMs())); }
+        catch (error) { throw new BrowserIsolationError(error.message, { cause: error }); }
+        // The stop changes PID and cgroup membership; fence it within the
+        // fresh sample's existing short mutation window.
+        await acknowledgedTeardown(["stop", "--time", "0", id], deadline, unlock);
+      }
       let stopped;
-      await recordTerminal((next) => { stopped = owned(next); });
-      stopped ??= owned(await inspect(id));
-      try { await requestBrowserTeardownSlot(this.task, id); }
-      catch (error) { throw new BrowserIsolationError(error.message, { cause: error }); }
-      assert.deepEqual(owned(await inspect(id)), stopped);
+      await prove(async () => {
+        await recordTerminal((next) => { stopped = owned(next); });
+        stopped ??= owned(await inspect(id));
+      });
+      await slot();
+      await prove(async () => assert.deepEqual(owned(await inspect(id)), stopped));
       // No force and no sampler lock: Docker itself must refuse a live target.
       removed = await acknowledgedTeardown(["rm", "-v", id]);
     } else {
+      if (info) checkOwner(info);
       // Already-failed invocation or standalone cleanup. The live observer
       // still fences forced removal, and a missing terminal receipt fails replay.
       const unlock = this.browserDockerGate && lockBrowserDocker(this.browserDockerGate, true);

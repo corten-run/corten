@@ -275,7 +275,7 @@ Docker census and the start of the next; a gap over one second still fails.
 
 In the bound Linux Browser invocation, the observer takes the shared `flock`
 before its cgroup census and sample timestamp, and holds it through the Docker
-census. This fences forced cleanup of already-failed runs. A periodic Browser sample can wait for the gate until its
+census. This fences a live stop and forced cleanup of already-failed runs. A periodic Browser sample can wait for the gate until its
 original one-second deadline, but its full census and pre-enqueue check must
 still pass within that same deadline. Ordinary startup and final captures, and
 Live and Recoverable Live intervals, keep their 50 ms capture and 50 ms storage
@@ -285,18 +285,21 @@ deadline, finish gets one fresh gate budget of at most one second to record drai
 Finish records faults without requesting another command stop. The original sample
 times and first fault remain; there is no clean terminal clock or qualification.
 For ordinary Browser teardown, the runner stops the exact owned container if
-it is running, records its terminal state, and waits at most two seconds for
+it is running, within the existing short mutation slot from a clean sample.
+It records the terminal state and waits at most two seconds for
 a clean sample to independently see that same task and full ID stopped. It
 then rechecks the exact state and invokes `docker rm -v <id>`, without force
-or the observer lock. Stop and removal each have their own 30-second cutoff.
+or the observer lock. Removal has its own 30-second cutoff; the stop must
+finish before the sample's mutation slot expires.
 The observer keeps sampling at its unchanged one-second continuity bound;
 it can accept the admitted stopped ID disappearing between list and inspect
 only if another complete list confirms its absence and no other change.
 Other inspection failures and any change to the admitted container beyond
 its removal status still fault the observer. Replay still needs the original
-container's acknowledged removal and all-inventory absence. A missing
+container's acknowledged removal and all-inventory absence, and a never-started
+container observed removing must first have been observed created. A missing
 observation refuses ordinary teardown. A stop or removal that is not
-acknowledged retains the original ID and refuses retry or further resource
+acknowledged, or a changed stopped identity, retains the original ID and refuses retry or further resource
 mutation; a late daemon effect does not qualify the run.
 Deadline faults use fixed codes for
 lock wait, list, inspect and post-capture (`deadline-lock-wait`, `deadline-list`,

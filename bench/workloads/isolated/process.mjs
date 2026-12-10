@@ -15,9 +15,10 @@ export const browserTeardownRefusal = "Browser Docker stopped-container observat
 
 export function publishBrowserTeardownSample(identity, admitted) {
   const waiter = teardownWaiters.get(identity);
-  if (waiter && admitted(waiter.target)) {
+  const grant = waiter && admitted(waiter.target);
+  if (grant) {
     teardownWaiters.delete(identity);
-    waiter.ready();
+    waiter.ready(grant);
   }
 }
 
@@ -28,22 +29,24 @@ export function waitForBrowserTeardownSample(identity, target, ready) {
   return () => { if (teardownWaiters.get(identity) === waiter) teardownWaiters.delete(identity); };
 }
 
-export function requestBrowserTeardownSlot(task, container, channel = process) {
+export function requestBrowserTeardownSlot(task, container, { stop = false, channel = process } = {}) {
   return new Promise((resolve, reject) => {
     const id = ++teardownSequence;
     const cutoff = browserMonotonicMs() + 2000;
     const refuse = () => finish();
     const timer = setTimeout(refuse, 2000);
-    function finish(ok) {
+    function finish(message) {
       clearTimeout(timer); channel.off("message", ack); channel.off("disconnect", refuse);
-      if (ok === true && browserMonotonicMs() < cutoff) resolve();
+      const now = browserMonotonicMs();
+      if (message?.ok === true && now < cutoff && (!stop || Number.isSafeInteger(message.deadline) && now < message.deadline))
+        resolve(message.deadline);
       else reject(new Error(browserTeardownRefusal));
     }
-    function ack(message) { if (message?.type === teardownAck && message.id === id) finish(message.ok); }
+    function ack(message) { if (message?.type === teardownAck && message.id === id) finish(message); }
     channel.on("message", ack); channel.once("disconnect", refuse);
     try {
       if (!channel.connected || !validBrowserSeal(task, [], [container])) return refuse();
-      channel.send({ type: teardownRequest, id, task, container }, (error) => { if (error) refuse(); });
+      channel.send({ type: teardownRequest, id, task, container, stop }, (error) => { if (error) refuse(); });
     } catch { refuse(); }
   });
 }
@@ -259,13 +262,13 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
       child.on("message", (message) => {
         if (message?.type === sealRequest) return browserSeal(message);
         if (message?.type === teardownRequest) {
-          const { id, task, container } = message, gate = env?.[browserDockerGateEnv];
+          const { id, task, container, stop } = message, gate = env?.[browserDockerGateEnv];
           if (started && !settled && !exited && onBrowserExecutableSeal && gate && Number.isSafeInteger(id)
-            && validBrowserSeal(task, [], [container])) {
+            && typeof stop === "boolean" && validBrowserSeal(task, [], [container])) {
             stopTeardownWait?.();
             if (cancelled || browserRuntimeElapsed()) send({ type: teardownAck, id });
-            else stopTeardownWait = waitForBrowserTeardownSample(gate, { task, container },
-              () => send({ type: teardownAck, id, ok: true }));
+            else stopTeardownWait = waitForBrowserTeardownSample(gate, { task, container, stop },
+              (grant) => send({ type: teardownAck, id, ok: true, ...(stop && { deadline: grant }) }));
           }
           return;
         }

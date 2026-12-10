@@ -773,6 +773,28 @@ test("a never-started artifact has no running OS claim, but cannot conceal actua
   assert.throws(() => inspectBrowserParticipants(f.native.hostSubject, f.observation), "baseline resources cannot be adopted");
 });
 
+test("a never-started artifact must have a created sample before it can be seen removing", (t) => {
+  const f = browserFixture(t), p = f.native.hostSubject.participants[0], samples = f.observation.samples;
+  const zero = "0001-01-01T00:00:00Z";
+  p.role = "artifact"; p.window = null;
+  Object.assign(p.terminal.state, { Status: "created", Running: false, Pid: 0, StartedAt: zero, FinishedAt: zero });
+  const original = samples[1].docker.participants[0];
+  const setState = (index, Status) => {
+    const sample = samples[index], record = structuredClone(original);
+    Object.assign(record, { kernel: null, startedAt: sample.at, endedAt: sample.at });
+    record.container.state = { ...p.terminal.state, Status };
+    sample.docker = { inventory: [p.id], participants: [record], gaps: [] };
+  };
+  setState(0, "created");
+  setState(1, "removing");
+  assert.equal(inspectBrowserParticipants(f.native.hostSubject, f.observation), true);
+  samples[0].docker = { inventory: [], participants: [], gaps: [] };
+  assert.equal(inspectBrowserParticipants(f.native.hostSubject, f.observation), false, "no prior stopped observation");
+  setState(0, "created");
+  setState(2, "created");
+  assert.equal(inspectBrowserParticipants(f.native.hostSubject, f.observation), false, "removing cannot return to created");
+});
+
 for (const [name, change, invalid] of [
   ["Docker namespace mismatch", (f, r) => { r.kernel.cgroup = "0::/unrelated\n"; }, true],
   ["Docker PID reuse", (f, r) => { r.kernel.stat = stat(301, "native"); }, true],
