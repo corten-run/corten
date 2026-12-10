@@ -1607,12 +1607,11 @@ mod tests {
         // scope is as large as it was before it kept that, and a request that reads the byte
         // reads no cache line it did not read.
         //
-        // Measured on x86_64-unknown-linux-gnu with rustc 1.99.1, in a debug and a release
-        // build: with the `types` feature, 336 bytes, as before the byte was kept, `own` at 328
-        // and the byte at 329; without it (an API's `Mount` keeps no OpenAPI document), 328
-        // bytes, `own` at 320 and the byte at 321.
-        // http 1.6.0 moves cold HeaderMap fields out of line. Its map is 48 bytes rather than
-        // 1.5.0's 96, and the scope is 48 bytes smaller with or without `types`.
+        // Measured on x86_64-unknown-linux-gnu with rustc 1.100.1 after the scope's header map
+        // became an ordered slice: with `types`, 256 bytes, `own` at 248 and the byte at 249;
+        // without `types` (an API's `Mount` keeps no OpenAPI document), 248 bytes, at 240 and 241.
+        // The scope holds no `http::HeaderMap` now (its lines are a boxed slice), so http 1.6's
+        // smaller map no longer changes its size.
         //
         // The layout is the compiler's, so the test can fail in two ways:
         // - a scope grew, or the byte left `own`'s word, after a change to `Scope`: that makes
@@ -1621,13 +1620,7 @@ mod tests {
         //   the byte; a scope that only shrank needs the measurement lowered and nothing else;
         // - another toolchain moved the layout with no such change. Measure both profiles again
         //   and move the measurement and the version above with it.
-        const MEASURED: usize = match (std::mem::size_of::<http::HeaderMap>(), cfg!(feature = "types")) {
-            (96, true) => 336,
-            (96, false) => 328,
-            (48, true) => 288,
-            (48, false) => 280,
-            _ => panic!("measure the scope with this HeaderMap layout"),
-        };
+        const MEASURED: usize = if cfg!(feature = "types") { 256 } else { 248 };
         let size = std::mem::size_of::<crate::app::Scope>();
         let (own, beside_a_tag) = crate::app::Scope::OWN_AND_BESIDE_A_TAG;
         eprintln!("scope: {size} bytes; own at {own}; beside_a_tag at {beside_a_tag}");

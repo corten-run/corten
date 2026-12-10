@@ -2724,7 +2724,9 @@ rules something out.
     (`Applied::ready`), where the stages look each up and insert it. That is a second path to
     the same lines, taken for what it saves a short answer (Stands on), and it is not a second
     list of them: a scope's lines are what the stages themselves give an empty answer, made
-    once when the router is built, and the pass leaves to the stages every answer they would
+    once when the router is built. The scope keeps them in an ordered slice, since the pass
+    copies every line, including repeats, without looking up a name. The answer's own header
+    map does not change. The pass leaves to the stages every answer they would
     treat differently (one with a header that is not its type, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:
@@ -3296,7 +3298,10 @@ rules something out.
     word). How the search is compiled decides more than the change does on a tagged
     page: at `dd17a6e8c`, which handed the stage the byte itself where `10bfc8a21` hands it by
     reference, `page-browser` counted 211,891, 55 more, the lookup of `Cache-Control` a call
-    there); value
+    there); measured (with compiled lines kept in an ordered slice, a scope is 256 bytes with
+    `types` and 248 without it. The tag byte still follows `own`, at offsets 249 and 241
+    respectively. One `a_scope_s_layout` test run per feature set, x86-64 Linux, rustc 1.100.1,
+    test profile); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
@@ -3366,7 +3371,8 @@ rules something out.
     it kept what its lines say, or to keep that where a request reads nothing else, which
     `a_scope_s_layout` fails on.
 
-    Last checked: 2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
+    Last checked: 2026-12-09, the scope layout with ordered lines at `a756eddc09`, all features
+    and no default features; 2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
     `e87ad02da`, instructions and allocations a request and idle memory by
     `bench/request-cost` (valgrind 3.24.0, rustc 1.100.0; no cycles), a scope's size and
     its fields' offsets on both, and the crate's tests against eleven ways of breaking it. Ten
@@ -11861,8 +11867,8 @@ rules something out.
     The list covers a head refusal at a read/limit boundary; stricter body and head framing
     (trailer line ends, simultaneous length and transfer coding, and chunk size lines); capped empty
     lines and overlong methods; hyper's cut refusal behind an unused upgrade or refused tunnel;
-    complete answers behind a half-close (the ninth class); and
-    narrowly proved answers after hyper closed. These are scoped departures under RFC 9110 and
+    complete answers behind a half-close (the ninth class); narrowly proved answers after
+    hyper closed; and removal of a misleading HTTP/1.0 `keep-alive` token. These are scoped departures under RFC 9110 and
     RFC 9112, not permission to accept a different request. Where a class uses captured input,
     it checks the bytes accepted by that transport's pipe, not what the server had already parsed
     or what only the other pipe took. The delayed 400 instead checks the planned stream. The
@@ -11870,8 +11876,36 @@ rules something out.
     replay; that is not a capture of what the original pipe accepted. The class predicates, exact
     replay requirements and feature-specific pins belong to the judge.
 
+    The HTTP/1.0 token difference is listed only on the final answer to a whole request that
+    both pipes accepted, or to a final fixed-length upload cut after its complete head. Both
+    connections must close before the probe, for a reason independent of the token: the request
+    does not permit persistence, the response says close, the body ends at EOF without a
+    length, or both test clients sent FIN after the pipes accepted all their planned bytes.
+    When the difference depends on FIN, the same writes without FIN must keep Corten's
+    connection open and retain the token, or leave the final cut upload waiting for its body.
+    This counterfactual rules out a late client shutdown being credited for an earlier close.
+    The FIN case cannot excuse leaving another buffered request unanswered. The judge refuses
+    opaque request Connection fields rather than treating their bytes as parsed request tokens.
+    The judge requires each answered request to have no transfer coding and at most one
+    decimal Content-Length, and accepts only removal of the
+    exact `keep-alive` tokens with their separators or empty field in a canonically spaced list.
+    The joined line cannot prove the boundaries of the app's original fields. Direct tests
+    check that untouched fields keep their spacing and that an opaque member cannot hide a
+    separate ASCII token. An opaque response field can veto reuse but cannot grant it.
+    A status, body, other header or closure difference remains unlisted.
+    The [earlier branch record](https://github.com/corten-run/corten/commit/5660c66f22256bf82dbececa3f876fb27dfd8763)
+    counted 248 of these differences in each 257,818-stream Linux release run, with no failures.
+    Those totals are evidence for that tree, not for the later response-header joining changes.
+    With the known-EOF rule, local Linux debug runs of the same seed and stream count, with
+    and without `compress`, each counted 253 such differences and no failures. The five
+    additional cases all end with a cut fixed-length upload. These are wire checks, not cost
+    measurements or substitutes for the hosted release builds.
+
     The [hosted checks](../CONTRIBUTING.md#checks) run the long gate at seed 20261124 for both
-    feature sets and at nine more seeds of 30,000 streams. A verdict applies to the exact
+    feature sets and at nine more seeds of 30,000 streams. The closing HTTP/1.0 class is
+    independently bounded to fewer than one generated stream in 200. Fixed cases still must
+    match the exact verdict and count pins; their deliberately concentrated coverage is not
+    a rate sample. A verdict applies to the exact
     tested tree, not to an untested merge or each constituent change. Follow the CONTRIBUTING
     rule for verified reuse. The audited Request Cost tooling scope requires both long gate
     steps and the release suite green on the exact base push; candidate Rust checks and Request

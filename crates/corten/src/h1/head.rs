@@ -484,6 +484,10 @@ pub(crate) fn has_token(value: &HeaderValue, token: &str) -> bool {
     value.to_str().is_ok_and(|list| list.split(',').any(|each| each.trim().eq_ignore_ascii_case(token)))
 }
 
+fn connection_tokens(value: &[u8]) -> impl Iterator<Item = &[u8]> + Clone {
+    value.split(|byte| *byte == b',').map(<[u8]>::trim_ascii)
+}
+
 /// How long an answer's body says it is before it is read, as hyper's `BodyLength`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Known {
@@ -562,13 +566,27 @@ fn http10_headers(
 ) -> Result<bool, Unsendable> {
     // Reuse requires a `keep-alive` token on the wire. As hyper does, we can add it to a
     // reply authored as HTTP/1.1; unlike hyper, rewriting HTTP/2 alone cannot keep the socket.
-    let mut keep_alive = asked.keep_alive;
-    let says = headers.get_all(header::CONNECTION).iter().any(|value| has_token(value, "keep-alive"));
-    if !says {
-        if version == Version::HTTP_11 && keep_alive {
-            headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
-        } else {
-            keep_alive = false;
+    // A body of unknown length without an explicit length ends at EOF. HEAD and bodyless
+    // statuses have a boundary without either a length or a close.
+    let mut keep_alive = asked.keep_alive
+        && !(body == Known::Unknown && can_chunk(status, asked) && !headers.contains_key(header::CONTENT_LENGTH));
+    if keep_alive {
+        let mut says = false;
+        'fields: for value in headers.get_all(header::CONNECTION) {
+            for token in connection_tokens(value.as_bytes()) {
+                if token.eq_ignore_ascii_case(b"close") {
+                    keep_alive = false;
+                    break 'fields;
+                }
+                // An opaque field can veto reuse, but cannot newly grant it.
+                says = says || token.eq_ignore_ascii_case(b"keep-alive") && value.to_str().is_ok();
+            }
+        }
+        if keep_alive && !says {
+            keep_alive = version == Version::HTTP_11;
+            if keep_alive {
+                headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+            }
         }
     }
     for value in headers.get_all(header::CONTENT_LENGTH) {
@@ -772,6 +790,22 @@ pub(crate) fn write(
                 continue;
             }
             header::CONNECTION => {
+                if !asked.http11 && !keep_alive {
+                    let tokens = connection_tokens(value.as_bytes());
+                    // Leave an unfiltered field's bytes alone, including its spacing.
+                    if tokens.clone().any(|token| token.eq_ignore_ascii_case(b"keep-alive")) {
+                        for token in tokens.filter(|token| !token.is_empty() && !token.eq_ignore_ascii_case(b"keep-alive")) {
+                            if joined.is_some() {
+                                out.extend_from_slice(b", ");
+                            } else {
+                                joined = Some(name);
+                                out.extend_from_slice(b"connection: ");
+                            }
+                            out.extend_from_slice(token);
+                        }
+                        continue;
+                    }
+                }
                 if !last && has_token(value, "close") {
                     last = true;
                 }

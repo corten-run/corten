@@ -89,7 +89,7 @@ serveProviderWorker({
       });
     });
     req.once("error", (error) => {
-      if (url.pathname === "/v2/account" && error.code === "ECONNRESET") lastReset = closed;
+      if ((url.pathname === "/v2/account" || url.pathname === "/v2/droplets/123") && error.code === "ECONNRESET") lastReset = closed;
     });
     if (mode === "unobserved-close" || mode === "reset-unobserved-close" || mode === "catalog-unobserved-close" && url.pathname === "/v2/sizes") {
       // Withhold the proof listener, not native closure: destruction alone must

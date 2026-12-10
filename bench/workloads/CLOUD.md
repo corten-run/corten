@@ -2839,7 +2839,25 @@ the matching proof's digest (or its absence), checked again under the operation
 lock; a proof that appears after preview requires a new approval. A missing, partial,
 or mismatched proof, or a host that is already absent, keeps absence-only
 recovery. Uncertain dispatch never writes the withdrawal proof.
-This mode does not pack, download or start a job. Other replay budgets are unchanged.
+This mode normally does not pack, download or start a job. Its only first-download
+exception is the staged, monitored JSON API r207 measured at
+`82de81f1adf547935ee591205ea4530386e55ea9`. The same preview names
+`firstDownload: true` instead of a saved archive and extraction. It requires
+the pinned launch key, a closed terminal monitor and acknowledged bootstrap,
+no pending control request, no previous collection transfer, and no local
+archive, extraction, unexplained transfer artifact or retirement intent.
+The successor must match the measured generator and collection protocol
+sources. The regenerated job, packer and unit must also match the retained
+launch files and their acknowledged upload hashes. Under the existing child
+lock, collection observes the exact host and inactive terminal unit and uses
+the ordinary archive hash and download checks before measured-source replay.
+If the archive does not already exist, the pack command runs only the bytes
+matching the approved packer digest. Before dispatching that SSH, the controller
+rechecks the operation lock, saved pending request, and approved terminal seal.
+Nothing is accepted in place of that download, and a successful sealed replay
+and fresh idle proof are still required before DELETE. A partial download is
+preserved and does not authorize another first-download approval. No job is
+started. Other replay budgets are unchanged.
 The verified Mixed Production r173 reservation has one pinned, unacknowledged
 read-only final archive hash in its local ledger. Only that reservation's exact
 request may remain pending during explicit measured collection or absence
@@ -3042,7 +3060,8 @@ This follows [Node's documented diagnostic controls](https://nodejs.org/docs/lat
 The worker's fixed provider action grammar supports only account lookup, complete bounded
 droplet census, one exact-host create, matching create-action polling and one exact-ID delete.
 The HTTPS origin is fixed, certificate verification is explicit, redirects are
-never followed, and only the narrow account transport retry below is allowed. Census pagination
+never followed. Only the narrow transport retries for account and eligible exact-host reads below
+are allowed. Census pagination
 must remain on the fixed endpoint, contain unique IDs and match its stable total;
 an incomplete census cannot prove absence. Create waits only through bounded
 read-only polling of its exact droplet/action identity, never a repeated POST.
@@ -3095,7 +3114,7 @@ still checks account identity and capacity where it did before. Cancellation,
 expiry, reverse time, unknown resources and unresolved prior mutations fail closed.
 The account command keeps one clock record across all connections; once a
 sample goes backwards, a later sample cannot make that command valid again.
-HTTP statuses, other errors and other commands cannot authorize this retry.
+HTTP statuses and other errors cannot authorize this retry.
 Only a privately identified failed account read can produce the exact-key
 `cloud-provider-account-failed/v2` reply: `nonce`, `sequence`,
 `disposition: resources-closed`, and its closed `diagnostic`. Success and other
@@ -3118,10 +3137,14 @@ A failed exact `GET /v2/droplets/{id}` can also release the collect lock after
 an observed request or response failure closes all native provider resources
 and the owned worker exits cleanly within the original deadline. The parent
 binds the terminal reply to the pending exact GET, not to a create action or
-DELETE. The failed GET is neither proof of absence nor authority to delete.
-No provider call is retried here. A saved deletion intent stays in force and
-permits only absence confirmation on the next collect. An unconfirmed close,
-pending mutation, cancellation or deadline still retains custody.
+DELETE. Before the worker attempts any mutation, an exact GET eligible for that
+settlement can retake the same read using the account retry's pre-response error
+and native close proof, 100 ms pause and cancellation checkpoint. At most three
+requests use the same exact ID, credential and original command deadline. After
+a mutation attempt this remains settlement only, not a retry. A failed GET is
+neither proof of absence nor authority to delete. A saved deletion intent stays
+in force and permits only absence confirmation on the next collect. An unconfirmed
+close, pending mutation, cancellation or deadline still retains custody.
 
 In the grouped launch worker, the fixed placement catalog GETs use the same private closure evidence for
 `request-error`, `response-error` and `response-aborted`. The failure must occur

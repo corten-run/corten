@@ -1076,6 +1076,15 @@ pub(crate) fn base64_groups(bytes: &[u8]) -> impl Iterator<Item = [u8; 4]> + '_ 
     })
 }
 
+/// A scope replays these in order; it never looks up a name in them after startup.
+pub(crate) struct Lines(Box<[(HeaderName, HeaderValue)]>);
+
+impl From<&HeaderMap> for Lines {
+    fn from(headers: &HeaderMap) -> Self {
+        Self(headers.iter().map(|(name, value)| (name.clone(), value.clone())).collect())
+    }
+}
+
 /// A policy in use: its CSP split around the nonce, and the headers that do not change.
 pub(crate) struct Applied {
     policy: Policy,
@@ -1483,21 +1492,14 @@ impl Applied {
     /// does differently for who asked to an answer this takes. Returns whether it did; `res` is
     /// untouched when not.
     #[inline]
-    pub(crate) fn ready(
-        &self,
-        res: &mut Response,
-        lines: &HeaderMap,
-        nonce: Option<&NonceSlot>,
-        csp: &Csp,
-        caller: bool,
-    ) -> bool {
+    pub(crate) fn ready(&self, res: &mut Response, lines: &Lines, nonce: Option<&NonceSlot>, csp: &Csp, caller: bool) -> bool {
         // A page brings more than its type: it is told apart here, without a call.
         res.headers().len() <= 1 && self.give(res, lines, nonce, csp, caller)
     }
 
     /// [`Applied::ready`], for an answer with one header at most.
     #[inline(never)]
-    fn give(&self, res: &mut Response, lines: &HeaderMap, nonce: Option<&NonceSlot>, csp: &Csp, caller: bool) -> bool {
+    fn give(&self, res: &mut Response, lines: &Lines, nonce: Option<&NonceSlot>, csp: &Csp, caller: bool) -> bool {
         let kind = match res.headers().iter().next() {
             None => None,
             Some((name, kind)) if name == header::CONTENT_TYPE => Some(kind),
@@ -1521,8 +1523,8 @@ impl Applied {
         }
         let headers = res.headers_mut();
         // Room for them and one more (`Vary`), as `headers` reserves: the map grows at most once.
-        headers.reserve(lines.len() + 1);
-        for (name, value) in lines {
+        headers.reserve(lines.0.len() + 1);
+        for (name, value) in &lines.0 {
             headers.append(name, value.clone());
         }
         // One visitor's, for an app that relays it inline ([`crate::cache::Personal`]).

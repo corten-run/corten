@@ -250,9 +250,11 @@ names. A `204` is sent without a `Content-Length`.
 
 An HTTP/1.0 client receives HTTP/1.0 answers. Its connection closes by default; an exact
 `keep-alive` token in any `Connection` line opts in, unless any line says `close`. A reply
-with an unknown length ends at EOF, even if its `Connection` header says `keep-alive`. A
-fixed-length reply, `HEAD`, or a reply with no content can leave the connection open only if the
-reply also says `keep-alive` and does not say `close`. Corten adds the token to an app-authored
+whose body has no length ends at EOF. Corten's own connection omits the `keep-alive` token
+from any HTTP/1.0 reply it already knows will close, including the last reply when it has
+already read the end of the client's sending side. A fixed-length reply, `HEAD`, or a reply
+with no content can leave the connection open only if the reply also says `keep-alive` and
+does not say `close`. Corten adds the token to an app-authored
 HTTP/1.1 reply when the connection can still be kept; a reply authored with another version
 has to supply it. Before sending any of the head, Corten refuses a reply with a non-decimal
 `Content-Length`, and one that sends a length (it has content or answers `HEAD`) beside
@@ -1425,9 +1427,11 @@ larger block is one glibc's thread cache does not hold.
 
 The last stage used to give every answer each security header and its `Cache-Control` by a
 lookup and an insert. Each scope (the app, an area, an API) now keeps the lines those give an
-answer that brings none of them, made once when the router is built, and an answer with no
-header, or its `Content-Type` alone, is given them in one pass; any other answer (a page, an
-answer with a header of its own) has each inserted as before
+answer that brings none of them, made once when the router is built. The scope stores them in
+order, including repeated fields. An answer with no header, or its `Content-Type` alone, can
+be given those lines in one pass without looking up their names in the scope; any other answer
+(a page, an answer with a header of its own), and any answer the stages would treat
+differently (one whose request took a nonce, for example), has each inserted as before
 ([design Choice 28](../design.md#choice-fixed-stages)). Counted with
 `crates/corten/tests/router_cost.rs` the same way (the median of three runs each, which
 differed by at most 9; before at `c9666dc96` with the test as it is at the after commit,

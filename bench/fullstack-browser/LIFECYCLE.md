@@ -106,6 +106,12 @@ Both proofs reconcile discovery events with the initial and terminal inventories
 An unmatched target transition, changed target identity, destruction of the application page, or
 uncovered child activity through the seal refuses. Later harness teardown is outside that proof.
 
+If the hosted Home replacement smoke refuses with `uncovered-native-target-type`, its assertion
+prints up to eight distinct observations through the seal: inventory or event, phase, coarse
+target type and scheme, and the relationship that made it relevant. It prints no URLs, paths,
+target or context IDs, or unrecognized strings. These are diagnostic hints, not an exception to the
+proof or a copy of the journal.
+
 The realm association itself reads the actual observer realm using `uniqueContextId`, not
 a recyclable numeric context ID. A matched destruction/clear plus a different committed
 loader and default context is required. BFCache/swap-only evidence cannot pass. The final
