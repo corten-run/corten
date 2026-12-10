@@ -894,35 +894,21 @@ async fn serve_service<L, W, F, Io, E, D, S>(
     }
 }
 
-/// A standalone service cannot switch protocols, including through an unsolicited 101.
+/// Selects the standalone admission policy without changing the user's service.
 #[derive(Clone)]
 struct Standalone<S>(S);
-
-type ServiceResult = Result<Response, Infallible>;
 
 impl<S: HttpService> tower_service::Service<Request> for Standalone<S> {
     type Response = Response;
     type Error = Infallible;
-    type Future = futures_util::future::Map<S::Future, fn(ServiceResult) -> ServiceResult>;
+    type Future = S::Future;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Infallible>> {
         self.0.poll_ready(cx)
     }
 
     fn call(&mut self, req: Request) -> Self::Future {
-        use futures_util::FutureExt;
-        self.0.call(req).map(|result| {
-            result.map(|response| {
-                if response.status() != http::StatusCode::SWITCHING_PROTOCOLS {
-                    return response;
-                }
-                Response::builder()
-                    .status(http::StatusCode::NOT_IMPLEMENTED)
-                    .header(http::header::CONNECTION, "close")
-                    .body(crate::body::Body::empty())
-                    .expect("fixed status and header")
-            })
-        })
+        self.0.call(req)
     }
 }
 
@@ -943,6 +929,7 @@ impl<S> HttpService for S where
 /// Select the concrete connection service together with its readiness policy.
 pub(crate) trait TransportService: HttpService {
     const MAY_WAIT: bool;
+    type Held: crate::h1::PendingHead;
     type Connected: NativeService;
 
     fn connected(connection: Connection<Self>) -> Self::Connected;
@@ -950,6 +937,7 @@ pub(crate) trait TransportService: HttpService {
 
 impl TransportService for Router {
     const MAY_WAIT: bool = false;
+    type Held = ();
     type Connected = Connection<Self>;
 
     fn connected(connection: Connection<Self>) -> Self::Connected {
@@ -959,6 +947,7 @@ impl TransportService for Router {
 
 impl<S: HttpService> TransportService for Standalone<S> {
     const MAY_WAIT: bool = true;
+    type Held = crate::h1::HeldHead;
     type Connected = Connection<Self>;
 
     fn connected(connection: Connection<Self>) -> Self::Connected {
@@ -3258,6 +3247,7 @@ pub(crate) struct Informed<C, T> {
 
 impl<C: NativeService, T> crate::h1::Readiness<Self> for Informed<C, T> {
     const MAY_WAIT: bool = C::MAY_WAIT;
+    type Held = C::Held;
 
     fn watch(service: &Self) -> Option<&crate::watch::Watch> {
         C::watch(&service.connection)
@@ -3281,6 +3271,7 @@ impl<C: NativeService, T: Clone + Send + Sync + 'static> tower_service::Service<
 
 impl<S: TransportService> crate::h1::Readiness<Self> for Connection<S> {
     const MAY_WAIT: bool = S::MAY_WAIT;
+    type Held = S::Held;
 
     fn watch(service: &Self) -> Option<&crate::watch::Watch> {
         service.watch.as_deref()

@@ -715,9 +715,19 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     }
 
     /// Standalone admission holds one complete request, without asking the service for a permit yet.
+    /// Returns true if a transport refusal has already been written and the connection must close.
     #[inline(never)]
-    fn receive(&mut self) -> Result<Option<(Asked, http::Request<Body>)>, Refusal> {
-        self.parse_with(std::convert::identity)
+    fn receive(&mut self, held: &mut impl PendingHead) -> Result<bool, Refusal> {
+        if let Some((asked, req)) = self.parse_with(std::convert::identity)? {
+            if let Some(status) = crate::security::transport_refusal(&req) {
+                let mut headers = HeaderMap::new();
+                headers.insert(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE);
+                self.write_last(status, asked.http11, &mut headers);
+                return Ok(true);
+            }
+            held.put(asked, req);
+        }
+        Ok(false)
     }
 
     #[inline(always)]
@@ -2129,7 +2139,45 @@ type Written = (Answered, Option<(Coding, bool)>);
 /// A service's readiness policy, chosen by type so App does not need the standby path.
 pub(crate) trait Readiness<S> {
     const MAY_WAIT: bool;
+    type Held: PendingHead;
     fn watch(service: &S) -> Option<&crate::watch::Watch>;
+}
+
+/// Only a standalone connection has room for a request held across a wait.
+pub(crate) trait PendingHead: Default + Send {
+    fn put(&mut self, asked: Asked, req: http::Request<Body>);
+    fn occupied(&mut self) -> bool;
+    fn take(&mut self) -> Option<(Asked, http::Request<Body>)>;
+}
+
+impl PendingHead for () {
+    fn put(&mut self, _: Asked, _: http::Request<Body>) {
+        unreachable!("an always-ready service never holds a head");
+    }
+
+    fn occupied(&mut self) -> bool {
+        false
+    }
+
+    fn take(&mut self) -> Option<(Asked, http::Request<Body>)> {
+        None
+    }
+}
+
+pub(crate) type HeldHead = Option<(Asked, http::Request<Body>)>;
+
+impl PendingHead for HeldHead {
+    fn put(&mut self, asked: Asked, req: http::Request<Body>) {
+        *self = Some((asked, req));
+    }
+
+    fn occupied(&mut self) -> bool {
+        self.is_some()
+    }
+
+    fn take(&mut self) -> Self {
+        Option::take(self)
+    }
 }
 
 /// A validated standalone head is waiting for admission. Completed replies can go out, and
@@ -2181,6 +2229,7 @@ where
     struct Immediate;
     impl<S> Readiness<S> for Immediate {
         const MAY_WAIT: bool = false;
+        type Held = ();
 
         fn watch(_: &S) -> Option<&crate::watch::Watch> {
             None
@@ -2284,35 +2333,26 @@ where
                 if !R::MAY_WAIT && poll_fn(|cx| service.poll_ready(cx)).await.is_err() {
                     return None;
                 }
+                let mut held = R::Held::default();
                 let (asked, answering) = loop {
-                    let parsed = if R::MAY_WAIT {
-                        match conn.receive() {
-                            Ok(Some((asked, req))) => {
-                                if let Some(status) = crate::security::transport_refusal(&req) {
-                                    drop(req);
-                                    conn.write_last(status, asked.http11, &mut HeaderMap::new());
-                                    break 'closed conn.close().await;
-                                }
-                                if !poll_fn(|cx| poll_admission::<_, _, R>(&mut conn, &mut service, closing, cx)).await? {
-                                    drop(req);
-                                    break 'closed if conn.deliver().await { conn.close().await } else { DrainLeft::NONE };
-                                }
-                                Ok(Some((asked, service.call(req))))
-                            }
-                            Ok(None) => Ok(None),
-                            Err(refusal) => Err(refusal),
+                    if R::MAY_WAIT {
+                        match conn.receive(&mut held) {
+                            Ok(true) => break 'closed conn.close().await,
+                            Ok(false) => {}
+                            Err(refusal) => break 'closed conn.refuse(refusal).await,
                         }
                     } else {
-                        conn.parse(&mut service)
-                    };
-                    match parsed {
-                        Ok(Some(started)) => break started,
-                        Ok(None) => {}
-                        Err(refusal) => {
-                            break 'closed conn.refuse(refusal).await;
+                        match conn.parse(&mut service) {
+                            Ok(Some(started)) => break started,
+                            Ok(None) => {}
+                            Err(refusal) => break 'closed conn.refuse(refusal).await,
                         }
                     }
                     let ended = poll_fn(|cx| {
+                        if R::MAY_WAIT && held.occupied() {
+                            return poll_admission::<_, _, R>(&mut conn, &mut service, closing, cx)
+                                .map(|admitted| admitted.map(|admitted| !admitted));
+                        }
                         let read = conn.poll_head(cx, closing, first);
                         conn.waited |= read.is_pending();
                         read.map(|read| match read {
@@ -2333,7 +2373,13 @@ where
                     // them and for its shutdown under the send timeout. If delivery waits, keep
                     // looking for a read error as for any other blocked delivery.
                     if ended {
+                        drop(held);
                         break 'closed if conn.deliver().await { conn.close().await } else { DrainLeft::NONE };
+                    }
+                    if R::MAY_WAIT {
+                        if let Some((asked, req)) = held.take() {
+                            break (asked, service.call(req));
+                        }
                     }
                 };
                 first = false;

@@ -47,6 +47,7 @@ async fn public_server_serves_a_plain_service() {
         client.write_all(bad).await.unwrap();
         let (head, _) = tokio::time::timeout(wait, read_answer(&mut client)).await.unwrap();
         assert!(head.starts_with("http/1.1 400 "), "malformed request reached the service: {head}");
+        assert!(head.contains("cache-control: private, no-store\r\n"), "{head}");
         assert_eq!(tokio::time::timeout(wait, client.read(&mut [0])).await.unwrap().unwrap(), 0);
     }
     stop.send(()).unwrap();

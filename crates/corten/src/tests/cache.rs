@@ -9433,6 +9433,18 @@ fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
             "the sign-in's 500s, sent through `carried` with `marks`, which says `unshared: true` above them",
         ),
         ("router.rs", "Status(StatusCode::NOT_FOUND)", 1, "the router's 404, which `Status` marks as it answers"),
+        (
+            "security.rs", "return Some(StatusCode::BAD_REQUEST);", 1,
+            "standalone head refusal: Conn::receive writes private, no-store without making a response",
+        ),
+        (
+            "security.rs", "map_or(StatusCode::NOT_IMPLEMENTED", 1,
+            "standalone CONNECT refusal: Conn::receive writes private, no-store without making a response",
+        ),
+        (
+            "security.rs", "then_some(StatusCode::NOT_IMPLEMENTED)", 1,
+            "standalone Upgrade refusal: Conn::receive writes private, no-store without making a response",
+        ),
         ("security/violations.rs", "StatusCode::UNSUPPORTED_MEDIA_TYPE,", 1, "a reason, which the extractor marks as it answers"),
         ("security/violations.rs", "let refused = |_| (StatusCode::BAD_REQUEST", 1, "a reason, which the extractor marks"),
         ("security/violations.rs", "_ => Err((StatusCode::BAD_REQUEST", 1, "a reason, which the extractor marks"),
