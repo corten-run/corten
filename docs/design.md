@@ -2755,8 +2755,11 @@ rules something out.
     submit key, or a body other than a plain whole buffered one. The ordinary deferred path still
     excludes a request that accepts a coding (with compression built in, one it negotiates; without
     it, any coding but identity at positive weight, a wildcard included).
-    A new wrapper around the native router must build it with deferral off so the wrapper gets a
-    complete header map; the check for a lost deferred policy runs only in debug and test builds.
+    A `PolicyIndex` is local to the `WirePolicies` table that issued it: the native connection
+    must write each deferred response with the same router dispatch that produced it, never
+    with another router's table. A new wrapper around the native router must build it with
+    deferral off so the wrapper gets a complete header map; the check for a lost deferred
+    policy runs only in debug and test builds.
     `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
     compiled lines and compares the native wire bytes with deferral on and off, masking only
     `Date`, including HTTP/1.0, pipelining, multiple scopes, header and cache overrides, HEAD,
@@ -3351,9 +3354,17 @@ rules something out.
     fell from 16,142 to 14,530 on `get-own` and from 18,206 to 16,590 on `post-own`. That
     implementation reboxed each deferred answer, adding one allocation and, on the HttpArena
     fixture's kept GET connection, 56 requested bytes per answer; the kit's idle live bytes
-    did not rise. The text policy change removes the reboxing and the policy's shared reference
-    count operations. Every nonempty plain outgoing whole body, pages included, now holds one
-    more word for the index: 32 to 40 bytes on x86-64, with the `Body` handle still two words);
+    did not rise); measured (the indexed text policy at `ea812cef87` against `e9f8cd962b`, native
+    `bench/request-cost`, release on x86-64 Linux with rustc 1.100.1, jemalloc and Callgrind 3.26.0.
+    Medians of three 1,000-request windows on a kept socket: `get` fell from 14,194 to 13,045 user
+    instructions a request, and `get-browser` from 20,990 to 18,291. In a separate 1,000-request
+    allocation window per case and build, `get` went from 14 to 13 calls a request and
+    `get-browser` stayed at 13. Cases that never defer rose by 14 to 55 instructions (`unstaged`
+    +14, `page` +52, page-scope `text` +54 and non-API `json` +55), with no added allocation
+    calls. The change removes the reboxing and the policy's shared reference count operations.
+    Disassembling `Body::from(String)` in those same release binaries shows the requested box
+    size rising from 32 to 40 bytes. Every nonempty plain outgoing whole body, pages included,
+    now holds that extra word for the index, with the `Body` handle still two words);
     measured (buffered compression reusing scope defaults, `bench/request-cost`,
     `65cfed591f` against `d000391f0d`, callgrind, median of three counts. Staged `get` went from
     15,942 to 15,609 instructions a request, 333 fewer; `post`, `post-absolute` and `json` also
@@ -3431,15 +3442,18 @@ rules something out.
     `a_scope_s_layout` fails on. Revisit deferring a private API answer's lines if the ordinary
     router and native writer disagree on their order or bytes, a later stage needs to read a
     deferred field not accounted for at compilation, or the saved work no longer justifies the
-    larger box on whole answers. Revisit the text shortcut if `compress::finish` would do more
-    than add `Vary` to an answer the shortcut takes. `Wire::of` compiles that decision from the
-    exact text type and the scope's `Cache-Control`, which compression would otherwise read.
-    Reopen the buffered compression shortcut if any step between `Applied::ready` and
-    `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
+    larger box on whole answers. Also revisit if `a_plain_outgoing_whole_body_box_is_five_words`
+    fails: it holds the 40-byte box and 16-byte handle on x86-64 Linux. Revisit the text shortcut
+    if `compress::finish` would do more than add `Vary` to an answer the shortcut takes.
+    `Wire::of` compiles that decision from the exact text type and the scope's `Cache-Control`,
+    which compression would otherwise read. Reopen the buffered compression shortcut if any
+    step between `Applied::ready` and `compress::finish` can add `Cache-Control: no-transform`,
+    `Content-Encoding` or `Content-Range`.
 
     Last checked: 2026-12-10, the indexed text and ordinary policies against the eager native
-    writer, including JSON and PNG with and without a coding offer, and the whole-body box layout
-    against the ordinary deferral at `e9f8cd962b`
+    writer, including a positive text-shortcut count and no shortcut for JSON or PNG, all with
+    and without a coding offer. The Request Cost counts and whole-body box layout at
+    `ea812cef87` against the ordinary deferral at `e9f8cd962b` are above
     ([#3067 Finish ordinary API text from its compiled scope policy](https://github.com/corten-run/corten/pull/3067));
     2026-12-09, deferred policy at `c9f167d73f` against the ordered scope lines at `a756eddc09`
     (the request-cost probe, HttpArena request shapes and wire comparison);

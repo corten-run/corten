@@ -2460,9 +2460,9 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
     }
 }
 
-// JSON can vary by encoding but PNG cannot. Neither can take the text shortcut,
-// even where taking it for short JSON would leave the same wire bytes.
-async fn native_non_text_policy(path: &str, offer: bool) {
+// Wire equality alone cannot show which writer ran: the text shortcut must take plain
+// text, but not PNG or JSON, even if taking it for short JSON leaves the same bytes.
+async fn native_api_policy(path: &str, offer: bool, expected_deferred: usize, expected_text: usize) {
     use crate::h1::DEFERRED;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -2497,28 +2497,36 @@ async fn native_non_text_policy(path: &str, offer: bool) {
         String::from_utf8_lossy(&direct),
         String::from_utf8_lossy(&eager)
     );
-    assert_eq!((text, eager_text), (0, 0), "{path}, coding offer {offer}: took the text shortcut");
-    assert_eq!((deferred, eager_deferred), (usize::from(!offer), 0), "{path}, coding offer {offer}: deferred answers");
+    assert_eq!((text, eager_text), (expected_text, 0), "{path}, coding offer {offer}: text shortcut answers");
+    assert_eq!((deferred, eager_deferred), (expected_deferred, 0), "{path}, coding offer {offer}: deferred answers");
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn native_api_short_text_takes_the_text_shortcut() {
+    for offer in [false, true] {
+        native_api_policy("/closed/text", offer, 1, 1).await;
+    }
 }
 
 #[tokio::test]
 async fn native_api_json_without_a_coding_offer() {
-    native_non_text_policy("/closed/json", false).await;
+    native_api_policy("/closed/json", false, 1, 0).await;
 }
 
 #[tokio::test]
 async fn native_api_json_with_a_coding_offer() {
-    native_non_text_policy("/closed/json", true).await;
+    native_api_policy("/closed/json", true, 0, 0).await;
 }
 
 #[tokio::test]
 async fn native_api_png_without_a_coding_offer() {
-    native_non_text_policy("/closed/png", false).await;
+    native_api_policy("/closed/png", false, 1, 0).await;
 }
 
 #[tokio::test]
 async fn native_api_png_with_a_coding_offer() {
-    native_non_text_policy("/closed/png", true).await;
+    native_api_policy("/closed/png", true, 0, 0).await;
 }
 
 /// The private native optimization is invisible to a public router and to an outer Tower
