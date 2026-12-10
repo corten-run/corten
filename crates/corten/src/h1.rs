@@ -982,23 +982,6 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         read
     }
 
-    /// `Some(false)` for more bytes, `Some(true)` for a clean close, `None` for a failed read.
-    #[inline(always)] // Keep the ordinary head read and its result handling in the same poll.
-    fn more_head(&mut self, cx: &mut Context<'_>, closing: &AtomicBool, first: bool) -> Poll<Option<bool>> {
-        let read = self.poll_head(cx, closing, first);
-        self.waited |= read.is_pending();
-        read.map(|read| match read {
-            Ok(count) => Some(count == 0),
-            Err(error) if crate::watch::header_timed_out(&error) => Some(true),
-            // Even behind part of a head, offer the answers once. Nothing may wait after a failed read.
-            Err(error) => {
-                drop(self.fail_read(error));
-                self.offer(cx, io::ErrorKind::ConnectionAborted.into());
-                None
-            }
-        })
-    }
-
     /// The connection waits for a request: what holds nothing and has more room than a waiting
     /// connection keeps is given up ([`KEPT_READ`], [`OUT_KEPT`], [`LINES_KEPT`]). (While part of a
     /// head waits for the rest, or an answer for its client to take it, that buffer stays.)
@@ -1178,10 +1161,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         error
     }
 
-    /// Where the quiet bound ended a handler before its answer began: the 503 the deadline
-    /// answers with, behind the answers before it, and the connection closes. The app's error
-    /// page is not made here, as the handler that would have answered is given up: the
-    /// answer has no body, and is no cache's ([`crate::cache::PRIVATE_NO_STORE`]).
+    /// The 503 for a quiet-bound handler or a standalone head abandoned before dispatch. It
+    /// goes behind the answers before it, then the connection closes. There is no app error
+    /// page or body, and no cache may store it ([`crate::cache::PRIVATE_NO_STORE`]).
     #[cold]
     fn unavailable(&mut self, asked: Asked) {
         let mut headers = HeaderMap::new();
@@ -1276,9 +1258,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                                 (feed.fail(Broken::Reading, Some(cx)), true)
                             }
                             Poll::Ready(Err(error)) => {
-                                // As `end_read`, field by field while the feed is held: the header
-                                // timeout ends the body as a clean end does, and any other error
-                                // is a failed read.
+                                // As `end_read`, field by field while the feed is held. A header
+                                // timeout is not a hard read error. Admission has already stopped
+                                // the head clock before this body is given to the service.
                                 if crate::watch::header_timed_out(&error) {
                                     self.eof = true;
                                 } else {
@@ -2194,9 +2176,9 @@ impl PendingHead for HeldHead {
     }
 }
 
-/// A validated standalone head is waiting for admission. Completed replies can go out, and
-/// the header clock and shutdown still apply. Only look for a read error or EOF if there is
-/// no buffered input: waiting for readiness must not read ahead of that input indefinitely.
+/// A validated standalone head is waiting for admission. `Some(true)` starts the call;
+/// `Some(false)` answers 503; `None` is a transport failure. A clean half-close ends only the
+/// input. Keep the held request under the header clock, without reading past buffered bytes.
 fn poll_admission<I, S, R>(conn: &mut Conn<I>, service: &mut S, closing: &AtomicBool, cx: &mut Context<'_>) -> Poll<Option<bool>>
 where
     I: AsyncRead + AsyncWrite + Unpin + 'static,
@@ -2210,16 +2192,26 @@ where
         return Poll::Ready(Some(true));
     }
     conn.waited = true;
-    if conn.inbox.is_empty() {
-        match conn.more_head(cx, closing, false) {
-            Poll::Ready(None) => return Poll::Ready(None),
-            Poll::Ready(Some(true)) => return Poll::Ready(Some(false)),
-            _ => {}
+    if conn.inbox.is_empty() && !conn.eof {
+        match conn.inbox.poll_fill(&mut conn.io, cx, conn.limit) {
+            Poll::Ready(Ok(0)) => conn.eof = true,
+            Poll::Ready(Ok(_)) => {}
+            Poll::Ready(Err(error)) if crate::watch::header_timed_out(&error) => return Poll::Ready(Some(false)),
+            Poll::Ready(Err(error)) => {
+                drop(conn.fail_read(error));
+                conn.offer(cx, io::ErrorKind::ConnectionAborted.into());
+                return Poll::Ready(None);
+            }
+            Poll::Pending => {
+                conn.together = false;
+                conn.rest();
+            }
         }
-    } else if let Poll::Ready(Err(_)) = conn.poll_send(cx) {
+    }
+    if let Poll::Ready(Err(_)) = conn.poll_send(cx) {
         return Poll::Ready(None);
     }
-    // The send above can start the next header clock. Register even with input buffered.
+    // The send above can start the next header clock. Register even with input buffered or at EOF.
     if R::watch(service).is_some_and(|watch| watch.expired_or_register(cx)) {
         return Poll::Ready(Some(false));
     }
@@ -2387,6 +2379,11 @@ where
                     // them and for its shutdown under the send timeout. If delivery waits, keep
                     // looking for a read error as for any other blocked delivery.
                     if ended {
+                        if R::MAY_WAIT {
+                            if let Some((asked, _)) = held.take() {
+                                conn.unavailable(asked);
+                            }
+                        }
                         drop(held);
                         break 'closed if conn.deliver().await { conn.close().await } else { DrainLeft::NONE };
                     }

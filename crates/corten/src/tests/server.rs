@@ -98,7 +98,7 @@ mod admission {
         task::Poll,
     };
     use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
+        io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
         sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore},
         time::timeout,
     };
@@ -128,7 +128,7 @@ mod admission {
     impl tower_service::Service<Request> for Gated {
         type Response = Response;
         type Error = Infallible;
-        type Future = Ready<Result<Response, Infallible>>;
+        type Future = Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>;
 
         fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> Poll<Result<(), Infallible>> {
             if self.before_gate == Some(0) {
@@ -145,7 +145,44 @@ mod admission {
             if let Some(left) = &mut self.before_gate {
                 *left -= 1;
             }
-            std::future::ready(Ok(Response::new(req.uri().path().to_owned().into())))
+            Box::pin(async move {
+                let body = if req.uri().path() == "/body" {
+                    use http_body_util::BodyExt;
+                    req.into_body().collect().await.unwrap().to_bytes().into()
+                } else {
+                    req.uri().path().to_owned().into()
+                };
+                Ok(Response::new(body))
+            })
+        }
+    }
+
+    struct ObservedEof(tokio::io::DuplexStream, Arc<Notify>);
+
+    impl tokio::io::AsyncRead for ObservedEof {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let before = buf.filled().len();
+            let result = Pin::new(&mut self.0).poll_read(cx, buf);
+            if matches!(result, Poll::Ready(Ok(()))) && buf.filled().len() == before {
+                self.1.notify_one();
+            }
+            result
+        }
+    }
+
+    impl tokio::io::AsyncWrite for ObservedEof {
+        fn poll_write(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, buf)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
         }
     }
 
@@ -237,8 +274,89 @@ mod admission {
         timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
     }
 
+    fn unavailable((head, body): (String, String)) {
+        assert!(head.starts_with("http/1.1 503 "), "{head}");
+        assert!(head.contains("cache-control: private, no-store\r\n"), "{head}");
+        assert!(body.is_empty(), "{body}");
+    }
+
     #[tokio::test]
-    async fn public_server_closes_a_buffered_request_when_readiness_times_out() {
+    async fn public_server_answers_a_half_closed_request_after_admission() {
+        use super::super::h1_fuzz::Piped;
+        let (accept, pipes) = mpsc::unbounded_channel();
+        let (permit, service) = Gated::after(0);
+        let waiting = service.waiting.clone();
+        let eof = Arc::new(Notify::new());
+        let observe = eof.clone();
+        let (stop, stopped) = oneshot::channel();
+        let server = tokio::spawn(crate::Server::default().serve_wrapped(
+            vec![Piped(pipes)],
+            move |io| std::future::ready(Ok::<_, Infallible>(ObservedEof(io, observe.clone()))),
+            service,
+            async {
+                let _ = stopped.await;
+            },
+        ));
+        let (mut client, io) = tokio::io::duplex(512);
+        client.write_all(b"GET /held HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        accept.send(io).unwrap();
+        timeout(Duration::from_secs(2), waiting.notified()).await.unwrap();
+        client.shutdown().await.unwrap();
+        timeout(Duration::from_secs(2), eof.notified()).await.unwrap();
+        permit.send(()).unwrap();
+        assert_eq!(timeout(Duration::from_secs(2), read_answer(&mut client)).await.unwrap().1, "/held");
+        assert_eq!(timeout(Duration::from_secs(2), client.read(&mut [0])).await.unwrap().unwrap(), 0);
+        stop.send(()).unwrap();
+        timeout(Duration::from_secs(2), server).await.unwrap().unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn public_server_a_held_body_does_not_desynchronize_the_next_head() {
+        use super::super::h1_fuzz::Piped;
+        const NEXT: &[u8] = b"GET /next HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        for (framing, body, expect) in [
+            ("Content-Length: 4\r\n", &b"body"[..], false),
+            ("Transfer-Encoding: chunked\r\n", &b"4\r\nbody\r\n0\r\n\r\n"[..], false),
+            ("Content-Length: 4\r\nExpect: 100-continue\r\n", &b"body"[..], true),
+        ] {
+            let (accept, pipes) = mpsc::unbounded_channel();
+            let (permit, service) = Gated::after(0);
+            let waiting = service.waiting.clone();
+            let (stop, stopped) = oneshot::channel();
+            let server = tokio::spawn(crate::Server::default().serve_on(vec![Piped(pipes)], service, async {
+                let _ = stopped.await;
+            }));
+            let (mut client, io) = tokio::io::duplex(512);
+            let head = format!("POST /body HTTP/1.1\r\nHost: localhost\r\n{framing}\r\n");
+            client.write_all(head.as_bytes()).await.unwrap();
+            accept.send(io).unwrap();
+            timeout(Duration::from_secs(2), waiting.notified()).await.unwrap();
+            let upload: Vec<_> = [body, NEXT].concat();
+            if expect {
+                assert!(std::future::poll_fn(|cx| Poll::Ready(
+                    Pin::new(&mut client).poll_read(cx, &mut tokio::io::ReadBuf::new(&mut [0]))
+                ))
+                .await
+                .is_pending());
+                permit.send(()).unwrap();
+                let mut interim = [0; b"HTTP/1.1 100 Continue\r\n\r\n".len()];
+                timeout(Duration::from_secs(2), client.read_exact(&mut interim)).await.unwrap().unwrap();
+                assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+                client.write_all(&upload).await.unwrap();
+            } else {
+                client.write_all(&upload).await.unwrap();
+                tokio::task::yield_now().await;
+                permit.send(()).unwrap();
+            }
+            assert_eq!(timeout(Duration::from_secs(2), read_answer(&mut client)).await.unwrap().1, "body", "{framing}");
+            assert_eq!(timeout(Duration::from_secs(2), read_answer(&mut client)).await.unwrap().1, "/next", "{framing}");
+            stop.send(()).unwrap();
+            timeout(Duration::from_secs(2), server).await.unwrap().unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn public_server_answers_503_when_buffered_readiness_times_out() {
         use super::super::h1_fuzz::Piped;
         let (accept, pipes) = mpsc::unbounded_channel();
         let (_permit, service) = Gated::after(0);
@@ -258,16 +376,16 @@ mod admission {
             .unwrap();
         accept.send(io).unwrap();
         timeout(Duration::from_secs(2), waiting.notified()).await.unwrap();
-        assert_eq!(
-            timeout(Duration::from_secs(2), client.read(&mut [0])).await.expect("buffered input hid the header timeout").unwrap(),
-            0
+        unavailable(
+            timeout(Duration::from_secs(2), read_answer(&mut client)).await.expect("buffered input hid the header timeout"),
         );
+        assert_eq!(timeout(Duration::from_secs(2), client.read(&mut [0])).await.unwrap().unwrap(), 0);
         stop.send(()).unwrap();
         timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
     }
 
     #[tokio::test]
-    async fn public_server_closes_a_request_waiting_for_readiness_at_stop() {
+    async fn public_server_answers_503_for_buffered_readiness_at_stop() {
         use super::super::h1_fuzz::Piped;
         let (accept, pipes) = mpsc::unbounded_channel();
         let (_permit, service) = Gated::after(0);
@@ -281,17 +399,15 @@ mod admission {
             },
         ));
         let (mut client, io) = tokio::io::duplex(512);
-        client.write_all(b"GET /held HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        client
+            .write_all(b"GET /held HTTP/1.1\r\nHost: localhost\r\n\r\nGET /buffered HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
         accept.send(io).unwrap();
         timeout(Duration::from_secs(2), waiting.notified()).await.unwrap();
         stop.send(()).unwrap();
-        assert_eq!(
-            timeout(Duration::from_secs(2), client.read(&mut [0]))
-                .await
-                .expect("shutdown waited out the grace for an undispatched request")
-                .unwrap(),
-            0
-        );
+        unavailable(timeout(Duration::from_secs(2), read_answer(&mut client)).await.expect("buffered input hid shutdown"));
+        assert_eq!(timeout(Duration::from_secs(2), client.read(&mut [0])).await.unwrap().unwrap(), 0);
         timeout(Duration::from_secs(2), server).await.unwrap().unwrap().unwrap();
     }
 
@@ -363,25 +479,24 @@ mod admission {
     }
 
     #[tokio::test]
-    async fn public_server_flushes_the_previous_answer_before_the_service_can_take_another() {
+    async fn public_server_flushes_an_earlier_reply_while_readiness_and_input_wait() {
+        use super::super::h1_fuzz::Piped;
         let (permit, service) = Gated::after(1);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let waiting = service.waiting.clone();
+        let (accept, pipes) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel();
-        let server = tokio::spawn(crate::Server::default().serve_on(vec![listener], service, async {
+        let server = tokio::spawn(crate::Server::default().serve_on(vec![Piped(pipes)], service, async {
             let _ = stopped.await;
         }));
-        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
-        client
-            .write_all(
-                b"GET /one HTTP/1.1\r\nHost: localhost\r\n\r\nGET /two HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-            )
-            .await
-            .unwrap();
+        let (mut client, io) = tokio::io::duplex(512);
+        client.write_all(b"GET /one HTTP/1.1\r\nHost: localhost\r\n\r\nGET /two HTTP/1.1\r\nHost: localhost\r\n\r\nGET /buffered HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        accept.send(io).unwrap();
+        timeout(Duration::from_secs(2), waiting.notified()).await.unwrap();
         let first = timeout(Duration::from_secs(2), read_answer(&mut client)).await;
         permit.send(()).unwrap();
         assert_eq!(first.expect("the first reply does not need a second permit").1, "/one");
         assert_eq!(timeout(Duration::from_secs(2), read_answer(&mut client)).await.unwrap().1, "/two");
+        assert_eq!(timeout(Duration::from_secs(2), read_answer(&mut client)).await.unwrap().1, "/buffered");
         stop.send(()).unwrap();
         timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
     }
