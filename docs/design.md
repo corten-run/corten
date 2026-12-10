@@ -3438,8 +3438,9 @@ rules something out.
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
     Last checked: 2026-12-10, the indexed text and ordinary policies against the eager native
-    writer, including JSON and PNG with and without a coding offer, and the original whole-body
-    box layout ([#3067 Finish ordinary API text from its compiled scope policy](https://github.com/corten-run/corten/pull/3067));
+    writer, including JSON and PNG with and without a coding offer, and the whole-body box layout
+    against the ordinary deferral at `e9f8cd962b`
+    ([#3067 Finish ordinary API text from its compiled scope policy](https://github.com/corten-run/corten/pull/3067));
     2026-12-09, deferred policy at `c9f167d73f` against the ordered scope lines at `a756eddc09`
     (the request-cost probe, HttpArena request shapes and wire comparison);
     2026-12-09, buffered compression using scope defaults: the Request Cost counts
