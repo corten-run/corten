@@ -190,7 +190,7 @@ test("live representatives use dispatched native ports and missing recovery port
   const gin = manifest("live-delivery", "gin").configuration;
   assert.deepEqual(gin.command, ["./server"]);
   assert.equal(gin.builds.app.context, "bench/live/apps/gin");
-  assert.match(gin.runtime, /Go 1\.27\.4/);
+  assert.match(gin.runtime, /Go 1\.27\.5/);
   assert.equal(manifest("recoverable-live", "laravel").implementation, "source-present");
   assert.throws(() => deploymentDescriptor("recoverable-live", "laravel", "laravel-frankenphp-jit", binding(manifest("fullstack-browser", "laravel").configuration)), /implementation.*source-present/);
   for (const app of ["topcoat", "leptos"]) {
@@ -227,7 +227,7 @@ test("native live runtime descriptions match their checked-in build inputs", () 
   const sources = [
     ["rails", "CRuby 4.0.10", "ruby:4.0.10-slim@sha256:"],
     ["phoenix", "Elixir 1.20.5 / OTP 29.1.3 release", "elixir:1.20.5-otp-29@sha256:"],
-    ["gin", "Go 1.27.4 native", "golang:1.27.4-alpine@sha256:"],
+    ["gin", "Go 1.27.5 native", "golang:1.27.5-alpine3.24@sha256:"],
   ];
   for (const [app, runtime, image] of sources) {
     const dockerfile = readFileSync(new URL(`../live/apps/${app}/Dockerfile`, import.meta.url), "utf8");
@@ -250,6 +250,18 @@ test("both Phoenix recipes pin the images for the advertised OTP patch and relea
   for (const suite of ["fullstack", "live"]) {
     const recipe = readFileSync(new URL(`../${suite}/apps/phoenix/Dockerfile`, import.meta.url), "utf8");
     assert.deepEqual(recipe.split(/\r?\n/).filter((line) => /^FROM (elixir|debian):/.test(line)), expected, suite);
+  }
+});
+
+test("both Gin recipes and modules use the reviewed Go patch and x/net version", () => {
+  const builder = "golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968";
+  for (const [suite, stage] of [["fullstack", "tools"], ["live", "build"]]) {
+    const app = new URL(`../${suite}/apps/gin/`, import.meta.url);
+    const recipe = readFileSync(new URL("Dockerfile", app), "utf8");
+    assert.equal(recipe.split(/\r?\n/).find((line) => line.startsWith("FROM ")), `FROM ${builder} AS ${stage}`, suite);
+    const mod = readFileSync(new URL("go.mod", app), "utf8");
+    assert.match(mod, /^go 1\.27\.5\r?$/m, suite);
+    assert.match(mod, /^\s*golang\.org\/x\/net v0\.64\.0(?: \/\/ indirect)?\r?$/m, suite);
   }
 });
 

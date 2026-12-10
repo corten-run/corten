@@ -76,7 +76,7 @@ Catalog page and the ordinary empty profile for JSON API; preserve the source,
 fixture and upstream configuration for the selected workload.
 
 `GOMAXPROCS` bounds simultaneous execution of Go code, not the number of Linux
-threads. With the current Gin binary built using Go 1.27.4, use `GODEBUG=schedtrace=100` in an
+threads. With the current Gin binary built using Go 1.27.5, use `GODEBUG=schedtrace=100` in an
 **untimed** control to observe `gomaxprocs` from the scheduler; leave the trace off
 in any timed run. Independently observe `cpu.max`, `cpuset.cpus.effective`, the
 server's process affinity and the aggregate app memory limit. A scheduler trace
