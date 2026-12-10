@@ -201,8 +201,8 @@ thread_local! {
 mod small_brotli {
     use super::*;
     use brotli::enc::{
-        writer::CompressorWriterCustomAlloc, AllocatedStackMemory, Allocator, CombiningAllocator, SliceWrapper, SliceWrapperMut,
-        StandardAlloc,
+        encode::{BrotliEncoderDestroyInstance, BrotliEncoderOperation, BrotliEncoderParameter, BrotliEncoderStateStruct},
+        Allocator, CombiningAllocator, SliceWrapper, SliceWrapperMut, StandardAlloc,
     };
 
     pub(super) const LIMIT: usize = 16 << 10;
@@ -248,8 +248,8 @@ mod small_brotli {
     }
     thread_local! { static SCRATCH: RefCell<Scratch> = RefCell::default(); }
 
-    /// `None` when this thread's scratch is in use (an encode under way on it, such as one a panic
-    /// hook started mid-encode); the caller then takes the stock path.
+    /// `None` if the thread's scratch is already in use or the encoder did not finish in the
+    /// offered space. Either way the caller uses a fresh writer.
     pub(super) fn encode(data: &[u8]) -> Option<Vec<u8>> {
         SCRATCH.with(|scratch| {
             let mut scratch = scratch.try_borrow_mut().ok()?;
@@ -288,11 +288,26 @@ mod small_brotli {
             // is, so no byte of an earlier answer can reach this one whatever the encoder reads.
             let block = &mut s.output[..len];
             block.fill(0);
-            let buffer = AllocatedStackMemory { mem: block };
-            let mut writer =
-                CompressorWriterCustomAlloc::new(Vec::with_capacity(data.len() / 3), buffer, alloc, BROTLI_LEVEL, 22);
-            writer.write_all(data).expect("brotli writes to memory");
-            Some(writer.into_inner())
+            // The entire input and enough output for its worst case are present. Finish this
+            // block directly instead of feeding a writer and asking it to close in a second call.
+            let mut state = BrotliEncoderStateStruct::new(alloc);
+            state.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_QUALITY, BROTLI_LEVEL);
+            state.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_LGWIN, 22);
+            let (mut remaining, mut room, mut written) = (data.len(), block.len(), 0);
+            let ok = state.compress_stream(
+                BrotliEncoderOperation::BROTLI_OPERATION_FINISH,
+                &mut remaining,
+                data,
+                &mut 0,
+                &mut room,
+                block,
+                &mut written,
+                &mut None,
+                &mut |_, _, _, _| (),
+            );
+            let finished = ok && remaining == 0 && state.is_finished();
+            BrotliEncoderDestroyInstance(&mut state);
+            finished.then(|| block[..written].to_vec())
         })
     }
 
@@ -1530,6 +1545,9 @@ mod tests {
                 let mut stock = brotli::CompressorWriter::new(Vec::new(), 4096, BROTLI_LEVEL, 22);
                 stock.write_all(&input).unwrap();
                 assert_eq!(encoded, stock.into_inner(), "{len} bytes");
+                if (1..=small_brotli::LIMIT).contains(&len) {
+                    assert_eq!(small_brotli::encode(&input).as_ref(), Some(&encoded), "the block finished without a fallback");
+                }
                 let mut decoded = Vec::new();
                 brotli::BrotliDecompress(&mut &encoded[..], &mut decoded).unwrap();
                 assert_eq!(decoded, input);

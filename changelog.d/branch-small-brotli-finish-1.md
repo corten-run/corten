@@ -1,0 +1,1 @@
+- Dynamic Brotli answers up to 16 KiB finish in one encoder call, with fewer allocations. The compressed bytes and [encoding preferences](https://github.com/corten-run/corten/blob/main/docs/guide/deploy.md#response-compression) are unchanged.
