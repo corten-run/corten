@@ -40,6 +40,15 @@ trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
     fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
         None
     }
+
+    /// Only a plain outgoing whole body can exchange its box for one bearing its head's policy.
+    fn take_for_policy(self: Pin<&mut Self>) -> Option<Bytes> {
+        None
+    }
+
+    fn policy(&self) -> Option<&crate::security::DeferredPolicy> {
+        None
+    }
 }
 
 /// The whole body, sent as one piece.
@@ -73,6 +82,24 @@ impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
 
     fn held(&self) -> Option<&Bytes> {
         (!RECEIVED).then_some(&self.0)
+    }
+
+    fn take_for_policy(self: Pin<&mut Self>) -> Option<Bytes> {
+        (!RECEIVED).then(|| std::mem::take(&mut self.get_mut().0))
+    }
+}
+
+impl Piece for Whole<false, crate::security::DeferredPolicy> {
+    fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
+        Some(&mut self.get_mut().0)
+    }
+
+    fn held(&self) -> Option<&Bytes> {
+        Some(&self.0)
+    }
+
+    fn policy(&self) -> Option<&crate::security::DeferredPolicy> {
+        Some(&self.1)
     }
 }
 
@@ -127,6 +154,17 @@ impl Body {
 
     pub(crate) fn take_asset_match(&mut self) -> Option<Box<PendingMatch>> {
         self.0.as_mut()?.as_mut().take_asset_match()
+    }
+
+    /// No change to a stream, incoming frame, asset or unboxed empty body.
+    pub(crate) fn defer_policy(&mut self, policy: &crate::security::DeferredPolicy) -> bool {
+        let Some(bytes) = self.0.as_mut().and_then(|body| body.as_mut().take_for_policy()) else { return false };
+        self.0 = Some(Box::pin(Whole::<false, _>(bytes, policy.clone())));
+        true
+    }
+
+    pub(crate) fn policy(&self) -> Option<&crate::security::DeferredPolicy> {
+        self.0.as_ref().and_then(|body| body.policy())
     }
 
     /// A body with nothing in it.

@@ -2735,8 +2735,28 @@ rules something out.
     list of them: a scope's lines are what the stages themselves give an empty answer, made
     once when the router is built. The scope keeps them in an ordered slice, since the pass
     copies every line, including repeats, without looking up a name. The answer's own header
-    map does not change. The pass leaves to the stages every answer they would
-    treat differently (one with a header that is not its type, a request that took its nonce,
+    map does not change. The private native server can instead write a buffered API answer's
+    fixed policy lines directly from bytes compiled from that same slice; `Cache-Control` stays
+    in the map for compression. Public routers, outer layers, access logging and `corten dev`
+    keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
+    is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
+    (the native server, without layers, access logging or `corten dev`), `staged` and `Wire::of`
+    (a scope fixed for the route, not found by the request's path, whose lines compile),
+    `Layer::secure`, which `At::run` calls (method, coding, status, personal mark and submit key),
+    `Applied::ready` (the header count) and `Applied::give` (the header name, the cache mark and,
+    through `Body::defer_policy`, the body). Among what it excludes: a CORS scope, a method other than
+    `GET` or `POST`, a request that accepts a coding (with compression built in, one it
+    negotiates; without it, any coding but identity the request names at a positive weight, a
+    wildcard included), a status other than `200`, a request marked personal or that drew a
+    submit key, an answer with a cache mark, a header map that before the policy is added holds
+    anything but nothing or one `Content-Type` value, and any body but a plain whole buffered one.
+    A new wrapper around the native router must build it with deferral off so the wrapper gets a
+    complete header map; the check for a lost deferred policy runs only in debug and test builds.
+    `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
+    compiled lines and compares the native wire bytes with deferral on and off, masking only
+    `Date`, including HTTP/1.0, pipelining, a buffered relay and a report-only policy. The pass leaves
+    to the stages every answer they would treat differently (one with a header that is not its
+    type, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:
     `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert` gives each kind of
@@ -3318,6 +3338,7 @@ rules something out.
     there); measured (with compiled lines kept in an ordered slice, a scope is 256 bytes with
     `types` and 248 without it. The tag byte still follows `own`, at offsets 249 and 241
     respectively. One `a_scope_s_layout` test run per feature set, x86-64 Linux, rustc 1.100.1,
+<<<<<<< HEAD
     test profile); measured (buffered compression reusing scope defaults, `bench/request-cost`,
     `65cfed591f` against `d000391f0d`, callgrind, median of three counts. Staged `get` went from
     15,942 to 15,609 instructions a request, 333 fewer; `post`, `post-absolute` and `json` also
@@ -3325,6 +3346,15 @@ rules something out.
     `unstaged` and `pipeline` were unchanged. Allocations and idle live memory did not rise, and
     all 79 slots answered byte for byte with `Date` and `ETag` masked. See the full table in
     [#3037 Reuse scope defaults in buffered compression](https://github.com/corten-run/corten/pull/3037#issuecomment-7572764510)); value
+=======
+    test profile);
+    measured (deferring the native API policy at `c9f167d73f`
+    against `a756eddc09`: on the request-cost probe, the median of three instruction counts
+    fell from 16,142 to 14,530 on `get-own` and from 18,206 to 16,590 on `post-own`. Each
+    gained one allocation: a buffered answer carries the policy beside its bytes. On the
+    HttpArena fixture's kept GET connection this cost 56 more requested bytes per answer;
+    the kit's idle live bytes did not rise); value
+>>>>>>> ccde2bb41c
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
@@ -3392,6 +3422,7 @@ rules something out.
     know of; or when leaving the search out saves `text-browser` fewer than about 150
     instructions (565 at `10bfc8a21`); or when a scope comes to be larger than it was before
     it kept what its lines say, or to keep that where a request reads nothing else, which
+<<<<<<< HEAD
     `a_scope_s_layout` fails on.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
@@ -3401,6 +3432,16 @@ rules something out.
     final header checks, including both orders of repeated `Cache-Control` lines;
     2026-12-09, the scope layout with ordered lines at `a756eddc09`, all features
     and no default features; 2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
+=======
+    `a_scope_s_layout` fails on. Revisit deferring a private API answer's lines if the ordinary
+    router and native writer disagree on their order or bytes, a later stage needs to read a
+    deferred field, or the saved work no longer justifies the extra allocation.
+
+    Last checked: 2026-12-09, deferred policy at `c9f167d73f` against the ordered scope lines
+    at `a756eddc09` (the request-cost probe, HttpArena request shapes and wire comparison), and
+    the scope layout with ordered lines at `a756eddc09`, all features and no default features;
+    2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
+>>>>>>> ccde2bb41c
     `e87ad02da`, instructions and allocations a request and idle memory by
     `bench/request-cost` (valgrind 3.24.0, rustc 1.100.0; no cycles), a scope's size and
     its fields' offsets on both, and the crate's tests against eleven ways of breaking it. Ten
