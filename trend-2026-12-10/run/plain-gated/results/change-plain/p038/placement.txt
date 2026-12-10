@@ -1,0 +1,8 @@
+comparison change-plain placement 38 workload plain
+A base-p6672 506bcc42da4e0ece5d581beb3d3b3a62364c00929f7d0fb5a318acc2924960b6
+B head-p6672 3c5ec8921bafa1ced600bb9ec2873f6987f1fb2ddddd41c34d02a3fb54a5b1a6
+run 83e4641f-b8ca-4a2f-9a11-95aa184051c7
+plan 5350b5821aa9ed1f7c8d3a3639b6104d788a6fb5285e003c2f7f8f9575210026
+seq 115
+started 2026-12-10T06:27:51Z
+ended 2026-12-10T06:29:11Z

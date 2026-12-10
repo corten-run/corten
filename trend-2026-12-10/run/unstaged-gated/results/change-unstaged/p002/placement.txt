@@ -1,0 +1,8 @@
+comparison change-unstaged placement 2 workload unstaged
+A base-p15120 55fed5601167183df30477780fe1fe750ae8c9e7afb1cd66b4bb396c565aab44
+B head-p15120 32a23b2d232df06a9dd15051c7c470ae3e478c69f07d5c6b211ce51ddf8e2dbf
+run 531f67bf-4258-46de-a2b7-ba6d0f71a03a
+plan 5350b5821aa9ed1f7c8d3a3639b6104d788a6fb5285e003c2f7f8f9575210026
+seq 62
+started 2026-12-10T10:28:43Z
+ended 2026-12-10T10:30:03Z

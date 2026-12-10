@@ -1,0 +1,9 @@
+5,6c5,6
+< corten-shell: c21cf50c33ce3fc2
+< content-security-policy: default-src 'self'; script-src 'self' 'sha256-wrRGJXZcjWCJAx6O63tIvTNndMctLpy43268JO3YBrk='; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; worker-src 'self'; manifest-src 'self'; require-trusted-types-for 'script'; trusted-types corten
+---
+> corten-shell: d5604db1415acd5a
+> content-security-policy: default-src 'self'; script-src 'self' 'sha256-YuqopdgnrdoHaqxuFIc3E8w7JKeaB6EUIpJ1jNckzBE='; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; worker-src 'self'; manifest-src 'self'; require-trusted-types-for 'script'; trusted-types corten
+bodies differ: 6124 and 6124 bytes, sha256 eefa8817012c3a8479620c35b5f2592062efc4645a3c03b2062ac25bd78ca9e6 and 3c0b8b73f5e9d00581ba3620baba11b0a7aa074e632d06befd6c7dfd588aaf28
+turns: plain: A and B answer differently; both servers ended and nothing accepted on either port when checked
+turns: plain: handoff sha256 57f2b7f6a96bc1d922391593152db23b5ab7496a759d906da1c0d7acee775a75

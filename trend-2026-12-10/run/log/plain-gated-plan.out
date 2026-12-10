@@ -1,0 +1,73 @@
+plan trend-2026-12-10, sha256 5350b5821aa9ed1f7c8d3a3639b6104d788a6fb5285e003c2f7f8f9575210026: base 124aafa8c937672c9bdc8f856751e51b8bb8a7ec, head 940e4df7f97254624cc2f5b06c687a49f13ae02f
+sizing: K = 5: normal 193874 (the 5th), smoothed 196113 (the 5th) failing draws of 200000, against at most 10000
+sizing: K = 6: normal 196964 (the 6th), smoothed 198196 (the 6th) failing draws of 200000, against at most 10000
+sizing: K = 7: normal 198533 (the 7th), smoothed 199237 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 8: normal 182369 (the 7th), smoothed 188954 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 9: normal 189311 (the 8th), smoothed 193866 (the 8th) failing draws of 200000, against at most 10000
+sizing: K = 10: normal 193540 (the 9th), smoothed 196721 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 11: normal 170099 (the 9th), smoothed 181178 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 12: normal 179522 (the 10th), smoothed 188175 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 13: normal 143633 (the 10th), smoothed 161772 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 14: normal 157761 (the 11th), smoothed 173238 (the 11th) failing draws of 200000, against at most 10000
+sizing: K = 15: normal 168813 (the 12th), smoothed 181990 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 16: normal 132016 (the 12th), smoothed 153780 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 17: normal 146181 (the 13th), smoothed 165803 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 18: normal 106825 (the 13th), smoothed 132079 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 19: normal 121603 (the 14th), smoothed 146410 (the 14th) failing draws of 200000, against at most 10000
+sizing: K = 20: normal 135151 (the 15th), smoothed 158711 (the 15th) failing draws of 200000, against at most 10000
+sizing: K = 21: normal 98036 (the 15th), smoothed 125365 (the 15th) failing draws of 200000, against at most 10000
+sizing: K = 22: normal 112230 (the 16th), smoothed 139412 (the 16th) failing draws of 200000, against at most 10000
+sizing: K = 23: normal 77229 (the 16th), smoothed 105599 (the 16th) failing draws of 200000, against at most 10000
+sizing: K = 24: normal 90641 (the 17th), smoothed 119905 (the 17th) failing draws of 200000, against at most 10000
+sizing: K = 25: normal 103815 (the 18th), smoothed 133188 (the 18th) failing draws of 200000, against at most 10000
+sizing: K = 26: normal 71698 (the 18th), smoothed 101099 (the 18th) failing draws of 200000, against at most 10000
+sizing: K = 27: normal 83747 (the 19th), smoothed 114246 (the 19th) failing draws of 200000, against at most 10000
+sizing: K = 28: normal 55630 (the 19th), smoothed 83785 (the 19th) failing draws of 200000, against at most 10000
+sizing: K = 29: normal 66322 (the 20th), smoothed 96818 (the 20th) failing draws of 200000, against at most 10000
+sizing: K = 30: normal 42907 (the 20th), smoothed 69369 (the 20th) failing draws of 200000, against at most 10000
+sizing: K = 31: normal 51962 (the 21st), smoothed 81019 (the 21st) failing draws of 200000, against at most 10000
+sizing: K = 32: normal 61443 (the 22nd), smoothed 93251 (the 22nd) failing draws of 200000, against at most 10000
+sizing: K = 33: normal 40207 (the 22nd), smoothed 67249 (the 22nd) failing draws of 200000, against at most 10000
+sizing: K = 34: normal 48596 (the 23rd), smoothed 77883 (the 23rd) failing draws of 200000, against at most 10000
+sizing: K = 35: normal 31014 (the 23rd), smoothed 55084 (the 23rd) failing draws of 200000, against at most 10000
+sizing: K = 36: normal 37643 (the 24th), smoothed 65110 (the 24th) failing draws of 200000, against at most 10000
+sizing: K = 37: normal 23769 (the 24th), smoothed 45426 (the 24th) failing draws of 200000, against at most 10000
+sizing: K = 38: normal 29061 (the 25th), smoothed 53704 (the 25th) failing draws of 200000, against at most 10000
+sizing: K = 39: normal 35086 (the 26th), smoothed 62990 (the 26th) failing draws of 200000, against at most 10000
+sizing: K = 40: normal 22268 (the 26th), smoothed 44223 (the 26th) failing draws of 200000, against at most 10000
+sizing: K = 41: normal 27417 (the 27th), smoothed 52577 (the 27th) failing draws of 200000, against at most 10000
+sizing: K = 42: normal 17111 (the 27th), smoothed 36512 (the 27th) failing draws of 200000, against at most 10000
+sizing: K = 43: normal 21241 (the 28th), smoothed 43326 (the 28th) failing draws of 200000, against at most 10000
+sizing: K = 44: normal 13070 (the 28th), smoothed 29896 (the 28th) failing draws of 200000, against at most 10000
+sizing: K = 45: normal 16420 (the 29th), smoothed 35856 (the 29th) failing draws of 200000, against at most 10000
+sizing: K = 46: normal 19951 (the 30th), smoothed 42450 (the 30th) failing draws of 200000, against at most 10000
+sizing: K = 47: normal 12587 (the 30th), smoothed 29460 (the 30th) failing draws of 200000, against at most 10000
+sizing: K = 48: normal 15464 (the 31st), smoothed 35289 (the 31st) failing draws of 200000, against at most 10000
+sizing: K = 49: normal 9652 (the 31st), smoothed 24361 (the 31st) failing draws of 200000, against at most 10000
+sizing: K = 50: normal 11746 (the 32nd), smoothed 29163 (the 32nd) failing draws of 200000, against at most 10000
+sizing: K = 51: normal 7308 (the 32nd), smoothed 20066 (the 32nd) failing draws of 200000, against at most 10000
+sizing: K = 52: normal 9125 (the 33rd), smoothed 24125 (the 33rd) failing draws of 200000, against at most 10000
+sizing: K = 53: normal 5513 (the 33rd), smoothed 16409 (the 33rd) failing draws of 200000, against at most 10000
+sizing: K = 54: normal 7060 (the 34th), smoothed 20036 (the 34th) failing draws of 200000, against at most 10000
+sizing: K = 55: normal 8685 (the 35th), smoothed 23715 (the 35th) failing draws of 200000, against at most 10000
+sizing: K = 56: normal 5500 (the 35th), smoothed 16396 (the 35th) failing draws of 200000, against at most 10000
+sizing: K = 57: normal 6726 (the 36th), smoothed 19718 (the 36th) failing draws of 200000, against at most 10000
+sizing: K = 58: normal 4123 (the 36th), smoothed 13520 (the 36th) failing draws of 200000, against at most 10000
+sizing: K = 59: normal 5143 (the 37th), smoothed 16312 (the 37th) failing draws of 200000, against at most 10000
+sizing: K = 60: normal 3100 (the 37th), smoothed 11196 (the 37th) failing draws of 200000, against at most 10000
+sizing: K = 61: normal 3877 (the 38th), smoothed 13436 (the 38th) failing draws of 200000, against at most 10000
+sizing: K = 62: normal 2382 (the 38th), smoothed 9245 (the 38th) failing draws of 200000, against at most 10000
+sizing from pilot-plain of run 159cf1aa-ce9f-4dbe-8dd3-5f476a5ae4e8 (plan 5350b5821aa9ed1f7c8d3a3639b6104d788a6fb5285e003c2f7f8f9575210026): 100 of 100 placements read, R = 8
+eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 -8.1e-3, p 0.981; Spearman's correlation with run order rho 0.068, p 0.503; zero inside -0.32% to +0.60%, the 42nd to the 59th sorted median: yes)
+placement medians: standard deviation 1.49%; Shapiro-Wilk p 0.281, Anderson-Darling p 0.245; models kept: normal and smoothed
+K = 62, the smallest from 5 to 254 at which every kept model's count of failing draws is at most 10000 of 200000 (seed 1983): normal 2382 (the 38th), smoothed 9245 (the 38th); at the K's before it: 59: normal 5143 (the 37th), smoothed 16312 (the 37th); 60: normal 3100 (the 37th), smoothed 11196 (the 37th); 61: normal 3877 (the 38th), smoothed 13436 (the 38th)
+gated plain: K = 62 placements (from the pilot, by the sizing rule), R = 8 recorded pairs each after one that is not, 3 s turns; comparisons aa-plain and change-plain
+thresholds: the margin (+1%, no floor): read by this run
+the A/A records no placement spread
+the bound is the 38th smallest of the 62 placement medians, the lower bound the 25th; the order is drawn from seed 2026121001
+pads p (base and head in the change, the A/A's first side): 320 15120 25824 40624 10304 21008 35808 5552 20288 30992 736 15536 26176 36880 10720 21424 36160 5904 16608 31408 1088 15888 26592 37296 11072 21776 36576 6320 16960 31760 1504 16304 26944 37648 11488 22192 32832 6672 17376 32176 1856 12560 27360 38064 11840 22544 33248 7088 17728 32528 2272 12976 27712 38416 12256 22960 33600 7440 18144 28848 2624 13328
+pads q (the A/A's second side): 22848 12160 38336 27648 12880 2192 32464 17680 7008 33184 22496 11808 38000 27312 12528 1840 32064 17280 6592 32768 22096 11408 37584 26896 16224 1440 31712 16928 6256 36528 20528 12080 39424 27008 14400 832 29200 16656 7248 35664 23072 9504 37920 25440 12848 3376 31856 19312 5696 34240 21632 16256 40592 27984 14480 1936 30304 16736 4192 36768 23152 10608
+124 distinct sizes from 320 to 40624 bytes; p by 64-byte-line phase (0, 16, 32, 48): 16, 16, 15, 15, by quarter of a page: 16, 15, 16, 15; q: 16, 16, 16, 14 and 15, 14, 17, 16
+the pairs: 16 ordered combinations of the line phases of p and q; q - p mod 4096 takes 62 distinct values, 16, 16, 15, 15 by quarter of a page (at least 7 asked in each)
+inputs: sha256 d7f53907839561e0fdae5b669d3233ad8dd13c15971aee53b7f7e3a24c869361 over the 4 files the plan names by path (the probe's, the request script, the expected answer), each listed with its own
+written: [evidence directory]/run/plain-gated/plan

@@ -1,0 +1,8 @@
+comparison change-plain placement 13 workload plain
+A base-p26176 fea51b1b9dac1eb0a35958227f0480eafc3fab0d3a11d9f99cbdc16ca7b2310b
+B head-p26176 bf3d769e362f5c87eb0f56b14fac7cc83ba2a4192d4c997bbd1c55e24d842bad
+run 83e4641f-b8ca-4a2f-9a11-95aa184051c7
+plan 5350b5821aa9ed1f7c8d3a3639b6104d788a6fb5285e003c2f7f8f9575210026
+seq 82
+started 2026-12-10T05:43:32Z
+ended 2026-12-10T05:44:53Z

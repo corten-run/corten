@@ -1,0 +1,8 @@
+comparison change-plain placement 44 workload plain
+A base-p38064 7cba507a0c11baabd5f457634e5cc7e6a0614e80121d294abcfdde269d0da037
+B head-p38064 8bef6d2dfc3ddc101b15ded14bcc34b79b8c3ea01437f5ea6ed0874fae540afa
+run 83e4641f-b8ca-4a2f-9a11-95aa184051c7
+plan 5350b5821aa9ed1f7c8d3a3639b6104d788a6fb5285e003c2f7f8f9575210026
+seq 99
+started 2026-12-10T06:06:22Z
+ended 2026-12-10T06:07:42Z

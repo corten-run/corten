@@ -1,0 +1,8 @@
+comparison aa-plain placement 13 workload plain
+A base-p26176 fea51b1b9dac1eb0a35958227f0480eafc3fab0d3a11d9f99cbdc16ca7b2310b
+B base-p38000 d5bbfa35ebad1fb7a6ad4bcab6e2c7a5909bac17c419136de0880e0b26e529ce
+run 83e4641f-b8ca-4a2f-9a11-95aa184051c7
+plan 5350b5821aa9ed1f7c8d3a3639b6104d788a6fb5285e003c2f7f8f9575210026
+seq 81
+started 2026-12-10T05:42:12Z
+ended 2026-12-10T05:43:32Z

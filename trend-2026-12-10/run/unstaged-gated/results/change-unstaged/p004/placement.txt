@@ -1,0 +1,8 @@
+comparison change-unstaged placement 4 workload unstaged
+A base-p40624 6dd1ef1103155b3f57dfc9741fb9a2560fd1ac7702ee3e2d47fff11ff2d01342
+B head-p40624 c870f1b26b2bbe5f52d550b8d5cb93347ff7780b11b01cb4f99b7a2d72d74fac
+run 531f67bf-4258-46de-a2b7-ba6d0f71a03a
+plan 5350b5821aa9ed1f7c8d3a3639b6104d788a6fb5285e003c2f7f8f9575210026
+seq 54
+started 2026-12-10T10:17:58Z
+ended 2026-12-10T10:19:19Z

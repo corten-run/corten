@@ -1,0 +1,4 @@
+BIN=[evidence directory]/run/unstaged-pilot/bin/base
+HOME=[path removed]
+PATH=[package directory]/bin:[system]/sbin:[system]/bin:[system path removed]:[system path removed]:/sbin:/bin
+PORT=18083

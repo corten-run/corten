@@ -1,0 +1,18 @@
+DRY RUN: K=6; a test of the scripts, read for nothing
+rustc 1.100.1 (20ddd0171 2026-11-25)
+== base: 124aafa8c937672c9bdc8f856751e51b8bb8a7ec, 01:21:30
+warning: `placement-example` (bin "probe") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 43.62s
+base: the captured link run again without a pad, with its map, is byte-identical to the build's own binary
+base f1428a43291821da36a25327a6e7614d99b265ad01b7ac809c0384aebbbfb218 4477304 bytes
+base built in 45 s
+== head: 940e4df7f97254624cc2f5b06c687a49f13ae02f, 01:22:15
+warning: `placement-example` (bin "probe") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 47.72s
+head: the captured link run again without a pad, with its map, is byte-identical to the build's own binary
+head f95ccd3e904e876bff88967552b503043c06061b35fcf1ab64b19c4173a56779 4728472 bytes
+head built in 48 s
+base: 0 input sections of .text aligned beyond 16 bytes
+head: 0 input sections of .text aligned beyond 16 bytes
+20 binaries, no two of one side with the same sha256; placements linked and checked in 6 s
+BUILD-DONE
