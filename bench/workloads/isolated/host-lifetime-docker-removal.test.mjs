@@ -1372,23 +1372,23 @@ test("runner lock refusals never run or acknowledge rm, and keep ownership for c
   assert.equal(attempted, 5); assert.equal(calls.length, 6); assert.deepEqual(records, []);
 });
 
-test("a bound runner releases after an unsuccessful rm and keeps the existing lost-inspect cleanup", linux, async (t) => {
-  const { gate } = anchor(t), records = [];
+test("a bound runner releases the gate but retains custody after an unsuccessful rm", linux, async (t) => {
+  const { gate } = anchor(t), records = [], calls = [];
   const owned = new OwnedDocker(task, null, true, gate);
   owned.containers.add(id); owned.record = (event) => records.push(event);
-  let retry = false;
   fakeDocker(t, (args) => {
-    if (args[0] === "inspect") return retry ? ["", 1]
-      : [JSON.stringify([{ Id: id, Config: { Labels: { "agent.task": task, "agent.owner": "codex" } } }])];
+    calls.push(args);
+    if (args[0] === "inspect")
+      return [JSON.stringify([{ Id: id, Config: { Labels: { "agent.task": task, "agent.owner": "codex" } } }])];
     assert.deepEqual(args, ["rm", "-f", "-v", id]); assert.equal(probe(gate, "-s"), 75);
-    return ["", retry ? 0 : 1];
+    return ["", 1];
   });
   await assert.rejects(owned.remove(id, true), /Owned Docker removal not acknowledged/);
   assert.equal(owned.containers.has(id), true); assert.equal(probe(gate), 0);
-  retry = true;
-  await assert.rejects(owned.remove(id, true), /docker inspect: exit 1/);
-  assert.equal(owned.containers.has(id), false); assert.equal(probe(gate), 0);
-  assert.deepEqual(records.map(({ code }) => code), [1, 0]);
+  await assert.rejects(owned.remove(id, true), /Browser Docker teardown not acknowledged/);
+  assert.equal(owned.containers.has(id), true); assert.equal(probe(gate), 0);
+  assert.deepEqual(calls, [["inspect", id], ["rm", "-f", "-v", id]]);
+  assert.deepEqual(records.map(({ code }) => code), [1]);
 });
 
 test("a refused removal gate leaves no duplicate terminal receipt after exact cleanup retry", linux, async (t) => {
