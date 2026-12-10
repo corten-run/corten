@@ -14,7 +14,7 @@ use http::{request::Parts, HeaderMap, Method, StatusCode, Uri, Version};
 
 use crate::{
     extract::BodyRejection,
-    response::{IntoResponse, Response},
+    response::{CompactHeaders, IntoResponse, Response},
 };
 
 /// A request as a handler or a middleware takes it whole.
@@ -261,6 +261,53 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
 
     /// The answer to `req`.
     fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static;
+
+    fn call_with_headers(self, req: Request, state: S, _: impl AnswerHeaders) -> impl Future<Output = Response> + Send + 'static {
+        self.call(req, state)
+    }
+}
+
+/// Choose the answer's header allocation without making staged futures hold a runtime flag.
+pub trait AnswerHeaders: Send + 'static {
+    fn convert(self, answer: impl IntoResponse) -> Response;
+}
+
+struct StandardHeaders;
+
+impl AnswerHeaders for StandardHeaders {
+    #[inline]
+    fn convert(self, answer: impl IntoResponse) -> Response {
+        answer.into_response()
+    }
+}
+
+struct UnstagedHeaders(bool);
+
+impl AnswerHeaders for UnstagedHeaders {
+    #[inline]
+    fn convert(self, answer: impl IntoResponse) -> Response {
+        if self.0 {
+            answer.into_compact_response(CompactHeaders)
+        } else {
+            answer.into_response()
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Unstaged<H>(pub(crate) H);
+
+impl<H: Handler<T, S>, T, S> Handler<T, S> for Unstaged<H> {
+    const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
+
+    #[inline]
+    fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
+        // The connection empties this answer map for the next request. Once a request on
+        // this connection needed more than the first map's six slots, do not make the
+        // decoder grow that small map again on the next similarly sized request.
+        let headers = UnstagedHeaders(req.headers().capacity() <= 6);
+        self.0.call_with_headers(req, state, headers)
+    }
 }
 
 impl<F, Fut, S, Res> Handler<((),), S> for F
@@ -275,8 +322,14 @@ where
     // Not an `async fn`: it would hold the request and the state in the future for nothing.
     #[allow(clippy::manual_async_fn)]
     #[inline]
-    fn call(self, _: Request, _: S) -> impl Future<Output = Response> + Send + 'static {
-        async move { self().await.into_response() }
+    fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
+        self.call_with_headers(req, state, StandardHeaders)
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    #[inline]
+    fn call_with_headers(self, _: Request, _: S, headers: impl AnswerHeaders) -> impl Future<Output = Response> + Send + 'static {
+        async move { headers.convert(self().await) }
     }
 }
 
@@ -294,6 +347,12 @@ macro_rules! handlers {
             $last: FromRequest<S, M> + Send + 'static,
         {
             fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
+                self.call_with_headers(req, state, StandardHeaders)
+            }
+
+            fn call_with_headers(
+                self, req: Request, state: S, headers: impl AnswerHeaders,
+            ) -> impl Future<Output = Response> + Send + 'static {
                 let (mut parts, body) = req.into_parts();
                 async move {
                     $(
@@ -307,7 +366,7 @@ macro_rules! handlers {
                         Ok(value) => value,
                         Err(rejection) => return crate::cache::unshared(rejection.into_response()),
                     };
-                    self($($ty,)* $last,).await.into_response()
+                    headers.convert(self($($ty,)* $last,).await)
                 }
             }
         }

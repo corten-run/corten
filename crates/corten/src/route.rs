@@ -4890,7 +4890,7 @@ pub mod __private {
         if <<H as crate::answer::Signature<T>>::Out as crate::response::IntoResponse>::may_share().0 {
             UnstagedMethods(crate::router::get(super::Watched(handler)))
         } else {
-            UnstagedMethods(crate::router::get(handler))
+            UnstagedMethods(crate::router::get(crate::handler::Unstaged(handler)))
         }
     }
 
