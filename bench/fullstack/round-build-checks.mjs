@@ -188,17 +188,20 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
               if (mode === "rebuild-client-timeout") return { ...ok("#1 [1/1] RUN partial\\n"),
                 error: Object.assign(new Error("fixture Buildx client deadline"), { code: "ETIMEDOUT" }) };
               if (mode === "rebuild-client-signal") return { ...ok(), status: null, signal: "SIGKILL" };
+              if (mode === "rebuild-client-wrapper-1") return { ...refuse(), signal: null };
               if (mode === "rebuild-client-wrapper-255") return { ...ok(), status: 255, signal: null };
               if (mode === "rebuild-client-wrapper-143") return { ...ok(), status: 143, signal: null };
-              if (mode === "rebuild-context-switched") { currentEndpoint = otherEndpoint; return refuse(); }
-              if (mode === "rebuild-daemon-replaced") { replaced = true; return refuse(); }
-              if (mode === "rebuild-later-failure" && builds < 3) return ok("#1 [1/1] RUN fixture\\n");
+              if (mode === "rebuild-context-switched") { currentEndpoint = otherEndpoint; return ok(); }
+              if (mode === "rebuild-daemon-replaced") return ok();
+              if (mode === "rebuild-later-failure") return builds < 3 ? ok("#1 [1/1] RUN fixture\\n") : refuse();
               if (mode === "rebuild-restarted") {
                 container.State.StartedAt = "2026-12-09T03:00:00.002Z";
                 return ok("#1 [1/1] RUN fixture\\n");
               }
               if (mode === "rebuild-counter-regressed") return ok("#1 [1/1] RUN fixture\\n");
-              return mode === "rebuild-complete" ? ok("#1 [1/1] RUN fixture\\n") : refuse();
+              if (mode === "rebuild-complete") return ok("#1 [1/1] RUN fixture\\n");
+              if (["rebuild-settled", "rebuild-uncertain", "switch-test"].includes(mode)) return ok();
+              throw new Error("unexpected measured Buildx call in " + mode);
             case "container rm":
               if (args.at(-1) !== container?.Id) throw new Error("expected removal by exact container ID");
               appendFileSync(process.env.BUILD_TRACE, "rm " + container.Id + "\\n");
@@ -212,6 +215,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
               return ok();
             default:
               if (args[0] === "exec" && args[1] === container?.Id) {
+                if (mode === "rebuild-daemon-replaced" && builds) replaced = true;
                 if (mode === "rebuild-restarted") return ok(builds ? "usage_usec 100\\n" : "usage_usec 1\\n");
                 if (mode === "rebuild-counter-regressed") return ok(builds ? "usage_usec 1\\n" : "usage_usec 100\\n");
                 return ok("usage_usec 1\\n");
@@ -439,10 +443,11 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
       ["rebuild-list-refused", 0, 0, 0, 0],
       ["rebuild-complete", 0, 3, 3, 3], ["rebuild-settled", 0, 1, 1, 1],
       ["rebuild-context-switched", 0, 1, 1, 1], ["rebuild-daemon-replaced", 4, 1, 0, 0],
-      ["rebuild-later-failure", 0, 1, 1, 1],
+      ["rebuild-later-failure", 4, 1, 0, 0],
       ["rebuild-restarted", 0, 1, 1, 1], ["rebuild-counter-regressed", 0, 1, 1, 1],
       ["rebuild-uncertain", 4, 1, 1, 0], ["rebuild-unacknowledged", 4, 1, 0, 0],
       ["rebuild-client-timeout", 4, 1, 0, 0], ["rebuild-client-signal", 4, 1, 0, 0],
+      ["rebuild-client-wrapper-1", 4, 1, 0, 0],
       ["rebuild-client-wrapper-255", 4, 1, 0, 0], ["rebuild-client-wrapper-143", 4, 1, 0, 0],
     ])) {
       const rebuild = run("fastapi", "0-3", root, false, round);
@@ -466,7 +471,13 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         assert.ok(rows.fastapi.cold, "retain the completed cold build");
         assert.equal(rows.fastapi.kept.runs.length, 1, "retain the completed warm build");
         assert.equal(rows.fastapi.imported, undefined);
+        assert.match(rows.fastapi.error, /completion unconfirmed.*daemon resources retained/);
       }
+      if (round === "rebuild-settled" || round === "rebuild-context-switched" || round === "rebuild-uncertain") {
+        assert.match(rows.fastapi.error, /ran no RUN step/, "the build exited zero before measurement validation failed");
+      }
+      if (round === "rebuild-uncertain") assert.match(rows.fastapi.error, /removal unconfirmed/);
+      if (round === "rebuild-daemon-replaced") assert.match(rows.fastapi.error, /Engine identity changed or is unconfirmed/);
       if (round.startsWith("rebuild-client-")) {
         assert.match(rows.fastapi.error, /completion unconfirmed.*daemon resources retained/);
         assert.equal(rows.fastapi.cold, undefined, "no partial measured build from an unacknowledged command");

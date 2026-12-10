@@ -13,10 +13,10 @@ export function runRebuildCommand(command, args, timeout, env = process.env) {
   if (error || status !== 0 || signal) {
     const outcome = error?.message ?? (signal ? `terminated by ${signal}` : `exit ${status}`);
     const tail = ((stdout ?? "") + (stderr ?? "")).trim().slice(-3000);
-    // Docker can report a terminated Buildx plugin as 255 or a signal as 128 + signal,
-    // without passing a signal through to Node. A numeric status there is not a build acknowledgement.
-    const wrappedStop = args[0] === "buildx" && args[1] === "build" && status !== null && (status < 0 || status >= 128);
-    const Failure = error || signal || status === null || wrappedStop ? RebuildCommandUnsettled : Error;
+    // Docker can force-stop the Buildx plugin and exit 1 without waiting for it. A failed
+    // build command gives no acknowledgement that daemon work stopped, regardless of status.
+    const failedBuild = args[0] === "buildx" && args[1] === "build";
+    const Failure = error || signal || status === null || failedBuild ? RebuildCommandUnsettled : Error;
     throw new Failure(`${command} ${args.slice(0, 3).join(" ")}: ${outcome}${tail ? `\n${tail}` : ""}`, { cause: error });
   }
   return { stdout, stderr };
