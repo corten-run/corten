@@ -1031,10 +1031,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                             #[cfg(test)]
                             ENDS_SEEN.set(ENDS_SEEN.get() + usize::from(self.eof));
                         }
-                        // The watch expires only while idle: from accept to the first head, or
-                        // from the last answer's flush to the next head. A look runs only while
-                        // a request is answered or behind unflushed answers. A release check here
-                        // raised the `close-own` instruction count (`docs/design.md#own-http1-half-close`).
+                        // The idle watch runs from acceptance or the last reply's flush through
+                        // standalone admission. This look runs while answering or before a
+                        // flush starts that clock. A final admission 503 stops the clock too.
+                        // A release check here raised the `close-own` count (`docs/design.md#own-http1-half-close`).
                         Err(error) => {
                             debug_assert!(!crate::watch::header_timed_out(&error));
                             return Err(self.fail_read(error));
@@ -2190,11 +2190,13 @@ where
     S: tower_service::Service<http::Request<Body>, Error = Infallible>,
     R: Readiness<S>,
 {
-    if closing.load(Relaxed) || R::watch(service).is_some_and(crate::watch::Watch::expired) {
-        return Poll::Ready(Some(false));
-    }
+    // The head is already read. Like App, answer it if it can start now; stop and the
+    // idle clock bound only a readiness wait.
     if let Poll::Ready(Ok(())) = service.poll_ready(cx) {
         return Poll::Ready(Some(true));
+    }
+    if closing.load(Relaxed) || R::watch(service).is_some_and(crate::watch::Watch::expired) {
+        return Poll::Ready(Some(false));
     }
     conn.waited = true;
     if conn.inbox.is_empty() && !conn.eof {
@@ -2386,6 +2388,11 @@ where
                     if ended {
                         if R::MAY_WAIT {
                             if let Some((asked, _)) = held.take() {
+                                // Like an answered head, the refusal must write and drain
+                                // under the send and close limits, not an expired idle watch.
+                                if let Some(watch) = R::watch(&service) {
+                                    watch.busy();
+                                }
                                 R::release(&mut service);
                                 conn.unavailable(asked);
                             }
@@ -2539,6 +2546,54 @@ mod tests {
         let mut conn = Conn::new(io, 32 * 1024, None, true);
         let result = poll_fn(|cx| Poll::Ready(conn.try_close_read(cx))).await;
         assert!(matches!(result, Poll::Ready(Ok(1))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn public_server_admits_a_complete_ready_head_when_the_idle_watch_has_just_expired() {
+        use std::sync::Arc;
+        use tokio::io::AsyncWriteExt;
+
+        struct ReadyAtTick(Arc<crate::watch::Watch>);
+        impl tower_service::Service<http::Request<Body>> for ReadyAtTick {
+            type Response = ();
+            type Error = Infallible;
+            type Future = std::future::Ready<Result<(), Infallible>>;
+
+            fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn call(&mut self, _: http::Request<Body>) -> Self::Future {
+                std::future::ready(Ok(()))
+            }
+        }
+        impl Readiness<Self> for ReadyAtTick {
+            const MAY_WAIT: bool = true;
+            type Held = HeldHead;
+
+            fn watch(service: &Self) -> Option<&crate::watch::Watch> {
+                Some(&service.0)
+            }
+        }
+
+        let (mut client, io) = tokio::io::duplex(128);
+        client.write_all(b"GET /held HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        let clock = crate::watch::Clock::start(Some(Duration::from_millis(150)), None).unwrap();
+        let mut service = ReadyAtTick(clock.watch());
+        let mut conn = Conn::new(io, 32 * 1024, None, true);
+        assert!(poll_fn(|cx| conn.inbox.poll_fill(&mut conn.io, cx, conn.limit)).await.unwrap() > 0);
+        let mut held = HeldHead::default();
+        assert!(!conn.receive(&mut held).unwrap() && held.occupied());
+        // A tick may land after the transport saw the complete head but before dispatch.
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            poll_fn(|cx| if service.0.expired_or_register(cx) { Poll::Ready(()) } else { Poll::Pending }),
+        )
+        .await
+        .unwrap();
+        let stopping = AtomicBool::new(false);
+        let admitted = poll_fn(|cx| poll_admission::<_, _, ReadyAtTick>(&mut conn, &mut service, &stopping, cx)).await;
+        assert_eq!(admitted, Some(true));
     }
 
     /// A look past an upload given up (`ends`) that meets the header timeout ends the reading as

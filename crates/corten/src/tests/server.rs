@@ -424,6 +424,122 @@ mod admission {
         }
     }
 
+    struct ClosingTcp {
+        io: tokio::net::TcpStream,
+        head_left: usize,
+        write_waited: bool,
+        shut: bool,
+        drained: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl AsyncRead for ClosingTcp {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            // Leave input after the head in the kernel until write shutdown. The clock or
+            // stop wakes the held request, independently of the unread input.
+            if !self.shut && self.head_left == 0 {
+                return Poll::Pending;
+            }
+            let before = buf.filled().len();
+            let result = Pin::new(&mut self.io).poll_read(cx, buf);
+            let count = buf.filled().len() - before;
+            if self.shut {
+                self.drained.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                self.head_left -= count;
+            }
+            result
+        }
+    }
+
+    impl tokio::io::AsyncWrite for ClosingTcp {
+        fn poll_write(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+            // Take the blocked-delivery branch at least once, even on a fast loopback socket.
+            if !std::mem::replace(&mut self.write_waited, true) {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            Pin::new(&mut self.io).poll_write(cx, buf)
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.io).poll_flush(cx)
+        }
+
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<std::io::Result<()>> {
+            std::task::ready!(Pin::new(&mut self.io).poll_shutdown(cx))?;
+            self.shut = true;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    async fn abandon_with_unread_tcp_input(head: &'static [u8], tail: Vec<u8>, at_stop: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (_permit, service) = Gated::after(0);
+        let waiting = service.waiting.clone();
+        let drained = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let read = drained.clone();
+        let (stop, stopped) = oneshot::channel();
+        let server = tokio::spawn(
+            crate::Server::default().header_timeout((!at_stop).then_some(Duration::from_millis(240))).serve_wrapped(
+                vec![listener],
+                move |io| {
+                    std::future::ready(Ok::<_, Infallible>(ClosingTcp {
+                        io,
+                        head_left: head.len(),
+                        write_waited: false,
+                        shut: false,
+                        drained: read.clone(),
+                    }))
+                },
+                service,
+                async {
+                    stopped.await.unwrap();
+                },
+            ),
+        );
+        let wait = Duration::from_secs(5);
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(head).await.unwrap();
+        timeout(wait, waiting.notified()).await.unwrap();
+        client.write_all(&tail).await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut stop = Some(stop);
+        if at_stop {
+            stop.take().unwrap().send(()).unwrap();
+        }
+        unavailable(timeout(wait, read_answer(&mut client)).await.expect("the complete 503 arrives"));
+        assert_eq!(timeout(wait, client.read(&mut [0])).await.unwrap().unwrap(), 0);
+        if let Some(stop) = stop {
+            stop.send(()).unwrap();
+        }
+        timeout(wait, server).await.unwrap().unwrap().unwrap();
+        assert_eq!(drained.load(Relaxed), tail.len(), "after the complete 503 the TCP tail is drained");
+    }
+
+    #[tokio::test]
+    async fn public_server_expiry_flushes_a_blocked_503_then_drains_queued_requests() {
+        const HEAD: &[u8] = b"GET /held HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        abandon_with_unread_tcp_input(HEAD, HEAD.repeat(180), false).await;
+    }
+
+    #[tokio::test]
+    async fn public_server_expiry_drains_an_unfinished_held_upload() {
+        const HEAD: &[u8] = b"POST /body HTTP/1.1\r\nHost: localhost\r\nContent-Length: 16384\r\n\r\n";
+        abandon_with_unread_tcp_input(HEAD, vec![b'b'; 8192], false).await;
+    }
+
+    #[tokio::test]
+    async fn public_server_stop_drains_an_unfinished_held_upload() {
+        const HEAD: &[u8] = b"POST /body HTTP/1.1\r\nHost: localhost\r\nContent-Length: 16384\r\n\r\n";
+        abandon_with_unread_tcp_input(HEAD, vec![b'b'; 8192], true).await;
+    }
+
     #[tokio::test]
     async fn public_server_answers_503_when_buffered_readiness_times_out() {
         use super::super::h1_fuzz::Piped;
@@ -481,7 +597,7 @@ mod admission {
     }
 
     #[tokio::test]
-    async fn public_server_published_stop_wins_when_readiness_wakes_at_the_same_time() {
+    async fn public_server_answers_a_complete_head_ready_when_stop_is_published() {
         use super::super::h1_fuzz::Piped;
         let (accept, pipes) = mpsc::unbounded_channel();
         let (permit, service) = Gated::after(0);
@@ -498,9 +614,44 @@ mod admission {
         accept.send(io).unwrap();
         timeout(Duration::from_secs(2), waiting.notified()).await.unwrap();
         stop.send(()).unwrap();
-        unavailable(timeout(Duration::from_secs(2), read_answer(&mut client)).await.unwrap());
+        let (head, body) = timeout(Duration::from_secs(2), read_answer(&mut client)).await.unwrap();
+        assert!(head.starts_with("http/1.1 200 "), "{head}");
+        assert_eq!(body, "/held");
         assert_eq!(timeout(Duration::from_secs(2), client.read(&mut [0])).await.unwrap().unwrap(), 0);
         timeout(Duration::from_secs(2), server).await.unwrap().unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn public_server_a_reset_during_admission_releases_the_connection() {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (_permit, mut service) = Gated::after(0);
+        service.only_first = Some(Arc::default());
+        let waiting = service.waiting.clone();
+        let (stop, stopped) = oneshot::channel();
+        let server = tokio::spawn(crate::Server::default().header_timeout(None).max_connections(1).serve_on(
+            vec![listener],
+            service,
+            async {
+                stopped.await.unwrap();
+            },
+        ));
+        let wait = Duration::from_secs(5);
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(b"GET /held HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        timeout(wait, waiting.notified()).await.unwrap();
+        socket2::SockRef::from(&client).set_linger(Some(Duration::ZERO)).unwrap();
+        drop(client);
+
+        // Unlike a clean FIN, the reset releases this connection's cap without a permit,
+        // header timeout, or server stop. The next accepted connection can answer now.
+        let mut next = tokio::net::TcpStream::connect(addr).await.unwrap();
+        next.write_all(b"GET /next HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        let (head, body) = timeout(wait, read_answer(&mut next)).await.expect("a reset left the first connection held");
+        assert!(head.starts_with("http/1.1 200 "), "{head}");
+        assert_eq!(body, "/next");
+        stop.send(()).unwrap();
+        timeout(wait, server).await.unwrap().unwrap().unwrap();
     }
 
     #[tokio::test]
