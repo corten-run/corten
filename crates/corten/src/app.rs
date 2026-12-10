@@ -945,13 +945,24 @@ impl<S> HttpService for S where
 {
 }
 
-/// Only standalone services can make the HTTP driver wait for readiness.
+/// The HTTP driver uses the router directly for App, and Tower for standalone services.
 pub(crate) trait TransportService: HttpService {
     const MAY_WAIT: bool;
+
+    #[inline]
+    fn dispatch(&mut self, req: Request) -> Self::Future {
+        self.call(req)
+    }
 }
 
 impl TransportService for Router {
     const MAY_WAIT: bool = false;
+
+    #[inline(always)]
+    fn dispatch(&mut self, req: Request) -> Self::Future {
+        // Keep the request in place rather than copying it across the Tower call boundary.
+        self.answer(req)
+    }
 }
 
 impl<S: HttpService> TransportService for CheckedTarget<S> {
@@ -3216,7 +3227,7 @@ impl<S: TransportService, D> crate::h1::Readiness<Self> for Connection<S, D> {
     }
 }
 
-impl<S: HttpService, D: ConnectionData> tower_service::Service<Request> for Connection<S, D> {
+impl<S: TransportService, D: ConnectionData> tower_service::Service<Request> for Connection<S, D> {
     type Response = http::Response<crate::watch::Answered>;
     type Error = Infallible;
     type Future = crate::watch::Answer<crate::client::WithPeer<S::Future>>;
@@ -3235,7 +3246,7 @@ impl<S: HttpService, D: ConnectionData> tower_service::Service<Request> for Conn
         if let Some(bound) = &self.bound {
             bound.arrived();
         }
-        let call = self.service.call(req);
+        let call = self.service.dispatch(req);
         let inner = crate::client::WithPeer::new(self.peer, self.bound.clone(), call);
         crate::watch::Answer { inner, watch, connect }
     }
