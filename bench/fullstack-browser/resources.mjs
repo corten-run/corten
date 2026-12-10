@@ -19,10 +19,10 @@ export function installResourceObserver(mode = false) {
   const add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener;
   const targetIds = new WeakMap(), doc = document, win = window, nav = window.navigation;
   const traceCortenLanding = mode === true, traceLeptos = mode === "leptos", traceSvelteKit = mode === "sveltekit";
-  const traceNuxt = mode === "nuxt";
+  const traceNuxt = mode === "nuxt", traceLivewire = mode === "livewire";
   const documentRegistration = traceNuxt ? "nuxt-document-registration"
     : traceSvelteKit ? "sveltekit-document-registration" : "corten-resource-registration";
-  const traceRegistration = (traceCortenLanding || traceLeptos || traceSvelteKit || traceNuxt) && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
+  const traceRegistration = (traceCortenLanding || traceLeptos || traceSvelteKit || traceNuxt || traceLivewire) && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
     ? console.debug.bind(console) : null;
   const getConnection = traceNuxt && Object.getOwnPropertyDescriptor(Navigator.prototype, "connection")?.get;
   const connection = getConnection ? getConnection.call(navigator) : null;
@@ -40,6 +40,7 @@ export function installResourceObserver(mode = false) {
   const contains = Node.prototype.contains, matches = Element.prototype.matches;
   let targetSequence = 0;
   const documentTarget = (target, kind, type) => {
+    if (traceLivewire && kind === "subscriptions" && target === doc) return "document";
     if (kind === "listeners") {
       if (target === doc) return "document";
       if (target === win) return "window";
@@ -51,6 +52,7 @@ export function installResourceObserver(mode = false) {
     }
     if (!(target instanceof Element) || getRoot.call(target) !== doc || closest.call(target, "article.marketplace")) return null;
     if (target === documentElement.call(doc)) return "document-element";
+    if (traceLivewire && kind === "listeners" && matches.call(target, "header a[href]")) return "header-link";
     return kind === "listeners" ? "connected-element" : null;
   };
   const documentShadow = (target) => {
@@ -99,7 +101,7 @@ export function installResourceObserver(mode = false) {
     return rootIds.get(root);
   };
   const realm = [...crypto.getRandomValues(new Uint32Array(4))].map((v) => v.toString(16).padStart(8, "0")).join("");
-  const entry = (kind, target = null, eventType = null, oneShotClock = false) => {
+  const entry = (kind, target = null, eventType = null, oneShotClock = false, observerType = null, observerIdentity = null) => {
     const source = new Error().stack.split("\n").slice(2, 6).map((line) => line.replace(/https?:\/\/[^\s)]+/g, (value) => {
       try { const u = new URL(value); return u.pathname; } catch { return "[URL]"; }
     }));
@@ -121,6 +123,8 @@ export function installResourceObserver(mode = false) {
           traceRegistration(documentRegistration, value.documentTarget[0], value.documentTarget[1], type);
         if (traceNuxt && traceRegistration && kind === "listeners" && type)
           traceRegistration(documentRegistration, ...value.documentTarget, eventType);
+        if (traceLivewire && traceRegistration && ["document", "window", "header-link"].includes(type))
+          traceRegistration("livewire-document-registration", ...value.documentTarget, observerType ?? eventType, observerIdentity);
       }
     }
     entries.push(value); return value;
@@ -217,7 +221,12 @@ export function installResourceObserver(mode = false) {
       const value = Reflect.apply(observe, this, [target, ...args]);
       if (state) {
         let owned = state.targets.get(target);
-        if (!owned) { owned = entry("subscriptions", target); state.targets.set(target, owned); state.subscriptions.add(owned); }
+        if (!owned || traceLivewire && !owned.active) {
+          if (owned) state.subscriptions.delete(owned);
+          if (traceLivewire && target === doc) state.identity ??= ++targetSequence;
+          owned = entry("subscriptions", target, null, false, name, state.identity ?? null);
+          state.targets.set(target, owned); state.subscriptions.add(owned);
+        }
         else if (!owned.active) delete owned.documentTarget; // A new observation cannot reuse a released registration.
         owned.active = true;
       }
@@ -319,6 +328,8 @@ export function installResourceObserver(mode = false) {
 export const leptosResourceObserverSource = `(${installResourceObserver.toString().replaceAll("\r\n", "\n")})("leptos");`;
 
 export const nuxtResourceObserverSource = `(${installResourceObserver.toString().replaceAll("\r\n", "\n")})("nuxt");`;
+
+export const livewireResourceObserverSource = `(${installResourceObserver.toString().replaceAll("\r\n", "\n")})("livewire");`;
 
 function installHotwireResourceObserver(install, roles) {
   const registrations = new Map(), doc = document, win = window;
@@ -428,6 +439,7 @@ export class ResourceAudit {
       if (svelteKit) evidence.svelteKitRuntimeBefore = await this.lifecycle.svelteKitResourceReceipt(evidence.before);
       if (hotwire) evidence.hotwireRuntimeBefore = await this.lifecycle.hotwireResourceReceipt(evidence.before);
       if (nuxt) evidence.nuxtRuntimeBefore = await this.lifecycle.documentResourceReceipt(evidence.before);
+      if (livewireForm) evidence.livewireRuntimeBefore = await this.lifecycle.documentResourceReceipt(evidence.before);
       handle = await this.retain(evidence.before);
       if (!handle) throw new Error("No native marketplace scope remains to retire");
       const anchor = this.page.locator(`header a[href=${JSON.stringify(home)}]`).first();
@@ -549,6 +561,7 @@ export class ResourceAudit {
       evidence.released = await this.checkpoint();
       if (svelteKit) evidence.svelteKitRuntimeReleased = await this.lifecycle.svelteKitResourceReceipt(evidence.released);
       if (hotwire) evidence.hotwireRuntimeReleased = await this.lifecycle.hotwireResourceReceipt(evidence.released);
+      if (livewireForm) evidence.livewireRuntimeReleased = await this.lifecycle.documentResourceReceipt(evidence.released);
       evidence.retired = this.retired(evidence.before, evidence.released);
       if (evidence.livewireForm?.before) evidence.livewireForm.released = await observeForm(evidence.livewireForm.before.component);
       probeOffset = network.rows.length;
@@ -576,8 +589,9 @@ export class ResourceAudit {
       } catch (error) { evidence.domError = error.message; }
       evidence.probe.afterSha256 = hash(html); evidence.probe.afterAt = performance.now();
       const final = await this.checkpoint();
-      if (probe.windowEvents || hotwire) evidence.probe.resources = final;
+      if (probe.windowEvents || hotwire || livewireForm) evidence.probe.resources = final;
       if (hotwire) evidence.probe.hotwireRuntime = await this.lifecycle.hotwireResourceReceipt(final);
+      if (livewireForm) evidence.probe.livewireRuntime = await this.lifecycle.documentResourceReceipt(final);
       evidence.probe.afterResources = final.scopes.find((s) => s.scope === evidence.before.scope)?.owned ?? null;
       evidence.probe.requests = structuredClone(network.rows.slice(probeOffset)); evidence.probe.errors = runtimeErrors.slice(errorsAt);
       if (!evidence.retired.owned || Object.values(evidence.retired.owned).some(Boolean) || Object.values(probe.owned).some(Boolean) || !evidence.probe.afterResources || Object.values(evidence.probe.afterResources).some(Boolean)) throw new Error("Retired native scope still owns browser resources");

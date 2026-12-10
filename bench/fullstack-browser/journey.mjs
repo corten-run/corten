@@ -15,7 +15,8 @@ import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, replacementHome, writeDestination } from "./navigation.mjs";
 import { mutationProbes } from "./probes.mjs";
-import { hotwireResourceObserverSource, installResourceObserver, leptosResourceObserverSource, nuxtResourceObserverSource, ResourceAudit } from "./resources.mjs";
+import { hotwireResourceObserverSource, installResourceObserver, leptosResourceObserverSource, livewireResourceObserverSource,
+  nuxtResourceObserverSource, ResourceAudit } from "./resources.mjs";
 import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, hotwireProgressPending, hotwireRenderFramePending, nativeNetworkEvent } from "./lifecycle.mjs";
 import { BindingLinkObserver } from "./binding-links.mjs";
 import { beginBindingWindow, bindingFormSelector, finishBindingWindow, nuxtActionWriteEndpoint, nuxtBindingReceiptSha256, replayActionBinding } from "./binding-window.mjs";
@@ -218,7 +219,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   const traceHotwire = app === "rails" && profile.js;
   const traceLivewire = app === "laravel" && profile.js;
   const traceNuxt = app === "nuxt" && profile.js;
-  if (!traceCortenLanding && !traceAstro && !traceLeptos && !traceSvelteKit && !traceHotwire && !traceNuxt) await context.addInitScript(installResourceObserver);
+  if (!traceCortenLanding && !traceAstro && !traceLeptos && !traceSvelteKit && !traceHotwire && !traceNuxt && !traceLivewire)
+    await context.addInitScript(installResourceObserver);
   context.setDefaultTimeout(settings.actionTimeoutMs); context.setDefaultNavigationTimeout(settings.actionTimeoutMs);
   let network, lifecycle, resources, bindings, documentResources;
   const runtimeErrors = [];
@@ -265,6 +267,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     if (traceSvelteKit) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("sveltekit");`, "sveltekit");
     if (traceHotwire) await lifecycle.observeCortenRegistrations(hotwireResourceObserverSource, "hotwire");
     if (traceNuxt) await lifecycle.observeCortenRegistrations(nuxtResourceObserverSource, "nuxt");
+    if (traceLivewire) await lifecycle.observeCortenRegistrations(livewireResourceObserverSource, "livewire");
     if (environment.network) await cdp.send("Network.emulateNetworkConditions", environment.network);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: environment.cpu });
     await lifecycle.startObservation();

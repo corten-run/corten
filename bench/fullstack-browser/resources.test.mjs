@@ -9,12 +9,57 @@ import { performance } from "node:perf_hooks";
 import { chromium } from "@playwright/test";
 import { waitForInitialReactHydration } from "./journey.mjs";
 import { replacementHomeURL } from "./navigation.mjs";
-import { hotwireResourceObserverSource, installResourceObserver, ResourceAudit } from "./resources.mjs";
+import { hotwireResourceObserverSource, installResourceObserver, livewireResourceObserverSource, ResourceAudit } from "./resources.mjs";
 import { hotwireResourceOwners, PlatformLifecycle } from "./lifecycle.mjs";
 import { astroClientRouterPath } from "./navigation.mjs";
 import { nativeDOM, nativeForm, observeLivewireSubmit, observeNetwork } from "./observe.mjs";
 import { probeRetainedLivewireSubmit, readLivewireForm, readRetiredDOM } from "./retired.mjs";
 import { lacksLivewireRetirement, lacksLivewireWrite, projectForm, releasedLivewireForm } from "./capture.mjs";
+
+test("Livewire capture distinguishes a renewed Document observer from an unrelated one", { timeout: 30000 }, async () => {
+  const script = `const observer = new MutationObserver(() => {});
+    const observe = () => observer.observe(document, { childList: true, subtree: true });
+    observe();
+    window.renew = () => { observer.disconnect(); observe(); };
+    document.addEventListener("click", () => {});`;
+  const other = 'new MutationObserver(() => {}).observe(document, { childList: true, subtree: true });';
+  const digest = value => createHash("sha256").update(value).digest("hex");
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext(), page = await context.newPage();
+    await page.route("http://127.0.0.1/**", route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith(".js")) return route.fulfill({ contentType: "text/javascript", body: path === "/runtime.js" ? script : other });
+      return route.fulfill({ contentType: "text/html", body: '<article class=marketplace></article><script src="/runtime.js"></script>' });
+    });
+    const cdp = await context.newCDPSession(page), lifecycle = new PlatformLifecycle(cdp);
+    await lifecycle.enable(); await lifecycle.enableDomains();
+    await lifecycle.observeCortenRegistrations(livewireResourceObserverSource, "livewire");
+    const resources = new ResourceAudit(page, cdp, true, lifecycle);
+    await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
+    const read = async () => {
+      const sample = await resources.checkpoint();
+      const receipt = await lifecycle.documentResourceReceipt(sample);
+      assert.equal(receipt?.observer, sample.observer);
+      return receipt;
+    };
+    const before = await read(), [original, listener] = before.registrations;
+    assert.deepEqual(original.slice(7, 9), [digest(script), "MutationObserver"]);
+    assert.deepEqual(listener.slice(7, 10), [digest(script), "click", null]);
+    await page.evaluate(() => { window.renew(); history.pushState(null, "", "/"); });
+    await page.addScriptTag({ url: "/other.js" });
+    const after = await read(), renewed = after.registrations.find(row => row[0] === "subscriptions" && row[7] === digest(script));
+    const unrelated = after.registrations.find(row => row[0] === "subscriptions" && row[7] === digest(other));
+    assert.ok(renewed && unrelated);
+    assert.equal(after.realm, before.realm);
+    assert.notEqual(renewed[1], original[1]);
+    assert.deepEqual(renewed.slice(2, 10), original.slice(2, 10));
+    assert.equal(unrelated[2], original[2]);
+    assert.notEqual(unrelated[9], original[9]);
+    await page.evaluate(() => document.addEventListener("click", () => {}));
+    assert.equal(await lifecycle.documentResourceReceipt(await resources.checkpoint()), null);
+  } finally { await browser.close(); }
+});
 
 test("the Laravel hydration marker releases its listener and is not installed again in the same document", async () => {
   const layout = readFileSync(new URL("../fullstack/apps/laravel/resources/views/components/layout.blade.php", import.meta.url), "utf8");
