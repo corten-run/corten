@@ -1326,6 +1326,12 @@ CSP allows it by its SHA-256 hash, computed once at startup. A nonce is made onl
 handler that takes a `Caller`, so static files, the runtime, the health checks and public pages
 never touch the session store.
 
+On the native server, a buffered plain-text `200` from a private API can send its scope's
+security, `Cache-Control` and `Vary` lines directly. This applies when compression is enabled but
+no encoding is negotiated or the body is below the compression threshold. The handler and its
+deadline are unchanged. Responses with their own policy headers, CORS scopes and public routers
+keep the ordinary path ([design Choice 28](../design.md#choice-fixed-stages)).
+
 Measured with callgrind (instructions per request, release build, in-process `oneshot`; `bare
 axum` is the same handler with no layers). "Three layers" and "one middleware" are one run each;
 the last two columns are the median of 5 runs before and 4 after (range in parentheses), since

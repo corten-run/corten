@@ -2736,25 +2736,30 @@ rules something out.
     once when the router is built. The scope keeps them in an ordered slice, since the pass
     copies every line, including repeats, without looking up a name. The answer's own header
     map does not change. The private native server can instead write a buffered API answer's
-    fixed policy lines directly from bytes compiled from that same slice; `Cache-Control` stays
-    in the map for compression. Public routers, outer layers, access logging and `corten dev`
-    keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
-    is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
-    (the native server, without layers, access logging or `corten dev`), `staged` and `Wire::of`
-    (a scope fixed for the route, not found by the request's path, whose lines compile),
+    fixed policy lines directly from bytes compiled from that same slice. Ordinary deferral
+    leaves `Cache-Control` in the map for compression. With compression built in, `Wire::finish_text`
+    instead defers the final lines, including `Cache-Control` and the compression stage's `Vary`,
+    for plain buffered text with just the standard text `Content-Type` and no response extensions.
+    It does so only without a negotiated coding or below the compression threshold. Both paths
+    bind the policy in the original body box. Public routers, outer layers, access logging and
+    `corten dev` keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer.
+    The eligibility gate is the code, a closed list kept by hand, and the exact rule is read there:
+    `App::build_router` (the native server, without layers, access logging or `corten dev`), `staged`
+    and `Wire::of` (a scope fixed for the route, not found by the request's path, whose lines compile),
     `Layer::secure`, which `At::run` calls (method, coding, status, personal mark and submit key),
-    `Applied::ready` (the header count) and `Applied::give` (the header name, the cache mark and,
-    through `Body::defer_policy`, the body). Among what it excludes: a CORS scope, a method other than
-    `GET` or `POST`, a request that accepts a coding (with compression built in, one it
-    negotiates; without it, any coding but identity the request names at a positive weight, a
-    wildcard included), a status other than `200`, a request marked personal or that drew a
-    submit key, an answer with a cache mark, a header map that before the policy is added holds
-    anything but nothing or one `Content-Type` value, and any body but a plain whole buffered one.
+    and `Wire::finish_text` or `Applied::ready` and `Applied::give` (headers, extensions or cache
+    mark and, through `Body::defer_policy`, the body). Neither can defer for a CORS scope, a method
+    other than `GET` or `POST`, a status other than `200`, a request that read the caller or drew a
+    submit key, or a body other than a plain whole buffered one. The ordinary deferred path still
+    excludes a request that accepts a coding (with compression built in, one it negotiates; without
+    it, any coding but identity at positive weight, a wildcard included).
     A new wrapper around the native router must build it with deferral off so the wrapper gets a
     complete header map; the check for a lost deferred policy runs only in debug and test builds.
     `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
     compiled lines and compares the native wire bytes with deferral on and off, masking only
-    `Date`, including HTTP/1.0, pipelining, a buffered relay and a report-only policy. The pass leaves
+    `Date`, including HTTP/1.0, pipelining, multiple scopes, header and cache overrides, HEAD,
+    errors, a buffered relay, a report-only policy and offers on either side of the compression
+    threshold. The pass leaves
     to the stages every answer they would treat differently (one with a header that is not its
     type, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for

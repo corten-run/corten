@@ -3240,14 +3240,14 @@ impl<S: Steps> crate::router::Stages for At<S> {
             let accepts_coding = coding.any();
             #[cfg(not(feature = "compress"))]
             let accepts_coding = cache::accepts_a_coding(pending.get().headers());
-            let Secured {
-                res,
-                asset,
-                #[cfg(feature = "compress")]
-                given,
-            } = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref()).await;
+            let secured = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref()).await;
             #[cfg(feature = "compress")]
-            let res = crate::compress::finish(res, coding, asset, given).await;
+            if secured.finished_text {
+                return secured.res;
+            }
+            let Secured { res, asset, .. } = secured;
+            #[cfg(feature = "compress")]
+            let res = crate::compress::finish(res, coding, asset, secured.given).await;
             #[cfg(not(feature = "compress"))]
             let res = {
                 let mut res = res;
@@ -3405,6 +3405,8 @@ struct Secured {
     asset: Option<Box<crate::assets::PendingMatch>>,
     #[cfg(feature = "compress")]
     given: Option<crate::compress::BesideCoding>,
+    #[cfg(feature = "compress")]
+    finished_text: bool,
 }
 
 impl Secured {
@@ -3415,6 +3417,8 @@ impl Secured {
             asset: None,
             #[cfg(feature = "compress")]
             given: None,
+            #[cfg(feature = "compress")]
+            finished_text: false,
         }
     }
 }
@@ -3431,7 +3435,7 @@ impl<S: Steps> Layer<S> {
         wire: Option<&crate::security::Wire>,
     ) -> Secured {
         let req = pending.get();
-        let wire = wire.filter(|_| !accepts_coding && matches!(*req.method(), http::Method::GET | http::Method::POST));
+        let wire = wire.filter(|_| matches!(*req.method(), http::Method::GET | http::Method::POST));
         let headers = req.headers();
         let mut origin = Origin::new(headers);
         // A request for another name (a DNS-rebound page), or one HTTP does not allow, runs
@@ -3589,7 +3593,11 @@ impl<S: Steps> Layer<S> {
         // An answer that brings none of its scope's lines is given them all in one pass; any
         // other has each inserted.
         let wire = wire.filter(|_| !drew_key && !caller && asset.is_none() && res.status() == http::StatusCode::OK);
-        let ready = self.policy.ready(&mut res, &scope.lines, nonce.as_ref(), csp, caller, wire);
+        #[cfg(feature = "compress")]
+        if wire.is_some_and(|wire| wire.finish_text(&mut res, accepts_coding)) {
+            return Secured { res, asset: None, given: None, finished_text: true };
+        }
+        let ready = self.policy.ready(&mut res, &scope.lines, nonce.as_ref(), csp, caller, wire.filter(|_| !accepts_coding));
         if !ready {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
             self.policy.headers(&mut res, nonce.as_ref(), csp, vary);
@@ -3644,6 +3652,8 @@ impl<S: Steps> Layer<S> {
             asset,
             #[cfg(feature = "compress")]
             given,
+            #[cfg(feature = "compress")]
+            finished_text: false,
         }
     }
 

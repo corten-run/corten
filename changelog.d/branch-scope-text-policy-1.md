@@ -1,0 +1,1 @@
+- Private APIs on the native server can send plain buffered text with their scope's compiled policy when no compression is needed. Headers and deadlines are unchanged. Builds on [#3013 Write compiled security fields directly for private buffered API answers](https://github.com/corten-run/corten/pull/3013).

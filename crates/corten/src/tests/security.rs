@@ -2039,6 +2039,15 @@ fn lines_answer(kind: &str) -> Response {
         "missing" => (StatusCode::NOT_FOUND, "none").into_response(),
         "failed" => (StatusCode::INTERNAL_SERVER_ERROR, "down").into_response(),
         "long" => "long ".repeat(400).into_response(),
+        #[cfg(feature = "compress")]
+        "below-threshold" => "a".repeat(crate::compress::MIN_SIZE as usize - 1).into_response(),
+        #[cfg(feature = "compress")]
+        "at-threshold" => "a".repeat(crate::compress::MIN_SIZE as usize).into_response(),
+        "duplicate-type" => {
+            let mut res = "double".into_response();
+            res.headers_mut().append(header::CONTENT_TYPE, http::HeaderValue::from_static(crate::response::TEXT));
+            res
+        }
         // What a handler's `Json` is, where the build has it.
         #[cfg(feature = "json")]
         "json" => crate::Json(vec![7_u32; 800]).into_response(),
@@ -2373,7 +2382,9 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
     let close10 = "GET /closed/relayed-bare HTTP/1.0\r\nHost: localhost\r\n\r\n";
     let first11 = "GET /closed/text HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let head = "HEAD /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    let coding = "GET /closed/long HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
+    let offer = |path: &str, coding: &str| {
+        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: {coding}\r\n\r\n")
+    };
     // The Viewer fixture's header lets the handler read a Caller without cookies or Authorization.
     let caller = "GET /closed/caller HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nViewer: Pat\r\n\r\n";
     // An upgrade the route does not take: the deferred answer passes the connection's switch
@@ -2390,13 +2401,28 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
         ("HTTP/1.0 close", close10.into(), ok, 1),
         ("HTTP/1.0 keep-alive", format!("{keep10}{close10}"), &[200, 200], 2),
         ("HTTP/1.1 pipeline", format!("{first11}{first11}{}", get("/closed/stream")), &[200, 200, 200], 2),
-        ("coding offer", coding.into(), ok, 0),
+        ("long text without an offer", get("/closed/long"), ok, 1),
+        ("long text with a coding offer", offer("/closed/long", "br"), ok, 0),
+        ("short text with a coding offer", offer("/closed/text", "gzip"), ok, usize::from(cfg!(feature = "compress"))),
+        ("gzip explicitly refused", offer("/closed/long", "gzip;q=0, identity"), ok, 1),
+        #[cfg(feature = "compress")]
+        ("one byte below the coding threshold", offer("/closed/below-threshold", "gzip"), ok, 1),
+        #[cfg(feature = "compress")]
+        ("at the coding threshold", offer("/closed/at-threshold", "gzip"), ok, 0),
+        ("nested API with an offer", offer("/walled/api/text", "gzip"), ok, usize::from(cfg!(feature = "compress"))),
         ("CORS scope", get("/open/text"), ok, 0),
+        ("page scope", offer("/a/text", "gzip"), ok, 0),
         ("HEAD", head.into(), ok, 0),
-        ("header of its own", get("/closed/no-referrer"), ok, 0),
+        ("header of its own", offer("/closed/no-referrer", "gzip"), ok, 0),
+        ("duplicate type", get("/closed/duplicate-type"), ok, 0),
+        ("cache extension", get("/closed/bare-no-store"), ok, 0),
+        ("no-transform override", offer("/closed/no-transform", "gzip"), ok, 0),
+        ("relay with a coding offer", offer("/closed/relayed-bare", "gzip"), ok, 0),
         ("stream", get("/closed/stream"), ok, 0),
         ("unboxed empty body", get("/closed/nothing"), ok, 0),
         ("buffered 201", get("/closed/created"), &[201], 0),
+        ("buffered 404", offer("/closed/missing", "gzip"), &[404], 0),
+        ("buffered 500", get("/closed/failed"), &[500], 0),
         ("Caller read", caller.into(), ok, 0),
     ];
     for (policy, access_log, cases) in [

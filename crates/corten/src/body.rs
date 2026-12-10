@@ -41,8 +41,8 @@ trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
         None
     }
 
-    /// Only a plain outgoing whole body can exchange its box for one bearing its head's policy.
-    fn take_for_policy(self: Pin<&mut Self>) -> Option<Bytes> {
+    /// Only a plain outgoing whole body has a slot for its head's policy.
+    fn policy_slot(self: Pin<&mut Self>) -> Option<&mut Option<crate::security::DeferredPolicy>> {
         None
     }
 
@@ -83,13 +83,14 @@ impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
     fn held(&self) -> Option<&Bytes> {
         (!RECEIVED).then_some(&self.0)
     }
-
-    fn take_for_policy(self: Pin<&mut Self>) -> Option<Bytes> {
-        (!RECEIVED).then(|| std::mem::take(&mut self.get_mut().0))
-    }
 }
 
-impl Piece for Whole<false, crate::security::DeferredPolicy> {
+impl Piece for Whole<false, Option<crate::security::DeferredPolicy>> {
+    fn policy_slot(self: Pin<&mut Self>) -> Option<&mut Option<crate::security::DeferredPolicy>> {
+        let slot = &mut self.get_mut().1;
+        slot.is_none().then_some(slot)
+    }
+
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         Some(&mut self.get_mut().0)
     }
@@ -99,7 +100,7 @@ impl Piece for Whole<false, crate::security::DeferredPolicy> {
     }
 
     fn policy(&self) -> Option<&crate::security::DeferredPolicy> {
-        Some(&self.1)
+        self.1.as_ref()
     }
 }
 
@@ -156,10 +157,11 @@ impl Body {
         self.0.as_mut()?.as_mut().take_asset_match()
     }
 
-    /// No change to a stream, incoming frame, asset or unboxed empty body.
+    /// Bind the policy without reboxing. Streams, incoming frames, assets and empty bodies
+    /// cannot hold it.
     pub(crate) fn defer_policy(&mut self, policy: &crate::security::DeferredPolicy) -> bool {
-        let Some(bytes) = self.0.as_mut().and_then(|body| body.as_mut().take_for_policy()) else { return false };
-        self.0 = Some(Box::pin(Whole::<false, _>(bytes, policy.clone())));
+        let Some(slot) = self.0.as_mut().and_then(|body| body.as_mut().policy_slot()) else { return false };
+        *slot = Some(policy.clone());
         true
     }
 
@@ -280,7 +282,7 @@ macro_rules! whole {
         impl From<$ty> for Body {
             fn from(bytes: $ty) -> Self {
                 let bytes = Bytes::from(bytes);
-                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false>(bytes, ())))) }
+                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false, _>(bytes, None::<crate::security::DeferredPolicy>)))) }
             }
         }
     )*};
