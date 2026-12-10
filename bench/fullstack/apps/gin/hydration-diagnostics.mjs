@@ -47,27 +47,26 @@ export function hostNetworkReader(env = process.env) {
 }
 
 function projectHostNetwork(text, origin, failed, anchor) {
-  const unavailable = { unavailable: true };
   if (typeof text !== 'string' || Buffer.byteLength(text) > hostNetworkBytes || !Number.isFinite(origin)
-    || !Number.isFinite(failed) || failed < origin || !Number.isFinite(anchor)) return unavailable;
+    || !Number.isFinite(failed) || failed < origin || !Number.isFinite(anchor)) return;
   const raw = JSON.parse(text);
   const at = value => Number.isSafeInteger(value) && value >= 0;
   if (!at(raw?.startedAt) || !at(raw?.observedAt) || raw.observedAt < raw.startedAt
     || count(raw.dropped) === null || typeof raw.overflow !== 'boolean' || !Array.isArray(raw.events)
-    || raw.events.length > 128) return unavailable;
+    || raw.events.length > 128) return;
   const fromMs = anchor - 2000, untilMs = Math.min(anchor + 500, failed - origin), events = [];
   let previous = raw.startedAt;
   for (const event of raw.events) {
-    if (!Array.isArray(event) || event.length !== 2) return unavailable;
+    if (!Array.isArray(event) || event.length !== 2) return;
     const [timestamp, kind] = event;
-    if (!at(timestamp) || timestamp < previous || timestamp > raw.observedAt || !hostNetworkKinds.includes(kind)) return unavailable;
+    if (!at(timestamp) || timestamp < previous || timestamp > raw.observedAt || !hostNetworkKinds.includes(kind)) return;
     previous = timestamp;
     const ms = timestamp - origin;
     if (ms >= fromMs && ms <= untilMs) events.push({ ms, kind });
   }
-  return { history: 'best-effort', fromMs, untilMs, observedFromMs: offset(raw.startedAt - origin),
-    observedThroughMs: offset(Math.min(raw.observedAt, failed) - origin),
-    dropped: raw.dropped, overflow: raw.overflow, events };
+  return { observedAt: raw.observedAt, receipt: { history: 'best-effort', fromMs, untilMs,
+    observedFromMs: offset(raw.startedAt - origin), observedThroughMs: offset(Math.min(raw.observedAt, failed) - origin),
+    dropped: raw.dropped, overflow: raw.overflow, events } };
 }
 
 export function hydrationArtifactPath(app, source, profile) {
@@ -245,21 +244,22 @@ async function bounded(operation, milliseconds, controller = new AbortController
 }
 
 async function hostNetworkContext(read, origin, failed, anchor) {
-  let best = { unavailable: true };
+  let best;
   try {
     await bounded(async signal => {
       while (!signal.aborted) {
         const snapshot = projectHostNetwork(await read(signal), origin, failed, anchor);
-        if (signal.aborted || snapshot.unavailable) return;
-        if (best.unavailable || snapshot.observedThroughMs >= best.observedThroughMs) best = snapshot;
-        if (best.observedThroughMs >= best.untilMs) return;
+        if (signal.aborted || !snapshot) return;
+        if (!best || snapshot.observedAt >= best.observedAt) best = snapshot;
+        // The cutoff is inclusive and a later notification can have the same millisecond.
+        if (best.observedAt - origin > best.receipt.untilMs) return;
         // The listener publishes asynchronously. Give a recent event a chance to reach
         // the file without changing the failure cutoff or extending the diagnostic budget.
         await delay(100, undefined, { signal });
       }
     }, diagnosticLimits.snapshotMs);
   } catch { /* Keep the latest valid snapshot, even if the next read stalled. */ }
-  return best;
+  return best?.receipt ?? { unavailable: true };
 }
 
 async function save(path, text, signal) {

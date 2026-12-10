@@ -109,6 +109,23 @@ test('fast goto failure can use a later snapshot without extending the failure c
   assert.deepEqual(hostNetwork.events, [{ ms: 20, kind: 'link' }]);
 });
 
+test('a snapshot at the inclusive cutoff can precede a notification in that same millisecond', async () => {
+  const page = new FakePage(), epoch = 1_700_000_000_000;
+  let elapsed = 0, reads = 0;
+  const failure = new Error('page.goto: net::ERR_NETWORK_CHANGED at https://fixture.invalid');
+  const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
+    hostNetworkEvents: async () => reads++ === 0
+      ? JSON.stringify({ startedAt: epoch, observedAt: epoch + 30, dropped: 0, overflow: false, events: [] })
+      : JSON.stringify({ startedAt: epoch, observedAt: epoch + 31, dropped: 0, overflow: false,
+        events: [[epoch + 30, 'link'], [epoch + 31, 'route']] }) });
+  await assert.rejects(diagnostics.goto(() => { elapsed = 30; throw failure; }), error => error === failure);
+  assert.equal(reads, 2);
+  const { hostNetwork } = JSON.parse(saved[0]);
+  assert.equal(hostNetwork.observedThroughMs, 30);
+  assert.deepEqual(hostNetwork.events, [{ ms: 30, kind: 'link' }]);
+  assert.equal(Object.hasOwn(hostNetwork, 'observedAt'), false);
+});
+
 test('a stalled network snapshot retry keeps the last partial receipt', async () => {
   const page = new FakePage(), epoch = 1_700_000_000_000;
   let elapsed = 0, reads = 0, cancelled = false;
