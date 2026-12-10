@@ -1883,7 +1883,9 @@ three runs:
       takes no core pinning. Each builder has a fresh name and private Buildx configuration. The
       diagnostic pins the effective local Unix socket or Windows named pipe before querying
       host capacity. A later default context switch does not redirect its commands; a remote
-      endpoint is refused. An unconfirmed Engine identity keeps custody rather than accepting
+      endpoint is refused before mutation. A read-only preflight refusal saves an incomplete
+      diagnostic, not an unresolved build marker. Once mutation may have started, an
+      unconfirmed Engine identity keeps custody rather than accepting
       an empty inventory as removal evidence. The checks stay outside the build samples.
       It verifies the owned container ID and labeled state volume before measuring
       and again before removal. It removes the container by ID, checks the volume before

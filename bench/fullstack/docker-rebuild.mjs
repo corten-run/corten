@@ -27,7 +27,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { directDiagnostic } from "./build-diagnostic.mjs";
 import { compiledIn, contextOf, copyFilter, dockerfileOf, median, ranARun, ranSteps, rebuildTimeoutMs, recipes, runChange } from "./builds.mjs";
-import { RebuildCommandUnsettled, RebuildCustodyError, pinRebuildDocker, rebuildDockerOutput, runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
+import { RebuildCommandUnsettled, RebuildCustodyError, UnsupportedRebuildEndpoint, pinRebuildDocker, rebuildDockerOutput, runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
 
 /** @typedef {import("./docker-rebuild-builder.mjs").Docker} Docker
  * @typedef {{name: string, id: string, verify: () => void}} Builder */
@@ -43,16 +43,33 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
   // Each command ends well inside build.mjs's call limit (90 minutes), so a hang fails this
   // script's app, not the call: a build may take 20 minutes, anything else 10. An app's seven builds
   // together could still pass it at worst, which stops the call as any other.
-  const daemon = pinRebuildDocker();
-  const query = (/** @type {string[]} */ args) => runRebuildCommand("docker", args, 10 * minute, daemon.env).stdout.trim();
-  const hostCores = Number(query(["info", "--format", "{{.NCPU}}"]));
-  const cores = process.env.BENCH_BUILD_CPUS ?? `0-${Math.min(4, hostCores || 4) - 1}`;
-  const hostMemory = Number(query(["info", "--format", "{{.MemTotal}}"]));
-  const memoryCap = Math.min(12 * 2 ** 30, (hostMemory || 16 * 2 ** 30) - 2 * 2 ** 30);
   const outFile = join(here, "results", round, "docker-rebuild.json");
   /** @type {Record<string, any>} */
   const out = existsSync(outFile) ? JSON.parse(readFileSync(outFile, "utf8")) : {};
   const save = () => { mkdirSync(dirname(outFile), { recursive: true }); writeFileSync(outFile, JSON.stringify(out, null, 1)); };
+  const preflight = () => {
+    const daemon = pinRebuildDocker();
+    const query = (/** @type {string[]} */ args) => runRebuildCommand("docker", args, 10 * minute, daemon.env).stdout.trim();
+    const hostCores = Number(query(["info", "--format", "{{.NCPU}}"]));
+    const cores = process.env.BENCH_BUILD_CPUS ?? `0-${Math.min(4, hostCores || 4) - 1}`;
+    const hostMemory = Number(query(["info", "--format", "{{.MemTotal}}"]));
+    const memoryCap = Math.min(12 * 2 ** 30, (hostMemory || 16 * 2 ** 30) - 2 * 2 ** 30);
+    const buildx = query(["buildx", "version"]);
+    return { daemon, hostCores, cores, memoryCap, buildx };
+  };
+  let checked;
+  try { checked = preflight(); }
+  catch (cause) {
+    // Only read-only Docker queries have run. Record a settled diagnostic refusal so a
+    // worker can finish its already-saved build, without reusing an older diagnostic row.
+    const error = cause instanceof UnsupportedRebuildEndpoint ? cause.message :
+      "Docker rebuild preflight could not confirm the Engine or Buildx";
+    for (const name of apps) out[name] = { ...source, measuredAt: new Date().toISOString(), complete: false, error };
+    save();
+    console.error(error);
+    return false;
+  }
+  const { daemon, hostCores, cores, memoryCap, buildx } = checked;
   // What the root's .dockerignore leaves out anyway, and what is large and never in a context.
   const skip = new Set([".git", "node_modules", "target", "tmp", "results"]);
 
@@ -89,7 +106,6 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
   };
   const summary = (/** @type {{ ms: number, cpuS: number, ran: number, compiled?: string[] }[]} */ list) => ({ ms: median(list.map((r) => r.ms)), cpuS: median(list.map((r) => r.cpuS)), runs: list });
 
-  const buildx = query(["buildx", "version"]);
   begin();
   const scratch = mkdtempSync(join(tmpdir(), "corten-docker-rebuild-"));
   /** @param {(builder: Builder, docker: Docker) => void} work */
@@ -173,4 +189,6 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
   if (!process.exitCode) rmSync(scratch, { recursive: true, force: true });
 }
 
-if (import.meta.main) await directDiagnostic(import.meta.url, runDiagnostic);
+if (import.meta.main) await directDiagnostic(import.meta.url, (context, args, begin) => {
+  if (runDiagnostic(context, args, begin) === false) process.exitCode = 1;
+});

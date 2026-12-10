@@ -24,6 +24,8 @@ export function runRebuildCommand(command, args, timeout, env = process.env) {
 /** The caller must retain its pending marker and scratch and stop later builds. */
 export class RebuildCustodyError extends AggregateError {}
 
+export class UnsupportedRebuildEndpoint extends Error {}
+
 /** @param {string[]} args @param {{stdout: string, stderr: string}} output */
 export function rebuildDockerOutput([kind, action], { stdout, stderr }) {
   if (kind === "buildx" && action === "build") return stdout + stderr;
@@ -45,7 +47,7 @@ export function pinRebuildDocker() {
     ["context", "inspect", "--format", '{{(index .Endpoints "docker").Host}}'], resourceTimeout);
   const endpoint = stdout.trim();
   if (stderr.trim() || !/^(?:unix:\/\/\/|npipe:\/\/\/\/\.\/pipe\/)[^\x00-\x1f\x7f]+$/.test(endpoint)) {
-    throw new Error("Docker rebuild needs a confirmed local Unix socket or Windows named pipe");
+    throw new UnsupportedRebuildEndpoint("Docker rebuild needs a confirmed local Unix socket or Windows named pipe");
   }
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !["DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "BUILDX_CONFIG"].includes(key.toUpperCase())));

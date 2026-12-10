@@ -110,7 +110,8 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
           return { status: null, signal: "SIGTERM", stdout: "", stderr: "" };
         }
         if (args[0] === "buildx" && args[1] === "version") return ok("fixture buildx");
-        if (args[0] === "context" && args[1] === "inspect") return ok(process.env.BUILD_REBUILD_ENDPOINT || currentEndpoint);
+        if (args[0] === "context" && args[1] === "inspect") return ok(
+          process.env.BUILD_REBUILD_MODE === "rebuild-remote" ? "ssh://fixture.invalid" : currentEndpoint);
         if (args[0] === "info" && args.at(-1) === "{{.ID}}") {
           return ok(!replaced && (options.env.DOCKER_HOST || currentEndpoint) === originalEndpoint ? "fixture-original" : "fixture-other");
         }
@@ -449,6 +450,16 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         rmSync(marker);
       }
     }
+    const remoteBuild = run("fastapi", "0-3", root, false, "rebuild-remote");
+    assert.equal(remoteBuild.status, 0, remoteBuild.stderr);
+    const remoteRound = join(root, "bench/fullstack/results/rebuild-remote");
+    assert.ok(!existsSync(join(remoteRound, PENDING_DIRECT_BUILD)), "read-only refusal leaves no parent custody");
+    const savedRemoteBuild = JSON.parse(readFileSync(join(remoteRound, "build.json"), "utf8"));
+    assert.ok(savedRemoteBuild.fastapi.clean, "the primary build remains saved");
+    const remoteDiagnostic = JSON.parse(readFileSync(join(remoteRound, "docker-rebuild.json"), "utf8")).fastapi;
+    assert.equal(remoteDiagnostic.complete, false);
+    assert.match(remoteDiagnostic.error, /confirmed local Unix socket or Windows named pipe/);
+    assert.doesNotMatch(readFileSync(trace, "utf8"), /^create bb-dr-|^volume$|^buildx$/m);
     const direct = (/** @type {string} */ file, /** @type {string} */ app, /** @type {string} */ round,
       /** @type {Record<string, string>} */ extra = {}) => {
       writeFileSync(trace, "");
@@ -462,7 +473,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     assert.doesNotMatch(gitFailure.stderr, /private fixture/);
     assert.equal(readFileSync(trace, "utf8"), "", "a failed Git read cannot start a diagnostic");
     assert.ok(!existsSync(join(root, "bench/fullstack/results/direct-git-failed", PENDING_DIRECT_BUILD)));
-    const remote = direct("docker-rebuild.mjs", "fastapi", "direct-remote", { BUILD_REBUILD_ENDPOINT: "ssh://fixture.invalid" });
+    const remote = direct("docker-rebuild.mjs", "fastapi", "direct-remote", { BUILD_REBUILD_MODE: "rebuild-remote" });
     assert.notEqual(remote.status, 0);
     assert.match(remote.stderr, /Docker rebuild needs a confirmed local Unix socket or Windows named pipe/);
     assert.equal(readFileSync(trace, "utf8"), "context\n", "an unsupported socket must not reach the Engine");
