@@ -163,8 +163,9 @@ branch for one patch, not a maintained release branch.
    newer minor shipped meanwhile, patch from its tag instead. Prepare one release at a time, so a
    patch and a minor are never tagged in parallel. Then [publish](#publish) that SHA.
 5. After the release, add its versioned section to `main` in a pull request, keeping only the
-   newest release in `CHANGELOG.md`. Move the older of the two sections unchanged into its
-   own `CHANGELOG.X.Y.Z.md` and link it under `## Release archive` in version order. Remove the
+   newest release in `CHANGELOG.md`. Move the older section into its own `CHANGELOG.X.Y.Z.md`,
+   following the archive rule in [Prepare the candidate](#prepare-the-candidate), and link it
+   under `## Release archive` in version order. Remove the
    fix's pending entry from `changelog.d/` (or from `## Unreleased` if it was an inline entry)
    so it is not released twice.
 
