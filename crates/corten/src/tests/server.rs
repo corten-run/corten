@@ -73,6 +73,9 @@ async fn public_server_refuses_connect_without_dispatch() {
     for (head, status) in [
         ("CONNECT dest.test:443 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501),
         ("CONNECT dest.test HTTP/1.1\r\nHost: localhost\r\n\r\n", 400),
+        ("CONNECT /path HTTP/1.1\r\nHost: localhost\r\n\r\n", 400),
+        ("CONNECT http://dest.test:443/path HTTP/1.1\r\nHost: localhost\r\n\r\n", 400),
+        ("CONNECT * HTTP/1.1\r\nHost: localhost\r\n\r\n", 400),
         ("CONNECT dest.test:443 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\n", 400),
         ("CONNECT dest.test:443 HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n", 400),
     ] {

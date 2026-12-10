@@ -2580,6 +2580,10 @@ pub(crate) fn transport_refusal(req: &Request) -> Option<StatusCode> {
         return Some(StatusCode::BAD_REQUEST);
     }
     if req.method() == http::Method::CONNECT {
+        // Standalone never sets the App's wire switch marker. Still require authority form.
+        if req.uri().authority().is_none() || req.uri().scheme().is_some() {
+            return Some(StatusCode::BAD_REQUEST);
+        }
         return Some(
             crate::upgrade::tunnel_framing(req.headers()).map_or(StatusCode::NOT_IMPLEMENTED, |refused| refused.status()),
         );
