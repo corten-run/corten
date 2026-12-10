@@ -3047,12 +3047,12 @@ rules something out.
     to the request path, also measure cycles under load as
     [CONTRIBUTING](../CONTRIBUTING.md#pull-requests) describes.
 
-    Stands on: the JSON read plan uses the handler's concrete reader and return types, the
-    existing route-to-scope resolution, and an uninterrupted path to the native writer. A
-    202-byte JSON answer on one kept connection took 17,465 versus 13,258 instructions per
-    request at depth 1, and 14,735 versus 10,497 at depth 16, ordinary stages versus the plan
-    (Callgrind, two fresh processes per cell, 96 warm and 480 counted requests per process;
-    the complete replies matched with only `Date` masked). For the other stages, measured
+    Stands on: reasoned (the JSON read plan uses the handler's concrete reader and return
+    types, the existing route-to-scope resolution and an uninterrupted path to the native
+    writer); measured (with one kept connection, the first integrated plan for a 202-byte
+    JSON answer took 13,258 instead of 17,465 instructions per request at depth 1, and 10,497
+    instead of 14,735 at depth 16; Callgrind, two fresh processes per cell, 96 warm and 480
+    counted requests per process, with complete replies equal except for `Date`); measured
     (callgrind, release, five runs each, on a bench binary that is not in the
     repository, against main `9200aae4`: a request in an area with a pass-through middleware,
     one boxed future, 21,374 to 21,511 instructions against 20,497 to 20,646 with none; a request
@@ -3387,7 +3387,7 @@ rules something out.
     `a_scope_s_layout` fails on.
 
     Last checked: 2026-12-09, the native and public read paths against base `257184eca7`,
-    including parameter, deadline and panic failures; the scope layout with ordered lines at `a756eddc09`, all features
+    including parameter, deadline and panic failures; 2026-12-09, the scope layout with ordered lines at `a756eddc09`, all features
     and no default features; 2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
     `e87ad02da`, instructions and allocations a request and idle memory by
     `bench/request-cost` (valgrind 3.24.0, rustc 1.100.0; no cycles), a scope's size and
@@ -12558,7 +12558,7 @@ by design; where it is known, a limit says what would lift it or why it is so.
     request before every stage is a tower layer around the whole app (`.layer(l)`), and there is
     no step for one route, whose needs are its handler's arguments and return type. A route
     takes every stage or, with `unstaged`, none. Planning a buffered JSON read changes where
-    the fixed work runs, not what a route may omit (see Choice 28 above). An unstaged route has
+    the fixed work runs, not what a route may omit. An unstaged route has
     no same-origin check, deadline, middleware,
     error page, security headers but `nosniff` and `sandbox`, cache rule but `private` on a
     cookie, or allowed origins, which its handler gives itself if it needs them; the host check
