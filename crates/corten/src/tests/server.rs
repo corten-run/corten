@@ -142,6 +142,45 @@ async fn public_server_ignores_upgrade_offers_and_refuses_service_switches() {
     tokio::time::timeout(wait, server).await.unwrap().unwrap().unwrap();
 }
 
+#[tokio::test]
+async fn public_server_refuses_a_service_switch_after_reading_a_body() {
+    use crate::http::{Request, Response, StatusCode};
+    use http_body_util::BodyExt;
+    use std::convert::Infallible;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let service = tower::service_fn(|req: Request| async move {
+        let body = req.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body, &b"body"[..]);
+        let answer = Response::builder().status(StatusCode::SWITCHING_PROTOCOLS).header("upgrade", "test");
+        Ok::<_, Infallible>(answer.body(crate::body::Body::empty()).unwrap())
+    });
+    let server = tokio::spawn(crate::Server::default().serve_on(vec![listener], service, async {
+        stopped.await.unwrap();
+    }));
+    let wait = Duration::from_secs(5);
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    client
+        .write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n")
+        .await
+        .unwrap();
+    let mut interim = [0; b"HTTP/1.1 100 Continue\r\n\r\n".len()];
+    tokio::time::timeout(wait, client.read_exact(&mut interim)).await.unwrap().unwrap();
+    assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+    client.write_all(b"4\r\nbody\r\n0\r\n\r\n").await.unwrap();
+    let (head, body) = tokio::time::timeout(wait, read_answer(&mut client)).await.unwrap();
+    assert!(head.starts_with("http/1.1 500 "), "{head}");
+    assert!(head.contains("cache-control: private, no-store\r\n"), "{head}");
+    assert!(!head.contains("upgrade:"), "{head}");
+    assert!(body.is_empty(), "{body}");
+    assert_eq!(tokio::time::timeout(wait, client.read(&mut [0])).await.unwrap().unwrap(), 0);
+    stop.send(()).unwrap();
+    tokio::time::timeout(wait, server).await.unwrap().unwrap().unwrap();
+}
+
 mod admission {
     use super::*;
     use crate::http::{Request, Response};
