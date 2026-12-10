@@ -1788,8 +1788,9 @@ test("Catalog selector reuse needs an audited selector diff and both Rust jobs' 
   const run = { ...passed, id: 321, run_attempt: 1, head_sha: base, head_branch: "main", event: "push" };
   const job = (name, stepNames) => ({ ...passed, name, head_sha: base, run_id: 321, run_attempt: 1,
     steps: ["Set up job", ...stepNames, "Complete job"].map(step => ({ ...passed, name: step })) });
-  // Every step that runs a command, as GitHub names it, except these exact two, which check
-  // nothing; `uses:` steps are covered only by the job's conclusion. A new step forces a choice.
+  // Every step that runs a command, as GitHub names it, except the toolchain install and the
+  // release size report, which the job's own conclusion covers, as it does `uses:` steps.
+  // A new or renamed step forces a choice.
   const workflow = rustWorkflow();
   const install = "Run rustup toolchain install stable --profile minimal --component clippy,rustfmt,llvm-tools && rustup default stable";
   const excluded = { "rust-checks": [install], "rust-release": [install, "Report staged request future sizes"] };
@@ -1798,6 +1799,13 @@ test("Catalog selector reuse needs an audited selector diff and both Rust jobs' 
     assert.deepEqual(names.filter(name => all(jobName).includes(name)), names, jobName);
   }
   const named = jobName => all(jobName).filter(name => !excluded[jobName].includes(name));
+  // A reused step must run, and fail its job, on every base push.
+  for (const jobName of Object.keys(excluded)) {
+    for (const step of workflow[jobName].steps) {
+      assert.equal(step.if, undefined, `${jobName}: ${step.name ?? step.run}`);
+      assert.equal(step["continue-on-error"], undefined, `${jobName}: ${step.name ?? step.run}`);
+    }
+  }
   assert.deepEqual(reusedSteps, { "rust-checks": named("rust-checks"), "rust-release": named("rust-release") });
   const checks = job("rust-checks", named("rust-checks"));
   const release = job("rust-release", named("rust-release"));
@@ -1841,7 +1849,8 @@ test("no Rust job input reads a file the Catalog selector lane may change", () =
   const files = execFileSync("git", ["ls-files", "-z", "--", "*.rs", "*Cargo.toml", "jsconfig.json"],
     { cwd: fileURLToPath(root), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean);
   assert.ok(files.length > 100 && files.includes("jsconfig.json"));
-  // Each path's last two parts, so a relative reach such as ../../catalog/README.md is caught too.
+  // A name check, not a proof: each path's last two parts, so a relative reach such as
+  // ../../catalog/README.md is caught too. A path assembled from pieces would need review.
   const names = catalogReuseFiles.map(path => path.split("/").slice(-2).join("/"));
   for (const file of files) {
     const text = readFileSync(new URL(file, root), "utf8");
