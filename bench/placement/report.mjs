@@ -287,9 +287,10 @@ function reading(r, m) {
  * K the pads allow at which it passes. ok: the A/A is eligible and the check passes at K.
  */
 export function sizing(dir, K, { balancedPhase } = {}) {
+  const refuse = (why) => ({ ok: false, refused: true, lines: ["sizing: these results are refused:", ...why.map((x) => `  ${x}`)] });
   let run;
   try { run = read(dir); } catch (e) { if (e.code !== "ENOTREG" && e.code !== "ELOOP") throw e; return refuse([e.message]); }
-  if (run.refused) return { ok: false, refused: true, lines: ["sizing: these results are refused:", ...run.refused.map((x) => `  ${x}`)] };
+  if (run.refused) return refuse(run.refused);
   if (balancedPhase !== undefined && Boolean(run.balancedPhase) !== balancedPhase) return { ok: false, refused: true, lines: ["sizing: the A/A used a different reading (individual placements versus balanced-phase blocks)"] };
   const c = run.comparisons[0], r = run.results[c], unit = run.balancedPhase ? "block" : "placement";
   const out = { ok: false, lines: [], K: null, workload: run.workload, R: run.R, plan: run.planSha, inputs: run.inputs, setup: run.setup, model: run.hostId.model, run: run.runId, models: null, counts: null };

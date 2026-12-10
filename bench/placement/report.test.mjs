@@ -822,6 +822,21 @@ test("a pilot is read for its spread and sizes a K only when it is eligible", ()
   assert.equal(sizing(results({ part: "pilot", touch: (res) => rmSync(join(res, "run-id")) }), 5).ok, false);
 });
 
+test("sizing refuses a directory in place of a saved evidence file", () => {
+  const pilot = results({ part: "pilot", touch: (res) => {
+    const id = join(res, "run-id");
+    rmSync(id);
+    mkdirSync(id);
+  } });
+  const result = report(pilot);
+  assert.equal(result.exit, 2);
+  assert.match(result.json.refused[0], /run-id is a directory, not a regular file/);
+  const lines = ["sizing: these results are refused:", `  ${result.json.refused[0]}`];
+  assert.deepEqual(sizing(pilot, 5), { ok: false, refused: true, lines });
+  const cli = spawnSync(process.execPath, [join(here, "pilot.mjs"), pilot, "5"], { encoding: "utf8" });
+  assert.deepEqual([cli.status, cli.stdout, cli.stderr], [1, lines.join("\n") + "\n", ""]);
+});
+
 const balanced = (p) => { p.workloads[0].balancedPhase = true; };
 const phase = (bin) => Number(bin.split("-p")[1]) % 64;
 const PHASE_RUN = "12345678-9abc-def0-1234-56789abcdef0";
