@@ -47,6 +47,10 @@ export function selectCatalog(allApps, paths, { tooling, rustInputs, matches }) 
     if (notCatalogInputs.has(path)) continue;
     if (path === "scripts/catalog-leptos-tools.sh" || path === "scripts/ci-apparatus-tools.mjs") {
       selected.add("leptos");
+    } else if (path === "scripts/ci-compiled-alert-network-events.py") {
+      for (const peer of ["gin", "drogon", "topcoat", "leptos"]) selected.add(peer);
+    } else if (path === "scripts/ci-compiled-alert-network-events.test.py") {
+      selected.add("gin");
     } else if (path === "scripts/ci-docker-hub-mirror.sh" || path === "scripts/ci-docker-hub-mirror.mjs") {
       // A Corten parity selection starts the shared harness; the helper is not a JSON or app input.
       selected.add("corten");

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { mkdir, open, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +24,50 @@ const resourceTypes = ['document', 'stylesheet', 'image', 'media', 'font', 'scri
   'eventsource', 'websocket', 'manifest'];
 const containerActions = ['create', 'start', 'restart', 'die', 'kill', 'stop', 'destroy', 'oom', 'pause', 'unpause'];
 const networkActions = ['create', 'connect', 'disconnect', 'destroy', 'remove'];
+const hostNetworkKinds = ['link', 'address', 'route'];
+const hostNetworkBytes = 8 * 1024;
+
+// Only the hosted wrapper's private, atomic snapshots are an input. Check descriptor type
+// without following a final symlink or waiting on a FIFO; the capture also has its own deadline.
+export function hostNetworkReader(env = process.env) {
+  const path = env.COMPILED_ALERTS_HOST_NETWORK_LOG;
+  if (path === undefined) return undefined;
+  return async () => {
+    if (process.platform !== 'linux' || typeof path !== 'string'
+      || !/^\/tmp\/corten-alert-net-[a-z0-9_]{8}\/network\.json$/.test(path)) return undefined;
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (!(await file.stat()).isFile()) return undefined;
+      const data = Buffer.alloc(hostNetworkBytes + 1);
+      const { bytesRead } = await file.read(data, 0, data.length, 0);
+      if (bytesRead <= hostNetworkBytes) return data.toString('utf8', 0, bytesRead);
+    } finally { await file.close(); }
+  };
+}
+
+function projectHostNetwork(text, origin, failed, anchor) {
+  const unavailable = { unavailable: true };
+  if (typeof text !== 'string' || Buffer.byteLength(text) > hostNetworkBytes || !Number.isFinite(origin)
+    || !Number.isFinite(failed) || failed < origin || !Number.isFinite(anchor)) return unavailable;
+  const raw = JSON.parse(text);
+  const at = value => Number.isSafeInteger(value) && value >= 0;
+  if (!at(raw?.startedAt) || !at(raw?.observedAt) || raw.observedAt < raw.startedAt
+    || count(raw.dropped) === null || typeof raw.overflow !== 'boolean' || !Array.isArray(raw.events)
+    || raw.events.length > 128) return unavailable;
+  const fromMs = anchor - 2000, untilMs = Math.min(anchor + 500, failed - origin), events = [];
+  let previous = raw.startedAt;
+  for (const event of raw.events) {
+    if (!Array.isArray(event) || event.length !== 2) return unavailable;
+    const [timestamp, kind] = event;
+    if (!at(timestamp) || timestamp < previous || timestamp > raw.observedAt || !hostNetworkKinds.includes(kind)) return unavailable;
+    previous = timestamp;
+    const ms = timestamp - origin;
+    if (ms >= fromMs && ms <= untilMs) events.push({ ms, kind });
+  }
+  return { history: 'best-effort', fromMs, untilMs, observedFromMs: offset(raw.startedAt - origin),
+    observedThroughMs: offset(Math.min(raw.observedAt, failed) - origin),
+    dropped: raw.dropped, overflow: raw.overflow, events };
+}
 
 export function hydrationArtifactPath(app, source, profile) {
   if (!['gin', 'drogon', 'topcoat', 'leptos'].includes(app)
@@ -216,7 +261,8 @@ async function save(path, text, signal) {
 // (the default off a GitHub-hosted runner, see hostEventsEnabled) the artifact's docker field is
 // { disabled: true }.
 export function observeHydration(page, { artifactPath, app, source, profile, write = save,
-  log = summary => console.error(JSON.stringify(summary)), timeline, dockerEvents, now = () => performance.now(), wall = Date.now }) {
+  log = summary => console.error(JSON.stringify(summary)), timeline, dockerEvents, hostNetworkEvents,
+  now = () => performance.now(), wall = Date.now }) {
   let events = [], eventBytes = 2, dropped = 0, sequence = 0, navigation = null, navigationIndex = 1, stage = 'idle';
   let origin = { mono: now(), wall: wall() };
   const listeners = [];
@@ -278,6 +324,16 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
         .then(text => projectDockerEvents(text, origin.wall, ownIds, failed.wall)).catch(() => ({ unavailable: true }))
         : Promise.resolve({ unavailable: true });
     }
+    // Only a goto's own error is read, and only for its net error code. A later readiness
+    // deadline does not become the anchor when a browser request already named the class.
+    let failure = null;
+    if (failedStage === 'goto') { try { failure = gotoFailureCode(error?.message); } catch { failure = 'other'; } }
+    const failedRequest = events.find(event => event.kind === 'requestfailed' && event.failure === 'ERR_NETWORK_CHANGED');
+    const anchor = failedRequest?.ms ?? (failure === 'ERR_NETWORK_CHANGED' ? offset(failed.mono - origin.mono) : null);
+    const network = typeof hostNetworkEvents === 'function' && anchor !== null
+      ? bounded(hostNetworkEvents, diagnosticLimits.snapshotMs)
+        .then(text => projectHostNetwork(text, origin.wall, failed.wall, anchor)).catch(() => ({ unavailable: true }))
+      : undefined;
     let state;
     try {
       state = safeState(await bounded(() => page.evaluate(() => {
@@ -311,21 +367,21 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
         };
       }), diagnosticLimits.snapshotMs));
     } catch { state = { unavailable: true }; }
-    // Only a goto's own error is read, and only for its net error code.
-    let failure = null;
-    if (failedStage === 'goto') { try { failure = gotoFailureCode(error?.message); } catch { failure = 'other'; } }
     let docker;
     try { docker = await replay; } catch { docker = { unavailable: true }; }
+    const hostNetwork = await network;
     const detail = { schema: 'compiled-alerts-hydration/v3',
       app: ['gin', 'drogon', 'topcoat', 'leptos'].includes(app) ? app : 'unknown',
       source: ['fixture', 'api'].includes(source) ? source : 'unknown',
       profile: ['defaults', 'matched'].includes(profile) ? profile : 'unknown',
       navigationIndex, stage: failedStage, failureMs: offset(failed.mono - origin.mono), failure, navigation,
-      errorClass: errorClass(error), state, events, dropped, containers, docker };
+      errorClass: errorClass(error), state, events, dropped, containers, docker, ...(hostNetwork ? { hostNetwork } : {}) };
     let text = JSON.stringify(detail, null, 2) + '\n';
     // Also cap the complete encoding, including JSON escaping and pretty printing.
-    while (Buffer.byteLength(text) > diagnosticLimits.artifactBytes && (events.length || docker.events?.length)) {
-      if (events.length) { events.pop(); detail.dropped++; } else { docker.events.shift(); docker.dropped++; }
+    while (Buffer.byteLength(text) > diagnosticLimits.artifactBytes && (events.length || docker.events?.length || hostNetwork?.events?.length)) {
+      if (hostNetwork?.events?.length) { hostNetwork.events.shift(); hostNetwork.dropped++; }
+      else if (events.length) { events.pop(); detail.dropped++; }
+      else { docker.events.shift(); docker.dropped++; }
       text = JSON.stringify(detail, null, 2) + '\n';
     }
     if (Buffer.byteLength(text) > diagnosticLimits.artifactBytes) { detail.state = { unavailable: true }; text = JSON.stringify(detail) + '\n'; }

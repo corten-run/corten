@@ -41,6 +41,58 @@ function observer(page, overrides = {}) {
   return { diagnostics, saved, summaries };
 }
 
+test('host network witness stays on the failed request window and does not echo input', async () => {
+  const page = new FakePage(), epoch = 1_700_000_000_000;
+  let elapsed = 0;
+  const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
+    hostNetworkEvents: async () => JSON.stringify({ startedAt: epoch - 5000, observedAt: epoch + 31_000,
+      dropped: 3, overflow: true, interface: 'host-network-canary', events: [
+        [epoch - 3000, 'route'], [epoch - 1060, 'link'], [epoch + 25, 'address'], [epoch + 400, 'route'],
+        [epoch + 700, 'link'], [epoch + 30_500, 'address'],
+      ] }) });
+  await diagnostics.goto(async () => {
+    elapsed = 54;
+    page.emit('requestfailed', { url: () => 'https://fixture.invalid/canary.js', resourceType: () => 'script',
+      failure: () => ({ errorText: 'net::ERR_NETWORK_CHANGED' }) });
+  });
+  elapsed = 30_000;
+  await assert.rejects(diagnostics.wait(), error => error === page.error);
+  assert.deepEqual(JSON.parse(saved[0]).hostNetwork, {
+    history: 'best-effort', fromMs: -1946, untilMs: 554, observedFromMs: -5000, observedThroughMs: 30_000,
+    dropped: 3, overflow: true, events: [{ ms: -1060, kind: 'link' }, { ms: 25, kind: 'address' }, { ms: 400, kind: 'route' }],
+  });
+  assert.doesNotMatch(saved[0], /canary/);
+});
+
+test('host network witness does not change successful or unrelated readiness checks', async () => {
+  for (const pass of [true, false]) {
+    const page = new FakePage();
+    if (pass) page.hydrated = 0;
+    let reads = 0;
+    const { diagnostics, saved } = observer(page, { hostNetworkEvents: async () => { reads++; return ''; } });
+    if (pass) await diagnostics.wait();
+    else {
+      await assert.rejects(diagnostics.wait(), error => error === page.error);
+      assert.equal('hostNetwork' in JSON.parse(saved[0]), false);
+    }
+    assert.equal(reads, 0);
+  }
+});
+
+test('unavailable or malformed host network input does not mask the original goto failure', async () => {
+  const epoch = 1_700_000_000_000;
+  for (const text of [undefined, 'x'.repeat(8193), JSON.stringify({
+    startedAt: epoch, observedAt: epoch, dropped: 0, overflow: false, events: [[epoch, 'private-kind-CANARY']],
+  })]) {
+    const page = new FakePage();
+    const failure = new Error('page.goto: net::ERR_NETWORK_CHANGED at https://fixture.invalid/CANARY');
+    const { diagnostics, saved } = observer(page, { hostNetworkEvents: async () => text });
+    await assert.rejects(diagnostics.goto(() => { throw failure; }), error => error === failure);
+    assert.deepEqual(JSON.parse(saved[0]).hostNetwork, { unavailable: true });
+    assert.doesNotMatch(saved[0], /CANARY/);
+  }
+});
+
 for (const [kind, canary] of [['console', 'html-canary'], ['pageerror', 'error-canary'], ['response', 'short-canary']]) {
   test(`review regression: ${kind} must not retain private HTML or short path content`, async () => {
     const page = new FakePage();
