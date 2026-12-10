@@ -659,10 +659,11 @@ impl Default for Server {
 }
 
 impl Server {
-    /// Bounds a request head, including a handshake and the wait to dispatch a complete head
-    /// to a ready service: 30 seconds by default. A complete request still waiting for readiness
-    /// at expiry gets a `503`, then the connection closes. `None` removes this bound. It is not
-    /// a body-read timeout.
+    /// Bounds connection idle time from acceptance (including a handshake) or the previous
+    /// reply's flush: 30 seconds by default. Waiting for readiness uses the time left on that
+    /// same clock. At expiry a complete head that can dispatch is answered; a complete head
+    /// still waiting for readiness gets a `503` and a close. With no complete head the server
+    /// closes without a reply. `None` removes this bound. It is not a body-read timeout.
     pub fn header_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.0.header_timeout = timeout.into();
         self
@@ -712,10 +713,11 @@ impl Server {
 
     /// Serve a service on supplied listeners until `stop` resolves, then drop the server's copies
     /// of the listeners and drain accepted connections. A service clone belongs to one connection;
-    /// only a complete, valid request head waits for Tower readiness. Published shutdown takes
-    /// precedence over readiness and sends `503` for that undispatched request before closing.
-    /// In-progress calls and writes have
-    /// [`Server::shutdown_grace`] to finish; the server then drops their futures and sockets.
+    /// only a complete, valid request head waits for Tower readiness. After shutdown is published,
+    /// a complete head dispatches if the service is ready on that poll, as with `App`. If it is
+    /// still pending, the server sends `503` and closes without dispatching. In-progress calls
+    /// and writes have [`Server::shutdown_grace`] to finish; the server then drops their futures
+    /// and sockets.
     ///
     /// A custom `stop` future does not trigger [`crate::draining`]; [`crate::shutdown_signal`]
     /// does. Separately spawned work is not cancelled or waited for by `Server`; give it its own

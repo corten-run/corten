@@ -2245,9 +2245,10 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-10, standalone loopback tests and the App release parser and concrete
-    router call at `33d05f398`, including standalone `BoxCloneService` input; 2026-12-08, step 2 and the native service
-    edge in `crates/corten/src/app.rs` at `211d98fd0`;
+    Last checked: 2026-12-10, at the revision carrying this note: standalone loopback tests
+    (including `BoxCloneService`), and App's release parser, concrete router call and shutdown
+    wait. The implementation and regression tests are pinned at `06719c132`; 2026-12-08, step 2
+    and the native service edge in `crates/corten/src/app.rs` at `211d98fd0`;
     2026-11-05, the split by crate on `b79a6b23`, recorded at `0154ac63`; 2026-11-06,
     the `original-uri` runs on `fa597483`; 2026-11-06, rustc 1.99.1's error for an argument no
     request fills, held by `crates/corten/tests/handler_message.rs` at `84d33d0b`; 2026-11-08,
@@ -11852,13 +11853,20 @@ rules something out.
     Only a complete head that passes the transport checks asks the standalone connection's
     service for a tower `poll_ready` permit. Idle sockets reserve none, and transport refusals
     do not need one. While readiness is pending, the connection can flush a finished reply
-    without reading past input already buffered. A clean FIN does not cancel the held head, and
-    the header timeout still applies. Admission expiry or published shutdown sends an empty
-    `503` with `Cache-Control: private, no-store`, then closes, without dispatching. Published
-    shutdown is polled before readiness. The standalone service clone is dropped before flushing
-    or draining, so it cannot retain a Tower permit during close. The socket keeps its connection
-    permit until it closes. A reply waiting on write progress is still subject to the send timeout.
-    `App` keeps its always-ready path, including how it answers its request in progress at shutdown.
+    without reading past input already buffered. A clean FIN does not cancel the held head. The
+    keep-alive idle clock runs from acceptance or the preceding reply's flush, so a head on a
+    long-idle connection gets only the remaining time to wait for readiness. Expiry without a
+    complete head closes without a reply.
+
+    A complete head dispatches if its service is ready on that poll, even at published shutdown
+    or if the idle clock has just expired, as `App` answers the request it has already read. If
+    readiness is still pending at either boundary, the server sends an empty `503` with
+    `Cache-Control: private, no-store` and closes without dispatching. Both refusals stop the idle
+    clock so blocked delivery and the final drain still work (RFC 9112 section 9.6); the send and
+    drain limits still apply. The standalone service clone is dropped before flushing or draining,
+    so it cannot retain a Tower permit during close. The socket keeps its connection permit until
+    it closes. Both paths poll their stop watch only when its own waker fires; `App` keeps its
+    existing connection-first order.
 
     Corten drops response trailers and does not send `Trailer`. It writes standard status
     reason phrases rather than app-supplied ones. Apps that used the former fallback to send
@@ -12081,10 +12089,11 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-10, the standalone checks for held bodies, half-close, buffered
-    delivery, admission `503`, and simultaneous readiness and shutdown at `dcade2cfa`.
-    At `33d05f398`, shared permits, transport refusals, and blocked writes at the send timeout,
-    with independent uncommitted negative controls at `60b8b5b66`. On 2026-12-09,
+    Last checked: 2026-12-10, at the revision carrying this note: standalone checks for held
+    bodies, half-close and reset, buffered delivery, readiness at shutdown and expiry, and complete
+    admission `503` replies before drain. The implementation and regression tests are pinned at
+    `06719c132`. At `33d05f398`, shared permits, transport refusals, and blocked writes at the
+    send timeout, with independent uncommitted negative controls at `60b8b5b66`. On 2026-12-09,
     `468ae42586351e24a2502bf42b3f7510053813e6`: the
     [hosted release check](https://github.com/corten-run/corten/actions/runs/48308596493/job/148319427749)
     ran the CONNECT admission tests and both canonical HTTP/1.1 comparisons. Each feature set

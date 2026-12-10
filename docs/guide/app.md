@@ -1267,13 +1267,19 @@ read time: apply those bounds in the service or a proxy.
 Only a complete, valid request head waits for service readiness. An idle socket holds no
 service permit, and bad heads are refused without waiting. A clean half-close still lets a
 complete request wait for readiness; a read error still ends the connection. Earlier replies can
-flush while admission waits, even with input already buffered. Blocked writes remain subject to
-`send_timeout`. A complete request not dispatched before the header clock expires, or before
-shutdown is published, gets an empty `503` with `Cache-Control: private, no-store`, then the
-connection closes. Published shutdown wins when readiness wakes at the same time. The server
-drops that service clone before flushing or draining. The header clock runs from acceptance or
-the previous reply's flush. `App` retains its always-ready dispatch and answers a request it has
-already begun.
+flush while admission waits, even with input already buffered.
+
+Readiness uses the same idle clock as keep-alive: `header_timeout` runs from acceptance or the
+previous reply's flush, not from when the new head arrives. A request on a long-idle connection
+gets only the remaining time to wait for readiness, not a new timeout. With no complete head
+when that clock expires, the connection closes without a reply.
+
+Like `App`, `Server` answers a complete head if its service is ready on that poll, even if
+shutdown was published or the idle clock just expired. If the service is still pending at either
+boundary, `Server` sends an empty `503` with `Cache-Control: private, no-store`, then closes
+without dispatching. It stops the idle clock and drops that service clone before flushing or
+draining. Blocked writes remain subject to `send_timeout`; the usual closing drain still
+applies to unread input.
 
 The server does not supply a host allowlist, origin policy, security headers, cache rules,
 error pages or request deadlines. A slow upload can keep a service permit. Set `max_connections`
