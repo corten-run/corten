@@ -2572,10 +2572,19 @@ fn refused_host_line(host: &[u8]) -> String {
     format!("corten: refused a request for host {host} (421): if the app is served under that name, list it with Policy::host")
 }
 
-/// Refuse malformed targets for a service with no App policy. A well-formed CONNECT is still
-/// the service's to authorize or refuse, as is any host name.
-pub(crate) fn transport_refusal(req: &Request) -> Option<Response> {
-    (asked(req, || host_lines(req.headers()), None) == Asked::Malformed).then(|| Asked::Malformed.refused())
+/// Refusals of a standalone wire request, before the service is asked for readiness.
+pub(crate) fn transport_refusal(req: &Request) -> Option<StatusCode> {
+    if (req.version() == http::Version::HTTP_11 && !req.headers().contains_key(header::HOST))
+        || asked(req, || host_lines(req.headers()), None) == Asked::Malformed
+    {
+        return Some(StatusCode::BAD_REQUEST);
+    }
+    if req.method() == http::Method::CONNECT {
+        return Some(
+            crate::upgrade::tunnel_framing(req.headers()).map_or(StatusCode::NOT_IMPLEMENTED, |refused| refused.status()),
+        );
+    }
+    req.headers().contains_key(header::UPGRADE).then_some(StatusCode::NOT_IMPLEMENTED)
 }
 
 /// [`Policy::asked`], held apart from the policy: the names the app answers to, or `None` when

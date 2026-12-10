@@ -863,7 +863,7 @@ impl Server {
         D: ConnectionData,
         S: HttpService,
     {
-        serve_service(listeners, wrap, CheckedTarget(service), self.0, stop, prepare).await;
+        serve_service(listeners, wrap, Standalone(service), self.0, stop, prepare).await;
     }
 }
 
@@ -892,34 +892,35 @@ async fn serve_service<L, W, F, Io, E, D, S>(
     }
 }
 
-/// Without App's policy-aware router, refuse malformed targets at the service boundary.
+/// A standalone service cannot switch protocols, including through an unsolicited 101.
 #[derive(Clone)]
-struct CheckedTarget<S>(S);
+struct Standalone<S>(S);
 
-impl<S: HttpService> tower_service::Service<Request> for CheckedTarget<S> {
+type ServiceResult = Result<Response, Infallible>;
+
+impl<S: HttpService> tower_service::Service<Request> for Standalone<S> {
     type Response = Response;
     type Error = Infallible;
-    type Future = futures_util::future::Either<S::Future, std::future::Ready<Result<Response, Infallible>>>;
+    type Future = futures_util::future::Map<S::Future, fn(ServiceResult) -> ServiceResult>;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Infallible>> {
         self.0.poll_ready(cx)
     }
 
     fn call(&mut self, req: Request) -> Self::Future {
-        use futures_util::future::Either;
-        if let Some(refusal) = crate::security::transport_refusal(&req) {
-            return Either::Right(std::future::ready(Ok(refusal)));
-        }
-        let connect = req.method() == http::Method::CONNECT;
-        if connect || req.headers().contains_key(http::header::UPGRADE) {
-            let mut response = match connect.then(|| crate::upgrade::tunnel_framing(req.headers())).flatten() {
-                Some(refused) => refused.response(),
-                None => Response::builder().status(http::StatusCode::NOT_IMPLEMENTED).body(crate::body::Body::empty()).unwrap(),
-            };
-            response.headers_mut().insert(http::header::CONNECTION, http::HeaderValue::from_static("close"));
-            return Either::Right(std::future::ready(Ok(response)));
-        }
-        Either::Left(self.0.call(req))
+        use futures_util::FutureExt;
+        self.0.call(req).map(|result| {
+            result.map(|response| {
+                if response.status() != http::StatusCode::SWITCHING_PROTOCOLS {
+                    return response;
+                }
+                Response::builder()
+                    .status(http::StatusCode::NOT_IMPLEMENTED)
+                    .header(http::header::CONNECTION, "close")
+                    .body(crate::body::Body::empty())
+                    .expect("fixed status and header")
+            })
+        })
     }
 }
 
@@ -958,7 +959,7 @@ impl TransportService for Router {
     }
 }
 
-impl<S: HttpService> TransportService for CheckedTarget<S> {
+impl<S: HttpService> TransportService for Standalone<S> {
     const MAY_WAIT: bool = true;
     type Connected = Connection<Self>;
 
@@ -3328,10 +3329,10 @@ impl tower_service::Service<Request> for Connection<Router> {
     }
 }
 
-impl<S: HttpService> tower_service::Service<Request> for Connection<CheckedTarget<S>> {
+impl<S: HttpService> tower_service::Service<Request> for Connection<Standalone<S>> {
     type Response = http::Response<crate::watch::Answered>;
     type Error = Infallible;
-    type Future = OwnAnswer<<CheckedTarget<S> as tower_service::Service<Request>>::Future>;
+    type Future = OwnAnswer<<Standalone<S> as tower_service::Service<Request>>::Future>;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
         self.service.poll_ready(cx)

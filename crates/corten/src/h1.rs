@@ -711,6 +711,17 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         &mut self,
         service: &mut S,
     ) -> Result<Option<(Asked, S::Future)>, Refusal> {
+        self.parse_with(|req| service.call(req))
+    }
+
+    /// Standalone admission holds one complete request, without asking the service for a permit yet.
+    #[inline(never)]
+    fn receive(&mut self) -> Result<Option<(Asked, http::Request<Body>)>, Refusal> {
+        self.parse_with(std::convert::identity)
+    }
+
+    #[inline(always)]
+    fn parse_with<T>(&mut self, call: impl FnOnce(http::Request<Body>) -> T) -> Result<Option<(Asked, T)>, Refusal> {
         let mut bytes = self.inbox.data();
         if bytes.is_empty() {
             return Ok(None);
@@ -784,9 +795,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.http11 = http11;
         let asked = Asked { head: parts.method == Method::HEAD, http11, keep_alive };
         let answering = if let Some(said) = body {
-            service.call(self.request(parts, said, bytes.len()))
+            call(self.request(parts, said, bytes.len()))
         } else {
-            service.call(http::Request::from_parts(parts, Body::empty()))
+            call(http::Request::from_parts(parts, Body::empty()))
         };
         Ok(Some((asked, answering)))
     }
@@ -2121,6 +2132,38 @@ pub(crate) trait Readiness<S> {
     fn watch(service: &S) -> Option<&crate::watch::Watch>;
 }
 
+/// A validated standalone head is waiting for admission. Completed replies can go out, and
+/// the header clock and shutdown still apply. Only look for a read error or EOF if there is
+/// no buffered input: waiting for readiness must not read ahead of that input indefinitely.
+fn poll_admission<I, S, R>(conn: &mut Conn<I>, service: &mut S, closing: &AtomicBool, cx: &mut Context<'_>) -> Poll<Option<bool>>
+where
+    I: AsyncRead + AsyncWrite + Unpin + 'static,
+    S: tower_service::Service<http::Request<Body>, Error = Infallible>,
+    R: Readiness<S>,
+{
+    if closing.load(Relaxed) || R::watch(service).is_some_and(crate::watch::Watch::expired) {
+        return Poll::Ready(Some(false));
+    }
+    if let Poll::Ready(Ok(())) = service.poll_ready(cx) {
+        return Poll::Ready(Some(true));
+    }
+    conn.waited = true;
+    if conn.inbox.is_empty() {
+        match conn.more_head(cx, closing, false) {
+            Poll::Ready(None) => return Poll::Ready(None),
+            Poll::Ready(Some(true)) => return Poll::Ready(Some(false)),
+            _ => {}
+        }
+    } else if let Poll::Ready(Err(_)) = conn.poll_send(cx) {
+        return Poll::Ready(None);
+    }
+    // The send above can start the next header clock. Register even with input buffered.
+    if R::watch(service).is_some_and(|watch| watch.expired_or_register(cx)) {
+        return Poll::Ready(Some(false));
+    }
+    Poll::Pending
+}
+
 // The direct connection fixtures use unwrapped IO, without a listener's header watch.
 #[cfg(test)]
 pub(crate) fn serve<'a, I, S>(
@@ -2236,43 +2279,33 @@ where
             // How many requests have been answered since the task last waited.
             let mut turn = 0;
             let offer = loop {
-                if R::MAY_WAIT {
-                    // A service permit gates dispatch, not the transport: flush completed answers
-                    // and keep the idle bound even when readiness has not arrived.
-                    let mut waiting = false;
-                    let admitted = poll_fn(|cx| {
-                        if waiting && (closing.load(Relaxed) || R::watch(&service).is_some_and(crate::watch::Watch::expired)) {
-                            return Poll::Ready(Some(false));
-                        }
-                        if let Poll::Ready(Ok(())) = service.poll_ready(cx) {
-                            return Poll::Ready(Some(true));
-                        }
-                        waiting = true;
-                        conn.waited = true;
-                        if conn.inbox.is_empty() {
-                            match conn.more_head(cx, closing, first) {
-                                Poll::Ready(None) => return Poll::Ready(None),
-                                Poll::Ready(Some(true)) => return Poll::Ready(Some(false)),
-                                _ => {}
-                            }
-                        } else if let Poll::Ready(Err(_)) = conn.poll_send(cx) {
-                            return Poll::Ready(None);
-                        }
-                        // Do not read past buffered input just to register the timeout.
-                        if closing.load(Relaxed) || R::watch(&service).is_some_and(|w| w.expired_or_register(cx)) {
-                            return Poll::Ready(Some(false));
-                        }
-                        Poll::Pending
-                    });
-                    if !admitted.await? {
-                        break 'closed if conn.deliver().await { conn.close().await } else { DrainLeft::NONE };
-                    }
-                } else if poll_fn(|cx| service.poll_ready(cx)).await.is_err() {
-                    // Asked before a head is read, with no request held across the wait.
+                // The always-ready connection keeps the original path, with no request held
+                // across a readiness wait. A standalone socket cannot reserve a service permit here.
+                if !R::MAY_WAIT && poll_fn(|cx| service.poll_ready(cx)).await.is_err() {
                     return None;
                 }
                 let (asked, answering) = loop {
-                    match conn.parse(&mut service) {
+                    let parsed = if R::MAY_WAIT {
+                        match conn.receive() {
+                            Ok(Some((asked, req))) => {
+                                if let Some(status) = crate::security::transport_refusal(&req) {
+                                    drop(req);
+                                    conn.write_last(status, asked.http11, &mut HeaderMap::new());
+                                    break 'closed conn.close().await;
+                                }
+                                if !poll_fn(|cx| poll_admission::<_, _, R>(&mut conn, &mut service, closing, cx)).await? {
+                                    drop(req);
+                                    break 'closed if conn.deliver().await { conn.close().await } else { DrainLeft::NONE };
+                                }
+                                Ok(Some((asked, service.call(req))))
+                            }
+                            Ok(None) => Ok(None),
+                            Err(refusal) => Err(refusal),
+                        }
+                    } else {
+                        conn.parse(&mut service)
+                    };
+                    match parsed {
                         Ok(Some(started)) => break started,
                         Ok(None) => {}
                         Err(refusal) => {
