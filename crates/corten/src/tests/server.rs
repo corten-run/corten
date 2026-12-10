@@ -511,14 +511,11 @@ mod admission {
         service.only_first = Some(Arc::default());
         let waiting = service.waiting.clone();
         let service = tower::limit::ConcurrencyLimit::new(service, 1);
+        let mut other = service.clone();
         let (stop, stopped) = oneshot::channel();
-        let wrapped_first = std::sync::atomic::AtomicBool::new(false);
-        let server = tokio::spawn(crate::Server::default().header_timeout(Duration::from_millis(180)).serve_wrapped(
+        let server = tokio::spawn(crate::Server::default().header_timeout(None).serve_wrapped(
             vec![Piped(pipes)],
-            move |io| {
-                let pause_at_shutdown = !wrapped_first.swap(true, std::sync::atomic::Ordering::Relaxed);
-                std::future::ready(Ok::<_, Infallible>(ObservedPipe { io, eof: None, pause_at_shutdown }))
-            },
+            |io| std::future::ready(Ok::<_, Infallible>(ObservedPipe { io, eof: None, pause_at_shutdown: true })),
             service,
             async {
                 let _ = stopped.await;
@@ -531,22 +528,17 @@ mod admission {
             .unwrap();
         accept.send(io).unwrap();
         timeout(Duration::from_secs(2), waiting.notified()).await.unwrap();
+        stop.send(()).unwrap();
         unavailable(timeout(Duration::from_secs(2), read_answer(&mut first)).await.unwrap());
         assert_eq!(timeout(Duration::from_secs(2), first.read(&mut [0])).await.unwrap().unwrap(), 0);
         // The write side is closed, but unread input and an open client writer leave the
-        // socket in its 50 ms closing drain. A different clone must acquire capacity now.
-        let (mut second, io) = tokio::io::duplex(512);
-        second.write_all(b"GET /next HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
-        accept.send(io).unwrap();
-        assert_eq!(
-            timeout(Duration::from_millis(25), read_answer(&mut second))
-                .await
-                .expect("the closing drain held the Tower permit")
-                .1,
-            "/next"
-        );
+        // socket in its 50 ms closing drain. An independent clone must acquire capacity now.
+        timeout(Duration::from_millis(25), std::future::poll_fn(|cx| tower_service::Service::poll_ready(&mut other, cx)))
+            .await
+            .expect("the closing drain held the Tower permit")
+            .unwrap();
+        first.write_all(b"still draining").await.expect("the first socket must still be open for reads");
         drop(first);
-        stop.send(()).unwrap();
         timeout(Duration::from_secs(2), server).await.unwrap().unwrap().unwrap();
     }
 

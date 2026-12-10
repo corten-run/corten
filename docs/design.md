@@ -12081,10 +12081,10 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-10, the standalone checks for shared permits, transport refusals,
-    buffered input at header expiry, pending readiness at shutdown, and blocked writes at the
-    send timeout at `33d05f398`, with independent uncommitted negative controls at `60b8b5b66`.
-    On 2026-12-09,
+    Last checked: 2026-12-10, the standalone checks for held bodies, half-close, buffered
+    delivery, admission `503`, and simultaneous readiness and shutdown at `dcade2cfa`.
+    At `33d05f398`, shared permits, transport refusals, and blocked writes at the send timeout,
+    with independent uncommitted negative controls at `60b8b5b66`. On 2026-12-09,
     `468ae42586351e24a2502bf42b3f7510053813e6`: the
     [hosted release check](https://github.com/corten-run/corten/actions/runs/48308596493/job/148319427749)
     ran the CONNECT admission tests and both canonical HTTP/1.1 comparisons. Each feature set
