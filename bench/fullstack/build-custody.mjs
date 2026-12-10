@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
-import { browserSuite, buildCustodyPrefix, COLLECTION_OWNER_PREFIX, FULLSTACK_BOOT_ID, JOURNALED_BUILD_ARG, launchLock, noPendingDirectBuild, PENDING_DIRECT_BUILD, quote, STANDALONE_CHECKOUT } from "./round.mjs";
+import { browserSuite, buildCustodyPrefix, COLLECTION_OWNER_PREFIX, FULLSTACK_BOOT_ID, JOURNALED_BUILD_ARG, launchLock, noPendingDirectBuild, PENDING_DIRECT_BUILD, quote, REBUILD_PENDING_PREFIX, REBUILD_PENDING_SUFFIX, STANDALONE_CHECKOUT } from "./round.mjs";
 
 const busy = "another Fullstack process holds custody of this checkout";
 export const ROUND_BUILD_TICKET = "BENCH_FULLSTACK_BUILD_TICKET";
@@ -135,6 +135,7 @@ export function hasPendingBuild(/** @type {string} */ results) {
   const root = lstatSync(results, { throwIfNoEntry: false });
   if (!root) return false;
   return !root.isDirectory() || readdirSync(results, { withFileTypes: true }).some((entry) =>
+    (entry.name.startsWith(REBUILD_PENDING_PREFIX) && entry.name.endsWith(REBUILD_PENDING_SUFFIX)) ||
     entry.isSymbolicLink() || (entry.isDirectory() &&
       !!lstatSync(join(results, entry.name, PENDING_DIRECT_BUILD), { throwIfNoEntry: false })));
 }

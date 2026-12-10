@@ -29,6 +29,7 @@ import { syncDirectory } from "./build-custody.mjs";
 import { directDiagnostic } from "./build-diagnostic.mjs";
 import { compiledIn, contextOf, copyFilter, dockerfileOf, median, ranARun, ranSteps, rebuildTimeoutMs, recipes, runChange } from "./builds.mjs";
 import { RebuildCommandUnsettled, RebuildCustodyError, UnsupportedRebuildEndpoint, pinRebuildDocker, rebuildDockerOutput, runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
+import { rebuildPendingNote } from "./round.mjs";
 
 /** @typedef {import("./docker-rebuild-builder.mjs").Docker} Docker
  * @typedef {{name: string, id: string, verify: () => void}} Builder */
@@ -47,7 +48,7 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
   const results = join(here, "results"), roundDir = join(results, round);
   const outFile = join(roundDir, "docker-rebuild.json");
   // Private local reconciliation data, outside the round's report and raw archive.
-  const pending = join(results, `.docker-rebuild-${round}.pending.json`);
+  const pending = join(results, rebuildPendingNote(round));
   if (lstatSync(pending, { throwIfNoEntry: false })) {
     throw new Error("Docker rebuild has an unreconciled builder note for this round");
   }

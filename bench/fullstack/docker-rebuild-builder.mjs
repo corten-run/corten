@@ -125,8 +125,20 @@ export function withRebuildBuilder(docker, daemon, cores, memoryCap, savePlan, r
   try {
     daemon.verify();
     assert.ok(!namedContainer() && !volumeExists(), "builder resources already exist");
+  } catch (cause) {
+    throw new Error("builder preflight refused before registration", { cause });
+  }
+  try {
     savePlan({ name, container, volume, token });
+  } catch (cause) {
+    throw new RebuildCustodyError([cause], `BuildKit builder ${name}: builder note save unconfirmed; no registration attempted`, { cause });
+  }
+  try {
     daemon.verify();
+  } catch (cause) {
+    throw new Error("builder Engine could not be confirmed before registration", { cause });
+  }
+  try {
     docker(["buildx", "create", "--name", name, "--driver", "docker-container",
       "--driver-opt", `cpuset-cpus=${cores}`, "--driver-opt", `memory=${memoryCap}`, "--driver-opt", `env.${ownerEnv}=${token}`, daemon.endpoint]);
   } catch (cause) {

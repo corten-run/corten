@@ -170,7 +170,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
                 Config: { Env: ["CORTEN_REBUILD_OWNER=" + builder.token] },
                 Mounts: [{ Destination: "/var/lib/buildkit", Type: "volume", Name: volume.Name }] };
               return ok();
-            case "container ls": return ok(container?.Id);
+            case "container ls": return mode === "rebuild-list-refused" ? refuse() : ok(container?.Id);
             case "volume ls": return ok(volume?.Name);
             case "container inspect":
               if (args.at(-1) !== container?.Id) throw new Error("expected inspection by exact container ID");
@@ -434,6 +434,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     assert.equal(diagnosed.commit, a.slice(0, 8));
     assert.equal(diagnosed.dirty, false);
     for (const [round, expected, count, removed, volumes] of /** @type {const} */ ([
+      ["rebuild-list-refused", 0, 0, 0, 0],
       ["rebuild-complete", 0, 3, 3, 3], ["rebuild-settled", 0, 1, 1, 1],
       ["rebuild-context-switched", 0, 1, 1, 1], ["rebuild-daemon-replaced", 4, 1, 0, 0],
       ["rebuild-later-failure", 0, 1, 1, 1],
@@ -471,6 +472,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         assert.match(rows.fastapi.error, round === "rebuild-restarted" ? /builder start changed/ : /CPU counter went backwards/);
         assert.equal(rows.fastapi.cold, undefined, "invalid CPU measurements are not retained");
       }
+      if (round === "rebuild-list-refused") assert.match(rows.fastapi.error, /builder preflight refused before registration/);
       if (expected === 4) {
         assert.match(rebuild.stderr, /Docker rebuild builder custody unconfirmed/);
         assert.match(rebuild.stderr, /Docker rebuild custody unconfirmed for fastapi/);
@@ -535,6 +537,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     assert.equal(blocked.status, 4, blocked.stderr);
     assert.equal(readFileSync(trace, "utf8"), "", "the other direct diagnostic cannot pass the pending custody marker");
     rmSync(pending); // There was no real Docker work.
+    rmSync(join(dirname(dirname(pending)), ".docker-rebuild-direct-rebuild.pending.json"));
     const settled = direct("rust-analyzer.mjs", "corten", "direct-ra-settled");
     assert.equal(settled.status, 0, settled.stderr);
     assert.ok(!existsSync(join(root, "bench/fullstack/results/direct-ra-settled", PENDING_DIRECT_BUILD)));

@@ -2024,7 +2024,10 @@ three runs:
     Keep this note, the pending marker or managed progress journal, and the scratch directory
     for reconciliation on the original host. The note records what was attempted, not
     proof that a resource exists or permission to remove anything by name. It stays out of
-    round archives and is removed after confirmed cleanup. Likewise, an unconfirmed rust-analyzer build, start,
+    round archives and is removed after confirmed cleanup. An unresolved note blocks an
+    unattended restart, reset or checkout replacement even after a reboot. If the initial
+    read-only builder inventory fails before registration, the diagnostic is incomplete,
+    but there is no Docker mutation to reconcile. An unconfirmed rust-analyzer build, start,
     or container removal stops later work without discarding the app's saved build result.
     A checkout must have no tracked edits. `build.mjs` uses Git and
     `tar` to stage its Docker contexts from the named commit before measuring anything. Local

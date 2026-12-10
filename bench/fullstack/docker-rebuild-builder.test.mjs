@@ -117,7 +117,7 @@ test("kept and imported builds get separate registrations, owned nodes and state
 
 test("a name collision or unacknowledged registration never bootstraps or deletes", () => {
   const collision = engine({ "container ls": () => foreign });
-  assert.throws(() => collision.with(forbiddenBuild), /creation unconfirmed/);
+  assert.throws(() => collision.with(forbiddenBuild), /preflight refused before registration/);
   assert.deepEqual(collision.calls.map((args) => args.slice(0, 2)), [["container", "ls"]]);
   const missing = engine({ "buildx create": () => { throw new Error("registration timed out"); } });
   assert.throws(() => missing.with(forbiddenBuild), /creation unconfirmed/);
@@ -127,13 +127,13 @@ test("a name collision or unacknowledged registration never bootstraps or delete
 
 test("a refused plan save cannot register or create a daemon resource", () => {
   const f = engine();
-  assert.throws(() => f.with(forbiddenBuild, () => { throw new Error("note write failed"); }), /creation unconfirmed/);
+  assert.throws(() => f.with(forbiddenBuild, () => { throw new Error("note write failed"); }), /builder note save unconfirmed; no registration attempted/);
   assert.deepEqual(f.calls.map((args) => args.slice(0, 2)), [["container", "ls"], ["volume", "ls"]]);
 });
 
 test("a duplicate or foreign state volume never reaches bootstrap or removal", () => {
   const malformed = engine({ "volume ls": () => "repeated\nrepeated" });
-  assert.throws(() => malformed.with(forbiddenBuild), /creation unconfirmed/);
+  assert.throws(() => malformed.with(forbiddenBuild), /preflight refused before registration/);
   assert.ok(!malformed.calls.some(([kind]) => kind === "buildx"));
   for (const changes of [{ Labels: {} }, { Driver: "foreign-driver" }, { Scope: "global" }]) {
     const changed = engine({ "volume inspect": ({ volume }) => JSON.stringify({ ...volume, ...changes }) });
