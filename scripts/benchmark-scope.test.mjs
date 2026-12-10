@@ -2032,7 +2032,10 @@ esac`);
     assert.equal(calls[1], "run -d --network bridge corten-ui-gallery");
     const runsBrowser = galleryId === id && !!ip;
     assert.equal(calls.length, galleryId !== id ? 2 : runsBrowser ? 5 : 4, name);
-    if (galleryId === id) assert.equal(calls.at(-1), `rm -f -v ${id}`, name);
+    if (galleryId === id) {
+      assert.equal(calls[2], `inspect --format {{(index .NetworkSettings.Networks "bridge").IPAddress}} ${id}`, name);
+      assert.equal(calls.at(-1), `rm -f -v ${id}`, name);
+    }
     if (runsBrowser) {
       assert.equal(calls[3], `run --rm --network container:${id} --ipc host -v ${cwd}:/src -w /src `
         + "-e SMOKE_LAN=http://172.17.0.2:8080 gallery-test-browser node examples/ui-gallery/smoke.mjs http://localhost:8080", name);
