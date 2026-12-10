@@ -676,7 +676,7 @@ impl Output<'_> {
         out.extend_from_slice(b"date: ");
         date(out);
         out.extend_from_slice(b"\r\n\r\n");
-        Ok((Coding::Length(length), !self.asked.keep_alive))
+        Ok((Coding::Length(if self.asked.head { 0 } else { length }), !self.asked.keep_alive))
     }
 
     #[cold]
