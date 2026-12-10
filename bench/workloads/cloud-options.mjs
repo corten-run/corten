@@ -575,6 +575,18 @@ export function absentCollectionCandidate(options, s) {
 }
 
 export const sealedCollectionPolicy = "collect-saved-sealed-archive-with-measured-replay";
+export function sealedFirstDownloadCandidate(s) {
+  return s.round === "r207" && s.group === "json-api" && s.commit === "82de81f1adf547935ee591205ea4530386e55ea9"
+    && stagedFleet(s.fleet) && s.fleet.single?.group === s.group && !s.fleet.single.offlineHandoff
+    && s.status === "running" && s.id && s.ip && s.createIntentAt && s.launchHostKeySha256
+    && s.control?.monitor?.phase === "closed" && s.control.sealed.includes("bootstrap") && !s.control.sealed.includes("collection")
+    && s.control.ledger.every(({ request, localTerminal }) => localTerminal
+      && !(request.epoch === "collection" && request.invocation.channel === "sftp"))
+    && ["archiveSha256", "evidence", "evidenceSha256", "extractionAttempts", "validation", "exitCode", "evidenceOutcome",
+      "collectedAt", "deletionIntentAt", "destroyedAt", "retirement", "pendingRetirement", "preBootstrapTerminal",
+      "createPending", "createErrored", "createContradicted", "mixedCancellation"].every(key => s[key] === undefined);
+}
+
 export function sealedCollectionCandidate(s) {
   return s.id && s.ip && s.createIntentAt && s.archiveSha256 && s.evidence && s.evidenceSha256 && !s.destroyedAt
     && !s.retirement && !s.preBootstrapTerminal && !s.fleet?.single?.offlineHandoff

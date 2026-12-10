@@ -6,7 +6,8 @@ import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { chromium } from "@playwright/test";
-import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, nativeNetworkRequests } from "./lifecycle.mjs";
+import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, nativeNetworkRequests,
+  startupOmniboxTarget, unfilteredTargetDiscovery } from "./lifecycle.mjs";
 import { replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { launchNativeChromium } from "./run.mjs";
 import { ResourceAudit, installResourceObserver } from "./resources.mjs";
@@ -19,6 +20,97 @@ import { records as fixtureRecords } from "../marketplace/fixtures.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { referenceHtml } from "../marketplace/reference.mjs";
 import { createBrowserPlan } from "../workloads/browser.mjs";
+
+// CI hints only. The journal and the replay verdict are never changed.
+function uncoveredTargetDiagnostic(journal) {
+  const { events, boundaries, target: page } = journal;
+  const initial = events.find((e) => e.event === "Target.getTargets" && e.phase === "initial");
+  const terminal = events.find((e) => e.event === "Target.getTargets" && e.phase === "terminal");
+  const omnibox = startupOmniboxTarget(journal, initial, terminal, unfilteredTargetDiscovery(events, initial));
+  const types = ["browser_ui", "iframe", "other", "background_page", "webview", "portal", "prerender"];
+  const schemes = ["chrome:", "chrome-untrusted:", "about:", "http:", "https:", "data:", "blob:", "devtools:"];
+  const rows = new Map();
+  function observe(t, observation, phase) {
+    if (rows.size === 8 || !t?.target || !t.type || t.target === omnibox
+      || ["page", "browser", "tab"].includes(t.type) || /worker/.test(t.type)) return;
+    const scope = t.context === page.context ? "app-context" : t.context === null ? "contextless"
+      : t.opener === page.target ? "app-opener" : null;
+    if (!scope) return;
+    const row = { observation, phase, type: types.includes(t.type) ? t.type : "unrecognized",
+      scheme: schemes.includes(t.scheme) ? t.scheme : t.scheme === null ? "absent" : "unrecognized", scope };
+    rows.set(JSON.stringify(row), row);
+  }
+  for (const e of events) {
+    if (e.receivedAt > boundaries.endedAt || rows.size === 8) break;
+    if (e === initial) for (const t of e.targets) observe(t, "initial", "startup");
+    if (e === terminal) for (const t of e.targets) observe(t, "terminal", "terminal");
+    if (e.event === "Target.targetCreated" || e.event === "Target.targetInfoChanged") {
+      const phase = e.receivedAt < boundaries.applicationStartedAt ? "startup"
+        : e.receivedAt < boundaries.terminalStartedAt ? "application" : "terminal";
+      observe(e, e.event === "Target.targetCreated" ? "created" : "changed", phase);
+    }
+  }
+  return [...rows.values()];
+}
+
+function assertHomeReplay(saved, live, replay, expected) {
+  const { platformLifecycle: journal, cleanup, harnessClosedLifecycle } = saved;
+  assert.deepEqual({ live: live.outcome, saved: replay.outcome }, { live: expected, saved: expected },
+    JSON.stringify({ reason: replay.reason, seal: journal.boundaries.endedAt, started: cleanup.closeStartedAt,
+      completed: cleanup.closeCompletedAt, failures: harnessClosedLifecycle.observationFailures.map(({ phase, at }) => ({ phase, at })),
+      uncoveredTargets: replay.reason?.includes("uncovered-native-target-type") ? uncoveredTargetDiagnostic(journal) : undefined }));
+}
+
+test("uncovered target diagnostic reports bounded classes without reflecting journal strings", () => {
+  const page = { target: "privatePage", context: "privateContext", type: "page", scheme: "about:" };
+  const omnibox = { target: "privateOmnibox", context: page.context, type: "browser_ui", scheme: "chrome:", path: null,
+    opener: null, openerFrame: null, startupOmnibox: true };
+  const target = { target: "privateTarget", context: "privateOtherContext", type: "privateType", scheme: "privateScheme:",
+    path: "/privatePath", url: "https://example.invalid/privateUrl", opener: page.target, openerFrame: "privateFrame" };
+  const created = (row, receivedAt) => ({ ...row, event: "Target.targetCreated", receivedAt });
+  const inventory = (phase, startedAt, targets) => ({ event: "Target.getTargets", phase, startedAt, receivedAt: startedAt + 1, targets });
+  const journal = {
+    schema: "native-browser-platform-lifetimes/v2", target: page, observationFailures: [],
+    boundaries: { startedAt: 5, applicationStartedAt: 6, terminalStartedAt: 10, endedAt: 12 },
+    events: [
+      ...["Runtime", "Page", "Network"].map((domain) => ({ event: "domain-enabled", domain, receivedAt: 0 })),
+      created(page, 1), created(omnibox, 1),
+      { event: "Target.setDiscoverTargets", params: { discover: true }, result: {}, startedAt: 1, receivedAt: 2 },
+      inventory("initial", 3, [page, omnibox]),
+      created({ ...target, target: "privateUnrelated", type: "iframe", opener: null }, 7),
+      created(target, 8),
+      { ...target, event: "Target.targetInfoChanged", receivedAt: 9 },
+      inventory("terminal", 10, [page, omnibox, target, { ...target, target: "privateUnrelated", type: "iframe", opener: null }]),
+      created({ ...target, type: "webview", context: page.context }, 13),
+    ],
+  };
+  const { blocked } = replayWorkerAbsence(journal);
+  assert.deepEqual(blocked, ["uncovered-native-target-type"]);
+  function failureDetails(reason) {
+    const saved = { platformLifecycle: journal, cleanup: { closeStartedAt: 12, closeCompletedAt: 14 },
+      harnessClosedLifecycle: { observationFailures: [] } };
+    let detail;
+    assert.throws(() => assertHomeReplay(saved, { outcome: "proved" }, { outcome: "unknown", reason }, "proved"), (error) => {
+      assert.equal(error.code, "ERR_ASSERTION");
+      assert.doesNotMatch(error.message, /private|example\.invalid/);
+      detail = JSON.parse(error.message.split("\n", 1)[0]);
+      return true;
+    });
+    return detail;
+  }
+  const reason = `JS replacement worker/long-lived peer absence unproved: ${blocked.join("; ")}`;
+  assert.deepEqual(failureDetails(reason).uncoveredTargets, [
+    { observation: "created", phase: "application", type: "unrecognized", scheme: "unrecognized", scope: "app-opener" },
+    { observation: "changed", phase: "application", type: "unrecognized", scheme: "unrecognized", scope: "app-opener" },
+    { observation: "terminal", phase: "terminal", type: "unrecognized", scheme: "unrecognized", scope: "app-opener" },
+  ]);
+  assert.ok(!Object.hasOwn(failureDetails("JS replacement native observation is unbounded"), "uncoveredTargets"));
+  journal.events.splice(-2, 0, ...["chrome:", "chrome-untrusted:", "about:", "http:", "https:", "data:", "blob:", "devtools:"]
+    .map((scheme) => created({ ...target, type: "browser_ui", scheme, context: null }, 9)));
+  const bounded = failureDetails(reason).uncoveredTargets;
+  assert.equal(bounded.length, 8);
+  assert.deepEqual(bounded[2], { observation: "created", phase: "application", type: "browser_ui", scheme: "chrome:", scope: "contextless" });
+});
 
 test("context closure records both clocks at the same boundaries", async (t) => {
   const { browser } = await launchNativeChromium(chromium);
@@ -449,9 +541,7 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
         if (lateReceipt === "Network.requestWillBeSent") assert.equal(receipt.redirectStatus, 302);
         assert.equal(replayJSReplacement({ ...saved, harnessClosedLifecycle: undefined }, profile, settings).outcome, "unknown");
       }
-      assert.deepEqual({ live: evidence.jsDocumentNavigationProof.outcome, saved: replay.outcome }, { live: expected, saved: expected },
-        JSON.stringify({ reason: replay.reason, seal: j.boundaries.endedAt, started: saved.cleanup.closeStartedAt,
-          completed: saved.cleanup.closeCompletedAt, failures: saved.harnessClosedLifecycle.observationFailures.map(({ phase, at }) => ({ phase, at })) }));
+      assertHomeReplay(saved, evidence.jsDocumentNavigationProof, replay, expected);
       assert.equal(reconcileNativeNetwork(saved, false).outcome, expected === "unknown" ? "unknown" : "reconciled");
       if (old) assert.match(replay.reason, /Native-only icon attempt lacks an in-window/);
       else if (lateLandingIcon && lateReceipt) assert.match(replay.reason, /Post-seal network receipt contradicts a pre-wire icon attempt/);
@@ -684,13 +774,22 @@ test("filtered full Chromium discovery cannot hide a real application worker", {
 });
 
 test("real no-JS document replacement proves only platform retirement and journals parser failures", { timeout: 30000 }, async (t) => {
+  const wasmPath = "/page.wasm?secret=WASM-CANARY";
+  let wasmGate;
   const server = createServer((req, res) => {
     if (req.url === "/r1") { res.writeHead(302, { location: "/r2" }); res.end(); }
     else if (req.url === "/r2") { res.writeHead(307, { location: "/before?secret=SECRET" }); res.end(); }
     else if (req.url === "/site.css") { res.setHeader("content-type", "text/css"); res.end("body{color:black}"); }
     else if (req.url === "/module.js") { res.setHeader("content-type", "text/javascript"); res.end('throw new Error("must not execute")'); }
-    else if (req.url === "/page.wasm?secret=WASM-CANARY") {
-      res.setHeader("content-type", "application/wasm"); res.end(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+    else if (req.url === wasmPath) {
+      const gate = wasmGate;
+      if (!gate || ++gate.served !== 1) { res.destroy(); return; }
+      res.writeHead(200, { "content-type": "application/wasm", "cache-control": "no-store" });
+      res.flushHeaders();
+      gate.promise.then((observed) => {
+        if (observed && !res.destroyed) res.end(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+        else res.destroy();
+      });
     }
     else {
       res.setHeader("content-type", "text/html");
@@ -710,13 +809,46 @@ test("real no-JS document replacement proves only platform retirement and journa
       await journal.enable(); await journal.enableDomains(); await journal.startObservation();
       journal.markApplicationStart();
       const audit = new ResourceAudit(page, cdp, false, journal), base = `http://127.0.0.1:${server.address().port}`;
+      // Keep the real fixture body incomplete until the journal has seen its request's actual
+      // ExtraInfo. Chromium can deliver that event on either side of the dispatch event.
+      const navigate = async (label, path) => {
+        const gate = { ...Promise.withResolvers(), served: 0 };
+        const terminal = Promise.withResolvers();
+        const seen = new Set();
+        let id;
+        const dispatch = (e) => {
+          if (e.request.url !== base + wasmPath) return;
+          id = e.requestId;
+          if (seen.has(id)) gate.resolve(true);
+        };
+        const extra = (e) => {
+          seen.add(e.requestId);
+          if (e.requestId === id) gate.resolve(true);
+        };
+        const finished = (e) => { if (e.requestId === id) terminal.resolve(true); };
+        cdp.on("Network.requestWillBeSent", dispatch);
+        cdp.on("Network.requestWillBeSentExtraInfo", extra);
+        cdp.on("Network.loadingFinished", finished);
+        wasmGate = gate;
+        const timer = setTimeout(() => { gate.resolve(false); terminal.resolve(false); }, 8000);
+        try {
+          const [observed, completed] = await Promise.all([gate.promise, terminal.promise, page.goto(base + path, { timeout: 10000 })]);
+          assert.deepEqual({ dispatch: id !== undefined, extraInfo: observed, finished: completed, served: gate.served },
+            { dispatch: true, extraInfo: true, finished: true, served: 1 }, `Wasm fixture request did not complete in ${label}`);
+        } finally {
+          clearTimeout(timer); gate.resolve(false); terminal.resolve(false); wasmGate = undefined;
+          cdp.off("Network.requestWillBeSent", dispatch);
+          cdp.off("Network.requestWillBeSentExtraInfo", extra);
+          cdp.off("Network.loadingFinished", finished);
+        }
+      };
       const observe = async () => {
         const resources = await audit.checkpoint();
         await journal.recordDocument({ observer: randomUUID(), scope: resources.scope, url: { path: new URL(page.url()).pathname }, native: await page.evaluate(nativeDOM) }, resources);
         return resources;
       };
-      await page.goto(base + "/r1"); const before = await observe(), retiredAt = performance.now();
-      await page.goto(base + "/after"); await observe();
+      await navigate("first navigation", "/r1"); const before = await observe(), retiredAt = performance.now();
+      await navigate("second navigation", "/after"); await observe();
       await journal.finishObservation({ observationMs: 25, realms: [before.realm] });
       const snapshot = journal.snapshot(), options = { realm: before.realm, retiredAt, observationMs: 25 }, original = JSON.stringify(snapshot);
       for (const doc of snapshot.documents) {

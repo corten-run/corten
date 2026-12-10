@@ -368,7 +368,8 @@ export class PlatformLifecycle {
     });
     const astroHistory = this.contextConfiguration.astroHistory === true;
     if (this.contextConfiguration.leptosHome || this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true || astroHistory
-      || this.contextConfiguration.nuxtDocumentResources === true || this.contextConfiguration.nextDocumentResources === true)
+      || this.contextConfiguration.nuxtDocumentResources === true || this.contextConfiguration.nextDocumentResources === true
+      || this.contextConfiguration.livewireHome === true)
       cdp.on("Page.navigatedWithinDocument", ({ frameId, navigationType, url }) => {
       const destination = URL.parse(url), loader = this.frames.get(frameId)?.loader;
       if (frameId !== this.target?.target) return;
@@ -434,7 +435,11 @@ export class PlatformLifecycle {
     });
     cdp.on("Network.loadingFinished", (e) => record("Network.loadingFinished", { request: e.requestId, at: e.timestamp }));
     cdp.on("Network.loadingFailed", (e) => record("Network.loadingFailed", { request: e.requestId, at: e.timestamp, canceled: e.canceled === true, errorText: e.errorText, blockedReason: e.blockedReason ?? null }));
-    for (const event of ["Target.targetCreated", "Target.targetInfoChanged"]) targets?.on(event, ({ targetInfo: t }) => record(event, targetInfo(t)));
+    for (const event of ["Target.targetCreated", "Target.targetInfoChanged"]) targets?.on(event, ({ targetInfo: t }) => record(event, {
+      ...targetInfo(t),
+      ...(event === "Target.targetInfoChanged" && this.contextConfiguration.livewireHome === true && t.targetId === this.target?.target
+        ? { urlSha256: urlHash(t.url) } : {}),
+    }));
     targets?.on("Target.targetDestroyed", (e) => record("Target.targetDestroyed", { target: e.targetId }));
   }
   async readLeptosScript(row) {
@@ -483,7 +488,8 @@ export class PlatformLifecycle {
       const { targetInfos } = await boundedSend(this.targets, "Target.getTargets", undefined, timeoutMs);
       const targets = targetInfos.map((t) => ({ ...targetInfo(t),
         ...(phase === "terminal" && (this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true
-          || this.contextConfiguration.nuxtDocumentResources === true || this.contextConfiguration.nextDocumentResources === true)
+          || this.contextConfiguration.nuxtDocumentResources === true || this.contextConfiguration.nextDocumentResources === true
+          || this.contextConfiguration.livewireHome === true)
           && t.targetId === this.target?.target ? { urlSha256: urlHash(t.url) } : {}) }));
       sink.events.push({ event: "Target.getTargets", phase, startedAt, receivedAt: performance.now(), targets,
         observedContexts: [...this.contexts.values()].filter((c) => c.live).map(({ context, uniqueId, frame, default: isDefault }) => ({ context, uniqueId, frame, default: isDefault })),
@@ -968,7 +974,14 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
           || e.event === "Runtime.executionContextsCleared"))) return null;
     const svelteKit = journal.contextConfiguration.svelteKitData === true;
     const hotwireHome = journal.contextConfiguration.hotwireHome === true && doc.path === "/";
+    const livewireHome = journal.contextConfiguration.livewireHome === true && doc.path === "/";
     if (hotwireHome && svelteKit) return null;
+    if (livewireHome) {
+      const port = doc.identityObservation.loopbackPort;
+      if (hotwireHome || svelteKit || !before.path.startsWith("/marketplace/") || before.scope === doc.scope
+        || !Number.isInteger(port) || port < 1 || port > 65535
+        || doc.identityObservation.documentSha256 !== urlHash(new URL(`http://127.0.0.1:${port}/`).href)) return null;
+    }
     const candidates = requests.filter(({ dispatch: d }) => d.frame === doc.frame && d.loader === doc.loader
       && (svelteKit ? d.svelteKitDestination?.urlSha256 : d.urlSha256) === doc.identityObservation.documentSha256
       && d.receivedAt >= before.identityObservation.finishedAt
@@ -1013,7 +1026,8 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
         || t.receivedAt > h.receivedAt || h.receivedAt > doc.observedAt) return null;
       return { before, doc, document, request, ...(hotwireHome ? { hotwireHistory: h } : { svelteKitHistory: h }) };
     }
-    return { before, doc, document, request };
+    if (livewireHome && d.initiator?.type !== "script") return null;
+    return { before, doc, document, request, ...(livewireHome ? { livewireHome } : {}) };
   }
   if (!Array.isArray(journal.documents)) reasons.push("Native parser inventory unavailable");
   else for (const doc of journal.documents) {
@@ -1131,7 +1145,7 @@ const contradictsPreWireIcon = (event) => ["Network.requestWillBeSentExtraInfo",
 export const nativeNetworkEvent = (row) => (typeof row?.event === "string" && row.event.startsWith("Network."))
   || row?.event === "native-response-body" || row?.event === "native-document-body";
 
-function canceledBrowserIcons(journal, requests, home) {
+function canceledBrowserIcons(journal, requests, home, routes = []) {
   const candidates = new Map(), contradicted = new Set(), bound = new Map();
   for (const { dispatch: d, response, terminal: t } of requests) {
     if (d.frame === journal.target?.target && d.scheme === "http:" && d.path === "/favicon.ico"
@@ -1145,7 +1159,8 @@ function canceledBrowserIcons(journal, requests, home) {
   if (!candidates.size) return bound;
   const documents = requests.filter(({ dispatch, response, terminal }) =>
     dispatch.type === "Document" && response && terminal?.event === "Network.loadingFinished");
-  const seen = new Set(), clock = home && nativeRequestClock(journal.events);
+  const seen = new Set(), clock = (home || routes.some(({ svelteKitHistory, hotwireHistory, livewireHome }) => svelteKitHistory || hotwireHistory || livewireHome))
+    && nativeRequestClock(journal.events);
   let commit = null;
   for (const e of journal.events) {
     if (e.frame === journal.target?.target) {
@@ -1172,6 +1187,18 @@ function canceledBrowserIcons(journal, requests, home) {
       else if (home?.document === committed && defaultIconForDocument(e, home.doc)
         && clock?.dispatchedAfter(e, home.landing.receivedAt) && canceled.receivedAt <= home.doc.historyHome.seenAt)
         bound.set(e, home.doc);
+      else {
+        const matched = routes.filter(({ doc, document, request, svelteKitHistory, hotwireHistory, livewireHome }) => {
+          const history = svelteKitHistory ?? hotwireHistory;
+          return (doc.path !== "/" || history || livewireHome) && document === committed && defaultIconForDocument(e, doc)
+            && request.terminal.at < e.at && request.terminal.receivedAt < e.receivedAt
+            && (!history || history.receivedAt < e.receivedAt && clock?.dispatchedAfter(e, history.receivedAt))
+            && (!livewireHome || clock?.dispatchedAfter(e, request.terminal.receivedAt)
+              && clock.observedAfterNativeStart(canceled) && e.at <= canceled.at)
+            && e.receivedAt <= canceled.receivedAt && canceled.receivedAt <= doc.observedAt;
+        });
+        if (matched.length === 1) bound.set(e, matched[0].doc.path === "/" ? matched[0].doc : null);
+      }
     } else if (contradictsPreWireIcon(e.event)) contradicted.add(e.request);
   }
   for (const d of bound.keys()) if (contradicted.has(d.request)) bound.delete(d);
@@ -1212,9 +1239,9 @@ export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
   }
   for (const request of extras.keys()) if (!chains.has(request)) reasons.push("Orphan native network-stack dispatch receipt");
   const coverage = networkCoverage(journal, requests, [], routeReads, historyHomes);
-  const home = !coverage.length && Array.isArray(journal.observationFailures) && !journal.observationFailures.length
-    && historyHomes.length === 1 ? historyHomes[0] : null;
-  const icons = canceledBrowserIcons(journal, requests, home);
+  const completeCoverage = !coverage.length && Array.isArray(journal.observationFailures) && !journal.observationFailures.length;
+  const home = completeCoverage && historyHomes.length === 1 ? historyHomes[0] : null;
+  const icons = canceledBrowserIcons(journal, requests, home, completeCoverage ? routeReads : []);
   const clock = events.find((e) => e.event === "native-clock-sample" && e.phase === "initial-native-clock"), endClock = events.find((e) => e.event === "native-clock-sample" && e.phase === "terminal-native-clock");
   for (const [request, chain] of chains) {
     const stack = extras.get(request) ?? [];

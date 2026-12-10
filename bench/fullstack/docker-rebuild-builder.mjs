@@ -17,6 +17,9 @@ export function runRebuildCommand(command, args, timeout, env = process.env) {
 
 /** @typedef {(args: string[], timeout?: number) => string} Docker */
 
+/** The caller must retain its pending marker and scratch and stop later builds. */
+export class RebuildCustodyError extends AggregateError {}
+
 /** @param {string[]} args @param {{stdout: string, stderr: string}} output */
 export function rebuildDockerOutput([kind, action], { stdout, stderr }) {
   if (kind === "buildx" && action === "build") return stdout + stderr;
@@ -88,7 +91,7 @@ export function withRebuildBuilder(docker, cores, memoryCap, run) {
     docker(["buildx", "create", "--name", name, "--driver", "docker-container",
       "--driver-opt", `cpuset-cpus=${cores}`, "--driver-opt", `memory=${memoryCap}`, "--driver-opt", `env.${ownerEnv}=${token}`]);
   } catch (cause) {
-    throw new Error(`BuildKit builder ${name}: creation unconfirmed; no removal attempted`, { cause });
+    throw new RebuildCustodyError([cause], `BuildKit builder ${name}: creation unconfirmed; no removal attempted`, { cause });
   }
 
   let failure, id, createdAt;
@@ -103,7 +106,7 @@ export function withRebuildBuilder(docker, cores, memoryCap, run) {
       assert.ok(ownedVolume() === createdAt, "builder state volume changed");
       id = found;
     } catch (cause) {
-      throw new Error(`BuildKit builder ${name}: bootstrap or ownership unconfirmed; daemon resources retained`, { cause });
+      throw new RebuildCustodyError([cause], `BuildKit builder ${name}: bootstrap or ownership unconfirmed; daemon resources retained`, { cause });
     }
     return run({ name, id, verify() {
       assert.ok(namedContainer() === id, "builder container changed");
@@ -133,9 +136,9 @@ export function withRebuildBuilder(docker, cores, memoryCap, run) {
       assert.ok(!volumeExists(), "builder state removal unconfirmed");
     } catch (cause) {
       const cleanup = new Error(`BuildKit builder ${name}: removal unconfirmed`, { cause });
-      if (!failure) throw cleanup;
+      if (!failure) throw new RebuildCustodyError([cleanup], cleanup.message, { cause });
       const reason = failure.error instanceof Error ? failure.error.message : String(failure.error);
-      throw new AggregateError([failure.error, cleanup], `${reason}; ${cleanup.message}`, { cause: failure.error });
+      throw new RebuildCustodyError([failure.error, cleanup], `${reason}; ${cleanup.message}`, { cause: failure.error });
     }
   }
 }

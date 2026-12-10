@@ -3,6 +3,7 @@ import test from "node:test";
 import { nativeOriginId } from "./cancellations.mjs";
 import { replayAstroActionResources, replayAstroDocumentSample, replayNuxtDocumentSample, replaySvelteKitDocumentResources, replaySvelteKitDocumentSample } from "./document-navigation.mjs";
 import { nuxtObserverSha256 } from "./lifecycle.mjs";
+import { settleSvelteKitNavigationTimer } from "./journey.mjs";
 
 const router = "a013bd32d197e2f76230fcf737ddfe497cdfeb5a0759aabffc8056ea511326a6", url = "a".repeat(64);
 
@@ -146,6 +147,161 @@ test("accepts a reviewed navigation timer while navigating, never at settle", ()
   assert.equal(check(input), true);
 });
 
+function actionTimerFixture({ earlyWakeMs = 0 } = {}) {
+  function pair(at, clock) {
+    const { sample, receipt } = fixture(clock);
+    sample.observer = receipt.observer = String(at);
+    sample.at = at; receipt.observedAt = at + 1;
+    sample.document = { path: "/marketplace/en-US/item_2" };
+    sample.scopes = [{ scope: sample.scope, connected: true, owned: { listeners: 1 } }];
+    return [sample, receipt];
+  }
+  const [first, firstReceipt] = pair(40, true), [before, receipt] = pair(50, true);
+  const [after, afterReceipt] = pair(302, false);
+  const { j } = fixture();
+  j.observationFailures = [];
+  j.contextConfiguration.svelteKitData = true;
+  delete j.boundaries.endedAt;
+  const row = { dispatchStartedAt: 35, resourcesAtDOM: first, svelteKitRuntimeAtDOM: firstReceipt,
+    resources: before, svelteKitRuntimeResources: receipt, timing: { settledObservedMs: 4 } };
+  const calls = [];
+  let now = 52;
+  const resources = { checkpoint: async () => { calls.push("checkpoint"); now = after.at; return after; } };
+  const lifecycle = { snapshot: () => structuredClone({ ...j, events: j.events.filter((e) => e.receivedAt <= now) }),
+    svelteKitResourceReceipt: async () => {
+      calls.push("receipt"); now = Math.max(now, afterReceipt.observedAt); return afterReceipt;
+    } };
+  const clock = { now: () => now, pause: async (ms) => { calls.push(ms); now += ms - (calls.length === 1 ? earlyWakeMs : 0); } };
+  return { row, j, before, receipt, after, afterReceipt, calls, resources,
+    settle(deadline = 400) { return settleSvelteKitNavigationTimer(row, resources, lifecycle, deadline, clock); } };
+}
+
+test("one post-timing SvelteKit check observes the exact router timer disappear", async () => {
+  const f = actionTimerFixture(), { row, j, before, receipt, after, afterReceipt, calls } = f;
+  const transient = structuredClone([row.timing, row.resourcesAtDOM, row.svelteKitRuntimeAtDOM]);
+  const journal = { ...j, boundaries: { ...j.boundaries, endedAt: 400 } };
+  const window = { start: 40, end: 400, settled: true };
+  assert.equal(replaySvelteKitDocumentSample(journal, before, receipt, window), false);
+  await f.settle();
+  assert.deepEqual(calls, [248, "checkpoint", "receipt"]);
+  assert.deepEqual([row.timing, row.resourcesAtDOM, row.svelteKitRuntimeAtDOM], transient);
+  assert.equal(row.resources, before);
+  assert.equal(row.svelteKitRuntimeResources, receipt);
+  assert.deepEqual(row.svelteKitTimerReread, { sample: after, receipt: afterReceipt });
+  assert.equal(replaySvelteKitDocumentSample(journal, row.svelteKitTimerReread.sample, row.svelteKitTimerReread.receipt, window), true);
+});
+
+test("an early wake still gives the SvelteKit timer its full observation interval", async () => {
+  const f = actionTimerFixture({ earlyWakeMs: 0.25 });
+  await f.settle();
+  assert.deepEqual(f.calls, [248, 1, "checkpoint", "receipt"]);
+  assert.equal(f.row.resources, f.before);
+  assert.equal(f.row.svelteKitTimerReread.sample, f.after);
+});
+
+test("SvelteKit timer settlement never substitutes changed or late evidence", async () => {
+  const checked = [248, "checkpoint", "receipt"];
+  for (const [label, change, calls] of [
+    ["unreviewed call site", (f) => {
+      f.receipt.registrations.at(-1)[5]++;
+      f.row.svelteKitRuntimeAtDOM.registrations.at(-1)[5]++;
+    }, []],
+    ["new timer identity before settlement", (f) => {
+      f.receipt.registrations.at(-1)[1] = f.before.unattributedDetails.at(-1).documentTarget[0] = 99;
+    }, []],
+    ["already settled", (f) => {
+      f.before.unattributed = f.after.unattributed;
+      f.before.unattributedDetails = f.after.unattributedDetails;
+      f.receipt.registrations = f.afterReceipt.registrations;
+    }, []],
+    ["missing delivered router proof", (f) => { f.j.events = f.j.events.filter((e) => e.event !== "native-response-body"); }, []],
+    ["no time before deadline", () => 300, []],
+    ["surviving timer", (f) => {
+      f.after.unattributed = f.before.unattributed;
+      f.after.unattributedDetails = f.before.unattributedDetails;
+      f.afterReceipt.registrations = f.receipt.registrations;
+    }, checked],
+    ["new owned count", (f) => { f.after.scopes[0].owned.listeners++; }, checked],
+    ["new registration", (f) => { f.afterReceipt.registrations[0][5]++; }, checked],
+    ["changed scope", (f) => { f.after.scope = f.afterReceipt.scope = "other"; }, checked],
+    ["changed realm", (f) => { f.after.realm = f.afterReceipt.realm = "replacement"; }, checked],
+    ["same-loader history change", (f) => {
+      f.j.events.push({ event: "Page.navigatedWithinDocument", frame: "frame", loader: "loader", receivedAt: 301 });
+    }, checked],
+    ["late receipt", (f) => { f.afterReceipt.observedAt = 400; }, checked],
+  ]) {
+    const f = actionTimerFixture();
+    const deadline = change(f);
+    await f.settle(deadline);
+    assert.deepEqual(f.calls, calls, label);
+    assert.equal(f.row.resources, f.before, label);
+    assert.equal(f.row.svelteKitRuntimeResources, f.receipt, label);
+    assert.equal(Object.hasOwn(f.row, "svelteKitTimerReread"), false, label);
+  }
+});
+
+test("a stalled SvelteKit resource reread fails at the original action deadline", async () => {
+  const f = actionTimerFixture();
+  f.resources.checkpoint = () => new Promise(() => {});
+  await assert.rejects(f.settle(301), /SvelteKit resource checkpoint exceeded the action deadline/);
+  assert.equal(f.row.resources, f.before);
+  assert.equal(f.row.svelteKitRuntimeResources, f.receipt);
+});
+
+test("removing a produced SvelteKit reread cannot qualify its original active timer", async () => {
+  const f = actionTimerFixture(), { row, j, before } = f;
+  row.action = { id: "show-all", path: before.document.path };
+  row.dom = { scope: before.scope };
+  await f.settle();
+  j.boundaries.endedAt = 400;
+  const e = { architecture: "sveltekit", platformLifecycle: j, steps: [row], nativeCleanup: { before: { at: 390 } } };
+  const replay = () => replaySvelteKitDocumentResources(e, { js: true, steps: [row.action] },
+    { actionTimeoutMs: 350, observationMs: 250 }, "sveltekit");
+  assert.deepEqual(replay(), { actions: [row.action.id], cleanup: false });
+  delete row.svelteKitTimerReread;
+  assert.deepEqual(replay(), { actions: [], cleanup: false });
+});
+
+test("saved SvelteKit rereads must prove the original checkpoint and full wait", async (t) => {
+  for (const [label, change, passed] of [
+    ["exact timer disappears after the full wait", () => {}, true],
+    ["ordinary two-sample row settles without a reread", ({ row, after, afterReceipt }) => {
+      after.at = 60; afterReceipt.observedAt = 61;
+      row.resources = after;
+      row.svelteKitRuntimeResources = afterReceipt;
+      delete row.svelteKitTimerReread;
+    }, true],
+    ["original checkpoint has an unknown task", ({ before }) => {
+      before.unattributed.pendingTasks++;
+      before.unattributedDetails.push({ kind: "pendingTasks" });
+    }, false],
+    ["only 10 ms elapsed from the original checkpoint", ({ after, afterReceipt }) => { after.at = 60; afterReceipt.observedAt = 61; }, false],
+    ["later sample absent", ({ row }) => { delete row.svelteKitTimerReread.sample; }, false],
+    ["later receipt absent", ({ row }) => { delete row.svelteKitTimerReread.receipt; }, false],
+    ["original receipt absent", ({ row }) => { delete row.svelteKitRuntimeResources; }, false],
+    ["reread receipt reaches the action deadline", ({ afterReceipt }) => { afterReceipt.observedAt = 385; }, false],
+    ["original sample not from this action", ({ before, receipt }) => { before.at = 34; receipt.observedAt = 35; }, false],
+    ["original sample has a different timer identity", ({ before, receipt }) => {
+      receipt.registrations.at(-1)[1] = before.unattributedDetails.at(-1).documentTarget[0] = 99;
+    }, false],
+    ["the live URL changed between samples", ({ j }) => {
+      j.events.push({ event: "Page.navigatedWithinDocument", frame: "frame", loader: "loader", receivedAt: 100 });
+    }, false],
+    ["another resource changed", ({ after }) => { after.scopes[0].owned.listeners++; }, false],
+  ]) await t.test(label, () => {
+    const f = actionTimerFixture(), { row, j, before, after, afterReceipt } = f;
+    j.boundaries.endedAt = 400;
+    row.action = { id: "show-all", path: before.document.path };
+    row.dom = { scope: before.scope };
+    row.svelteKitTimerReread = { sample: after, receipt: afterReceipt };
+    change(f);
+    const e = { architecture: "sveltekit", platformLifecycle: j, steps: [row], nativeCleanup: { before: { at: 390 } } };
+    const replay = replaySvelteKitDocumentResources(e, { js: true, steps: [row.action] },
+      { actionTimeoutMs: 350, observationMs: 250 }, "sveltekit");
+    assert.deepEqual(replay, { actions: passed ? [row.action.id] : [], cleanup: false });
+  });
+});
+
 test("a later navigation gets a fresh short timer without changing the document listeners", () => {
   const { j } = fixture(true);
   j.contextConfiguration.svelteKitData = true;
@@ -187,8 +343,8 @@ test("SvelteKit Home cleanup needs a live realm and a unique empty retired scope
   j.events.push(inventory);
   const path = "/marketplace/en-US/item_1";
   const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
-  function pair(at, home = false) {
-    const { sample, receipt } = fixture();
+  function pair(at, home = false, clock = false) {
+    const { sample, receipt } = fixture(clock);
     sample.observer = receipt.observer = String(at);
     sample.at = at; receipt.observedAt = at + 1;
     sample.scope = receipt.scope = home ? "home" : "item";
@@ -213,6 +369,15 @@ test("SvelteKit Home cleanup needs a live realm and a unique empty retired scope
   const replay = () => replaySvelteKitDocumentResources({ architecture: "sveltekit", platformLifecycle: j, nativeCleanup, steps },
     { js: true, steps: [action] }, { actionTimeoutMs: 15, observationMs: 5, maxCleanupMs: 15 }, "sveltekit");
   assert.deepEqual(replay(), { actions: ["initial"], cleanup: true });
+  const ordinary = steps[0];
+  const [transient, transientReceipt] = pair(35.5, false, true), [settled, settledReceipt] = pair(36.5, false, true);
+  const [sample, receipt] = pair(41.5);
+  steps[0] = { ...ordinary, timing: { settledObservedMs: 0.5 }, resourcesAtDOM: transient, svelteKitRuntimeAtDOM: transientReceipt,
+    resources: settled, svelteKitRuntimeResources: settledReceipt, svelteKitTimerReread: { sample, receipt } };
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: true });
+  delete steps[0].svelteKitTimerReread;
+  assert.deepEqual(replay(), { actions: [], cleanup: false });
+  steps[0] = ordinary;
   for (const dispatched of [["submit"], undefined, ""]) {
     nativeCleanup.probe.dispatched = dispatched;
     assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });

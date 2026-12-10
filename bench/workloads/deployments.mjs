@@ -85,7 +85,7 @@ const liveNative = freeze({
     server: "Kestrel / TypedResults.ServerSentEvents / browser EventSource", workers: "one .NET process; bounded Channels per reader",
     command: ["dotnet", "LiveParity.dll"], environment: { ASPNETCORE_HTTP_PORTS: "8080" }, refs: ["LiveParity.csproj", "Program.cs", "wwwroot/client.js", "wwwroot/index.html"],
     middleware: "Program.cs: UseDefaultFiles, UseStaticFiles, /parity controls and TypedResults.ServerSentEvents; not Razor Pages" },
-  gin: { framework: "Gin native SSE application", runtime: "Go 1.27.4 native", build: "CGO_ENABLED=0 go build -mod=readonly -p 2 -trimpath -o /server .",
+  gin: { framework: "Gin native SSE application", runtime: "Go 1.27.5 native", build: "CGO_ENABLED=0 go build -mod=readonly -p 2 -trimpath -o /server .",
     server: "Gin SSEvent / bounded Go channel / browser EventSource", workers: "one Go process; native scheduler and bounded reader channels",
     command: ["./server"], environment: { GIN_MODE: "release" }, refs: ["go.mod", "go.sum", "main.go", "client.js", "index.html"],
     middleware: "main.go: native Gin /parity controls, SSE and static browser application; no templ marketplace rendering" },

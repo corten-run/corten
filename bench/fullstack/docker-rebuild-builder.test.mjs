@@ -18,16 +18,16 @@ test("a partial Docker inventory with warnings never counts as proof of absence"
 test("refuses partial rebuild output when the exited client left a pipe open", () => {
   const fixture = `
     const { spawn } = require("node:child_process");
+    require("node:fs").writeSync(1, "partial rebuild");
     const writer = spawn(process.execPath, ["-e", ${JSON.stringify(`
       process.stdout.on("error", () => process.exit(0));
       setInterval(() => process.stdout.write("."), 50);
       setTimeout(() => process.exit(0), 4500);
     `)}], { detached: true, stdio: ["ignore", "inherit", "ignore"] });
     writer.unref();
-    process.stdout.write("partial rebuild");
   `;
   const start = performance.now();
-  assert.throws(() => runRebuildCommand(process.execPath, ["-e", fixture], 1000),
+  assert.throws(() => runRebuildCommand(process.execPath, ["-e", fixture], 1500),
     (error) => error.cause?.code === "ETIMEDOUT" && /\npartial rebuild/.test(error.message));
   assert.ok(performance.now() - start < 3500, "returned before the fixture's own deadline");
 });

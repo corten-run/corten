@@ -265,6 +265,8 @@ function serve() {
         }
         let body = bodies[configuration]?.[line];
         let type = "";
+        let found = "200 OK";
+        let fields = "";
         if (configuration === "answers") {
           if (line === "GET /json") { body = "42"; type = "content-type: application/json\r\n"; }
           if (line === "GET /media" || line === "GET /media-stream") { body = line === "GET /media" ? "ok" : "st"; type = "content-type: application/octet-stream\r\n"; }
@@ -273,15 +275,27 @@ function serve() {
           body = "42";
           type = "content-type: application/json\r\n";
         }
+        if (configuration === "response-fields") {
+          if (line === "GET /cookie-path") {
+            body = "1";
+            type = "content-type: application/json\r\n";
+            fields = Buffer.from("set-cookie: a=1; Path=/caf\u00e9; SameSite=Lax; HttpOnly; Secure\r\n").toString("latin1");
+          }
+          if (line === "GET /redirect-target") {
+            body = "";
+            found = "301 Moved Permanently";
+            fields = Buffer.from("location: /caf\u00e9?city=Z\u00fcrich\r\n").toString("latin1");
+          }
+        }
         if (configuration === "screen" && line === "GET /listing") {
           const json = process.env.STAND_IN_FIXED_JSON === "1" || head.split("\r\n").includes("Accept: application/json");
           body = json ? '{"title":"Listing","data":{"name":"Ashen"}}' : "<!DOCTYPE html><html><head><title>Listing</title></head><body><main>Ashen</main></body></html>";
           type = `content-type: ${json ? "application/json" : "text/html; charset=utf-8"}\r\n`;
         }
         if (requests >= notFoundFrom) body = undefined;
-        const [status, sent] = body === undefined ? ["404 Not Found", ""] : ["200 OK", body];
+        const [status, sent] = body === undefined ? ["404 Not Found", ""] : [found, body];
         const keep = http10 && head.split("\r\n").includes("Connection: keep-alive");
-        const response = `HTTP/${http10 ? "1.0" : "1.1"} ${status}\r\n${type}${keep ? "connection: keep-alive\r\n" : ""}content-length: ${sent.length}\r\ndate: ${new Date().toUTCString()}\r\n\r\n${sent}`;
+        const response = `HTTP/${http10 ? "1.0" : "1.1"} ${status}\r\n${body === undefined ? "" : fields}${type}${keep ? "connection: keep-alive\r\n" : ""}content-length: ${sent.length}\r\ndate: ${new Date().toUTCString()}\r\n\r\n${sent}`;
         if (http10 && !keep) {
           socket.end(response, "latin1");
           return;

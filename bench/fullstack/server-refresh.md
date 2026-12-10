@@ -5,6 +5,15 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Phoenix LiveView security refresh, 2026-12-09
+
+Both the item-page and Live Delivery apps require
+[Phoenix LiveView 1.2.16](https://hex.pm/packages/phoenix_live_view/1.2.16)
+for the [published security fix](https://osv.dev/vulnerability/EEF-CVE-2026-144442).
+Other locked versions, the pinned builder and runtime bases, and the workloads
+stay the same. Rebuilt app images include the new dependency; past comparisons
+keep the versions they recorded. This is not a performance comparison.
+
 ## Phoenix server dependency refresh, 2026-12-07
 
 Both the item-page and LiveView applications move Bandit from 1.14.1 to
@@ -519,3 +528,22 @@ whose x/net requirement matches the app's existing 0.63.0 pin. The Live Gin
 lock, Go image, and workload are unchanged. This changes a dependency input for
 future builds, not the measured inputs of saved results. No performance effect
 was measured.
+
+## Fullstack Express Helmet (2026-12-09)
+
+The Fullstack Express app takes [Helmet 9.0.0](https://github.com/helmetjs/helmet/blob/v9.0.0/CHANGELOG.md#900---2026-12-08)
+for its matched profile. The pinned Node 26 already meets the new Node 22 minimum,
+and the profile supplies directive arrays and a nonempty referrer policy. The
+middleware settings, default profile, Live Express app and existing reservations
+are unchanged. This changes a dependency input to future builds, not earlier
+results. No performance effect was measured.
+
+## Gin Go security refresh (2026-12-09)
+
+Both Gin apps build with [Go 1.27.5](https://go.dev/doc/devel/release#go1.27.5)
+on the same digest-pinned Alpine 3.24 builder, and both modules select
+[`golang.org/x/net` v0.64.0](https://proxy.golang.org/golang.org/x/net/@v/v0.64.0.info).
+The Live app also takes the required `x/crypto` v0.60.0. The Gin framework,
+Debian runtime bases, and workload settings are unchanged. Future builds use
+the new Go standard library and module graph; earlier results retain the
+inputs they recorded. No performance effect was measured.

@@ -1,0 +1,1 @@
+- [Failed benchmark custody checks](https://github.com/corten-run/corten/pull/2986) reuse one captured campaign digest for both comparisons.

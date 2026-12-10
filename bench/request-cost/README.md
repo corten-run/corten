@@ -116,7 +116,20 @@ in one does not cancel a saving in another. The kit requires each build's answer
 the expected input in the probe's only main content. It reports full-answer differences
 for review; it does not measure native submission or browser work.
 
-**The cases with the switch on.** The probe explicitly selects the connection, regardless of
+**Choosing the connection.** When either build is native-only, ordinary comparisons run
+both builds on Corten's connection in every slot. The unsuffixed cases use the native twin's
+answer and I/O checks where a twin exists. Both names remain in the plan so every slot has a
+reading: 77 slots, 55 distinct configurations. The other unsuffixed cases run their unchanged
+requests natively. A probe without native support cannot be paired this way. For a manual
+native comparison, set `REQUEST_COST_NATIVE=1` on both builds' `count.mjs` (including
+`--answers`) and `idle.mjs` commands and on `compare.mjs`, and keep the verified capability
+files with the readings. Every JSON receipt must name the collection mode: `connection: "native"`
+or `connection: "historical"`. The same mode and the SHA-256 of each masked `.http` answer
+are saved beside it in `<case>.http.connection`. The ordinary comparison refuses a missing
+or mismatched record; recapture the answer in the selected mode. Read older receipts and
+captures with their original kit.
+
+**Historical switchable comparisons.** The probe explicitly selects the connection, regardless of
 the app default: every case without `-own` runs on hyper. All but `get-handed-own`,
 `reset-own`, `unsendable-head-own`, `quiet-timeout-own`, `quiet-timeout-10-own`, `half-close-reply-own`,
 `abandoned-upload-cap-own`, `closing-drain-own`, `body-reset-own` and
@@ -181,8 +194,12 @@ structured and Cargo's only compiler error is
 that the probe's guarded call in `switched` has no such method. The diagnostic must point to
 that call in the copied source; moving it keeps the match, but changing the guard, signature
 or call requires updating the matcher. Before saving a build with the switch, `build.sh` checks
-both modes on the compiled probe with an uncounted loopback GET: only hyper sends the test
-answer's `Trailer` header. The build records `with` or `without` beside the binary.
+both modes on the compiled probe over loopback: a method that fills the request head limit
+gets a complete, empty, closing 501 from Corten or a 431 from hyper. Any other answer fails
+the check. After the absent-method diagnostic, the same check identifies the default. A
+verified always-native probe is rebuilt with its native cases and must give the native answer
+with and without requesting the switch before recording `native`. A verified hyper-only probe
+records `without`; a probe with both modes records `with`.
 The launcher accepts the probe's exact `NO own_http1:` line only with exit status 1, the
 switch requested and a `without` build record. Any other stop before `READY` fails the run.
 For an accepted refusal, `count.mjs` and `idle.mjs` print the line in place of a figure, as
@@ -194,6 +211,13 @@ existing cases. It counts `Json<i64>` serialization and both the buffered and si
 constructors. Each adds one answer capture, three depth-one instruction windows and one allocation
 window per build to the hosted job. Its depth-16 cases and idle workloads are unchanged. A manual
 `--depth 16` run without `--cases` includes all three.
+
+The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with a
+`Set-Cookie` containing a UTF-8 path; `redirect-target` returns a 301 with a typed URI containing
+UTF-8 in its path and query. Both require one matching header value, without percent encoding or
+replacement bytes, and one `Content-Length` with no `Transfer-Encoding`. Each adds one capture,
+three depth-one instruction windows and one allocation window per build to the hosted job, with no
+added idle or hosted depth-16 runs.
 
 The screen has its own route tree. Before saving its JSON answer, `--answers` requests the
 same listing without an `Accept` line and requires the HTML document with its title and name.
@@ -324,9 +348,10 @@ older kit for both builds and compare only the cases that kit supports.
 
 Compiling the probe does not mean an older commit can answer every case. For example, v0.3.0
 and v0.3.1 can render the numeric fields but lack the later exact-grid spellings required by
-the repaired `f32` and finer-origin `f64` cases. The oracle refuses those old answers even
-when both sides send the same bytes. Use the same compatible older kit on both sides for a full
-comparison with those tags, rather than treating declined rows as a pass.
+the repaired `f32` and finer-origin `f64` cases. The ordinary oracle refuses those old answers
+even when both sides send the same bytes. The [release comparison](#compare-a-release-with-its-candidate)
+selects the known v0.3.1 answers by source history. For older tags without a release oracle, use the
+same compatible older kit on both sides rather than treating declined rows as a pass.
 
 None of CI's own checks builds the probe: Corten is at `../work/crates/corten` only after
 `build.sh` has put a commit there. `corten fmt --check`, which CI runs over `bench`, reads its
@@ -433,8 +458,8 @@ match the SHA-256 records left by their successful builds. Use a trusted local h
 build directory. Do not rebuild either probe or edit the build or collection files while
 collection runs.
 This runs the same six idle readings three times per build, with the switch off and on, without capturing answers
-or repeating the instruction or allocation counts. The completion record holds the commits
-and the SHA-256 of each receipt in its base or head run slot. The report checks the exact bytes
+or repeating the instruction or allocation counts. The completion record holds the commits,
+collection mode and the SHA-256 of each receipt in its base or head run slot. The report checks the exact bytes
 it reads, so moving or substituting a receipt with different bytes refuses the match even if it
 describes the same case. An interrupted collection, a record without the digests, or a missing
 or mismatched diagnostic pair leaves the report incomplete and it exits 1. Read a retained
@@ -503,22 +528,26 @@ probe mode. For `fin-reply`, the reader checks the switch against the same binar
 in its `check-mode`. The binary must still exit with the exact switch refusal;
 the build's `without` record alone does not count as evidence.
 
-For a case known to answer differently at a specific tag commit, the release
-oracle selects each side's expectation from its exact source history before
-capture. Use a full clone, not a shallow checkout. For the known v0.3.1 responses,
-a candidate with the corresponding change uses the ordinary expectation; a
-patch descended from the tag without that change uses the same historical
-expectation as the tag. The saved pair binds those selections. If the
-expectations match, the collector checks the answers and counts the case on
-both sides. The CONNECT refusal cases use a fresh connection for each request,
-including when both builds keep the historical answer. If expectations differ,
-the report lists the reason and answer digests
-instead of comparing counts, and the remaining bytes must still agree after
-removing only the declared change and any verified build markers. A failed
+For a case with a known historical answer, the release oracle selects each side's
+expectation from its exact source history before capture. Use a full clone, not a
+shallow checkout. For the known v0.3.1 responses, a candidate with the corresponding
+change uses the current expectation for its connection; a patch descended from the
+tag without that change uses the same historical expectation as the tag. The saved
+pair binds those selections. If expectations match, the collector checks the answers
+and counts the case on both sides. The CONNECT refusal cases use a fresh connection
+for each request, including when both builds keep the historical answer. A failed
 answer check never selects a different expectation.
-The exact `App::own_http1` capability record and the ordinary refusal still account for
-cases an older tag cannot run. A candidate that loses the tag's switch support
-refuses the comparison. Other cases must give the same complete answer with
+
+The collector also binds the connection mode for each side. A candidate that loses
+the tag's native support refuses the comparison. For a hyper-only tag and a
+native-only candidate, unsuffixed slots compare two different connections, hyper on
+the tag and Corten on the candidate. The report labels this release-only pairing.
+The tag must explicitly refuse the `-own` slots. For v0.3.1, the oracle checks the
+declared connection-dependent wire differences on both sides as well as the
+source-history differences. For each declared difference the report lists the reason
+and both answer digests instead of comparing counts. The remaining bytes must still
+agree after removing only the declared change and any verified build markers. An
+unexplained difference fails. Other cases must give the same complete answer with
 `Date` and `ETag` masked. To normalize a build-identity difference, the reader
 checks each probe's shell key and versioned runtime URLs against its own page,
 and the import-map hash in its CSP against that page's actual map. It reports
@@ -1065,8 +1094,9 @@ but a change to this shared kit can change how either probe is built or checked.
 check is not independent evidence that base lacked the method or that its switch-on rows ran.
 
 The same comparison of two builds counted on a host of one's own: put the `--json` outputs
-in files as `--readings` names them, `--answers` captures under `answers/`, and copy each
-binary's `.own-http1` file to `own-http1` in its readings directory, as `job.sh read` does.
+in files as `--readings` names them, keep the `--answers` captures and their `.http.connection`
+records under `answers/`, and copy each binary's `.own-http1` file to `own-http1` in its readings
+directory, as `job.sh read` does.
 Keep the kit revision with saved readings. Reopen older results with the kit that produced
 them; a newer kit can require cases the older kit never ran.
 

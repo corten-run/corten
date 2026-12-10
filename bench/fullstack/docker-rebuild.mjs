@@ -19,141 +19,149 @@
 // only to BuildKit's cache (`--output type=cacheonly`), so no image export or load is in its
 // time. Wall time, the builder container's CPU time (its cgroup's usage_usec before and after),
 // and for cargo the crates it compiled. A build after the edit that ran no step fails, since its
-// time would be a cache hit's. The source is a copy of the app's build context from this
-// checkout's working tree, with the edit made in the copy; each entry records the commit and
-// whether the tree had changes. Results merge into results/<round>/docker-rebuild.json.
+// time would be a cache hit's. The edit is made in a copy of the app's build context, from
+// the build worker's snapshot or, when run directly, this checkout's working tree.
+// Results merge into results/<round>/docker-rebuild.json.
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { directDiagnostic } from "./build-diagnostic.mjs";
 import { compiledIn, contextOf, copyFilter, dockerfileOf, median, ranARun, ranSteps, rebuildTimeoutMs, recipes, runChange } from "./builds.mjs";
-import { rebuildDockerOutput, runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
-
-const here = dirname(fileURLToPath(import.meta.url));
-const repo = join(here, "..", "..");
-const [round = "r1", appsArg = Object.keys(recipes).join(","), runsArg = "3"] = process.argv.slice(2);
-const runs = Number(runsArg);
-if (!Number.isInteger(runs) || runs < 1) throw new Error("runs is a whole number, 1 or more");
-const apps = appsArg.split(",");
-for (const name of apps) if (!recipes[name]) throw new Error(`no build recipe for ${name}`);
-const minute = 60_000;
-// Each command ends well inside build.mjs's call limit (90 minutes), so a hang fails this
-// script's app, not the call: a build may take 20 minutes, anything else 10. An app's seven builds
-// together could still pass it at worst, which stops the call as any other.
-const run = (/** @type {string} */ cmd, /** @type {string[]} */ args, timeout = 10 * minute) =>
-  runRebuildCommand(cmd, args, timeout);
-const hostCores = Number(run("docker", ["info", "--format", "{{.NCPU}}"]).stdout.trim());
-const cores = process.env.BENCH_BUILD_CPUS ?? `0-${Math.min(4, hostCores || 4) - 1}`;
-const hostMemory = Number(run("docker", ["info", "--format", "{{.MemTotal}}"]).stdout.trim());
-const memoryCap = Math.min(12 * 2 ** 30, (hostMemory || 16 * 2 ** 30) - 2 * 2 ** 30);
-const outFile = join(here, "results", round, "docker-rebuild.json");
-/** @type {Record<string, any>} */
-const out = existsSync(outFile) ? JSON.parse(readFileSync(outFile, "utf8")) : {};
-/** The commit the working tree is at, and whether it has changes, since the copy is the tree's. */
-const source = {
-  commit: run("git", ["-C", repo, "rev-parse", "--short=8", "HEAD"]).stdout.trim(),
-  // The results this and the other scripts write are left out.
-  dirty: run("git", ["-C", repo, "status", "--porcelain", "--", ".", ":!bench/fullstack/results"]).stdout.trim() !== "",
-};
-const save = () => { mkdirSync(dirname(outFile), { recursive: true }); writeFileSync(outFile, JSON.stringify(out, null, 1)); };
-const scratch = mkdtempSync(join(tmpdir(), "corten-docker-rebuild-"));
-// What the root's .dockerignore leaves out anyway, and what is large and never in a context.
-const skip = new Set([".git", "node_modules", "target", "tmp", "results"]);
+import { RebuildCustodyError, rebuildDockerOutput, runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
 
 /** @typedef {import("./docker-rebuild-builder.mjs").Docker} Docker
  * @typedef {{name: string, id: string, verify: () => void}} Builder */
 
-/** @param {(builder: Builder, docker: Docker) => void} work */
-const rebuildWith = (work) => {
-  const config = mkdtempSync(join(scratch, "buildx-"));
-  try {
-    const env = { ...process.env, BUILDX_CONFIG: config };
-    const docker = (/** @type {string[]} */ args, timeout = 10 * minute) => {
-      const output = runRebuildCommand("docker", args, timeout, env);
-      return rebuildDockerOutput(args, output);
-    };
-    withRebuildBuilder(docker, cores, memoryCap, (builder) => work(builder, docker));
-  } finally {
-    rmSync(config, { recursive: true, force: true });
-  }
-};
-
-/** @param {Docker} docker @param {string} id */
-const usec = (docker, id) => {
-  const stat = docker(["exec", id, "cat", "/sys/fs/cgroup/cpu.stat"]);
-  const m = /^usage_usec (\d+)$/m.exec(stat);
-  if (!m) throw new Error(`no usage_usec in the builder's cpu.stat: ${stat}`);
-  return Number(m[1]);
-};
-/** One measured build of `dockerfile` in `context`, with extra buildx arguments.
- * @param {Builder} builder @param {Docker} must @param {string} context @param {string} dockerfile
- * @param {string[]} extra @param {boolean} mustRun */
-const build = ({ name, id, verify }, must, context, dockerfile, extra, mustRun) => {
-  verify();
-  const c = usec(must, id);
-  const s = Date.now();
-  const output = must(["buildx", "build", "--builder", name, "--progress", "plain", "--output", "type=cacheonly", "-f", dockerfile, ...extra, context], rebuildTimeoutMs);
-  const ms = Date.now() - s;
-  const cpuS = +((usec(must, id) - c) / 1e6).toFixed(1);
-  const ran = ranSteps(output);
-  if (mustRun && !ranARun(ran)) throw new Error(`a build after the edit ran no RUN step (it ran: ${ran.join("; ") || "nothing"})`);
-  const compiled = compiledIn(output);
-  return { ms, cpuS, ran: ran.length, ...(compiled.length ? { compiled } : {}) };
-};
-const summary = (/** @type {{ ms: number, cpuS: number, ran: number, compiled?: string[] }[]} */ list) => ({ ms: median(list.map((r) => r.ms)), cpuS: median(list.map((r) => r.cpuS)), runs: list });
-
-const buildx = run("docker", ["buildx", "version"]).stdout.trim();
-for (const name of apps) {
-  const r = recipes[name];
-  const ctx = join(scratch, name);
-  const cache = join(scratch, `${name}-cache`);
-  const relContext = contextOf(name);
-  const context = join(ctx, relContext);
-  const dockerfile = join(ctx, dockerfileOf(name));
-  const editFile = join(context, r.edit);
+export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").DiagnosticContext} */ { here, repo, source },
+  /** @type {string[]} */ args, begin = () => {}) {
+  const [round = "r1", appsArg = Object.keys(recipes).join(","), runsArg = "3"] = args;
+  const runs = Number(runsArg);
+  if (!Number.isInteger(runs) || runs < 1) throw new Error("runs is a whole number, 1 or more");
+  const apps = appsArg.split(",");
+  for (const name of apps) if (!recipes[name]) throw new Error(`no build recipe for ${name}`);
+  const minute = 60_000;
+  // Each command ends well inside build.mjs's call limit (90 minutes), so a hang fails this
+  // script's app, not the call: a build may take 20 minutes, anything else 10. An app's seven builds
+  // together could still pass it at worst, which stops the call as any other.
+  const query = (/** @type {string[]} */ args) => runRebuildCommand("docker", args, 10 * minute).stdout.trim();
+  const hostCores = Number(query(["info", "--format", "{{.NCPU}}"]));
+  const cores = process.env.BENCH_BUILD_CPUS ?? `0-${Math.min(4, hostCores || 4) - 1}`;
+  const hostMemory = Number(query(["info", "--format", "{{.MemTotal}}"]));
+  const memoryCap = Math.min(12 * 2 ** 30, (hostMemory || 16 * 2 ** 30) - 2 * 2 ** 30);
+  const outFile = join(here, "results", round, "docker-rebuild.json");
   /** @type {Record<string, any>} */
-  const entry = { cores, memoryCap, hostCores, buildx, ...source, measuredAt: new Date().toISOString(), complete: false };
-  out[name] = entry;
-  const keep = (/** @type {string} */ key, /** @type {unknown} */ value) => { entry[key] = value; save(); return value; };
-  try {
-    // The context as it is on disk, with its Dockerfile when that is outside it (card-market's is
-    // inside the repository root, its context).
-    const left = relContext === "." ? new Set([...skip, "bench"]) : skip;
-    cpSync(join(repo, relContext), context, { recursive: true, filter: copyFilter(join(repo, relContext), left) });
-    if (!existsSync(dockerfile)) cpSync(join(repo, dockerfileOf(name)), dockerfile);
-    const original = readFileSync(editFile, "utf8");
-    const at = (/** @type {number} */ i) => {
-      const { from, to } = runChange(name, i);
-      if (original.split(from).length !== 2) throw new Error(`${name}: ${r.edit} does not have exactly one ${from}`);
-      writeFileSync(editFile, original.replace(from, to));
-    };
-    rebuildWith((kept, docker) => {
-      keep("cold", build(kept, docker, context, dockerfile, ["--cache-to", `type=local,dest=${cache},mode=max`], false));
-      console.log(name, "cold", JSON.stringify(entry.cold));
-      const keptRuns = [];
-      for (let i = 1; i <= runs; i += 1) {
-        at(i);
-        keptRuns.push(build(kept, docker, context, dockerfile, [], true));
-        console.log(name, `kept ${i}`, JSON.stringify(keptRuns.at(-1)));
-        keep("kept", summary(keptRuns));
-      }
-    });
-    const importedRuns = [];
-    for (let i = 1; i <= runs; i += 1) {
-      at(runs + i);
-      rebuildWith((fresh, docker) => {
-        importedRuns.push(build(fresh, docker, context, dockerfile, ["--cache-from", `type=local,src=${cache}`], true));
-        console.log(name, `imported ${i}`, JSON.stringify(importedRuns.at(-1)));
-        keep("imported", summary(importedRuns));
-      });
+  const out = existsSync(outFile) ? JSON.parse(readFileSync(outFile, "utf8")) : {};
+  const save = () => { mkdirSync(dirname(outFile), { recursive: true }); writeFileSync(outFile, JSON.stringify(out, null, 1)); };
+  // What the root's .dockerignore leaves out anyway, and what is large and never in a context.
+  const skip = new Set([".git", "node_modules", "target", "tmp", "results"]);
+
+  /** @param {Docker} docker @param {string} id */
+  const usec = (docker, id) => {
+    const stat = docker(["exec", id, "cat", "/sys/fs/cgroup/cpu.stat"]);
+    const m = /^usage_usec (\d+)$/m.exec(stat);
+    if (!m) throw new Error(`no usage_usec in the builder's cpu.stat: ${stat}`);
+    return Number(m[1]);
+  };
+  /** One measured build of `dockerfile` in `context`, with extra buildx arguments.
+   * @param {Builder} builder @param {Docker} must @param {string} context @param {string} dockerfile
+   * @param {string[]} extra @param {boolean} mustRun */
+  const build = ({ name, id, verify }, must, context, dockerfile, extra, mustRun) => {
+    verify();
+    const c = usec(must, id);
+    const s = Date.now();
+    const output = must(["buildx", "build", "--builder", name, "--progress", "plain", "--output", "type=cacheonly", "-f", dockerfile, ...extra, context], rebuildTimeoutMs);
+    const ms = Date.now() - s;
+    const cpuS = +((usec(must, id) - c) / 1e6).toFixed(1);
+    const ran = ranSteps(output);
+    if (mustRun && !ranARun(ran)) throw new Error(`a build after the edit ran no RUN step (it ran: ${ran.join("; ") || "nothing"})`);
+    const compiled = compiledIn(output);
+    return { ms, cpuS, ran: ran.length, ...(compiled.length ? { compiled } : {}) };
+  };
+  const summary = (/** @type {{ ms: number, cpuS: number, ran: number, compiled?: string[] }[]} */ list) => ({ ms: median(list.map((r) => r.ms)), cpuS: median(list.map((r) => r.cpuS)), runs: list });
+
+  const buildx = query(["buildx", "version"]);
+  begin();
+  const scratch = mkdtempSync(join(tmpdir(), "corten-docker-rebuild-"));
+  /** @param {(builder: Builder, docker: Docker) => void} work */
+  const rebuildWith = (work) => {
+    const config = mkdtempSync(join(scratch, "buildx-"));
+    let retain = false;
+    try {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "BUILDX_CONFIG"));
+      env.BUILDX_CONFIG = config;
+      const docker = (/** @type {string[]} */ args, timeout = 10 * minute) => {
+        const output = runRebuildCommand("docker", args, timeout, env);
+        return rebuildDockerOutput(args, output);
+      };
+      withRebuildBuilder(docker, cores, memoryCap, (builder) => work(builder, docker));
+    } catch (e) {
+      retain = e instanceof RebuildCustodyError;
+      throw e;
+    } finally {
+      if (!retain) rmSync(config, { recursive: true, force: true });
     }
-    keep("complete", true);
-  } catch (e) {
-    keep("error", e instanceof Error ? e.message : String(e));
-    console.log(`${name} failed: ${entry.error}`);
-  } finally {
-    rmSync(ctx, { recursive: true, force: true });
-    rmSync(cache, { recursive: true, force: true });
+  };
+  for (const name of apps) {
+    const r = recipes[name];
+    const ctx = join(scratch, name);
+    const cache = join(scratch, `${name}-cache`);
+    const relContext = contextOf(name);
+    const context = join(ctx, relContext);
+    const dockerfile = join(ctx, dockerfileOf(name));
+    const editFile = join(context, r.edit);
+    /** @type {Record<string, any>} */
+    const entry = { cores, memoryCap, hostCores, buildx, ...source, measuredAt: new Date().toISOString(), complete: false };
+    out[name] = entry;
+    const keep = (/** @type {string} */ key, /** @type {unknown} */ value) => { entry[key] = value; save(); return value; };
+    try {
+      // The context as it is on disk, with its Dockerfile when that is outside it (card-market's is
+      // inside the repository root, its context).
+      const left = relContext === "." ? new Set([...skip, "bench"]) : skip;
+      cpSync(join(repo, relContext), context, { recursive: true, filter: copyFilter(join(repo, relContext), left) });
+      if (!existsSync(dockerfile)) cpSync(join(repo, dockerfileOf(name)), dockerfile);
+      const original = readFileSync(editFile, "utf8");
+      const at = (/** @type {number} */ i) => {
+        const { from, to } = runChange(name, i);
+        if (original.split(from).length !== 2) throw new Error(`${name}: ${r.edit} does not have exactly one ${from}`);
+        writeFileSync(editFile, original.replace(from, to));
+      };
+      rebuildWith((kept, docker) => {
+        keep("cold", build(kept, docker, context, dockerfile, ["--cache-to", `type=local,dest=${cache},mode=max`], false));
+        console.log(name, "cold", JSON.stringify(entry.cold));
+        const keptRuns = [];
+        for (let i = 1; i <= runs; i += 1) {
+          at(i);
+          keptRuns.push(build(kept, docker, context, dockerfile, [], true));
+          console.log(name, `kept ${i}`, JSON.stringify(keptRuns.at(-1)));
+          keep("kept", summary(keptRuns));
+        }
+      });
+      const importedRuns = [];
+      for (let i = 1; i <= runs; i += 1) {
+        at(runs + i);
+        rebuildWith((fresh, docker) => {
+          importedRuns.push(build(fresh, docker, context, dockerfile, ["--cache-from", `type=local,src=${cache}`], true));
+          console.log(name, `imported ${i}`, JSON.stringify(importedRuns.at(-1)));
+          keep("imported", summary(importedRuns));
+        });
+      }
+      keep("complete", true);
+    } catch (e) {
+      if (e instanceof RebuildCustodyError) {
+        console.error(`Docker rebuild builder custody unconfirmed: ${e.message}; kept ${scratch}`);
+        process.exitCode = 1;
+      }
+      keep("error", e instanceof Error ? e.message : String(e));
+      console.log(`${name} failed: ${entry.error}`);
+    } finally {
+      if (!process.exitCode) {
+        rmSync(ctx, { recursive: true, force: true });
+        rmSync(cache, { recursive: true, force: true });
+      }
+    }
+    if (process.exitCode) break;
   }
+  if (!process.exitCode) rmSync(scratch, { recursive: true, force: true });
 }
-rmSync(scratch, { recursive: true, force: true });
+
+if (import.meta.main) await directDiagnostic(import.meta.url, runDiagnostic);
