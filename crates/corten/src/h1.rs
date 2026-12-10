@@ -1626,7 +1626,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         turn: &mut u32,
     ) -> Written {
         use http_body::Body;
-        if (closing.load(Relaxed) || self.unkept) && self.switch.is_none() {
+        // A latched EOF ends HTTP/1.0 persistence only after the last buffered request.
+        if (closing.load(Relaxed) || self.unkept || !asked.http11 && self.eof && self.nothing_unread()) && self.switch.is_none() {
             asked.keep_alive = false;
         }
         let (mut parts, body) = answer.into_parts();
