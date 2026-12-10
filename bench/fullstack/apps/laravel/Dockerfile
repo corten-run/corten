@@ -15,8 +15,10 @@ RUN git init -q \
   && git checkout --detach FETCH_HEAD \
   && test "$(git rev-parse HEAD)" = 53f6c77b796cd7eb310300875afa877cfdf86bf5 \
   && npm ci --ignore-scripts --no-audit --no-fund
-COPY livewire-retirement.patch /tmp/livewire-retirement.patch
-RUN git apply /tmp/livewire-retirement.patch \
+COPY livewire-retirement.patch alpine-focus-retirement.patch /tmp/
+RUN printf '%s  %s\n' 6028439171d65ebd8cc7e9bcd76c7805dac955490002ee24141f72b0a83c78dd \
+    node_modules/@alpinejs/focus/dist/module.esm.js | sha256sum -c - \
+  && git apply /tmp/livewire-retirement.patch /tmp/alpine-focus-retirement.patch \
   && npm run build \
   && printf '%s  %s\n' \
     7724a616d08bf1339f27f1fe9ce2517bbfa95cd9d0edcfb2b70e78bdb21d312a dist/livewire.min.js \

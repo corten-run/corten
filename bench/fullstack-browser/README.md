@@ -522,7 +522,8 @@ is not production qualification.
 The typed DOM scan recognizes one canonical same-origin production script from the Laravel app's
   locked [Livewire 4.4.11 source](https://github.com/livewire/livewire/tree/53f6c77b796cd7eb310300875afa877cfdf86bf5).
   The Laravel image checks that release's original bundle before replacing it with the
-  hash-checked build of [the retirement patch](../fullstack/apps/laravel/livewire-retirement.patch).
+  hash-checked result of the [Livewire retirement patch](../fullstack/apps/laravel/livewire-retirement.patch)
+  and the [Alpine focus guard](../fullstack/apps/laravel/alpine-focus-retirement.patch) against its locked dependency.
   The public version query uses the rebuilt script's digest prefix, and the script, module and
   update URLs must use the same installation prefix. The typed transcript
 does not record these attributes; the script's credential field is checked for reflection, never
