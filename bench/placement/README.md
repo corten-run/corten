@@ -201,9 +201,13 @@ space outside the checkout.
    order (`turns.sh`) and writes the report. Leave the host alone until `run.out` ends with
    `ALL-DONE`; the line before it is `RUN-ENDED <outcome>: ...`.
 5. `<work dir>/results/report.md` is the page for the pull request, `report.json` the same
-   figures, and `results/` what an evidence tag keeps: the probe's source as built, the request
-   script and each build's environment among it. `node report.mjs <results dir>` prints the page
-   again and writes `report.json` again, from the same files.
+   figures, and `results/` the evidence: the probe's source as built, the request script and each
+   build's environment among it. An evidence tag keeps the reports, summaries and provenance; raw
+   per-turn records go in an archive outside Git, recorded by its location and SHA-256, as
+   [Benchmark results](../../CONTRIBUTING.md#benchmark-results) asks, and a file left out of both
+   because a commit holds it (such as the probe's source) is listed with how to restore it.
+   `node report.mjs <results dir>` prints the page again and writes `report.json` again, from the
+   same files.
 
 A part is run once. `run.sh` refuses a work directory that already holds results, and the rule's
 "no placement is rerun, replaced or dropped for its result" goes further than a script can see:
