@@ -773,7 +773,7 @@ export async function verifyExternalTerminalFailure(local, state) {
   assert.equal(state.group, "json-api");
   // Issuance is local and one-time. A launch worker only reads the receipt and
   // must not load the archived-command and JSON runtime readers.
-  const [{ parseArgs: parseJsonOptions, descriptor, identity }, { inspectLifetime }, { replayAuditDelivery }, { replayJournal }, { validateAuditDelivery }] = await Promise.all([
+  const [{ descriptor, identity }, { inspectLifetime }, { replayAuditDelivery }, { replayJournal }, { validateAuditDelivery }] = await Promise.all([
     import("../json-api/contract.mjs"), import("./isolated/host-lifetime.mjs"), import("./cloud-audit.mjs"), import("./isolated/campaign-journal.mjs"),
     import("./isolated/json-staging.mjs"),
   ]);
@@ -888,10 +888,21 @@ export async function verifyExternalTerminalFailure(local, state) {
     && finished?.kind === "group-finished" && finished.group === state.group && finished.outcome === "failed"
     && finished.nativeManifestSha256 === phaseSeal.nativeManifestSha256, "external terminal timing phase seal differs");
   try {
-    // Rebuild the v5 timing binding from the archived plan and invocation,
-    // without loading the campaign runner or interpreting its timing results.
+    // v5 kept the plan's native defaults and changed only these phase flags.
+    // The sealed lifetime receipt must still match the entire phase binding.
     const saved = plan.bindings[0];
-    const effectiveOptions = { ...parseJsonOptions(invocation.argv.slice(1)), apps: [...selected.apps] };
+    const { nativeDefaults, effectiveOptions: plannedOptions, invocation: plannedInvocation } = saved.execution;
+    const { passes, duration, warmup, rate, startupTimeout } = nativeDefaults ?? {};
+    const defaults = { round: grouped.round, group: state.group, apps: selected.apps, build: false, checkOnly: false, receipts: null,
+      passes, duration, warmup, rate, startupTimeout };
+    const buildInvocation = { executable: "node", argv: ["bench/json-api/run.mjs", grouped.round, "--group", state.group, "--build"],
+      cwd: "repository-root", shell: false };
+    assert.ok([1, 3, 5].includes(passes)
+      && [[duration, 300], [warmup, 120], [rate, 10000], [startupTimeout, 300]].every(([value, max]) =>
+        Number.isSafeInteger(value) && value >= 1 && value <= max)
+      && isDeepStrictEqual(nativeDefaults, defaults) && isDeepStrictEqual(plannedOptions, { ...defaults, build: true })
+      && isDeepStrictEqual(plannedInvocation, buildInvocation), "saved v5 JSON timing recipe differs");
+    const effectiveOptions = { ...defaults, paceApiWarmup: true, receipts: invocation.argv.at(-1) };
     const binding = { ...saved, execution: { ...saved.execution, invocation, effectiveOptions },
       validation: { ...saved.validation, artifactRoot: grouped.phases.timing } };
     const { terminal, code, signal, cancelled, forced, error, success } = command;
@@ -933,7 +944,7 @@ export async function verifyExternalTerminalFailure(local, state) {
       assert.equal(storedAs, `blobs/${sha256}`);
       assert.deepEqual(blobs.get(storedAs), { path: storedAs, type: "file", bytes, sha256 });
     }
-    assert.deepEqual(subject.images, read(`${prepare}/images.json`));
+    assert.ok(isDeepStrictEqual(subject.images, read(`${prepare}/images.json`)), "sealed preparation images differ");
     const preparation = read(`${prepare}/native/summary.json`), recipe = descriptor(selected.contractSha256);
     assert.equal(preparation.round, subject.round);
     assert.equal(preparation.commit, state.commit);

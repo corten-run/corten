@@ -520,11 +520,11 @@ function interruptDownload(slot, group, round) {
   return { local, savePath, state, download, lock };
 }
 
-async function futureCatalogController(changedGroup = "catalog-page", growJsonOptions = false) {
+async function futureCatalogController(changedGroup = "catalog-page", jsonOptionsChange) {
   const files = ["group-continuation.mjs", "fleet-verify.mjs", "cloud-contract.mjs", "fleet.mjs"];
   if (changedGroup === "json-api") files.push("cloud-options.mjs", "cloud-remote.mjs", "cloud-retirement.mjs");
-  if (growJsonOptions) files.push("../json-api/contract.mjs");
-  const suffix = `?future-${changedGroup}-roster${growJsonOptions ? "-timing" : ""}`;
+  if (jsonOptionsChange) files.push("../json-api/contract.mjs", "isolated/campaign-journal.mjs", "isolated/campaign-contract.mjs");
+  const suffix = `?future-${changedGroup}-roster${jsonOptionsChange ? "-" + jsonOptionsChange : ""}`;
   const aliases = new Map(files.map((file) => {
     const original = new URL(file, import.meta.url).href;
     return [original, original + suffix];
@@ -541,12 +541,19 @@ async function futureCatalogController(changedGroup = "catalog-page", growJsonOp
       if (!url.endsWith(suffix)) return next(url, context);
       let source = fs.readFileSync(new URL(url), "utf8");
       if (url === aliases.get(new URL("../json-api/contract.mjs", import.meta.url).href)) {
-        const parse = "export function parseArgs(args)";
-        assert.equal(source.split(parse).length, 2);
-        source = source.replace(parse, "function parseOriginalArgs(args)")
-          + '\nexport function parseArgs(args) { const old = parseOriginalArgs(args); return { ...old, apps: [...old.apps, "future-adapter"] }; }\n';
+        if (jsonOptionsChange === "roster") {
+          const parse = "export function parseArgs(args)";
+          assert.equal(source.split(parse).length, 2);
+          source = source.replace(parse, "function parseOriginalArgs(args)")
+            + '\nexport function parseArgs(args) { const old = parseOriginalArgs(args); return { ...old, apps: [...old.apps, "future-adapter"] }; }\n';
+        } else {
+          assert.equal(jsonOptionsChange, "duration");
+          const defaults = "passes: 3, duration: 60, warmup: 30";
+          assert.equal(source.split(defaults).length, 2);
+          source = source.replace(defaults, "passes: 3, duration: 75, warmup: 30");
+        }
       }
-      if (url === aliases.get(new URL("cloud-contract.mjs", import.meta.url).href)) {
+      if (jsonOptionsChange !== "duration" && url === aliases.get(new URL("cloud-contract.mjs", import.meta.url).href)) {
         const roster = "group, contractSha256: contractSha256(group), apps: selectedApps(group),";
         assert.equal(source.split(roster).length, 2);
         source = source.replace(roster, `group, contractSha256: group === ${JSON.stringify(changedGroup)} ? "9".repeat(64) : contractSha256(group),

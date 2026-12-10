@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import test from "node:test";
+import { inspect } from "node:util";
 import { archive } from "./cloud-fixtures.mjs";
 import { savedLoadLayout } from "./cloud-contract.mjs";
 import { digest, extractArchive } from "./cloud-local.mjs";
@@ -12,12 +13,18 @@ import { productionPlan } from "./cloud-production.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { fleetMain } from "./fleet.mjs";
 import { publishTerminalFailureReceipt, readExternalFailedHost, readFleet, terminalFailureBinding } from "./fleet-verify.mjs";
+import { jsonPhase } from "./isolated/campaign-contract.mjs";
 import { cpuSettings, descriptor, identity, parseArgs as parseJsonOptions, payloads, receiptSchema } from "../json-api/contract.mjs";
 import { campaignRounds, jsonPreparationInvocation, jsonPreparationRound, jsonTimingInvocation, nativeArtifactRoot } from "./registry.mjs";
 
+const privateEntrypoint = "synthetic-private-entrypoint-canary", privateCommand = "synthetic-private-command-canary";
 export function registerTerminalFailureTests({ fixture, externalFailureFixture, futureCatalogController }) {
-  for (const changed of ["index.json", "transport index.json", "state.json", "operation.lock", "reserved state.json"])
-  test(`a sealed failed attempt can retry only after reviewed custody and provider absence (${changed})`, { timeout: 60000 }, async (t) => {
+  const readOnlyChecks = ["private image config", "historical timing defaults"];
+  for (const check of ["index.json", "transport index.json", "state.json", "operation.lock", "reserved state.json",
+    ...readOnlyChecks])
+  test(readOnlyChecks.includes(check) ? `sealed terminal failure verification: ${check}`
+    : `a sealed failed attempt can retry only after reviewed custody and provider absence (${check})`, { timeout: 60000 }, async (t) => {
+    const changed = readOnlyChecks.includes(check) ? "index.json" : check;
     const group = "json-api", round = "r20", next = "r21", source = "b".repeat(40);
     const beforeIntent = changed.startsWith("reserved "), duringTransport = changed.startsWith("transport ");
     const mutated = changed.replace(/^(?:reserved|transport) /, "");
@@ -65,20 +72,32 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
     if (!fs.existsSync(auditDir)) fs.mkdirSync(auditDir);
     const sealArchive = async ({ outcome = "failed", commandCode = 1, archivedSeal = seal, wrongRecipe = false,
       omitManifest = false, omitStart = false, omitAudit = false, wrongPhase = false, wrongLifetime = false,
-      wrongBoot = false, wrongInbox = false, wrongBundle = false, missingLeader = false, changedPreparation, changedAudit, changedMonitor } = {}) => {
-      const invocation = jsonTimingInvocation(nativeRound, `/bench/campaign/${campaign}/json-native-audits.json`);
+      wrongBoot = false, wrongInbox = false, wrongBundle = false, missingLeader = false, changedPreparation, changedAudit, changedMonitor,
+      changedTiming } = {}) => {
+      const receiptPath = `/bench/campaign/${campaign}/json-native-audits.json`;
+      const invocation = jsonTimingInvocation(nativeRound, receiptPath);
       const apps = state.selection.groups[0].apps, jsonGroup = descriptor(state.selection.groups[0].contractSha256), { cases } = jsonGroup;
       const auditedSource = (app, payload) => app === "corten" ? `bench/${payloads[payload].path}/corten/fixture.mjs` : `bench/fullstack/apps/${app}/fixture.mjs`;
       const sourceBody = "synthetic audited source\n";
       const sourceFiles = [...new Set(apps.flatMap(app => cases.map(({ payload }) => auditedSource(app, payload))))].sort()
         .map(path => ({ path, sha256: digest(sourceBody) }));
+      const nativeDefaults = parseJsonOptions([nativeRound, "--group", group]);
+      const effectiveOptions = { ...nativeDefaults, build: true };
+      const plannedInvocation = { executable: "node", argv: ["bench/json-api/run.mjs", nativeRound, "--group", group, "--build"],
+        cwd: "repository-root", shell: false };
       const load = savedLoadLayout(state), expectedCpus = cpuSettings({}), planBody = { schema: "benchmark-isolated-group-campaign/v1", commit: source, round, order: [group],
         sourceSha256: digest(sourceBody),
         bindings: [{ request: { group, commit: source, round: nativeRound }, campaignMode: load ?? "dedicated",
           selection: { ...state.selection.groups[0], registry: state.selection.schema },
           resources: { expectedCpus, requestedCpuEnv: wrongRecipe ? { JSON_API_LOAD_LAYOUT: "wrong" } : load ? { JSON_API_LOAD_LAYOUT: load } : {} },
           preparation: { fixtures: [] }, sources: { files: sourceFiles },
-          execution: { invocation }, validation: { artifactRoot: nativeArtifactRoot(group, nativeRound) } }] };
+          execution: { invocation: plannedInvocation, nativeDefaults, effectiveOptions }, validation: { artifactRoot: nativeArtifactRoot(group, nativeRound) } }] };
+      const binding = jsonPhase(planBody, "timing", receiptPath);
+      const execution = planBody.bindings[0].execution;
+      if (changedTiming === "unbound duration") {
+        execution.nativeDefaults = { ...nativeDefaults, duration: nativeDefaults.duration + 1 };
+        execution.effectiveOptions = { ...effectiveOptions, duration: effectiveOptions.duration + 1 };
+      } else if (changedTiming === "missing recipe") delete execution.nativeDefaults;
       const campaignSha256 = deploymentSha256(planBody);
       const status = { schema: "benchmark-isolated-campaign-status/v1", executionVersion: 5, campaign, round, campaignSha256,
         state: "finished", nextGroup: null, outcomes: [{ group, outcome }], uncollectedNativeRoots: [],
@@ -109,7 +128,6 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
         cgroup: `0::${cgroup}\n`, executableSha256: "1".repeat(64) };
       const samples = [0, 1, 2].map(at => ({ at, groups: [groupAt(cgroup, at === 1 && !missingLeader ? 101 : undefined)],
         processes: at === 1 && !missingLeader ? [leader] : [] }));
-      const binding = { ...planBody.bindings[0], execution: { invocation, effectiveOptions: parseJsonOptions(invocation.argv.slice(1)) } };
       const exit = { terminal: true, success: commandCode === 0, code: commandCode, signal: null, error: null, cancelled: false, forced: false };
       files[`${host}/binding.json`] = JSON.stringify({ schema: "benchmark-isolated-host-lifetime/v1", campaign, group, round: nativeRound,
          commit: source, command: 1, leaderPid: wrongLifetime ? 102 : 101, invocation, bootId, parent, path: cgroup, ancestors,
@@ -127,6 +145,7 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       const images = apps.flatMap(app => [...new Set(cases.map(row => row.payload))]
         .map(payload => ({ app, payload, imageId: `sha256:${digest(`${app}/${payload}`)}` })));
       files[`${prepare}/images.json`] = JSON.stringify(images);
+      if (changedPreparation === "private image config") images[0].config = { entrypoint: [privateEntrypoint], cmd: [privateCommand] };
       const nativeSummary = { round: prepareRound, commit: source, group: jsonGroup, measurement: { cpus: expectedCpus },
         apps: Object.fromEntries(apps.map(app => [app, { images: Object.fromEntries(images.filter(image => image.app === app)
           .map(({ payload, imageId }) => [payload, { imageId }])) }])) };
@@ -208,7 +227,9 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
           path: admissionPath, sha256: digest(files[admissionPath]), binding: registration.binding }]),
         ...(omitAudit ? [] : [{ kind: "audit-staged", subject: { action: "stage-json-audit",
         campaignSha256, auditSubjectSha256: subjectSha256, deliverySha256: digest(files["json-audit-delivery-retained.json"]), review } }]),
-        { kind: "native-output-reserved", group, phase, artifactRoot }, { kind: "command-intent", group, invocation },
+        { kind: "native-output-reserved", group, phase, artifactRoot },
+        { kind: "command-intent", group, invocation: changedTiming === "wrong argv"
+          ? { ...invocation, argv: [...invocation.argv, "--duration", "60"] } : invocation },
         ...(omitStart ? [] : [{ kind: "command-started", pid: 101 }]),
         { kind: "command-exited", ...exit, hostManifestSha256 },
         { kind: "phase-sealed", group, phase, artifactRoot, nativeManifestSha256, phaseManifestSha256: wrongPhase ? "f".repeat(64) : phaseManifestSha256 },
@@ -233,6 +254,44 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       fs.writeFileSync(stateFile, JSON.stringify(state));
       fs.writeFileSync(expected, `${archiveSha256}  results.tgz\n`);
     };
+    if (check === "private image config") {
+      await sealArchive({ changedPreparation: check });
+      await assert.rejects(terminalFailureBinding(fleet), error => {
+        assert.equal(error.message, "external terminal preparation differs");
+        const output = inspect(error, { depth: null, showHidden: true });
+        for (const canary of [privateEntrypoint, privateCommand])
+          assert.equal(output.includes(canary), false, "inspected refusal exposed a private image argument");
+        assert.equal(error.cause?.message, "sealed preparation images differ");
+        return true;
+      });
+      return;
+    }
+    if (check === "historical timing defaults") {
+      await sealArchive();
+      const prior = await terminalFailureBinding(fleet);
+      for (const change of ["roster", "duration"]) {
+        const future = await futureCatalogController(group, change);
+        try {
+          if (change === "roster") assert.throws(() => future.verify.readFleet(old, round), /selection|contract/);
+          const historical = future.verify.readFleet(old, round, { priorSelection: change === "roster" });
+          assert.deepEqual(await future.verify.terminalFailureBinding(historical), prior);
+          if (change === "roster") continue;
+          await sealArchive({ changedTiming: "unbound duration" });
+          await assert.rejects(future.verify.terminalFailureBinding(historical), error => {
+            assert.equal(error.message, "external terminal command lifetime differs");
+            assert.match(error.cause.actual, /^[a-f0-9]{64}$/);
+            assert.match(error.cause.expected, /^[a-f0-9]{64}$/);
+            return true;
+          });
+          await sealArchive({ changedTiming: "missing recipe" });
+          await assert.rejects(future.verify.terminalFailureBinding(historical),
+            error => error.cause?.message === "saved v5 JSON timing recipe differs");
+          await sealArchive({ changedTiming: "wrong argv" });
+          await assert.rejects(future.verify.terminalFailureBinding(historical), /recorded unsuccessful command and sealed failed outcome/);
+        } finally { future.close(); }
+      }
+      return;
+    }
     await sealArchive({ outcome: "native-validated" });
     await assert.rejects(terminalFailureBinding(fleet), /recorded unsuccessful command and sealed failed outcome/);
     await sealArchive({ commandCode: 0 });
@@ -291,14 +350,6 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
     await assert.rejects(terminalFailureBinding(fleet), /original archive hash differs/);
     fs.writeFileSync(expected, expectedBytes);
     await terminalFailureBinding(fleet);
-    if (changed === "index.json") {
-      const future = await futureCatalogController(group, true);
-      try {
-        assert.throws(() => future.verify.readFleet(old, round), /selection|contract/);
-        const historical = future.verify.readFleet(old, round, { priorSelection: true });
-        assert.deepEqual(await future.verify.terminalFailureBinding(historical), await terminalFailureBinding(fleet));
-      } finally { future.close(); }
-    }
     assert.equal(readExternalFailedHost(fleet), undefined, "issuance is read-only");
     const stateBytes = fs.readFileSync(stateFile);
     await publishTerminalFailureReceipt(fleet, "c".repeat(64));

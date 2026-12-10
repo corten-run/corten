@@ -973,7 +973,9 @@ campaign's reserialized copy. When publication is interrupted with both hard
 links still present, repeat issuance with the same operator proof. It rechecks
 the original evidence and only removes the staging link if the two names refer
 to the same file with the exact receipt bytes. The ordinary command-lifetime reader
-checks the saved leader and samples against the timing binding and the monitor's boot.
+checks the saved leader and samples against the full timing binding and the monitor's boot.
+The verifier reconstructs that binding from the sealed plan's JSON defaults and the
+exact v5 timing arguments, not today's defaults. Missing or inconsistent recipes refuse.
 The original download digest sidecar is required and must match the saved archive.
 This verifies the recorded failure, not the timing data. Later launch checks
 read only small custody records, the ends of the monitor journal and the
