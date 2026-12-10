@@ -16,8 +16,9 @@ const liveTestsForCortenOnly = new Set([
   "bench/workloads/isolated/test-fixtures/live-campaign.mjs",
 ]);
 const browserDOMVerifier = "bench/fullstack-browser/native-browser-dom.mjs";
-const browserDOMFiles = new Set([browserDOMVerifier, "bench/fullstack-browser/native-responses.test.mjs",
-  "bench/fullstack-browser/README.md"]);
+const browserFilesForCortenOnly = new Set([browserDOMVerifier, "bench/fullstack-browser/native-responses.test.mjs",
+  "bench/fullstack-browser/README.md", "bench/fullstack-browser/lifecycle-proof.test.mjs",
+  "bench/fullstack-browser/LIFECYCLE.md"]);
 // These exact files belong to separate Live builds or workload tests, not Catalog.
 // Evidence and kernel still see all of them.
 const notCatalogInputs = new Set([
@@ -51,7 +52,7 @@ export function selectCatalog(allApps, paths, { tooling, rustInputs, matches }) 
       selected.add("corten");
     } else if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {
       selected.add("corten");
-    } else if (workloadFilesForCortenOnly.has(path) || fullstackStandaloneFiles.has(path) || browserDOMFiles.has(path)
+    } else if (workloadFilesForCortenOnly.has(path) || fullstackStandaloneFiles.has(path) || browserFilesForCortenOnly.has(path)
       || liveTestsForCortenOnly.has(path)
       || path === "bench/catalog/README.md"
       || path === "bench/catalog/cleanup.test.mjs"

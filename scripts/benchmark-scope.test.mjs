@@ -1127,6 +1127,20 @@ test("Browser DOM verifier changes retain their Next.js parity consumer without 
   }
 });
 
+test("Browser lifecycle fixture and guide keep Evidence without all Catalog adapter builds", () => {
+  const fixture = "bench/fullstack-browser/lifecycle-proof.test.mjs";
+  const guide = "bench/fullstack-browser/LIFECYCLE.md";
+  assert.ok(packageScripts["check:groups:evidence:browser"].split(/\s+/).includes(fixture));
+  for (const paths of [[fixture], [guide], [fixture, guide]]) {
+    assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true }, paths.join(", "));
+    assert.equal(selectEvidence(paths), true);
+    assert.equal(selectKernel(paths), true);
+  }
+  for (const neighbor of ["bench/fullstack-browser/lifecycle.mjs", fixture + ".bak"]) {
+    assert.deepEqual(selectScope(allApps, [fixture, guide, neighbor]), { apps: allApps, json: true }, neighbor);
+  }
+});
+
 test("every local module used by the Catalog harness starts the harness", async () => {
   const patterns = workflow.jobs.harness.steps.flatMap(({ name, run }) => {
     // Playwright's image takes its tag from package.json, which is shared tooling.
