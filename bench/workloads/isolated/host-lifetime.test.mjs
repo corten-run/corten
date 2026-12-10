@@ -543,6 +543,23 @@ function setStoppedRows(f, status, finishedAt, from = 3700) {
   }
 }
 
+test("Browser replay refuses a removing dead container after its exact ID was absent", (t) => {
+  const f = lifecycleBoundaryFixture(t, { exited: true });
+  const samples = f.observation.samples, absent = samples[39];
+  const sample = structuredClone(samples[38]);
+  sample.at = 3875;
+  const [record] = sample.docker.participants;
+  Object.assign(record, { startedAt: 3876, endedAt: 3878 });
+  Object.assign(record.container.state, { Status: "removing", Dead: true });
+  samples.splice(39, 0, sample);
+  const proof = () => inspectBrowserParticipants(f.native.hostSubject, replayBrowser(f));
+  assert.equal(proof(), true, "same stopped ID can be observed throughout a slow removal");
+  sample.at = 3950;
+  Object.assign(record, { startedAt: 3951, endedAt: 3953 });
+  [samples[39], samples[40]] = [absent, sample];
+  assert.throws(proof, { code: "ERR_ASSERTION" }, "confirmed absence cannot be followed by a dead removal observation");
+});
+
 for (const workload of ["fullstack-browser", "live-delivery"]) {
   const proof = (f) => {
     const observation = replayBrowser(f), { participants, toolIdentities: { node, browser } } = f.native.hostSubject;

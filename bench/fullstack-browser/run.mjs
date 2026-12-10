@@ -211,7 +211,10 @@ export class OwnedDocker {
       };
       const slot = async (options) => {
         try { return await requestBrowserTeardownSlot(this.task, id, options); }
-        catch (error) { throw new BrowserIsolationError(error.message, { cause: error }); }
+        catch (error) {
+          this.#retainedTeardownId = id;
+          throw new BrowserIsolationError(error.message, { cause: error });
+        }
       };
       // Keep the terminal receipt at the end of the observed live work, as
       // with forced removal. Image receipt I/O must not extend live coverage

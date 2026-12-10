@@ -1506,19 +1506,23 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       || s.at <= startedAt && samples[i + 1]?.at >= startedAt
       || s.at >= endedAt && samples[i - 1]?.at <= endedAt);
     if (covering.length < 2 || covering.some((s) => !s.docker || s.docker.gaps.includes(p.id))) return false;
-    const records = samples.flatMap((s) => s.docker.participants.filter((r) => r.container.id === p.id));
+    const records = samples.map((s) => s.docker.participants.find((r) => r.container.id === p.id));
     for (const s of samples.filter((s) => s.at >= startedAt && s.at <= endedAt))
       if (!s.docker.participants.some((r) => r.container.id === p.id)) return false;
-    let identity, previousEnd = -1, phase = 0, sawExited = false;
+    let identity, previousEnd = -1, phase = 0, sawExited = false, absentAfterExit = false;
     let stopped = p.terminal.state.Running ? undefined : p.terminal.state;
     const live = [], accounting = new Map(), ancestorControls = new Map();
     for (const r of records) {
+      if (!r) {
+        if (sawExited) absentAfterExit = true;
+        continue;
+      }
       assert.ok(Number.isSafeInteger(r.startedAt) && Number.isSafeInteger(r.endedAt) && r.endedAt >= r.startedAt
         && r.startedAt >= previousEnd); previousEnd = r.endedAt;
       if (r.endedAt - r.startedAt > maximumSampleGapMs) return false;
       const c = r.container;
       assert.equal(c.imageId, p.imageId); assert.equal(c.restartCount, 0);
-      const disposing = terminalClockAfterInspect && sawExited && r.kernel === null && c.state.Status === "removing";
+      const disposing = terminalClockAfterInspect && sawExited && !absentAfterExit && r.kernel === null && c.state.Status === "removing";
       const state = disposing && c.state.Dead === true ? { ...c.state, Dead: false } : c.state;
       for (const key of ["Paused", "Restarting", "Dead"]) assert.equal(state[key], false);
       if (r.kernel === null && c.state.Status === "created") {

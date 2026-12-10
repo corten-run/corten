@@ -606,6 +606,36 @@ test("the stop slot rechecks the running instance before it can send a stop", li
   assert.equal(owned.containers.has(id), true);
 });
 
+test("a refused removal slot cannot fall back to force-removing a replacement", linux, async (t) => {
+  const { gate } = anchor(t), owned = new OwnedDocker(removalTask, null, true, gate);
+  const running = (pid) => ({ ...removalInfo, State: { ...removalInfo.State, Status: "running", Running: true, Pid: pid } });
+  let info = running(5000);
+  const mutations = [];
+  owned.containers.add(id);
+  process.connected = true;
+  process.send = ({ id, stop }) => {
+    if (stop) process.emit("message", { type: "browser-teardown-slot-ack", id, ok: true, deadline: browserMonotonicMs() + 700 });
+    else {
+      assert.equal(info.State.Status, "exited");
+      info = { ...running(6000), RestartCount: 1 };
+      process.emit("message", { type: "browser-teardown-slot-ack", id, ok: false });
+    }
+  };
+  t.after(() => { delete process.connected; delete process.send; });
+  fakeDocker(t, (args) => {
+    if (args[0] === "inspect") return [JSON.stringify([info])];
+    mutations.push(args);
+    if (args[0] === "stop") info = removalInfo;
+    return [""];
+  });
+  await assert.rejects(owned.remove(id), /stopped-container observation unavailable/);
+  const cleanup = await owned.cleanup(undefined, true);
+  assert.deepEqual(mutations, [["stop", "--time", "0", id]], "cleanup must not force-remove PID 6000");
+  assert.equal(info.State.Pid, 6000);
+  assert.equal(owned.containers.has(id), true);
+  assert.deepEqual(cleanup, ["Browser Docker teardown not acknowledged"]);
+});
+
 for (const op of ["stop", "rm"]) test(`a late successful Docker ${op} acknowledgement is not recorded or retried`, linux, async (t) => {
   const { gate } = anchor(t), owned = new OwnedDocker(removalTask, null, true, gate), calls = [], records = [];
   owned.containers.add(id);
