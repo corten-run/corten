@@ -4,6 +4,7 @@ import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
 // Own the server from the test process, not from npm or its lifecycle shell.
 export async function startOwner() {
@@ -32,18 +33,35 @@ export async function startOwner() {
 // Never start the app if the original test owner is already gone. After it
 // accepts us, disconnect is terminal even if both inherited pipes disappeared.
 export async function exitOnOwnerClose(path) {
+  const watcher = new Worker(new URL(import.meta.url), { execArgv: [], workerData: { nextFixtureOwner: path } });
+  watcher.on("message", (message) => {
+    if (message !== "ready") process.exit(message);
+  });
+  await once(watcher, "message");
+}
+
+async function watchOwner(path) {
   let admitted = false;
   const peer = connect(path);
   peer.on("error", () => peer.destroy());
-  peer.once("close", () => process.exit(admitted ? 0 : 1));
-  const deadline = setTimeout(() => process.exit(1), 5000);
+  const deadline = setTimeout(() => peer.destroy(), 5000);
+  peer.once("close", () => {
+    clearTimeout(deadline);
+    // The server may never run its next callback. This worker is in that
+    // same process, so it can end it without resolving a possibly reused PID.
+    setTimeout(() => process.kill(process.pid, "SIGKILL"), 200);
+    parentPort.postMessage(admitted ? 0 : 1);
+  });
   const [ack] = await once(peer, "data");
-  if (ack.toString() !== "1") process.exit(1);
+  if (ack.toString() !== "1") { peer.destroy(); return; }
   admitted = true;
   clearTimeout(deadline);
+  parentPort.postMessage("ready");
 }
 
 const server = fileURLToPath(new URL("./server.mjs", import.meta.url));
-if (process.argv[1] && resolve(process.argv[1]) === server) {
+if (!isMainThread && typeof workerData?.nextFixtureOwner === "string") {
+  await watchOwner(workerData.nextFixtureOwner);
+} else if (isMainThread && process.argv[1] && resolve(process.argv[1]) === server) {
   await exitOnOwnerClose(process.env.CORTEN_NEXT_FIXTURE_OWNER);
 }

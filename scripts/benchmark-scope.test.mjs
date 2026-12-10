@@ -1180,8 +1180,8 @@ function parityEntries(app) {
     if (!run) return [];
     const command = run.replaceAll("${{ matrix.app }}", app);
     const entries = directory
-      ? [...command.matchAll(/^[ \t]*node[ \t]+([^\r\n]*)/gm)].flatMap(([, args]) =>
-        [...args.matchAll(/(?:^|\s)([\w./-]+\.mjs)(?=\s|$)/g)]
+      ? [...command.matchAll(/^[ \t]*(?:node[ \t]+([^\r\n]*)|npm exec --call 'node[ \t]+([^'\r\n]*)'[ \t]*$)/gm)]
+        .flatMap(([, direct, throughNpm]) => [...(direct ?? throughNpm).matchAll(/(?:^|\s)([\w./-]+\.mjs)(?=\s|$)/g)]
           .map(([, path]) => posix.join(directory.replaceAll("${{ matrix.app }}", app), path)))
       : [...command.matchAll(/(?:^|\s)(bench\/[^\s]+\.mjs)(?=\s|$)/g)].map(([, path]) => path);
     if (!entries.length || !condition) return entries;

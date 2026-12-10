@@ -47,7 +47,7 @@ function child(script, args = [], env = {}, externalOwner = false) {
   const alive = () => process.pid !== undefined && process.exitCode === null && process.signalCode === null;
   const deadline = performance.now() + 30_000;
   return {
-    alive, log: () => log, deadline,
+    alive, log: () => log, deadline, settled: closeWithin,
     port: async (banner) => {
       // Read the complete banner from this child's own stdout before making any HTTP request.
       const announcement = () => stdout.split(/\r?\n/).slice(0, -1).find((line) => line.startsWith(banner));
@@ -452,6 +452,29 @@ leaf.once("message", (message) => { console.log(message); leaf.disconnect(); lea
     await delay(10);
   } while (performance.now() < stopBy);
   assert.equal(status, "0", "the server exited when its owner disconnected, not at its fallback deadline");
+});
+
+if (profile) test("native matched bounded production qualification: a stuck server before binding follows its owner", { timeout: 15000 }, async () => {
+  const owner = await startOwner();
+  const module = new URL("./production-owner.mjs", import.meta.url).href;
+  let app;
+  try {
+    app = child("--input-type=module", ["-e", `
+      import { writeSync } from "node:fs";
+      import { exitOnOwnerClose } from ${JSON.stringify(module)};
+      await exitOnOwnerClose(process.env.CORTEN_NEXT_FIXTURE_OWNER);
+      writeSync(1, "server stuck before binding\\n");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000);
+    `], { CORTEN_NEXT_FIXTURE_OWNER: owner.path });
+    const bound = performance.now() + 5000;
+    while (app.alive() && !app.log().includes("server stuck before binding") && performance.now() < bound) await delay(10);
+    assert.ok(app.alive() && app.log().includes("server stuck before binding"), app.log());
+  } finally {
+    try {
+      await owner.close();
+      if (app) assert.ok(await app.settled(1500), "stuck server survived owner disconnect");
+    } finally { await app?.stop(); }
+  }
 });
 
 for (const source of profile ? ["fixture", "api"] : []) {

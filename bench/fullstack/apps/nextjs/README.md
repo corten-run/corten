@@ -52,7 +52,8 @@ Checks from this directory:
    The production Docker recipe still configures a fixed port.
    The server started by `npm start` uses a private local connection to the test
    owner. Closing that connection stops the server even if npm exits before it
-   announces a port. Startup and teardown have deadlines, including output drainage.
+   announces a port. A worker in that server can end it when the server's event
+   loop cannot respond. Startup and teardown have deadlines, including output drainage.
    Connection-flood resistance: not measured.
    Each artifact checks its prerender manifest, rejects the opposite runtime
    profile, checks the normal start entry with `NODE_ENV` absent, and captures
