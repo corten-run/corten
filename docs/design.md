@@ -11066,11 +11066,11 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-10, the upload-reset repeatability check above: three local windows
-    on one build spanned 568 total instructions a request; in a separate four-pair comparison,
-    the ordinary windows spanned about 20 and those waiting for server-side close about 74.
-    Those observations do not resolve what varied on the hosted runner. Also on 2026-12-10,
-    the third trend row at `940e4df7f` against `v0.3.2`, checked
+    Last checked: 2026-12-10, the upload-reset check above using probe `4986f1b30` and Valgrind
+    3.26.0. Three local windows on one build spanned 568 total instructions a request. In a
+    separate four-pair comparison, the ordinary windows spanned about 20 and those waiting
+    for server-side close about 74. That does not resolve what varied on the hosted runner;
+    2026-12-10, the third trend row at `940e4df7f` against `v0.3.2`, checked
     against its two gated reports. No workload was unread or past the threshold, and the table
     has three weekly rows, so the trend conditions above did not reopen the decision;
     2026-12-08, the request-cost kit's native-only mode at `211d98fd0` keeps every reading slot
