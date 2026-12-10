@@ -178,6 +178,7 @@ async function canReuse(env, cwd, fetchRun, ginOnly) {
 
 // The steps each Rust job's base attempt must have passed, for the test that holds them to the workflow.
 export const reusedSteps = { "rust-checks": checksSteps, "rust-release": releaseSteps };
+export const catalogReuseFiles = [...catalogFiles];
 
 export function canReuseRust(env, cwd, fetchRun = fetch) {
   return canReuse(env, cwd, fetchRun, false);

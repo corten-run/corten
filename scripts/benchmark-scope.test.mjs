@@ -13,7 +13,7 @@ import { sourceRoots } from "../bench/workloads/isolated/contract.mjs";
 import { catalogScopeInputs, eventPaths, mainPushBase, selectEvidence, selectKernel, selectRequestCost } from "./benchmark-scope.mjs";
 import { selectCatalog } from "./catalog-scope.mjs";
 import { LIMIT, LIST, run as checkBenchSize } from "./bench-size.mjs";
-import { canReuseRust, reusedSteps } from "./ci-rust-scope.mjs";
+import { canReuseRust, catalogReuseFiles, reusedSteps } from "./ci-rust-scope.mjs";
 import { runExampleSmoke } from "./ci-example-scope.mjs";
 import { fixtureGitEnv } from "./fixture-git.mjs";
 import { selectApparatusTools, selectLeptosTools } from "./ci-apparatus-tools.mjs";
@@ -1788,10 +1788,16 @@ test("Catalog selector reuse needs an audited selector diff and both Rust jobs' 
   const run = { ...passed, id: 321, run_attempt: 1, head_sha: base, head_branch: "main", event: "push" };
   const job = (name, stepNames) => ({ ...passed, name, head_sha: base, run_id: 321, run_attempt: 1,
     steps: ["Set up job", ...stepNames, "Complete job"].map(step => ({ ...passed, name: step })) });
-  // Every check a job runs, as GitHub names it: not the toolchain install or the release size report.
+  // Every step that runs a command, as GitHub names it, except these exact two, which check
+  // nothing; `uses:` steps are covered only by the job's conclusion. A new step forces a choice.
   const workflow = rustWorkflow();
-  const named = jobName => workflow[jobName].steps.filter(step => step.run && !step.run.startsWith("rustup "))
-    .map(step => step.name ?? `Run ${step.run.trim()}`).filter(name => !name.startsWith("Report "));
+  const install = "Run rustup toolchain install stable --profile minimal --component clippy,rustfmt,llvm-tools && rustup default stable";
+  const excluded = { "rust-checks": [install], "rust-release": [install, "Report staged request future sizes"] };
+  const all = jobName => workflow[jobName].steps.filter(step => step.run).map(step => step.name ?? `Run ${step.run.trim()}`);
+  for (const [jobName, names] of Object.entries(excluded)) {
+    assert.deepEqual(names.filter(name => all(jobName).includes(name)), names, jobName);
+  }
+  const named = jobName => all(jobName).filter(name => !excluded[jobName].includes(name));
   assert.deepEqual(reusedSteps, { "rust-checks": named("rust-checks"), "rust-release": named("rust-release") });
   const checks = job("rust-checks", named("rust-checks"));
   const release = job("rust-release", named("rust-release"));
@@ -1829,6 +1835,20 @@ test("Catalog selector reuse needs an audited selector diff and both Rust jobs' 
     assert.equal(await canReuseRust(env, cwd, async () => { called = true; return Response.json({}); }), false);
     assert.equal(called, false);
   }
+});
+
+test("no Rust job input reads a file the Catalog selector lane may change", () => {
+  const files = execFileSync("git", ["ls-files", "-z", "--", "*.rs", "*Cargo.toml", "jsconfig.json"],
+    { cwd: fileURLToPath(root), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean);
+  assert.ok(files.length > 100 && files.includes("jsconfig.json"));
+  // Each path's last two parts, so a relative reach such as ../../catalog/README.md is caught too.
+  const names = catalogReuseFiles.map(path => path.split("/").slice(-2).join("/"));
+  for (const file of files) {
+    const text = readFileSync(new URL(file, root), "utf8");
+    for (const name of names) assert.ok(!text.includes(name), `${file} names ${name}`);
+  }
+  const { include } = JSON.parse(readFileSync(new URL("jsconfig.json", root), "utf8"));
+  assert.deepEqual(include.filter(glob => /^(scripts|bench)\//.test(glob)), ["scripts/typecheck-fixture.js"]);
 });
 
 test("Rust reuse refuses a tracked tree with no audited file change beneath it", async t => {
