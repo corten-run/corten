@@ -59,7 +59,7 @@ export function pinRebuildDocker() {
     return id;
   };
   const id = readId();
-  return { endpoint, env, verify() {
+  return { endpoint, id, env, verify() {
     try { assert.ok(readId() === id); }
     catch (cause) { throw new RebuildCustodyError([cause], "Docker rebuild Engine identity changed or is unconfirmed", { cause }); }
   } };
@@ -81,8 +81,9 @@ const inspect = (/** @type {Docker} */ docker, /** @type {string} */ kind, /** @
  * @param {{endpoint: string, verify: () => void}} daemon
  * @param {string} cores
  * @param {number} memoryCap
+ * @param {(plan: {name: string, container: string, volume: string, token: string}) => void} savePlan
  * @param {(builder: {name: string, id: string, verify: () => void}) => T} run */
-export function withRebuildBuilder(docker, daemon, cores, memoryCap, run) {
+export function withRebuildBuilder(docker, daemon, cores, memoryCap, savePlan, run) {
   const token = randomUUID(), name = `bb-dr-${token}`;
   const container = `buildx_buildkit_${name}0`, volume = `${container}_state`;
   const namedContainer = () => {
@@ -118,18 +119,21 @@ export function withRebuildBuilder(docker, daemon, cores, memoryCap, run) {
       Array.isArray(mounts) && mounts.filter((mount) => mount?.Destination === "/var/lib/buildkit").length === 1 &&
       mounts.some((mount) => mount?.Destination === "/var/lib/buildkit" && mount.Type === "volume" && mount.Name === volume) &&
       (!running || info.State?.Running === true), "builder container ownership unconfirmed");
+    return info.State?.StartedAt;
   };
 
   try {
     daemon.verify();
     assert.ok(!namedContainer() && !volumeExists(), "builder resources already exist");
+    savePlan({ name, container, volume, token });
+    daemon.verify();
     docker(["buildx", "create", "--name", name, "--driver", "docker-container",
       "--driver-opt", `cpuset-cpus=${cores}`, "--driver-opt", `memory=${memoryCap}`, "--driver-opt", `env.${ownerEnv}=${token}`, daemon.endpoint]);
   } catch (cause) {
     throw new RebuildCustodyError([cause], `BuildKit builder ${name}: creation unconfirmed; no removal attempted`, { cause });
   }
 
-  let failure, id, createdAt;
+  let failure, id, createdAt, startedAt;
   try {
     try {
       daemon.verify();
@@ -138,16 +142,18 @@ export function withRebuildBuilder(docker, daemon, cores, memoryCap, run) {
       docker(["buildx", "inspect", "--bootstrap", name]);
       const found = namedContainer();
       assert.ok(found, "builder did not produce its named container");
-      ownedContainer(found, true);
+      startedAt = ownedContainer(found, true);
       assert.ok(ownedVolume() === createdAt, "builder state volume changed");
       id = found;
     } catch (cause) {
       throw new RebuildCustodyError([cause], `BuildKit builder ${name}: bootstrap or ownership unconfirmed; daemon resources retained`, { cause });
     }
+    assert.ok(typeof startedAt === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(startedAt) &&
+      Number.isFinite(Date.parse(startedAt)), "builder start time unavailable");
     return run({ name, id, verify() {
       daemon.verify();
       assert.ok(namedContainer() === id, "builder container changed");
-      ownedContainer(id, true);
+      assert.ok(ownedContainer(id, true) === startedAt, "builder start changed during the diagnostic");
       assert.ok(ownedVolume() === createdAt, "builder state volume changed");
     } });
   } catch (error) {

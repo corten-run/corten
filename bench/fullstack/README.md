@@ -1891,13 +1891,16 @@ three runs:
       host capacity. A later default context switch does not redirect its commands; a remote
       endpoint is refused before mutation. A read-only preflight refusal saves an incomplete
       diagnostic, not an unresolved build marker. Before the first builder mutation, the
-      runner saves an incomplete row in place of that app's previous result and leaves
-      other apps' rows intact. Once mutation may have started, an
+      runner replaces the results file from a synced staged copy, marking that app's row
+      incomplete and leaving other apps' rows intact. Once mutation may have started, an
       unconfirmed Engine identity keeps custody rather than accepting
       an empty inventory as removal evidence. The checks stay outside the build samples.
       It verifies the owned container ID and labeled state volume before measuring
       and again before removal. It removes the container by ID, checks the volume before
       non-forced removal, and checks that neither remains in Docker's local inventory.
+      CPU samples also require the same builder start before and after the build, and a
+      counter that does not go backwards. A restart under the same container ID is not a
+      CPU measurement.
       The diagnostic only owns local-driver state; Docker CLI volume listings can omit
       Engine warnings and do not establish plugin-volume absence. Docker has no ID or conditional
       removal for named volumes; do not concurrently manage these diagnostic resources.
@@ -2015,8 +2018,13 @@ three runs:
     A failed Docker rebuild with confirmed
     builder removal leaves the saved app build intact. If builder creation, build command
     completion, or removal is unconfirmed, stop the round and leave its diagnostic incomplete.
-    Keep the pending marker, builder name and scratch directory (including the private Buildx configuration)
-    for reconciliation on the original host. Likewise, an unconfirmed rust-analyzer build, start,
+    Before registering a builder, the diagnostic saves a private note at
+    `results/.docker-rebuild-<round>.pending.json` with the app, local Engine identity,
+    expected resource names and ownership marker, and exact private Buildx directory.
+    Keep this note, the pending marker or managed progress journal, and the scratch directory
+    for reconciliation on the original host. The note records what was attempted, not
+    proof that a resource exists or permission to remove anything by name. It stays out of
+    round archives and is removed after confirmed cleanup. Likewise, an unconfirmed rust-analyzer build, start,
     or container removal stops later work without discarding the app's saved build result.
     A checkout must have no tracked edits. `build.mjs` uses Git and
     `tar` to stage its Docker contexts from the named commit before measuring anything. Local

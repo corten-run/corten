@@ -66,7 +66,7 @@ function engine(hooks = {}) {
         return state.volumeName;
       case "buildx inspect":
         assert.deepEqual(args.slice(2), ["--bootstrap", state.name]);
-        state.node = { Id: id, Name: state.containerName, State: { Running: true },
+        state.node = { Id: id, Name: state.containerName, State: { Running: true, StartedAt: "2026-12-09T03:00:00.123456789Z" },
           Config: { Env: [`CORTEN_REBUILD_OWNER=${state.owner}`] },
           Mounts: [{ Destination: "/var/lib/buildkit", Type: "volume", Name: state.volumeName }] };
         return "";
@@ -94,7 +94,7 @@ function engine(hooks = {}) {
       default: return assert.fail(`unexpected command ${key}`);
     }
   };
-  return { calls, state, with: (run) => withRebuildBuilder(docker, { endpoint, verify() {} }, "1-4", 123, run) };
+  return { calls, state, with: (run, savePlan = () => {}) => withRebuildBuilder(docker, { endpoint, verify() {} }, "1-4", 123, savePlan, run) };
 }
 const removals = (calls) => calls.filter((args) => args[1] === "rm").map((args) => args[0]);
 const forbiddenBuild = () => assert.fail("builder did not prove its ownership");
@@ -123,6 +123,12 @@ test("a name collision or unacknowledged registration never bootstraps or delete
   assert.throws(() => missing.with(forbiddenBuild), /creation unconfirmed/);
   assert.deepEqual(removals(missing.calls), []);
   assert.equal(missing.calls.at(-1)[1], "create");
+});
+
+test("a refused plan save cannot register or create a daemon resource", () => {
+  const f = engine();
+  assert.throws(() => f.with(forbiddenBuild, () => { throw new Error("note write failed"); }), /creation unconfirmed/);
+  assert.deepEqual(f.calls.map((args) => args.slice(0, 2)), [["container", "ls"], ["volume", "ls"]]);
 });
 
 test("a duplicate or foreign state volume never reaches bootstrap or removal", () => {

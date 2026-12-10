@@ -22,9 +22,10 @@
 // time would be a cache hit's. The edit is made in a copy of the app's build context, from
 // the build worker's snapshot or, when run directly, this checkout's working tree.
 // Results merge into results/<round>/docker-rebuild.json.
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { syncDirectory } from "./build-custody.mjs";
 import { directDiagnostic } from "./build-diagnostic.mjs";
 import { compiledIn, contextOf, copyFilter, dockerfileOf, median, ranARun, ranSteps, rebuildTimeoutMs, recipes, runChange } from "./builds.mjs";
 import { RebuildCommandUnsettled, RebuildCustodyError, UnsupportedRebuildEndpoint, pinRebuildDocker, rebuildDockerOutput, runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
@@ -43,10 +44,27 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
   // Each command ends well inside build.mjs's call limit (90 minutes), so a hang fails this
   // script's app, not the call: a build may take 20 minutes, anything else 10. An app's seven builds
   // together could still pass it at worst, which stops the call as any other.
-  const outFile = join(here, "results", round, "docker-rebuild.json");
+  const results = join(here, "results"), roundDir = join(results, round);
+  const outFile = join(roundDir, "docker-rebuild.json");
+  // Private local reconciliation data, outside the round's report and raw archive.
+  const pending = join(results, `.docker-rebuild-${round}.pending.json`);
+  if (lstatSync(pending, { throwIfNoEntry: false })) {
+    throw new Error("Docker rebuild has an unreconciled builder note for this round");
+  }
   /** @type {Record<string, any>} */
   const out = existsSync(outFile) ? JSON.parse(readFileSync(outFile, "utf8")) : {};
-  const save = () => { mkdirSync(dirname(outFile), { recursive: true }); writeFileSync(outFile, JSON.stringify(out, null, 1)); };
+  const save = () => {
+    mkdirSync(roundDir, { recursive: true });
+    const stage = mkdtempSync(join(results, ".rebuild-save-"));
+    try {
+      const file = join(stage, "docker-rebuild.json");
+      writeFileSync(file, JSON.stringify(out, null, 1), { flush: true });
+      renameSync(file, outFile);
+      syncDirectory(roundDir);
+    } finally {
+      rmSync(stage, { recursive: true, force: true });
+    }
+  };
   const preflight = () => {
     const daemon = pinRebuildDocker();
     const query = (/** @type {string[]} */ args) => runRebuildCommand("docker", args, 10 * minute, daemon.env).stdout.trim();
@@ -78,7 +96,9 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
     const stat = docker(["exec", id, "cat", "/sys/fs/cgroup/cpu.stat"]);
     const m = /^usage_usec (\d+)$/m.exec(stat);
     if (!m) throw new Error(`no usage_usec in the builder's cpu.stat: ${stat}`);
-    return Number(m[1]);
+    const value = Number(m[1]);
+    if (!Number.isSafeInteger(value)) throw new Error("builder CPU counter is not a safe integer");
+    return value;
   };
   /** One measured build of `dockerfile` in `context`, with extra buildx arguments.
    * @param {Builder} builder @param {Docker} must @param {string} context @param {string} dockerfile
@@ -97,8 +117,10 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
       throw cause;
     }
     const ms = Date.now() - s;
-    const cpuS = +((usec(must, id) - c) / 1e6).toFixed(1);
-    daemon.verify();
+    const after = usec(must, id);
+    verify();
+    if (after < c) throw new Error("builder CPU counter went backwards");
+    const cpuS = +((after - c) / 1e6).toFixed(1);
     const ran = ranSteps(output);
     if (mustRun && !ranARun(ran)) throw new Error(`a build after the edit ran no RUN step (it ran: ${ran.join("; ") || "nothing"})`);
     const compiled = compiledIn(output);
@@ -108,22 +130,37 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
 
   begin();
   const scratch = mkdtempSync(join(tmpdir(), "corten-docker-rebuild-"));
-  /** @param {(builder: Builder, docker: Docker) => void} work */
-  const rebuildWith = (work) => {
+  /** @param {string} app @param {(builder: Builder, docker: Docker) => void} work */
+  const rebuildWith = (app, work) => {
     const config = mkdtempSync(join(scratch, "buildx-"));
-    let retain = false;
+    let failure, saved;
     try {
       const env = { ...daemon.env, BUILDX_CONFIG: config };
       const docker = (/** @type {string[]} */ args, timeout = 10 * minute) => {
         const output = runRebuildCommand("docker", args, timeout, env);
         return rebuildDockerOutput(args, output);
       };
-      withRebuildBuilder(docker, daemon, cores, memoryCap, (builder) => work(builder, docker));
+      withRebuildBuilder(docker, daemon, cores, memoryCap, (plan) => {
+        const bytes = JSON.stringify({ schema: "docker-rebuild-pending/v1", round, app, endpoint: daemon.endpoint, engine: daemon.id, config, ...plan });
+        writeFileSync(pending, bytes, { flag: "wx", mode: 0o600, flush: true });
+        syncDirectory(results);
+        saved = bytes;
+      }, (builder) => work(builder, docker));
     } catch (e) {
-      retain = e instanceof RebuildCustodyError;
+      failure = { error: e };
       throw e;
     } finally {
-      if (!retain) rmSync(config, { recursive: true, force: true });
+      if (!(failure?.error instanceof RebuildCustodyError)) {
+        if (saved !== undefined) try {
+          if (readFileSync(pending, "utf8") !== saved) throw new Error("pending builder note changed");
+          unlinkSync(pending);
+          syncDirectory(results);
+        } catch (cause) {
+          throw new RebuildCustodyError(failure ? [failure.error, cause] : [cause], "builder note release unconfirmed",
+            { cause: failure?.error ?? cause });
+        }
+        rmSync(config, { recursive: true, force: true });
+      }
     }
   };
   for (const name of apps) {
@@ -152,7 +189,7 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
       };
       // Do not leave the previous completed result on disk once Docker mutation can start.
       save();
-      rebuildWith((kept, docker) => {
+      rebuildWith(name, (kept, docker) => {
         keep("cold", build(kept, docker, context, dockerfile, ["--cache-to", `type=local,dest=${cache},mode=max`], false));
         console.log(name, "cold", JSON.stringify(entry.cold));
         const keptRuns = [];
@@ -166,7 +203,7 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
       const importedRuns = [];
       for (let i = 1; i <= runs; i += 1) {
         at(runs + i);
-        rebuildWith((fresh, docker) => {
+        rebuildWith(name, (fresh, docker) => {
           importedRuns.push(build(fresh, docker, context, dockerfile, ["--cache-from", `type=local,src=${cache}`], true));
           console.log(name, `imported ${i}`, JSON.stringify(importedRuns.at(-1)));
           keep("imported", summary(importedRuns));
