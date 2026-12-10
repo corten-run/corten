@@ -159,10 +159,6 @@ export class OwnedDocker {
       assert.equal(info.Id, id);
       assert.equal(info.Config.Labels["agent.task"], this.task); assert.equal(info.Config.Labels["agent.owner"], "codex");
     };
-    const unsettled = (cause) => {
-      this.#retainedTeardownId = id;
-      return new BrowserIsolationError(browserTeardownUnsettled, { cause });
-    };
     const recordTerminal = async (verify) => {
       if (!this.ledger || this.#terminalRecorded.has(id)) return;
       await this.participant(id, "terminal", verify);
@@ -170,10 +166,11 @@ export class OwnedDocker {
     };
     if (this.browserDockerGate && !unpaced) {
       if (!info) throw new BrowserIsolationError("Browser Docker container unavailable before stop", { cause: observationError });
-      const unconfirmed = (cause) => {
-        this.#retainedTeardownId = id;
-        return new BrowserIsolationError("Browser Docker stopped-container identity unconfirmed", { cause });
-      };
+      // Until this removal is acknowledged, failure must not fall back to
+      // force-removing an instance that the observer did not authorize.
+      this.#retainedTeardownId = id;
+      const unsettled = () => new BrowserIsolationError(browserTeardownUnsettled);
+      const unconfirmed = (cause) => new BrowserIsolationError("Browser Docker stopped-container identity unconfirmed", { cause });
       const prove = async (check) => {
         try { return await check(); }
         catch (cause) { throw unconfirmed(cause); }
@@ -211,10 +208,7 @@ export class OwnedDocker {
       };
       const slot = async (options) => {
         try { return await requestBrowserTeardownSlot(this.task, id, options); }
-        catch (error) {
-          this.#retainedTeardownId = id;
-          throw new BrowserIsolationError(error.message, { cause: error });
-        }
+        catch (error) { throw new BrowserIsolationError(error.message, { cause: error }); }
       };
       // Keep the terminal receipt at the end of the observed live work, as
       // with forced removal. Image receipt I/O must not extend live coverage
@@ -267,7 +261,9 @@ export class OwnedDocker {
     }
     if (!removed.timedOut && !removed.spawnError && !removed.signal && Number.isInteger(removed.code)) this.record({ event: "remove", kind: "container", id, code: removed.code });
     assert.ok(!removed.timedOut && !removed.spawnError && !removed.signal && removed.code === 0, "Owned Docker removal not acknowledged");
-    this.containers.delete(id); this.#terminalRecorded.delete(id); await this.inventories("all");
+    this.containers.delete(id); this.#terminalRecorded.delete(id);
+    if (this.#retainedTeardownId === id) this.#retainedTeardownId = undefined;
+    await this.inventories("all");
     if (observationError) throw observationError;
   }
   async cleanup(seal, unpaced = false) {

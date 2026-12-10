@@ -297,13 +297,13 @@ it can accept the admitted stopped ID disappearing between list and inspect
 only if another complete list confirms its absence and no other change.
 Other inspection failures and changes beyond Docker's `removing` status and
 its associated `Dead` flag still fault the observer. Replay still needs the original
-container's acknowledged removal and all-inventory absence. The `Dead` exception
-cannot span a sample where the exited container was absent; a never-started
-container observed removing must first have been observed created. A refused
-observer slot, unacknowledged stop or removal, or changed stopped identity
-retains the original ID and refuses retry or further resource mutation. A late
-daemon effect does not qualify the run. An initial inspect that fails before any mutation also
-refuses the case, but the existing failed-run cleanup may recheck it.
+container's acknowledged removal and all-inventory absence. An ID seen gone
+after its stopped observation cannot reappear. A never-started container
+observed removing must first have been observed created. After the initial
+inspect succeeds, any failed teardown retains the ID and refuses retry or
+further resource mutation. A late daemon effect does not qualify the run.
+An initial inspect failure also refuses the case, but failed-run cleanup may
+recheck it because no teardown was dispatched.
 Deadline faults use fixed codes for
 lock wait, list, inspect and post-capture (`deadline-lock-wait`, `deadline-list`,
 `deadline-inspect`, `deadline-post-capture`).

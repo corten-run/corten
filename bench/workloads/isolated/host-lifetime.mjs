@@ -752,13 +752,14 @@ export function lockBrowserDocker(gate, removal = false, deadline, reserveMs = 0
   }
 }
 
-function browserDocker(excluded, executables, pending, noteGap, noteRecheck, deadline, trackOwnership, retiring) {
+function browserDocker(excluded, executables, pending, noteGap, noteRecheck, deadline, trackOwnership, retiring, retired) {
   const list = () => {
     const ids = docker(["container", "ls", "-aq", "--no-trunc"], deadline).split("\n").filter(Boolean).sort();
     assert.equal(new Set(ids).size, ids.length); ids.forEach((id) => assert.match(id, containerId));
     return ids;
   };
   let inventory = list();
+  if (retired?.size) assert.ok(!inventory.some((id) => retired.has(id)), "Browser Docker ID reappeared after removal");
   const participants = [], gaps = [];
   for (const id of inventory.filter((id) => !excluded.has(id))) {
     try {
@@ -888,6 +889,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
   const browser = binding.request.group === "fullstack-browser";
   const browserSeal = browser && browserDockerGate && invocation === binding.execution?.invocation ? browserExecutableOrigins() : null;
   const sealSamples = browserSeal && new EventEmitter();
+  const retired = browserSeal && new Set();
   const catalog = binding.request.group === "catalog-page";
   const executableCensus = catalog || terminalClockPolicy(binding, invocation, round, "prepare") === "preparation";
   const commandCpus = boundCommandCpuSet(binding);
@@ -1011,7 +1013,10 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
       }
       sealSamples.emit("sample", discontinuity || !!observed.docker.gaps.length);
       if (!closed && !observerError && !faultNotified && !discontinuity && !observed.docker.gaps.length) {
-        if (retiring && !observed.docker.inventory.includes(retiring.stopped.id)) retiring = undefined;
+        if (retiring && !observed.docker.inventory.includes(retiring.stopped.id)) {
+          retired.add(retiring.stopped.id);
+          retiring = undefined;
+        }
         publishBrowserTeardownSample(captureGate.identity, ({ task, container, stop }) => {
           if (retiring) return false;
           const target = observed.docker.participants.find((p) => p.container.id === container
@@ -1075,7 +1080,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
       });
       sampleOperation = "docker-inventory";
       if (captureDocker) observed.docker = browserDocker(excluded, executables, pending, noteDockerGap, noteDockerStartupRecheck,
-        gateDeadline, browserSeal, retiring);
+        gateDeadline, browserSeal, retiring, retired);
     } catch (error) {
       // A failed capture can spend the continuity budget before reaching the
       // success-path deadline checks. Keep its diagnostic when reporting the gap.
@@ -1473,10 +1478,15 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       assert.equal(p.terminal.state.ExitCode, 0);
       for (const key of ["Paused", "Restarting", "OOMKilled", "Dead"]) assert.equal(p.terminal.state[key], false);
       for (const key of ["StartedAt", "FinishedAt"]) assert.match(p.terminal.state[key], /^0001-01-01T00:00:00(?:\.0+)?Z$/);
-      let previousStatus, removalSeen = false;
+      let previousStatus, removalSeen = false, absentAfterArtifact = false;
       for (const sample of samples) {
         const r = sample.docker?.participants.find((r) => r.container.id === p.id);
-        if (!r) { previousStatus = undefined; continue; }
+        if (!r) {
+          absentAfterArtifact ||= previousStatus !== undefined;
+          previousStatus = undefined;
+          continue;
+        }
+        if (terminalClockAfterInspect) assert.ok(!absentAfterArtifact, "Browser Docker ID reappeared after removal");
         assert.equal(r.kernel, null); assert.equal(r.container.imageId, p.imageId); assert.equal(r.container.restartCount, 0);
         const { Status: status } = r.container.state;
         if (status === "removing") {
@@ -1509,20 +1519,21 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
     const records = samples.map((s) => s.docker.participants.find((r) => r.container.id === p.id));
     for (const s of samples.filter((s) => s.at >= startedAt && s.at <= endedAt))
       if (!s.docker.participants.some((r) => r.container.id === p.id)) return false;
-    let identity, previousEnd = -1, phase = 0, sawExited = false, absentAfterExit = false;
+    let identity, previousEnd = -1, phase = 0, sawExited = false, absentAfterStop = false;
     let stopped = p.terminal.state.Running ? undefined : p.terminal.state;
     const live = [], accounting = new Map(), ancestorControls = new Map();
     for (const r of records) {
       if (!r) {
-        if (sawExited) absentAfterExit = true;
+        if (phase === 2) absentAfterStop = true;
         continue;
       }
+      if (terminalClockAfterInspect) assert.ok(!absentAfterStop, "Browser Docker ID reappeared after removal");
       assert.ok(Number.isSafeInteger(r.startedAt) && Number.isSafeInteger(r.endedAt) && r.endedAt >= r.startedAt
         && r.startedAt >= previousEnd); previousEnd = r.endedAt;
       if (r.endedAt - r.startedAt > maximumSampleGapMs) return false;
       const c = r.container;
       assert.equal(c.imageId, p.imageId); assert.equal(c.restartCount, 0);
-      const disposing = terminalClockAfterInspect && sawExited && !absentAfterExit && r.kernel === null && c.state.Status === "removing";
+      const disposing = terminalClockAfterInspect && sawExited && r.kernel === null && c.state.Status === "removing";
       const state = disposing && c.state.Dead === true ? { ...c.state, Dead: false } : c.state;
       for (const key of ["Paused", "Restarting", "Dead"]) assert.equal(state[key], false);
       if (r.kernel === null && c.state.Status === "created") {
