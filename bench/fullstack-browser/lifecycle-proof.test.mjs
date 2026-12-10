@@ -116,8 +116,13 @@ test("uncovered target diagnostic reports bounded classes without reflecting jou
   assert.ok(!Object.hasOwn(failureDetails("JS replacement native observation is unbounded"), "uncoveredTargets"));
   // The exact mark can persist even when the startup history is not admitted.
   const changedOmnibox = { ...omnibox, event: "Target.targetInfoChanged", receivedAt: 2 };
+  const isStartupTarget = (id) => id === page.target || id === omnibox.target;
+  const startupEvents = journal.events.filter((e) => !e.target || isStartupTarget(e.target))
+    .map((e) => e.targets ? { ...e, targets: e.targets.filter((t) => isStartupTarget(t.target)) } : e);
+  assert.deepEqual(replayWorkerAbsence({ ...journal, events: startupEvents }).blocked, []);
+  startupEvents.splice(startupEvents.findIndex((e) => e.phase === "initial"), 0, changedOmnibox);
+  assert.deepEqual(replayWorkerAbsence({ ...journal, events: startupEvents }).blocked, ["uncovered-native-target-type"]);
   journal.events.splice(journal.events.findIndex((e) => e.phase === "initial"), 0, changedOmnibox);
-  assert.deepEqual(replayWorkerAbsence(journal).blocked, ["uncovered-native-target-type"]);
   const diagnosed = failureDetails(reason).uncoveredTargets;
   assert.deepEqual(diagnosed.filter((r) => r.subject === 1).map(({ observation, discovery, omniboxMarked }) =>
     [observation, discovery, omniboxMarked]), [
