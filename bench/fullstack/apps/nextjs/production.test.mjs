@@ -25,6 +25,31 @@ const profile = process.env.PROFILE === "matched" ? "matched" : "";
 const loopback = "127.0.0.1";
 const appBanner = `Next.js listening on ${loopback}:`;
 const upstreamBanner = `Marketplace fixture listening on ${loopback}:`;
+const banners = [appBanner, upstreamBanner];
+// Five port digits, a possible CR, and one extra character so truncation cannot validate a bad line.
+const bannerLimit = Math.max(...banners.map((banner) => banner.length)) + 7;
+
+function portAnnouncements() {
+  const seen = new Map();
+  let line = "";
+  return {
+    get: (banner) => seen.get(banner),
+    read(part) {
+      for (let start = 0; start < part.length;) {
+        const newline = part.indexOf("\n", start);
+        const end = newline < 0 ? part.length : newline;
+        // Keep only enough of a line to recognize or reject a banner, even without a newline.
+        line += part.slice(start, Math.min(end, start + bannerLimit - line.length));
+        if (newline < 0) break;
+        for (const banner of banners) {
+          if (!seen.has(banner) && line.startsWith(banner)) seen.set(banner, line.replace(/\r$/, ""));
+        }
+        line = "";
+        start = end + 1;
+      }
+    },
+  };
+}
 
 function child(script, args = [], env = {}, externalOwner = false) {
   const environment = { ...globalThis.process.env, ...env };
@@ -33,9 +58,9 @@ function child(script, args = [], env = {}, externalOwner = false) {
     cwd: directory, env: environment, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
   });
   let log = "";
-  let stdout = "";
+  const announcements = portAnnouncements();
   for (const stream of [process.stdout, process.stderr]) stream.on("data", (part) => log = (log + part).slice(-16384));
-  process.stdout.on("data", (part) => stdout = (stdout + part).slice(-16384));
+  process.stdout.on("data", (part) => announcements.read(part.toString()));
   process.on("error", (error) => { log = (log + error.message).slice(-16384); });
   const closed = new Promise((resolve) => process.once("close", () => resolve(true)));
   async function closeWithin(ms) {
@@ -45,7 +70,6 @@ function child(script, args = [], env = {}, externalOwner = false) {
     } finally { clearTimeout(timer); }
   }
   const alive = () => process.pid !== undefined && process.exitCode === null && process.signalCode === null;
-  const announcement = (banner) => stdout.split(/\r?\n/).slice(0, -1).find((line) => line.startsWith(banner));
   function decodePort(line, banner) {
     if (!line) return;
     const text = line.slice(banner.length);
@@ -54,16 +78,16 @@ function child(script, args = [], env = {}, externalOwner = false) {
   const deadline = performance.now() + 30_000;
   return {
     alive, log: () => log, deadline, settled: closeWithin,
-    announcedPort: (banner) => decodePort(announcement(banner), banner),
+    announcedPort: (banner) => decodePort(announcements.get(banner), banner),
     port: async (banner) => {
       // Read the complete banner from this child's own stdout before making any HTTP request.
       for (let left; (left = deadline - performance.now()) > 0;) {
         if (!alive()) {
           assert.ok(await closeWithin(Math.min(1000, left)), "exited child's output did not close before the startup deadline");
-          assert.ok(!announcement(banner), `child announced a port and then exited: ${log}`);
+          assert.ok(!announcements.get(banner), `child announced a port and then exited: ${log}`);
           assert.fail(`child exited before binding: ${log}`);
         }
-        const line = announcement(banner);
+        const line = announcements.get(banner);
         if (line) {
           const port = decodePort(line, banner);
           assert.ok(port, "child's listening banner must name a bound port");
@@ -435,21 +459,38 @@ if (profile) test("native matched bounded production qualification: a failed bin
   } finally { await new Promise((resolve) => other.close(resolve)); }
 });
 
-if (profile) test("native matched bounded production qualification: a dead child cannot advertise readiness", { timeout: 10000 }, async () => {
+if (profile) test("native matched bounded production qualification: port announcements require a complete line", () => {
+  const received = portAnnouncements();
+  received.read("noise".repeat(4100) + "\n" + appBanner.slice(0, 10));
+  received.read(appBanner.slice(10) + "3456\r");
+  assert.equal(received.get(appBanner), undefined);
+  received.read("\n" + appBanner + "1234\n");
+  assert.equal(received.get(appBanner), appBanner + "3456");
+  received.read(upstreamBanner + "65432" + " ".repeat(1000) + "\n");
+  assert.ok(received.get(upstreamBanner).length > upstreamBanner.length + 5, "an oversized line cannot turn into a valid banner");
+});
+
+if (profile) test("native matched bounded production qualification: a dead child cannot advertise readiness", { timeout: 10000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "nextjs-banner-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const receipt = join(directory, "port");
   const app = child("-e", [`
     const server = require("node:net").createServer();
     server.listen(0, ${JSON.stringify(loopback)}, () => {
-      require("node:fs").writeSync(1, ${JSON.stringify(appBanner)} + server.address().port + "\\n");
-      process.exit(1);
+      const port = String(server.address().port);
+      require("node:fs").writeFileSync(${JSON.stringify(receipt)}, port, { flag: "wx" });
+      process.stdout.write(${JSON.stringify(appBanner)} + port + "\\r\\n");
+      process.stdout.write("noise".repeat(4100) + "\\n", () => process.exit(1));
     });
   `]);
   const confirmed = [];
   await assert.rejects(fixtureLifecycle(async () => {
     assert.ok(await app.settled(5000), "the stand-in did not exit");
+    assert.ok(!app.log().includes(appBanner), "the bounded log still includes the early banner");
     await boundApp(app, { onBound: () => assert.fail("dead app became ready") });
   }, [(stopBy) => app.stop(stopBy), (stopBy) => verifyAppClosed(app, undefined, stopBy, (port) => confirmed.push(port))]),
   /child announced a port and then exited/);
-  assert.deepEqual(confirmed, [Number(app.log().trim().slice(appBanner.length))], "teardown verified the actual bound port");
+  assert.deepEqual(confirmed, [Number(await readFile(receipt, "utf8"))], "teardown verified the actual bound port");
 });
 
 if (profile) test("native matched bounded production qualification: teardown preserves the startup failure", async () => {
