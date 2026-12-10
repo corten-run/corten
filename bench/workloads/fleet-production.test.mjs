@@ -1234,6 +1234,65 @@ function addPreplanControl(state, command, args, deadline, epoch = "collection")
   state.control.ledger.push({ request: controlRequest(state, command, args, deadline, epoch), localTerminal: true, code: 0 });
 }
 
+test("a sealed failed attempt can retry only after reviewed custody and provider absence", { timeout: 60000 }, async (t) => {
+  const group = "json-api", round = "r20", next = "r21", source = "b".repeat(40);
+  const p = fixture(t, "ssh-late", group);
+  p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
+  fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
+  const { prepare, approve, seed } = externalFailureFixture(p);
+  const { old, local, state, receiptFile } = await seed(group, round, false, false, undefined, { collectedPreplan: true, source });
+  const fleet = readFleet(old, round), stateFile = path.join(local, "state.json");
+  const closeFile = path.join(local, "monitor-local-closed.json"), terminalFile = path.join(local, "monitor-terminal.json");
+  const close = JSON.parse(fs.readFileSync(closeFile));
+  const sealSha256 = "7".repeat(64), campaign = `${round}-${state.token}`;
+  fs.writeFileSync(closeFile, JSON.stringify({ ...close, code: 0 }));
+  fs.writeFileSync(terminalFile, JSON.stringify({ id: close.id, binding: close.binding, campaign, sealSha256,
+    nativeTerminal: true, localClosed: true, remoteDrained: false }));
+  for (const file of [receiptFile, path.join(local, "monitor-invalid.json"), path.join(local, "operation.lock"),
+    path.join(path.dirname(local), ".groups-launch.lock"), path.join(old, ".fleet-operation.lock")]) fs.unlinkSync(file);
+  state.control.monitor.phase = "closed";
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+
+  await assert.rejects(prepare(next, group), /uncollected|unresolved custody/);
+  const { terminalFailureBinding } = await import("./fleet-verify.mjs");
+  assert.equal(typeof terminalFailureBinding, "function", "the uncollected attempt needs a read-only terminal failure receipt");
+  const report = { schema: "benchmark-isolated-group-campaign-inspection/v1", scope: "intrinsic-evidence", status: "failed",
+    round, commit: source, campaign, selection: state.selection, controllerReady: false, qualified: false, deletionAuthorized: false,
+    collectionIntegrity: "manifest-verified", commandLifecycle: "observed-terminal", uncollectedNativeRoots: [],
+    supervisedTerminal: { registrationSha256: state.control.monitor.registrationSha256, sealSha256 } };
+  await assert.rejects(terminalFailureBinding(fleet, { inspect: async () => ({ ...report, status: "verified" }) }), /terminal failure replay/);
+  await assert.rejects(terminalFailureBinding(fleet, { inspect: async () => ({ ...report, supervisedTerminal: undefined }) }), /terminal failure replay/);
+  const binding = await terminalFailureBinding(fleet, { inspect: async () => report });
+  assert.equal(readExternalFailedHost(fleet), undefined, "issuance is read-only");
+  const stateBytes = fs.readFileSync(stateFile), archivePath = path.join(local, "results.tgz");
+  fs.writeFileSync(receiptFile, JSON.stringify({ schema: "benchmark-external-failed-host/v5", binding, operatorProofSha256: "c".repeat(64) }));
+  assert.equal(readExternalFailedHost(fleet).group, group);
+  fs.writeFileSync(path.join(local, "operation.lock"), "fixture custody");
+  assert.throws(() => readExternalFailedHost(fleet), /competing or retained custody/);
+  fs.unlinkSync(path.join(local, "operation.lock"));
+  fs.appendFileSync(archivePath, "changed");
+  assert.throws(() => readExternalFailedHost(fleet), /external failure binding differs/);
+  // Only fixture bytes are replaced; mint a fresh binding after restoring them.
+  fs.truncateSync(archivePath, fs.statSync(archivePath).size - "changed".length);
+  fs.unlinkSync(receiptFile);
+  fs.writeFileSync(receiptFile, JSON.stringify({ schema: "benchmark-external-failed-host/v5",
+    binding: await terminalFailureBinding(fleet, { inspect: async () => report }), operatorProofSha256: "c".repeat(64) }));
+
+  p.deps.inspect = () => assert.fail("retry admission must not perform native replay");
+  fs.renameSync(path.join(local, state.evidence), path.join(local, "offline-extraction"));
+  assert.equal(await prepare(next, group), 3);
+  const approved = await approve(next, group);
+  fs.writeFileSync(p.hosts, JSON.stringify([{ id: Number(state.id), name: "renamed-old", tags: [] }]));
+  assert.equal(await fleetMain(approved, p.deps), 2);
+  assert.deepEqual(p.events().filter(({ method }) => method === "POST" || method === "DELETE"), []);
+  fs.writeFileSync(p.hosts, "[]");
+  assert.equal(await prepare("r22", group), 3);
+  assert.equal(await fleetMain(await approve("r22", group), p.deps), 3);
+  assert.equal(p.events().filter(({ method }) => method === "POST").length, 1);
+  assert.equal(p.events().filter(({ method }) => method === "DELETE").length, 0);
+  assert.deepEqual(fs.readFileSync(stateFile), stateBytes);
+});
+
 function addPreplanCollection(local, state, scope) {
   addPreplanControl(state, "ssh", [unitQuery(state) + " --all --property=Job --property=SubState --property=ControlPID"], 60000);
   addPreplanControl(state, "ssh",

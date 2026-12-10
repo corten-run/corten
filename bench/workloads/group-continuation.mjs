@@ -15,7 +15,7 @@ import { createContradiction, createErroredCustody, createErroredReceipt, create
 import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, differsCatalogRoster, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, notCreated, outside, present, readCreateQuarantine, readFleet, readGroup,
   manifestOnly, observeExitOneRetirement, postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, recheckSetupRetirement, reportBatch, sameReportBatch,
   observeOrdinaryScopedRetirement, recheckExitOneRetirement, recheckOrdinaryScopedRetirement, recheckRetainedRetryHistory, replacementQuarantine, readRetiredDownload, retainedDownloadPeer, retainedReplacementIntent, settledRetainedReplacement,
-  settledExitOneRetirementReceipt, verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
+  settledExitOneRetirementReceipt, terminalFailureBinding, verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
 
 export const continuationLock = ".continuation-operation.lock";
 const groups = selection(), names = groups.groups.map(({ group }) => group);
@@ -58,6 +58,15 @@ async function measuredReplay(repo, checkout, commit) {
     return { compiler: () => measured.localCompiler(checkout),
       start: (input) => measured.validationTask(input, { snapshot: measured.captureValidation(commit) }) };
   } finally { hook.deregister(); }
+}
+
+// The operator separately verifies absence and stopped custody. This produces
+// only the read-only part of the receipt, through the original validator.
+export async function reviewTerminalFailure(root, round, savedCheckout, repo = resolve(import.meta.dirname, "../..")) {
+  const fleet = readFleet(fleetRoot(root, repo), round, { priorSelection: true });
+  const { commit } = fleet.manifest;
+  const { start } = await measuredReplay(repo, measuredCheckout(dirname(fleet.root), savedCheckout, commit), commit);
+  return terminalFailureBinding(fleet, { start });
 }
 
 const setupCensusOutcome = "setup-failed-needs-census";
