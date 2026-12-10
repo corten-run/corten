@@ -410,15 +410,21 @@ Name and bound browser-driver setup and cleanup calls. Put a case's private page
 context with `withPage`; remove its routes before closing it, even when the check fails. A case
 using a shared page should remove only its own fixtures, not close the shared page.
 
-A browser smoke that goes five minutes without finishing a check stops itself (`scripts/stall.mjs`),
-printing the last check it finished and, for the runtime's smoke, the requests still loading; give a
-new smoke script's `check` the same watchdog. Each smoke launches its browser through `steady` (`scripts/steady.mjs`), which
+A browser smoke that goes five minutes without reporting progress stops itself (`scripts/stall.mjs`),
+printing the last check or named step and, for the runtime's smoke, the requests still loading.
+Give a new smoke script's `check` the same watchdog. A long check made of individually bounded
+steps can report their names as it advances, as the Watchlist startup probes do; this does not
+extend any step's own timeout. Each smoke launches its browser through `steady` (`scripts/steady.mjs`), which
 retries a page's `goto` or `reload` once on `net::ERR_NETWORK_CHANGED` alone: Chromium aborts a
 navigation when Docker changes the machine's network interfaces, which says nothing about the app.
 A resource the page loads can be aborted the same way, and the page's console listeners are not
 told of the error Chromium logs for it (the exact text
 `Failed to load resource: net::ERR_NETWORK_CHANGED`); a check that needed the resource still fails
 on its own, and what the runtime logs for a loss it recovers from is still seen.
+When the Gallery's first scripted `End` assertion returns false, the integer-step report gives each
+fixture script's last observed HTTP status and first browser failure category, including
+`network-changed` when Chromium reports it. The status and failure may come from different requests.
+The report logs neither script URLs nor raw browser error text.
 
 The watchlist and ui-gallery smokes gate the initial HTTP navigation on each new Linux WebKit
 page, including new tabs in an existing context. A fast `Cross-Origin-Opener-Policy: same-origin`
@@ -579,6 +585,14 @@ A missing download takes the signed-source build; a downloaded
 install with a mismatched receipt is refused. No PR artifact seeds another run. To
 force a cold setup for comparison or after a tooling security refresh, dispatch that
 workflow with `cold_tools`.
+
+The hosted browser tools' cold build and the Native AOT app's builder share a script that
+retries the full signed APT update once if the mirror's index size disagrees with its
+signed metadata. Each attempt has a 90-second
+deadline plus up to five seconds to stop. A persistent mismatch, signature error or
+deadline stops the build before install. A loopback fixture in Benchmark Evidence
+checks these outcomes without using a mirror. Neither builder skips its own source and
+signing checks. This does not change benchmark guest bootstrap.
 
 Framework CI's browser benchmark apparatus and direct Benchmark Evidence pull requests
 search for that same recipe key and accept only artifacts from completed, successful

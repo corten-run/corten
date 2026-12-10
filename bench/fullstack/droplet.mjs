@@ -4,7 +4,7 @@
 // Usage (from the repository root or anywhere):
 //   node bench/fullstack/droplet.mjs <round> --ssh-key <DO key id> [--size c-8 (c-16 for --tier matched)] [--region sfo2]
 //   node bench/fullstack/droplet.mjs <round> --host <ip> [--keep]   (reuse a droplet; a round
-//     whose count step started in this boot and did not end is refused there, as run-all.mjs
+//     whose count or build step started in this boot and did not end is refused there, as run-all.mjs
 //     refuses it, before anything it left is cleared: start it on a new droplet, or reboot this one.
 //     A launch holds /var/lib/corten-bench/launch.lock there until the round's unit starts;
 //     another launch on this host refuses while it is held. A launch whose unit's start was not
@@ -58,11 +58,12 @@ import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { allApps, buildArgs } from "./apps.mjs";
+import { standaloneBrowserCommand, withBuildCustody } from "./build-custody.mjs";
 import { checkCountCollection, countFinish, COUNT_OUTPUT, COUNT_RECEIPT, syncDirectory, syncFile } from "./count-admission.mjs";
 import { ARCHIVE, pack } from "./pack.mjs";
 import { live } from "../live/apps.mjs";
 import { passesOf } from "./passes.mjs";
-import { browserSuite, clearAfterCustody, collectionFence, countProgressPath, fenceResumeLog, fixtureError, hostOnlyFile, hoursFor, installedStartFence, launchGuard, launchGuardPath, launchLock, logPreviewRows, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, summarizeRoundLog, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { clearAfterCustody, collectionFence, COLLECTION_OWNER_PREFIX, countProgressPath, fenceResumeLog, fixtureError, handoffToCollection, hostOnlyFile, hoursFor, installedStartFence, launchGuard, launchGuardPath, launchLock, logPreviewRows, noPendingDirectBuild, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, summarizeRoundLog, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -492,7 +493,7 @@ const stillEnded = (/** @type {End | null} */ seen, /** @type {string} */ what, 
 // terminal state under an exclusive reservation before collecting any files.
 const reserveCollection = (/** @type {End | null} */ end) => {
   if (!collectionToken) {
-    const token = `collect-${randomUUID()}`;
+    const token = `${COLLECTION_OWNER_PREFIX}${randomUUID()}`;
     const r = remote(takeLaunch(lock, token), 2, { quiet: true, allowFail: true });
     if (r.status !== 0) {
       console.log(`standalone collection refused on the droplet at ${host}: could not confirm exclusive host custody (exit ${r.status}). Nothing is downloaded or deleted; check the current and legacy reservations before retrying.`);
@@ -579,29 +580,29 @@ const launch = async () => {
   // From here until the round's unit has started, this launch holds the host's launch lock on the
   // droplet (round.mjs, launchLock): another launch on this host refuses there, and every step
   // below that changes the droplet first checks the lock is still this one's (but the upload, which
-  // only writes src.tgz for a step that does to unpack). An ordinary pre-start failure keeps it
+  // only writes to this launch's separate staging directory). An ordinary pre-start failure keeps it
   // through any deletion of a created droplet. After a live interrupt or unacknowledged start,
   // the lock is left with instructions to check and reconcile it.
   const token = `${hostname().replace(/[^A-Za-z0-9._-]/g, "_")}-${process.pid}-${randomUUID()}`;
   const owns = ownsLaunch(lock, token);
   let started = false;
   let uploadStage = "";
+  let localStage = "";
   const discardUpload = () => {
-    if (!uploadStage) return;
+    if (!localStage) return;
     process.off("exit", discardUpload);
-    remove(join(uploadStage, "src.tgz"));
-    try { rmdirSync(uploadStage); } catch (e) { console.log(`could not remove ${uploadStage}: ${/** @type {any} */ (e).code}`); }
-    uploadStage = "";
+    remove(join(localStage, "src.tgz"));
+    try { rmdirSync(localStage); } catch (e) { console.log(`could not remove ${localStage}: ${/** @type {any} */ (e).code}`); }
+    localStage = "";
   };
   try {
     lockHeld = true;
     // A round of this name already there (a reused droplet): its unit is disabled and stopped, and
     // must then be known not to start at boot and to have nothing left running, or the launch
     // fails. Then, before anything that round left is removed (its progress file below, or all of
-    // /bench), its progress file is read as run-all.mjs reads it at a start: a count step that
-    // started in this boot and did not end may have left a perf in the kernel, which only a reboot
-    // ends, and removing its journal would leave run-all.mjs nothing to refuse on (round.mjs,
-    // relaunchError). Read all full-stack journals whatever the suite, as every suite clears /bench.
+    // /bench), read the journals as run-all.mjs does at startup: an unfinished count or build may
+    // have left a perf or Docker work. Removing its journal would leave run-all.mjs nothing to
+    // refuse on. Read all full-stack journals whatever the suite, as every suite can replace /bench.
     // A lock another launch holds is not tried again.
     const progressFile = `/bench/bench/fullstack/results-${round}.progress`;
     const check = relaunchCustody(unitName, progressFile);
@@ -611,7 +612,7 @@ const launch = async () => {
       custodyRefused = true;
       progressRefusal = refused;
       mayDestroy = false;
-      throw new Error(`round ${round} may not start on the droplet at ${host}: ${refused}. Start it on a new droplet, or, for a count step that started in this boot, reboot this one first (a new boot ID)`);
+      throw new Error(`round ${round} may not start on the droplet at ${host}: ${refused}. Start it on a new droplet, or, for a count or build step that started in this boot, reboot this one first (a new boot ID)`);
     }
 
     console.log("provisioning");
@@ -648,20 +649,6 @@ const launch = async () => {
       sourceHash = String(saved.stdout ?? "").trim();
       if (!/^[a-f0-9]{64}$/.test(sourceHash)) throw new Error("Cannot resume without a stamped source upload on the droplet; start a new round");
     }
-    let tarball = "";
-    if (!resumeFullstack) {
-      console.log("uploading the working tree");
-      const results = join(here, "results");
-      mkdirSync(results, { recursive: true });
-      // The upload excludes results, so neither this archive nor another launch's enters it.
-      uploadStage = mkdtempSync(join(results, ".upload-"));
-      process.once("exit", discardUpload);
-      tarball = join(uploadStage, "src.tgz");
-      // Not the droplet's own results, nor a round's progress file or log (round.mjs, hostOnlyFile).
-      run("tar", ["-czf", tarball, "--exclude=target", "--exclude=node_modules", "--exclude=./bench/fullstack/results", "--exclude=./bench/fullstack/diagnostics", "--exclude=./bench/live/results", "--exclude=./bench/browser/results", "--exclude=./bench/browser/out", ...roundOutputTarArgs, "--exclude=./bench/fullstack/.build-source", "--exclude=./.git", "-C", repo, "."], { timeout: 5 * minute });
-      const listed = run("tar", ["-tzf", tarball], { quiet: true, timeout: 5 * minute }).stdout.split("\n").filter(hostOnlyFile);
-      if (listed.length) throw new Error(`the upload holds ${listed.map((m) => m.trim()).join(", ")}, which only a droplet's round writes: remove it from the working tree, or exclude it`);
-    }
     // Going on from a step keeps the earlier results, so the passes are theirs (run-ssr.mjs wrote
     // them): a relaunch that forgets --passes runs as many, and one that names another count stops.
     if (from && suite === "fullstack") {
@@ -671,19 +658,58 @@ const launch = async () => {
       if (earlier !== null) passes = earlier;
     }
     const env = envFor(passes, resumeFullstack);
-    // A new round starts a new progress file (one going on from a step keeps its earlier results and,
-    // below, its log), cleared under the lock in one step with a second custody check that must read
-    // as the first did and only reads, so a unit that started again since refuses (round.mjs,
-    // clearAfterCustody).
+    if (!resumeFullstack) {
+      console.log("uploading the working tree");
+      const stage = `/bench.fullstack-stage-${randomUUID()}`;
+      const results = join(here, "results");
+      mkdirSync(results, { recursive: true });
+      // The upload excludes results, so neither this archive nor another launch's enters it.
+      localStage = mkdtempSync(join(results, ".upload-"));
+      process.once("exit", discardUpload);
+      const tarball = join(localStage, "src.tgz");
+      try {
+        // Not the droplet's own source archive, stamp or results, nor a round's progress or log.
+        run("tar", ["-czf", tarball, "--exclude=target", "--exclude=node_modules", "--exclude=./src.tgz", "--exclude=./bench/fullstack/results", "--exclude=./bench/fullstack/diagnostics", "--exclude=./bench/live/results", "--exclude=./bench/browser/results", "--exclude=./bench/browser/out", ...roundOutputTarArgs, "--exclude=./bench/fullstack/.build-source", "--exclude=./.git", "-C", repo, "."], { timeout: 5 * minute });
+        const listed = run("tar", ["-tzf", tarball], { quiet: true, timeout: 5 * minute }).stdout.split("\n").filter(hostOnlyFile);
+        if (listed.length) throw new Error(`the upload holds ${listed.map((m) => m.trim()).join(", ")}, which only a droplet's round writes: remove it from the working tree, or exclude it`);
+        uploadStage = stage;
+        await custodyStep(() => retry(3, () => remote(`${owns}\nmkdir -p -m 700 -- ${quote(stage)}`, 2, { quiet: true }), lockLost));
+        await retry(3, () => scp(tarball, `root@${host}:${stage}/src.tgz`));
+      } finally { discardUpload(); }
+    }
     if (from) {
       resumeSetup = "clearing";
       mayDestroy = false;
     }
-    await custodyStep(() => retry(3, () => remote(clearAfterCustody({ lock, token, custody: relaunchCustody(unitName, progressFile, { observe: true }), expected: String(custody.stdout ?? ""), clear: `${from ? "mkdir -p /bench" : "rm -rf /bench && mkdir -p /bench"} && rm -f ${suiteDir}/results-${round}.progress` }), 2, { quiet: true }), lockLost));
-    if (tarball) {
-      await retry(3, () => scp(tarball, `root@${host}:/bench/src.tgz`));
-      discardUpload();
-    }
+    // Check the unit and progress again while excluding direct builds. Install a complete tree
+    // and its source stamp together, or keep the retained source and clear just this journal.
+    // renameSync refuses cross-device moves rather than copying a partial tree into /bench.
+    const swap = `import { renameSync } from "node:fs";
+const [checkout, staged, previous] = process.argv.slice(1);
+let moved = true;
+try { renameSync(checkout, previous); }
+catch (e) { if (e.code !== "ENOENT") throw e; moved = false; }
+try { renameSync(staged, checkout); }
+catch (e) { if (moved) renameSync(previous, checkout); throw e; }`;
+    const noDirectBuild = noPendingDirectBuild("/bench/bench/fullstack/results");
+    const archive = quote(`${uploadStage}/src.tgz`);
+    const checkStamp = `test "$(cat -- ${buildStamp})" = ${sourceHash}`;
+    const prepare = resumeFullstack ? undefined : [
+      `tree=$(mktemp -d ${quote(`${uploadStage}/tree-XXXXXXXXXX`)})`,
+      ...(suite === "fullstack" ? [`build_source=$(sha256sum -- ${archive})`] : []),
+      `tar -xzf ${archive} -C "$tree"`,
+      ...(suite === "fullstack" ? ['printf "%s\\n" "${build_source%% *}" > "$tree/bench/fullstack/.build-source"'] : []),
+      `ln -- ${archive} "$tree/src.tgz"`,
+    ].join(" && ");
+    // A fresh upload with --from must still preserve an existing log for the resume fence.
+    // Copy it only after the final custody check and before replacing the checkout.
+    const preserveLog = from ? `[ ! -L ${quote(log)} ] && { [ ! -e ${quote(log)} ] || { [ -f ${quote(log)} ] && cp -- ${quote(log)} "$tree/${log.slice("/bench/".length)}"; }; } && ` : "";
+    const clear = resumeFullstack ? `${checkStamp} && rm -f ${suiteDir}/results-${round}.progress` :
+      `${preserveLog}node --input-type=module -e ${quote(swap)} -- /bench "$tree" ${quote(`${uploadStage}/previous`)}`;
+    const checkedClear = clearAfterCustody({ lock, token, custody: relaunchCustody(unitName, progressFile, { observe: true }), expected: String(custody.stdout ?? ""), prepare, clear });
+    const install = uploadStage ? `(${checkedClear}) && rm -rf -- ${quote(uploadStage)}` : checkedClear;
+    await custodyStep(() => retry(3, () => remote(withBuildCustody("/bench", `${noDirectBuild}\n${install}`), uploadStage ? 15 : 2, { quiet: true }), lockLost));
+    uploadStage = "";
 
     console.log("building the images");
     const fullstackImages = (/** @type {string[]} */ names) => names.filter((app) => app !== "corten").map((app) => `docker ${buildArgs(app, tier).join(" ")}`);
@@ -691,20 +717,14 @@ const launch = async () => {
     // failure before it (a docker build that failed) as success, and the round would start.
     await custodyStep(() => retry(2, () => remote(owns + "\n" + (suite === "live"
       ? [
-        "cd /bench && tar -xzf src.tgz",
+        "cd /bench",
         "docker build -q -f bench/live/apps/corten/Dockerfile -t cb-live-corten .",
         ...fullstackImages(Object.keys(live)),
         "(docker network create rustbench >/dev/null 2>&1 || true)",
       ].join(" && ")
       : [
         "cd /bench",
-        // Never unpack over the extracted tree on a full-stack resume. An altered archive
-        // could leave files behind even if the build-row check subsequently refused it.
-        ...(resumeFullstack ? [`test "$(cat -- ${buildStamp})" = ${sourceHash}`] : [
-          ...(suite === "fullstack" ? ['build_source=$(sha256sum -- src.tgz)'] : []),
-          "tar -xzf src.tgz",
-          ...(suite === "fullstack" ? ['printf "%s\\n" "${build_source%% *}" > bench/fullstack/.build-source'] : []),
-        ]),
+        ...(resumeFullstack ? [checkStamp] : []),
         "npm ci --silent && npx playwright install --with-deps chromium >/dev/null",
         ...(suite === "browser" ? ["(cd bench/browser && npm ci --silent)"] : []),
         "docker build -q -f examples/card-market/Dockerfile -t cb-corten .",
@@ -719,7 +739,7 @@ const launch = async () => {
     const command = {
       live: `node run.mjs ${round}; node summarize.mjs ${round}; echo all done`,
       // The browser step alone, not the builds after it (browserSuite in round.mjs says why).
-      browser: `. "$HOME/.cargo/env"; node run-all.mjs ${round} 10 ${browserSuite.from} ${browserSuite.until}; cd /bench/bench/browser && node run-all.mjs ${round}`,
+      browser: standaloneBrowserCommand("/bench", round),
       fullstack: `exec node run-all.mjs ${round} 10 ${from ?? steps[0]} --unattended`,
       // Each app's phases run against a freshly started app; the step needs no load generator.
       harden: `node harden.mjs ${only ? only.join(",") : "all"} ${round} && echo all done`,
@@ -772,6 +792,7 @@ const launch = async () => {
     }
     started = true;
   } catch (e) {
+    if (uploadStage) console.log(`source staging may remain on the droplet at ${uploadStage}; retain it until the installed checkout is confirmed`);
     // A step that failed has ended there (a remote step's limit there is shorter than its limit
     // here), and release runs under the same flock as remote steps, after any still running. A
     // An unacknowledged start or incomplete resume setup keeps the launch reservation. A custody step
@@ -783,14 +804,20 @@ const launch = async () => {
     if (startUnknown) console.log(`the start of ${unitName} on the droplet at ${host} was not acknowledged, so whether round ${round} is running is not known and the launch lock ${lock} is left there, as is the droplet (below). Check read-only with ssh root@${host} systemctl status ${unitName} and ssh root@${host} systemctl list-jobs, and do not run --collect until the unit is running, or no start job for it is queued and it is inactive or failed: --collect waits for the unit to read inactive or failed with no job queued for it, but a start still waiting its turn at the droplet's flock, not yet queued and can read as a stopped round. Once no droplet.mjs is launching there and no standalone benchmark unit is running or queued, remove the lock with ssh root@${host} rm ${lock}`);
     else if (!started && !resumeSetup) {
       if (dropletId && !keep && !custodyRefused) {
-        // The launch has not sent a start. Keep its original token through the same ended-unit,
-        // peer-unit and ownership checks used by collection, including immediately before DELETE.
-        collectionToken = token;
-        watchedEnd = readEnded();
-        mayDestroy = watchedEnd !== null;
+        // Keep the reservation across the handoff. Only the collection token excludes new direct
+        // builds between the final remote check and DELETE. A lost reply authorizes neither.
+        const next = `${COLLECTION_OWNER_PREFIX}${randomUUID()}`;
+        const changed = remote(handoffToCollection(lock, token, next), 2, { quiet: true, allowFail: true });
+        if (changed.status === 0) {
+          collectionToken = next;
+          watchedEnd = readEnded();
+          mayDestroy = watchedEnd !== null;
+        }
         if (!mayDestroy) {
           custodyRefused = true;
-          custodyUnconfirmed = "could not confirm the ended unit and original reservation for failed-launch cleanup";
+          custodyUnconfirmed = changed.status === 0
+            ? "could not confirm the ended unit and collection reservation for failed-launch cleanup"
+            : "could not confirm the handoff to collection for failed-launch cleanup; the reservation is retained";
         }
       } else await releaseLock(token);
     }

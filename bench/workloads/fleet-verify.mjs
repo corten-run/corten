@@ -1,21 +1,21 @@
 // Read-only fleet inventory. Receipts are diagnostics, never evidence authority.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { bootstrapWorkspaceScript, fleetCreateMode, retainedDownloadReplacement, roundName, selection, stagedFleet, validateFleet } from "./cloud-contract.mjs";
 import { knownGuardianSource } from "./cloud-control-runtime.mjs";
 import { campaignOutcome, controllerState, full, providerDiagnostic } from "./cloud-options.mjs";
-import { livePeerLease, requireOrphanedAuditMonitor, requirePreplanJournal, requireStoppedJsonAuditWait, requireUnfinishedJournal, retainedTerminalDownload, settledMonitor, streamRecoveryReady } from "./cloud-control-stream.mjs";
+import { livePeerLease, requireOrphanedAuditMonitor, requirePreplanJournal, requireStoppedJsonAuditWait, requireUnfinishedJournal, retainedTerminalDownload, sealedMonitor, settledMonitor, streamRecoveryReady } from "./cloud-control-stream.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
-import { digest, durable, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, resolveStateRoot, treeHash, verifyArchiveTree } from "./cloud-local.mjs";
+import { digest, durable, durableNew, evidenceFileIdentity, fileHash, finishLinkedPublication, physical, pinEvidenceTree, publicationStage, regular, resolveStateRoot, treeHash, verifyArchiveTree } from "./cloud-local.mjs";
 import { inspectCampaign } from "./cloud-validation.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { absentLaunchLocks, createContradiction, createErroredCustody, failedSetupRetirementFile, readRetainedInvalidLocks, retainedInvalidOwner, verifyCreateErrored, verifyFailedNativeRetirement, verifyFailedSetupRetirement,
-  exitOneReadLocks, exitOneTerminalSha256, failedExitOneCandidate, failedExitOneScope, handoffLocks, verifyFailedExitOneRetirement, verifyGroupedPreplanSourceArchive, verifyHistoricalFailedNativeRetirement,
-  verifyPreplanCollection, verifySettledNativeRetirement, verifyUnusedEvidence } from "./cloud-retirement.mjs";
+  exitOneReadLocks, exitOneTerminalSha256, failedExitOneCandidate, failedExitOneScope, handoffLocks, verifyExternalTerminalFailure, verifyFailedExitOneRetirement, verifyGroupedPreplanSourceArchive, verifyHistoricalFailedNativeRetirement,
+  verifyPreplanCollection, verifySealedRetirementJournal, verifySettledNativeRetirement, verifyUnusedEvidence } from "./cloud-retirement.mjs";
 
 export const outside = (root, path) => { const r = relative(root, path); return isAbsolute(r) || r === ".." || r.startsWith(`..${sep}`); };
 export function fleetRoot(path, repo) {
@@ -883,6 +883,115 @@ export async function collectedPreplanFailureBinding(fleet, { processStart } = {
   return binding;
 }
 
+function terminalFailureSnapshot(fleet, issuance) {
+  const { root, path, manifestSha256, manifest: { round, provider, single } } = fleet;
+  assert.ok(single?.group === "json-api" && !single.offlineHandoff, "external terminal failure requires a monitored independent JSON API attempt");
+  const { group, local, state, stateSha256 } = readGroup(fleet, single.group);
+  handoffLocks(local, false, !issuance);
+  assert.ok(state?.id && state.ip && state.status === "running" && state.control?.monitor?.phase === "closed"
+    && state.launchHostKeySha256 && state.fullGroupQualified === false
+    && state.archiveSha256 && state.evidence && state.evidenceSha256
+    && isDeepStrictEqual(state.extractionAttempts, [state.evidence])
+    && ["validation", "evidenceOutcome", "exitCode", "collectedAt", "retirement", "pendingRetirement", "deletionIntentAt",
+      "destroyedAt", "createPending", "createErrored", "createContradicted"].every((key) => state[key] === undefined),
+  "external terminal failure requires one uncollected archive and no settlement");
+  assert.ok(!present(join(root, "receipts", createQuarantineFile)) && !present(join(root, "receipts", quarantineWitnessFile)),
+    "external terminal failure has competing create custody");
+  assert.equal(fileHash(path, 1024 * 1024), manifestSha256);
+  assert.equal(fileHash(join(local, "known_hosts"), 1024 * 1024), state.launchHostKeySha256, "external terminal launch key differs");
+  const monitorFiles = ["monitor-registration.json", "monitor-terminal.json", "monitor-local-closed.json"];
+  const monitorSha256 = () => monitorFiles.map((name) => fileHash(join(local, name), 1024 * 1024));
+  const monitor = monitorSha256(), { registration, terminal } = sealedMonitor(local, state);
+  assert.ok(registration.host.hostname === state.name && new RegExp(`^${round}-[a-f0-9]{16}$`).test(terminal.campaign),
+    "external terminal failure has a different host or campaign");
+  assert.deepEqual(monitorSha256(), monitor, "external terminal monitor changed during read");
+  const launch = readLaunchIntent(fleet).sha256, archive = join(local, "results.tgz");
+  const expected = join(local, "results.tgz.expected.sha256"), hashRecord = Buffer.from(`${state.archiveSha256}  results.tgz\n`);
+  const observed = lockEvidence(expected, hashRecord.length);
+  assert.ok(observed.bytes.equals(hashRecord), "external terminal original archive hash differs");
+  const journal = join(local, "monitor-journal.jsonl"), journalIdentity = evidenceFileIdentity(journal);
+  verifySealedRetirementJournal(journal, state, terminal);
+  assert.equal(evidenceFileIdentity(journal), journalIdentity, "external terminal monitor journal changed");
+  const binding = { round, group, accountId: provider.accountId, id: state.id, manifestSha256, stateSha256, launch,
+    nameSha256: digest(state.name), tagSha256: digest(state.tag), monitor, journalIdentity,
+    remoteHashSha256: observed.sha256, archiveIdentity: evidenceFileIdentity(archive) };
+  assert.equal(readGroup(fleet, group).stateSha256, stateSha256, "external terminal reservation changed during read");
+  handoffLocks(local, false, !issuance);
+  return { binding, state, local };
+}
+
+async function verifyTerminalFailureBinding(fleet, allowPublicationRecovery = false) {
+  const { binding, state, local } = terminalFailureSnapshot(fleet, true);
+  const receipt = join(fleet.root, "receipts", externalFailedHostFile);
+  const stage = publicationStage(receipt);
+  const recover = allowPublicationRecovery && present(receipt) && present(stage);
+  let checkAudit;
+  const unchanged = () => {
+    if (recover) assert.ok(present(receipt) && present(stage), "interrupted external terminal publication changed");
+    else assert.ok(!present(receipt), "external terminal failure already has a receipt");
+    assert.deepEqual(terminalFailureSnapshot(fleet, true).binding, binding, "external terminal failure custody changed");
+    checkAudit?.();
+  };
+  unchanged();
+  checkAudit = await verifyExternalTerminalFailure(local, state);
+  unchanged();
+  return { binding, receipt, unchanged, recover };
+}
+
+// Both operator-facing receipt entry points can encounter raw JSON exceptions,
+// assertion diffs and nested filesystem errors. Only expose fixed stage text.
+const terminalFailureMessages = new Set([
+  "external terminal failure requires a monitored independent JSON API attempt",
+  "external terminal failure requires one uncollected archive and no settlement",
+  "external terminal failure has competing create custody",
+  "external terminal original archive hash differs",
+  "original failed extraction changed",
+  "saved stream seal differs",
+  "external terminal failure campaign recipe differs",
+  "external terminal failure collection manifest differs",
+  "external terminal failure registration differs",
+  "external terminal failure drain predates seal",
+  "external terminal campaign journal differs",
+  "external terminal failure requires a recorded unsuccessful command and sealed failed outcome",
+  "external terminal timing requires an accepted audit and reserved output",
+  "external terminal audit delivery differs",
+  "external terminal monitor audit differs",
+  "external terminal timing phase seal differs",
+  "external terminal command lifetime differs",
+  "external terminal preparation differs",
+  "external terminal failure already has a receipt",
+  "external terminal failure custody changed",
+  "external failure operator proof required",
+  "interrupted publication digest differs",
+  "interrupted external terminal publication changed",
+]);
+function terminalFailureRefusal(error) {
+  const message = typeof error?.message === "string" ? error.message.split("\n", 1)[0] : "";
+  return new Error(terminalFailureMessages.has(message) ? message : "external terminal failure evidence unreadable or differs");
+}
+
+export async function terminalFailureBinding(fleet) {
+  try { return (await verifyTerminalFailureBinding(fleet)).binding; }
+  catch (error) { throw terminalFailureRefusal(error); }
+}
+
+// The operator reviews the stopped owner and authenticated absence independently.
+// Publish only after the controller verifies the actual failed archive under custody.
+export async function publishTerminalFailureReceipt(fleet, operatorProofSha256) {
+  try {
+    full(operatorProofSha256, /[a-f0-9]{64}/, "external failure operator proof required");
+    const { binding, receipt, unchanged, recover } = await verifyTerminalFailureBinding(fleet, true);
+    if (!present(dirname(receipt))) mkdirSync(dirname(receipt), { mode: 0o700 });
+    const bytes = `${JSON.stringify({ schema: "benchmark-external-failed-host/v5", binding, operatorProofSha256 }, null, 2)}\n`;
+    const sha256 = digest(bytes);
+    if (recover) {
+      finishLinkedPublication(receipt, sha256, 8192, unchanged);
+      assert.equal(fileHash(receipt, 8192), sha256, "interrupted external terminal publication changed");
+    } else durableNew(receipt, bytes, unchanged);
+    return sha256;
+  } catch (error) { throw terminalFailureRefusal(error); }
+}
+
 function requireAuditWaitCollectionQuery(state) {
   const { ledger, sealed } = state.control;
   const prefix = ledger.slice(0, -1), seal = prefix.at(-1), last = ledger.at(-1);
@@ -1142,11 +1251,13 @@ export function readExternalFailedHost(fleet, { processStart } = {}) {
   const orphaned = record?.schema === "benchmark-external-failed-host/v2";
   const stoppedAuditWait = record?.schema === "benchmark-external-failed-host/v3";
   const collectedPreplan = record?.schema === "benchmark-external-failed-host/v4";
-  const schema = collectedPreplan ? "benchmark-external-failed-host/v4" : stoppedAuditWait ? "benchmark-external-failed-host/v3"
+  const terminalFailure = record?.schema === "benchmark-external-failed-host/v5";
+  const schema = terminalFailure ? "benchmark-external-failed-host/v5" : collectedPreplan ? "benchmark-external-failed-host/v4" : stoppedAuditWait ? "benchmark-external-failed-host/v3"
     : orphaned ? "benchmark-external-failed-host/v2" : "benchmark-external-failed-host/v1";
   assert.ok(record?.schema === schema, "external failure schema differs");
-  const { binding, preUpload } = externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan },
-    { processStart: processStart ?? windowsProcessStart, receipt }, processStart);
+  const { binding, preUpload } = terminalFailure ? terminalFailureSnapshot(fleet, false)
+    : externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan },
+      { processStart: processStart ?? windowsProcessStart, receipt }, processStart);
   const operatorProofSha256 = record?.operatorProofSha256;
   assert.ok(typeof operatorProofSha256 === "string" && /^[a-f0-9]{64}$/.test(operatorProofSha256), "external failure operator proof required");
   const archiveSha256 = record.archiveSha256;
@@ -1157,7 +1268,8 @@ export function readExternalFailedHost(fleet, { processStart } = {}) {
   const { round, group, accountId, id, manifestSha256, stateSha256, launch, nameSha256, tagSha256 } = binding;
   return { round, group, accountId, id, manifestSha256, stateSha256, launch, nameSha256, tagSha256,
     root: fleet.root, externalFailureSha256: digest(bytes), ...(stoppedAuditWait ? { stoppedAuditWait: true } : {}),
-    ...(collectedPreplan ? { collectedPreplan: true } : {}), ...(preUpload ? { preUpload: true } : {}) };
+    ...(collectedPreplan ? { collectedPreplan: true } : {}), ...(preUpload ? { preUpload: true } : {}),
+    ...(terminalFailure ? { terminalFailure: true } : {}) };
 }
 
 export function recheckExternalFailedHost(root, row, successor) {

@@ -1,13 +1,13 @@
 module itempage
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/a-h/templ v0.3.1118
 	github.com/bojanz/currency v1.5.1
 	github.com/gin-gonic/gin v1.12.0
 	github.com/nicksnyder/go-i18n/v2 v2.7.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/text v0.44.0
 )
 

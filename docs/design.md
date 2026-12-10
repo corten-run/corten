@@ -1432,9 +1432,10 @@ rules something out.
    took 11 that the probe's CPU time did not show (their rounds overlap), and kept more memory, so
    the limit stops at 512 KiB; a page of 984,641 bytes took 20 at both.
 
-   Not weighed: keeping the encoder's buffers between responses in `compress.rs` and leaving the
-   allocator's limit alone, which would reach an app on its own image and keep no other buffer; it
-   was not built or measured.
+   Not weighed when the setting was chosen: keeping the encoder's buffers between responses in
+   `compress.rs` and leaving the allocator's limit alone, which would reach an app on its own image
+   and keep no other buffer; it was not built or measured for the pages above. It has since been
+   built for small bodies only (below).
 
    The receipt is commit `a362507a3`, kept under the tag `evidence/thread-cache-1979-diagnostic`:
    the plans, the scripts as run and every result file. Its parent `5b38611b5`, under
@@ -1445,6 +1446,13 @@ rules something out.
    parent `5fcf9d73b`, under `evidence/thread-cache-1979-second`, is that receipt before the
    trial's logs were added. The third run's is commit `e3cdc9658`, under
    `evidence/thread-cache-1979-third`: its plan, its script, both hosts' logs and the readings.
+
+   Revisited for small Brotli responses: `compress.rs` now keeps its own scratch for whole bodies
+   up to 16 KiB at quality 1. On `a59d0b1656` it retained 180,727 requested heap bytes on one
+   thread after encoding lengths from 1,024 through 16,384 bytes, and none after that thread
+   exited (Rust allocation counter, not RSS). Keep the image setting: the 32,501-, 202,041- and
+   495,521-byte pages on which the larger cache saved cycles above still take the original path.
+   The short-body measurement does not establish the image's RSS after a mixed workload.
 
    Stands on: measured (memory after eight floods, three runs each, seven allocator settings; page
    faults a request, repeatable to 0.1 in every round; idle CPU, three rounds; instructions a
@@ -1474,8 +1482,8 @@ rules something out.
    readers, on eight CPUs); a run that can tell 1% on an uncompressed page shows it taking more
    cycles a request with this limit than with 64 KiB (the second declared run, which read 64 KiB
    against itself within 0.43%, had a bound of 0.20% more; the first's was 1.98% more, by a
-   protocol that read 64 KiB as 1.56% apart from itself); the encoder's buffers are kept in
-   `compress.rs`, which would leave this limit without its reason; a run under load on a quiet Linux
+   protocol that read 64 KiB as 1.56% apart from itself); `compress.rs` starts keeping the
+   encoder's buffers for the longer pages that benefit from this limit; a run under load on a quiet Linux
    host shows the image's settings taking more cycles a request than glibc's allocator (glibc was
    not in the cycles runs; the probe's CPU ticks had the two within their rounds for brotli pages
    from 20 KB with this limit); brotli pages past 200 KB are common enough to want 1 MiB; the brotli
@@ -1495,7 +1503,8 @@ rules something out.
    `src/tcache.c` and the size classes in jemalloc's manual as they read that day; 2026-11-23,
    the second declared run, card-market's image of `faba240cd` on three DigitalOcean c-16s (two
    with a Xeon Platinum 8280, one with an 8358), with that kernel, Docker, perf and `wrk`, and
-   the third on the two with an 8280, the same image.
+   the third on the two with an 8280, the same image; 2026-12-09, the small-body scratch bound
+   and the unchanged path for larger bodies on `a59d0b1656` with `brotli` 9.1.3 and 9.1.5.
 
 24. <a id="choice-openapi"></a>**An API's routes are described as an OpenAPI 3.1 document, with one extension for what it
    cannot say.** OpenAPI is the standard other services, gateways and client generators read, and
@@ -1768,9 +1777,10 @@ rules something out.
        plain-text body is `Failure::Rejected { status: 501 }` for a browser and JSON for an API's
        client, as a handler's plain-text `501` is; and an empty body whose size is not known (a
        middleware that wraps or streams it) is sent as a bare `501` with no error page, as the
-       router's `404` and `405` are then. `CONNECT` is a `501` only in origin form (`CONNECT /items/7`); the
-       authority form a client sends (`CONNECT host:443`) names no path. Its admission and opt-in
-       endpoint are described in [Choice 78](#choice-own-http1).
+       router's `404` and `405` are then. An origin-form `CONNECT` that reaches this router
+       rule is from a request constructed in process or rewritten by the app. On the wire it
+       is a `400` at admission. The authority form (`CONNECT host:443`) names no path; its
+       opt-in endpoint is described in [Choice 78](#choice-own-http1).
        The methods some route has are gathered when the router is built, with `GET`, `HEAD` and
        `OPTIONS` always among them (`OPTIONS` because its caller asks what a resource allows,
        which the `405`'s `Allow` tells it, where a `501` would tell it nothing), and every method
@@ -2783,6 +2793,14 @@ rules something out.
     `Cache-Control` that says `no-store` or `immutable`) and asserts that its answers are
     then the ones the search gives, and not what leaving the search out would give. The
     second of the pass's own two tests compares the tags through the router too.
+    Buffered compression uses the same one-pass proof when the answer did not go through page
+    tagging, which may replace it. Each scope checks its default lines for `no-transform`,
+    `Content-Encoding` and `Content-Range` at startup (`compress::BesideCoding`). If the answer
+    brought no line but its type, these fields can only have come from those defaults. CORS adds
+    neither a coding blocker nor a type. Compression still checks the final type and status,
+    leaves relays and streams on their own paths, and writes `Vary` on the same responses and in
+    the same place, including eligible responses too small to encode. A response with other
+    headers or one passed to page tagging still gets the ordinary final header checks.
     `unstaged` is no stage at all, which
     listings-feed's sequence route uses; its lane chooses nothing, only the checks no route goes
     without, the same for every unstaged route ([Choice 25](#choice-axum-router), step 2).
@@ -3326,7 +3344,14 @@ rules something out.
     fell from 16,142 to 14,530 on `get-own` and from 18,206 to 16,590 on `post-own`. Each
     gained one allocation: a buffered answer carries the policy beside its bytes. On the
     HttpArena fixture's kept GET connection this cost 56 more requested bytes per answer;
-    the kit's idle live bytes did not rise); value
+    the kit's idle live bytes did not rise);
+    measured (buffered compression reusing scope defaults, `bench/request-cost`,
+    `65cfed591f` against `d000391f0d`, callgrind, median of three counts. Staged `get` went from
+    15,942 to 15,609 instructions a request, 333 fewer; `post`, `post-absolute` and `json` also
+    saved 333, `text` 334, `get-browser` 342, `text-browser` 34, `page` 24 and `page-browser` 16.
+    `unstaged` and `pipeline` were unchanged. Allocations and idle live memory did not rise, and
+    all 79 slots answered byte for byte with `Date` and `ETag` masked. See the full table in
+    [#3037 Reuse scope defaults in buffered compression](https://github.com/corten-run/corten/pull/3037#issuecomment-7572764510)); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
@@ -3397,11 +3422,16 @@ rules something out.
     `a_scope_s_layout` fails on. Revisit deferring a private API answer's lines if the ordinary
     router and native writer disagree on their order or bytes, a later stage needs to read a
     deferred field, or the saved work no longer justifies the extra allocation.
+    Reopen the buffered compression shortcut if any step between `Applied::ready` and
+    `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
     Last checked: 2026-12-09, deferred policy at `c9f167d73f` against the ordered scope lines
-    at `a756eddc09` (the request-cost probe, HttpArena request shapes and wire comparison), and
-    the scope layout with ordered lines at `a756eddc09`, all features and no default features;
-    2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
+    at `a756eddc09` (the request-cost probe, HttpArena request shapes and wire comparison);
+    2026-12-09, buffered compression using scope defaults: the Request Cost counts
+    at `65cfed591f` against `d000391f0d`, and the test that compares the scope's proof with the
+    final header checks, including both orders of repeated `Cache-Control` lines;
+    2026-12-09, the scope layout with ordered lines at `a756eddc09`, all features
+    and no default features; 2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
     `e87ad02da`, instructions and allocations a request and idle memory by
     `bench/request-cost` (valgrind 3.24.0, rustc 1.100.0; no cycles), a scope's size and
     its fields' offsets on both, and the crate's tests against eleven ways of breaking it. Ten
@@ -10860,8 +10890,8 @@ rules something out.
     ([#2280 Release Corten 0.3.1 with the compatible submit-key privacy fix](https://github.com/corten-run/corten/pull/2280)),
     two tags and not every one; the
     trend is made, weekly and before a release, before counted costs add up past what a
-    release can carry. Two runs are kept, one reading both workloads and one only `unstaged`,
-    which does not establish that coverage; its threshold, `main` at least +2% over the
+    release can carry. Three runs are kept, the first and third reading both workloads and the
+    second only `unstaged`, which does not establish that coverage; its threshold, `main` at least +2% over the
     release on a workload by the lower bound of its cycles, which the maintainer settled on
     2026-11-27, is the rise worth an issue, and a smaller one is not, which no run shows:
     the first run's A/A bounds, +0.31% to +0.62%, are what it resolved and not what rise a
@@ -10923,11 +10953,12 @@ rules something out.
     requests, read from four hosted jobs' logs and, for one reading of 4,096 and the one of
     12,288, given by two descriptions of another host and not read from a log; the
     default band and the estimate of a reading across placements, which are
-    [design Choice 72](#choice-placement-runs)'s; and the two trend runs, kept under
-    `evidence/trend-2026-11-26` and `evidence/trend-2026-12-03`. Both workloads and their A/As
-    resolved in the first. In the second, only `unstaged` was read, from -1.67% to -0.78%
-    at K = 26 with its A/A resolved. This does not show what the second run would have read
-    on `plain`); measured
+    [design Choice 72](#choice-placement-runs)'s; and three trend runs. The first two are kept
+    under `evidence/trend-2026-11-26` and `evidence/trend-2026-12-03`. Both workloads and their
+    A/As resolved in the first. In the second, only `unstaged` was read, from -1.67% to -0.78%
+    at K = 26 with its A/A resolved. This does not show what the second run would have read on
+    `plain`. The 2026-12-10 row reads `940e4df7f` against `v0.3.2`: `plain` -7.78% to -6.97%
+    at K = 62 and `unstaged` -8.74% to -8.12% at K = 37, both with their A/As resolved); measured
     ([#2431 Count a protocol switch and a close, one connection a request, in the request-cost kit](https://github.com/corten-run/corten/pull/2431):
     two earlier local runs of the four turnover rows of the hosted plan, three instruction windows a row
     on each side and one checksum per run. On `fa9146420`, the two sides' medians differed by
@@ -11056,7 +11087,10 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-08, the request-cost kit's native-only mode at `211d98fd0` keeps every reading slot
+    Last checked: 2026-12-10, the third trend row at `940e4df7f` against `v0.3.2`, checked
+    against its two gated reports. No workload was unread or past the threshold, and the table
+    has three weekly rows, so the trend conditions above did not reopen the decision;
+    2026-12-08, the request-cost kit's native-only mode at `211d98fd0` keeps every reading slot
     and uses a native wire oracle on both probes. 2026-12-06, the preceding entry-only parked-FIN fixture at `ecff0ec522`:
     one [hosted Request Cost job](https://github.com/corten-run/corten/actions/runs/47608763914/job/145953360332)
     reused identical binaries and reported 10 to 22 instructions of spread in the four refusal
@@ -11865,7 +11899,10 @@ rules something out.
     runs after the usual checks and app middleware, not through a path or prefix's policy. It
     always uses document mode, even when middleware rewrites the method. The app authorizes
     the caller and exact destination itself. Without an opt-in, a well-formed authority-form
-    request gets `501`; incorrect syntax or nonempty framing is refused before the handler.
+    request gets `501`. On the wire, a CONNECT target must be a host and port alone
+    (RFC 9110 9.3.6 and RFC 9112 3.2.3). A path, absolute URL or `*` gets `400` at
+    the host and target check, before a route handler runs. Incorrect syntax or nonempty
+    framing never reaches the tunnel handler.
     Only the admitted request's final `2xx` hands over the socket, without HTTP content or
     framing headers. Corten proves the boundary and flushes before handing over the buffered
     suffix and watched socket. The test reference holds hyper's upgrade until success. A `101`
@@ -11893,8 +11930,8 @@ rules something out.
     The list covers a head refusal at a read/limit boundary; stricter body and head framing
     (trailer line ends, simultaneous length and transfer coding, and chunk size lines); capped empty
     lines and overlong methods; hyper's cut refusal behind an unused upgrade or refused tunnel;
-    complete answers behind a half-close (the ninth class); and
-    narrowly proved answers after hyper closed. These are scoped departures under RFC 9110 and
+    complete answers behind a half-close (the ninth class); narrowly proved answers after
+    hyper closed; and removal of a misleading HTTP/1.0 `keep-alive` token. These are scoped departures under RFC 9110 and
     RFC 9112, not permission to accept a different request. Where a class uses captured input,
     it checks the bytes accepted by that transport's pipe, not what the server had already parsed
     or what only the other pipe took. The delayed 400 instead checks the planned stream. The
@@ -11902,8 +11939,36 @@ rules something out.
     replay; that is not a capture of what the original pipe accepted. The class predicates, exact
     replay requirements and feature-specific pins belong to the judge.
 
+    The HTTP/1.0 token difference is listed only on the final answer to a whole request that
+    both pipes accepted, or to a final fixed-length upload cut after its complete head. Both
+    connections must close before the probe, for a reason independent of the token: the request
+    does not permit persistence, the response says close, the body ends at EOF without a
+    length, or both test clients sent FIN after the pipes accepted all their planned bytes.
+    When the difference depends on FIN, the same writes without FIN must keep Corten's
+    connection open and retain the token, or leave the final cut upload waiting for its body.
+    This counterfactual rules out a late client shutdown being credited for an earlier close.
+    The FIN case cannot excuse leaving another buffered request unanswered. The judge refuses
+    opaque request Connection fields rather than treating their bytes as parsed request tokens.
+    The judge requires each answered request to have no transfer coding and at most one
+    decimal Content-Length, and accepts only removal of the
+    exact `keep-alive` tokens with their separators or empty field in a canonically spaced list.
+    The joined line cannot prove the boundaries of the app's original fields. Direct tests
+    check that untouched fields keep their spacing and that an opaque member cannot hide a
+    separate ASCII token. An opaque response field can veto reuse but cannot grant it.
+    A status, body, other header or closure difference remains unlisted.
+    The [earlier branch record](https://github.com/corten-run/corten/commit/5660c66f22256bf82dbececa3f876fb27dfd8763)
+    counted 248 of these differences in each 257,818-stream Linux release run, with no failures.
+    Those totals are evidence for that tree, not for the later response-header joining changes.
+    With the known-EOF rule, local Linux debug runs of the same seed and stream count, with
+    and without `compress`, each counted 253 such differences and no failures. The five
+    additional cases all end with a cut fixed-length upload. These are wire checks, not cost
+    measurements or substitutes for the hosted release builds.
+
     The [hosted checks](../CONTRIBUTING.md#checks) run the long gate at seed 20261124 for both
-    feature sets and at nine more seeds of 30,000 streams. A verdict applies to the exact
+    feature sets and at nine more seeds of 30,000 streams. The closing HTTP/1.0 class is
+    independently bounded to fewer than one generated stream in 200. Fixed cases still must
+    match the exact verdict and count pins; their deliberately concentrated coverage is not
+    a rate sample. A verdict applies to the exact
     tested tree, not to an untested merge or each constituent change. Follow the CONTRIBUTING
     rule for verified reuse. The audited Request Cost tooling scope requires both long gate
     steps and the release suite green on the exact base push; candidate Rust checks and Request
@@ -12029,7 +12094,12 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-08, `4c7edd3280`: source inspection of the native-only serving path,
+    Last checked: 2026-12-09, `468ae42586351e24a2502bf42b3f7510053813e6`: the
+    [hosted release check](https://github.com/corten-run/corten/actions/runs/48308596493/job/148319427749)
+    ran the CONNECT admission tests and both canonical HTTP/1.1 comparisons. Each feature set
+    compared 257,818 streams, with no unclassified differences. One formerly listed difference
+    now agrees with the oracle. This checks admission and comparison, not the cost of the new
+    refusal. 2026-12-08, `4c7edd3280`: source inspection of the native-only serving path,
     retained test-only hyper oracle and response encoder, with the release waiver linked above;
     2026-12-08, the deferred `get` gate on `fc9f13cc68` read as above;
     2026-11-27, [request framing against RFC 9112](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L15406-L15412)

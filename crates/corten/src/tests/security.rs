@@ -340,9 +340,8 @@ async fn http_does_not_allow(own: bool) {
         (b"CONNECT 127.0.0.1:8080 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 501, "Not implemented."),
         (b"CONNECT [::1]:65535 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, "Not implemented."),
         (b"CONNECT localhost:0 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, "Not implemented."),
-        // A `CONNECT` to a path is a request as any other: no route in the app takes the method,
-        // so it is the router's `501`.
-        (b"CONNECT /spec HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, ""),
+        // A wire CONNECT must name an authority even when its path would have matched a route.
+        (b"CONNECT /spec HTTP/1.1\r\nHost: localhost\r\n\r\n", 400, "Bad request."),
     ];
     let mut runs = 0;
     for (request, status, body) in answered {
@@ -2607,6 +2606,40 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_sent_as_one_each_line_
     }
     // The middleware ran for most answers, so most were compared with each line inserted.
     assert!(marked * 2 > compared && compared > 20_000, "{marked} of {compared} answers had the one more line");
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn buffered_coding_preserves_vary_with_or_without_scope_defaults() {
+    let app = lines_app(crate::security::Policy::default(), false).router();
+    let values = |sent: &LinesSent, name: &str| {
+        sent.1.iter().filter(|(key, _)| key == name).map(|(_, value)| value.clone()).collect::<Vec<_>>()
+    };
+    let coded = [("accept-encoding", "zstd")];
+    let small = lines_sent(&app, "GET", "/closed/text", &coded).await;
+    assert!(values(&small, "content-encoding").is_empty());
+    assert_eq!(values(&small, "vary"), [b"accept-encoding"]);
+    assert_eq!(small.2, b"ok");
+
+    let identity = lines_sent(&app, "GET", "/open/long", &[("origin", "https://partner.example")]).await;
+    let compressed = lines_sent(&app, "GET", "/open/long", &coded).await;
+    for sent in [&identity, &compressed] {
+        assert_eq!(values(sent, "vary"), [b"origin".as_slice(), b"accept-encoding"]);
+    }
+    assert!(values(&identity, "content-encoding").is_empty());
+    assert_eq!(values(&compressed, "content-encoding"), [b"zstd"]);
+    assert_eq!(identity.2, b"long ".repeat(400));
+    assert_eq!(zstd::bulk::decompress(&compressed.2, identity.2.len()).unwrap(), identity.2);
+
+    for kind in ["png", "empty-text", "relayed-bare", "no-transform", "ranged", "encoded"] {
+        let answer = lines_sent(&app, "GET", &format!("/closed/{kind}"), &coded).await;
+        assert!(values(&answer, "vary").is_empty(), "{kind}");
+        if kind == "encoded" {
+            assert_eq!(values(&answer, "content-encoding"), [b"gzip"]);
+        } else {
+            assert!(values(&answer, "content-encoding").is_empty(), "{kind}");
+        }
+    }
 }
 
 /// What [`crate::cache::tag`] makes of an answer: its status, its lines in the order they are

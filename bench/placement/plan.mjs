@@ -25,9 +25,10 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve as path } from "node:path";
 import { fileURLToPath } from "node:url";
+import { regularBytes } from "./answers.mjs";
 import { problems as maskProblems } from "./mask.mjs";
 import { balancedPads, coverage, pads, problems as padProblems } from "./pads.mjs";
-import { requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
+import { headerBytes, maskBytes, requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
 import { comparisons, lines, PARTS, schedule } from "./schedule.mjs";
 import { ord, upperRank } from "./stats.mjs";
 
@@ -188,7 +189,7 @@ export function inputs(probe, script, expect) {
   const files = [...(existsSync(probe) ? under(probe).map((f) => [`probe/${f}`, join(probe, f)]) : []), ["plan/request.lua", script], ...(expect ? [["plan/expect.txt", expect]] : [])].sort((a, b) => (a[0] < b[0] ? -1 : 1));
   const odd = files.find(([name]) => !/^[\x21-\x5b\x5d-\x7e]+$/.test(name));
   if (odd) throw new Error(`${odd[0]}: a file's name the list of inputs cannot hold (white space, a backslash or a character outside ASCII)`);
-  const text = files.map(([name, at]) => `${createHash("sha256").update(Buffer.isBuffer(at) ? at : readFileSync(at)).digest("hex")}  ${name}\n`).join("");
+  const text = files.map(([name, at]) => `${createHash("sha256").update(Buffer.isBuffer(at) ? at : regularBytes(at)).digest("hex")}  ${name}\n`).join("");
   return { sha256: createHash("sha256").update(text).digest("hex"), files: files.length, text };
 }
 /** The line that declares them. */
@@ -220,7 +221,7 @@ export function expectProblem(text) {
 
 const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
-function dryRun(env) {
+export function dryRun(env) {
   if (env.DRYRUN !== "1") return null;
   const n = (k, d) => (env[k] === undefined ? d : Number(env[k]));
   const dry = { K: n("DRY_K", 6), R: n("DRY_R", 2), seconds: n("DRY_TURN", 1) };
@@ -301,8 +302,8 @@ async function main(argv) {
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "plan.json"), bytes);
   writeFileSync(join(out, "schedule.txt"), lines(r.schedule));
-  writeFileSync(join(out, "headers.txt"), w.request.headers.map((h) => `${h}\n`).join(""));
-  writeFileSync(join(out, "mask.json"), JSON.stringify(w.mask) + "\n");
+  writeFileSync(join(out, "headers.txt"), headerBytes(w.request));
+  writeFileSync(join(out, "mask.json"), maskBytes(w.mask));
   writeFileSync(join(out, "request.lua"), src.script);
   if (src.expect) copyFileSync(src.expect, join(out, "expect.txt"));
   writeFileSync(join(out, "inputs.sha256"), list.text);

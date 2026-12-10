@@ -160,7 +160,7 @@ export function providerTransport({ repo, interrupted = () => false, launch = sp
     })();
     return closing;
   }
-  const run = async (args, timeout = 60000, allowFail = false, deleteProofExpiresAtMs) => {
+  const run = async (args, timeout = 60000, allowFail = false, deleteProofExpiresAtMs, _registration, beforeDispatch) => {
     if (closed || failed) throw uncertain();
     const creating = allowFail && args?.[0] === "compute" && args[1] === "droplet" && args[2] === "create";
     if (interrupted()) {
@@ -179,6 +179,7 @@ export function providerTransport({ repo, interrupted = () => false, launch = sp
         if (creating && !pending) return unsentCreate;
         throw uncertain();
       }
+      if (creating && beforeDispatch?.() === false) return unsentCreate;
       const id = ++sequence;
       const scoped = args.at(-2) === "--context" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(args.at(-1));
       const command = JSON.stringify(args.slice(0, -2));

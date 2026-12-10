@@ -743,15 +743,19 @@ test("Corten landing refuses different executing bytes at the same runtime sites
 });
 
 test("Corten action replay accounts for exact live history and a released hover timeout, not detached work", () => {
-  const path = "/marketplace/en-US/item_1", runtime = sha256(readFileSync(join(repo, "crates/corten/js/dist/corten.js")));
+  const path = "/marketplace/en-US/item_1", script = readFileSync(join(repo, "crates/corten/js/dist/corten.js"), "utf8");
+  const runtime = sha256(script);
+  // The first dispose hook is remember's registration on the live history entry.
+  const rememberDispose = script.split("\n")[1]?.indexOf('.addEventListener("dispose",') ?? -1;
+  assert.ok(rememberDispose >= 0, "Shipped runtime no longer has the live history registration on line 1");
   const urlSha256 = sha256("http://127.0.0.1/runtime.js");
   const binding = { realm: "realm", context: 1, uniqueId: "native-context", frame: "frame", loader: "loader" };
   const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
-  const fixed = Object.entries({ window: [39623, 45219, 45249], navigation: [34257, 38009],
-    document: [2162, 2796, 26170, 32289, 32387, 32448, 38174, 38174], "document-element": [13610] })
+  const fixed = Object.entries({ window: [40471, 46067, 46097], navigation: [35105, 38857],
+    document: [2162, 2796, 27106, 33137, 33235, 33296, 39022, 39022], "document-element": [13610] })
     .flatMap(([type, columns], target) => columns.map((column) => [type === "document-element" ? "subscriptions" : "listeners", 0, target + 1, type, 1, column]))
     .map(([kind, , ...fields], index) => [kind, index + 1, ...fields]);
-  const history = ["listeners", 15, 5, "history-entry", 1, 19875], hover = ["timers", 16, 6, "one-shot-clock", 1, 32344];
+  const history = ["listeners", 15, 5, "history-entry", 1, rememberDispose + 1], hover = ["timers", 16, 6, "one-shot-clock", 1, 33192];
   const make = (id, scope, at, dynamic) => {
     const registrations = [...fixed, ...dynamic];
     const snapshot = { realm: binding.realm, observer: id, scope, at, document: { path }, scriptExecutionEnabled: true, unsupported: [],
@@ -796,7 +800,7 @@ test("Corten action replay accounts for exact live history and a released hover 
     ["different context", (x) => { x.rows[1].cortenRuntimeAtDOM.uniqueId = "wrong"; }],
     ["stale receipt", (x) => { x.rows[1].cortenRuntimeResources.observedAt = 33; }],
     ["other clock registration site", (x) => { x.rows[1].cortenRuntimeAtDOM.registrations.at(-1)[5]++; }],
-    ["other history registration site", (x) => { x.rows[1].cortenRuntimeResources.registrations.at(-1)[4]++; }],
+    ["other history registration column", (x) => { x.rows[1].cortenRuntimeResources.registrations.at(-1)[5]++; }],
     ["retained clock", (x) => { const r = x.rows[1]; r.resources.unattributed.timers++; r.resources.unattributedDetails.push(r.resourcesAtDOM.unattributedDetails.at(-1));
       r.cortenRuntimeResources.registrations.push(r.cortenRuntimeAtDOM.registrations.at(-1)); }],
     ["detached work", (x) => { x.rows[1].resources.scopes[1].owned.listeners++; }],

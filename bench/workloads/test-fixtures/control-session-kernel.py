@@ -51,9 +51,11 @@ if "drainSource" in argument:
     # The failed-setup query runs the separate drain source after the guardian, in its namespace.
     exec(compile(argument["drainSource"], "<reviewed-setup-drain>", "exec"), scope)
 mode = argument["mode"]
-token = argument["token"] if interactive else "0123456789abcdef"
-commit = "a" * 40
-boot = {"hostname": "synthetic-host", "bootId": "01234567-89ab-cdef-0123-456789abcdef"}
+reservation = argument.get("reservation", {}) if mode == "normal" else {}
+token = argument["token"] if interactive else reservation.get("token", "0123456789abcdef")
+commit = reservation.get("commit", "a" * 40)
+benchmark_round = reservation.get("round", "r21")
+boot = reservation.get("host", {"hostname": "synthetic-host", "bootId": "01234567-89ab-cdef-0123-456789abcdef"})
 
 if mode == "process-exit-during-read":
     # Script the kernel reads, not the production process parser.
@@ -425,7 +427,7 @@ if mode == "exit-between-reads":
     scope["scope_read"] = captured_scope
 command = lambda args: b"\0".join(arg.encode() for arg in args) + b"\0"
 frames = io.StringIO()
-binding = {"round": "r21", "commit": commit, "token": token, "helperSha256": hashlib.sha256(source.encode()).hexdigest()}
+binding = {"round": benchmark_round, "commit": commit, "token": token, "helperSha256": hashlib.sha256(source.encode()).hexdigest()}
 
 def marker_reader(step):
     # Run the actual heredoc, with the prior guardian's in-memory files and no host syscalls.
@@ -509,7 +511,7 @@ with patch.object(scope["pathlib"], "Path", Path), patch.object(scope["subproces
         payload = b"set -euo pipefail\n:\n" if channel == "ssh" else b"synthetic-sftp-protocol"
         if not interactive and mode.startswith("setup-") and sequence == 2:
             payload = argument["queryPayload"].encode()
-        invocation = {"schema": "benchmark-control-invocation/v1", "round": "r21", "commit": commit, "token": token,
+        invocation = {"schema": "benchmark-control-invocation/v1", "round": benchmark_round, "commit": commit, "token": token,
                       "id": identifier, "channel": channel, "purpose": "bootstrap", "requestSha256": hashlib.sha256(payload).hexdigest(), "deadlineMs": 1000}
         request = {"invocation": invocation, "helperSha256": binding["helperSha256"], "epoch": "bootstrap", "sequence": sequence}
         if not interactive and mode.startswith("setup-") and sequence < 2:

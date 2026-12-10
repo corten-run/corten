@@ -27,6 +27,7 @@ import { continuationAdmission, continuationLock, inspectContinuation } from "./
 import { groupNames, jsonPreparationRound } from "./registry.mjs";
 import { syntheticDependencies } from "./fleet-production-fixture.mjs";
 import { registerPreUploadTests } from "./fleet-pre-upload-tests.mjs";
+import { registerTerminalFailureTests } from "./fleet-terminal-failure-tests.mjs";
 import { registration } from "./test-fixtures/control-stream-fixture.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
 import { controller, publicError } from "./droplet.mjs";
@@ -173,6 +174,15 @@ function fixture(t, mode = "success", fakeRoleGroup, dispatch) {
   }
 `) + "\nimport { appendFileSync as appendOldLaunch } from 'node:fs';\nlet changedPreplanLaunch = false;\n";
     }
+    if (file === "bench/workloads/cloud-provider.mjs" && dispatch?.transportChange) {
+      const seam = 'const creating = allowFail && args?.[0] === "compute" && args[1] === "droplet" && args[2] === "create";';
+      assert.equal(source.split(seam).length, 2, "review provider transport injection");
+      source = source.replace(seam, seam + `
+    if (creating && providerWorker?.args[0] === ${JSON.stringify(dispatch.round)}
+        && providerWorker.args[providerWorker.args.indexOf('--group') + 1] === ${JSON.stringify(dispatch.group)})
+      appendAtSend(${JSON.stringify(path.join(h.base, ...dispatch.path))}, 'changed');
+`) + "\nimport { workerData as providerWorker } from 'node:worker_threads';\nimport { appendFileSync as appendAtSend } from 'node:fs';\n";
+    }
     if (file === "bench/workloads/cloud-production.mjs") {
       // Change defaults only. The actual productionMain body, approval gates,
       // transport, controller and worker protocol remain the production code.
@@ -227,23 +237,27 @@ const synthetic = (${syntheticDependencies.toString()})({
       assert.equal(source.split(entry).length, 2, "review refusal-recording seam");
       source = source.replace(entry, "async function syntheticProductionMain(") + `
 export async function productionMain(...args) {
-  const dispatch = ${JSON.stringify(dispatch && !dispatch.changePreplanLaunch ? { path: path.join(h.base, ...dispatch.path), cancel: dispatch.cancel,
+  const dispatch = ${JSON.stringify(dispatch && !dispatch.changePreplanLaunch && !dispatch.transportChange ? { path: path.join(h.base, ...dispatch.path), cancel: dispatch.cancel,
     quarantine: dispatch.quarantine, rewriteIntent: dispatch.rewriteIntent, retainedReceipt: dispatch.retainedReceipt, changeArchive: dispatch.changeArchive,
-    offlineReservation: dispatch.offlineReservation, afterIntent: dispatch.afterIntent,
+    offlineReservation: dispatch.offlineReservation, afterIntent: dispatch.afterIntent, beforeIntent: dispatch.beforeIntent,
     group: dispatch.group, round: dispatch.round } : undefined)};
   if (dispatch && (!dispatch.group || dispatch.group === syntheticGroup) && (!dispatch.round || dispatch.round === syntheticArgs[0])) {
     const previous = args[1].interrupted;
-    let afterIntent = 0;
+    let afterIntent = 0, edited = false;
     args[1].interrupted = () => {
       const target = syntheticPath.join(syntheticArgs[syntheticArgs.indexOf('--state-dir') + 1], 'groups-' + syntheticArgs[0], 'state.json');
-      if (syntheticFs.existsSync(target) && JSON.parse(syntheticFs.readFileSync(target, 'utf8')).createIntentAt
+      if (dispatch.beforeIntent && !edited && syntheticFs.existsSync(target)) {
+        edited = true;
+        syntheticFs.appendFileSync(dispatch.path, dispatch.changeArchive);
+      }
+      if (!dispatch.beforeIntent && syntheticFs.existsSync(target) && JSON.parse(syntheticFs.readFileSync(target, 'utf8')).createIntentAt
           && ++afterIntent >= (dispatch.afterIntent || dispatch.cancel || 1)) {
         if (dispatch.offlineReservation && afterIntent === 1) {
           const saved = JSON.parse(syntheticFs.readFileSync(target, 'utf8'));
           saved.fleet.single.offlineHandoff = true;
           syntheticFs.writeFileSync(target, JSON.stringify(saved));
         } else if (dispatch.changeArchive && afterIntent === 1) {
-          syntheticFs.appendFileSync(dispatch.path, 'changed');
+          syntheticFs.appendFileSync(dispatch.path, typeof dispatch.changeArchive === 'string' ? dispatch.changeArchive : 'changed');
         } else if (dispatch.retainedReceipt && afterIntent === 1) {
           const record = JSON.parse(syntheticFs.readFileSync(dispatch.path, 'utf8'));
           record.operatorProofSha256 = '0'.repeat(64);
@@ -506,10 +520,11 @@ function interruptDownload(slot, group, round) {
   return { local, savePath, state, download, lock };
 }
 
-async function futureCatalogController(changedGroup = "catalog-page") {
+async function futureCatalogController(changedGroup = "catalog-page", jsonOptionsChange) {
   const files = ["group-continuation.mjs", "fleet-verify.mjs", "cloud-contract.mjs", "fleet.mjs"];
   if (changedGroup === "json-api") files.push("cloud-options.mjs", "cloud-remote.mjs", "cloud-retirement.mjs");
-  const suffix = `?future-${changedGroup}-roster`;
+  if (jsonOptionsChange) files.push("../json-api/contract.mjs", "isolated/campaign-journal.mjs", "isolated/campaign-contract.mjs");
+  const suffix = `?future-${changedGroup}-roster${jsonOptionsChange ? "-" + jsonOptionsChange : ""}`;
   const aliases = new Map(files.map((file) => {
     const original = new URL(file, import.meta.url).href;
     return [original, original + suffix];
@@ -525,7 +540,20 @@ async function futureCatalogController(changedGroup = "catalog-page") {
     load(url, context, next) {
       if (!url.endsWith(suffix)) return next(url, context);
       let source = fs.readFileSync(new URL(url), "utf8");
-      if (url === aliases.get(new URL("cloud-contract.mjs", import.meta.url).href)) {
+      if (url === aliases.get(new URL("../json-api/contract.mjs", import.meta.url).href)) {
+        if (jsonOptionsChange === "roster") {
+          const parse = "export function parseArgs(args)";
+          assert.equal(source.split(parse).length, 2);
+          source = source.replace(parse, "function parseOriginalArgs(args)")
+            + '\nexport function parseArgs(args) { const old = parseOriginalArgs(args); return { ...old, apps: [...old.apps, "future-adapter"] }; }\n';
+        } else {
+          assert.equal(jsonOptionsChange, "duration");
+          const defaults = "passes: 3, duration: 60, warmup: 30";
+          assert.equal(source.split(defaults).length, 2);
+          source = source.replace(defaults, "passes: 3, duration: 75, warmup: 30");
+        }
+      }
+      if (jsonOptionsChange !== "duration" && url === aliases.get(new URL("cloud-contract.mjs", import.meta.url).href)) {
         const roster = "group, contractSha256: contractSha256(group), apps: selectedApps(group),";
         assert.equal(source.split(roster).length, 2);
         source = source.replace(roster, `group, contractSha256: group === ${JSON.stringify(changedGroup)} ? "9".repeat(64) : contractSha256(group),
@@ -1233,6 +1261,8 @@ function externalFailureFixture(p) {
 function addPreplanControl(state, command, args, deadline, epoch = "collection") {
   state.control.ledger.push({ request: controlRequest(state, command, args, deadline, epoch), localTerminal: true, code: 0 });
 }
+
+registerTerminalFailureTests({ fixture, externalFailureFixture, futureCatalogController });
 
 function addPreplanCollection(local, state, scope) {
   addPreplanControl(state, "ssh", [unitQuery(state) + " --all --property=Job --property=SubState --property=ControlPID"], 60000);

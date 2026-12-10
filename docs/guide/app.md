@@ -55,8 +55,8 @@ while it is open, so a route that accepts them ends idle ones (closing one that 
 for a set time, and pinging one that only listens so its pongs count) and bounds how many it
 keeps, or idle sockets take the cap from every other request. A `CONNECT` to a host and port is
 answered `501 Not Implemented` unless the app registers a [CONNECT handler](#connect-tunnels).
-A `CONNECT` to a path is routed but cannot open a tunnel: a `2xx` or `101`
-becomes `501 Not Implemented`. All CONNECT refusals close the connection. A clock of
+A `CONNECT` with a path or absolute URL gets `400 Bad Request` before a route handler runs.
+All CONNECT refusals close the connection. A clock of
 the server's own checks the header timeout a few times a
 second, so a connection closes within a tenth of the timeout of it (at most a second either way). It applies to `serve`, `serve_on` and `serve_wrapped` alike (where a TLS handshake's time counts toward it), on
 every listener. `App::send_timeout` (60 seconds unless set, nginx's `send_timeout`) bounds what
@@ -170,8 +170,17 @@ bursts of 2,000 slow readers of those pages uncompressed, where it held 14 and 1
 cache (and 34 to 35 and 399 to 426 on glibc's allocator). So count 3 to 5 MiB a CPU for it in the
 container's memory when responses run to hundreds of KB. jemalloc's own rule, up to 20 buffers of
 each size a thread, allows 57 MiB a thread at the most; no run here came near that and none was
-built to reach it. An image of the app's own adds
-the same three lines, before any `USER` line; removing them runs the app on glibc's allocator:
+built to reach it.
+
+When Corten compresses a whole response body of at most 16 KiB (its size before encoding) with
+Brotli for the request at hand (a dynamic answer, or a held value or file whose stored encodings
+are not ready yet; bodies under the 1 KiB compression minimum are sent as they are), it keeps
+scratch on the thread that did the work regardless of the allocator. Budget about 177 KiB per thread
+that serves those bodies, not per open connection (180,727 requested bytes at `a59d0b1656`,
+not resident memory). A new encoder starts every response; the thread releases its scratch
+when it exits. Larger bodies still use the allocator as before.
+
+An image of the app's own adds the same three lines, before any `USER` line; removing them runs the app on glibc's allocator:
 
 ```dockerfile
 RUN apt-get update && apt-get install -y --no-install-recommends libjemalloc2 && rm -rf /var/lib/apt/lists/*
@@ -236,6 +245,10 @@ standard status reason phrase instead of an app's custom one. If a response need
 that metadata or text, put it in a response header or in the body. Request trailers are
 still available to the handler.
 
+For common response fields such as `Content-Type` and `Cache-Control`, Corten copies the
+field name and `: ` together. It still writes the values your app supplies, including empty
+values and repeated lines for those fields.
+
 A reply that sends a body of exact size can carry no `Content-Length`
 but that size: one that says another, or is not a number, is refused with none of the reply
 sent and the connection closed. When Corten's encoder refuses a reply's head, it logs one
@@ -246,9 +259,11 @@ names. A `204` is sent without a `Content-Length`.
 
 An HTTP/1.0 client receives HTTP/1.0 answers. Its connection closes by default; an exact
 `keep-alive` token in any `Connection` line opts in, unless any line says `close`. A reply
-with an unknown length ends at EOF, even if its `Connection` header says `keep-alive`. A
-fixed-length reply, `HEAD`, or a reply with no content can leave the connection open only if the
-reply also says `keep-alive` and does not say `close`. Corten adds the token to an app-authored
+whose body has no length ends at EOF. Corten's own connection omits the `keep-alive` token
+from any HTTP/1.0 reply it already knows will close, including the last reply when it has
+already read the end of the client's sending side. A fixed-length reply, `HEAD`, or a reply
+with no content can leave the connection open only if the reply also says `keep-alive` and
+does not say `close`. Corten adds the token to an app-authored
 HTTP/1.1 reply when the connection can still be kept; a reply authored with another version
 has to supply it. Before sending any of the head, Corten refuses a reply with a non-decimal
 `Content-Length`, and one that sends a length (it has content or answers `HEAD`) beside
@@ -408,7 +423,10 @@ limits and [host checks](#host-names) apply. The details are:
    normally, the server shuts its write side and checks once for unread input (on TCP by
    asking the kernel). If any was read or already buffered, it briefly drains without
    dispatching requests. Input arriving after that check or the drain's bound can still
-   cause a reset.
+   cause a reset. The drain begins with the connection's request state released: an answer
+   body that was never sent is dropped first, so a drop guard it owns runs before the wait,
+   and a request body still being read elsewhere ends with the closed-body error then, not
+   when the socket closes.
 9. A bare LF among chunk trailers fails the handler's read and closes the connection behind
    the answer. The server does not treat the LF as part of a trailer.
 10. The connection reads a body when the handler asks; the chunk boundaries the app reads
@@ -584,9 +602,12 @@ above for `Host` and a target's host (a missing or invalid `Host`, or a target t
 and port, is the `400`), must name a port from 0 to 65535 (`CONNECT shop.example` and
 `CONNECT shop.example:` are the `400`, as RFC 9110 9.3.6 asks). Without a [CONNECT handler](#connect-tunnels)
 it gets `501 Not Implemented`, whatever host it names. With one, the app authorizes the target
-and port; neither the `Host` line nor the target must be one of the app's names. A `CONNECT` to a path is routed as any request is. Of what else the parse
-lets through that no URI holds, a `|` or a `%` before no hex digits, and a host alone with a
-method other than `CONNECT`, nothing is refused.
+and port; neither the `Host` line nor the target must be one of the app's names. A `CONNECT`
+that Corten reads from a connection must use a host and port alone as its target. A path,
+absolute URL or `*` gets `400` before a route handler runs. This CONNECT target rule does not
+apply to requests constructed in process and sent directly to the router. Of what else the
+parse lets through that no URI holds, a `|` or a `%` before no hex digits, and a host alone
+with a method other than `CONNECT`, nothing is refused.
 
 A CONNECT refusal closes. After a `400` or `421` for an ordinary request, the connection stays
 open when the server knows where the request
@@ -1510,7 +1531,8 @@ before it (a route that says `unstaged` goes through none;
    named non-identity coding with a positive weight counts, and so does a positive `*`.
    `304 Not Modified` replaces the body when the client's tag matches
    ([design Limit 21](../design.md#limit-etag)), then compression. A middleware sees the `200` with the
-   whole body, also when the client gets the `304`.
+   whole body, also when the client gets the `304`. On eligible buffered responses, compression still
+   adds `Vary: accept-encoding` even when sending the body as it is, such as when it is too small to encode.
 
 Corten's stages hold the request once and hand it to the first middleware, or straight to the
 handler when there is none. The outer stages keep only what they need to finish the response.
@@ -3128,7 +3150,9 @@ These 400s are for a switch that is otherwise valid: a 101 that does not carry t
 
 ### CONNECT tunnels
 
-`App::connect(handler)` serves an HTTP/1.1 `CONNECT host:port`. Without it a well-formed authority-form request gets `501`; an invalid `Host` or target gets `400`.
+`App::connect(handler)` serves an HTTP/1.1 `CONNECT host:port`. Without it a well-formed
+authority-form request gets `501`; an invalid `Host` or target, including a path or absolute
+URL in place of the authority, gets `400` before a route handler runs.
 `Host` must occur once and have valid syntax, but neither it nor the target is checked against
 [the app's host names](#host-names). The handler can receive any syntactically valid target,
 including IP literals, loopback and link-local addresses. Put proxy authentication at app scope
@@ -3550,6 +3574,8 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    `HttpOnly; Secure; SameSite=Lax; Path=/` the default, and an answer that sets a cookie is never
    stored by a shared cache. A JSON sign-in sets it the same way, `Json(session).with_cookie(..)`.
    Never append a `Set-Cookie` header by hand.
+   `SetCookie::path` requires a leading `/` and rejects semicolons and ASCII control bytes where
+   you set it. Non-ASCII paths are sent as UTF-8 bytes.
    A return address the sign-in page was given (`?next=/account/cart`) is text from outside:
    `corten::Local::parse(&next)` keeps it only when it is a path on this site (not `//host`,
    `/\host`, a `..` segment or a full URL, so the redirect cannot lead elsewhere; nor a

@@ -948,6 +948,51 @@ check the saved reservation, monitor, locks, receipt and same-account census wit
 reopening the archive or walking the extraction.
 This does not qualify the attempt, and does not authorize DELETE.
 
+For an independently retired monitored JSON API attempt with a sealed but unsuccessful
+campaign, use `benchmark-external-failed-host/v5` with the v1 fields. Use
+`await publishTerminalFailureReceipt(fleet, operatorProofSha256)` from `fleet-verify.mjs`;
+do not assemble the record by hand. It verifies the original and publishes exclusively.
+Before writing the receipt, independently review
+the stopped controller, the original failure rather than a recoverable result,
+the exact-ID 404, and the complete same-account inventory. Keep that proof and
+the original archive. The verifier checks the settled monitor and idle local
+custody and matches the archive to the extraction. The wrapper must have exited 2.
+This path supports the monitored v5 JSON timing recipe with `--pace-api-warmup`;
+earlier timing invocations are not supported here. The sealed timing phase,
+monitor registration, and stream drain must corroborate an unsuccessful timing
+command in the reservation's exact unit with no pending native output. Issuance
+checks the saved bootstrap admission against the monitor registration, replays
+the producer's ordered preparation, review and stream admission, and binds the
+approved subject to its sealed preparation, source and image records. The retained approved delivery
+must match the staged audit bundle, with no unresolved review findings and
+every delivered receipt passing the producer's native audit validation against
+its exact identity and sealed source files. The local subject
+export and ready record must agree with the archive. The monitor's delivery seal and any
+remaining local delivery file bind the original archived inbox bytes, not the
+campaign's reserialized copy. When publication is interrupted with both hard
+links still present, repeat issuance with the same operator proof. It rechecks
+the original evidence and only removes the staging link if the two names refer
+to the same file with the exact receipt bytes. The ordinary command-lifetime reader
+checks the saved leader and samples against the full timing binding and the monitor's boot.
+The verifier reconstructs that binding from the sealed plan's JSON defaults and the
+exact v5 timing arguments, not today's defaults. Missing or inconsistent recipes refuse.
+Receipt verification and publication report fixed refusal text without printing underlying
+archive values or parser excerpts. A refusal without a recognized stage reports that the
+evidence is unreadable or differs.
+The original download digest sidecar is required and must match the saved archive.
+This verifies the recorded failure, not the timing data. Later launch checks
+read only small custody records, the ends of the monitor journal and the
+archive's file identity, not its payload or extraction. The next create still
+requires an authenticated exact-ID 404 and a fresh complete same-account census
+excluding the old ID, name, and tag. A same-group retry needs a higher round
+and a different reviewed merged commit. The controller checks the successor's
+own lock and exact saved reservation before writing the create intent, then
+checks the lock, intent and historical custody after the transport's final
+cancellation check and before dispatch to the provider worker. On a
+known-unsent refusal it withdraws the intent only if both still
+match; otherwise it leaves custody untouched. No original state is
+changed, no result is qualified, and this receipt never authorizes DELETE.
+
 The same receipt can record external cleanup of a monitored attempt that stopped
 after an accepted create but before binding the droplet. The original reservation
 must have the posted droplet and action IDs, the exact uncertain create-action
@@ -2839,7 +2884,25 @@ the matching proof's digest (or its absence), checked again under the operation
 lock; a proof that appears after preview requires a new approval. A missing, partial,
 or mismatched proof, or a host that is already absent, keeps absence-only
 recovery. Uncertain dispatch never writes the withdrawal proof.
-This mode does not pack, download or start a job. Other replay budgets are unchanged.
+This mode normally does not pack, download or start a job. Its only first-download
+exception is the staged, monitored JSON API r207 measured at
+`82de81f1adf547935ee591205ea4530386e55ea9`. The same preview names
+`firstDownload: true` instead of a saved archive and extraction. It requires
+the pinned launch key, a closed terminal monitor and acknowledged bootstrap,
+no pending control request, no previous collection transfer, and no local
+archive, extraction, unexplained transfer artifact or retirement intent.
+The successor must match the measured generator and collection protocol
+sources. The regenerated job, packer and unit must also match the retained
+launch files and their acknowledged upload hashes. Under the existing child
+lock, collection observes the exact host and inactive terminal unit and uses
+the ordinary archive hash and download checks before measured-source replay.
+If the archive does not already exist, the pack command runs only the bytes
+matching the approved packer digest. Before dispatching that SSH, the controller
+rechecks the operation lock, saved pending request, and approved terminal seal.
+Nothing is accepted in place of that download, and a successful sealed replay
+and fresh idle proof are still required before DELETE. A partial download is
+preserved and does not authorize another first-download approval. No job is
+started. Other replay budgets are unchanged.
 The verified Mixed Production r173 reservation has one pinned, unacknowledged
 read-only final archive hash in its local ledger. Only that reservation's exact
 request may remain pending during explicit measured collection or absence
@@ -3042,7 +3105,8 @@ This follows [Node's documented diagnostic controls](https://nodejs.org/docs/lat
 The worker's fixed provider action grammar supports only account lookup, complete bounded
 droplet census, one exact-host create, matching create-action polling and one exact-ID delete.
 The HTTPS origin is fixed, certificate verification is explicit, redirects are
-never followed, and only the narrow account transport retry below is allowed. Census pagination
+never followed. Only the narrow transport retries for account and eligible exact-host reads below
+are allowed. Census pagination
 must remain on the fixed endpoint, contain unique IDs and match its stable total;
 an incomplete census cannot prove absence. Create waits only through bounded
 read-only polling of its exact droplet/action identity, never a repeated POST.
@@ -3095,7 +3159,7 @@ still checks account identity and capacity where it did before. Cancellation,
 expiry, reverse time, unknown resources and unresolved prior mutations fail closed.
 The account command keeps one clock record across all connections; once a
 sample goes backwards, a later sample cannot make that command valid again.
-HTTP statuses, other errors and other commands cannot authorize this retry.
+HTTP statuses and other errors cannot authorize this retry.
 Only a privately identified failed account read can produce the exact-key
 `cloud-provider-account-failed/v2` reply: `nonce`, `sequence`,
 `disposition: resources-closed`, and its closed `diagnostic`. Success and other
@@ -3118,10 +3182,14 @@ A failed exact `GET /v2/droplets/{id}` can also release the collect lock after
 an observed request or response failure closes all native provider resources
 and the owned worker exits cleanly within the original deadline. The parent
 binds the terminal reply to the pending exact GET, not to a create action or
-DELETE. The failed GET is neither proof of absence nor authority to delete.
-No provider call is retried here. A saved deletion intent stays in force and
-permits only absence confirmation on the next collect. An unconfirmed close,
-pending mutation, cancellation or deadline still retains custody.
+DELETE. Before the worker attempts any mutation, an exact GET eligible for that
+settlement can retake the same read using the account retry's pre-response error
+and native close proof, 100 ms pause and cancellation checkpoint. At most three
+requests use the same exact ID, credential and original command deadline. After
+a mutation attempt this remains settlement only, not a retry. A failed GET is
+neither proof of absence nor authority to delete. A saved deletion intent stays
+in force and permits only absence confirmation on the next collect. An unconfirmed
+close, pending mutation, cancellation or deadline still retains custody.
 
 In the grouped launch worker, the fixed placement catalog GETs use the same private closure evidence for
 `request-error`, `response-error` and `response-aborted`. The failure must occur

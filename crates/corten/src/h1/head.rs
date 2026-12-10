@@ -484,6 +484,10 @@ pub(crate) fn has_token(value: &HeaderValue, token: &str) -> bool {
     value.to_str().is_ok_and(|list| list.split(',').any(|each| each.trim().eq_ignore_ascii_case(token)))
 }
 
+fn connection_tokens(value: &[u8]) -> impl Iterator<Item = &[u8]> + Clone {
+    value.split(|byte| *byte == b',').map(<[u8]>::trim_ascii)
+}
+
 /// How long an answer's body says it is before it is read, as hyper's `BodyLength`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Known {
@@ -562,13 +566,27 @@ fn http10_headers(
 ) -> Result<bool, Unsendable> {
     // Reuse requires a `keep-alive` token on the wire. As hyper does, we can add it to a
     // reply authored as HTTP/1.1; unlike hyper, rewriting HTTP/2 alone cannot keep the socket.
-    let mut keep_alive = asked.keep_alive;
-    let says = headers.get_all(header::CONNECTION).iter().any(|value| has_token(value, "keep-alive"));
-    if !says {
-        if version == Version::HTTP_11 && keep_alive {
-            headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
-        } else {
-            keep_alive = false;
+    // A body of unknown length without an explicit length ends at EOF. HEAD and bodyless
+    // statuses have a boundary without either a length or a close.
+    let mut keep_alive = asked.keep_alive
+        && !(body == Known::Unknown && can_chunk(status, asked) && !headers.contains_key(header::CONTENT_LENGTH));
+    if keep_alive {
+        let mut says = false;
+        'fields: for value in headers.get_all(header::CONNECTION) {
+            for token in connection_tokens(value.as_bytes()) {
+                if token.eq_ignore_ascii_case(b"close") {
+                    keep_alive = false;
+                    break 'fields;
+                }
+                // An opaque field can veto reuse, but cannot newly grant it.
+                says = says || token.eq_ignore_ascii_case(b"keep-alive") && value.to_str().is_ok();
+            }
+        }
+        if keep_alive && !says {
+            keep_alive = version == Version::HTTP_11;
+            if keep_alive {
+                headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+            }
         }
     }
     for value in headers.get_all(header::CONTENT_LENGTH) {
@@ -690,7 +708,7 @@ pub(crate) fn write(
             end_joined!();
             joined = None;
         }
-        match *name {
+        let prefix: &[u8] = match *name {
             // A `204` cannot say a length (RFC 9110 8.6); hyper writes one it is given.
             header::CONTENT_LENGTH if status == StatusCode::NO_CONTENT => continue,
             header::CONTENT_LENGTH => {
@@ -758,6 +776,7 @@ pub(crate) fn write(
                     Known::Nothing => {}
                 }
                 wrote_len = true;
+                b"content-length: "
             }
             header::TRANSFER_ENCODING => {
                 if wrote_len && joined.is_none() {
@@ -786,6 +805,22 @@ pub(crate) fn write(
                 continue;
             }
             header::CONNECTION => {
+                if !asked.http11 && !keep_alive {
+                    let tokens = connection_tokens(value.as_bytes());
+                    // Leave an unfiltered field's bytes alone, including its spacing.
+                    if tokens.clone().any(|token| token.eq_ignore_ascii_case(b"keep-alive")) {
+                        for token in tokens.filter(|token| !token.is_empty() && !token.eq_ignore_ascii_case(b"keep-alive")) {
+                            if joined.is_some() {
+                                out.extend_from_slice(b", ");
+                            } else {
+                                joined = Some(name);
+                                out.extend_from_slice(b"connection: ");
+                            }
+                            out.extend_from_slice(token);
+                        }
+                        continue;
+                    }
+                }
                 if !last && has_token(value, "close") {
                     last = true;
                 }
@@ -798,13 +833,26 @@ pub(crate) fn write(
                 out.extend_from_slice(value.as_bytes());
                 continue;
             }
-            header::DATE => wrote_date = true,
+            header::DATE => {
+                wrote_date = true;
+                b"date: "
+            }
             // Trailers are not sent (the module's comment), so none are announced.
             header::TRAILER => continue,
-            _ => {}
-        }
-        out.extend_from_slice(name.as_str().as_bytes());
-        out.extend_from_slice(b": ");
+            // Copy a common field's name and separator together, whatever its value.
+            header::CONTENT_TYPE => b"content-type: ",
+            header::CONTENT_SECURITY_POLICY => b"content-security-policy: ",
+            header::X_CONTENT_TYPE_OPTIONS => b"x-content-type-options: ",
+            header::REFERRER_POLICY => b"referrer-policy: ",
+            header::X_FRAME_OPTIONS => b"x-frame-options: ",
+            header::CACHE_CONTROL => b"cache-control: ",
+            header::VARY => b"vary: ",
+            _ => {
+                out.extend_from_slice(name.as_str().as_bytes());
+                b": "
+            }
+        };
+        out.extend_from_slice(prefix);
         out.extend_from_slice(value.as_bytes());
         out.extend_from_slice(b"\r\n");
     }
