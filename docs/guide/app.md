@@ -1330,8 +1330,12 @@ A JSON API handler returning `Json<T>` and taking only `Params` or no arguments 
 extra configuration. For an HTTP/1.1 `GET` or `HEAD` with exactly one field, `Host`, Corten's own server can run
 that handler and its stages in one future and write the scope's fixed response fields together.
 The host check, the scope's deadline, and the private JSON failure responses still apply.
-A compression offer, a scope with middleware or allowed origins, an outer layer or access
-log, and a router served by another server use the ordinary stages and header map.
+Dev mode, stored `Json<Raw>` responses, a route that can match more than one API scope, and
+requests offering compression use the ordinary stages. So do apps with outer layers or an
+access log and scopes with middleware or CORS (allowed origins): those readers must see real
+headers. `App::router()` always exposes the ordinary service. Tests through `App::test()`
+exercise those same ordinary stages, not the native plan; use a running server to test the
+planned wire response.
 
 Measured with callgrind (instructions per request, release build, in-process `oneshot`; `bare
 axum` is the same handler with no layers). "Three layers" and "one middleware" are one run each;

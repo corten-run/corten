@@ -1536,6 +1536,11 @@ rules something out.
     own.** Keep the layer available by default for work that must surround the final response,
     including an error page. Matched-route middleware cannot surround that work. Keeping the
     router a service separately lets an app drive it from its own server or test.
+    The native server alone can bypass the ordinary stage future with a startup plan for a
+    matched buffered JSON read ([Choice 28](#choice-fixed-stages)). It does not bypass the
+    host check, deadline or error response. The public service and a pass-through layer keep
+    the ordinary stages and real HTTP fields. `planned_json_fields_reach_only_the_native_writer`
+    checks that boundary; the native and layered wire tests compare their complete replies.
     Each part of the request path is built on the one before it:
 
     1. Transport: tokio's TCP listeners, and the app's own (`corten::Listener`, a TLS step in
@@ -2245,7 +2250,9 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-08, step 2 and the native service edge in `crates/corten/src/app.rs` at `211d98fd0`;
+    Last checked: 2026-12-10, the native and public read paths against ordinary stages at
+    `cfe79c30ac`, including header visibility and the planned GET measurement;
+    2026-12-08, step 2 and the native service edge in `crates/corten/src/app.rs` at `211d98fd0`;
     2026-11-05, the split by crate on `b79a6b23`, recorded at `0154ac63`; 2026-11-06,
     the `original-uri` runs on `fa597483`; 2026-11-06, rustc 1.99.1's error for an argument no
     request fills, held by `crates/corten/tests/handler_message.rs` at `84d33d0b`; 2026-11-08,
@@ -3347,8 +3354,9 @@ rules something out.
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
 
-    Revisit when: another reader enters the fixed JSON response path, its scope's lines change,
-    or a different answer class wins a byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
+    Revisit when: a planned handler can fail on its own (every non-200 is now treated as
+    Corten's own failure), another reader enters the fixed JSON response path, its scope's
+    lines change, or a different answer class wins a byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
     layer around the app cannot serve it; or a route needs some stages and not others, and a flag
     for a group it can do without saves cycles a request under load beyond the spread of
     alternated rounds, after taking out the work the request or the route's declaration already
@@ -11812,8 +11820,13 @@ rules something out.
     It reads requests and their bodies, including on a kept HTTP/1.0 connection, and commits
     HTTP/1.1 protocol switches and explicitly registered `CONNECT` tunnels.**
     `App::own_http1` and the hyper serving path are removed. Hyper and its Tokio adapter remain
-    dev-dependencies for the unchanged differential gate. Comparisons below are historical
-    measurements or tests of the reference, not runtime choices.
+    dev-dependencies for the differential gate. Comparisons below are historical measurements
+    or tests of the reference, not runtime choices. The alternate writer for a planned JSON
+    read emits the fixed fields with the ordinary connection's length, date and close rules.
+    A response outside that shape restores the fields and uses the ordinary encoder. With the
+    `json` feature the HTTP/1.1 differential compares a planned GET and HEAD on one connection
+    against hyper's ordinary service and counts both native writes. Separate wire tests compare
+    refusals, mixed pipelines and graceful drain with a pass-through layer, masking only `Date`.
 
     On 2026-12-05 the maintainer [waived the dedicated-host cycle reading for the default](https://github.com/corten-run/corten/pull/2636#issuecomment-7438782630)
     at `3064be1fda`. The decision to make Corten's connection the default rested on four pieces
@@ -12082,7 +12095,9 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-09, `468ae42586351e24a2502bf42b3f7510053813e6`: the
+    Last checked: 2026-12-10, the planned and eager JSON pipeline and the layered writer's
+    header visibility at `cfe79c30ac`;
+    2026-12-09, `468ae42586351e24a2502bf42b3f7510053813e6`: the
     [hosted release check](https://github.com/corten-run/corten/actions/runs/48308596493/job/148319427749)
     ran the CONNECT admission tests and both canonical HTTP/1.1 comparisons. Each feature set
     compared 257,818 streams, with no unclassified differences. One formerly listed difference
