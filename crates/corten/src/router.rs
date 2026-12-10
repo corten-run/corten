@@ -1605,29 +1605,25 @@ mod tests {
         // docs/design.md#choice-fixed-stages) in a byte of room it had, in the word that holds
         // `own`, which the last stage reads for every request before it reaches the tag. So a
         // scope is as large as it was before it kept that, and a request that reads the byte
-        // reads no cache line it did not read.
+        // reads no cache line it did not read. What they say of buffered coding (`beside_coding`,
+        // read by compression for an answer given its scope's lines in one pass) is a byte in the
+        // same word, for the same reason.
         //
-        // Measured on x86_64-unknown-linux-gnu with rustc 1.99.1, in a debug and a release
-        // build: with the `types` feature, 336 bytes, as before the byte was kept, `own` at 328
-        // and the byte at 329; without it (an API's `Mount` keeps no OpenAPI document), 328
-        // bytes, `own` at 320 and the byte at 321.
-        // http 1.6.0 moves cold HeaderMap fields out of line. Its map is 48 bytes rather than
-        // 1.5.0's 96, and the scope is 48 bytes smaller with or without `types`.
+        // Measured in release on x86_64-unknown-linux-gnu with rustc 1.100.1: with all features,
+        // 256 bytes, `own` at 248, `beside_a_tag` at 249 and `beside_coding` at 250. With default
+        // features, 248 bytes, `own` at 240 and `beside_a_tag` at 241; without `compress` there
+        // is no `beside_coding`, and without `types` the API's `Mount` keeps no OpenAPI document.
+        // The scope holds no `http::HeaderMap` now (its lines are a boxed slice), so http 1.6's
+        // smaller map no longer changes its size.
         //
         // The layout is the compiler's, so the test can fail in two ways:
-        // - a scope grew, or the byte left `own`'s word, after a change to `Scope`: that makes
+        // - a scope grew, or either byte left `own`'s word, after a change to `Scope`: that makes
         //   the Choice's Revisit when true. Count `text-browser`, `page-browser` and the staged
         //   cases with `bench/request-cost` again and decide there whether a scope still keeps
-        //   the byte; a scope that only shrank needs the measurement lowered and nothing else;
+        //   the bytes; a scope that only shrank needs the measurement lowered and nothing else;
         // - another toolchain moved the layout with no such change. Measure both profiles again
         //   and move the measurement and the version above with it.
-        const MEASURED: usize = match (std::mem::size_of::<http::HeaderMap>(), cfg!(feature = "types")) {
-            (96, true) => 336,
-            (96, false) => 328,
-            (48, true) => 288,
-            (48, false) => 280,
-            _ => panic!("measure the scope with this HeaderMap layout"),
-        };
+        const MEASURED: usize = if cfg!(feature = "types") { 256 } else { 248 };
         let size = std::mem::size_of::<crate::app::Scope>();
         let (own, beside_a_tag) = crate::app::Scope::OWN_AND_BESIDE_A_TAG;
         eprintln!("scope: {size} bytes; own at {own}; beside_a_tag at {beside_a_tag}");
@@ -1640,5 +1636,15 @@ mod tests {
             beside_a_tag / 8,
             "`beside_a_tag` at {beside_a_tag} is not in the word of `own` at {own}: see this test's comment"
         );
+        #[cfg(feature = "compress")]
+        {
+            let beside_coding = crate::app::Scope::BESIDE_CODING;
+            eprintln!("beside_coding at {beside_coding}");
+            assert_eq!(
+                own / 8,
+                beside_coding / 8,
+                "`beside_coding` at {beside_coding} is not in the word of `own` at {own}: see this test's comment"
+            );
+        }
     }
 }

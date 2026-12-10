@@ -196,6 +196,224 @@ thread_local! {
     static ZSTD: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
 }
 
+/// One cached allocation per quality-1 scratch type, not a dictionary or a stream. A new encoder
+/// starts every response. Only threads that compress a small body retain the buffers.
+mod small_brotli {
+    use super::*;
+    use brotli::enc::{
+        writer::CompressorWriterCustomAlloc, AllocatedStackMemory, Allocator, CombiningAllocator, SliceWrapper, SliceWrapperMut,
+        StandardAlloc,
+    };
+
+    pub(super) const LIMIT: usize = 16 << 10;
+    #[derive(Default)]
+    struct Buffer<T>(Vec<T>);
+
+    impl<T> SliceWrapper<T> for Buffer<T> {
+        fn slice(&self) -> &[T] {
+            &self.0
+        }
+    }
+    impl<T> SliceWrapperMut<T> for Buffer<T> {
+        fn slice_mut(&mut self) -> &mut [T] {
+            &mut self.0
+        }
+    }
+
+    impl<T: Default + Copy> Allocator<T> for &mut Buffer<T> {
+        type AllocatedMemory = Buffer<T>;
+        fn alloc_cell(&mut self, len: usize) -> Buffer<T> {
+            if len == 0 || len > LIMIT {
+                return Buffer(vec![T::default(); len]);
+            }
+            let mut buf = std::mem::take(&mut self.0);
+            buf.clear();
+            buf.reserve_exact(len.next_power_of_two());
+            buf.resize(len, T::default());
+            Buffer(buf)
+        }
+        fn free_cell(&mut self, buf: Buffer<T>) {
+            if buf.0.capacity() <= LIMIT && buf.0.capacity() > self.0.capacity() {
+                **self = buf;
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Scratch {
+        literals: Buffer<u8>,
+        table: Buffer<i32>,
+        commands: Buffer<u32>,
+        output: Vec<u8>,
+    }
+    thread_local! { static SCRATCH: RefCell<Scratch> = RefCell::default(); }
+
+    /// `None` when this thread's scratch is in use (an encode under way on it, such as one a panic
+    /// hook started mid-encode); the caller then takes the stock path.
+    pub(super) fn encode(data: &[u8]) -> Option<Vec<u8>> {
+        SCRATCH.with(|scratch| {
+            let mut scratch = scratch.try_borrow_mut().ok()?;
+            let s = &mut *scratch;
+            let heap = StandardAlloc::default();
+            let alloc = CombiningAllocator::new(
+                &mut s.literals,
+                heap,
+                &mut s.table,
+                &mut s.commands,
+                heap,
+                heap,
+                heap,
+                heap,
+                heap,
+                heap,
+                heap,
+                heap,
+                heap,
+                heap,
+                heap,
+                heap,
+                heap,
+                heap,
+            );
+            // The fast encoder writes a whole block in place when it is offered `2 * block + 503`
+            // bytes (`max_out_size` in brotli's `encode.rs`), and allocates its own storage
+            // otherwise. The kept buffer grows in powers of two so mixed sizes settle quickly.
+            let len = 2 * data.len() + 503;
+            let room = 2 * data.len().next_power_of_two() + 503;
+            if s.output.len() < room {
+                s.output.reserve_exact(room - s.output.len());
+                s.output.resize(room, 0);
+            }
+            // Only the bytes offered to the encoder, each zeroed as the stock path's fresh block
+            // is, so no byte of an earlier answer can reach this one whatever the encoder reads.
+            let block = &mut s.output[..len];
+            block.fill(0);
+            let buffer = AllocatedStackMemory { mem: block };
+            let mut writer =
+                CompressorWriterCustomAlloc::new(Vec::with_capacity(data.len() / 3), buffer, alloc, BROTLI_LEVEL, 22);
+            writer.write_all(data).expect("brotli writes to memory");
+            Some(writer.into_inner())
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_cached_cell_is_reused_zeroed_and_never_handed_out_twice() {
+            let mut cache = Buffer::<u32>::default();
+            let mut alloc = &mut cache;
+            let mut first = alloc.alloc_cell(100);
+            first.slice_mut().fill(7);
+            let reused = first.0.as_ptr();
+            alloc.free_cell(first);
+            let again = alloc.alloc_cell(50);
+            assert_eq!(again.0.as_ptr(), reused, "the freed cell is the next one handed out");
+            assert!(again.slice().iter().all(|&x| x == 0), "a reused cell is zeroed for its length");
+            // While it is live the cache is empty, so a second cell is its own allocation.
+            let other = alloc.alloc_cell(50);
+            assert_ne!(other.0.as_ptr(), again.0.as_ptr());
+            alloc.free_cell(other);
+            alloc.free_cell(again);
+            assert!(cache.0.capacity() >= 64 && cache.0.capacity() <= LIMIT);
+        }
+
+        #[test]
+        fn a_cell_over_the_limit_is_not_kept() {
+            let mut cache = Buffer::<u8>::default();
+            let mut alloc = &mut cache;
+            let small = alloc.alloc_cell(1024);
+            alloc.free_cell(small);
+            let kept = cache.0.capacity();
+            let mut alloc = &mut cache;
+            let large = alloc.alloc_cell(LIMIT + 1);
+            assert_eq!(large.slice().len(), LIMIT + 1);
+            alloc.free_cell(large);
+            assert_eq!(cache.0.capacity(), kept, "an over-limit cell is freed, not cached");
+        }
+
+        #[test]
+        fn a_busy_scratch_takes_the_stock_path_and_a_panic_frees_it() {
+            let data = vec![42_u8; 3000];
+            let stock = |data: &[u8]| {
+                let mut writer = brotli::CompressorWriter::new(Vec::new(), 4096, BROTLI_LEVEL, 22);
+                writer.write_all(data).unwrap();
+                writer.into_inner()
+            };
+            SCRATCH.with(|scratch| {
+                let _busy = scratch.borrow_mut();
+                assert_eq!(encode(&data), None);
+                assert_eq!(super::super::encode(Coding::Brotli, &data, Level::Fast), stock(&data));
+            });
+            let unwound = std::panic::catch_unwind(|| {
+                SCRATCH.with(|scratch| {
+                    let _held = scratch.borrow_mut();
+                    panic!("while the scratch is held");
+                })
+            });
+            assert!(unwound.is_err());
+            assert_eq!(encode(&data), Some(stock(&data)), "the scratch is usable after an unwind");
+        }
+
+        #[test]
+        fn the_scratch_a_thread_keeps_stays_bounded() {
+            let mut seed = 3_u32;
+            for len in [1, 4096, LIMIT] {
+                let data: Vec<u8> = (0..len)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        (seed >> 24) as u8
+                    })
+                    .collect();
+                encode(&data).unwrap();
+            }
+            SCRATCH.with_borrow(|s| {
+                assert!(s.literals.0.capacity() <= LIMIT && s.table.0.capacity() <= LIMIT && s.commands.0.capacity() <= LIMIT);
+                assert!(s.output.capacity() <= 2 * LIMIT + 503);
+            });
+        }
+
+        #[test]
+        fn the_offered_bytes_past_the_answer_are_zeroed_and_those_past_the_offer_left_alone() {
+            let data = vec![b'a'; 3000];
+            let (len, room) = (2 * data.len() + 503, 2 * data.len().next_power_of_two() + 503);
+            // An earlier answer's bytes, as a kept buffer could hold them.
+            SCRATCH.with_borrow_mut(|s| {
+                s.output.clear();
+                s.output.resize(room, 0xFF);
+            });
+            let encoded = encode(&data).unwrap();
+            SCRATCH.with_borrow(|s| {
+                assert!(s.output[encoded.len()..len].iter().all(|&b| b == 0), "every offered byte past the answer is zero");
+                assert!(
+                    s.output[len..room].iter().all(|&b| b == 0xFF),
+                    "the bytes past the offered length are left as they were"
+                );
+            });
+        }
+
+        #[test]
+        fn only_a_fast_brotli_body_within_the_limit_takes_the_scratch() {
+            // Each case on a fresh thread, whose scratch starts empty.
+            let uses_scratch = |coding: Coding, len: usize, level: Level| {
+                std::thread::spawn(move || {
+                    super::super::encode(coding, &vec![b'a'; len], level);
+                    SCRATCH.with_borrow(|s| !s.output.is_empty())
+                })
+                .join()
+                .unwrap()
+            };
+            assert!(uses_scratch(Coding::Brotli, 1, Level::Fast));
+            assert!(uses_scratch(Coding::Brotli, LIMIT, Level::Fast));
+            assert!(!uses_scratch(Coding::Brotli, 0, Level::Fast));
+            assert!(!uses_scratch(Coding::Brotli, LIMIT + 1, Level::Fast));
+            assert!(!uses_scratch(Coding::Brotli, 4096, Level::Best));
+            assert!(!uses_scratch(Coding::Gzip, 4096, Level::Fast));
+        }
+    }
+}
+
 /// How hard a one-shot compression tries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Level {
@@ -224,6 +442,11 @@ pub(crate) fn encode(coding: Coding, data: &[u8], level: Level) -> Vec<u8> {
             compressor.compress(data).expect("zstd compresses in memory")
         }),
         Coding::Brotli => {
+            if level == Level::Fast && (1..=small_brotli::LIMIT).contains(&data.len()) {
+                if let Some(out) = small_brotli::encode(data) {
+                    return out;
+                }
+            }
             let quality = match level {
                 Level::Fast => BROTLI_LEVEL,
                 Level::Held => 9,
@@ -253,7 +476,7 @@ pub(crate) struct Accepts([u16; 3]);
 impl Accepts {
     /// Whether the request accepts a coding a page is compressed with.
     pub(crate) fn any(self) -> bool {
-        self.now().is_some()
+        self.0 != [0; 3]
     }
 
     /// The coding for a body compressed as it is sent: the highest q-value, then the server's order.
@@ -296,10 +519,26 @@ pub(crate) fn negotiate(headers: &HeaderMap) -> Accepts {
     Accepts(q)
 }
 
+/// Whether a scope's default lines leave buffered coding up to the response's own type.
+#[derive(Clone, Copy)]
+pub(crate) struct BesideCoding(bool);
+
+impl BesideCoding {
+    pub(crate) fn of(lines: &HeaderMap) -> Self {
+        Self(!blocks_buffered_coding(lines))
+    }
+}
+
 /// `res` compressed for what the request accepts when it is worth it: a body compressed before
 /// ([`Stored`]) is sent in the form made for it, anything else is compressed now.
-pub(crate) async fn finish(mut res: Response, accepts: Accepts, pending: Option<Box<PendingMatch>>) -> Response {
-    let coding = accepts.now();
+/// `given` is only supplied for an answer that brought no line but its type, received its
+/// scope's default lines, and did not go through the page tag stage. CORS adds no coding blockers.
+pub(crate) async fn finish(
+    mut res: Response,
+    accepts: Accepts,
+    pending: Option<Box<PendingMatch>>,
+    given: Option<BesideCoding>,
+) -> Response {
     // Another server's answer goes on as it came: its encoding is the upstream's (#205).
     if res.extensions().get::<crate::answer::Relayed>().is_some() {
         return res;
@@ -323,15 +562,15 @@ pub(crate) async fn finish(mut res: Response, accepts: Accepts, pending: Option<
         }
         return stream(res, accepts.streamed(), pending.as_deref());
     }
-    if !varies_as(essence, headers)
-        || headers.contains_key(header::CONTENT_ENCODING)
-        || headers.contains_key(header::CONTENT_RANGE)
+    if !compressible(essence)
+        || given.map_or_else(|| blocks_buffered_coding(headers), |given| !given.0)
         || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
     {
         return finish_unencoded(res, pending.as_deref());
     }
     vary(res.headers_mut());
-    let coding = coding.filter(|_| res.body().size_hint().exact().is_some_and(|n| n >= MIN_SIZE));
+    let coding =
+        if accepts.any() && res.body().size_hint().exact().is_some_and(|n| n >= MIN_SIZE) { accepts.now() } else { None };
     if pending.is_some_and(|pending| crate::assets::finish_match(&pending, &mut res, coding.is_some())) {
         return res;
     }
@@ -574,7 +813,15 @@ pub(crate) fn varies(content_type: &str, headers: &HeaderMap) -> bool {
 
 /// [`varies`], for a media type already read from its `Content-Type`.
 fn varies_as(essence: &str, headers: &HeaderMap) -> bool {
-    compressible(essence) && !headers.get(header::CACHE_CONTROL).is_some_and(no_transform)
+    compressible(essence) && !forbids_transform(headers)
+}
+
+fn forbids_transform(headers: &HeaderMap) -> bool {
+    headers.get(header::CACHE_CONTROL).is_some_and(no_transform)
+}
+
+fn blocks_buffered_coding(headers: &HeaderMap) -> bool {
+    forbids_transform(headers) || headers.contains_key(header::CONTENT_ENCODING) || headers.contains_key(header::CONTENT_RANGE)
 }
 
 /// Whether a `Cache-Control` line says `no-transform`. The line the stages give an answer that
@@ -799,7 +1046,7 @@ mod tests {
         async fn oneshot(self, req: Request) -> Result<Response, std::convert::Infallible> {
             let coding = negotiate(req.headers());
             let res = tower::ServiceExt::oneshot(self.0, req).await?;
-            Ok(finish(res, coding, None).await)
+            Ok(finish(res, coding, None, None).await)
         }
     }
 
@@ -865,6 +1112,78 @@ mod tests {
         assert!(!default.to_str().unwrap().contains("no-transform"));
         assert!(!no_transform(&default));
         assert!(no_transform(&HeaderValue::from_static("private, no-cache, no-transform")));
+    }
+
+    #[tokio::test]
+    async fn scope_defaults_block_buffered_coding_as_the_final_headers_do() {
+        const NO_TRANSFORM: (header::HeaderName, &str) = (header::CACHE_CONTROL, "no-transform");
+        const CACHEABLE: (header::HeaderName, &str) = (header::CACHE_CONTROL, "public, max-age=60");
+        let accepts = negotiate(&accept("gzip"));
+        let original = Bytes::from_static(&[b'x'; 2048]);
+        for (case, defaults, blocked) in [
+            ("no blocker", &[][..], false),
+            ("no-transform", &[NO_TRANSFORM], true),
+            ("content-encoding", &[(header::CONTENT_ENCODING, "identity")], true),
+            ("content-range", &[(header::CONTENT_RANGE, "bytes 0-2047/4096")], true),
+            ("no-transform first", &[NO_TRANSFORM, CACHEABLE], true),
+            ("no-transform second", &[CACHEABLE, NO_TRANSFORM], false),
+        ] {
+            let mut lines = HeaderMap::new();
+            for (name, value) in defaults {
+                lines.append(name.clone(), HeaderValue::from_static(value));
+            }
+            let finish_with = |given| {
+                let mut res = Response::new(Body::from(original.clone()));
+                res.headers_mut().insert(HTML.0, HeaderValue::from_static(HTML.1));
+                for (name, value) in &lines {
+                    res.headers_mut().append(name.clone(), value.clone());
+                }
+                finish(res, accepts, None, given)
+            };
+            let ordered = |headers: &HeaderMap| {
+                headers
+                    .iter()
+                    .map(|(name, value)| {
+                        let value = if *name == header::DATE { HeaderValue::from_static("masked") } else { value.clone() };
+                        (name.clone(), value)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let given = BesideCoding::of(&lines);
+            let (fast, fast_body) = finish_with(Some(given)).await.into_parts();
+            let (searched, searched_body) = finish_with(None).await.into_parts();
+            assert_eq!(fast.status, searched.status, "{case}: status");
+            assert_eq!(ordered(&fast.headers), ordered(&searched.headers), "{case}: headers");
+            let body = fast_body.collect().await.unwrap().to_bytes();
+            assert_eq!(body, searched_body.collect().await.unwrap().to_bytes(), "{case}: body");
+            assert_eq!(!given.0, blocked, "{case}: scope proof");
+            if blocked {
+                assert_eq!(body, original, "{case}: unencoded body");
+            } else {
+                assert_eq!(fast.headers[header::CONTENT_ENCODING], "gzip", "{case}");
+            }
+        }
+    }
+
+    /// A scope's answer replaces the search of the final headers, so the two are never both
+    /// consulted: where they disagree, the answer given decides.
+    #[tokio::test]
+    async fn a_given_scope_answer_decides_buffered_coding_in_place_of_the_final_headers() {
+        let accepts = negotiate(&accept("gzip"));
+        let finish_with = |no_transform: bool, given| {
+            let mut res = Response::new(Body::from(Bytes::from_static(&[b'x'; 2048])));
+            res.headers_mut().insert(HTML.0, HeaderValue::from_static(HTML.1));
+            if no_transform {
+                res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-transform"));
+            }
+            finish(res, accepts, None, given)
+        };
+        let blocked = finish_with(false, Some(BesideCoding(false))).await;
+        assert!(!blocked.headers().contains_key(header::CONTENT_ENCODING), "a blocked answer given is kept");
+        let allowed = finish_with(true, Some(BesideCoding(true))).await;
+        assert_eq!(allowed.headers()[header::CONTENT_ENCODING], "gzip", "an allowed answer given is not searched again");
+        let searched = finish_with(true, None).await;
+        assert!(!searched.headers().contains_key(header::CONTENT_ENCODING), "without one, the final headers decide");
     }
 
     #[test]
@@ -1194,6 +1513,28 @@ mod tests {
         let zstd = encode(Coding::Zstd, original.as_bytes(), Level::Fast);
         assert_eq!(zstd::bulk::decompress(&zstd, 1 << 20).unwrap(), original.as_bytes());
         assert!([&brotli, &gzip, &zstd].iter().all(|coded| coded.len() < original.len() / 2));
+    }
+
+    #[test]
+    fn small_brotli_answers_match_fresh_streams_and_decode_independently() {
+        let mut seed = 17_u32;
+        for len in [16384, 4095, 1, 1024, 8191, 8192, 8193, 65536, 1025, 4096, 16383, 1023, 4097, 16385, 0] {
+            let random: Vec<u8> = (0..len)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (seed >> 24) as u8
+                })
+                .collect();
+            for input in [random, vec![37; len], (0..len).map(|i| (i % 251) as u8).collect()] {
+                let encoded = encode(Coding::Brotli, &input, Level::Fast);
+                let mut stock = brotli::CompressorWriter::new(Vec::new(), 4096, BROTLI_LEVEL, 22);
+                stock.write_all(&input).unwrap();
+                assert_eq!(encoded, stock.into_inner(), "{len} bytes");
+                let mut decoded = Vec::new();
+                brotli::BrotliDecompress(&mut &encoded[..], &mut decoded).unwrap();
+                assert_eq!(decoded, input);
+            }
+        }
     }
 
     fn relayed(content_type: &'static str, body: Body) -> Response {

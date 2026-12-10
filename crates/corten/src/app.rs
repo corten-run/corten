@@ -2983,9 +2983,12 @@ pub(crate) struct Scope {
     csp: Arc<Csp>,
     shell: u64,
     /// The lines the stages give its answers that bring none of them ([`Applied::lines`]).
-    lines: http::HeaderMap,
+    lines: crate::security::Lines,
     /// What those say of an answer's tag ([`cache::tag`]).
     beside_a_tag: cache::BesideATag,
+    /// What those say of buffered coding ([`crate::compress::finish`]).
+    #[cfg(feature = "compress")]
+    beside_coding: crate::compress::BesideCoding,
     /// Its middleware, after the app's: each area's around it, outermost first, then its API's
     /// (with the APIs' around it).
     middleware: crate::middleware::Stack,
@@ -2996,6 +2999,8 @@ impl Scope {
     /// The offsets of `own` and `beside_a_tag`, for the router's test of a scope's layout.
     pub(crate) const OWN_AND_BESIDE_A_TAG: (usize, usize) =
         (std::mem::offset_of!(Scope, own), std::mem::offset_of!(Scope, beside_a_tag));
+    #[cfg(feature = "compress")]
+    pub(crate) const BESIDE_CODING: usize = std::mem::offset_of!(Scope, beside_coding);
 }
 
 /// Every area's and API's scope and the app's, by path: for a request whose route cannot say
@@ -3023,17 +3028,22 @@ impl Scopes {
             around.sort_by_key(|area| area.prefix.len());
             around
         };
-        // A scope's lines, with what they say of an answer's tag: the one place both are made.
+        // A scope's lines, with what they say of an answer's tag and of buffered coding: the one
+        // place all three are made.
         let scope_lines = |csp: &Csp, page| {
             let lines = policy.lines(csp, page);
             let beside_a_tag = cache::BesideATag::of(&lines);
-            (lines, beside_a_tag)
+            #[cfg(feature = "compress")]
+            let beside_coding = crate::compress::BesideCoding::of(&lines);
+            #[cfg(not(feature = "compress"))]
+            let beside_coding = ();
+            (crate::security::Lines::from(&lines), beside_a_tag, beside_coding)
         };
         let mut prefixed: Vec<(String, Arc<Scope>)> = Vec::with_capacity(areas.len() + mounts.len());
         for area in areas {
             let around = around(area.prefix);
             let (csp, shell) = policy.csp_for(area.prefix);
-            let (lines, beside_a_tag) = scope_lines(&csp, true);
+            let (lines, beside_a_tag, _beside_coding) = scope_lines(&csp, true);
             let scope = Scope {
                 own: false,
                 mount: None,
@@ -3041,6 +3051,8 @@ impl Scopes {
                 body_limit: around.iter().rev().find_map(|area| area.body_limit).unwrap_or(body_limit),
                 lines,
                 beside_a_tag,
+                #[cfg(feature = "compress")]
+                beside_coding: _beside_coding,
                 csp,
                 shell,
                 middleware: around.iter().flat_map(|area| area.middleware.iter().cloned()).collect(),
@@ -3057,15 +3069,26 @@ impl Scopes {
                 mount.body_limit.or_else(|| around.iter().rev().find_map(|area| area.body_limit)).unwrap_or(body_limit);
             let middleware = around.iter().flat_map(|area| area.middleware.iter()).chain(steps.iter()).cloned().collect();
             let prefix = mount.prefix.clone();
-            let (lines, beside_a_tag) = scope_lines(&csp, false);
-            let scope =
-                Scope { own: false, mount: Some(mount), deadline, body_limit, csp, shell, lines, beside_a_tag, middleware };
+            let (lines, beside_a_tag, _beside_coding) = scope_lines(&csp, false);
+            let scope = Scope {
+                own: false,
+                mount: Some(mount),
+                deadline,
+                body_limit,
+                csp,
+                shell,
+                lines,
+                beside_a_tag,
+                #[cfg(feature = "compress")]
+                beside_coding: _beside_coding,
+                middleware,
+            };
             prefixed.push((prefix, Arc::new(scope)));
         }
         prefixed.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
         let app = |own| {
             let csp = policy.csp.clone();
-            let (lines, beside_a_tag) = scope_lines(&csp, true);
+            let (lines, beside_a_tag, _beside_coding) = scope_lines(&csp, true);
             Arc::new(Scope {
                 own,
                 mount: None,
@@ -3075,6 +3098,8 @@ impl Scopes {
                 shell: 0,
                 lines,
                 beside_a_tag,
+                #[cfg(feature = "compress")]
+                beside_coding: _beside_coding,
                 middleware: Default::default(),
             })
         };
@@ -3193,9 +3218,14 @@ impl<S: Steps> crate::router::Stages for At<S> {
             let accepts_coding = coding.any();
             #[cfg(not(feature = "compress"))]
             let accepts_coding = cache::accepts_a_coding(pending.get().headers());
-            let (res, asset) = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref()).await;
+            let Secured {
+                res,
+                asset,
+                #[cfg(feature = "compress")]
+                given,
+            } = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref()).await;
             #[cfg(feature = "compress")]
-            let res = crate::compress::finish(res, coding, asset).await;
+            let res = crate::compress::finish(res, coding, asset, given).await;
             #[cfg(not(feature = "compress"))]
             let res = {
                 let mut res = res;
@@ -3343,16 +3373,31 @@ struct Layer<S> {
     steps: S,
 }
 
+/// What [`Layer::secure`] hands compression: the answer, an asset's pending match, and what the
+/// answer's lines say of buffered coding when they are its scope's alone.
+struct Secured {
+    res: Response,
+    asset: Option<Box<crate::assets::PendingMatch>>,
+    #[cfg(feature = "compress")]
+    given: Option<crate::compress::BesideCoding>,
+}
+
+impl Secured {
+    /// An answer refused before any stage: compression checks its headers.
+    fn early(res: Response) -> Self {
+        Self {
+            res,
+            asset: None,
+            #[cfg(feature = "compress")]
+            given: None,
+        }
+    }
+}
+
 impl<S: Steps> Layer<S> {
     /// The security policy around the request: the host and same-origin checks first, the
     /// headers last.
-    async fn secure(
-        &self,
-        mut pending: Inbound<'_>,
-        route: Route,
-        accepts_coding: bool,
-        scope: Option<&Scope>,
-    ) -> (Response, Option<Box<crate::assets::PendingMatch>>) {
+    async fn secure(&self, mut pending: Inbound<'_>, route: Route, accepts_coding: bool, scope: Option<&Scope>) -> Secured {
         let req = pending.get();
         let headers = req.headers();
         let mut origin = Origin::new(headers);
@@ -3363,7 +3408,7 @@ impl<S: Steps> Layer<S> {
             self.policy.headers(&mut res, None, &self.policy.csp, vary);
             res.headers_mut().insert(header::CACHE_CONTROL, cache::PRIVATE);
             pending.discard();
-            return (res, None);
+            return Secured::early(res);
         }
         // The area or API the request is in: its route's, or, for an unknown URL or a route that
         // can answer under another prefix, the one its path is under.
@@ -3385,7 +3430,7 @@ impl<S: Steps> Layer<S> {
                 self.policy.headers(&mut res, None, csp, vary);
                 res.headers_mut().insert(header::CACHE_CONTROL, cache::PRIVATE);
                 pending.discard();
-                return (res, None);
+                return Secured::early(res);
             }
         }
         let mut page = RequestPage::read(req, mount.is_none());
@@ -3424,7 +3469,7 @@ impl<S: Steps> Layer<S> {
             }
             cache::settle_refused(&mut refused);
             pending.discard();
-            return (refused, None);
+            return Secured::early(refused);
         }
         let personal = if mount.is_none() && mode != Mode::Data {
             page.credentials = credentials.for_error_page(headers);
@@ -3542,16 +3587,30 @@ impl<S: Steps> Layer<S> {
         if let Some(path) = &path {
             crate::LiveShared::note(&res, path);
         }
+        // An answer given its scope's lines in one pass brought no line but its type, so what
+        // its lines say of buffered coding is its scope's. The tag stage may replace the answer.
+        #[cfg(feature = "compress")]
+        let mut given = ready.then_some(scope.beside_coding);
         // A body with this request's nonce differs every time, so its tag would never match.
         if !nonced {
             if let Some(has) = has {
+                #[cfg(feature = "compress")]
+                {
+                    given = None;
+                }
                 res = cache::tag(res, &has, ready.then_some(&scope.beside_a_tag)).await;
             }
         }
+        // CORS adds no line that blocks coding.
         if let Some(mount) = mount {
             mount.cors(cors, &mut res);
         }
-        (res, asset)
+        Secured {
+            res,
+            asset,
+            #[cfg(feature = "compress")]
+            given,
+        }
     }
 
     /// Whether a streamed answer's fragments are written in the visitor's zone

@@ -128,7 +128,7 @@ const createErroredStop = () => Object.assign(new Error("provider create errored
 export function controller(input, { run = command, repo = checkout, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   inspect, captureReplay = captureValidation, interrupted = () => false, settle = async () => {}, mergedHead = "origin/main", now = () => Date.now(), recoveryApproval, authorizeAudit,
   authorizeRecovery = authorizeAudit, unusedBootstrapApproval, approvedFleetSha256, remainingAdmission = false, remainingPlacement, checkFleetAdmission,
-  inspectPreCreateInventory, preCreateCensusTargets = [],
+  inspectPreCreateInventory, preCreateCensusTargets = [], preCreateAbsentIds = [],
   renameBootstrapSeal = process.platform === "win32" ? renameSync : undefined, monotonicNow = () => performance.now(),
   createReappearedIo = { durable, rename: renameSync } } = {}) {
   const options = validateOptions(input); repo = realpathSync(repo);
@@ -212,7 +212,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     markerLock.own();
     assert.ok(regular(statePath, 1024 * 1024).equals(markerStateBytes), "marker recovery state changed; preserve custody");
   };
-  const writeState = (value, replace = renameSync, kind = value.control?.monitor?.phase === "invalid" ? "revoked" : undefined, beforeArchiveReceipt, retirementFence) => {
+  const writeState = (value, replace = renameSync, kind = value.control?.monitor?.phase === "invalid" ? "revoked" : undefined, beforeArchiveReceipt, publicationFence) => {
     controllerState(value, options.round);
     // An interrupted ordinary save can leave its exclusive staging file behind.
     // Never consume it or let it prevent a failure-only write under retained custody.
@@ -229,8 +229,9 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         replace(staging, statePath); syncDirectory(local);
         if (authored) markerStateBytes = authored;
       };
-      if (beforeArchiveReceipt || retirementFence) {
-        const changed = retirementFence ? "retirement state stage changed; preserve custody" : "archive transfer receipt stage changed; preserve custody";
+      if (beforeArchiveReceipt || publicationFence) {
+        const subject = kind?.startsWith("create-") ? "create state" : publicationFence ? "retirement state" : "archive transfer receipt";
+        const changed = `${subject} stage changed; preserve custody`;
         const fd = openSync(staging, "wx", 0o600);
         try {
           writeFileSync(fd, bytes); fsyncSync(fd); syncDirectory(local);
@@ -242,9 +243,9 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
             return current?.isFile() && sameStateVersion(staged.stat, current);
           };
           requireSealedState();
-          if (retirementFence) {
+          if (publicationFence) {
             publish(() => {
-              try { retirementFence(); }
+              try { publicationFence(); }
               catch (error) {
                 if (unchanged()) unlinkSync(staging);
                 throw error;
@@ -294,7 +295,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
   };
   const offlineBootstrapAck = () => state.control.sealed.includes("bootstrap")
     && acknowledgedBootstrapSeal(state.control.ledger.filter(({ request }) => request.epoch === "bootstrap"));
-  let launchPeers, recheckPriorRounds;
+  let launchPeers, recheckPriorRounds, launchReservation;
   // Cancellation forbids further work, not recording how the owned monitor ended.
   // Record only the ending and, if cancellation beat the live-state write,
   // the registration already received from this stream. Never adopt a file alone.
@@ -331,13 +332,23 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       assert.ok(prepareDelete || Number.isSafeInteger(deleteProofExpiresAtMs));
     }
     if (beforeDelete !== undefined) assert.ok(binary === "doctl" && args[2] === "delete" && typeof beforeDelete === "function");
+    const guardedCreate = creating && preCreateAbsentIds.length > 0;
+    const createLock = guardedCreate ? heldLock : undefined;
+    const requireCreateState = (bytes) => {
+      boundary();
+      assert.equal(createLock?.name, "operation.lock", "create requires this reservation's operation lock");
+      createLock.own();
+      assert.ok(regular(statePath, 1024 * 1024).equals(bytes), "create reservation changed; preserve custody");
+    };
+    let requireCreateIntent;
     const settleUnsentCreate = () => {
       try {
         boundary();
         assert.ok(creating && state.status === "creating" && state.createIntentAt && !state.id && !state.createPending);
-        assert.ok(regular(statePath, 1024 * 1024).equals(Buffer.from(stateBytes(state))), "unsent create intent state changed");
+        if (requireCreateIntent) requireCreateIntent();
+        else assert.ok(regular(statePath, 1024 * 1024).equals(Buffer.from(stateBytes(state))), "unsent create intent state changed");
         state.status = "reserved"; delete state.createIntentAt;
-        writeState(state, renameSync, "create-unsent");
+        writeState(state, renameSync, "create-unsent", undefined, requireCreateIntent);
       } catch (cause) { preserveOperationLock = true; throw cause; }
     };
     const invoke = async (argv, permittedFailure = false, expiry, beforeDispatch) => {
@@ -384,7 +395,8 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       // scan after the transport awaits; its other local checks still run here.
       try {
         r = beforeDispatch?.(false) === false ? unsentDelete
-          : await run(binary, argv, limit, permittedFailure, expiry, registration, guardDispatch);
+          : await run(binary, argv, limit, permittedFailure, expiry, registration,
+            creating && argv[2] === "create" ? requireCreateIntent : guardDispatch);
       }
       catch (error) { if (error.controlTreeUncertain || error.controlUncertain) preserveOperationLock = true; throw error; }
       if (r === unsentCreate) {
@@ -435,7 +447,14 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       // Check after the final account read, before recording or dispatching a create.
       launchPeers = checkFleetAdmission?.(true);
       recheckPriorRounds?.();
-      state.status = "creating"; state.createIntentAt = new Date().toISOString(); save();
+      if (guardedCreate) requireCreateState(launchReservation);
+      state.status = "creating"; state.createIntentAt = new Date().toISOString();
+      if (guardedCreate) {
+        check();
+        const intent = Buffer.from(stateBytes(state));
+        writeState(state, renameSync, "create-intent", undefined, () => requireCreateState(launchReservation));
+        requireCreateIntent = () => requireCreateState(intent);
+      } else save();
     }
     const expiry = prepareDelete ? await prepareDelete.expiresAt() : deleteProofExpiresAtMs;
     const result = await invoke(scoped(args), allowFail, expiry, beforeDelete);
@@ -447,6 +466,10 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     const d = JSON.parse((await execute("doctl", ["compute", "droplet", "list", "--output", "json"])).stdout);
     assert.ok(Array.isArray(d)); return d;
   };
+  const absentGet = result => {
+    const diagnostic = providerFailure(result);
+    return result.status === 1 && !result.error && diagnostic?.code === "get-http" && diagnostic.httpStatus === 404;
+  };
   // A provider-errored create retires only on positive absence: exact-ID 404, then a
   // single-response census (the whole inventory in one provider response) whose every
   // row has an inspectable ID, name and tags, none of them this create's. execute()
@@ -456,13 +479,12 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
   // when the reads settle nothing. Only absence can record or keep a failure receipt.
   const providerAbsence = async ({ dropletId }) => {
     const exact = await execute("doctl", ["compute", "droplet", "get", dropletId, "--output", "json"], 60000, true);
-    const diagnostic = providerFailure(exact);
     if (exact.status === 0 && !exact.error) {
       let rows;
       try { rows = JSON.parse(exact.stdout); } catch { return undefined; }
       return Array.isArray(rows) && rows.length === 1 && String(rows[0]?.id) === dropletId ? { witnessed: { via: "exact-get", droplet: rows[0] } } : undefined;
     }
-    if (!(exact.status === 1 && !exact.error && diagnostic?.code === "get-http" && diagnostic.httpStatus === 404)) return undefined;
+    if (!absentGet(exact)) return undefined;
     const rows = JSON.parse((await execute("doctl", ["compute", "droplet", "list", "--single-response", "--output", "json"])).stdout);
     const text = (value) => typeof value === "string" && value.length > 0;
     assert.ok(Array.isArray(rows) && rows.every((d) => Number.isSafeInteger(d?.id) && d.id > 0 && text(d.name) && Array.isArray(d.tags) && d.tags.every(text)),
@@ -1943,7 +1965,9 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
             ...(fleet?.single?.offlineHandoff ? {} :
               { monitor: { schema: "benchmark-supervised-control/v1", id: randomBytes(16).toString("hex"), phase: "pending" } }) } };
         controlEpoch = "bootstrap";
-        durable(statePath, `${JSON.stringify(state, null, 2)}\n`);
+        const reserved = Buffer.from(stateBytes(state));
+        durable(statePath, reserved);
+        if (preCreateAbsentIds.length) launchReservation = reserved;
         return await locked(async () => {
           assert.equal(realpathSync((await execute("git", ["rev-parse", "--show-toplevel"])).stdout.trim()), repo);
           assert.equal((await execute("git", ["rev-parse", "HEAD"])).stdout.trim(), state.commit, "measured HEAD differs");
@@ -1951,6 +1975,10 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           await execute("git", ["merge-base", "--is-ancestor", state.commit, mergedHead]);
           for (const path of ["bench/workloads/droplet.mjs", "bench/workloads/cloud-contract.mjs", "bench/workloads/isolated/campaign-entry.mjs", "bench/workloads/isolated/campaign-verify.mjs", ...benchPackagePaths])
             await execute("git", ["cat-file", "-e", `${state.commit}:${path}`]);
+          for (const id of preCreateAbsentIds) {
+            const exact = await execute("doctl", ["compute", "droplet", "get", id, "--output", "json"], 60000, true);
+            assert.ok(absentGet(exact), "externally retired host did not return exact-ID absence; preserve reservation");
+          }
           // With historical custody, sightings and ordinary pre-create predicates
           // use the same account-bracketed response. Only completeness proves absence.
           const strictCensus = preCreateCensusTargets.length > 0;

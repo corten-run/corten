@@ -170,8 +170,17 @@ bursts of 2,000 slow readers of those pages uncompressed, where it held 14 and 1
 cache (and 34 to 35 and 399 to 426 on glibc's allocator). So count 3 to 5 MiB a CPU for it in the
 container's memory when responses run to hundreds of KB. jemalloc's own rule, up to 20 buffers of
 each size a thread, allows 57 MiB a thread at the most; no run here came near that and none was
-built to reach it. An image of the app's own adds
-the same three lines, before any `USER` line; removing them runs the app on glibc's allocator:
+built to reach it.
+
+When Corten compresses a whole response body of at most 16 KiB (its size before encoding) with
+Brotli for the request at hand (a dynamic answer, or a held value or file whose stored encodings
+are not ready yet; bodies under the 1 KiB compression minimum are sent as they are), it keeps
+scratch on the thread that did the work regardless of the allocator. Budget about 177 KiB per thread
+that serves those bodies, not per open connection (180,727 requested bytes at `a59d0b1656`,
+not resident memory). A new encoder starts every response; the thread releases its scratch
+when it exits. Larger bodies still use the allocator as before.
+
+An image of the app's own adds the same three lines, before any `USER` line; removing them runs the app on glibc's allocator:
 
 ```dockerfile
 RUN apt-get update && apt-get install -y --no-install-recommends libjemalloc2 && rm -rf /var/lib/apt/lists/*
@@ -250,9 +259,11 @@ names. A `204` is sent without a `Content-Length`.
 
 An HTTP/1.0 client receives HTTP/1.0 answers. Its connection closes by default; an exact
 `keep-alive` token in any `Connection` line opts in, unless any line says `close`. A reply
-with an unknown length ends at EOF, even if its `Connection` header says `keep-alive`. A
-fixed-length reply, `HEAD`, or a reply with no content can leave the connection open only if the
-reply also says `keep-alive` and does not say `close`. Corten adds the token to an app-authored
+whose body has no length ends at EOF. Corten's own connection omits the `keep-alive` token
+from any HTTP/1.0 reply it already knows will close, including the last reply when it has
+already read the end of the client's sending side. A fixed-length reply, `HEAD`, or a reply
+with no content can leave the connection open only if the reply also says `keep-alive` and
+does not say `close`. Corten adds the token to an app-authored
 HTTP/1.1 reply when the connection can still be kept; a reply authored with another version
 has to supply it. Before sending any of the head, Corten refuses a reply with a non-decimal
 `Content-Length`, and one that sends a length (it has content or answers `HEAD`) beside
@@ -412,7 +423,10 @@ limits and [host checks](#host-names) apply. The details are:
    normally, the server shuts its write side and checks once for unread input (on TCP by
    asking the kernel). If any was read or already buffered, it briefly drains without
    dispatching requests. Input arriving after that check or the drain's bound can still
-   cause a reset.
+   cause a reset. The drain begins with the connection's request state released: an answer
+   body that was never sent is dropped first, so a drop guard it owns runs before the wait,
+   and a request body still being read elsewhere ends with the closed-body error then, not
+   when the socket closes.
 9. A bare LF among chunk trailers fails the handler's read and closes the connection behind
    the answer. The server does not treat the LF as part of a trailer.
 10. The connection reads a body when the handler asks; the chunk boundaries the app reads
@@ -1425,9 +1439,11 @@ larger block is one glibc's thread cache does not hold.
 
 The last stage used to give every answer each security header and its `Cache-Control` by a
 lookup and an insert. Each scope (the app, an area, an API) now keeps the lines those give an
-answer that brings none of them, made once when the router is built, and an answer with no
-header, or its `Content-Type` alone, is given them in one pass; any other answer (a page, an
-answer with a header of its own) has each inserted as before
+answer that brings none of them, made once when the router is built. The scope stores them in
+order, including repeated fields. An answer with no header, or its `Content-Type` alone, can
+be given those lines in one pass without looking up their names in the scope; any other answer
+(a page, an answer with a header of its own), and any answer the stages would treat
+differently (one whose request took a nonce, for example), has each inserted as before
 ([design Choice 28](../design.md#choice-fixed-stages)). Counted with
 `crates/corten/tests/router_cost.rs` the same way (the median of three runs each, which
 differed by at most 9; before at `c9666dc96` with the test as it is at the after commit,
@@ -1508,7 +1524,8 @@ before it (a route that says `unstaged` goes through none;
    named non-identity coding with a positive weight counts, and so does a positive `*`.
    `304 Not Modified` replaces the body when the client's tag matches
    ([design Limit 21](../design.md#limit-etag)), then compression. A middleware sees the `200` with the
-   whole body, also when the client gets the `304`.
+   whole body, also when the client gets the `304`. On eligible buffered responses, compression still
+   adds `Vary: accept-encoding` even when sending the body as it is, such as when it is too small to encode.
 
 Corten's stages hold the request once and hand it to the first middleware, or straight to the
 handler when there is none. The outer stages keep only what they need to finish the response.
