@@ -27,7 +27,7 @@ function uncoveredTargetDiagnostic(journal) {
   const initial = events.find((e) => e.event === "Target.getTargets" && e.phase === "initial");
   const terminal = events.find((e) => e.event === "Target.getTargets" && e.phase === "terminal");
   const discovery = unfilteredTargetDiscovery(events, initial);
-  const omnibox = startupOmniboxTarget(journal, initial, terminal, discovery);
+  const omnibox = initial && terminal ? startupOmniboxTarget(journal, initial, terminal, discovery) : undefined;
   const discoveryIndex = events.indexOf(discovery);
   const types = ["browser_ui", "iframe", "other", "background_page", "webview", "portal", "prerender"];
   const schemes = ["chrome:", "chrome-untrusted:", "about:", "http:", "https:", "data:", "blob:", "devtools:"];
@@ -120,6 +120,12 @@ test("uncovered target diagnostic reports bounded classes without reflecting jou
   const startupEvents = journal.events.filter((e) => !e.target || isStartupTarget(e.target))
     .map((e) => e.targets ? { ...e, targets: e.targets.filter((t) => isStartupTarget(t.target)) } : e);
   assert.deepEqual(replayWorkerAbsence({ ...journal, events: startupEvents }).blocked, []);
+  for (const phase of ["initial", "terminal"]) {
+    const incomplete = { ...journal, events: startupEvents.filter((e) => e.phase !== phase) };
+    const rows = uncoveredTargetDiagnostic(incomplete);
+    assert.deepEqual(rows.map(({ observation, omniboxMarked }) => [observation, omniboxMarked]),
+      [["created", true], [phase === "initial" ? "terminal" : "initial", true]]);
+  }
   startupEvents.splice(startupEvents.findIndex((e) => e.phase === "initial"), 0, changedOmnibox);
   assert.deepEqual(replayWorkerAbsence({ ...journal, events: startupEvents }).blocked, ["uncovered-native-target-type"]);
   journal.events.splice(journal.events.findIndex((e) => e.phase === "initial"), 0, changedOmnibox);
