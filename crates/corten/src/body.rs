@@ -141,6 +141,7 @@ impl Body {
         Body(Some(Box::pin(Whole::<false, _>(bytes, fields))))
     }
 
+    #[inline(never)]
     pub(crate) fn empty_for_head(&mut self) {
         if !self.0.as_mut().is_some_and(|piece| piece.as_mut().empty_for_head()) {
             *self = Self::empty();

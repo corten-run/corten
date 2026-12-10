@@ -285,7 +285,7 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
     }
 
     /// Called only for a startup-proved JSON route with URL-only arguments.
-    fn read(self, req: Request, state: S, _: crate::app::JsonFields) -> impl Future<Output = Response> + Send + 'static {
+    fn read(self, req: Request, state: S, _: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
         self.call(req, state)
     }
 
@@ -304,7 +304,7 @@ where
     const URL_ONLY: bool = true;
 
     #[allow(clippy::manual_async_fn)]
-    fn read(self, _: Request, _: S, fields: crate::app::JsonFields) -> impl Future<Output = Response> + Send + 'static {
+    fn read(self, _: Request, _: S, fields: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
         async move { self().await.__json_read(fields) }
     }
 
@@ -352,7 +352,7 @@ macro_rules! handlers {
                 handlers!(@read self, req, state, [$($ty),*], $last, into_response())
             }
 
-            fn read(self, req: Request, state: S, fields: crate::app::JsonFields) -> impl Future<Output = Response> + Send + 'static {
+            fn read(self, req: Request, state: S, fields: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
                 handlers!(@read self, req, state, [$($ty),*], $last, __json_read(fields))
             }
         }

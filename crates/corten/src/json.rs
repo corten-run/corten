@@ -349,9 +349,9 @@ impl<T: ToJson> IntoResponse for Json<T> {
         crate::answer::sealed::MayShare::NO
     }
 
-    fn __json_read(self, fields: crate::app::JsonFields) -> Response {
+    fn __json_read(self, fields: crate::app::JsonOutput) -> Response {
         debug_assert!(T::__KEPT.0);
-        Response::new(Body::planned_json(to_vec(&self.0).into(), fields))
+        fields.finish(to_vec(&self.0).into())
     }
 
     fn into_response(self) -> Response {

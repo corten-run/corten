@@ -2907,7 +2907,7 @@ where
     }
 
     #[inline]
-    fn read(self, req: Request, state: S, fields: crate::app::JsonFields) -> impl Future<Output = Response> + Send + 'static {
+    fn read(self, req: Request, state: S, fields: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
         Made::<_, O>::new(self.handler.read(req, state, fields))
     }
 

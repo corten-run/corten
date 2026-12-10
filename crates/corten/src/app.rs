@@ -3158,7 +3158,29 @@ struct At<S> {
 /// selects this plan. The public router (including any outer service) takes the ordinary path.
 #[derive(Clone)]
 #[doc(hidden)]
-pub struct JsonFields(Arc<[u8]>);
+pub(crate) struct JsonFields(Arc<[u8]>);
+
+/// Private output of a matched read. The parsed map stays in an HTTP message throughout.
+#[doc(hidden)]
+pub struct JsonOutput {
+    response: Response<()>,
+    fields: JsonFields,
+}
+
+impl JsonOutput {
+    #[inline(never)]
+    fn prepare(req: &mut Request, fields: JsonFields) -> Self {
+        let mut response = Response::new(());
+        std::mem::swap(req.headers_mut(), response.headers_mut());
+        response.headers_mut().clear();
+        Self { response, fields }
+    }
+
+    #[cfg(feature = "json")]
+    pub(crate) fn finish(self, bytes: bytes::Bytes) -> Response {
+        self.response.map(|()| crate::http::Body::planned_json(bytes, self.fields))
+    }
+}
 
 impl JsonFields {
     fn new(lines: &crate::security::Lines) -> Option<Self> {
@@ -3245,7 +3267,7 @@ impl JsonRead {
     pub(crate) async fn run<F: Future<Output = Response>>(
         &self,
         mut req: Request,
-        handler: impl FnOnce(Request, JsonFields) -> F,
+        handler: impl FnOnce(Request, JsonOutput) -> F,
     ) -> Response {
         let deadline = self.scope.deadline;
         if self.bounds {
@@ -3255,20 +3277,14 @@ impl JsonRead {
         // The same deadline still polls the handler, which is dropped on cancellation.
         // A URL-only reader needs none of the admitted fields. Give their storage back to the
         // connection in the reply instead of allocating and later clearing another map.
-        let mut headers = std::mem::take(req.headers_mut());
-        headers.clear();
+        let output = JsonOutput::prepare(&mut req, self.fields.clone());
         let mut held = Some(req);
-        let mut res = page::run(
-            Inbound(&mut held),
-            |req| page::within(move || handler(req.take(), self.fields.clone()), deadline),
-            deadline,
-            None,
-        )
-        .await;
+        let res =
+            page::run(Inbound(&mut held), |req| page::within(move || handler(req.take(), output), deadline), deadline, None)
+                .await;
         if res.status() != http::StatusCode::OK {
             return (self.failure)(res).await;
         }
-        *res.headers_mut() = headers;
         res
     }
 }
