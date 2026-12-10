@@ -7,12 +7,13 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { alertsFromReadback, candidates, nativeFailures, parseOptions, retainedFamilies, schema, settings, sha256, validateTargets } from "./contract.mjs";
-import { exportBrowserCaptures } from "./capture.mjs";
+import { exportBrowserCaptures, lacksLivewireRetirement, lacksLivewireWrite, missingLivewireRetirement, missingLivewireWrite } from "./capture.mjs";
 import { recordSchema, cellReader, cellRecordName } from "./cell-records.mjs";
 import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { lateHomeFailure, replayCanceledHomeClose, replayLateHomeTail } from "./late-home.mjs";
 import { accountsForActionResources, cleanupObserved, oldHomeCancellation, replayDocumentNavigation, replayJSReplacement,
-  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
+  replayHotwireDocumentResources, replayLeptosDocumentResources, replayLivewireDocumentResources,
+  replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { expectedMutationBaseline, fallbackProbeKinds, leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, writeDestination } from "./navigation.mjs";
@@ -161,6 +162,12 @@ function requests(rows) {
     need(r.input === null || object(r.input) && Object.keys(r.input).sort().join() === "email,target_price"
       && Object.values(r.input).every((v) => v === null || typeof v === "string"), "Malformed public POST input");
     need(list(r.components) && (r.bodySha256 === null || hash.test(r.bodySha256)), "Malformed native request component/body hash");
+    if (r.livewireSaveComponent !== undefined) need(r.method === "POST" && r.transport === "livewire"
+      && (r.livewireSaveComponent === null || text(r.livewireSaveComponent) && r.components.includes(r.livewireSaveComponent)),
+    "Malformed Livewire save component");
+    if (r.livewireRequest !== undefined) need(r.method === "POST" && r.transport === "livewire" && object(r.livewireRequest)
+      && Object.keys(r.livewireRequest).sort().join() === "at,documentSha256" && hash.test(r.livewireRequest.documentSha256)
+      && (r.livewireRequest.at === null || finite(r.livewireRequest.at)), "Malformed Livewire request clock");
     need(r.bytes === null || object(r.bytes) && ["encodedBody", "headers", "decodedBody"].every((k) => r.bytes[k] === null || integer(r.bytes[k])), "Malformed measured request bytes");
     if (r.completed && !r.failure && !r.captureError && !(r.status >= 300 && r.status < 400)) need(r.bytes && integer(r.bytes.decodedBody) && hash.test(r.bodySha256), "Successful native request lacks measured body/hash receipts");
   }
@@ -605,6 +612,8 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
           need(endpoint && writeDestination(posts[0], { app, architecture: e.architecture, js: profile.js, form: row.formBefore }) === endpoint, "Native write lacks independent form binding");
         }
         if (enhancement) same(posts[0].transport, enhancement.transport, "Native enhancement transport mismatch");
+        need(!lacksLivewireWrite(e.steps[index - 1]?.dom, row, posts[0], { app, js: profile.js, architecture: e.architecture }, e.clock),
+          missingLivewireWrite);
         need((step.kind === "accepted-write" ? [200, 201, 202, 204, 302, 303] : [200, 302, 303, 400, 422]).includes(posts[0].status), "Unexpected native POST status");
         const accepted = profile.steps.find((s) => s.kind === "accepted-write");
         if (row.readback?.outcome === "read" && Array.isArray(row.readback.alerts)) same(row.readback.alerts, [{ item_id: step.itemId, email: accepted.input.email, target_minor: 125 }], "Native write/rejection store mismatch");
@@ -651,6 +660,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   const leptos = app === "leptos" && profile.js ? replayLeptosDocumentResources(e, profile, settings, app) : null;
   const svelteKit = app === "sveltekit" && profile.js ? replaySvelteKitDocumentResources(e, profile, settings, app) : null;
   const hotwire = app === "rails" && profile.js ? replayHotwireDocumentResources(e, profile, settings, app) : null;
+  const livewire = app === "laravel" && profile.js ? replayLivewireDocumentResources(e, profile, settings, app) : null;
   let provedActions = jsNavigation;
   if (jsNavigation) {
     same(e.jsDocumentNavigationProof, jsNavigation, "Stored JS document replacement proof differs from native receipts");
@@ -671,6 +681,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
       need(hotwire.actions.length === profile.steps.length && hotwire.cleanup, hotwire.reason ?? "Hotwire resource proof unavailable");
       need(jsNavigation?.outcome === "proved", "Hotwire document replacement proof unavailable");
     }
+    else if (livewire) need(livewire.actions.length === profile.steps.length && livewire.cleanup, "Livewire document registration proof unavailable");
     else for (const row of e.steps) if (row.resources)
       need(Object.values(row.resources.unattributed).every((n) => n === 0)
         || accountsForActionResources(jsNavigation, row.action.id), "Captured case retains unattributed native resources");
@@ -729,9 +740,11 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     block("Native closed-scope DOM/probe cleanup proof unavailable");
   if (c?.outcome === "observed") {
     need(c.probe && c.dom && c.retired?.probeAvailable && c.retired.owned, "Claimed native cleanup lacks fresh observations");
+    need(!lacksLivewireRetirement(c, e.steps.at(-1)?.dom, { app, js: profile.js, architecture: e.architecture }, settings.observationMs),
+      missingLivewireRetirement);
     counts(c.probe.afterResources); counts(c.retired.owned); counts(c.probe.owned);
     need([...Object.values(c.probe.afterResources), ...Object.values(c.retired.owned), ...Object.values(c.probe.owned)].every((n) => n === 0), "Claimed cleanup retains resources");
-    const documentResources = leptos ?? svelteKit ?? hotwire;
+    const documentResources = leptos ?? svelteKit ?? hotwire ?? livewire;
     need(c.retired.connected === false && c.retired.scope === c.before?.scope && c.probe.scope === c.before.scope
       && (documentResources ? documentResources.cleanup : Object.values(c.after.unattributed).every((n) => n === 0)) && !c.after.unsupported.length,
     "Claimed cleanup lacks attributed native retirement");

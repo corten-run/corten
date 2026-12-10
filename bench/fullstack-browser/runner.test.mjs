@@ -809,13 +809,20 @@ test("React endpoint syntax controls are independent and fail closed", () => {
   assert.equal(discoverReactEndpoint([{ ...observed, handlerSource: nativeCatch, componentSource: `function M({record:r,locale:l}){const submit=${nativeCatch};return null}` }]).path, "/api/marketplace/item_2");
 });
 test("Livewire public input uses independently captured named field models and component identity", () => {
-  const request = req({ method: () => "POST", headers: () => ({ "x-livewire": "", "content-type": "application/json" }),
-    postData: () => JSON.stringify({ components: [{ snapshot: JSON.stringify({ memo: { id: "actual" }, data: { email: "before@example.test", target: "0", token: "SECRET" } }), updates: { email: "native@example.test", target: "1,25" } }] }) });
+  const request = (calls) => req({ method: () => "POST", headers: () => ({ "x-livewire": "", "content-type": "application/json" }),
+    postData: () => JSON.stringify({ components: [{ snapshot: JSON.stringify({ memo: { id: "actual" }, data: { email: "before@example.test", target: "0", token: "SECRET" } }),
+      updates: { email: "native@example.test", target: "1,25" }, calls }] }) });
   const form = { component: "actual", models: { email: "email", target_price: "target" } };
-  assert.deepEqual(publicInput(request, form), { input: { email: "native@example.test", target_price: "1,25" }, components: ["actual"] });
-  assert.equal(publicInput(request).input.target_price, null);
-  assert.deepEqual(publicInput(request, { ...form, component: "different" }).input, { email: null, target_price: null });
-  assert.ok(!JSON.stringify(publicInput(request, form)).includes("SECRET"));
+  const save = { method: "save", params: [] };
+  assert.deepEqual(publicInput(request([save]), form), { input: { email: "native@example.test", target_price: "1,25" },
+    components: ["actual"], livewireSaveComponent: "actual" });
+  assert.equal(publicInput(request([save])).input.target_price, null);
+  assert.equal(publicInput(request([save]), { ...form, component: "different" }).livewireSaveComponent, null);
+  for (const calls of [undefined, [], [save, save], [{ method: "refresh", params: [] }], [{ method: "save", params: ["SECRET"] }]]) {
+    const observed = publicInput(request(calls), form);
+    assert.equal(observed.livewireSaveComponent, null);
+    assert.ok(!JSON.stringify(observed).includes("SECRET"));
+  }
 });
 test("SvelteKit native data normalization requires successful physical framework payload and transport", () => {
   const request = { id: "observed", method: "GET", path: "/marketplace/fr-FR/item_2/__data.json", status: 200, transport: "router", input: null, components: [],
@@ -893,7 +900,7 @@ test("native transport uses observed request signals, never the framework label"
   assert.equal(transportOf(req({ url: () => "http://local/_next/data/build/marketplace/en-US/item_2.json" })), "router");
   const input = publicInput(req({ method: () => "POST", headers: () => ({ "x-livewire": "", "content-type": "application/json" }),
     postData: () => JSON.stringify({ components: [{ snapshot: JSON.stringify({ memo: { id: "component-a" }, data: { email: "a@b.test", target_price: "1.25", token: "SECRET" } }), updates: { target_price: "0" } }] }) }));
-  assert.deepEqual(input, { input: { email: "a@b.test", target_price: "0" }, components: ["component-a"] });
+  assert.deepEqual(input, { input: { email: "a@b.test", target_price: "0" }, components: ["component-a"], livewireSaveComponent: null });
 });
 test("Blade and controller substitutions cannot qualify Livewire/Hotwire", () => {
   const steps = [{ dom: { native: { components: [], form: { binding: null }, turbo: false } }, action: { kind: "initial" }, requests: [] },
