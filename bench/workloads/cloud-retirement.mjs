@@ -832,27 +832,30 @@ export async function verifyExternalTerminalFailure(local, state) {
     && audit[0].subject?.action === "stage-json-audit" && audit[0].subject.campaignSha256 === plan.campaignSha256
     && audit[0].subject.review?.decision === "approved" && reserve[0].group === state.group
     && reserve[0].artifactRoot === grouped.phases.timing, "external terminal timing requires an accepted audit and reserved output");
-  const deliveryBytes = regular(join(dir, "json-audit-delivery-retained.json"), streamLimits.deliveryBytes), delivery = JSON.parse(deliveryBytes);
-  const inboxBytes = regular(join(dir, "json-audit-delivery.json"), streamLimits.deliveryBytes);
-  const subjectBytes = regular(join(dir, "json-audit-subject.json"), streamLimits.deliveryBytes);
-  const { subjectSha256, ...subject } = JSON.parse(subjectBytes);
-  assert.ok(audit[0].subject.auditSubjectSha256 === subjectSha256 && subject.campaignSha256 === plan.campaignSha256
-    && subject.schema === "benchmark-json-audit-subject/v1" && subject.commit === state.commit
-    && deploymentSha256(subject) === subjectSha256
-    && isDeepStrictEqual(JSON.parse(inboxBytes), delivery)
-    && delivery.subjectSha256 === subjectSha256 && isDeepStrictEqual(delivery.review, audit[0].subject.review)
-    && entries.some(entry => entry.path === "json-audit-delivery-retained.json" && entry.sha256 === audit[0].subject.deliverySha256)
-    && isDeepStrictEqual(read("json-native-audits.json"), delivery.bundle), "external terminal audit delivery differs");
-  try {
-    replayAuditDelivery(deliveryBytes, { campaign, auditGroup: state.group, approveSubject: subjectSha256 }, subject.identities);
-    for (const receipt of delivery.bundle.receipts) {
-      const wanted = subject.identities.find(({ app, key }) => app === receipt.identity.app && key === receipt.identity.key);
-      assert.equal(deploymentSha256(receipt.identity), deploymentSha256(wanted), "sealed audit identity differs");
+  const { delivery, inboxBytes, subjectBytes, subjectSha256, subject } = (() => {
+    try {
+      const deliveryBytes = regular(join(dir, "json-audit-delivery-retained.json"), streamLimits.deliveryBytes);
+      const inboxBytes = regular(join(dir, "json-audit-delivery.json"), streamLimits.deliveryBytes);
+      const subjectBytes = regular(join(dir, "json-audit-subject.json"), streamLimits.deliveryBytes);
+      const delivery = JSON.parse(deliveryBytes), { subjectSha256, ...subject } = JSON.parse(subjectBytes);
+      assert.ok(audit[0].subject.auditSubjectSha256 === subjectSha256 && subject.campaignSha256 === plan.campaignSha256
+        && subject.schema === "benchmark-json-audit-subject/v1" && subject.commit === state.commit
+        && deploymentSha256(subject) === subjectSha256
+        && isDeepStrictEqual(JSON.parse(inboxBytes), delivery)
+        && delivery.subjectSha256 === subjectSha256 && isDeepStrictEqual(delivery.review, audit[0].subject.review)
+        && entries.some(entry => entry.path === "json-audit-delivery-retained.json" && entry.sha256 === audit[0].subject.deliverySha256)
+        && isDeepStrictEqual(read("json-native-audits.json"), delivery.bundle));
+      replayAuditDelivery(deliveryBytes, { campaign, auditGroup: state.group, approveSubject: subjectSha256 }, subject.identities);
+      for (const receipt of delivery.bundle.receipts) {
+        const wanted = subject.identities.find(({ app, key }) => app === receipt.identity.app && key === receipt.identity.key);
+        assert.equal(deploymentSha256(receipt.identity), deploymentSha256(wanted), "sealed audit identity differs");
+      }
+      return { delivery, inboxBytes, subjectBytes, subjectSha256, subject };
+    } catch {
+      // Parsing and validation errors can contain private archive data.
+      throw new Error("external terminal audit delivery differs");
     }
-  } catch {
-    // Validator errors can contain archive-supplied audit findings and config.
-    throw new Error("external terminal audit delivery differs");
-  }
+  })();
   // The monitor seals the original inbox bytes, not the campaign's reserialized
   // copy. The local submission may be gone; the seal still binds the inbox.
   const localSubject = join(local, "monitor-audit-json-api", "json-audit-subject.json");

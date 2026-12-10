@@ -20,7 +20,7 @@ import { campaignRounds, jsonPreparationInvocation, jsonPreparationRound, jsonTi
 const privateEntrypoint = "synthetic-private-entrypoint-canary", privateCommand = "synthetic-private-command-canary";
 const privateAuditFinding = "synthetic-private-audit-finding-canary";
 export function registerTerminalFailureTests({ fixture, externalFailureFixture, futureCatalogController }) {
-  const readOnlyChecks = ["private image config", "private audit findings", "historical timing defaults"];
+  const readOnlyChecks = ["private image config", "private audit findings", "malformed private audit JSON", "historical timing defaults"];
   for (const check of ["index.json", "transport index.json", "state.json", "operation.lock", "reserved state.json",
     ...readOnlyChecks])
   test(readOnlyChecks.includes(check) ? `sealed terminal failure verification: ${check}`
@@ -74,7 +74,7 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
     const sealArchive = async ({ outcome = "failed", commandCode = 1, archivedSeal = seal, wrongRecipe = false,
       omitManifest = false, omitStart = false, omitAudit = false, wrongPhase = false, wrongLifetime = false,
       wrongBoot = false, wrongInbox = false, wrongBundle = false, missingLeader = false, changedPreparation, changedAudit, changedMonitor,
-      changedTiming } = {}) => {
+      changedTiming, malformedAudit } = {}) => {
       const receiptPath = `/bench/campaign/${campaign}/json-native-audits.json`;
       const invocation = jsonTimingInvocation(nativeRound, receiptPath);
       const apps = state.selection.groups[0].apps, jsonGroup = descriptor(state.selection.groups[0].contractSha256), { cases } = jsonGroup;
@@ -188,6 +188,7 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       files["json-audit-delivery-retained.json"] = JSON.stringify(delivery) + "\n";
       files["json-audit-delivery.json"] = JSON.stringify(wrongInbox ? { ...delivery, subjectSha256: "b".repeat(64) } : delivery, null, 2);
       files["json-native-audits.json"] = JSON.stringify(wrongBundle ? { ...bundle, receipts: [] } : bundle);
+      if (malformedAudit) files[malformedAudit] = privateAuditFinding;
       fs.writeFileSync(path.join(auditDir, "json-audit-subject.json"),
         files["json-audit-subject.json"] + (changedMonitor === "subject export" ? " " : ""));
       const ready = { campaign, group, subjectSha256 };
@@ -277,6 +278,20 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
         return true;
       });
       assert.equal(readExternalFailedHost(fleet), undefined, "refused publication leaves no receipt");
+      return;
+    }
+    if (check === "malformed private audit JSON") {
+      for (const malformedAudit of ["json-audit-subject.json", "json-audit-delivery-retained.json",
+        "json-audit-delivery.json", "json-native-audits.json"]) {
+        await sealArchive({ malformedAudit });
+        await assert.rejects(publishTerminalFailureReceipt(fleet, "c".repeat(64)), error => {
+          assert.equal(inspect(error, { depth: null, showHidden: true }).includes(privateAuditFinding), false,
+            `inspected refusal exposed malformed ${malformedAudit}`);
+          assert.equal(error.message, "external terminal audit delivery differs");
+          return true;
+        });
+        assert.equal(readExternalFailedHost(fleet), undefined, "refused publication leaves no receipt");
+      }
       return;
     }
     if (check === "historical timing defaults") {
