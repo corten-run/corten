@@ -429,6 +429,7 @@ mod admission {
         head_left: usize,
         write_waited: bool,
         shut: bool,
+        tail_queued: Arc<Notify>,
         drained: Arc<std::sync::atomic::AtomicUsize>,
     }
 
@@ -438,9 +439,13 @@ mod admission {
             cx: &mut std::task::Context<'_>,
             buf: &mut tokio::io::ReadBuf<'_>,
         ) -> Poll<std::io::Result<()>> {
-            // Leave input after the head in the kernel until write shutdown. The clock or
-            // stop wakes the held request, independently of the unread input.
+            // Keep the tail in the kernel until write shutdown. A peek proves it is queued
+            // and updates Tokio's read readiness without taking a byte from the socket.
             if !self.shut && self.head_left == 0 {
+                let mut byte = [0];
+                if matches!(self.io.poll_peek(cx, &mut tokio::io::ReadBuf::new(&mut byte)), Poll::Ready(Ok(1))) {
+                    self.tail_queued.notify_one();
+                }
                 return Poll::Pending;
             }
             let before = buf.filled().len();
@@ -484,6 +489,8 @@ mod admission {
         let waiting = service.waiting.clone();
         let drained = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let read = drained.clone();
+        let tail_queued = Arc::new(Notify::new());
+        let queued = tail_queued.clone();
         let (stop, stopped) = oneshot::channel();
         let server = tokio::spawn(
             crate::Server::default().header_timeout((!at_stop).then_some(Duration::from_millis(240))).serve_wrapped(
@@ -494,6 +501,7 @@ mod admission {
                         head_left: head.len(),
                         write_waited: false,
                         shut: false,
+                        tail_queued: queued.clone(),
                         drained: read.clone(),
                     }))
                 },
@@ -509,6 +517,7 @@ mod admission {
         timeout(wait, waiting.notified()).await.unwrap();
         client.write_all(&tail).await.unwrap();
         client.shutdown().await.unwrap();
+        timeout(wait, tail_queued.notified()).await.expect("the reader saw the unconsumed TCP tail");
         let mut stop = Some(stop);
         if at_stop {
             stop.take().unwrap().send(()).unwrap();
