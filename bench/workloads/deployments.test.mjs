@@ -136,8 +136,10 @@ test("both Laravel recipes pin the PHP 8.6 base and install mbstring", () => {
   for (const suite of ["fullstack", "live"]) {
     const recipe = readFileSync(new URL(`../${suite}/apps/laravel/Dockerfile`, import.meta.url), "utf8");
     const lines = recipe.split(/\r?\n/);
-    assert.equal(lines.find((line) => line.startsWith("FROM ")), `FROM ${base} AS tools`, suite);
-    const install = lines.find((line) => line.startsWith("RUN install-php-extensions "));
+    const from = lines.flatMap((line, index) => line.startsWith("FROM ") ? [index] : []);
+    assert.equal(lines[from[0]], `FROM ${base} AS ${suite === "fullstack" ? "php-tools" : "tools"}`, suite);
+    if (suite === "fullstack") assert.deepEqual(from.slice(2).map((index) => lines[index]), ["FROM php-tools AS tools", "FROM tools"]);
+    const install = lines.slice(from[0] + 1, from[1]).find((line) => line.startsWith("RUN install-php-extensions "));
     assert.ok(install?.trim().split(/\s+/).includes("mbstring"), `${suite}: install mbstring`);
   }
 });

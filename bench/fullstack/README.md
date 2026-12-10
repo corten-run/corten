@@ -1818,6 +1818,9 @@ three runs:
       workspace's crates, more than card-market compiles. It downloads, so its time is the
       network's as much as the tool's. Some builds still download a tool the first time: Phoenix's
       esbuild, cargo-leptos's wasm-bindgen and wasm-opt, and any Maven plugin `go-offline` missed.
+      Laravel's tools image supplies the prebuilt benchmark Livewire assets. Both builds verify
+      Composer's original bundle and install the same replacement in the dependency step; its
+      upstream asset compilation is part of preparing the tools image, not the standalone timer.
     - Build: the Dockerfile's build step on that tree. Clean is the two together: the Rust apps
       compile every crate in the build step, Phoenix, Rails and Drogon compile theirs in the
       dependency step, and npm, pip and Maven packages mostly arrive built, so only the two
