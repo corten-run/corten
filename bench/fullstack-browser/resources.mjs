@@ -181,7 +181,7 @@ export function installResourceObserver(mode = false) {
     const timers = timerFamilies[start.includes("Animation") ? "animation" : start.includes("Idle") ? "idle" : "clock"];
     globalThis[start] = function(callback, ...args) {
       const delay = args[0] === undefined ? 0 : args[0];
-      const clock = traceLivewire ? delay === 0 || delay === 150
+      const clock = traceLivewire ? Number.isSafeInteger(delay) && delay >= 0 && delay <= 1000
         : traceSvelteKit ? args[0] === 0 || args[0] === 100 || args[0] === 3600000 : args[0] === 65;
       const owned = entry("timers", null, null, start === "setTimeout" && clock && typeof callback === "function", null, traceLivewire ? delay : null); let id;
       const wrapped = typeof callback === "function" ? function(...values) {
