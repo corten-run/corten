@@ -101,8 +101,10 @@ publication.
 3. Run `node scripts/changelog.mjs release X.Y.Z YYYY-MM-DD` with the release version and date.
    It puts fragments starting with `**Breaking:**` first, then the rest, in filename order within
    each group. It moves any inline Unreleased entries after them without reordering and keeps the
-   pending-notes link under `## Unreleased`. It moves the previous release section unchanged to
+   pending-notes link under `## Unreleased`. It moves the previous release to
    `CHANGELOG.X.Y.Z.md` beside `CHANGELOG.md` and adds its link under `## Release archive`.
+   The archive preserves the release text and its line endings, but ends with one newline
+   instead of the blank lines that separated sections in the index.
    If archive creation succeeded but the index is unchanged after a failure, rerun the same
    command. It reuses byte-identical archives and refuses to overwrite a differing archive.
    Review the changelog diff and include the archive and fragment deletions in the preparation
