@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "@playwright/test";
 import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, nativeNetworkRequests,
   startupOmniboxTarget, unfilteredTargetDiscovery } from "./lifecycle.mjs";
@@ -629,7 +630,185 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
   }
 });
 
-test("pinned full Chromium accounts for its startup omnibox across a document replacement", { timeout: 30000 }, async () => {
+// Test output only. Report receipt chronology only for an unambiguous dispatch.
+// Neither the late journal nor the summaries are passed back to the proof.
+function refusedRequestChronology(proof, sealed, base, afterSeal) {
+  const seal = sealed.boundaries.endedAt;
+  const reasons = new Set(proof.reasons);
+  const replacement = proof.replacement?.commit.receivedAt;
+  const relative = (at, boundary) => !Number.isFinite(at) || !Number.isFinite(boundary) ? "unknown"
+    : at < boundary ? "before" : at === boundary ? "at" : "after";
+  const rows = [];
+  const seen = new Set();
+  const receipts = new Map();
+  const isResponse = (row) => row.event === "Network.responseReceived";
+  const isTerminal = (row) => row.event === "Network.loadingFinished" || row.event === "Network.loadingFailed";
+  for (const row of sealed.events) {
+    const field = row.event === "Network.requestWillBeSent" ? "dispatch" : isResponse(row) ? "response" : isTerminal(row) ? "terminal" : null;
+    if (!field) continue;
+    if (!receipts.has(row.request)) receipts.set(row.request, { dispatch: 0, response: [], terminal: [] });
+    const state = receipts.get(row.request);
+    if (field === "dispatch") state.dispatch++;
+    else state[field].push(row);
+  }
+  const fixtureDigests = new Map([
+    ["/before", "initial-document", "Document"], ["/after", "replacement-document", "Document"], ["/favicon.ico", "fixture-icon"],
+  ].map(([path, kind, requiredType]) => [createHash("sha256").update(base + path).digest("hex"), { kind, requiredType }]));
+  let total = 0;
+  const terminalKind = (row) => row ? row.event === "Network.loadingFinished" ? "finished" : "failed" : "missing";
+  for (const { dispatch } of proof.requests) {
+    const reason = `Request ${dispatch.request} lacks `;
+    if (!reasons.has(`${reason}terminal/response evidence`) && !reasons.has(`${reason}an ordered terminal receipt`)) continue;
+    if (seen.has(dispatch.request)) continue;
+    seen.add(dispatch.request);
+    total++;
+    if (rows.length === 8) continue;
+    const state = receipts.get(dispatch.request);
+    const count = state?.dispatch ?? 0;
+    if (count !== 1) {
+      rows.push({ state: "ambiguous-dispatch", dispatches: count });
+      continue;
+    }
+    const known = fixtureDigests.get(dispatch.urlSha256);
+    const fixture = known && (!known.requiredType || known.requiredType === dispatch.type) ? known.kind : "other";
+    const type = ["Document", "Image", "Fetch", "XHR", "Script", "Stylesheet", "Other"].includes(dispatch.type) ? dispatch.type : "unrecognized";
+    const delivery = (row) => row ? { replacement: relative(row.receivedAt, replacement), seal: relative(row.receivedAt, seal) } : null;
+    const matchingResponse = (row) => row && ["request", "frame", "loader", "type"]
+      .every((field) => typeof dispatch[field] === "string" && dispatch[field] !== "" && row[field] === dispatch[field]);
+    const responseDelivery = (row) => row && !matchingResponse(row) ? "identity-mismatch" : delivery(row);
+    const multipleResponses = state.response.length > 1, multipleTerminals = state.terminal.length > 1;
+    const response = multipleResponses ? null : state.response[0], terminal = multipleTerminals ? null : state.terminal[0];
+    let late = null;
+    if (afterSeal) {
+      const matching = afterSeal.filter((row) => row.request === dispatch.request && relative(row.receivedAt, seal) === "after");
+      const responses = matching.filter(isResponse);
+      const terminals = matching.filter(isTerminal);
+      const sends = (row) => row.event === "Network.requestWillBeSent" && row.request === dispatch.request;
+      const ambiguous = afterSeal.some(sends) || responses.length > 1 || terminals.length > 1;
+      late = ambiguous ? { state: "ambiguous" } : responses.length || terminals.length
+        ? { state: "same-id-receipt", response: responseDelivery(responses[0]), terminalById: delivery(terminals[0]), terminalKind: terminalKind(terminals[0]) }
+        : { state: "not-observed" };
+    }
+    rows.push({ fixture, type, dispatch: delivery(dispatch), response: multipleResponses ? "ambiguous" : responseDelivery(response),
+      terminalById: multipleTerminals ? "ambiguous" : delivery(terminal), terminalKind: multipleTerminals ? "ambiguous" : terminalKind(terminal), late,
+      responseOrderFromDispatch: matchingResponse(response) ? relative(response.receivedAt, dispatch.receivedAt) : null,
+      terminalOrderFromDispatch: terminal ? relative(terminal.receivedAt, dispatch.receivedAt) : null,
+      terminalNativeOrderFromDispatch: terminal ? relative(terminal.at, dispatch.at) : null });
+  }
+  return { total, rows };
+}
+
+async function observeAfterRequestSeal(journal, saved) {
+  // Only a refused test waits; do not close the context and create a cancellation.
+  const deadline = performance.now() + 200;
+  for (let remaining; (remaining = deadline - performance.now()) > 0;) await delay(Math.ceil(remaining));
+  return journal.snapshot().events.slice(saved.events.length).filter((event) => event.receivedAt <= deadline);
+}
+
+test("refused request chronology is bounded and never reflects native strings", () => {
+  const base = "http://127.0.0.1:34567";
+  const proof = { replacement: { commit: { receivedAt: 4 } }, requests: [], reasons: [] };
+  for (let i = 0; i < 10; i++) {
+    const request = `PRIVATE-ID-${i}`;
+    const identity = { request, frame: "PRIVATE-FRAME", loader: "PRIVATE-LOADER", type: "PRIVATE-TYPE" };
+    proof.requests.push({ dispatch: { ...identity, path: "/PRIVATE-PATH", receivedAt: 3, at: 2 },
+      response: { ...identity, event: "Network.responseReceived", receivedAt: 4, mime: "PRIVATE-MIME" },
+      terminal: i === 0 ? { request, event: "Network.loadingFailed", errorText: "PRIVATE-ERROR", receivedAt: 6, at: 1 } : null });
+    proof.reasons.push(`Request ${request} lacks an ordered terminal receipt`);
+  }
+  const sealed = { boundaries: { endedAt: 5 }, events: proof.requests.flatMap(({ dispatch, response, terminal }) =>
+    [{ ...dispatch, event: "Network.requestWillBeSent" }, response, ...(terminal ? [terminal] : [])]) };
+  const chronology = refusedRequestChronology(proof, sealed, base, [
+    { request: "PRIVATE-ID-1", event: "Network.loadingFinished", receivedAt: 7 },
+    { request: "PRIVATE-ID-2", event: "Network.requestWillBeSent", receivedAt: 6 },
+    { request: "PRIVATE-ID-2", event: "Network.loadingFailed", receivedAt: 7 },
+  ]);
+  assert.equal(chronology.total, 10);
+  assert.equal(chronology.rows.length, 8);
+  assert.doesNotMatch(JSON.stringify(chronology), /PRIVATE-/);
+  assert.deepEqual(chronology.rows[0], { fixture: "other", type: "unrecognized", dispatch: { replacement: "before", seal: "before" },
+    response: { replacement: "at", seal: "before" }, terminalById: { replacement: "after", seal: "after" }, terminalKind: "failed",
+    late: { state: "not-observed" }, responseOrderFromDispatch: "after", terminalOrderFromDispatch: "after", terminalNativeOrderFromDispatch: "before" });
+  assert.equal(chronology.rows[1].terminalKind, "missing");
+  assert.equal(chronology.rows[1].terminalById, null);
+  assert.deepEqual(chronology.rows[1].late, { state: "same-id-receipt", response: null, terminalById: { replacement: "after", seal: "after" }, terminalKind: "finished" });
+  assert.deepEqual(chronology.rows[2].late, { state: "ambiguous" });
+});
+
+test("refused request chronology does not pick a redirect hop or label a foreign fixture path", () => {
+  const base = "http://127.0.0.1:34567";
+  const makeDispatch = (request, address, type) => ({ event: "Network.requestWillBeSent", request, type,
+    path: new URL(address).pathname, urlSha256: createHash("sha256").update(address).digest("hex"), receivedAt: 3 });
+  const first = makeDispatch("redirect", base + "/before", "Document"), second = makeDispatch("redirect", base + "/after", "Document");
+  const external = makeDispatch("external", "https://cdp.invalid/favicon.ico", "Other");
+  const local = makeDispatch("local", base + "/favicon.ico", "Other");
+  const sealed = { boundaries: { endedAt: 5 }, events: [first, second, external, local] };
+  const proof = { requests: [
+    { dispatch: first, terminal: { event: "native-redirect", receivedAt: 3 } }, { dispatch: second }, { dispatch: external }, { dispatch: local },
+  ], reasons: ["Request redirect lacks an ordered terminal receipt", "Request external lacks terminal/response evidence",
+    "Request local lacks terminal/response evidence"] };
+  const chronology = refusedRequestChronology(proof, sealed, base, []);
+  assert.equal(chronology.total, 3);
+  assert.deepEqual(chronology.rows[0], { state: "ambiguous-dispatch", dispatches: 2 });
+  assert.deepEqual(chronology.rows.slice(1).map((row) => row.fixture), ["other", "fixture-icon"]);
+});
+
+test("refused request chronology distinguishes response identity from a terminal ID match", () => {
+  const base = "http://127.0.0.1:34567";
+  const identity = { request: "private-request", frame: "private-frame", loader: "private-loader", type: "Document" };
+  const dispatch = { ...identity, event: "Network.requestWillBeSent", receivedAt: 3,
+    urlSha256: createHash("sha256").update(base + "/after").digest("hex") };
+  const response = { ...identity, event: "Network.responseReceived", receivedAt: 4 };
+  const late = { ...response, receivedAt: 6 };
+  const terminal = { request: identity.request, event: "Network.loadingFinished", receivedAt: 7 };
+  const summarize = (sealedResponse, lateResponse) => {
+    const proof = { replacement: { commit: { receivedAt: 4 } }, requests: [{ dispatch, response: sealedResponse }],
+      reasons: [`Request ${identity.request} lacks an ordered terminal receipt`] };
+    const sealed = { boundaries: { endedAt: 5 }, events: [dispatch, sealedResponse] };
+    return refusedRequestChronology(proof, sealed, base, [lateResponse, terminal]).rows[0];
+  };
+  for (const field of ["frame", "loader", "type"]) {
+    const row = summarize({ ...response, [field]: "private-mismatch" }, { ...late, [field]: "private-mismatch" });
+    assert.equal(row.fixture, "replacement-document");
+    assert.equal(row.response, "identity-mismatch", field);
+    assert.equal(row.responseOrderFromDispatch, null, field);
+    assert.equal(row.late.response, "identity-mismatch", field);
+    assert.deepEqual(row.late.terminalById, { replacement: "after", seal: "after" });
+    assert.doesNotMatch(JSON.stringify(row), /private-/);
+  }
+  const matched = summarize(response, late);
+  assert.deepEqual(matched.response, { replacement: "at", seal: "before" });
+  assert.deepEqual(matched.late.response, { replacement: "after", seal: "after" });
+});
+
+test("refused request chronology does not pick from multiple sealed receipts", () => {
+  const base = "http://127.0.0.1:34567";
+  const identity = { request: "private-request", frame: "private-frame", loader: "private-loader", type: "Document" };
+  const dispatch = { ...identity, event: "Network.requestWillBeSent", receivedAt: 3,
+    urlSha256: createHash("sha256").update(base + "/after").digest("hex") };
+  const response = { ...identity, event: "Network.responseReceived", receivedAt: 4 };
+  const otherResponse = { ...response, frame: "private-other-frame", receivedAt: 3.5 };
+  const terminal = { request: identity.request, event: "Network.loadingFinished", receivedAt: 5 };
+  const firstTerminal = { ...terminal, event: "Network.loadingFailed", receivedAt: 4.5 };
+  const summarize = (events, lastTerminal) => {
+    const proof = { requests: [{ dispatch, response, terminal: lastTerminal }],
+      reasons: [`Request ${identity.request} lacks an ordered terminal receipt`] };
+    return refusedRequestChronology(proof, { boundaries: { endedAt: 5 }, events: [dispatch, ...events] }, base, []).rows[0];
+  };
+  const responses = summarize([otherResponse, response], null);
+  assert.equal(responses.fixture, "replacement-document");
+  assert.equal(responses.response, "ambiguous");
+  assert.equal(responses.responseOrderFromDispatch, null);
+  assert.equal(responses.terminalKind, "missing");
+  const terminals = summarize([response, firstTerminal, terminal], terminal);
+  assert.equal(terminals.terminalById, "ambiguous");
+  assert.equal(terminals.terminalKind, "ambiguous");
+  assert.equal(terminals.terminalOrderFromDispatch, null);
+  assert.equal(terminals.terminalNativeOrderFromDispatch, null);
+  assert.doesNotMatch(JSON.stringify([responses, terminals]), /private-/);
+});
+
+test("pinned full Chromium accounts for its startup omnibox across a document replacement", { timeout: 30000 }, async (t) => {
   const server = createServer((req, res) => {
     if (req.url === "/favicon.ico") { res.writeHead(204); res.end(); return; }
     res.setHeader("content-type", "text/html");
@@ -680,10 +859,15 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
         await journal.finishObservation({ observationMs: 100, realms: [realm] });
         const saved = JSON.parse(JSON.stringify(journal.snapshot())), options = { realm, retiredAt, observationMs: 100 };
         const startup = saved.events.find((e) => e.event === "Target.targetCreated" && e.type === "browser_ui" && e.context === saved.target.context);
+        const workers = replayWorkerAbsence(saved), platform = validatePlatformRetirement(saved, options);
+        if (!transientWorker && platform.outcome !== "proved" && refusedRequestChronology(platform, saved, base).total) {
+          const afterSeal = await observeAfterRequestSeal(journal, saved);
+          const chronology = refusedRequestChronology(platform, saved, base, afterSeal);
+          t.diagnostic(`Refused request chronology: ${JSON.stringify(chronology)}`);
+        }
         if (startup && startup.startupOmnibox !== true) {
           assert.equal(startup.startupOmnibox, true, JSON.stringify({ uncoveredTargets: uncoveredTargetDiagnostic(saved) }));
         }
-        const workers = replayWorkerAbsence(saved), platform = validatePlatformRetirement(saved, options);
         if (transientWorker) {
           const initial = saved.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
           assert.ok(saved.events.slice(0, initial).some((e) => e.event === "Target.targetCreated" && e.target === workerId && e.context === saved.target.context));
@@ -896,6 +1080,39 @@ test("real no-JS document replacement proves only platform retirement and journa
       assert.ok(!snapshot.events.some((e) => e.event === "Network.requestWillBeSent" && e.path === "/favicon.ico"));
       const proof = validatePlatformRetirement(snapshot, options);
       assert.equal(proof.outcome, "proved", JSON.stringify(proof.reasons));
+      assert.deepEqual(refusedRequestChronology(proof, snapshot, base), { total: 0, rows: [] });
+      const unsealedRequest = structuredClone(snapshot);
+      const landingRequest = proof.requests.find(({ dispatch }) => dispatch.path === "/after" && dispatch.type === "Document");
+      assert.equal(landingRequest.terminal.event, "Network.loadingFinished");
+      unsealedRequest.events = unsealedRequest.events.filter((e) => e.request !== landingRequest.dispatch.request || e.event !== landingRequest.terminal.event);
+      const refused = validatePlatformRetirement(unsealedRequest, options);
+      assert.equal(refused.outcome, "unknown");
+      assert.ok(refused.reasons.some((reason) => reason.endsWith("lacks terminal/response evidence")));
+      assert.ok(refused.reasons.some((reason) => reason.endsWith("lacks an ordered terminal receipt")));
+      const chronology = refusedRequestChronology(refused, unsealedRequest, base, []);
+      assert.equal(chronology.total, 1);
+      const [{ dispatch, response, responseOrderFromDispatch, ...kind }] = chronology.rows;
+      assert.deepEqual(kind, { fixture: "replacement-document", type: "Document", terminalById: null,
+        terminalKind: "missing", late: { state: "not-observed" }, terminalOrderFromDispatch: null, terminalNativeOrderFromDispatch: null });
+      // Deliver one fixture terminal through the same CDP listener after the original seal.
+      // It is not part of the genuine Chromium receipt used by the positive control.
+      setImmediate(() => cdp.emit("Network.loadingFinished", { requestId: landingRequest.dispatch.request, timestamp: landingRequest.terminal.at }));
+      const tail = await observeAfterRequestSeal(journal, snapshot);
+      const late = tail.find((row) => row.event === "Network.loadingFinished" && row.request === landingRequest.dispatch.request);
+      assert.ok(late?.receivedAt > snapshot.boundaries.endedAt);
+      const withTardyTerminal = structuredClone(unsealedRequest);
+      withTardyTerminal.events.push(late);
+      const stillRefused = validatePlatformRetirement(withTardyTerminal, options);
+      assert.equal(stillRefused.outcome, "unknown");
+      assert.deepEqual(stillRefused.reasons, refused.reasons);
+      assert.deepEqual(refusedRequestChronology(stillRefused, unsealedRequest, base, tail).rows,
+        [{ ...chronology.rows[0], late: { state: "same-id-receipt", response: null, terminalKind: "finished",
+          terminalById: { replacement: "after", seal: "after" } } }]);
+      assert.match(responseOrderFromDispatch, /^(after|at)$/);
+      for (const receipt of [dispatch, response]) {
+        assert.match(receipt.replacement, /^(before|at)$/);
+        assert.equal(receipt.seal, "before");
+      }
       assert.ok(snapshot.events.every((row) => row.startupOmnibox !== true && !row.targets?.some((target) => target.startupOmnibox === true)));
       const unidentified = structuredClone(snapshot);
       const earlier = unidentified.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
