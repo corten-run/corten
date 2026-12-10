@@ -275,8 +275,7 @@ Docker census and the start of the next; a gap over one second still fails.
 
 In the bound Linux Browser invocation, the observer takes the shared `flock`
 before its cgroup census and sample timestamp, and holds it through the Docker
-census. This keeps post-removal absence out of samples dated before the runner's
-terminal receipt. A periodic Browser sample can wait for the gate until its
+census. This fences forced cleanup of already-failed runs. A periodic Browser sample can wait for the gate until its
 original one-second deadline, but its full census and pre-enqueue check must
 still pass within that same deadline. Ordinary startup and final captures, and
 Live and Recoverable Live intervals, keep their 50 ms capture and 50 ms storage
@@ -285,20 +284,20 @@ recorded fault, or if the settled command's ordinary final capture misses its
 deadline, finish gets one fresh gate budget of at most one second to record drain.
 Finish records faults without requesting another command stop. The original sample
 times and first fault remain; there is no clean terminal clock or qualification.
-For each ordinary Browser removal, the runner waits at most two seconds for the
-next completed, clean sample. Only that sample grants one removal. Lock wait,
-terminal inspection and removal share a host-monotonic cutoff measured from
-census start. The observer reserves the measured capture duration plus 50 ms
-(at least 200 ms) within the unchanged one-second census budget. If less than
-100 ms remains for removal, it waits for another clean sample within the same
-two-second request. A late or missing grant refuses ordinary teardown;
-already-failed runs can still try exact-ID cleanup if no CLI missed its cutoff.
-At cutoff an unsettled CLI fails teardown with
-`Browser Docker teardown CLI unsettled at cutoff`. The exclusive lock remains
-held through the CLI's `close`, even after SIGKILL. The runner retains the
-original container ID, does not retry or mutate the remaining resources, and
-does not qualify the run. Client closure is not daemon acknowledgement; late
-daemon effects or a census that exhausts its budget still fail closed.
+For ordinary Browser teardown, the runner stops the exact owned container if
+it is running, records its terminal state, and waits at most two seconds for
+a clean sample to independently see that same task and full ID stopped. It
+then rechecks the exact state and invokes `docker rm -v <id>`, without force
+or the observer lock. Stop and removal each have their own 30-second cutoff.
+The observer keeps sampling at its unchanged one-second continuity bound;
+it can accept the admitted stopped ID disappearing between list and inspect
+only if another complete list confirms its absence and no other change.
+Other inspection failures and any change to the admitted container beyond
+its removal status still fault the observer. Replay still needs the original
+container's acknowledged removal and all-inventory absence. A missing
+observation refuses ordinary teardown. A stop or removal that is not
+acknowledged retains the original ID and refuses retry or further resource
+mutation; a late daemon effect does not qualify the run.
 Deadline faults use fixed codes for
 lock wait, list, inspect and post-capture (`deadline-lock-wait`, `deadline-list`,
 `deadline-inspect`, `deadline-post-capture`).

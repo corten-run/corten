@@ -1,0 +1,1 @@
+- Keep [Fullstack Browser sampling](https://github.com/corten-run/corten/issues/3064) while Docker removes a verified stopped container, without loosening the timing or cleanup checks.

@@ -16,7 +16,7 @@ import { removeOwnedLiveContainer } from "../../live/parity.mjs";
 import { definition } from "../registry.mjs";
 import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, composeHostProof, inspectBrowserParticipants,
   lockBrowserDocker, reopenBrowserDockerGate } from "./host-lifetime.mjs";
-import { browserMonotonicMs, supervise, waitForBrowserTeardownSample } from "./process.mjs";
+import { supervise, waitForBrowserTeardownSample } from "./process.mjs";
 import { fixture, stat } from "./test-fixtures/host-lifetime-observer.mjs";
 
 const linux = { skip: process.platform !== "linux" };
@@ -434,88 +434,89 @@ function fakeDocker(t, reply) {
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
 }
 
-test("r182: a late request waits for a fresh sample before the 683 ms Browser removal", linux, async (t) => {
+const removalTask = "browser-01234567-abc";
+const removalInfo = {
+  Id: id, Image: "sha256:" + "b".repeat(64), RestartCount: 0,
+  Config: { Labels: { "agent.owner": "codex", "agent.task": removalTask } },
+  State: { Status: "exited", Running: false, Pid: 0, Paused: false, Dead: false, Restarting: false,
+    OOMKilled: false, ExitCode: 137, StartedAt: "2025-01-01T00:00:00Z", FinishedAt: "2025-01-01T00:00:01Z" },
+};
+
+test("r212: slow exact stopped-container removal keeps the census running and confirms absence", linux, async (t) => {
   const { gate } = anchor(t), f = await fixture(t, [], true, undefined, 0, false, null, gate);
-  const { promise: step, resolve: atBoundary } = Promise.withResolvers();
+  const { promise: waiting, resolve: waited } = Promise.withResolvers();
   const { promise: removing, resolve: removeStarted } = Promise.withResolvers();
   const startedAt = f.samples().at(-1).at;
-  let delayedList = false, child;
-  f.docker = () => { if (delayedList) { f.clock += 84; delayedList = false; } return ""; };
+  let present = true, race = false, running = true, child, removed = false, phase = "exited";
+  f.docker = (args) => {
+    const [op, target] = args.slice(3);
+    if (op === "ls") {
+      const listed = present ? id : "";
+      if (race) present = false;
+      return listed;
+    }
+    assert.equal(target, id);
+    if (!present) throw Object.assign(new Error("test lost the listed ID"), { status: 1 });
+    return JSON.stringify([{ ...removalInfo, State: { ...removalInfo.State, Status: phase } }]);
+  };
   process.connected = true;
   t.after(() => { delete process.connected; delete process.send; });
-  process.send = ({ type, id }) => {
+  process.send = ({ type, id, task, container }) => {
     assert.equal(type, "browser-teardown-slot");
-    const unregister = waitForBrowserTeardownSample(gate.identity,
-      (deadline) => process.emit("message", { type: "browser-teardown-slot-ack", id, deadline }));
+    assert.equal(running, false);
+    const unregister = waitForBrowserTeardownSample(gate.identity, { task, container },
+      () => process.emit("message", { type: "browser-teardown-slot-ack", id, ok: true }));
     t.after(unregister);
-    atBoundary("wait");
+    waited();
   };
-  fakeDocker(t, (args, running) => {
-    if (args[0] === "inspect") return [JSON.stringify([{ Id: id, Config: { Labels: { "agent.owner": "codex", "agent.task": task } } }])];
-    assert.deepEqual(args, ["rm", "-f", "-v", id]);
-    assert.equal(probe(gate, "-s"), 75);
-    child = running; removeStarted(); atBoundary("remove");
+  fakeDocker(t, (args, cli) => {
+    if (args[0] === "inspect") {
+      const state = running ? { ...removalInfo.State, Status: "running", Running: true, Pid: 5000 } : removalInfo.State;
+      return [JSON.stringify([{ ...removalInfo, State: state }])];
+    }
+    if (args[0] === "stop") {
+      assert.deepEqual(args, ["stop", "--time", "0", id]);
+      assert.equal(probe(gate), 0);
+      running = false;
+      return [""];
+    }
+    assert.deepEqual(args, ["rm", "-v", id]);
+    assert.equal(probe(gate), 0);
+    phase = "removing"; child = cli; removeStarted();
   });
-  const owned = new OwnedDocker(task, null, true, gate);
+  const owned = new OwnedDocker(removalTask, null, true, gate);
   owned.containers.add(id);
-  f.clock = startedAt + 236;
-  const removal = owned.remove(id);
-  if (await step === "wait") { f.clock += 14; await f.tick(); }
+  const removal = owned.remove(id).then(() => { removed = true; });
+  await waiting;
+  assert.equal(child, undefined, "no removal before a fresh clean sample");
+  f.clock += 100; await f.tick();
   await removing;
-  f.clock += 683;
-  child.stdout.end(); child.stderr.end(); child.emit("close", 0, null);
-  await removal;
-  delayedList = true;
-  await f.tick();
-  assert.equal(f.clock - startedAt >= 1003, true);
+  try {
+    for (let i = 0; i < 7; i++) { f.clock += 200; await f.tick(); }
+    assert.ok(f.samples().at(-1).at - startedAt >= 1500);
+    assert.equal(f.samples().at(-1).docker.participants[0].container.state.Status, "removing");
+    assert.equal(removed, false);
+    race = true;
+    f.clock += 100; await f.tick();
+    assert.deepEqual(f.samples().at(-1).docker, { inventory: [], participants: [], gaps: [] });
+  } finally {
+    child.stdout.end(); child.stderr.end(); child.emit("close", 0, null);
+    await removal;
+  }
+  assert.equal(owned.containers.size, 0);
   assert.equal((await f.finish()).status, "verified", JSON.stringify(f.terminal.observerFailures));
 });
 
-test("a nonempty Browser census reserves its measured time before granting removal", linux, async (t) => {
+test("a clean stopped-container observation never grants another task's removal", linux, async (t) => {
   const { gate } = anchor(t);
   const f = await fixture(t, [], true, undefined, 0, false, null, gate);
-  const live = "b".repeat(64), pid = 5000, scope = `/system.slice/docker-${live}.scope`;
-  const image = "sha256:" + "c".repeat(64);
-  const startedAt = new Date(f.clock).toISOString();
-  let inspectMs = 200;
-  f.docker = (args) => {
-    const [operation, container] = args.slice(3);
-    if (operation === "ls") { f.clock += 50; return live; }
-    assert.deepEqual([operation, container], ["inspect", live]);
-    f.clock += inspectMs;
-    return JSON.stringify([{ Id: live, Image: image, RestartCount: 0,
-      State: { Status: "running", Pid: pid, Running: true, StartedAt: startedAt } }]);
-  };
-  f.override = (path) => {
-    if (path === `/proc/${pid}/cgroup`) return `0::${scope}\n`;
-    if (path === `/sys/fs/cgroup${scope}/cgroup.procs`) return `${pid}\n`;
-    if (path === `/sys/fs/cgroup${scope}/cgroup.events`) return "populated 1\n";
-  };
-
-  let deadline;
-  t.after(waitForBrowserTeardownSample(gate.identity, (value) => { deadline = value; }));
+  f.docker = (args) => args[3] === "ls" ? id : JSON.stringify([removalInfo]);
+  let granted = false;
+  t.after(waitForBrowserTeardownSample(gate.identity, { task: "browser-76543210-cba", container: id }, () => { granted = true; }));
   f.clock += 100; await f.tick();
-  const crampedGrant = deadline;
-  if (crampedGrant !== undefined)
-    t.after(waitForBrowserTeardownSample(gate.identity, (value) => { deadline = value; }));
-  inspectMs = 100;
-  f.clock += 50; await f.tick();
-  const sampled = f.samples().at(-1);
-  assert.equal(sampled.docker.participants.find((part) => part.container.id === live).kernel.stat, stat(pid));
-  assert.ok(deadline > f.clock, "the next 250 ms census grants a usable slot");
-  let unlock = lockBrowserDocker(gate, true);
-  f.flock = (_args, _options, acquire) => {
-    // A 520 ms removal would settle at +770 ms, but the next census
-    // needs 50 ms to list and two 100 ms inspects. Cap it at the grant.
-    f.clock = Math.min(sampled.at + 770, deadline - 10); unlock(); unlock = undefined;
-    return acquire();
-  };
-  try { f.clock += 50; await f.tick(); }
-  finally { unlock?.(); delete f.flock; }
-  f.docker = () => "";
-  const proof = await f.finish();
-  assert.equal(proof.status, "verified", JSON.stringify(f.terminal.observerFailures));
-  assert.equal(crampedGrant, undefined, "a sample with less than one interval left must not consume the waiter");
+  assert.equal(f.samples().at(-1).docker.participants[0].container.id, id);
+  assert.equal(granted, false);
+  assert.equal((await f.finish()).status, "verified");
 });
 
 test("the Browser census fences exact removal across list and inspect; terminal census keeps its own anchor", linux, async (t) => {
@@ -1214,20 +1215,19 @@ test("a refused removal gate leaves no duplicate terminal receipt after exact cl
   assert.equal(groupQualificationPassed(summary), false);
 });
 
-test("a slow rm close fails at the cutoff while holding the exact-ID lock; late daemon removal still leaves a gap", linux, async (t) => {
+test("an unacknowledged Docker removal retains the exact ID at its own timeout and does not retry", linux, async (t) => {
   const { gate } = anchor(t), records = [], signals = [];
-  const owned = new OwnedDocker(task, null, true, gate);
+  const owned = new OwnedDocker(removalTask, null, true, gate);
   owned.containers.add(id); owned.record = (event) => records.push(event);
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  t.mock.method(process.hrtime, "bigint", () => 1000n * 1000000n);
   process.connected = true;
-  process.send = ({ id }) => process.emit("message", { type: "browser-teardown-slot-ack", id, deadline: browserMonotonicMs() + 800 });
+  process.send = ({ id }) => process.emit("message", { type: "browser-teardown-slot-ack", id, ok: true });
   t.after(() => { delete process.connected; delete process.send; });
   const { promise: entered, resolve: enter } = Promise.withResolvers();
   fakeDocker(t, (args, child) => {
-    if (args[0] === "inspect") return [JSON.stringify([{ Config: { Labels: { "agent.task": task, "agent.owner": "codex" } } }])];
-    assert.deepEqual(args, ["rm", "-f", "-v", id]);
-    assert.equal(probe(gate, "-s"), 75);
+    if (args[0] === "inspect") return [JSON.stringify([removalInfo])];
+    assert.deepEqual(args, ["rm", "-v", id]);
+    assert.equal(probe(gate), 0);
     child.kill = (signal) => { signals.push(signal); return true; };
     enter(child);
   });
@@ -1235,20 +1235,18 @@ test("a slow rm close fails at the cutoff while holding the exact-ID lock; late 
   const rejected = owned.remove(id).catch((error) => { failure = error; });
   const child = await entered;
   try {
-    t.mock.timers.tick(799);
+    t.mock.timers.tick(29999);
     assert.deepEqual(signals, []);
     t.mock.timers.tick(1);
     assert.deepEqual(signals, ["SIGKILL"]);
-    assert.equal(probe(gate, "-s"), 75);
+    assert.equal(probe(gate), 0);
     child.emit("exit", null, "SIGKILL");
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(failure?.message, "Browser Docker teardown CLI unsettled at cutoff");
-    assert.equal(probe(gate, "-s"), 75);
+    assert.equal(failure?.message, "Browser Docker teardown not acknowledged");
     assert.equal(owned.containers.has(id), true);
     assert.deepEqual(records, []);
     await assert.rejects(owned.remove(id, true), { message: failure.message });
     assert.deepEqual(await owned.cleanup(), [failure.message]);
-    assert.equal(probe(gate, "-s"), 75);
   } finally {
     child.stdout.end(); child.stderr.end(); child.emit("close", null, "SIGKILL");
     await rejected;
