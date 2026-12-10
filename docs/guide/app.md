@@ -1247,6 +1247,28 @@ An app whose own default port is not 3000 (another service has it on that machin
 port, and `PORT` still overrides it: `corten::serve_on(corten::listeners(8320).await?, app)`,
 rather than setting `PORT` from the program, which is `unsafe` once threads may be running.
 
+### Serve without an app
+
+Use `Server::default().serve_on(listeners, service, stop)` to serve an infallible tower
+`Service<Request, Response = Response>` on Corten's HTTP/1 connection without an `App`.
+Pass `corten::shutdown_signal()` for Ctrl-C or `SIGTERM`, or give it a supervisor's stop future.
+The server checks HTTP framing, request-target and authority syntax, enforces connection limits,
+and drains accepted connections when asked. It waits for the service to be ready before dispatch,
+not before flushing a finished reply or closing a connection at the header timeout.
+
+Use `Router::bare(routes)` as the service for typed routing and handler extraction without the
+app stages. Neither the server nor the bare router supplies a host allowlist, origin policy,
+security headers, cache rules, error pages or request deadlines. Those are yours to provide;
+keep `corten::serve(App::new(routes))` for the full defaults, including state-changing routes
+that rely on the same-origin check.
+
+`Server::serve_tcp` takes exclusive ownership of TCP sockets and stops them on shutdown even if
+an opted-in Linux worker is blocked. `serve_on`, `serve_wrapped` and `serve_wrapped_with` only
+close their copies of supplied listeners. The wrapped variants run a handshake under the same
+head timeout and cap; `serve_wrapped_with` gives each request its typed `ConnectionInfo<T>`.
+On Linux `Server::per_core()` uses the same workers as `App::per_core()`. The standalone server's
+drain uses `shutdown_grace` without extending it for an app deadline.
+
 ## One event loop per core
 
 On Linux, try `corten::serve(App::new(url::router()).per_core()).await` when many connections

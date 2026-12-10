@@ -1,0 +1,1 @@
+- Serve a tower service with Corten's HTTP/1 limits and graceful shutdown using `Server`, or use `Router::bare` for typed routes without app policy ([#3030 Corten's defaults are not built from public primitives](https://github.com/corten-run/corten/issues/3030)).
