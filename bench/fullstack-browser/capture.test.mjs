@@ -188,9 +188,10 @@ test("a lost Livewire submit teardown closes before terminal observation and rep
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const key = "fixture-en-US-desktop-js", folder = join(scratch, "livewire-submit-refusal");
   const summary = await run(["w1", "--build", "--out", folder, "--apps", "laravel", "--cases", key]);
-  assert.equal(lost, 1);
   assert.deepEqual(summary.failures, []);
+  assert.equal(summary.builds.laravel?.passed, true, summary.builds.laravel?.error);
   const { cell } = sealedCell(folder, "laravel"), row = cell.evidence.steps.at(-1);
+  assert.equal(lost, 1, "the real Laravel form observer was not armed and interrupted exactly once");
   assert.equal(cell.outcome, "failed");
   assert.equal(cell.qualificationPassed, false);
   assert.equal(cell.evidence.cleanup.contextClosed, true);
