@@ -7,38 +7,16 @@ Corten is pre-1.0, so any minor version may change the API.
 
 Pending entries are in [changelog.d/](changelog.d/).
 
-## 0.3.1 (2026-12-02)
+## 0.3.2 (2026-12-09)
 
-- Corten's server avoids restoring a submit-key response extension that nothing will read after
-  cache settlement. Rebuilt answers stay private and outer layers still see the mark
-  ([#2291 Rebuilding a request and response in middleware adds five allocations even for unkeyed JSON on the 0.3.1 candidate](https://github.com/corten-run/corten/issues/2291)).
+- Corten crates that use `serde_json` now require 1.0.157 or newer within 1.x. Rebuild and redeploy apps with the updated lockfile to pick up the fixes for [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) and [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html). See [#2898 serde_json 1.0.154 in every Cargo lock overflows the stack on a 127 KB RawValue-keyed body (RUSTSEC-2026-0650), which the agent feature's MCP endpoint parses before its token check](https://github.com/corten-run/corten/issues/2898).
 
-- A refused write's error page also loses its ETag when the request observed a submit key
-  outside the page's own poll
-  ([#2358 Drop a refused error page's ETag when the request observed a submit key](https://github.com/corten-run/corten/pull/2358)).
-
-- A custom error page that draws a submit key while Corten polls it is sent private, without
-  a CDN caching header or ETag
-  ([#2292 Keep an error page that draws a submit key out of shared caches](https://github.com/corten-run/corten/pull/2292)).
-
-- A declared handler that draws a submit key while it runs now sends its answer private with
-  no tag, even if it renders the key into JSON, text or `raw` markup. This applies to staged
-  and `unstaged` handlers, including staged requests and responses rebuilt in middleware.
-  The watch does not see bare renders on another thread, keys drawn after the handler returns,
-  or keys put in feed rows
-  ([#1895 Keep a Public answer whose handler rendered a submit key out of shared caches, however it was rendered](https://github.com/corten-run/corten/pull/1895)).
-
-  If a CDN or other shared cache could have stored these responses, invalidate the affected
-  entries, including all cached variants, after patching every origin that serves them. The
-  upgrade does not remove responses that a shared cache already holds.
-
-- An answer that drew a submit key is sent with `private, no-cache` or `private, no-store`,
-  even when it had a private lifetime. This includes custom `Json<T>` responses; existing
-  `ToJson` implementations need no change
-  ([#1895 Keep a Public answer whose handler rendered a submit key out of shared caches, however it was rendered](https://github.com/corten-run/corten/pull/1895)).
+- Corten crates now require exact matching versions of their Corten dependencies. If your app
+  uses both Corten and the UI kit, upgrade them together.
 
 ## Release archive
 
+- [0.3.1](CHANGELOG.0.3.1.md)
 - [0.3.0](CHANGELOG.0.3.0.md)
 - [0.2.0](CHANGELOG.0.2.0.md)
 - [0.1.0](CHANGELOG.0.1.0.md)
