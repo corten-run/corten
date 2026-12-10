@@ -724,7 +724,6 @@ impl Server {
         S: tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static>
             + Clone
             + Send
-            + Sync
             + 'static,
     {
         self.serve_wrapped_impl(listeners, plain, service, stop).await
@@ -743,7 +742,6 @@ impl Server {
         S: tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static>
             + Clone
             + Send
-            + Sync
             + 'static,
     {
         if listeners.is_empty() {
@@ -775,7 +773,6 @@ impl Server {
         S: tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static>
             + Clone
             + Send
-            + Sync
             + 'static,
     {
         self.serve_wrapped_impl(
@@ -809,7 +806,6 @@ impl Server {
         S: tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static>
             + Clone
             + Send
-            + Sync
             + 'static,
     {
         self.serve_wrapped_impl(
@@ -930,15 +926,11 @@ fn no_listeners(entry: &str) -> std::io::Error {
 
 /// The transport makes one clone per accepted connection, with no boxed application future.
 pub(crate) trait HttpService:
-    tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static> + Clone + Send + Sync + 'static
+    tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static> + Clone + Send + 'static
 {
 }
 impl<S> HttpService for S where
-    S: tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static>
-        + Clone
-        + Send
-        + Sync
-        + 'static
+    S: tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static> + Clone + Send + 'static
 {
 }
 

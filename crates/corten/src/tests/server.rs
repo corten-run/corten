@@ -25,6 +25,7 @@ async fn public_server_serves_a_plain_service() {
         assert_eq!(req.uri().path(), "/plain");
         Ok::<_, Infallible>(Response::new("plain".into()))
     });
+    let service = tower::util::BoxCloneService::new(service);
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(crate::Server::default().per_core().max_connections(1).serve_tcp(vec![listener], service, async {
         let _ = stopped.await;
