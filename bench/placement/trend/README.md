@@ -54,8 +54,8 @@ what that run read between two builds that are the same. And 2% is the figure th
 accepted on 2026-11-25, as a proposal, for what a release may carry over the one before it,
 there of the request-cost kit's counts of instructions in a case and not of cycles. Those are
 the first run's bounds, not a limit on what a run of this plan can show. The 2026-12-03 row adds
-a reading for `unstaged` only. Neither run shows what rise a release can carry: the threshold
-is a ruling, not a measured line, and it gates nothing. It is read again once four weekly rows
+a reading for `unstaged` only. No run shows what rise a release can carry: the threshold is a
+ruling, not a measured line, and it gates nothing. It is read again once four weekly rows
 are in the table below. The threshold is not the +1% a measured change is held to: that is read
 on the bound, and the kit's own page for a gated part still prints that reading (a pilot's
 reads nothing: it sizes K). For a run past the threshold the command drafts an issue with the
