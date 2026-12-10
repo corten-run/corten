@@ -654,8 +654,9 @@ impl Default for Server {
 }
 
 impl Server {
-    /// Bounds the wait for a request head, including a handshake: 30 seconds by default.
-    /// See [`App::header_timeout`] for idle and switched connections, and `None`.
+    /// Bounds a request head, including a handshake and the wait to dispatch a complete head
+    /// to a ready service: 30 seconds by default. On expiry the server closes without dispatching
+    /// a waiting request. `None` removes this bound. It is not a body-read timeout.
     pub fn header_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.0.header_timeout = timeout.into();
         self
@@ -675,7 +676,7 @@ impl Server {
         self
     }
 
-    /// Caps open connections across listeners and workers, including handshakes and switches.
+    /// Caps open connections across listeners and workers, including handshakes.
     /// See [`App::max_connections`].
     pub fn max_connections(mut self, max: usize) -> Self {
         assert!(max > 0, "corten: max_connections is at least 1");
@@ -703,11 +704,16 @@ impl Server {
         self
     }
 
-    /// Serve a service on supplied listeners until `stop` resolves, then close the listeners and
-    /// drain accepted connections. A service is cloned once per connection, and must cooperate
-    /// with tower readiness and async cancellation. The stop future can be [`crate::shutdown_signal`]
-    /// or a supervisor's signal. The server does not stop sockets the supervisor might still use.
-    /// Convert service errors to responses before passing the service to the server.
+    /// Serve a service on supplied listeners until `stop` resolves, then drop the server's copies
+    /// of the listeners and drain accepted connections. A service clone belongs to one connection;
+    /// only a complete, valid request head waits for Tower readiness. Shutdown closes a connection
+    /// with an undispatched request without answering it. In-progress calls and writes have
+    /// [`Server::shutdown_grace`] to finish; the server then drops their futures and sockets.
+    ///
+    /// A custom `stop` future does not trigger [`crate::draining`]; [`crate::shutdown_signal`]
+    /// does. Separately spawned work is not cancelled or waited for by `Server`; give it its own
+    /// stop signal. Passing `app.router()` serves that router but does not use the App's connection
+    /// settings, tasks or shutdown drain. Convert service errors to responses before serving.
     ///
     /// ```compile_fail
     /// use corten::{Server, http::{Request, Response}};

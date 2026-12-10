@@ -548,6 +548,7 @@ included, since the browser treats the rebound page as same-origin. On loopback,
 machine can reach the app, that is the access model it would break, so the check is the default
 rather than a setting to remember.
 
+<a id="host-compatibility"></a>
 The same check answers `400 Bad Request` to a request HTTP does not allow, whatever names the
 app has and with `Policy::any_host()` too, and nothing of the app runs for it either. The
 first two are what HTTP requires, and the last two are Corten's choice where HTTP leaves one:
@@ -1255,9 +1256,18 @@ rather than setting `PORT` from the program, which is `unsafe` once threads may 
 Use `Server::default().serve_on(listeners, service, stop)` to serve an infallible tower
 `Service<Request, Response = Response>` on Corten's HTTP/1 connection without an `App`.
 Pass `corten::shutdown_signal()` for Ctrl-C or `SIGTERM`, or give it a supervisor's stop future.
-The server checks HTTP framing, request-target and authority syntax, enforces connection limits,
-and drains accepted connections when asked. It waits for the service to be ready before dispatch,
-not before flushing a finished reply or closing a connection at the header timeout.
+The server checks HTTP framing, request-target and authority syntax, including the
+[Host compatibility exceptions](#host-compatibility). For an absolute-form target its URI
+authority wins; the original `Host` value still reaches the service unchanged. An authority-form
+`GET host:80` reaches it with an empty path. The transport bounds neither request-body size nor
+read time: apply those bounds in the service or a proxy.
+
+Only a complete, valid request head waits for service readiness. An idle socket holds no
+service permit, and bad heads are refused without waiting. Earlier replies can still flush;
+blocked writes remain subject to `send_timeout`. If the header clock expires or `stop` resolves
+while the service is pending, the connection closes without dispatching or answering that
+request. The header clock runs from acceptance or the previous reply's flush. `App` retains
+its always-ready dispatch and answers a request it has already begun.
 
 The server does not supply a host allowlist, origin policy, security headers, cache rules,
 error pages or request deadlines. The service owns those decisions. Keep
@@ -1268,9 +1278,13 @@ rely on the same-origin check.
 an opted-in Linux worker is blocked. `serve_on`, `serve_wrapped` and `serve_wrapped_with` only
 close their copies of supplied listeners. The wrapped variants run a handshake under the same
 head timeout and cap; `serve_wrapped_with` gives each request its typed `ConnectionInfo<T>`.
-On Linux `Server::per_core()` uses the same workers as `App::per_core()`. The standalone server's
-drain uses `shutdown_grace` without extending it for an app deadline. Standalone `Server` refuses
-CONNECT and Upgrade requests; protocol handoff is available only when serving an `App`.
+On Linux `Server::per_core()` uses the same workers as `App::per_core()`. Calls and writes in
+progress get `shutdown_grace` to finish before the server drops their futures and sockets.
+Passing a custom `stop` future does not resolve `corten::draining()`; `corten::shutdown_signal()`
+sets that process-wide signal. Give separately spawned work its own cancellation: `Server`
+neither signals it nor waits for it. Passing `app.router()` uses the router but ignores the
+App's connection settings, tasks and drain. Standalone `Server` refuses CONNECT and Upgrade
+requests; protocol handoff is available only when serving an `App`.
 
 ## One event loop per core
 
