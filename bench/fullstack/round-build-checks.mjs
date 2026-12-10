@@ -450,15 +450,21 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         rmSync(marker);
       }
     }
+    const remoteRound = join(root, "bench/fullstack/results/rebuild-remote");
+    const remoteOutput = join(remoteRound, "docker-rebuild.json");
+    const oldDiagnostic = { complete: true, cold: { ms: 1 }, kept: { ms: 2 }, imported: { ms: 3 } };
+    mkdirSync(remoteRound, { recursive: true });
+    writeFileSync(remoteOutput, JSON.stringify({ fastapi: oldDiagnostic, express: oldDiagnostic }));
     const remoteBuild = run("fastapi", "0-3", root, false, "rebuild-remote");
     assert.equal(remoteBuild.status, 0, remoteBuild.stderr);
-    const remoteRound = join(root, "bench/fullstack/results/rebuild-remote");
     assert.ok(!existsSync(join(remoteRound, PENDING_DIRECT_BUILD)), "read-only refusal leaves no parent custody");
     const savedRemoteBuild = JSON.parse(readFileSync(join(remoteRound, "build.json"), "utf8"));
     assert.ok(savedRemoteBuild.fastapi.clean, "the primary build remains saved");
-    const remoteDiagnostic = JSON.parse(readFileSync(join(remoteRound, "docker-rebuild.json"), "utf8")).fastapi;
+    const { fastapi: remoteDiagnostic, express: otherDiagnostic } = JSON.parse(readFileSync(remoteOutput, "utf8"));
     assert.equal(remoteDiagnostic.complete, false);
     assert.match(remoteDiagnostic.error, /confirmed local Unix socket or Windows named pipe/);
+    for (const kind of ["cold", "kept", "imported"]) assert.equal(remoteDiagnostic[kind], undefined);
+    assert.deepEqual(otherDiagnostic, oldDiagnostic);
     assert.doesNotMatch(readFileSync(trace, "utf8"), /^create bb-dr-|^volume$|^buildx$/m);
     const direct = (/** @type {string} */ file, /** @type {string} */ app, /** @type {string} */ round,
       /** @type {Record<string, string>} */ extra = {}) => {
