@@ -192,6 +192,12 @@ impl Watch {
         self.since.load(Relaxed) == EXPIRED
     }
 
+    /// Register first: if the clock expired before registration, its wake may have been missed.
+    pub(crate) fn expired_or_register(&self, cx: &Context<'_>) -> bool {
+        self.waker.register(cx.waker());
+        self.expired()
+    }
+
     /// Wakes the waiting call's task: the IO has room, or the clock has expired the wait. A wake
     /// that finds `writer` empty is counted only then, after its take, so a call that had taken it
     /// (and read the count before) sees the count change; and it wakes again, for a call that has
@@ -245,9 +251,7 @@ pub(crate) fn bounded<F: Future>(watch: Option<&Watch>, step: Pin<&mut F>, cx: &
     if let Poll::Ready(done) = step.poll(cx) {
         return Poll::Ready(Some(done));
     }
-    watch.waker.register(cx.waker());
-    // Expired between the first look and the registration: its wake may have been missed.
-    if watch.expired() {
+    if watch.expired_or_register(cx) {
         return Poll::Ready(None);
     }
     Poll::Pending

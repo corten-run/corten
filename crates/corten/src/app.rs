@@ -3089,7 +3089,10 @@ impl OwnConnection {
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };
             let switched = 'own: {
-                let mut conn = std::pin::pin!(crate::h1::serve(io, connection, http, send_timeout, tunnels, &ending));
+                let mut conn =
+                    std::pin::pin!(crate::h1::serve_with_watch(io, connection, http, send_timeout, tunnels, &ending, |io| io
+                        .watch
+                        .as_deref()));
                 let closing = match until_stopped(conn.as_mut(), &mut stop).await {
                     Ok(handed) => break 'own handed,
                     Err(closing) => closing,
