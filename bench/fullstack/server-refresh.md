@@ -547,3 +547,12 @@ The Live app also takes the required `x/crypto` v0.60.0. The Gin framework,
 Debian runtime bases, and workload settings are unchanged. Future builds use
 the new Go standard library and module graph; earlier results retain the
 inputs they recorded. No performance effect was measured.
+
+## Rails Puma (2026-12-09)
+
+Both Rails locks take [Puma 8.2.0](https://github.com/puma/puma/releases/tag/v8.2.0).
+It adds a Date response header, tightens HTTP parsing and bounds the time to
+receive request headers. Its Ruby and nio4r requirements are unchanged. The
+Rails app source, server configuration and all other locked gems stay unchanged.
+Future builds use the new Puma; pinned reservations and saved results keep
+their original inputs. No performance effect was measured.
