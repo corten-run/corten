@@ -590,7 +590,8 @@ jobs:
       # libraries they need, for the @playwright/test version in package.json. Installing them on
       # the runner (`npx playwright install --with-deps`) fetched about a hundred apt packages from
       # the Ubuntu mirror on every run, and when the mirror slowed to a few KB/s the step stalled
-      # until it was cancelled. `--network host` reaches the example servers at localhost.
+      # until it was cancelled. `--network host` reaches the example servers at localhost; the
+      # ui-gallery step instead runs its browser in the Gallery container's own network namespace.
       # The group that runs only `npm-check` uses no browser, so it pulls no image.
       - name: Pin the browser benchmark apparatus base
         id: apparatus-base
@@ -708,7 +709,13 @@ jobs:
           gallery=$(timeout -k 5s 30s docker run -d --network bridge corten-ui-gallery)
           [[ "$gallery" =~ ^[0-9a-f]{64}$ ]]
           clean_gallery() { timeout -k 5s 30s docker rm -f -v "$gallery" >/dev/null; }
-          trap clean_gallery EXIT
+          # On an earlier failure, report that status even if cleanup also fails.
+          gallery_exit() {
+            status=$?
+            clean_gallery || { echo "::warning::Gallery container cleanup failed"; [ "$status" -ne 0 ] || status=1; }
+            exit "$status"
+          }
+          trap gallery_exit EXIT
           lan=$(timeout -k 5s 30s docker inspect --format '{{(index .NetworkSettings.Networks "bridge").IPAddress}}' "$gallery")
           [[ "$lan" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
           timeout 120 sh -c 'until curl --noproxy "*" -fs --max-time 2 -o /dev/null "$1"; do sleep 1; done' sh "http://$lan:8080/"
