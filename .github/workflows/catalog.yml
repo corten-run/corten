@@ -402,7 +402,7 @@ jobs:
           echo "Node on the runner $(node --version), in $image $image_node"
           run="docker run --rm --network host --ipc host --user $(id -u):$(id -g) -e HOME=/tmp -v $PWD:$PWD -w $PWD"
           echo "PLAYWRIGHT_IMAGE=$image" >> "$GITHUB_ENV"
-          echo "PLAYWRIGHT_WITH_DOCKER=$run --group-add $(stat -c %g /var/run/docker.sock) -v /tmp:/tmp -v $(command -v docker):/usr/local/bin/docker:ro -v /var/run/docker.sock:/var/run/docker.sock -e RUNNER_ENVIRONMENT $image" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_WITH_DOCKER=$run --group-add $(stat -c %g /var/run/docker.sock) -v /tmp:/tmp -v $(command -v docker):/usr/local/bin/docker:ro -v /var/run/docker.sock:/var/run/docker.sock -e RUNNER_ENVIRONMENT -e COMPILED_ALERTS_HOST_NETWORK_LOG $image" >> "$GITHUB_ENV"
       # Use the release binary and assets from the Marketplace check-only build above. Both
       # matched sources and Chromium run in the same isolated loopback namespace, with no socket mount.
       - name: Test matched Topcoat Marketplace HTTP and Chromium in both sources
@@ -421,15 +421,28 @@ jobs:
               '
       - name: Test native compiled alert forms and independent readback
         if: contains(fromJSON('["gin","drogon","topcoat","leptos"]'), matrix.app)
-        run: ${PLAYWRIGHT_WITH_DOCKER:?} node bench/fullstack/apps/gin/check-alerts.mjs ${{ matrix.app }} cb-catalog-${{ matrix.app }}
+        run: |
+          python3 scripts/ci-compiled-alert-network-events.py ${PLAYWRIGHT_WITH_DOCKER:?} \
+            node bench/fullstack/apps/gin/check-alerts.mjs ${{ matrix.app }} cb-catalog-${{ matrix.app }}
       - name: Qualify the matched Drogon marketplace image with both sources
         if: matrix.app == 'drogon'
         run: ${PLAYWRIGHT_WITH_DOCKER:?} node bench/fullstack/apps/drogon/tests/marketplace-matched.mjs cb-marketplace-drogon bench/marketplace/results/w1/drogon-matched
+      - name: Prove the compiled-alert observer captures real network notifications
+        if: matrix.app == 'gin'
+        timeout-minutes: 1
+        run: |
+          parent_net=$(readlink /proc/self/ns/net)
+          sudo -n -- unshare --net -- env \
+            "CORTEN_ALERT_TEST_PARENT_NET=${parent_net:?}" "CORTEN_ALERT_TEST_NODE=$(command -v node)" \
+            "$(command -v python3)" -B scripts/ci-compiled-alert-network-events.test.py \
+            SanitizedNetworkEvents.test_real_network_notifications_survive_to_the_node_receipt
       - name: Test native Gin production boundaries and matched forms
         if: matrix.app == 'gin'
         run: |
+          python3 -B scripts/ci-compiled-alert-network-events.test.py
           node bench/fullstack/apps/gin/check-production.mjs cb-catalog-gin bench/fullstack/apps/gin/production-results
-          ${PLAYWRIGHT_WITH_DOCKER:?} node bench/fullstack/apps/gin/check-alerts.mjs gin cb-catalog-gin matched
+          python3 scripts/ci-compiled-alert-network-events.py ${PLAYWRIGHT_WITH_DOCKER:?} \
+            node bench/fullstack/apps/gin/check-alerts.mjs gin cb-catalog-gin matched
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
