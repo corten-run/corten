@@ -558,14 +558,17 @@ test("failed-run cleanup requires a fresh ownership inspect before forced remova
   assert.equal(owned.containers.has(id), true);
 });
 
-test("failed-run cleanup never retries a force-removal with a late acknowledgement", linux, async (t) => {
+for (const timerFired of [false, true])
+test(`failed-run cleanup never retries a late force-removal (timeout callback ran: ${timerFired})`, linux, async (t) => {
   const { gate } = anchor(t), owned = new OwnedDocker(removalTask, null, true, gate), other = "e".repeat(64);
   owned.containers.add(id); owned.containers.add(other);
   const mutations = [], events = [];
   owned.record = (event) => events.push(event);
   const { promise: dispatched, resolve: dispatch } = Promise.withResolvers();
-  let kills = 0;
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let kills = 0, late = false;
+  const monotonic = process.hrtime.bigint;
+  t.mock.method(process.hrtime, "bigint", () => monotonic() + (late ? 31000000000n : 0n));
+  if (timerFired) t.mock.timers.enable({ apis: ["setTimeout"] });
   fakeDocker(t, (args, child) => {
     if (args[0] === "inspect") return [JSON.stringify([{ ...removalInfo, Id: args[1] }])];
     mutations.push(args);
@@ -573,12 +576,18 @@ test("failed-run cleanup never retries a force-removal with a late acknowledgeme
     child.kill = (signal) => { assert.equal(signal, "SIGKILL"); kills++; return true; };
     dispatch(child);
   });
-  const first = assert.rejects(owned.remove(id, true), /removal not acknowledged/);
+  const first = assert.rejects(owned.remove(id, true), /(?:removal|teardown) not acknowledged/);
   const child = await dispatched;
-  t.mock.timers.tick(30000);
-  assert.equal(kills, 1);
+  if (timerFired) {
+    late = true;
+    t.mock.timers.tick(30000);
+    assert.equal(kills, 1);
+  }
+  assert.equal(probe(gate, "-s"), 75, "the gate is held until the force-removal CLI closes");
+  late = true;
   child.stdout.end(); child.stderr.end(); child.emit("close", 0, null);
   await first;
+  assert.equal(probe(gate), 0);
   const failures = await owned.cleanup(undefined, true);
   assert.deepEqual(mutations, [["rm", "-f", "-v", id]]);
   assert.deepEqual(events, []);
