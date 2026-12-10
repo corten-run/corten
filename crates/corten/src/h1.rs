@@ -1524,6 +1524,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         mut asked: Asked,
         closing: &AtomicBool,
         turn: &mut u32,
+        write: WriteHead<I>,
     ) -> Poll<io::Result<Written>>
     where
         F: Future<Output = Result<http::Response<Answered>, Infallible>>,
@@ -1547,7 +1548,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.final_switch(cx, &mut answer, &mut asked)?;
                     if matches!(&self.switch, Some(SwitchRequest::Offered(offer)) if offer.tunnel) {
                         answering.set(None);
-                        return Poll::Ready(Ok(self.write_head::<true>(answer, asked, closing, turn)));
+                        return Poll::Ready(Ok(self.write_head::<true, false>(answer, asked, closing, turn)));
                     }
                 } else if answer.status() == StatusCode::SWITCHING_PROTOCOLS {
                     // HTTP/1.0 has no switch: the encoder replaces this `101` with an empty `500`
@@ -1558,7 +1559,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.ends = true;
                 }
                 answering.set(None);
-                return Poll::Ready(Ok(self.write_head::<false>(answer, asked, closing, turn)));
+                return Poll::Ready(Ok(write(self, answer, asked, closing, turn)));
             }
             match self.poll_feed(cx, true) {
                 Fed::Again => {
@@ -1618,7 +1619,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
 
     /// Write the completed answer where it was polled. Only its body and framing travel back
     /// to the loop; no whole response moves through the switch check's return path.
-    fn write_head<const TUNNEL: bool>(
+    fn write_head<const TUNNEL: bool, const PLANNED: bool>(
         &mut self,
         answer: http::Response<Answered>,
         mut asked: Asked,
@@ -1630,6 +1631,14 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             asked.keep_alive = false;
         }
         let (mut parts, body) = answer.into_parts();
+        use http_body::Body;
+        let known = if PLANNED {
+            head::Known::Unknown
+        } else if body.is_end_stream() {
+            head::Known::Nothing
+        } else {
+            body.size_hint().exact().map_or(head::Known::Unknown, head::Known::Exactly)
+        };
         if self.waited {
             head::tick();
             self.waited = false;
@@ -1641,10 +1650,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // encoding as HEAD so the encoder does not synthesize Content-Length: 0; unlike
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
-        let written = body
-            .body
-            .write_head(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
-            .map(|(coding, last)| (coding, TUNNEL || last));
+        let written = if PLANNED {
+            body.body.write_head(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
+        } else {
+            head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
+        }
+        .map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {
             // The next request's headers are built in this map: none of this answer's may remain.
             debug_assert!(parts.headers.is_empty());
@@ -2097,6 +2108,7 @@ pub(crate) fn has_clock() -> bool {
 }
 
 type Written = (Answered, Option<(Coding, bool)>);
+type WriteHead<I> = fn(&mut Conn<I>, http::Response<Answered>, Asked, &AtomicBool, &mut u32) -> Written;
 
 /// Serves one connection until the client closes it, a request or its answer ends it, an error
 /// does, or `closing` is set and the request in progress, if any, has been answered. Setting
@@ -2125,6 +2137,9 @@ where
 {
     let mut conn = Conn::new(io, http.head, send_timeout, http.clock);
     conn.tunnels = tunnels;
+    // Keep one connection loop. Its ordinary writer is selected before any request is read,
+    // and neither inspects an extension nor passes an empty field block on each response.
+    let write: WriteHead<I> = if http.read_plans { Conn::write_head::<false, true> } else { Conn::write_head::<false, false> };
     let serve = async move {
         let mut first = true;
         // How many requests have been answered since the task last waited.
@@ -2177,7 +2192,7 @@ where
             let answered = {
                 let mut answering = pin!(Some(answering));
                 let answer = poll_fn(|cx| {
-                    let answer = conn.poll_answer(cx, answering.as_mut(), asked, closing, &mut turn);
+                    let answer = conn.poll_answer(cx, answering.as_mut(), asked, closing, &mut turn, write);
                     conn.waited |= answer.is_pending();
                     answer
                 });

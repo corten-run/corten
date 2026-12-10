@@ -2129,6 +2129,7 @@ impl Connections {
             tunnels: self.tunnels,
             // Probe once per server, not once per client. A worker runtime always has a clock.
             http: OwnHttp1 {
+                read_plans: false,
                 head: self.head,
                 clock: has_clock(),
                 ahead: if self.strict_pipelining { 1 } else { crate::h1::AHEAD },
@@ -2591,6 +2592,8 @@ struct Held {
 /// What each connection served by Corten's own HTTP/1.1 connection is given by its server.
 #[derive(Clone, Copy)]
 pub(crate) struct OwnHttp1 {
+    /// At least one matched native method can produce pre-encoded fields.
+    pub read_plans: bool,
     /// [`App::max_request_head`].
     pub head: usize,
     /// The runtime has a clock ([`crate::h1::has_clock`]).
@@ -2675,6 +2678,7 @@ where
     // Each connection holds a sender; the listener is done when every one has dropped. One
     // closed because shutdown's drain ran out sends first, to be counted.
     let (alive, mut closed) = tokio::sync::mpsc::channel::<()>(1);
+    let http = OwnHttp1 { read_plans: router.has_read_plan(), ..held.http };
     loop {
         let permit = match &held.open {
             None => None,
@@ -2705,7 +2709,7 @@ where
             oracle::spawn(wrap, io, connection, held.http.head, held.tunnels, watch, bound, permit, alive, stop);
             continue;
         }
-        let task = OwnConnection { http: held.http, watch, bound, permit, alive, stop, tunnels: held.tunnels };
+        let task = OwnConnection { http, watch, bound, permit, alive, stop, tunnels: held.tunnels };
         task.spawn(wrap, io, router.clone(), peer);
     }
     drop(listener);

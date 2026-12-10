@@ -958,6 +958,7 @@ struct Dispatch {
     /// A method no route in the app has a handler for (`PROPFIND` with no `any` route): `501`.
     not_implemented: Route,
     known: Known,
+    has_read_plan: bool,
 }
 
 /// A path's handlers, ready to answer.
@@ -976,7 +977,7 @@ struct Entry {
 struct Reads(Arc<dyn Stages>);
 
 impl Reads {
-    fn bind(slots: &mut [Option<Route>; 9], stages: Arc<dyn Stages>, path: &str) -> Arc<dyn Stages> {
+    fn bind(slots: &mut [Option<Route>; 9], stages: Arc<dyn Stages>, path: &str, has_read_plan: &mut bool) -> Arc<dyn Stages> {
         let Some(plan) = stages.json_plan(path) else { return stages };
         let mut any = false;
         for route in slots[..=HEAD].iter_mut().flatten() {
@@ -986,6 +987,7 @@ impl Reads {
             }
         }
         if any {
+            *has_read_plan = true;
             Arc::new(Self(stages))
         } else {
             stages
@@ -1062,6 +1064,7 @@ impl Router {
         at: impl Fn(&str) -> Option<Arc<dyn Stages>>,
     ) -> Self {
         let mut paths = matchit::Router::new();
+        let mut has_read_plan = false;
         let mut routes = Vec::with_capacity(table.routes.len());
         for Placed { path, methods, written, through } in table.routes {
             if let Err(error) = paths.insert(&*path, routes.len()) {
@@ -1091,7 +1094,7 @@ impl Router {
                     slots = slots.map(|slot| slot.map(|inner| Arc::new(Posts { inner }) as Route));
                 }
             }
-            let stages = around.map(|stages| Reads::bind(&mut slots, stages, &path));
+            let stages = around.map(|stages| Reads::bind(&mut slots, stages, &path, &mut has_read_plan));
             routes.push(Entry { path, slots, other, written, stages });
         }
         let not_found: Route = Arc::new(Status(StatusCode::NOT_FOUND));
@@ -1100,8 +1103,13 @@ impl Router {
         if connect.is_some() {
             known.slots |= 1 << CONNECT;
         }
-        let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect };
+        let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect, has_read_plan };
         Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
+    }
+
+    /// Checked once per listener, never while matching a request.
+    pub(crate) fn has_read_plan(&self) -> bool {
+        matches!(&self.inner, Inner::Routes(dispatch) if dispatch.has_read_plan)
     }
 
     /// A logging app with tower layers carries its matched name out through those layers.
