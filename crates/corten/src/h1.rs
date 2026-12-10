@@ -2123,7 +2123,8 @@ pub(crate) trait Readiness<S> {
     const MAY_WAIT: bool;
     type Held: PendingHead;
     fn watch(service: &S) -> Option<&crate::watch::Watch>;
-    fn release(_: &mut S) {}
+    /// Ends a held request's wait before its refusal is written and drained.
+    fn abandon(_: &mut S) {}
 }
 
 /// Reuse the App's parser unchanged. This service only returns the parsed request; the actual
@@ -2388,12 +2389,7 @@ where
                     if ended {
                         if R::MAY_WAIT {
                             if let Some((asked, _)) = held.take() {
-                                // Like an answered head, the refusal must write and drain
-                                // under the send and close limits, not an expired idle watch.
-                                if let Some(watch) = R::watch(&service) {
-                                    watch.busy();
-                                }
-                                R::release(&mut service);
+                                R::abandon(&mut service);
                                 conn.unavailable(asked);
                             }
                         }

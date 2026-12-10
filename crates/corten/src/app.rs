@@ -957,24 +957,52 @@ impl<S> HttpService for S where
 {
 }
 
-/// Select the readiness policy for the concrete connection service.
+type StopReceiver = tokio::sync::watch::Receiver<Option<Closing>>;
+type Stopped<T> = Result<T, Option<Closing>>;
+
+/// Select the readiness policy and the shutdown future by the concrete service type. The
+/// connection task only stores its own shutdown future across the wait.
 pub(crate) trait TransportService: HttpService {
     const MAY_WAIT: bool;
     type Held: crate::h1::PendingHead;
 
-    fn release(&mut self) {}
+    fn wait_for_stop<'a, C: Future + Send + 'a>(
+        conn: Pin<&'a mut C>,
+        stop: &'a mut StopReceiver,
+    ) -> impl Future<Output = Stopped<C::Output>> + Send + 'a;
+
+    fn abandon(&mut self, _: Option<&crate::watch::Watch>) {}
 }
 
 impl TransportService for Router {
     const MAY_WAIT: bool = false;
     type Held = ();
+
+    fn wait_for_stop<'a, C: Future + Send + 'a>(
+        conn: Pin<&'a mut C>,
+        stop: &'a mut StopReceiver,
+    ) -> impl Future<Output = Stopped<C::Output>> + Send + 'a {
+        until_stopped(conn, stop)
+    }
 }
 
 impl<S: HttpService> TransportService for Standalone<S> {
     const MAY_WAIT: bool = true;
     type Held = crate::h1::HeldHead;
 
-    fn release(&mut self) {
+    fn wait_for_stop<'a, C: Future + Send + 'a>(
+        conn: Pin<&'a mut C>,
+        stop: &'a mut StopReceiver,
+    ) -> impl Future<Output = Stopped<C::Output>> + Send + 'a {
+        until_standalone_stopped(conn, stop)
+    }
+
+    #[cold]
+    fn abandon(&mut self, watch: Option<&crate::watch::Watch>) {
+        // The refusal writes and drains under the send and close limits, not the idle watch.
+        if let Some(watch) = watch {
+            watch.busy();
+        }
         drop(self.0.take());
     }
 }
@@ -3144,11 +3172,7 @@ impl OwnConnection {
                     tunnels,
                     &ending,
                 ));
-                let stopped = if S::MAY_WAIT {
-                    until_standalone_stopped(conn.as_mut(), &mut stop).await
-                } else {
-                    until_stopped(conn.as_mut(), &mut stop).await
-                };
+                let stopped = S::wait_for_stop(conn.as_mut(), &mut stop).await;
                 let closing = match stopped {
                     Ok(handed) => break 'own handed,
                     Err(closing) => closing,
@@ -3314,8 +3338,8 @@ impl<C: NativeService, T> crate::h1::Readiness<Self> for Informed<C, T> {
         C::watch(&service.connection)
     }
 
-    fn release(service: &mut Self) {
-        C::release(&mut service.connection);
+    fn abandon(service: &mut Self) {
+        C::abandon(&mut service.connection);
     }
 }
 
@@ -3342,8 +3366,8 @@ impl<S: TransportService> crate::h1::Readiness<Self> for Connection<S> {
         service.watch.as_deref()
     }
 
-    fn release(service: &mut Self) {
-        service.service.release();
+    fn abandon(service: &mut Self) {
+        service.service.abandon(service.watch.as_deref());
     }
 }
 
