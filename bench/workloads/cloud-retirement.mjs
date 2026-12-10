@@ -16,7 +16,7 @@ import { acknowledgedBootstrapSeal, guardianSha256, guardianSource, knownGuardia
 import { verifyControlSession, verifyControlSetupQuery } from "./cloud-control-session.mjs";
 import { verifyControlWatcher } from "./isolated/control-admission.mjs";
 import setupDrainSource from "./cloud-setup-drain-source.mjs";
-import { streamLimits, verifyStreamDrain, verifyStreamSeal } from "./isolated/control-stream.mjs";
+import { streamLimits, verifyStreamAudit, verifyStreamDrain, verifyStreamSeal } from "./isolated/control-stream.mjs";
 import { hostObservationBytes, processIdentity, processRecordKey } from "./isolated/host-observation.mjs";
 import { campaignRounds, jsonPreparationRound, jsonTimingInvocation, nativeArtifactRoot } from "./registry.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
@@ -773,8 +773,8 @@ export async function verifyExternalTerminalFailure(local, state) {
   assert.equal(state.group, "json-api");
   // Issuance is local and one-time. A launch worker only reads the receipt and
   // must not load the archived-command and JSON runtime readers.
-  const [{ parseArgs: parseJsonOptions }, { inspectLifetime }, { replayAuditDelivery }] = await Promise.all([
-    import("../json-api/contract.mjs"), import("./isolated/host-lifetime.mjs"), import("./cloud-audit.mjs"),
+  const [{ parseArgs: parseJsonOptions, descriptor }, { inspectLifetime }, { replayAuditDelivery }, { replayJournal }] = await Promise.all([
+    import("../json-api/contract.mjs"), import("./isolated/host-lifetime.mjs"), import("./cloud-audit.mjs"), import("./isolated/campaign-journal.mjs"),
   ]);
   const grouped = groupedFailure(local, state);
   assert.equal(grouped.terminal.kind, "terminal");
@@ -823,8 +823,9 @@ export async function verifyExternalTerminalFailure(local, state) {
   "external terminal failure requires a recorded unsuccessful command and sealed failed outcome");
   const number = journal.slice(0, last).filter(event => event.kind === "command-intent").length - 1;
   const timing = "00-json-api-timing", host = `${timing}/command-${number}-host`;
-  const tree = prefix => deploymentSha256(entries.filter(({ path }) => path === prefix || path.startsWith(`${prefix}/`))
-    .map(entry => ({ ...entry, path: entry.path.slice(prefix.length + 1) })));
+  const members = prefix => entries.filter(({ path }) => path === prefix || path.startsWith(`${prefix}/`))
+    .map(entry => ({ ...entry, path: entry.path.slice(prefix.length + 1) }));
+  const tree = prefix => deploymentSha256(members(prefix));
   const audit = journal.filter(event => event.kind === "audit-staged"), reserve = journal.filter(event => event.kind === "native-output-reserved" && event.phase === "timing");
   assert.ok(audit.length === 1 && reserve.length === 1 && audit[0].sequence < reserve[0].sequence && reserve[0].sequence < intent.sequence
     && audit[0].subject?.action === "stage-json-audit" && audit[0].subject.campaignSha256 === plan.campaignSha256
@@ -898,6 +899,44 @@ export async function verifyExternalTerminalFailure(local, state) {
     assert.ok(lifetime.context.bootId === grouped.registration.host.bootId && command.hostManifestSha256 === tree(host)
       && lifetime.manifestSha256 === command.hostManifestSha256 && lifetime.status === "verified" && lifetime.cleanupComplete);
   } catch (cause) { throw new Error("external terminal command lifetime differs", { cause }); }
+  try {
+    // Reuse the producer's ordering rules without re-running native checks.
+    const replay = replayJournal(plan, campaign, journal, status);
+    const prepare = "00-json-api-prepare", phase = replay.phases.get(prepare), review = replay.reviewNeeded;
+    const admission = replay.controlAdmissions.get("audit-json-api");
+    const native = read(`${prepare}/native-manifest.json`);
+    // Like phaseSnapshot, exclude the image record added after preparation sealed.
+    const preparationSha256 = deploymentSha256(members(prepare).filter(({ path }) => path !== "images.json"));
+    assert.ok(status.executionVersion === 5 && replay.processFailure && !replay.incomplete
+      && phase?.sealed && replay.auditStaged === audit[0] && review?.subjectSha256 === subjectSha256
+      && status.auditSubjectSha256 === subjectSha256
+      && phase.manifestSha256 === native.sha256 && phase.phaseManifestSha256 === preparationSha256
+      && isDeepStrictEqual(native.entries, members(`${prepare}/native`)) && native.sha256 === deploymentSha256(native.entries)
+      && isDeepStrictEqual(subject.nativeManifest, native) && subject.round === phase.binding.request.round
+      && subject.sourceSha256 === plan.sourceSha256 && subject.qualified === false);
+    const sources = subject.sourcesManifest, sourceEntries = members("audit-sources");
+    assert.deepEqual(sources.snapshot, { entries: sourceEntries, sha256: deploymentSha256(sourceEntries) });
+    assert.equal(sources.sha256, deploymentSha256({ files: sources.files, snapshot: sources.snapshot }));
+    assert.deepEqual(sources.files.map(({ bytes, storedAs, ...file }) => file), plan.bindings[0].sources.files);
+    const blobs = new Map(sourceEntries.map(file => [file.path, file]));
+    for (const { bytes, storedAs, sha256 } of sources.files) {
+      assert.equal(storedAs, `blobs/${sha256}`);
+      assert.deepEqual(blobs.get(storedAs), { path: storedAs, type: "file", bytes, sha256 });
+    }
+    assert.deepEqual(subject.images, read(`${prepare}/images.json`));
+    const cases = descriptor(selected.contractSha256).cases.map(({ key, payload, source, locale, target }) => ({ key, payload, source, locale, target }));
+    assert.deepEqual(subject.identities.map(({ app, key, payload, source, locale, target }) => ({ app, key, payload, source, locale, target })),
+      selected.apps.flatMap(app => cases.map(row => ({ app, ...row }))));
+    assert.ok(subject.identities.every(identity => identity.commit === state.commit
+      && subject.images.some(image => image.app === identity.app && image.payload === identity.payload && image.imageId === identity.imageId)));
+    assert.deepEqual(admission.binding, grouped.registration.binding);
+    const proofBytes = regular(join(dir, admission.path)), proof = JSON.parse(proofBytes);
+    assert.equal(digest(proofBytes), admission.sha256);
+    verifyStreamAudit(admission.binding, grouped.registration, proof, state.group, subjectSha256);
+    assert.equal(proof.intent.campaign, campaign);
+    assert.equal(proof.intent.sha256, digest(inboxBytes));
+    assert.equal(proof.intent.bytes, inboxBytes.length);
+  } catch (cause) { throw new Error("external terminal preparation differs", { cause }); }
   await verifyArchiveTree(join(local, "results.tgz"), wrapper.extracted, state.archiveSha256);
   unchanged();
   checkAudit();

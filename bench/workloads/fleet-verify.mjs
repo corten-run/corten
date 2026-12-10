@@ -10,7 +10,7 @@ import { knownGuardianSource } from "./cloud-control-runtime.mjs";
 import { campaignOutcome, controllerState, full, providerDiagnostic } from "./cloud-options.mjs";
 import { livePeerLease, requireOrphanedAuditMonitor, requirePreplanJournal, requireStoppedJsonAuditWait, requireUnfinishedJournal, retainedTerminalDownload, sealedMonitor, settledMonitor, streamRecoveryReady } from "./cloud-control-stream.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
-import { digest, durable, durableNew, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, resolveStateRoot, treeHash, verifyArchiveTree } from "./cloud-local.mjs";
+import { digest, durable, durableNew, evidenceFileIdentity, fileHash, finishLinkedPublication, physical, pinEvidenceTree, publicationStage, regular, resolveStateRoot, treeHash, verifyArchiveTree } from "./cloud-local.mjs";
 import { inspectCampaign } from "./cloud-validation.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { absentLaunchLocks, createContradiction, createErroredCustody, failedSetupRetirementFile, readRetainedInvalidLocks, retainedInvalidOwner, verifyCreateErrored, verifyFailedNativeRetirement, verifyFailedSetupRetirement,
@@ -920,19 +920,22 @@ function terminalFailureSnapshot(fleet, issuance) {
   return { binding, state, local };
 }
 
-async function verifyTerminalFailureBinding(fleet) {
+async function verifyTerminalFailureBinding(fleet, allowPublicationRecovery = false) {
   const { binding, state, local } = terminalFailureSnapshot(fleet, true);
   const receipt = join(fleet.root, "receipts", externalFailedHostFile);
+  const stage = publicationStage(receipt);
+  const recover = allowPublicationRecovery && present(receipt) && present(stage);
   let checkAudit;
   const unchanged = () => {
-    assert.ok(!present(receipt), "external terminal failure already has a receipt");
+    if (recover) assert.ok(present(receipt) && present(stage), "interrupted external terminal publication changed");
+    else assert.ok(!present(receipt), "external terminal failure already has a receipt");
     assert.deepEqual(terminalFailureSnapshot(fleet, true).binding, binding, "external terminal failure custody changed");
     checkAudit?.();
   };
   unchanged();
   checkAudit = await verifyExternalTerminalFailure(local, state);
   unchanged();
-  return { binding, receipt, unchanged };
+  return { binding, receipt, unchanged, recover };
 }
 
 export async function terminalFailureBinding(fleet) {
@@ -943,11 +946,15 @@ export async function terminalFailureBinding(fleet) {
 // Publish only after the controller verifies the actual failed archive under custody.
 export async function publishTerminalFailureReceipt(fleet, operatorProofSha256) {
   full(operatorProofSha256, /[a-f0-9]{64}/, "external failure operator proof required");
-  const { binding, receipt, unchanged } = await verifyTerminalFailureBinding(fleet);
+  const { binding, receipt, unchanged, recover } = await verifyTerminalFailureBinding(fleet, true);
   if (!present(dirname(receipt))) mkdirSync(dirname(receipt), { mode: 0o700 });
   const bytes = `${JSON.stringify({ schema: "benchmark-external-failed-host/v5", binding, operatorProofSha256 }, null, 2)}\n`;
-  durableNew(receipt, bytes, unchanged);
-  return digest(bytes);
+  const sha256 = digest(bytes);
+  if (recover) {
+    finishLinkedPublication(receipt, sha256, 8192, unchanged);
+    assert.equal(fileHash(receipt, 8192), sha256, "interrupted external terminal publication changed");
+  } else durableNew(receipt, bytes, unchanged);
+  return sha256;
 }
 
 function requireAuditWaitCollectionQuery(state) {

@@ -960,13 +960,17 @@ custody and matches the archive to the extraction. The wrapper must have exited 
 This path supports the monitored v5 JSON timing recipe with `--pace-api-warmup`;
 earlier timing invocations are not supported here. The sealed timing phase,
 monitor registration, and stream drain must corroborate an unsuccessful timing
-command with no pending native output. The retained approved delivery must match
-the staged audit bundle. Issuance checks that the approved review names the
-archived subject with no unresolved findings, and that every delivered receipt
-matches its exact archived audit identity. The local subject export and ready
-record must agree with the archive. The monitor's delivery seal and any
+command with no pending native output. Issuance replays the producer's ordered
+preparation, review and stream admission, and binds the approved subject to its
+sealed preparation, source and image records. The retained approved delivery
+must match the staged audit bundle, with no unresolved review findings and
+every delivered receipt matching its exact audit identity. The local subject
+export and ready record must agree with the archive. The monitor's delivery seal and any
 remaining local delivery file bind the original archived inbox bytes, not the
-campaign's reserialized copy. The ordinary command-lifetime reader
+campaign's reserialized copy. When publication is interrupted with both hard
+links still present, repeat issuance with the same operator proof. It rechecks
+the original evidence and only removes the staging link if the two names refer
+to the same file with the exact receipt bytes. The ordinary command-lifetime reader
 checks the saved leader and samples against the timing binding and the monitor's boot.
 The original download digest sidecar is required and must match the saved archive.
 This verifies the recorded failure, not the timing data. Later launch checks
