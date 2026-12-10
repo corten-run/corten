@@ -386,7 +386,8 @@ export function report(dir, { phaseFrom = null } = {}) {
   if (run.wire) out.push(`Answer checks use the generated ${w.request.method ?? "GET"} request: ${run.wire.replies} ${run.wire.replies === 1 ? "reply" : "replies"} in order per connection write (request.lua SHA-256 ${run.wire.script}).`, "");
   if (w.mask.length) out.push(run.wire
     ? "Replay checked the original two-start mask proof at every reply position."
-    : `The original GET mask check is not replayed; this report ${run.sealedAnswers ? "checks each saved answer handoff" : "reads the saved placement verdicts"}.`, "");
+    : run.sealedAnswers ? "Replay checked the original two-start GET mask proof."
+    : "The original GET mask check is not replayed; this report reads the saved placement verdicts.", "");
   // A K nothing checked is said in every reading: no bare pass for a K nobody checked.
   const unchecked = run.sized ? "" : "; K not checked by the kit";
   if (part === "gated") out.push(dry ? `K = ${K} is the dry run's, not one the plan declares or the sizing check passed.` : run.sized ? `K = ${K} is ${run.declaredK === "pilot" ? "the smallest at which the sizing check passes" : `the plan's number (which it says was sized from: ${run.sizedFrom}), checked at that K itself`} from run ${run.sized.from}: ${run.sized.counts.map((m) => `${m.model} ${m.failing} failing draws of ${DRAWS}`).join(", ")}, against at most ${LIMIT}.` : `K = ${K} is the plan's number, which the plan says was sized from: ${run.sizedFrom}. **The kit did not check it**: plan.mjs was given no results to check it from (--sized-from), so whether this K meets the sizing rule is the author's to show, and each reading below says so.`, "");

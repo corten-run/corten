@@ -452,6 +452,52 @@ function sameHandoff(put, dir, proof, digest = "1".repeat(16), verification, pla
   return `turns: plain: handoff sha256 ${sha(seal)}\n`;
 }
 
+test("the placement writer does not finish a receipt for changed binary bytes", (t) => {
+  const probe = spawnSync("sh", ["-c", "command -v sha256sum"], { timeout: 5000 });
+  if (process.platform !== "linux" && probe.status !== 0) return t.skip("requires sh and sha256sum");
+  assert.equal(probe.status, 0, String(probe.error ?? probe.stderr));
+  // Exercise run.sh's actual placement boundary without starting a server or taking a count.
+  const source = readFileSync(join(here, "run.sh"), "utf8").replaceAll("\r\n", "\n");
+  const production = source.slice(source.indexOf("nth() {"), source.indexOf('say "== run $RUN_ID'));
+  assert.match(production, /^nth\(\).*\none\(\)/s);
+  for (const mode of ["unchanged", "changed-before", "changed-during"]) {
+    const work = mkdtempSync(join(tmp, "placement-writer-"));
+    const bin = join(work, "bin"), res = join(work, "results"), placement = join(res, "p001");
+    mkdirSync(bin); mkdirSync(res);
+    const sha = data => createHash("sha256").update(data).digest("hex");
+    const original = "base bytes\n", other = "head bytes\n";
+    writeFileSync(join(bin, "base-p16"), mode === "changed-before" ? "changed bytes\n" : original);
+    writeFileSync(join(bin, "head-p16"), other);
+    const manifest = `base-p16 ${sha(original)} 11 bytes\nhead-p16 ${sha(other)} 11 bytes\n`;
+    for (const root of [bin, res]) writeFileSync(join(root, "sha256.txt"), manifest);
+    const result = spawnSync("sh", ["-u", "-s", "--", work.replaceAll("\\", "/"), mode], {
+      encoding: "utf8", timeout: 15000,
+      input: `
+root=$1
+mode=$2
+B=$root/bin RES=$root/results
+W=plain PADS_P=16 PADS_Q=32 RUN_ID=fixture PLAN_SHA=fixture R=1
+EXPECT= CPU_DRIVER=0 PLACEMENT_SECONDS=10 KIT=unavailable
+# Stand in for the placement child; record only that the runner dispatched it.
+timeout() {
+    printf '%s\\n' ran >"$root/dispatched"
+    printf '%s\\n' 'header' 'a' 'b' >"$RES/p001/counts-plain.csv"
+    printf '%s\\n' "answers sha256 ${"0".repeat(64)}" >>"$RES/p001/placement.txt"
+    if [ "$mode" = changed-during ]; then printf '%s\\n' later >"$B/head-p16"; fi
+}
+${production}
+one change-plain 1 "$RES/p001" 1
+`,
+    });
+    const receipt = join(placement, "placement.txt");
+    const saved = existsSync(receipt) ? readFileSync(receipt, "utf8") : "";
+    assert.equal(result.status, mode === "unchanged" ? 0 : 1, `${mode}: ${result.error ?? result.stderr}`);
+    assert.equal(existsSync(join(work, "dispatched")), mode !== "changed-before", mode);
+    assert.equal(/^ended /m.test(saved), mode === "unchanged", saved);
+    if (mode !== "unchanged") assert.match(result.stderr, /build digest mismatch/, mode);
+  }
+});
+
 test("new known GET reports require post-stop answer and mask seals but historical GET reports still read", () => {
   const at = join("change-plain", "p001", "answers");
   const runId = `sealed-v1-${RUN}`;
@@ -488,7 +534,10 @@ test("new known GET reports require post-stop answer and mask seals but historic
       put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), proof, undefined, `${runId} ${sha(side)} ${b} ${sha(b)}`));
     }
   } });
-  assert.equal(report(dir).exit, 0);
+  const marked = report(dir);
+  assert.equal(marked.exit, 0, marked.md);
+  assert.match(marked.md, /Replay checked the original two-start GET mask proof/);
+  assert.doesNotMatch(marked.md, /original GET mask check is not replayed/);
   const put = (file, value) => writeFileSync(join(dir, file), value);
   const planFile = (file) => join("plan", file);
   const tamper = (file, bytes, message) => {

@@ -94,7 +94,7 @@ done
 [ $ok = 1 ] || { cat "$pf/counts.perf" 2>/dev/null; finish 1 "perf-preflight-failed: perf cannot count $EVENTS, each above zero and at 100%, here (results/preflight/counts.perf)"; }
 
 # What build.sh checked, in the results before any turn, so a report has it whatever happens later.
-cp "$B/sha256.txt" "$B/built-for.txt" "$RES/"
+cp "$B/sha256.txt" "$B/built-for.txt" "$RES/" || finish 1 "refused: could not save the build's identity"
 mkdir -p "$RES/layout" "$RES/maps" && cp "$B"/layout/*.txt "$RES/layout/"
 for s in $SIDES; do
     cp "$B/record-$s.json" "$RES/"; cp "$WORK/maps/$s.map.gz" "$RES/maps/"; cp "$WORK/capture/$s/args.json" "$RES/link-$s.json"; cp "$WORK/build-$s.env" "$RES/"
@@ -136,6 +136,11 @@ export KIT START REQ_PATH STATUS EVENTS CPU_SERVER CPU_LOAD WRK_T WRK_C TURN EXP
 export HEADERS="$PL/headers.txt" SCRIPT="$PL/request.lua" MASK_JSON="$PL/mask.json" WARMUP=1
 export PLACEMENT_PLAN="$PL/plan.json"
 nth() { echo "$2" | cut -d' ' -f"$1"; }
+check_binary() { # <binary name> <saved digest>
+    if binary_sum=$(sha256sum <"$B/$1") && [ "${binary_sum%% *}" = "$2" ]; then return 0; fi
+    printf '%s: build digest mismatch or binary unreadable\n' "$1" >&2
+    return 1
+}
 
 # one <comparison> <i> <out dir> <seq>: placement i of a comparison, stopped after the plan's
 # time limit (timeout signals turns.sh's whole process group, its servers, perf and wrk included,
@@ -147,8 +152,11 @@ one() {
         change-$W) hp=${PADS_HEAD:+$q}; A=base-p$p; Bn=head-p${hp:-$p}; expect=$EXPECT ;;
         *) echo "no comparison $1" >&2; return 1 ;;
     esac
-    mkdir -p "$3"
-    scope=$(printf '%s\n' "comparison $1 placement $2 workload $W" "A $A $(grep "^$A " "$B/sha256.txt" | cut -d' ' -f2)" "B $Bn $(grep "^$Bn " "$B/sha256.txt" | cut -d' ' -f2)" "run $RUN_ID" "plan $PLAN_SHA" "seq $4")
+    a_sha=$(awk -v name="$A" '$1 == name { print $2 }' "$RES/sha256.txt") || return 1
+    b_sha=$(awk -v name="$Bn" '$1 == name { print $2 }' "$RES/sha256.txt") || return 1
+    check_binary "$A" "$a_sha" && check_binary "$Bn" "$b_sha" || return 1
+    mkdir -p "$3" || return 1
+    scope=$(printf '%s\n' "comparison $1 placement $2 workload $W" "A $A $a_sha" "B $Bn $b_sha" "run $RUN_ID" "plan $PLAN_SHA" "seq $4")
     printf '%s\nstarted %s\n' "$scope" "$(date -u +%FT%TZ)" >"$3/placement.txt" || return 1
     placement=$(printf '%s\n' "$scope" | sha256sum) || return 1
     placement=${placement%% *}
@@ -161,6 +169,7 @@ one() {
         done
         return 1
     fi
+    check_binary "$A" "$a_sha" && check_binary "$Bn" "$b_sha" || return 1
     # Every recorded turn left its row: 2 a pair, after the header.
     [ "$(( $(wc -l <"$3/counts-$W.csv") - 1 ))" = $((2 * R)) ] || { echo "$1 p$2: counts-$W.csv does not hold $((2 * R)) turns" >&2; return 1; }
     answer=$(sed -n '8s/^answers sha256 //p' "$3/placement.txt") || return 1

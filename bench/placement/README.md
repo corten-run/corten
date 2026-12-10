@@ -422,8 +422,12 @@ one of the commands above with its output under `<run dir>/log`:
    New `run-id` values start with `sealed-v1-`, and every placement records and must match that
    same ID. The answer handoff binds the plan, comparison, schedule slot, and both binary
    digests as well as the run. After the timed child exits successfully, the placement receipt
-   binds the closed counts file to that same slot and answer seal. Copying valid evidence
-   from another slot or changing the recorded counts does not pass. The untimed verification proof also names
+   binds the closed counts file to that same slot and answer seal. The runner reads the
+   expected digests from the saved build list and hashes both selected binaries before dispatch
+   and after the child exits, outside the timed turns. A mismatch leaves no completed placement
+   receipt. Keep the build directory private and unchanged throughout the run; the checks do
+   not lock its files between reads. Copying valid evidence from another slot or changing the
+   recorded counts does not pass. The untimed verification proof also names
    this run, the padded binary and the SHA-256s of both binaries it compared. Both readers
    check that identity against the schedule's binaries and the saved build digests, so copying a
    different verification log and its matching files does not pass even if the answers are alike.
