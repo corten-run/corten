@@ -571,13 +571,16 @@ export class ResourceAudit {
       if (evidence.livewireForm?.before) evidence.livewireForm.released = await observeForm(evidence.livewireForm.before.component);
       probeOffset = network.rows.length;
       const errorsAt = runtimeErrors.length;
-      const probe = await this.page.evaluate((scope) => globalThis.__fullstackBrowserAudit.probe(scope), evidence.before.scope);
+      const livewireProbe = evidence.livewireForm?.before
+        ? await handle.evaluate(probeRetainedLivewireSubmit, { form: livewireHandle, scope: evidence.before.scope }) : null;
+      const probe = livewireProbe?.probe
+        ?? await this.page.evaluate((scope) => globalThis.__fullstackBrowserAudit.probe(scope), evidence.before.scope);
       evidence.probe = { observer: randomUUID(), scope: evidence.before.scope, kind: "retired-page-event", at: performance.now(),
         beforeSha256: hash(probe.before), immediateSha256: hash(probe.after), dispatched: probe.dispatched, owned: probe.owned };
-      if (evidence.livewireForm?.before) {
-        const submitted = await handle.evaluate(probeRetainedLivewireSubmit, livewireHandle);
-        if (submitted !== probe.after) throw new Error("Retired Livewire submit changed the detached markup");
+      if (livewireProbe) {
+        if (livewireProbe.submitted !== probe.after) throw new Error("Retired Livewire submit changed the detached markup");
         evidence.probe.livewireSubmit = true;
+        evidence.probe.livewireNativeHandlerAbsent = true;
       }
       if (probe.windowEvents) evidence.probe.windowEvents = probe.windowEvents;
       await new Promise((r) => setTimeout(r, observationMs)); await network.drain();

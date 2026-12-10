@@ -777,9 +777,11 @@ URL, POST body or call arguments are retained by this check. The detached method
 and fields must still match the connected form.
 If the submit observer's removal cannot be confirmed, the failed action is retained and the
 application context closes before terminal observation.
-The probe dispatches a prevented submit on that exact detached form, even when its listener
-ledger is empty. A retained native `onsubmit` is not an inert declaration. The probe must
-still show an unchanged detached root and no resources, requests, or errors.
+The probe checks the native `onsubmit` property before dispatching any retired-page events,
+then checks it again before a prevented submit on the exact detached form, even when its
+listener ledger is empty. A retained handler can remove itself and is not an inert declaration.
+Saved evidence must record its absence before dispatch, an unchanged detached root, and no
+resources, requests, or errors.
 The declaration does not account for document-wide listeners, subscriptions or timers.
 Both strict export and saved replay require the same proof tying those registrations to the live
 document through the script and call sites.

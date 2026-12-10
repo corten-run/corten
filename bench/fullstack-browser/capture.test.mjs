@@ -75,7 +75,7 @@ test("Livewire form retirement does not supply missing document registration pro
     navigation: { at: 30, via: "native-header-link", path: "/" },
     livewireForm: { before: sample(29, true), released: sample(33, false), final: sample(40, false) },
     retired: { scope, owned: counts, connected: false },
-    probe: { ...e.nativeCleanup.probe, scope, owned: counts, at: 35, afterAt: 41, livewireSubmit: true,
+    probe: { ...e.nativeCleanup.probe, scope, owned: counts, at: 35, afterAt: 41, livewireSubmit: true, livewireNativeHandlerAbsent: true,
       beforeSha256: hash, immediateSha256: hash, afterSha256: hash },
     dom: { observer: "detached", scope, path: form.action, page: {}, error: null, form, components: ["alert", "other"],
       livewireDeclaration: true, enhancementUnavailable: true } };
@@ -123,41 +123,54 @@ function sealedCell(folder, app) {
 }
 const sealedNuxtCell = (folder) => sealedCell(folder, "nuxt");
 
-test("Livewire strict export and saved replay agree on real registrations and form release",
-  { skip: !process.env.BROWSER_LIVEWIRE_CAPTURE_EVIDENCE, timeout: 180000 }, () => {
-    const { index, profile, app, saved, cell } = sealedCell(process.env.BROWSER_LIVEWIRE_CAPTURE_EVIDENCE, "laravel");
-    assert.equal(cell.outcome, "captured");
-    assert.ok(cell.evidence.steps.some((row) => row.resources.unattributed.listeners > 0));
-    const raw = { ...saved, cells: emptyCells(saved.effectivePlan) };
-    const project = (value) => {
-      raw.cells[app][index] = value;
-      return exportBrowserCaptures(raw, fixture).captures[app].cases[index];
-    };
-    const replay = (value) => replayCell(value, profile, app, saved, fixture, () => {}, new Map());
-    assert.equal(replay(cell).requestOutcome, "reconciled");
-    const capture = project(cell);
-    assert.equal(capture.outcome, "captured", capture.reason);
-    assert.deepEqual(capture.cleanup.dom.form, capture.steps.at(-1).dom.form);
-    assert.equal(capture.cleanup.dom.form.enhancement.transport, "livewire");
-    assert.equal(cell.evidence.nativeCleanup.dom.form.enhancement, null);
-    for (const corrupt of [
-      (e) => { delete e.steps[0].livewireRuntimeResources; },
-      (e) => { delete e.nativeCleanup.livewireRuntimeSettled; },
-    ]) {
-      const invalid = structuredClone(cell);
-      corrupt(invalid.evidence);
-      assert.throws(() => replay(invalid), /Livewire document registration proof unavailable/);
-      const strict = project(invalid);
-      assert.equal(strict.outcome, "unsupported");
-      assert.equal(strict.reason, "Livewire document registration proof unavailable");
-    }
-  });
+function livewireCaptureAgreement(folder) {
+  const { index, profile, app, saved, cell } = sealedCell(folder, "laravel");
+  assert.equal(cell.outcome, "captured");
+  assert.ok(cell.evidence.steps.some((row) => row.resources.unattributed.listeners > 0));
+  assert.equal(cell.evidence.nativeCleanup.probe.livewireNativeHandlerAbsent, true);
+  const raw = { ...saved, cells: emptyCells(saved.effectivePlan) };
+  const project = (value) => {
+    raw.cells[app][index] = value;
+    return exportBrowserCaptures(raw, fixture).captures[app].cases[index];
+  };
+  const replay = (value) => replayCell(value, profile, app, saved, fixture, () => {}, new Map());
+  assert.equal(replay(cell).requestOutcome, "reconciled");
+  const capture = project(cell);
+  assert.equal(capture.outcome, "captured", capture.reason);
+  assert.deepEqual(capture.cleanup.dom.form, capture.steps.at(-1).dom.form);
+  assert.equal(capture.cleanup.dom.form.enhancement.transport, "livewire");
+  assert.equal(cell.evidence.nativeCleanup.dom.form.enhancement, null);
+  for (const corrupt of [
+    (e) => { delete e.steps[0].livewireRuntimeResources; },
+    (e) => { delete e.nativeCleanup.livewireRuntimeSettled; },
+    (e) => { delete e.nativeCleanup.probe.livewireNativeHandlerAbsent; },
+  ]) {
+    const invalid = structuredClone(cell);
+    corrupt(invalid.evidence);
+    assert.throws(() => replay(invalid), /Livewire document registration proof unavailable/);
+    const strict = project(invalid);
+    assert.equal(strict.outcome, "unsupported");
+    assert.equal(strict.reason, "Livewire document registration proof unavailable");
+  }
+}
 
-test("a lost Livewire submit teardown closes before terminal observation and replays only as failed", {
+test("a native Livewire cell captures proven release and a lost observer teardown replays only as failed", {
   skip: process.env.CORTEN_NATIVE_LIVEWIRE !== "1" && "requires opt-in production Laravel Docker build and Chromium",
   timeout: 20 * 60_000,
 }, async (t) => {
   const { run } = await import("./run.mjs");
+  const scratch = mkdtempSync(join(tmpdir(), "corten-livewire-submit-refusal-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const key = "fixture-en-US-desktop-js";
+  const runCell = async (folder) => {
+    const summary = await run(["w1", "--build", "--out", folder, "--apps", "laravel", "--cases", key]);
+    assert.deepEqual(summary.failures, []);
+    assert.equal(summary.builds.laravel?.passed, true, summary.builds.laravel?.error);
+    return summary;
+  };
+  const positive = join(scratch, "livewire-cleanup");
+  await runCell(positive);
+  livewireCaptureAgreement(positive);
   const launch = chromium.launch.bind(chromium);
   let lost = 0;
   t.mock.method(chromium, "launch", async (...args) => {
@@ -184,12 +197,8 @@ test("a lost Livewire submit teardown closes before terminal observation and rep
     });
     return browser;
   });
-  const scratch = mkdtempSync(join(tmpdir(), "corten-livewire-submit-refusal-"));
-  t.after(() => rmSync(scratch, { recursive: true, force: true }));
-  const key = "fixture-en-US-desktop-js", folder = join(scratch, "livewire-submit-refusal");
-  const summary = await run(["w1", "--build", "--out", folder, "--apps", "laravel", "--cases", key]);
-  assert.deepEqual(summary.failures, []);
-  assert.equal(summary.builds.laravel?.passed, true, summary.builds.laravel?.error);
+  const folder = join(scratch, "livewire-submit-refusal");
+  const summary = await runCell(folder);
   const { cell } = sealedCell(folder, "laravel"), row = cell.evidence.steps.at(-1);
   assert.equal(lost, 1, "the real Laravel form observer was not armed and interrupted exactly once");
   assert.equal(cell.outcome, "failed");

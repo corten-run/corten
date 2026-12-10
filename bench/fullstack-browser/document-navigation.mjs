@@ -288,7 +288,8 @@ export function replayLivewireDocumentResources(e, profile, { actionTimeoutMs, o
     && sameScope(c.before, last.resources) && c.before.realm === after.realm && c.before.scope !== after.scope
     && c.retired?.probeAvailable === true && c.retired.scope === c.before.scope && c.retired.connected === false
     && p.kind === "retired-page-event" && p.scope === c.before.scope && c.dom.scope === c.before.scope
-    && empty(c.retired.owned) && empty(p.owned) && empty(p.afterResources) && p.livewireSubmit === true
+    && empty(c.retired.owned) && empty(p.owned) && empty(p.afterResources)
+    && p.livewireSubmit === true && p.livewireNativeHandlerAbsent === true
     && digest(p.beforeSha256) && p.beforeSha256 === p.immediateSha256 && p.beforeSha256 === p.afterSha256
     && p.dispatched?.length === 0 && p.requests?.length === 0 && p.errors?.length === 0
     && ordered(last.resources.at, c.before.at, c.navigation.at, after.at, released.at, p.at, p.afterAt, p.resources.at,

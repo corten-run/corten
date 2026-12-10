@@ -13,14 +13,23 @@ export function readLivewireForm(root, { form, expected }) {
   return { component, connected, registered: registered !== undefined };
 }
 
-export function probeRetainedLivewireSubmit(root, form) {
+export function probeRetainedLivewireSubmit(root, { form, scope }) {
   const forms = root.querySelectorAll(".marketplace__alert form");
   if (root.isConnected || forms.length !== 1 || forms[0] !== form || form.isConnected)
     throw new Error("Retired Livewire form is not the exact detached element");
+  const getSubmit = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "onsubmit")?.get;
+  const requireNoHandler = () => {
+    if (!getSubmit || getSubmit.call(form) !== null) throw new Error("Retired Livewire form retains a native submit handler");
+  };
+  // A callback can remove itself. Observe the property before either probe
+  // dispatches and again just before the explicit submit in the same turn.
+  requireNoHandler();
+  const probe = globalThis.__fullstackBrowserAudit.probe(scope);
+  requireNoHandler();
   const event = new SubmitEvent("submit", { bubbles: true, cancelable: true });
   event.preventDefault();
   form.dispatchEvent(event);
-  return root.outerHTML;
+  return { probe, submitted: root.outerHTML };
 }
 
 // Reads the retained native node, never reattaches it or builds oracle markup.
