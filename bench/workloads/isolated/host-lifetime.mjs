@@ -1476,6 +1476,8 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       assert.ok(p.removal?.mode === "stopped" || p.removal?.mode === "forced");
       assert.ok(Number.isSafeInteger(p.removal.at) && p.removal.at >= (p.window?.endedAt ?? subject.executionWindow.startedAt)
         && p.removal.at <= subject.executionWindow.endedAt);
+      const closing = samples.at(-1);
+      if (!closing || closing.at < p.removal.at || closing.docker.inventory.includes(p.id)) return false;
     }
     const stoppedRemoval = removalModes && p.removal.mode === "stopped";
     if (p.window === null) {
@@ -1494,6 +1496,7 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
           continue;
         }
         if (terminalClockAfterInspect) assert.ok(!absentAfterArtifact, "Browser Docker ID reappeared after removal");
+        if (removalModes && r.startedAt > p.removal.at) return false;
         assert.equal(r.kernel, null); assert.equal(r.container.imageId, p.imageId); assert.equal(r.container.restartCount, 0);
         const { Status: status } = r.container.state;
         if (status === "removing") {
@@ -1539,6 +1542,7 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
         continue;
       }
       if (terminalClockAfterInspect) assert.ok(!absentAfterStop, "Browser Docker ID reappeared after removal");
+      if (removalModes && r.startedAt > p.removal.at) return false;
       assert.ok(Number.isSafeInteger(r.startedAt) && Number.isSafeInteger(r.endedAt) && r.endedAt >= r.startedAt
         && r.startedAt >= previousEnd); previousEnd = r.endedAt;
       if (r.endedAt - r.startedAt > maximumSampleGapMs) return false;

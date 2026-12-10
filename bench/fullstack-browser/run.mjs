@@ -367,7 +367,9 @@ async function ready(base, path, interrupted) {
 
 // Aggregate only after native/harness cleanup and unchanged-oracle export. A
 // selected subset completing is not a complete-group qualification.
-export function groupQualificationPassed(summary, reports, readCell = (cell) => cell) {
+export function groupQualificationPassed(summary, reports, readCell = (cell) => cell, { interrupted = false, events = [] } = {}) {
+  if (interrupted || summary.options?.isolated === true
+    && events.some((e) => e.event === "remove" && e.kind === "container" && e.mode !== "stopped")) return false;
   const empty = (value) => Array.isArray(value) && value.length === 0;
   const fullRegistry = (value) => value && Object.keys(value).length === candidates.length && candidates.every((app) => Object.hasOwn(value, app));
   const profiles = summary.effectivePlan?.cases;
@@ -609,7 +611,8 @@ export async function run(args) {
       qualificationReports = exported.manifest.reports;
     } catch (error) { summary.failures.push(`Strict capture export: ${error.message}`); }
     process.off("SIGINT", interrupt); process.off("SIGTERM", interrupt);
-    summary.qualificationPassed = groupQualificationPassed(summary, qualificationReports, readCell);
+    if (interrupted) summary.failures.push("Browser run interrupted");
+    summary.qualificationPassed = groupQualificationPassed(summary, qualificationReports, readCell, { interrupted, events: ledger.value.events });
     try {
       if (source) native.inputsAfter = store.record("inputs-after", captureLiveInputs(store, source));
       if (summary.browser) native.toolsAfter = store.record("tools-after", captureTools(store, { browserExecutable: summary.browser.executable }));

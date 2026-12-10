@@ -847,6 +847,30 @@ test("a never-started artifact must have a created sample before it can be seen 
   assert.equal(inspectBrowserParticipants(f.native.hostSubject, f.observation), false, "removing cannot return to created");
 });
 
+test("Browser removal replay allows an in-flight inspect, not presence in a later inspect or final inventory", (t) => {
+  const f = browserFixture(t), subject = f.native.hostSubject, [p] = subject.participants, samples = f.observation.samples;
+  subject.schema = "native-browser-host-subject/v3";
+  p.removal = { mode: "stopped", at: 90 };
+  p.role = "artifact"; p.window = null;
+  const zero = "0001-01-01T00:00:00Z";
+  Object.assign(p.terminal.state, { Status: "created", Running: false, Pid: 0, StartedAt: zero, FinishedAt: zero });
+  const [seen] = samples[1].docker.participants;
+  seen.kernel = null; seen.container.state = structuredClone(p.terminal.state);
+  const inFlight = structuredClone(samples[1]);
+  inFlight.at = 89;
+  const [late] = inFlight.docker.participants;
+  late.startedAt = 89; late.endedAt = 93;
+  samples.splice(2, 0, inFlight);
+  assert.equal(inspectBrowserParticipants(subject, f.observation), true);
+  late.startedAt = 91;
+  assert.equal(inspectBrowserParticipants(subject, f.observation), false, "the next inspect cannot still see the removed ID");
+  late.startedAt = 89;
+  samples.at(-1).at = 93;
+  samples.at(-1).docker = inFlight.docker;
+  samples.splice(2, 1);
+  assert.equal(inspectBrowserParticipants(subject, f.observation), false, "the closing census must show absence");
+});
+
 for (const [name, change, invalid] of [
   ["Docker namespace mismatch", (f, r) => { r.kernel.cgroup = "0::/unrelated\n"; }, true],
   ["Docker PID reuse", (f, r) => { r.kernel.stat = stat(301, "native"); }, true],

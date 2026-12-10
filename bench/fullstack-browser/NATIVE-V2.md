@@ -680,7 +680,9 @@ The v3 host subject also carries each participant's acknowledged
 `removal: {mode, at}` from the bound execution ledger. Before an ordinary
 removal, the host journal must independently show the exact container exited
 (or still created if it never started). A removing row or disappearance alone
-is not that proof. Failed-run forced cleanup retains the existing checks.
+is not that proof. An inspect started after acknowledgement cannot show that
+container, and the closing census must confirm absence. This absence rule also
+applies to acknowledged forced cleanup, which never qualifies an isolated run.
 
 Browser windows must be actual journal bounds converted with actual timeOrigin;
 participant window conservatively spans created through pre-removal terminal
