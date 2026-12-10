@@ -2557,6 +2557,19 @@ rules something out.
     `corten::middleware`'s; the app's steps are resolved at compile time. The page tag stage
     can skip the hash for a `GET`, but not for an otherwise taggable `HEAD`: without its
     validator, a cache could freshen an older page of the same length ([Limit 21](#limit-etag)).
+    The matched GET or HEAD method can bind its buffered `Json<T>` handler and stages into one
+    future at startup. It needs a single API scope with no middleware or CORS, and readers that
+    are all Corten's `Params` (or none). On the native connection a request with only `Host` can
+    use the scope's compiled JSON type, security, cache and compression `Vary` fields. An
+    explicit HEAD handler is classified separately. No second path match or author option.
+    The public service, an outer layer, an access log, page tags, compression offers and error
+    responses never receive deferred fields.
+
+    Stands on: the handler's concrete reader and return types, the existing route-to-scope
+    resolution, and an uninterrupted path to the native writer. Revisit when: a new response
+    reader enters that path, the scope's lines change, or a different answer class wins a
+    byte-identical comparison. Last checked: 2026-12-09 against the stages at `257184eca7`.
+
     The stage future holds the request once. Each stage moves its handle to the next, and
     dispatch consumes it to give the request to the first middleware or, when there is none,
     the route. The compiler rejects a stage that reads it after hand-off. An answer that is no handler's
@@ -12541,7 +12554,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     ([Choice 28](#choice-fixed-stages)), not as hooks at several: a step that must see the raw
     request before every stage is a tower layer around the whole app (`.layer(l)`), and there is
     no step for one route, whose needs are its handler's arguments and return type. A route
-    takes every stage or, with `unstaged`, none: no same-origin check, deadline, middleware,
+    takes every stage or, with `unstaged`, none. Planning a buffered JSON read changes where
+    the fixed work runs, not what a route may omit (see Choice 28 above). An unstaged route has
+    no same-origin check, deadline, middleware,
     error page, security headers but `nosniff` and `sandbox`, cache rule but `private` on a
     cookie, or allowed origins, which its handler gives itself if it needs them; the host check
     and, under an API's prefix, the API's JSON for a failure stay; it answers reads only; a wrong

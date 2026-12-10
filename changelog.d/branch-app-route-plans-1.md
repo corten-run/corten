@@ -1,0 +1,1 @@
+- On Corten's HTTP/1 server, a buffered JSON API read can run the handler and its stages in one future and write the scope's fixed headers together, without changing the route declaration. [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path).

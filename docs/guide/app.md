@@ -1314,6 +1314,13 @@ CSP allows it by its SHA-256 hash, computed once at startup. A nonce is made onl
 handler that takes a `Caller`, so static files, the runtime, the health checks and public pages
 never touch the session store.
 
+A JSON API handler returning `Json<T>` and taking only `Params` or no arguments needs no
+extra configuration. For a `GET` or `HEAD` carrying only `Host`, Corten's own server can run
+that handler and its stages in one future and write the scope's fixed response fields together.
+The host check, the scope's deadline, and the private JSON failure responses still apply.
+A compression offer, a scope with middleware or allowed origins, an outer layer or access
+log, and a router served by another server use the ordinary stages and header map.
+
 Measured with callgrind (instructions per request, release build, in-process `oneshot`; `bare
 axum` is the same handler with no layers). "Three layers" and "one middleware" are one run each;
 the last two columns are the median of 5 runs before and 4 after (range in parentheses), since

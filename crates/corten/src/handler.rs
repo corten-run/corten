@@ -26,7 +26,17 @@ pub struct UrlOnly(pub(crate) bool);
 
 /// A value read from a request's head (its method, URL and headers, and what the stages put in
 /// its extensions), which a handler takes as an argument. A refusal is `Rejection`, answered as
-/// it is.
+/// it is. A custom reader can observe the caller and cannot opt into Corten's URL-only plan:
+///
+/// ```compile_fail,E0326
+/// use corten::extract::FromRequestParts;
+/// struct Reader;
+/// impl FromRequestParts<()> for Reader {
+///     type Rejection = std::convert::Infallible;
+///     const URL_ONLY: bool = true;
+///     async fn from_request_parts(_: &mut corten::http::request::Parts, _: &()) -> Result<Self, Self::Rejection> { Ok(Reader) }
+/// }
+/// ```
 #[diagnostic::on_unimplemented(
     message = "a request cannot fill `{Self}`",
     note = "a handler's arguments are Corten's extractors (Req, Params, Form, Caller, ..), State<T> of the routes' state, or an extractor of the app's own that implements corten::extract::FromRequestParts; axum's extractors are not read by Corten's router"

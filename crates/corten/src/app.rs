@@ -3153,11 +3153,22 @@ pub(crate) struct JsonFields(Arc<[u8]>);
 
 impl JsonFields {
     fn new(lines: &crate::security::Lines) -> Option<Self> {
-        let mut bytes = b"content-type: application/json\r\n".to_vec();
+        let mut fields = http::HeaderMap::new();
+        fields.insert(header::CONTENT_TYPE, http::HeaderValue::from_static(crate::api::JSON));
         for (name, value) in lines.iter() {
+            fields.append(name, value.clone());
+        }
+        #[cfg(feature = "compress")]
+        if crate::compress::varies(crate::api::JSON, &fields) {
+            crate::compress::vary(&mut fields);
+        }
+        let mut bytes = Vec::new();
+        for (name, value) in &fields {
             // Never bypass the writer for a framing field, even if scope defaults change.
             match name.as_str() {
-                "content-security-policy"
+                "content-type"
+                | "vary"
+                | "content-security-policy"
                 | "content-security-policy-report-only"
                 | "x-content-type-options"
                 | "referrer-policy"
@@ -3172,8 +3183,6 @@ impl JsonFields {
             bytes.extend_from_slice(value.as_bytes());
             bytes.extend_from_slice(b"\r\n");
         }
-        #[cfg(feature = "compress")]
-        bytes.extend_from_slice(b"vary: accept-encoding\r\n");
         Some(Self(bytes.into()))
     }
 
