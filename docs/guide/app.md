@@ -170,8 +170,17 @@ bursts of 2,000 slow readers of those pages uncompressed, where it held 14 and 1
 cache (and 34 to 35 and 399 to 426 on glibc's allocator). So count 3 to 5 MiB a CPU for it in the
 container's memory when responses run to hundreds of KB. jemalloc's own rule, up to 20 buffers of
 each size a thread, allows 57 MiB a thread at the most; no run here came near that and none was
-built to reach it. An image of the app's own adds
-the same three lines, before any `USER` line; removing them runs the app on glibc's allocator:
+built to reach it.
+
+When Corten compresses a whole response body of at most 16 KiB (its size before encoding) with
+Brotli for the request at hand (a dynamic answer, or a held value or file whose stored encodings
+are not ready yet; bodies under the 1 KiB compression minimum are sent as they are), it keeps
+scratch on the thread that did the work regardless of the allocator. Budget about 177 KiB per thread
+that serves those bodies, not per open connection (180,727 requested bytes at `a59d0b1656`,
+not resident memory). A new encoder starts every response; the thread releases its scratch
+when it exits. Larger bodies still use the allocator as before.
+
+An image of the app's own adds the same three lines, before any `USER` line; removing them runs the app on glibc's allocator:
 
 ```dockerfile
 RUN apt-get update && apt-get install -y --no-install-recommends libjemalloc2 && rm -rf /var/lib/apt/lists/*
