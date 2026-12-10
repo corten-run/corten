@@ -1007,6 +1007,9 @@ impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMetho
         self.ordinary.call(req)
     }
 
+    // Keep request eligibility and construction of the planned future out of ordinary dispatch.
+    // This method may be hot on a JSON API, so it is not marked cold.
+    #[inline(never)]
     fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, _: &Route) -> Answering {
         if self.plan.accepts(&req) {
             (self.planned)(req)

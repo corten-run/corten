@@ -1606,6 +1606,22 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         Poll::Pending
     }
 
+    // Keep the planned writer out of the ordinary response poll's inline budget.
+    #[inline(never)]
+    fn poll_with_reads<F>(
+        &mut self,
+        cx: &mut Context<'_>,
+        answering: Pin<&mut Option<F>>,
+        asked: Asked,
+        closing: &AtomicBool,
+        turn: &mut u32,
+    ) -> Poll<io::Result<Written>>
+    where
+        F: Future<Output = Result<http::Response<Answered>, Infallible>>,
+    {
+        self.poll_answer::<true, _>(cx, answering, asked, closing, turn)
+    }
+
     /// The handler is given up while it waits. Where the quiet bound did it, the 503 goes in the
     /// place of its answer, behind the answers before it ([`Conn::unavailable`]).
     #[cold]
@@ -2108,8 +2124,6 @@ pub(crate) fn has_clock() -> bool {
 }
 
 type Written = (Answered, Option<(Coding, bool)>);
-type PollAnswer<I, F> =
-    fn(&mut Conn<I>, &mut Context<'_>, Pin<&mut Option<F>>, Asked, &AtomicBool, &mut u32) -> Poll<io::Result<Written>>;
 
 /// Serves one connection until the client closes it, a request or its answer ends it, an error
 /// does, or `closing` is set and the request in progress, if any, has been answered. Setting
@@ -2138,10 +2152,6 @@ where
 {
     let mut conn = Conn::new(io, http.head, send_timeout, http.clock);
     conn.tunnels = tunnels;
-    // Select at connection setup. Keep the poll and its write together so a completed response
-    // never crosses an indirect call, and do not duplicate the reader, body sender or drain loop.
-    let reply: PollAnswer<I, S::Future> =
-        if http.read_plans { Conn::poll_answer::<true, _> } else { Conn::poll_answer::<false, _> };
     let serve = async move {
         let mut first = true;
         // How many requests have been answered since the task last waited.
@@ -2194,7 +2204,11 @@ where
             let answered = {
                 let mut answering = pin!(Some(answering));
                 let answer = poll_fn(|cx| {
-                    let answer = reply(&mut conn, cx, answering.as_mut(), asked, closing, &mut turn);
+                    let answer = if http.read_plans {
+                        conn.poll_with_reads(cx, answering.as_mut(), asked, closing, &mut turn)
+                    } else {
+                        conn.poll_answer::<false, _>(cx, answering.as_mut(), asked, closing, &mut turn)
+                    };
                     conn.waited |= answer.is_pending();
                     answer
                 });
