@@ -425,6 +425,10 @@ When the Gallery's first scripted `End` assertion returns false, the integer-ste
 fixture script's last observed HTTP status and first browser failure category, including
 `network-changed` when Chromium reports it. The status and failure may come from different requests.
 The report logs neither script URLs nor raw browser error text.
+The hosted Gallery browser joins only the Gallery app's Docker network namespace, not the
+runner's network. It still tests a secure loopback page and explicitly uses the app's non-loopback
+address for the plain-HTTP notice-cookie case. None of the assertions are retried or omitted by
+this isolation.
 
 The watchlist and ui-gallery smokes gate the initial HTTP navigation on each new Linux WebKit
 page, including new tabs in an existing context. A fast `Cross-Origin-Opener-Policy: same-origin`

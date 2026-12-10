@@ -655,6 +655,7 @@ jobs:
             docker pull "$image"
           fi
           run="docker run --rm --network host --ipc host -v $PWD:/src -w /src"
+          echo "PLAYWRIGHT_IMAGE=$image" >> "$GITHUB_ENV"
           echo "PLAYWRIGHT=$run $image" >> "$GITHUB_ENV"
           # Saved-source replay must run as the checkout owner, not root over another UID's Git tree.
           echo "PLAYWRIGHT_SOURCE=$run --user $(id -u):$(id -g) -e HOME=/tmp $image" >> "$GITHUB_ENV"
@@ -704,10 +705,19 @@ jobs:
         if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' ui-gallery ')
         run: |
           docker build -f examples/ui-gallery/Dockerfile -t corten-ui-gallery .
-          docker run -d --name corten-ui-gallery -p 18482:8080 corten-ui-gallery
-          timeout 120 sh -c 'until curl -so /dev/null http://localhost:18482/; do sleep 1; done'
-          $PLAYWRIGHT node examples/ui-gallery/smoke.mjs http://localhost:18482
-          docker rm -f corten-ui-gallery
+          gallery=$(timeout -k 5s 30s docker run -d --network bridge corten-ui-gallery)
+          [[ "$gallery" =~ ^[0-9a-f]{64}$ ]]
+          clean_gallery() { timeout -k 5s 30s docker rm -f -v "$gallery" >/dev/null; }
+          trap clean_gallery EXIT
+          lan=$(timeout -k 5s 30s docker inspect --format '{{(index .NetworkSettings.Networks "bridge").IPAddress}}' "$gallery")
+          [[ "$lan" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+          timeout 120 sh -c 'until curl --noproxy "*" -fs --max-time 2 -o /dev/null "$1"; do sleep 1; done' sh "http://$lan:8080/"
+          # Chromium sees only the Gallery's interfaces, not the runner's other container links.
+          # Keep secure loopback and force the separate non-secure notice-cookie case to run.
+          docker run --rm --network "container:$gallery" --ipc host -v "$PWD:/src" -w /src \
+            -e "SMOKE_LAN=http://$lan:8080" "$PLAYWRIGHT_IMAGE" node examples/ui-gallery/smoke.mjs http://localhost:8080
+          trap - EXIT
+          clean_gallery
           echo ui-gallery >> "$RUNNER_TEMP/ran"
       - name: corten-site
         if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' corten-site ')
