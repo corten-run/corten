@@ -839,6 +839,10 @@ establish a general ranking.
       without a figure fails the hosted check for two distinct binaries with `Request path: counted`;
       the check names the row. Run the job again first to fill the missing row, not to replace a
       decided miss. A change that really allocates unevenly takes the measured way.
+      For `body-reset-own`, if either build's instruction windows span more than the
+      same +0.5% budget against the base median, the row is inconclusive: it cannot pass as
+      counted even when the medians are close. Keep the figures and take the measured way,
+      not another collection to find a favorable spread.
       Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
       never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:
