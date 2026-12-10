@@ -10,6 +10,12 @@ The runner snapshots `native-browser-platform-lifetimes/v2` at the original cuto
 `harnessClosedLifecycle` is a separate journal after that closure and cannot certify native
 navigation cleanup. CDP sessions are local to the runner's owned Chromium browser.
 
+When the hosted startup-omnibox smoke cannot prove platform retirement, its failure
+summary can show up to eight dispatches for request IDs with refused terminal evidence,
+and the total. It reports fixture/resource classes and receipt order relative to dispatch,
+the replacement commit and the journal seal, not raw URLs, IDs or timestamps. A missing
+receipt remains missing; this does not change capture, replay or qualification.
+
 For new runs the launcher explicitly passes `--enable-automation` and
 `--disable-back-forward-cache`. Before enabling target discovery, the same
 browser CDP session reads Chromium's command line under a
