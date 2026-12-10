@@ -1623,6 +1623,30 @@ mod tests {
         })
     }
 
+    #[cfg(feature = "json")]
+    #[tokio::test]
+    async fn planned_json_checks_the_method_even_after_the_get_slot_was_picked() {
+        #[derive(crate::Route)]
+        #[route("/api")]
+        struct Api;
+        #[derive(crate::Route)]
+        #[route("/api/item")]
+        struct Item;
+        let router = App::new(crate::Routes::new())
+            .dev(false)
+            .api::<Api>(|api| api.route::<Item>(crate::route::get(|| async { crate::Json(7_i64) })))
+            .build_router(true);
+        let Inner::Routes(dispatch) = &router.inner else { panic!("expected the native router") };
+        let entry = &dispatch.routes[*dispatch.paths.at("/api/item").unwrap().value];
+        let get = entry.pick(&Method::GET, dispatch);
+        for (method, planned) in [(Method::GET, true), (Method::POST, false)] {
+            let req =
+                http::Request::builder().method(method).uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
+            let answer = entry.stages.as_ref().unwrap().clone().run(req, get).await;
+            assert_eq!(answer.body().json_fields().is_some(), planned);
+        }
+    }
+
     #[test]
     fn staged_page_future_sizes() {
         // Heap payloads of the real stage and typed handler boxes, with no app middleware or

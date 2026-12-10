@@ -167,6 +167,42 @@ async fn planned_json_writer_falls_back_on_changed_response_parts() {
     }
 }
 
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_head_uses_only_an_isolated_numeric_length_and_never_sends_body_bytes() {
+    use crate::h1::head::{self, Asked, Coding, Known, Output, PLANNED_WRITES};
+    let app = || {
+        App::new(Routes::new())
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+    };
+    let (native, eager) = (app().build_router(true), app().router());
+    for (length, extra, planned) in [("2", false, true), ("invalid", false, false), ("2", true, false)] {
+        let req = || Request::builder().method("HEAD").uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
+        let (mut actual, body) = native.clone().oneshot(req()).await.unwrap().into_parts();
+        let (mut expected, _) = eager.clone().oneshot(req()).await.unwrap().into_parts();
+        for parts in [&mut actual, &mut expected] {
+            parts.headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static(length));
+            if extra {
+                parts.headers.insert("x-added", ::http::HeaderValue::from_static("present"));
+            }
+        }
+        let asked = Asked { head: true, http11: true, keep_alive: true };
+        let (mut got, mut want) = (Vec::new(), Vec::new());
+        let before = PLANNED_WRITES.get();
+        // Supply a positive body length deliberately: only the header can describe those bytes.
+        let wrote = Output { out: &mut got, parts: &mut actual, asked }.json(body.json_fields().unwrap(), 2).ok();
+        let ordinary =
+            head::write(&mut want, expected.status, expected.version, &mut expected.headers, Known::Exactly(2), asked).ok();
+        assert_eq!(wrote, ordinary);
+        if planned {
+            assert_eq!(wrote, Some((Coding::Length(0), false)));
+        }
+        assert_eq!(PLANNED_WRITES.get() - before, usize::from(planned));
+        assert_eq!(undated(&got), undated(&want));
+    }
+}
+
 /// Compare complete replies through native connections on both sides. Half-close the client
 /// instead of adding a Connection header: admission must see exactly the fields under test.
 #[cfg(feature = "json")]
@@ -217,6 +253,31 @@ async fn planned_json_wire_heads_match_the_layered_service() {
             replies.push(undated(reply.as_bytes()));
         }
         assert_eq!(replies[0], replies[1], "{label}");
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_failure_bytes_match_the_layered_service() {
+    use super::api::planned_read_app;
+    use crate::h1::head::PLANNED_WRITES;
+    let native = Served::start(planned_read_app(), true).await;
+    let eager = Served::start(
+        planned_read_app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    for (id, status) in [("7", 200), ("0", 503), ("1", 500), ("x", 400)] {
+        // Close on the second request, leaving the first eligible even when the handler waits.
+        let req = format!("GET /api/read/{id} HTTP/1.1\r\nHost: localhost\r\n\r\nGET /api/read/7 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        let before = PLANNED_WRITES.get();
+        let got = native.closed(&req).await;
+        let expected = eager.closed(&req).await;
+        assert_eq!(statuses(&got), [status, 200], "{id}");
+        assert_eq!(PLANNED_WRITES.get() - before, usize::from(status == 200));
+        assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()), "{id}");
     }
     native.stop().await;
     eager.stop().await;

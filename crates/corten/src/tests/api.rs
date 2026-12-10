@@ -80,6 +80,59 @@ async fn planned_json_fields_reach_only_the_native_writer() {
 
 #[cfg(feature = "json")]
 #[tokio::test]
+async fn planned_json_leaves_scoped_middleware_on_the_native_path() {
+    struct Mark(&'static str);
+    impl crate::Middleware for Mark {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            let mut res = next.run(req).await;
+            res.headers_mut().insert("x-ran", ::http::HeaderValue::from_static(self.0));
+            res
+        }
+    }
+    let get = || crate::route::get(|| async { crate::Json(42_i64) });
+    for (app, marker) in [
+        (App::new(Routes::new()).api::<ZoneApi>(|api| api.route::<ZoneApiPing>(get()).middleware(Mark("api"))), "api"),
+        (
+            App::new(Routes::new())
+                .area::<Zone>(|area| area.middleware(Mark("area")))
+                .api::<ZoneApi>(|api| api.route::<ZoneApiPing>(get())),
+            "area",
+        ),
+    ] {
+        let req = Request::builder().uri("/zone/api/ping").header("host", "localhost").body(Body::empty()).unwrap();
+        let res = app.dev(false).build_router(true).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.body().json_fields().is_none());
+        assert_eq!(res.headers()["x-ran"], marker);
+        assert_eq!(&res.into_body().collect().await.unwrap().to_bytes()[..], b"42");
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_declines_dev_stored_and_fallible_answers() {
+    async fn fallible() -> crate::JsonResult<i64> {
+        Ok(crate::Json(42))
+    }
+    let base = || App::new(Routes::new()).dev(false);
+    for app in [
+        base().dev(true).api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) }))),
+        base().api::<ApiRoot>(|api| {
+            api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(crate::json::Raw::new("42").unwrap()) }))
+        }),
+        base().api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(fallible))),
+    ] {
+        let req = Request::builder().uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
+        let res = app.build_router(true).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.body().json_fields().is_none());
+        assert_eq!(res.headers()[header::CONTENT_TYPE], crate::api::JSON);
+        assert_eq!(&res.into_body().collect().await.unwrap().to_bytes()[..], b"42");
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
 async fn planned_json_declines_other_slots_hosts_and_ambiguous_scopes() {
     #[derive(crate::Route)]
     #[route("/api/{section}/quote")]
@@ -100,6 +153,8 @@ async fn planned_json_declines_other_slots_hosts_and_ambiguous_scopes() {
             .api::<ApiInner>(|api| api)
     };
     let (native, eager) = (app().build_router(true), app().router());
+    let get = Request::builder().uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
+    assert!(native.clone().oneshot(get).await.unwrap().body().json_fields().is_some());
     for (method, path, host) in [
         ("POST", "/api/slow", "localhost"),
         ("GET", "/api/slow", "elsewhere.test"),
@@ -141,26 +196,28 @@ async fn planned_json_classifies_an_explicit_head_separately() {
 }
 
 #[cfg(feature = "json")]
-#[tokio::test]
-async fn planned_json_failures_match_the_stages() {
+pub(super) fn planned_read_app() -> App {
     #[derive(crate::Route)]
     #[route("/api/read/{id}")]
     struct Read {
         id: u32,
     }
-    let app = || {
-        App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
-            api.deadline(Duration::ZERO).route::<Read>(crate::route::get(|crate::Params(at): crate::Params<Read>| async move {
-                match at.id {
-                    0 => std::future::pending().await,
-                    1 => panic!("read failed"),
-                    id => crate::Json(id),
-                }
-            }))
-        })
-    };
-    let router = app().build_router(true);
-    let public = app().router();
+    App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
+        api.deadline(Duration::ZERO).route::<Read>(crate::route::get(|crate::Params(at): crate::Params<Read>| async move {
+            match at.id {
+                0 => std::future::pending().await,
+                1 => panic!("read failed"),
+                id => crate::Json(id),
+            }
+        }))
+    })
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_failures_match_the_stages() {
+    let router = planned_read_app().build_router(true);
+    let public = planned_read_app().router();
     let success = || Request::builder().uri("/api/read/7").header("host", "localhost").body(Body::empty()).unwrap();
     let native = router.clone().oneshot(success()).await.unwrap();
     assert!(native.body().json_fields().is_some(), "the successful Params route really was planned");

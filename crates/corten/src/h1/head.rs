@@ -1072,6 +1072,8 @@ mod tests {
             assert_eq!(indices.len(), fields.len());
             let head = build(&bytes, scanned, &indices, &mut None, &mut None).unwrap();
             assert_eq!(head.parts.headers.len(), fields.len() - skipped);
+            let ordinary: Vec<_> = fields.iter().filter_map(|line| line.strip_prefix("X-Name: ")).collect();
+            assert!(head.parts.headers.get_all("x-name").iter().map(|v| v.as_bytes()).eq(ordinary.iter().map(|v| v.as_bytes())));
             if skipped != 0 {
                 assert!(head.parts.headers.contains_key(header::CONTENT_LENGTH));
             }
