@@ -9,11 +9,12 @@ async fn planned_json_fields_reach_only_the_native_writer() {
             .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
     };
     let request = |method: &'static str| Request::builder().method(method).uri("/api/slow").header("host", "localhost");
-    let router = app().router();
+    let public = app().router();
+    let router = app().build_router(true);
     for method in ["GET", "HEAD"] {
         let make = || request(method).body(Body::empty()).unwrap();
-        let eager = router.clone().oneshot(make()).await.unwrap();
-        assert!(eager.extensions().get::<crate::app::JsonFields>().is_none());
+        let eager = public.clone().oneshot(make()).await.unwrap();
+        assert!(eager.body().json_fields().is_none());
         let mut expected = Vec::new();
         for (name, value) in eager.headers().iter().filter(|(name, _)| *name != http::header::CONTENT_LENGTH) {
             expected.extend_from_slice(name.as_str().as_bytes());
@@ -21,21 +22,21 @@ async fn planned_json_fields_reach_only_the_native_writer() {
             expected.extend_from_slice(value.as_bytes());
             expected.extend_from_slice(b"\r\n");
         }
-        let native = router.native_answer(make()).await.unwrap();
-        assert_eq!(native.extensions().get::<crate::app::JsonFields>().unwrap().bytes(), expected);
+        let native = router.clone().oneshot(make()).await.unwrap();
+        assert_eq!(native.body().json_fields().unwrap().bytes(), expected);
         assert_eq!(native.headers().get(http::header::CONTENT_LENGTH), eager.headers().get(http::header::CONTENT_LENGTH));
         assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
     }
     let eager = |res: &crate::http::Response| {
-        assert!(res.extensions().get::<crate::app::JsonFields>().is_none());
+        assert!(res.body().json_fields().is_none());
         assert!(res.headers().contains_key(http::header::X_CONTENT_TYPE_OPTIONS));
         assert!(res.headers().contains_key(http::header::CACHE_CONTROL));
     };
     for (name, value) in [("accept-encoding", "gzip"), ("authorization", "Bearer abc"), ("cookie", "a=b")] {
-        eager(&router.native_answer(request("GET").header(name, value).body(Body::empty()).unwrap()).await.unwrap());
+        eager(&router.clone().oneshot(request("GET").header(name, value).body(Body::empty()).unwrap()).await.unwrap());
     }
     let refused =
-        router.native_answer(request("GET").header("host", "other.example").body(Body::empty()).unwrap()).await.unwrap();
+        router.clone().oneshot(request("GET").header("host", "other.example").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     eager(&refused);
     let layered = app()
@@ -44,26 +45,27 @@ async fn planned_json_fields_reach_only_the_native_writer() {
             assert!(res.headers().contains_key(http::header::CONTENT_SECURITY_POLICY));
             res
         }))
-        .router();
+        .build_router(true);
     for router in [
         layered,
-        app().middleware(Step("app", false)).router(),
-        app().access_log(true).router(),
+        app().middleware(Step("app", false)).build_router(true),
+        app().access_log(true).build_router(true),
         // Page routes may be tagged. A body reader needs the scope's body and deadline stages.
-        App::new(Routes::from(Table::new().route("/api/slow", crate::route::get(|| async { crate::Json(1_i64) }).0))).router(),
+        App::new(Routes::from(Table::new().route("/api/slow", crate::route::get(|| async { crate::Json(1_i64) }).0)))
+            .build_router(true),
         App::new(Routes::new())
             .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|_: crate::http::Bytes| async { crate::Json(1_i64) })))
-            .router(),
+            .build_router(true),
         App::new(Routes::new())
             .api::<ApiRoot>(|api| {
                 api.allow_origin("https://example.test").route::<ApiSlow>(crate::route::get(|| async { crate::Json(1_i64) }))
             })
-            .router(),
+            .build_router(true),
         App::new(Routes::new())
             .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|_: Signal| async { crate::Json(1_i64) })))
-            .router(),
+            .build_router(true),
     ] {
-        eager(&router.native_answer(request("GET").body(Body::empty()).unwrap()).await.unwrap());
+        eager(&router.clone().oneshot(request("GET").body(Body::empty()).unwrap()).await.unwrap());
     }
 }
 
@@ -75,9 +77,8 @@ async fn planned_json_failures_match_the_stages() {
     struct Read {
         id: u32,
     }
-    let router = App::new(Routes::new())
-        .dev(false)
-        .api::<ApiRoot>(|api| {
+    let app = || {
+        App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
             api.deadline(Duration::ZERO).route::<Read>(crate::route::get(|crate::Params(at): crate::Params<Read>| async move {
                 match at.id {
                     0 => std::future::pending().await,
@@ -86,19 +87,21 @@ async fn planned_json_failures_match_the_stages() {
                 }
             }))
         })
-        .router();
+    };
+    let router = app().build_router(true);
+    let public = app().router();
     for (path, expected) in [
         ("/api/read/0", StatusCode::SERVICE_UNAVAILABLE),
         ("/api/read/1", StatusCode::INTERNAL_SERVER_ERROR),
         ("/api/read/x", StatusCode::BAD_REQUEST),
     ] {
         let req = || Request::builder().uri(path).header("host", "localhost").body(Body::empty()).unwrap();
-        let eager = router.clone().oneshot(req()).await.unwrap();
-        let native = router.native_answer(req()).await.unwrap();
+        let eager = public.clone().oneshot(req()).await.unwrap();
+        let native = router.clone().oneshot(req()).await.unwrap();
         assert_eq!(native.status(), expected);
         assert_eq!(eager.status(), expected);
         assert!(native.extensions().get::<crate::cache::Unshared>().is_some());
-        assert!(native.extensions().get::<crate::app::JsonFields>().is_none());
+        assert!(native.body().json_fields().is_none());
         assert_eq!(native.headers(), eager.headers());
         assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
     }

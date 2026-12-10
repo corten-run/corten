@@ -621,6 +621,49 @@ fn significant(value: &[u8]) -> &[u8] {
     &value[zeros..]
 }
 
+/// The writer receives exactly one of these from the connection. An ordinary body's writer is
+/// unchanged; the private JSON body knows its type, lines and length before it ever gets here.
+pub(crate) struct Output<'a> {
+    pub out: &'a mut Vec<u8>,
+    pub parts: &'a mut http::response::Parts,
+    pub asked: Asked,
+}
+
+pub(crate) type Written = Result<(Coding, bool), Unsendable>;
+
+impl Output<'_> {
+    pub(crate) fn ordinary(self, known: Known) -> Written {
+        write(self.out, self.parts.status, self.parts.version, &mut self.parts.headers, known, self.asked)
+    }
+
+    pub(crate) fn json(self, fields: &crate::app::JsonFields, length: usize) -> Written {
+        debug_assert!(self.asked.http11 && self.parts.status == StatusCode::OK);
+        let headers = &mut self.parts.headers;
+        let out = self.out;
+        out.reserve(fields.bytes().len() + 100);
+        out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
+        out.extend_from_slice(fields.bytes());
+        if self.asked.head {
+            out.extend_from_slice(b"content-length: ");
+            out.extend_from_slice(headers[header::CONTENT_LENGTH].as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        if !self.asked.keep_alive {
+            out.extend_from_slice(b"connection: close\r\n");
+        }
+        if !self.asked.head {
+            out.extend_from_slice(b"content-length: ");
+            number(out, length as u64);
+            out.extend_from_slice(b"\r\n");
+        }
+        headers.clear();
+        out.extend_from_slice(b"date: ");
+        date(out);
+        out.extend_from_slice(b"\r\n\r\n");
+        Ok((Coding::Length(length as u64), !self.asked.keep_alive))
+    }
+}
+
 /// Writes the head of an answer to `out`, emptying `headers`, and returns how its body is
 /// written and whether the connection closes after it.
 ///
@@ -634,18 +677,6 @@ pub(crate) fn write(
     headers: &mut HeaderMap,
     body: Known,
     asked: Asked,
-) -> Result<(Coding, bool), Unsendable> {
-    write_planned(out, status, version, headers, body, asked, None)
-}
-
-pub(crate) fn write_planned(
-    out: &mut Vec<u8>,
-    status: StatusCode,
-    version: Version,
-    headers: &mut HeaderMap,
-    body: Known,
-    asked: Asked,
-    fixed: Option<&crate::app::JsonFields>,
 ) -> Result<(Coding, bool), Unsendable> {
     let start = out.len();
     let sent = final_status(status, asked.http11);
@@ -676,8 +707,7 @@ pub(crate) fn write_planned(
         last = true;
     }
     let status = sent;
-    let fixed = fixed.map(crate::app::JsonFields::bytes).unwrap_or_default();
-    out.reserve(30 + headers.len() * 30 + fixed.len());
+    out.reserve(30 + headers.len() * 30);
     if version != Version::HTTP_10 && status == StatusCode::OK {
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
     } else {
@@ -687,7 +717,6 @@ pub(crate) fn write_planned(
         out.extend_from_slice(status.canonical_reason().unwrap_or("<none>").as_bytes());
         out.extend_from_slice(b"\r\n");
     }
-    out.extend_from_slice(fixed);
     let content = can_chunk(status, asked);
     let chunks = version != Version::HTTP_10 && content;
     let mut coding = Coding::Length(0);

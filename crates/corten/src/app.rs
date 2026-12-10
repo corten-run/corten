@@ -1430,7 +1430,11 @@ impl<M: Middleware> App<M> {
     /// and supplies `Content-Length` from the body's exact size when the answer allows a length
     /// and the loop frames it by none other. The router can supply it for `HEAD`, whose body it
     /// drops.
-    pub fn router(mut self) -> Router {
+    pub fn router(self) -> Router {
+        self.build_router(false)
+    }
+
+    pub(crate) fn build_router(mut self, native: bool) -> Router {
         let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;
         // An API inside another takes what it leaves unset from the nearest one around it, which
@@ -1751,10 +1755,11 @@ impl<M: Middleware> App<M> {
         let plain = scopes.prefixed.iter().all(|(_, scope)| scope.middleware.is_empty());
         let shared = Arc::new(shared);
         let access = self.access_log.then(|| scopes.clone());
+        let direct = native && self.layers.is_empty() && access.is_none();
         let mut router = if plain {
-            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) })
+            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) }, direct)
         } else {
-            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) })
+            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) }, direct)
         };
         // A lane makes no API's check; a route whose scope its path finds may be another API's.
         let names = access.map(|scopes| {
@@ -1979,7 +1984,11 @@ where
     let connections = Connections { drain: app.drain(), ..app.connections };
     let finishing = app.finishing.clone();
     // Built first: a startup panic (a misplaced area) starts no task.
-    let router = app.router();
+    #[cfg(test)]
+    let native = !connections.reference;
+    #[cfg(not(test))]
+    let native = true;
+    let router = app.build_router(native);
     let running = Running::start(tasks, finishing.signal().clone());
     let stopped = std::sync::OnceLock::new();
     let stop = async {
@@ -2939,7 +2948,7 @@ impl tower_service::Service<Request> for Connection {
         if let Some(bound) = &self.bound {
             bound.arrived();
         }
-        let call = self.router.native_answer(req);
+        let call = tower_service::Service::<Request>::call(&mut self.router, req);
         let inner = crate::client::WithPeer::new(self.peer, self.bound.clone(), call);
         crate::watch::Answer { inner, watch, connect }
     }
@@ -3225,7 +3234,12 @@ impl JsonRead {
     }
 
     pub(crate) fn accepts(&self, req: &Request) -> bool {
-        req.headers().keys().all(|name| name == header::HOST) && self.host.asked(req) == crate::security::Asked::Here
+        // The parser already counted fields in HeaderMap::append. One entry, the Host, excludes
+        // credentials, encoding offers, framing and upgrades without scanning any header list.
+        req.version() == http::Version::HTTP_11
+            && req.headers().len() == 1
+            && req.headers().contains_key(header::HOST)
+            && self.host.asked(req) == crate::security::Asked::Here
     }
 
     pub(crate) async fn run<F: Future<Output = Response>>(&self, req: Request, handler: impl FnOnce(Request) -> F) -> Response {
@@ -3244,7 +3258,8 @@ impl JsonRead {
         // Json<T> contributed only its type. The block includes it, the scope lines and Vary;
         // the HEAD fix and the writer still own length, connection handling and Date.
         res.headers_mut().clear();
-        res.extensions_mut().insert(self.fields.clone());
+        let bytes = res.body_mut().take_request_bytes().expect("buffered Json returned its bytes");
+        *res.body_mut() = crate::http::Body::planned_json(bytes, self.fields.clone());
         res
     }
 }
@@ -3321,10 +3336,10 @@ impl<S: Steps> crate::router::Stages for At<S> {
 
 /// `table`'s routes, each through `layer` with the scope its route is in; an unknown URL and a
 /// route whose requests may be in another scope, with the one the request's path is in.
-fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>) -> Router {
+fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direct: bool) -> Router {
     let layer = Arc::new(layer);
     let at = |scope: Option<&Arc<Scope>>| -> Arc<dyn crate::router::Stages> {
-        let json = scope.and_then(|scope| JsonRead::for_scope(&layer, scope));
+        let json = scope.filter(|_| direct).and_then(|scope| JsonRead::for_scope(&layer, scope));
         Arc::new(At { layer: layer.clone(), scope: scope.cloned(), json })
     };
     // One for each scope, which all its routes share.

@@ -48,6 +48,10 @@ pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
 pub(crate) trait Endpoint: Send + Sync + 'static {
     fn call(&self, req: Request) -> Answering;
 
+    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, route: &Route) -> Answering {
+        stages.clone().run(req, route)
+    }
+
     /// Bind the concrete handler future to this scope's stages before type erasure.
     fn json_read(self: Arc<Self>, _: &Arc<crate::app::JsonRead>) -> Option<Route> {
         None
@@ -957,7 +961,6 @@ struct Dispatch {
 
 /// A path's handlers, ready to answer.
 struct Entry {
-    reads: Option<Box<Reads>>,
     path: Arc<str>,
     slots: [Option<Route>; 9],
     other: OtherMethods,
@@ -967,31 +970,51 @@ struct Entry {
     stages: Option<Arc<dyn Stages>>,
 }
 
-struct Reads {
-    plan: Arc<crate::app::JsonRead>,
-    get: Option<Route>,
-    head: Option<Route>,
-}
+/// Only entries with a planned method get a different stage slot. The normal method
+/// selection still decides between explicit HEAD, GET, another method, or a refusal.
+struct Reads(Arc<dyn Stages>);
 
 impl Reads {
-    fn new(slots: &[Option<Route>; 9], stages: Option<&Arc<dyn Stages>>, path: &str) -> Option<Box<Self>> {
-        let plan = stages?.json_plan(path)?;
-        let bind = |route: &Route| route.clone().json_read(plan);
-        let get = slots[GET].as_ref().and_then(bind);
-        let head = match &slots[HEAD] {
-            Some(head) => bind(head),
-            None => get.clone(),
-        };
-        (get.is_some() || head.is_some()).then(|| Box::new(Self { plan: plan.clone(), get, head }))
+    fn bind(slots: &mut [Option<Route>; 9], stages: Arc<dyn Stages>, path: &str) -> Arc<dyn Stages> {
+        let Some(plan) = stages.json_plan(path) else { return stages };
+        let mut any = false;
+        for route in slots[..=HEAD].iter_mut().flatten() {
+            if let Some(planned) = route.clone().json_read(plan) {
+                *route = Arc::new(ReadMethod { plan: plan.clone(), planned, ordinary: route.clone() });
+                any = true;
+            }
+        }
+        if any {
+            Arc::new(Self(stages))
+        } else {
+            stages
+        }
+    }
+}
+
+impl Stages for Reads {
+    fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering {
+        route.planned_or(req, &self.0, route)
+    }
+}
+
+struct ReadMethod {
+    plan: Arc<crate::app::JsonRead>,
+    planned: Route,
+    ordinary: Route,
+}
+
+impl Endpoint for ReadMethod {
+    fn call(&self, req: Request) -> Answering {
+        self.ordinary.call(req)
     }
 
-    fn for_request(&self, req: &Request) -> Option<&Route> {
-        let route = match *req.method() {
-            Method::GET => self.get.as_ref(),
-            Method::HEAD => self.head.as_ref(),
-            _ => None,
-        }?;
-        self.plan.accepts(req).then_some(route)
+    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, _: &Route) -> Answering {
+        if self.plan.accepts(&req) {
+            self.planned.call(req)
+        } else {
+            stages.clone().run(req, &self.ordinary)
+        }
     }
 }
 
@@ -1067,8 +1090,8 @@ impl Router {
                     slots = slots.map(|slot| slot.map(|inner| Arc::new(Posts { inner }) as Route));
                 }
             }
-            let reads = Reads::new(&slots, around.as_ref(), &path);
-            routes.push(Entry { reads, path, slots, other, written, stages: around });
+            let stages = around.map(|stages| Reads::bind(&mut slots, stages, &path));
+            routes.push(Entry { path, slots, other, written, stages });
         }
         let not_found: Route = Arc::new(Status(StatusCode::NOT_FOUND));
         let not_implemented: Route = Arc::new(Unimplemented);
@@ -1124,20 +1147,10 @@ impl Router {
         Router { inner: Inner::Layered(Arc::new(Around(layer.layer(inside)))), edge: true }
     }
 
-    /// Only a router directly inside the native writer can give it pre-encoded fields. An
-    /// access log or tower layer stays on the ordinary service path, including its inner router.
-    #[inline]
-    pub(crate) fn native_answer(&self, req: Request) -> RouterFuture {
-        match &self.inner {
-            Inner::Routes(dispatch) if self.edge => dispatch.answer::<true>(req, true),
-            _ => self.answer(req),
-        }
-    }
-
     #[inline]
     fn answer(&self, req: Request) -> RouterFuture {
         match &self.inner {
-            Inner::Routes(dispatch) => dispatch.answer::<false>(req, self.edge),
+            Inner::Routes(dispatch) => dispatch.answer(req, self.edge),
             Inner::Layered(outer) => {
                 let fix = self.edge.then(|| Fix::of(req.method(), true));
                 RouterFuture { answering: outer.call(req), fix }
@@ -1156,7 +1169,7 @@ impl From<Table> for Router {
 
 impl Dispatch {
     #[inline]
-    fn answer<const NATIVE: bool>(&self, mut req: Request, edge: bool) -> RouterFuture {
+    fn answer(&self, mut req: Request, edge: bool) -> RouterFuture {
         let fix = Fix::of(req.method(), edge);
         let path = req.uri().path();
         let routed = match self.paths.at(path) {
@@ -1167,15 +1180,7 @@ impl Dispatch {
                 // route's, whatever the method; no other route answers it either.
                 let route = match entry.written {
                     Some(written) if !crate::route::routes_path(written, path) => &self.not_found,
-                    _ => {
-                        if NATIVE {
-                            if let Some(route) = entry.reads.as_ref().and_then(|reads| reads.for_request(&req)) {
-                                req.extensions_mut().insert(matched);
-                                return RouterFuture { answering: route.call(req), fix: Some(fix) };
-                            }
-                        }
-                        entry.pick(req.method(), self)
-                    }
+                    _ => entry.pick(req.method(), self),
                 };
                 Some((route, entry.stages.as_ref(), matched))
             }
@@ -1294,7 +1299,7 @@ impl Fix {
                     res.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(length));
                 }
             }
-            *res.body_mut() = Body::empty();
+            res.body_mut().empty_for_head();
         }
         res
     }
