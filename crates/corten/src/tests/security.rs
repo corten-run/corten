@@ -1967,13 +1967,14 @@ struct WalledAnswer<'a> {
 }
 
 /// Every answer [`lines_answer`] makes.
-const LINES_KINDS: [&str; 49] = [
+const LINES_KINDS: [&str; 50] = [
     "text",
     "created",
     "missing",
     "failed",
     "long",
     "json",
+    "large-json",
     "png",
     "svg",
     "html",
@@ -2048,11 +2049,12 @@ fn lines_answer(kind: &str) -> Response {
             res.headers_mut().append(header::CONTENT_TYPE, http::HeaderValue::from_static(crate::response::TEXT));
             res
         }
-        // What a handler's `Json` is, where the build has it.
+        // JSON both below and above the compression threshold.
+        "json" => ([("content-type", "application/json")], "[7]").into_response(),
         #[cfg(feature = "json")]
-        "json" => crate::Json(vec![7_u32; 800]).into_response(),
+        "large-json" => crate::Json(vec![7_u32; 800]).into_response(),
         #[cfg(not(feature = "json"))]
-        "json" => ([("content-type", "application/json")], r#"{"a":1}"#.repeat(200)).into_response(),
+        "large-json" => ([("content-type", "application/json")], r#"{"a":1}"#.repeat(200)).into_response(),
         "png" => crate::Media::new("image/png", "png").into_response(),
         "svg" => crate::Media::new("image/svg+xml", "<svg/>".repeat(300)).into_response(),
         "html" => ([("content-type", "text/html; charset=utf-8")], "<!doctype html><title>A</title>").into_response(),
@@ -2381,6 +2383,7 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
     let keep10 = "GET /closed/text HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n";
     let close10 = "GET /closed/relayed-bare HTTP/1.0\r\nHost: localhost\r\n\r\n";
     let first11 = "GET /closed/text HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let nested11 = "GET /walled/api/json HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let head = "HEAD /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
     let offer = |path: &str, coding: &str| {
         format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: {coding}\r\n\r\n")
@@ -2400,7 +2403,7 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
         ("upgrade offered, not taken", upgrade.into(), ok, 1),
         ("HTTP/1.0 close", close10.into(), ok, 1),
         ("HTTP/1.0 keep-alive", format!("{keep10}{close10}"), &[200, 200], 2),
-        ("HTTP/1.1 pipeline", format!("{first11}{first11}{}", get("/closed/stream")), &[200, 200, 200], 2),
+        ("HTTP/1.1 pipeline", format!("{first11}{nested11}{}", get("/closed/stream")), &[200, 200, 200], 2),
         ("long text without an offer", get("/closed/long"), ok, 1),
         ("long text with a coding offer", offer("/closed/long", "br"), ok, 0),
         ("short text with a coding offer", offer("/closed/text", "gzip"), ok, usize::from(cfg!(feature = "compress"))),
@@ -2455,6 +2458,67 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
         serve_direct.await.unwrap().unwrap();
         serve_eager.await.unwrap().unwrap();
     }
+}
+
+// JSON can vary by encoding but PNG cannot. Neither can take the text shortcut,
+// even where taking it for short JSON would leave the same wire bytes.
+async fn native_non_text_policy(path: &str, offer: bool) {
+    use crate::h1::DEFERRED;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let coding = if offer { "Accept-Encoding: gzip\r\n" } else { "" };
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{coding}\r\n");
+    let capture = async |eager| {
+        let app = lines_app(crate::security::Policy::new().hsts(), false).test_eager_policy(eager);
+        let (addr, stop, server) = on_the_wire(app).await;
+        let before = DEFERRED.get();
+        let text_finishes = || {
+            #[cfg(feature = "compress")]
+            return crate::security::TEXT_FINISHES.get();
+            #[cfg(not(feature = "compress"))]
+            0
+        };
+        let text_before = text_finishes();
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut bytes)).await.unwrap().unwrap();
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+        (super::h1::undated(&bytes), DEFERRED.get() - before, text_finishes() - text_before)
+    };
+    let (direct, deferred, text) = capture(false).await;
+    let (eager, eager_deferred, eager_text) = capture(true).await;
+    assert!(eager.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    assert_eq!(
+        direct,
+        eager,
+        "{path}, coding offer {offer}:\n{}\n!=\n{}",
+        String::from_utf8_lossy(&direct),
+        String::from_utf8_lossy(&eager)
+    );
+    assert_eq!((text, eager_text), (0, 0), "{path}, coding offer {offer}: took the text shortcut");
+    assert_eq!((deferred, eager_deferred), (usize::from(!offer), 0), "{path}, coding offer {offer}: deferred answers");
+}
+
+#[tokio::test]
+async fn native_api_json_without_a_coding_offer() {
+    native_non_text_policy("/closed/json", false).await;
+}
+
+#[tokio::test]
+async fn native_api_json_with_a_coding_offer() {
+    native_non_text_policy("/closed/json", true).await;
+}
+
+#[tokio::test]
+async fn native_api_png_without_a_coding_offer() {
+    native_non_text_policy("/closed/png", false).await;
+}
+
+#[tokio::test]
+async fn native_api_png_with_a_coding_offer() {
+    native_non_text_policy("/closed/png", true).await;
 }
 
 /// The private native optimization is invisible to a public router and to an outer Tower

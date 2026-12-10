@@ -2741,8 +2741,10 @@ rules something out.
     instead defers the final lines, including `Cache-Control` and the compression stage's `Vary`,
     for plain buffered text with just the standard text `Content-Type` and no response extensions.
     It does so only without a negotiated coding or below the compression threshold. Both paths
-    bind the policy in the original body box. Public routers, outer layers, access logging and
-    `corten dev` keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer.
+    bind a policy index in the original body box. The native connection borrows the compiled
+    lines from its own router's immutable table, without changing a shared reference count for
+    the answer. Public routers, outer layers, access logging and `corten dev` keep the ordinary
+    path; HTTP/1.0 and HTTP/1.1 requests can both defer.
     The eligibility gate is the code, a closed list kept by hand, and the exact rule is read there:
     `App::build_router` (the native server, without layers, access logging or `corten dev`), `staged`
     and `Wire::of` (a scope fixed for the route, not found by the request's path, whose lines compile),
@@ -3346,10 +3348,12 @@ rules something out.
     test profile);
     measured (deferring the native API policy at `c9f167d73f`
     against `a756eddc09`: on the request-cost probe, the median of three instruction counts
-    fell from 16,142 to 14,530 on `get-own` and from 18,206 to 16,590 on `post-own`. Each
-    gained one allocation: a buffered answer carries the policy beside its bytes. On the
-    HttpArena fixture's kept GET connection this cost 56 more requested bytes per answer;
-    the kit's idle live bytes did not rise);
+    fell from 16,142 to 14,530 on `get-own` and from 18,206 to 16,590 on `post-own`. That
+    implementation reboxed each deferred answer, adding one allocation and, on the HttpArena
+    fixture's kept GET connection, 56 requested bytes per answer; the kit's idle live bytes
+    did not rise. The text policy change removes the reboxing and the policy's shared reference
+    count operations. Every nonempty plain outgoing whole body, pages included, now holds one
+    more word for the index: 32 to 40 bytes on x86-64, with the `Body` handle still two words);
     measured (buffered compression reusing scope defaults, `bench/request-cost`,
     `65cfed591f` against `d000391f0d`, callgrind, median of three counts. Staged `get` went from
     15,942 to 15,609 instructions a request, 333 fewer; `post`, `post-absolute` and `json` also
@@ -3426,12 +3430,18 @@ rules something out.
     it kept what its lines say, or to keep that where a request reads nothing else, which
     `a_scope_s_layout` fails on. Revisit deferring a private API answer's lines if the ordinary
     router and native writer disagree on their order or bytes, a later stage needs to read a
-    deferred field, or the saved work no longer justifies the extra allocation.
+    deferred field not accounted for at compilation, or the saved work no longer justifies the
+    larger box on whole answers. Revisit the text shortcut if `compress::finish` would do more
+    than add `Vary` to an answer the shortcut takes. `Wire::of` compiles that decision from the
+    exact text type and the scope's `Cache-Control`, which compression would otherwise read.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-09, deferred policy at `c9f167d73f` against the ordered scope lines
-    at `a756eddc09` (the request-cost probe, HttpArena request shapes and wire comparison);
+    Last checked: 2026-12-10, the indexed text and ordinary policies against the eager native
+    writer, including JSON and PNG with and without a coding offer, and the original whole-body
+    box layout ([#3067 Finish ordinary API text from its compiled scope policy](https://github.com/corten-run/corten/pull/3067));
+    2026-12-09, deferred policy at `c9f167d73f` against the ordered scope lines at `a756eddc09`
+    (the request-cost probe, HttpArena request shapes and wire comparison);
     2026-12-09, buffered compression using scope defaults: the Request Cost counts
     at `65cfed591f` against `d000391f0d`, and the test that compares the scope's proof with the
     final header checks, including both orders of repeated `Cache-Control` lines;

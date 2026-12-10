@@ -2790,8 +2790,15 @@ impl OwnConnection {
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };
             let switched = 'own: {
-                let mut conn =
-                    std::pin::pin!(crate::h1::serve(io, data.service(connection), http, send_timeout, tunnels, &ending));
+                let mut conn = std::pin::pin!(crate::h1::serve_with_policies(
+                    io,
+                    data.service(connection),
+                    http,
+                    send_timeout,
+                    tunnels,
+                    &ending,
+                    D::wire_policy,
+                ));
                 let closing = match until_stopped(conn.as_mut(), &mut stop).await {
                     Ok(handed) => break 'own handed,
                     Err(closing) => closing,
@@ -2876,6 +2883,7 @@ pub(crate) trait ConnectionData: Clone + Send + Sync + 'static {
         + 'static;
 
     fn service(self, connection: Connection) -> Self::Service;
+    fn wire_policy(service: &Self::Service, index: crate::security::PolicyIndex) -> &crate::security::PolicyLines;
     #[cfg(test)]
     fn reference_answer(service: Self::Service, req: hyper::Request<hyper::body::Incoming>, tunnels: bool)
         -> oracle::HyperAnswer;
@@ -2886,6 +2894,10 @@ impl ConnectionData for () {
 
     fn service(self, connection: Connection) -> Connection {
         connection
+    }
+
+    fn wire_policy(service: &Connection, index: crate::security::PolicyIndex) -> &crate::security::PolicyLines {
+        service.router.wire_policy(index)
     }
 
     #[cfg(test)]
@@ -2903,6 +2915,10 @@ impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<
 
     fn service(self, connection: Connection) -> Informed<T> {
         Informed { connection, info: self }
+    }
+
+    fn wire_policy(service: &Informed<T>, index: crate::security::PolicyIndex) -> &crate::security::PolicyLines {
+        service.connection.router.wire_policy(index)
     }
 
     #[cfg(test)]
@@ -3265,10 +3281,11 @@ impl<S: Steps> crate::router::Stages for At<S> {
 /// route whose requests may be in another scope, with the one the request's path is in.
 fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direct: bool) -> Router {
     let layer = Arc::new(layer);
-    let at = |scope: Option<&Arc<Scope>>| -> Arc<dyn crate::router::Stages> {
+    let mut policies = crate::security::WirePolicies::default();
+    let mut at = |scope: Option<&Arc<Scope>>| -> Arc<dyn crate::router::Stages> {
         let wire = scope
             .filter(|s| direct && s.mount.as_ref().is_some_and(|m| m.origins().is_empty()))
-            .and_then(|s| crate::security::Wire::of(&s.lines));
+            .and_then(|s| crate::security::Wire::of(&s.lines, &mut policies));
         Arc::new(At { layer: layer.clone(), scope: scope.cloned(), wire })
     };
     // One for each scope, which all its routes share.
@@ -3280,7 +3297,7 @@ fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direc
         .collect();
     // The tunnel endpoint has no path. Fix its scope at registration, not for every empty path.
     let connect = connect.map(|route| (route, at(Some(&scopes.app))));
-    Router::new(table, connect, Some(at(None)), |path| {
+    Router::new(table, connect, Some(at(None)), policies, |path| {
         let scope = scopes.of_route(path)?;
         let (_, stages) = each.iter().find(|(each, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
         Some(stages.clone())

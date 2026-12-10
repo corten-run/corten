@@ -203,7 +203,7 @@ async fn the_native_writer_rejects_a_missing_deferred_policy() {
         let inner = Box::pin(async {
             let applied = Applied::new(Policy::new(), "", &[]);
             let lines = Lines::from(&applied.lines(&applied.csp, false));
-            let wire = Wire::of(&lines).unwrap();
+            let wire = Wire::of(&lines, &mut Default::default()).unwrap();
             let mut res = "original".into_response();
             assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, Some(&wire)));
             assert!(res.body().policy().is_some());

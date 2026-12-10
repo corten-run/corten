@@ -1328,9 +1328,10 @@ never touch the session store.
 
 On the native server, a buffered plain-text `200` from a private API can send its scope's
 security, `Cache-Control` and `Vary` lines directly. This applies when compression is enabled but
-no encoding is negotiated or the body is below the compression threshold. The handler and its
-deadline are unchanged. Responses with their own policy headers, CORS scopes and public routers
-keep the ordinary path ([design Choice 28](../design.md#choice-fixed-stages)).
+no encoding is negotiated or the body is below the compression threshold. Without the `compress`
+feature, an offered coding still leaves the policy on the ordinary eager path. The handler and
+its deadline are unchanged. Responses with their own policy headers, CORS scopes and public
+routers keep the ordinary path ([design Choice 28](../design.md#choice-fixed-stages)).
 
 Measured with callgrind (instructions per request, release build, in-process `oneshot`; `bare
 axum` is the same handler with no layers). "Three layers" and "one middleware" are one run each;

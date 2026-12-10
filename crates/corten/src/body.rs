@@ -11,7 +11,7 @@ use bytes::Bytes;
 use futures_util::{Stream, TryStream};
 use http_body::{Frame, SizeHint};
 
-use crate::assets::PendingMatch;
+use crate::{assets::PendingMatch, security::PolicyIndex};
 
 /// Why a body could not be read or sent: the connection broke, or the stream it came from failed.
 pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -42,11 +42,11 @@ trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
     }
 
     /// Only a plain outgoing whole body has a slot for its head's policy.
-    fn policy_slot(self: Pin<&mut Self>) -> Option<&mut Option<crate::security::DeferredPolicy>> {
+    fn policy_slot(self: Pin<&mut Self>) -> Option<&mut Option<PolicyIndex>> {
         None
     }
 
-    fn policy(&self) -> Option<&crate::security::DeferredPolicy> {
+    fn policy(&self) -> Option<PolicyIndex> {
         None
     }
 }
@@ -75,18 +75,14 @@ impl<const RECEIVED: bool, M: Unpin> http_body::Body for Whole<RECEIVED, M> {
     }
 }
 
-impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
+impl Piece for Whole<true> {
     fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
-        (!RECEIVED || include_received).then_some(&mut self.get_mut().0)
-    }
-
-    fn held(&self) -> Option<&Bytes> {
-        (!RECEIVED).then_some(&self.0)
+        include_received.then_some(&mut self.get_mut().0)
     }
 }
 
-impl Piece for Whole<false, Option<crate::security::DeferredPolicy>> {
-    fn policy_slot(self: Pin<&mut Self>) -> Option<&mut Option<crate::security::DeferredPolicy>> {
+impl Piece for Whole<false, Option<PolicyIndex>> {
+    fn policy_slot(self: Pin<&mut Self>) -> Option<&mut Option<PolicyIndex>> {
         let slot = &mut self.get_mut().1;
         slot.is_none().then_some(slot)
     }
@@ -99,8 +95,8 @@ impl Piece for Whole<false, Option<crate::security::DeferredPolicy>> {
         Some(&self.0)
     }
 
-    fn policy(&self) -> Option<&crate::security::DeferredPolicy> {
-        self.1.as_ref()
+    fn policy(&self) -> Option<PolicyIndex> {
+        self.1
     }
 }
 
@@ -159,13 +155,13 @@ impl Body {
 
     /// Bind the policy without reboxing. Streams, incoming frames, assets and empty bodies
     /// cannot hold it.
-    pub(crate) fn defer_policy(&mut self, policy: &crate::security::DeferredPolicy) -> bool {
+    pub(crate) fn defer_policy(&mut self, policy: PolicyIndex) -> bool {
         let Some(slot) = self.0.as_mut().and_then(|body| body.as_mut().policy_slot()) else { return false };
-        *slot = Some(policy.clone());
+        *slot = Some(policy);
         true
     }
 
-    pub(crate) fn policy(&self) -> Option<&crate::security::DeferredPolicy> {
+    pub(crate) fn policy(&self) -> Option<PolicyIndex> {
         self.0.as_ref().and_then(|body| body.policy())
     }
 
@@ -282,7 +278,7 @@ macro_rules! whole {
         impl From<$ty> for Body {
             fn from(bytes: $ty) -> Self {
                 let bytes = Bytes::from(bytes);
-                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false, _>(bytes, None::<crate::security::DeferredPolicy>)))) }
+                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false, _>(bytes, None::<PolicyIndex>)))) }
             }
         }
     )*};
