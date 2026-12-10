@@ -1,4 +1,5 @@
-import { base, check, engine } from "./helpers.mjs";
+import { base, check, engine, ReportedSmokeFailure } from "./helpers.mjs";
+import { watchStepScripts } from "./step-scripts.mjs";
 
 /** @param {import("playwright").Browser} browser */
 export async function numberPrefills(browser) {
@@ -42,8 +43,12 @@ async function endTwice(input, last, events = "input,change") {
   try {
     await input.press("End");
     await input.press("End");
+    const value = await input.inputValue();
+    const fired = (await counts.jsonValue()).join(",");
+    const ok = value === last && fired === events;
     check("End leaves " + last + (events ? " and fires input/change only once" : " without firing input/change"),
-      await input.inputValue() === last && (await counts.jsonValue()).join(",") === events);
+      ok, ok ? "" : JSON.stringify({ value, events: fired }));
+    return ok;
   } finally { await counts.dispose(); }
 }
 
@@ -52,6 +57,7 @@ export async function integerSteps(browser) {
   const last = "18014398509481993";
   for (const script of [true, false]) {
     const page = await browser.newPage({ javaScriptEnabled: script });
+    const scriptReport = script ? watchStepScripts(page, base) : undefined;
     try {
       await page.goto(base + "/integer-steps");
       const copies = page.getByLabel("Copies", { exact: true });
@@ -68,7 +74,13 @@ export async function integerSteps(browser) {
       check("the decimal input retains its unaligned native maximum", await volume.getAttribute("max") === "0.9");
       check("the near-step cap remains the original native maximum", await near.getAttribute("max") === "0.3000000001");
       if (script) {
-        await endTwice(volume, "0.75");
+        if (!(await endTwice(volume, "0.75"))) {
+          const state = await volume.evaluate(i => ({
+            readyState: document.readyState,
+            buttonsDisabled: Array.from(i.parentElement?.querySelectorAll("button") ?? [], button => button.disabled),
+          }));
+          throw new ReportedSmokeFailure("Gallery integer steps: first End failed " + JSON.stringify({ ...state, ...scriptReport?.() }));
+        }
         await near.evaluate(i => { i.value = "3e-1"; });
         await endTwice(near, "3e-1", "");
         await near.fill("0.1");

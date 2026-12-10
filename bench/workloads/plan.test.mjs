@@ -114,17 +114,21 @@ test("each group supported by the fleet points to it without promising availabil
   }
 });
 
-test("planning lists the paired reload probe separately from official inventory and coverage", () => {
+test("planning lists standalone reload and repeat-mount probes separately from group evidence", () => {
   for (const name of groupNames) {
     const p = JSON.parse(JSON.stringify(plan(name)));
     assert.deepEqual(p.standaloneDiagnostics, [
       { id: "paired-save-to-reload", entry: "bench/fullstack/paired-reload.mjs", apps: ["corten", "nextjs"] },
+      { id: "client-heavy-repeat-mount", entry: "bench/client-heavy/retention.mjs", apps: ["corten", "react", "vue", "solid", "svelte", "remix"] },
     ]);
+    for (const { entry } of p.standaloneDiagnostics) {
+      assert.ok(readFileSync(new URL(`../../${entry}`, import.meta.url), "utf8").length > 0, entry);
+    }
     assert.match(p.retainedFamiliesNote, /retainedFamilies and deploymentIntent\.retainedFamilies preserve historical wording/);
     assert.match(p.retainedFamiliesNote, /No grouped save-to-reload harness is implemented/);
     assert.match(p.retainedFamiliesNote, /Standalone diagnostics do not supply group evidence/);
     assert.deepEqual(p.retainedFamilies, p.deploymentIntent.retainedFamilies);
     assert.equal(p.retainedFamilies.find(({ id }) => id === "save-to-reload").status, "not-implemented");
-    assert.ok(!p.retainedFamilies.some(({ id }) => id === "paired-save-to-reload"));
+    assert.ok(!p.retainedFamilies.some(({ id }) => p.standaloneDiagnostics.some((diagnostic) => diagnostic.id === id)));
   }
 });

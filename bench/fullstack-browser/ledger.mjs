@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { classifyNoJSRequests, defaultIconForDocument, nativeNetworkEvent, nativeNetworkRequests } from "./lifecycle.mjs";
+import { classifyNoJSRequests, defaultIconForDocument, nativeNetworkEvent, nativeNetworkRequests, nativeRequestClock } from "./lifecycle.mjs";
 import { astroClientRouterPath, astroClientRouterSha256, svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
 import { encodedSha256 } from "./json-records.mjs";
+import { settings } from "./contract.mjs";
 
 const hash = /^[a-f0-9]{64}$/;
 const text = (v) => typeof v === "string" && v.length > 0;
@@ -45,25 +46,6 @@ function sameDocumentQuery(action) {
   return null;
 }
 
-function nativeRequestClock(events) {
-  // nativeNetworkRequests has already verified the two clock brackets.
-  // An event delivered after the click can still have happened before it.
-  const clocks = events.filter((r) => r.event === "native-clock-sample" && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
-  const earliest = Math.max(...clocks.map((r) => r.startedAt - r.at * 1000));
-  const latest = Math.min(...clocks.map((r) => r.receivedAt - r.at * 1000));
-  if (clocks.length !== 2 || !(earliest <= latest)) return null;
-  const earliestHost = (row) => earliest + row.at * 1000;
-  const latestHost = (row) => Math.min(row.receivedAt, latest + row.at * 1000);
-  const observedAfterNativeStart = (row) => finite(row.at) && earliestHost(row) <= row.receivedAt;
-  const dispatchedAfter = (row, actionAt) => observedAfterNativeStart(row) && earliestHost(row) > actionAt;
-  // The response clock was matched to its independent network-stack receipt.
-  const startedAfter = ({ dispatch, response }, actionAt) => {
-    const at = response?.timing?.requestTime;
-    return finite(at) && earliestHost({ at }) > actionAt && dispatchedAfter(dispatch, actionAt);
-  };
-  return { dispatchedAfter, startedAfter, latestHost, observedAfterNativeStart };
-}
-
 // This exact compiled Home route module is the only additional request proved
 // by the production control, not a general allowance for SvelteKit scripts.
 function svelteKitHomeNetwork(c, before, history, data, requests, clock, events) {
@@ -85,12 +67,80 @@ function svelteKitHomeNetwork(c, before, history, data, requests, clock, events)
   });
 }
 
-function bindSameDocumentReads(evidence, network) {
+function bindLivewireHome(evidence, network, route, maxCleanupMs) {
+  const { nativeCleanup: c, platformLifecycle: j, requestLedger: ledger, steps } = evidence;
+  const { before, doc, document, request } = route;
+  const last = steps?.at(-1), checkpoint = c?.livewireHomeResources;
+  const clock = nativeRequestClock(j.events), click = c?.navigation?.at;
+  const matches = (r) => isDeepStrictEqual(semanticRequestKey(r), request.phaseKey);
+  const assigned = c?.requests?.[0], final = ledger.filter(matches);
+  const ordered = (...times) => times.every((at, i) => finite(at) && (!i || times[i - 1] <= at));
+  const scope = (sample, doc) => sample?.realm === doc.realm && sample.scope === doc.scope && sample.scriptExecutionEnabled === true;
+  const origin = document.body && { requestId: document.body.originId, sha256: document.body.bodySha256 };
+  need(c?.navigation?.via === "native-header-link" && c.navigation.path === "/" && doc === j.documents.at(-1)
+    && origin && isDeepStrictEqual(last?.dom?.originatingResponse, origin) && last.dom.observer === before.observer
+    && last.action?.path === before.path && scope(last.resources, before) && scope(c.before, before)
+    && c.before.document?.path === before.path && scope(c.after, doc) && c.after.document?.path === "/"
+    && scope(checkpoint, doc) && checkpoint.observer === doc.observer && checkpoint.document?.path === "/"
+    && ordered(last.resources.at, before.observedAt, before.identityObservation.finishedAt, c.before.at, click,
+      request.dispatch.receivedAt, request.terminal.receivedAt, c.after.at, checkpoint.at,
+      doc.observedAt, doc.identityObservation.finishedAt, j.boundaries.terminalStartedAt)
+    && ordered(request.terminal.receivedAt, request.body?.receivedAt, doc.observedAt)
+    && checkpoint.at - click <= maxCleanupMs && clock?.startedAfter(request, click)
+    && clock.observedAfterNativeStart(request.terminal),
+  "Livewire Home response does not bind to the header link and retained document checkpoint");
+  need(Array.isArray(c.requests) && c.requests.length === 1 && final.length === 1 && assigned?.transport === "fetch"
+    && typeof assigned.type === "string" && /^text\/html(?:\s*;|$)/i.test(assigned.type)
+    && isDeepStrictEqual(assigned.query, {}) && isDeepStrictEqual(assigned, final[0])
+    && !steps.some((s) => s.requests?.some(({ id }) => id === assigned.id))
+    && !c.probe?.requests?.some(({ id }) => id === assigned.id),
+  "Livewire Home does not bind to one cleanup HTML Fetch");
+  need(network.requests.every((r) => r === request || r.dispatch.receivedAt < c.before.at
+    && (r.body?.receivedAt ?? r.terminal.receivedAt) < c.before.at
+    && clock.observedAfterNativeStart(r.terminal) && clock.latestHost(r.terminal) < c.before.at)
+    && network.browserAttempts.filter(({ retainedHome }) => retainedHome === doc).length <= 1,
+  "Livewire Home retains an unassigned native request or duplicate default icon");
+
+  // The earlier parser read cannot establish where the page is at the seal.
+  const { target, boundaries: b } = j, { documentSha256, uniqueId, finishedAt } = doc.identityObservation;
+  const [inventory, ...duplicates] = j.events.filter((r) => r.event === "Target.getTargets" && r.phase === "terminal");
+  const pages = inventory?.targets?.filter((r) => r.target === doc.frame) ?? [];
+  const contexts = inventory?.observedContexts?.filter((r) => r.frame === doc.frame && r.default === true) ?? [];
+  const binding = j.realms.find((r) => r.realm === doc.realm);
+  need(inventory && !duplicates.length && ordered(finishedAt, b.terminalStartedAt, inventory.startedAt, inventory.receivedAt, b.endedAt)
+    && doc.frame === target.target && text(target.context) && pages.length === 1
+    && pages[0].context === target.context && pages[0].type === "page"
+    && pages[0].scheme === "http:" && pages[0].path === "/" && pages[0].urlSha256 === documentSha256
+    && contexts.length === 1 && contexts[0].uniqueId === uniqueId && contexts[0].context === binding?.context
+    && !j.events.some((r) => r.receivedAt >= c.after.at && (
+      r.event === "Target.targetInfoChanged" && r.target === doc.frame && r.urlSha256 !== documentSha256
+      || r.event === "Page.navigatedWithinDocument" && r.frame === doc.frame && (r.loader !== doc.loader || r.urlSha256 !== documentSha256)
+      || r.event === "Target.targetDestroyed" && r.target === doc.frame
+      || ["Page.frameNavigated", "Page.frameDetached"].includes(r.event) && r.frame === doc.frame
+      || r.event === "Runtime.executionContextsCleared"
+      || r.event === "Runtime.executionContextDestroyed" && (r.context === binding.context || r.uniqueId === uniqueId)
+      || r.event === "Runtime.executionContextCreated" && (r.context === binding.context || r.default === true && r.frame === doc.frame))),
+  "Exact Livewire Home did not remain the live document through the seal");
+}
+
+function bindSameDocumentReads(evidence, network, maxCleanupMs) {
   const svelteKit = evidence.architecture === "sveltekit" && evidence.environment?.js === true;
   const j = evidence.platformLifecycle;
   const hotwire = evidence.architecture === "hotwire" && evidence.environment?.js === true;
   need(!hotwire || j.contextConfiguration?.hotwireHome === true, "Hotwire JS context lacks Home observation");
+  const livewire = evidence.architecture === "livewire" && evidence.environment?.js === true;
+  need(!livewire || j.contextConfiguration?.livewireHome === true, "Livewire JS context lacks Home observation");
   const cleanup = evidence.nativeCleanup;
+  if (j.contextConfiguration?.livewireHome === true) {
+    need(livewire && j.contextConfiguration.javaScriptEnabled === true, "Livewire Home requires a Livewire JS context");
+    if (cleanup?.livewireHomeResources !== undefined || cleanup?.before?.realm && cleanup.before.realm === cleanup.after?.realm) {
+      const [route] = network.routeReads;
+      need(network.routeReads.length === 1 && route.livewireHome === true, "Livewire cleanup lacks exactly one observed Home route");
+      bindLivewireHome(evidence, network, route, maxCleanupMs);
+      return;
+    }
+  }
+  need(cleanup?.livewireHomeResources === undefined, "Livewire Home checkpoint has no matching JS context");
   if (svelteKit && cleanup?.navigation?.path === "/" && text(cleanup.before?.realm)
     && cleanup.before.realm === cleanup.after?.realm) {
     need(network.routeReads.filter(({ doc, svelteKitHistory }) => doc.path === "/" && svelteKitHistory).length === 1,
@@ -182,6 +232,7 @@ function bindSameDocumentReads(evidence, network) {
         && last.resources?.scope === before.scope && c.before?.scope === before.scope && c.before.realm === before.realm
         && c.after?.scope === doc.scope && c.after.realm === doc.realm && c.after.document?.path === "/"
         && before.scope !== doc.scope && terminal?.scope === doc.scope && terminal.realm === doc.realm && terminal.observer === doc.observer
+        && terminal.document?.path === "/"
         && ordered(before.identityObservation.finishedAt, c.before.at, c.navigation.at, request.dispatch.receivedAt,
           request.terminal.receivedAt, svelteKitHistory.receivedAt, c.after.at, terminal.at, doc.observedAt)
         && rows.length === 1 && final && !used.has(assigned.id) && data(final) && isDeepStrictEqual(final, assigned)
@@ -331,8 +382,34 @@ function leptosHomeReplacement(journal, requests, { before, after, navigation })
     && commits.findLast((e) => e.receivedAt <= after.at) === to);
 }
 
+function landingIconSettlement(evidence, attempts, maxCleanupMs) {
+  const c = evidence.nativeCleanup, j = evidence.platformLifecycle;
+  const start = c?.navigation?.at, settled = c?.landingSettledAt;
+  const end = Math.min(j?.boundaries?.terminalStartedAt, start + maxCleanupMs);
+  if (c?.outcome !== "unsupported" || c.navigation?.via !== "native-header-link" || c.navigation.path !== "/"
+    || !text(c.before?.realm) || !text(c.after?.realm) || !text(c.after.scope) || c.before.realm === c.after.realm
+    || !finite(start) || !finite(settled) || !(start <= settled && settled < end)
+    || !text(c.landingResources?.observer)) return;
+  const docs = j.documents.filter((d) => d.observer === c.landingResources.observer && d.realm === c.after.realm
+    && d.scope === c.after.scope && d.path === c.navigation.path);
+  if (docs.length !== 1) return;
+  const clock = nativeRequestClock(j.events);
+  const matches = attempts.filter(({ dispatch, terminal, retainedHome }) => !retainedHome && settled < terminal.receivedAt && terminal.receivedAt <= end
+    && clock?.dispatchedAfter(dispatch, start) && defaultIconForDocument(dispatch, docs[0]));
+  if (matches.length !== 1) return;
+  const [{ dispatch, terminal }] = matches;
+  return { request: dispatch.request, dispatchReceivedAt: dispatch.receivedAt, terminalReceivedAt: terminal.receivedAt };
+}
+
+export function capturedLandingIconSettlement(evidence, maxCleanupMs) {
+  const j = evidence.platformLifecycle, settled = evidence.nativeCleanup?.landingSettledAt;
+  if (!finite(settled) || !j?.events.some((r) => r.event === "Network.loadingFailed" && r.canceled === true
+    && r.receivedAt > settled && r.receivedAt <= j.boundaries.terminalStartedAt)) return;
+  return landingIconSettlement(evidence, nativeNetworkRequests(j).browserAttempts, maxCleanupMs);
+}
+
 // This is multiset conservation, not a guessed bijection between protocol IDs.
-export function reconcileNativeNetwork(evidence, documentNavigation = evidence.documentNavigationProof !== undefined) {
+export function reconcileNativeNetwork(evidence, documentNavigation = evidence.documentNavigationProof !== undefined, maxCleanupMs = settings.maxCleanupMs) {
   const result = { outcome: "unknown", reasons: [], namespace: null, requests: [] };
   try {
     const j = evidence.platformLifecycle, events = j?.events;
@@ -354,11 +431,15 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       .map((r) => r.dispatch.request));
     const network = nativeNetworkRequests(j, disabled); need(!network.reasons.length, network.reasons.join("; "));
     const c = evidence.nativeCleanup, lastAction = evidence.steps?.at(-1), last = lastAction?.resources, before = c?.before, target = c?.after;
-    if (network.browserAttempts.length) {
+    const lateIcon = c?.landingIconSettlement;
+    if (lateIcon !== undefined) need(isDeepStrictEqual(lateIcon, landingIconSettlement(evidence, network.browserAttempts, maxCleanupMs)),
+      "Native landing icon settlement does not match the bounded cancellation");
+    const livewireHome = network.routeReads.find((route) => route.livewireHome);
+    if (network.browserAttempts.length || livewireHome) {
       // The closure journal can contradict a sealed icon, but cannot supply
       // dispatch, cancellation, or document observations to its proof.
       const closedJournal = evidence.harnessClosedLifecycle, closed = closedJournal?.events;
-      if (evidence.cleanup || closedJournal?.observationFailures?.length) {
+      if (evidence.cleanup || closedJournal?.observationFailures?.length || livewireHome) {
         const { closeStartedAt, closeCompletedAt, contextClosed } = evidence.cleanup ?? {};
         need(contextClosed === true && finite(closeStartedAt) && finite(closeCompletedAt)
           && j.boundaries.endedAt <= closeStartedAt && closeStartedAt <= closeCompletedAt
@@ -369,24 +450,43 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
             && finite(r.at) && closeStartedAt <= r.at && r.at <= closeCompletedAt),
         "Native icon observer coverage ended before verified context close");
       }
+      if (livewireHome) need(events.every((row, i) => isDeepStrictEqual(row, closed[i])),
+        "Post-seal journal differs from the sealed Livewire Home observations");
       if (closed !== undefined) {
         need(Array.isArray(closed) && closed.length <= 100000, "Invalid post-seal lifecycle journal");
         const icons = new Set(network.browserAttempts.map(({ dispatch }) => dispatch.request));
         for (let i = events.length; i < closed.length; i++) {
           const r = closed[i];
-          need(!(nativeNetworkEvent(r) && icons.has(r.request)),
-          "Post-seal network receipt contradicts a pre-wire icon attempt");
+          if (!nativeNetworkEvent(r)) continue;
+          need(!icons.has(r.request), "Post-seal network receipt contradicts a pre-wire icon attempt");
+          need(!livewireHome || r.request !== livewireHome.request.dispatch.request,
+            "Post-seal network receipt contradicts the sealed Livewire Home Fetch");
+          need(!livewireHome, "Unassigned native network receipt after the Livewire Home seal");
         }
       }
+      if (livewireHome) same(evidence.harnessClosedRequestLedger, evidence.requestLedger,
+        "Browser request ledger changed after the Livewire Home seal");
       const phases = (evidence.steps ?? []).map((step) => ({
         start: step.dispatchStartedAt, end: step.resources?.at, sample: step.resources, observer: step.dom?.observer, path: step.dom?.url?.path,
       }));
-      if (finite(c?.landingSettledAt)) phases.push({
-        start: c.navigation?.at, end: c.landingSettledAt, sample: c.after, observer: c.landingResources?.observer, path: c.navigation?.path,
-      });
       const iconClock = network.browserAttempts.length ? nativeRequestClock(events) : null;
-      for (const { dispatch, terminal } of network.browserAttempts) {
-        const matches = phases.filter(({ start, end }) => finite(start) && finite(end) && iconClock?.dispatchedAfter(dispatch, start)
+      for (const { dispatch, terminal, retainedHome } of network.browserAttempts) {
+        // The existing same-document cleanup proof below checks both
+        // checkpoints and the history binding. There is no late cutoff here.
+        const route = retainedHome && network.routeReads.find(({ doc }) => doc === retainedHome);
+        const retainedSample = route?.livewireHome ? c?.livewireHomeResources : route?.hotwireHistory ? c?.hotwireHomeResources
+          : route?.svelteKitHistory ? c?.svelteKitTerminalResources : target;
+        const retainedWindow = retainedHome && {
+          start: c?.navigation?.at, end: retainedSample?.at, sample: retainedSample, observer: retainedHome.observer, path: c?.navigation?.path,
+        };
+        // Only this exact cancellation can use the later native cutoff. The
+        // action and ordinary Playwright landing windows do not move.
+        const landingEnd = lateIcon?.request === dispatch.request ? lateIcon.terminalReceivedAt : c?.landingSettledAt;
+        const landing = retainedWindow ?? (finite(landingEnd) ? {
+          start: c.navigation?.at, end: landingEnd, sample: c.after, observer: c.landingResources?.observer, path: c.navigation?.path,
+        } : null);
+        const windows = landing ? [...phases, landing] : phases;
+        const matches = windows.filter(({ start, end }) => finite(start) && finite(end) && iconClock?.dispatchedAfter(dispatch, start)
           && terminal.receivedAt <= end && end <= j.boundaries.terminalStartedAt);
         const { sample, observer, path } = matches[0] ?? {};
         // Home can begin before the old document leaves. The time window
@@ -395,9 +495,10 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
           ? j.documents.filter((d) => d.observer === observer && d.realm === sample.realm && d.scope === sample.scope && d.path === path) : [];
         const [doc] = documents;
         need(matches.length === 1 && documents.length === 1 && defaultIconForDocument(dispatch, doc)
+          && (retainedHome ? matches[0] === retainedWindow && doc === retainedHome
+            && retainedWindow.end <= retainedWindow.start + maxCleanupMs : !finite(landingEnd) || terminal.receivedAt <= landingEnd)
           && finite(sample.at) && sample.at <= doc.observedAt && doc.identityObservation.finishedAt <= j.boundaries.terminalStartedAt
-          && j.realms.some((r) => r.realm === doc.realm && r.frame === doc.frame && r.loader === doc.loader && r.uniqueId === doc.identityObservation.uniqueId)
-          && (!finite(c?.landingSettledAt) || terminal.receivedAt <= c.landingSettledAt),
+          && j.realms.some((r) => r.realm === doc.realm && r.frame === doc.frame && r.loader === doc.loader && r.uniqueId === doc.identityObservation.uniqueId),
         "Native-only icon attempt lacks an in-window action or landing document assignment");
       }
     }
@@ -472,7 +573,7 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       // Optional dates can contradict a group; they never distinguish its IDs.
       if (dates.every(text) && browser.get(key).every(text)) same([...dates].sort(), [...browser.get(key)].sort(), "Native/semantic response date consistency differs");
     }
-    bindSameDocumentReads(evidence, network);
+    bindSameDocumentReads(evidence, network, maxCleanupMs);
     const parserOrigins = [...network.routeReads, ...network.historyHomes];
     if (parserOrigins.length) reconciledRoutes.set(result, {
       journal: j, journalSha256: encodedSha256(j),

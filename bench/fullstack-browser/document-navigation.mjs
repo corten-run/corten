@@ -30,7 +30,8 @@ export const oldHomeCancellation = "Chromium canceled the retired Corten documen
 export const accountsForActionResources = (proof, action) => proof?.initialDocumentResources?.includes(action)
   || proof?.cortenDocumentResources?.includes(action) || proof?.replacementDocumentResources?.includes(action)
   || proof?.astroDocumentResources?.includes(action) || proof?.nuxtDocumentResources?.includes(action);
-export const usesReplacementDocumentResources = (app) => app === "tanstack-start" || app === "react-router";
+export const usesReplacementDocumentResources = (app) => ["tanstack-start", "react-router", "next-pages"].includes(app);
+export const usesMarkedReplacementHome = (app) => ["nuxt", "nextjs", "next-pages"].includes(app) || usesReplacementDocumentResources(app);
 export function exactReplacementHome(journal, requests, retiring, path, at, landing) {
   if (journal.contextConfiguration?.replacementHome !== true || !retiring
     || !/^\/marketplace\/(en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.test(path)
@@ -51,9 +52,9 @@ export function exactReplacementHome(journal, requests, retiring, path, at, land
 // Only these two hydration call paths in reviewed emitted bodies are known.
 // CDP uses byte offsets for Wasm and zero-based line/column for JavaScript.
 const leptosBootstrap = {
-  glue: "fa8ee094351a26a476ee1fd20e3bb8d1d11f421a41472d57396204c3c99cdced",
-  wasm: "1f27b3a52dc241690fe4efe035756325ede6cac7f7e5f38abeca9cca118b2e22",
-  sites: [1497, 20476, 1475, 797731, 530332, 469205, 469554, 1071530, 1676],
+  glue: "6f5de0257901a4e571ebcb700ed2fde6cc302763a421b97bb31526446194766e",
+  wasm: "7e76ae8145e8e2e8a085b77ef3d1721ef76bbdc1b1a5272344d9cac9ebe1683c",
+  sites: [1497, 20694, 1475, 799028, 531543, 470406, 470755, 1071740, 1676],
 };
 export const unattributedCleanup = "Unattributed native resources prevent page-ownership qualification";
 
@@ -79,16 +80,16 @@ const one = (rows) => rows.length === 1 ? rows[0] : null;
 
 // The quiet resource checkpoint is separate from the sealed native inventory.
 // Bind the independently proved Home dispatch to the document still live there.
-function requireNuxtHomeAtSeal(j, binding, landing) {
+export function requireMarkedHomeAtSeal(j, binding, landing, architecture = "nuxt") {
   const { events, boundaries: b, target } = j;
   const inventory = one(events.filter((r) => r.event === "Target.getTargets" && r.phase === "terminal"));
   const { frame, loader, context, uniqueId } = binding;
-  const page = one(inventory.targets.filter((r) => r.target === frame));
-  const current = one(inventory.observedContexts.filter((r) => r.frame === frame && r.default === true));
+  const page = inventory && one(inventory.targets.filter((r) => r.target === frame));
+  const current = inventory && one(inventory.observedContexts.filter((r) => r.frame === frame && r.default === true));
   const commit = one(events.filter((r) => r.event === "Page.frameNavigated" && r.frame === frame && r.loader === loader));
   const created = one(events.filter((r) => r.event === "Runtime.executionContextCreated" && r.default === true
     && r.frame === frame && r.context === context && r.uniqueId === uniqueId));
-  need(j.contextConfiguration.nuxtDocumentResources === true
+  need((architecture === "nuxt" ? j.contextConfiguration.nuxtDocumentResources : j.contextConfiguration.nextDocumentResources) === true
     && frame === target.target && text(target.context) && page?.type === "page" && page.context === target.context
     && page.path === landing.path && page.scheme === "http:" && page.urlSha256 === landing.urlSha256
     && current?.context === context && current.uniqueId === uniqueId
@@ -100,7 +101,7 @@ function requireNuxtHomeAtSeal(j, binding, landing) {
       || r.event === "Runtime.executionContextCreated" && r !== created && (r.context === context || r.uniqueId === uniqueId || r.default && r.frame === frame)
       || r.event === "Target.targetDestroyed" && r.target === frame
       || ["Page.frameNavigated", "Page.frameDetached", "Page.navigatedWithinDocument"].includes(r.event) && r.frame === frame)),
-  "Nuxt marked Home did not remain the live document through the seal");
+  `${architecture === "nuxt" ? "Nuxt" : "Next"} marked Home did not remain the live document through the seal`);
 }
 
 function bodyMatches(events, ns, realm, commit, path, urlSha256, bodySha256, at, firstExecutionAt = at) {
@@ -286,6 +287,46 @@ export function replayAstroActionResources(j, rows, cleanup, actionTimeoutMs) {
   return actions;
 }
 
+function svelteKitNavigationTimerIndex(receipt) {
+  return Array.isArray(receipt?.registrations) ? receipt.registrations.findIndex((tuple) => Array.isArray(tuple)
+    && sites.get(`${tuple[0]}:${tuple[3]}:${tuple[4]}:${tuple[5]}:${tuple[7]}`) === "navigation") : -1;
+}
+
+const svelteKitSampleState = ({ observer, at, ...state }) => state;
+const svelteKitReceiptState = ({ observer, observedAt, ...state }) => state;
+
+export function svelteKitTimerReleaseAt(row, observationMs) {
+  const { resourcesAtDOM: first, svelteKitRuntimeAtDOM: firstReceipt, dispatchStartedAt: start,
+    resources: before, svelteKitRuntimeResources: receipt } = row;
+  if (!first || !firstReceipt || !before || !receipt
+    || !Number.isFinite(observationMs) || observationMs <= 0 || svelteKitNavigationTimerIndex(receipt) < 0
+    || !ordered(start, start + row.timing?.settledObservedMs, first.at, firstReceipt.observedAt, before.at, receipt.observedAt)
+    || first.observer === before.observer
+    || !isDeepStrictEqual(svelteKitSampleState(first), svelteKitSampleState(before))
+    || !isDeepStrictEqual(svelteKitReceiptState(firstReceipt), svelteKitReceiptState(receipt))) return null;
+  return before.at + observationMs;
+}
+
+// Capture and replay both require the same checkpoint delta, not merely clean endpoints.
+export function svelteKitTimerReleased(j, row, reread, observationMs) {
+  const releaseAt = svelteKitTimerReleaseAt(row, observationMs);
+  const { sample: after, receipt: afterReceipt } = reread ?? {};
+  if (releaseAt === null || !after || !afterReceipt || !Object.hasOwn(reread, "sample")
+    || !Object.hasOwn(reread, "receipt") || Object.keys(reread).length !== 2 || !Array.isArray(j.events)) return false;
+  const { resourcesAtDOM: first, resources: before, svelteKitRuntimeResources: receipt } = row;
+  const timer = svelteKitNavigationTimerIndex(receipt), withoutTimer = (rows) => rows.filter((_, i) => i !== timer);
+  return after.observer !== first.observer && after.observer !== before.observer
+    && ordered(receipt.observedAt, after.at, afterReceipt.observedAt)
+    && after.at >= releaseAt && Array.isArray(before.unattributedDetails) && before.unattributed
+    && !j.events.some((e) => e?.event === "Page.navigatedWithinDocument" && e.frame === receipt.frame
+      && first.at <= e.receivedAt && e.receivedAt <= afterReceipt.observedAt)
+    && isDeepStrictEqual(svelteKitSampleState(after), { ...svelteKitSampleState(before),
+      unattributed: { ...before.unattributed, timers: before.unattributed.timers - 1 },
+      unattributedDetails: withoutTimer(before.unattributedDetails) })
+    && isDeepStrictEqual(svelteKitReceiptState(afterReceipt), { ...svelteKitReceiptState(receipt),
+      registrations: withoutTimer(receipt.registrations) });
+}
+
 export function replaySvelteKitDocumentSample(j, sample, receipt, { start, end, settled, throughSeal = false }) {
   const counts = sample?.unattributed, active = sample?.unattributedDetails;
   if (typeof settled !== "boolean" || !Array.isArray(active) || !Array.isArray(receipt?.registrations)
@@ -349,26 +390,32 @@ export function replaySvelteKitDocumentResources(e, profile, { actionTimeoutMs, 
   }
   if (j?.contextConfiguration?.svelteKitData !== true || j.observationFailures?.length !== 0
     || !Array.isArray(rows) || !rows.length || rows.length !== profile.steps.length) return refused;
+  let lastSettled;
   for (const [i, row] of rows.entries()) {
-    const first = row.resourcesAtDOM, last = row.resources, start = row.dispatchStartedAt;
+    const { resourcesAtDOM: first, resources: before, svelteKitRuntimeResources: receipt, dispatchStartedAt: start } = row;
     const end = Math.min(start + actionTimeoutMs, rows[i + 1]?.dispatchStartedAt ?? c?.before?.at);
+    const reread = row.svelteKitTimerReread, hasReread = Object.hasOwn(row, "svelteKitTimerReread");
+    if (hasReread && (!svelteKitTimerReleased(j, row, reread, observationMs) || reread.receipt.observedAt >= end)) return refused;
+    const last = hasReread ? reread.sample : before, lastReceipt = hasReread ? reread.receipt : receipt;
     if (!isDeepStrictEqual(row.action, profile.steps[i]) || !first || !last || !sameScope(first, last) || last.scope !== row.dom?.scope
-      || !checkpoint(first, row.svelteKitRuntimeAtDOM, row.action.path, start, last.at, false)
-      || !checkpoint(last, row.svelteKitRuntimeResources, row.action.path, first.at, end, true)) return refused;
+      || !checkpoint(first, row.svelteKitRuntimeAtDOM, row.action.path, start, before.at, false)
+      || hasReread && !checkpoint(before, receipt, row.action.path, first.at, last.at, false)
+      || !checkpoint(last, lastReceipt, row.action.path, hasReread ? before.at : first.at, end, true)) return refused;
+    lastSettled = last;
   }
   const actions = rows.map((row) => row.action.id), last = rows.at(-1), p = c?.probe, final = c?.svelteKitSettledResources;
   const cleanup = Boolean(p && c.dom && c.navigation?.via === "native-header-link" && c.navigation.path === "/"
-    && final && c.after && c.released && c.before && sameScope(c.before, last.resources)
+    && final && c.after && c.released && c.before && sameScope(c.before, lastSettled)
     && c.before.realm === c.after.realm && c.before.scope !== c.after.scope && sameScope(c.after, c.released) && sameScope(c.after, final)
     && c.retired?.probeAvailable === true && c.retired.scope === c.before.scope && c.retired.connected === false
     && p.kind === "retired-page-event" && p.scope === c.before.scope && c.dom.scope === c.before.scope
     && empty(c.retired.owned) && empty(p.owned) && empty(p.afterResources)
     && digest(p.beforeSha256) && p.beforeSha256 === p.immediateSha256 && p.beforeSha256 === p.afterSha256
     && Array.isArray(p.dispatched) && p.dispatched.length === 0 && p.requests?.length === 0 && p.errors?.length === 0
-    && ordered(last.resources.at, c.before.at, c.navigation.at, c.after.at, c.released.at, p.at, p.afterAt, b.terminalStartedAt, final.at, b.endedAt)
+    && ordered(lastSettled.at, c.before.at, c.navigation.at, c.after.at, c.released.at, p.at, p.afterAt, b.terminalStartedAt, final.at, b.endedAt)
     && p.afterAt - p.at >= observationMs && final.at - b.terminalStartedAt >= observationMs
     && c.released.at - c.navigation.at <= maxCleanupMs
-    && checkpoint(c.before, c.svelteKitRuntimeBefore, last.action.path, last.resources.at, c.navigation.at, true)
+    && checkpoint(c.before, c.svelteKitRuntimeBefore, last.action.path, lastSettled.at, c.navigation.at, true)
     && checkpoint(c.after, c.svelteKitRuntimeAfter, "/", c.navigation.at, c.released.at, false)
     && checkpoint(c.released, c.svelteKitRuntimeReleased, "/", c.after.at, p.at, false)
     && checkpoint(final, c.svelteKitRuntimeSettled, "/", b.terminalStartedAt + observationMs, b.endedAt, true, true)
@@ -745,7 +792,7 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
       && c.after.at - c.navigation.at <= maxCleanupMs && b.endedAt - b.terminalStartedAt >= observationMs
       && c.landingResources.at - c.navigation.at <= maxCleanupMs && c.terminalResources.document?.path === home, "Unbounded or wrong native cleanup destination/interval");
 
-    const network = reconcileNativeNetwork(e, true);
+    const network = reconcileNativeNetwork(e, true, maxCleanupMs);
     need(network.outcome === "reconciled", network.reasons.join("; "));
     const workers = replayWorkerAbsence(j), peer = replayPeerApplicability(j, workers);
     need(workers.status === "verified" && peer.status === "verified" && peer.applicability === "empty-set",
@@ -781,12 +828,12 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
         && docs.slice(0, -1).every((r) => r.terminal.event === "native-redirect"), "Expected one native document dispatch/redirect chain for this action");
       if (path === home) {
         need(docs.length === 1 && final.response?.status === 200, "Cleanup landing must be one successful HTML document");
-        if (nuxtLanding || usesReplacementDocumentResources(e.architecture))
+        if (usesMarkedReplacementHome(e.architecture))
           need(exactReplacementHome(j, network.requests, retiring, before.document.path, at, final.dispatch),
             "Exact Marketplace cleanup landing not observed");
         if (nuxtLanding) {
           need(!native.some(({ dispatch }) => dispatch.type === "Script"), "Nuxt cleanup Home dispatched a script");
-          requireNuxtHomeAtSeal(j, binding, final.dispatch);
+          requireMarkedHomeAtSeal(j, binding, final.dispatch);
         }
       }
       const proven = new Map();
@@ -851,7 +898,7 @@ function documentResources(rows, architecture = null, finalSample, observers = n
   if (finalSample) samples.push(finalSample);
   const exact = architecture !== null;
   const kinds = exact ? ["document", "window"] : ["document", "window", "navigation", "document-element", "connected-element"];
-  if (architecture === "react-router") kinds.push("connected-element");
+  if (architecture === "react-router" || architecture === "next-pages") kinds.push("connected-element");
   const positiveId = (n) => Number.isSafeInteger(n) && n > 0;
   const targets = new Map();
   let active, previousAt = first.dispatchStartedAt;
@@ -891,7 +938,7 @@ function documentResources(rows, architecture = null, finalSample, observers = n
   if (accepted.length) return accepted;
 }
 
-// These two adapters use independent Documents for item reads.
+// These adapters use independent Documents for item reads.
 // A segment is bounded by proved replacement (or native entry) and by exact
 // destruction, not by dropping a Marketplace scope or losing its references.
 export function replacementDocumentResources(rows, actions, cleanup, architecture) {
@@ -1038,12 +1085,12 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
   const unavailable = { outcome: "unknown", reason: null, actions: [], cleanup: false };
   try {
     const j = e.platformLifecycle, b = j?.boundaries, c = e.nativeCleanup, rows = e.steps;
-    const nuxtLanding = e.architecture === "nuxt", home = "/";
+    const nuxtLanding = e.architecture === "nuxt", nextLanding = e.architecture === "next-pages", home = "/";
     need(profile.js === true && j?.contextConfiguration?.javaScriptEnabled === true && rows?.length === profile.steps.length
       && rows.length > 0, "No complete JS journey with native context configuration");
     need(ordered(b.applicationStartedAt, b.terminalStartedAt, b.endedAt, e.requestLedgerEndedAt)
       && b.endedAt - b.terminalStartedAt >= observationMs, "JS replacement native observation is unbounded");
-    const network = lateHome?.network ?? reconcileNativeNetwork(e, false);
+    const network = lateHome?.network ?? reconcileNativeNetwork(e, false, maxCleanupMs);
     need(network.outcome === "reconciled", network.reasons.join("; "));
     const workers = lateHome?.workers ?? replayWorkerAbsence(j), peer = lateHome?.peer ?? replayPeerApplicability(j, workers, network);
     need(workers.status === "verified" && peer.status === "verified" && peer.applicability === "empty-set",
@@ -1068,7 +1115,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         && docs[0]?.dispatch.method === method && final.terminal.event === "Network.loadingFinished"
         && statuses.includes(final.response?.status) && docs.every((r) => r.dispatch.request === final.dispatch.request)
         && docs.slice(0, -1).every((r) => r.terminal.event === "native-redirect"), "JS replacement requires one observed document chain to the action destination");
-      if (landing && (nuxtLanding || usesReplacementDocumentResources(e.architecture)))
+      if (landing && usesMarkedReplacementHome(e.architecture))
         need(docs.length === 1 && exactReplacementHome(j, network.requests, proof.binding, before.document.path, at, final.dispatch),
           "Exact Marketplace cleanup landing not observed");
       let canceled;
@@ -1134,7 +1181,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         "Native request dispatched after JS cleanup landing settled");
       const cortenLanding = e.architecture === "corten" && Object.hasOwn(c, "cortenRuntimeLanding");
       const astroLanding = e.architecture === "astro";
-      const firstAfter = astroLanding || nuxtLanding || usesReplacementDocumentResources(e.architecture)
+      const firstAfter = astroLanding || usesMarkedReplacementHome(e.architecture)
         || observedLandingCancellation || lateHome ? c.after : null;
       if (firstAfter) {
         const otherCheckpoints = [e.resourceBaseline, ...rows.flatMap((row) => [row.dom, row.document, row.resourcesAtDOM, row.resources]),
@@ -1154,9 +1201,10 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         at: c.navigation.at, end: c.landingSettledAt, path: home, method: "GET", requests: c.requests, statuses: [200], landing: true, cortenLanding });
       if (astroLanding) need(!landing.native.some(({ dispatch: r }) => r.type === "Script" && /^\/_astro\/ClientRouter\.astro_/.test(r.path)),
         "Astro Home loaded ClientRouter");
-      if (nuxtLanding) {
-        need(!landing.native.some(({ dispatch }) => dispatch.type === "Script"), "Nuxt cleanup Home dispatched a script");
-        requireNuxtHomeAtSeal(j, landing.binding, landing.document);
+      if (nuxtLanding || nextLanding) {
+        const name = nuxtLanding ? "Nuxt" : "Next";
+        need(!landing.native.some(({ dispatch }) => dispatch.type === "Script"), `${name} cleanup Home dispatched a script`);
+        requireMarkedHomeAtSeal(j, landing.binding, landing.document, e.architecture);
       }
       if (cortenLanding) verifyCortenLanding(j, c, landing, firstAfter);
     } else need(!nuxtLanding && (c?.outcome === "observed" || observedCleanupFailure && c?.outcome === "failed"),

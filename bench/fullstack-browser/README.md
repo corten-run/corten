@@ -245,6 +245,8 @@ journal receipt and native initial/terminal clock envelope, including incomplete
 never proved an enhancement. Unknown, orphaned, duplicate or contradictory phases remain invalid.
 Every native sample must also admit one common monotonic-clock offset inside its own host
 round-trip. Merely transplanting a timestamp within the outer native envelope is insufficient.
+Browser context boundaries and independent store and mutation readbacks use the same
+monotonic clock mapped to epoch milliseconds. Replay still refuses reads outside their context.
 The native-journal saved regression remains blocked for its explicitly uncollected semantic/source/
 response/cleanup proof; admitting its clock receipts does not qualify that diagnostic.
 Handler parameters participate in lexical shadow checks. Prop reassignment (including property
@@ -373,8 +375,9 @@ Relative folders resolve against the repository containing the validator, not th
 working directory; absolute local folders may be relocated. The explicit commit must match
 the saved producer commit. No Browser, Docker, Git, remote service or installed browser
 package is required. Git replacement/graft configuration cannot affect replay because no
-Git query runs. On Windows, the stock PowerShell file-attribute reader also checks reparse
-tags without interpreting saved paths as code. Recorded external paths are never opened.
+Git query runs. On Windows, the stock PowerShell file-attribute reader checks each entry
+for reparse points as it lists a directory, rechecking directories before descending.
+Saved paths are not interpreted as code. Recorded external paths are never opened.
 
 Replay checks all ten candidates, all 24 current profiles and all ten native capture files,
 canonical producer JSON, fixture/plan/settings/options, dirty and image/build provenance,
@@ -642,7 +645,14 @@ data response and a Chromium history event in the original loader. Both native r
 clocks must place the request after its action. Home also binds to the native header click
 and retiring scope. The cleanup check recognizes the pinned router
 and form modules' document registrations only when their call sites and delivered response
-bodies match. Short navigation timers must be gone at the settled observation; a retained
+bodies match. If that exact one-shot timer is still present at both action samples, the
+runner allows one more resource read after the normal observation interval, outside the
+recorded action timing and within its original deadline. The first settled checkpoint
+and its receipt stay in the action record; omitting the extra checkpoint leaves the timer
+active and replay refuses. Replay uses the extra checkpoint only after it proves the full
+observation interval and that only the timer disappeared. The document, scope, and other
+registrations must stay the same.
+Short navigation timers must be gone at the settled observation; a retained
 page callback, request, or unknown resource still refuses the case, even when a one-shot
 retired listener unregisters itself during the cleanup probe.
 
@@ -741,6 +751,9 @@ dispatch after the observing action on that document's loader. A new document mu
 supply its own proof.
 Missing witnesses in historical evidence do not gain credit. A changed build needs its own
 review and pin; a matching path or a Wasm-looking stack alone proves nothing.
+Before a full run on updated Leptos build inputs, run the native Leptos check below
+on the candidate source. Check both hydrated profiles; a successful image build
+alone does not test the emitted assets or their listener call sites.
 
 Cleanup clicks the app's real header link away, without forcing unmount, deleting native DOM,
 clearing timers/listeners, or closing connections. For a same-realm retired root it dispatches
@@ -772,6 +785,14 @@ Marketplace scope must stay live and unchanged within that document. React Route
 same requirement for listeners on connected elements outside that scope. The separate native
 proof must confirm the old document was destroyed and Home is clean. This does not excuse
 new registrations, timers, subscriptions, or retained resources on a replaced Marketplace scope.
+
+Next Pages uses the same proof for Window, Document and connected elements outside
+the Marketplace root. Enhanced writes still use the original document. The known
+Pages bootstrap timeout gets at most one bounded resource-only wait per action, within
+the existing deadline; an active timer still blocks proof. The marked Home must have
+no Script requests and remain the same clean native document through the seal. Run
+`CORTEN_NATIVE_NEXT=1 node --test bench/fullstack-browser/next-native.test.mjs`
+with the pinned tools and Docker to check both script modes on the production image.
 
 `lifecycle.mjs` correlates observed instrumentation realms with native default execution
 contexts, frame/loader commits, target discovery and page WebSocket/EventSource receipts.

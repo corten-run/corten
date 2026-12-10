@@ -24,6 +24,29 @@ export function unfilteredTargetDiscovery(events, initial) {
   return ack;
 }
 
+const browserPolicyTimeoutMs = 1000;
+function backForwardCacheDisabled(argv) {
+  const delimiter = argv.indexOf("--", 1);
+  const switches = argv.slice(1, delimiter === -1 ? undefined : delimiter);
+  return switches.includes("--disable-back-forward-cache") && !switches.some((arg) => {
+    const [, name, value] = /^(?:--?|\/)([^=]+)(?:=(.*))?$/.exec(arg) ?? [];
+    return name?.toLowerCase() === "enable-back-forward-cache" || name?.toLowerCase() === "enable-features"
+      && value?.split(",").some((feature) => /^\*?BackForwardCache(?:$|[<:])/.test(feature.trim()));
+  });
+}
+
+function observedBackForwardCacheDisabled(events, target, discovery) {
+  const rows = events.filter((e) => e.event === "browser-bfcache-policy"), [row] = rows;
+  if (rows.length !== 1 || !discovery || !target?.target || !target.context) return false;
+  const { startedAt, receivedAt } = row;
+  return isDeepStrictEqual(row, { event: "browser-bfcache-policy", startedAt, receivedAt,
+    target: target.target, context: target.context, disabled: true })
+    && Number.isFinite(startedAt) && Number.isFinite(receivedAt)
+    && 0 <= startedAt && startedAt <= receivedAt && receivedAt <= discovery.startedAt
+    && receivedAt - startedAt <= browserPolicyTimeoutMs
+    && events.indexOf(row) < events.indexOf(discovery);
+}
+
 export function targetsContinuousThroughSeal(journal, discovery, initial, terminal) {
   const { events, target } = journal, endedAt = journal.boundaries?.endedAt;
   if (!discovery || !Number.isFinite(endedAt) || events.indexOf(initial) >= events.indexOf(terminal)) return false;
@@ -345,7 +368,8 @@ export class PlatformLifecycle {
     });
     const astroHistory = this.contextConfiguration.astroHistory === true;
     if (this.contextConfiguration.leptosHome || this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true || astroHistory
-      || this.contextConfiguration.nuxtDocumentResources === true)
+      || this.contextConfiguration.nuxtDocumentResources === true || this.contextConfiguration.nextDocumentResources === true
+      || this.contextConfiguration.livewireHome === true)
       cdp.on("Page.navigatedWithinDocument", ({ frameId, navigationType, url }) => {
       const destination = URL.parse(url), loader = this.frames.get(frameId)?.loader;
       if (frameId !== this.target?.target) return;
@@ -411,7 +435,11 @@ export class PlatformLifecycle {
     });
     cdp.on("Network.loadingFinished", (e) => record("Network.loadingFinished", { request: e.requestId, at: e.timestamp }));
     cdp.on("Network.loadingFailed", (e) => record("Network.loadingFailed", { request: e.requestId, at: e.timestamp, canceled: e.canceled === true, errorText: e.errorText, blockedReason: e.blockedReason ?? null }));
-    for (const event of ["Target.targetCreated", "Target.targetInfoChanged"]) targets?.on(event, ({ targetInfo: t }) => record(event, targetInfo(t)));
+    for (const event of ["Target.targetCreated", "Target.targetInfoChanged"]) targets?.on(event, ({ targetInfo: t }) => record(event, {
+      ...targetInfo(t),
+      ...(event === "Target.targetInfoChanged" && this.contextConfiguration.livewireHome === true && t.targetId === this.target?.target
+        ? { urlSha256: urlHash(t.url) } : {}),
+    }));
     targets?.on("Target.targetDestroyed", (e) => record("Target.targetDestroyed", { target: e.targetId }));
   }
   async readLeptosScript(row) {
@@ -435,6 +463,13 @@ export class PlatformLifecycle {
     const { targetInfo: t } = await this.cdp.send("Target.getTargetInfo");
     this.target = { target: t.targetId, context: t.browserContextId ?? null, type: t.type };
     if (this.targets) {
+      const observedFrom = performance.now();
+      try {
+        const { arguments: argv } = await boundedSend(this.targets, "Browser.getBrowserCommandLine", undefined, browserPolicyTimeoutMs);
+        if (Array.isArray(argv) && argv.every((arg) => typeof arg === "string"))
+          this.events.push({ event: "browser-bfcache-policy", startedAt: observedFrom, receivedAt: performance.now(),
+            target: this.target.target, context: this.target.context, disabled: backForwardCacheDisabled(argv) });
+      } catch { /* No attestation. Keep argv and browser errors out of the journal. */ }
       const startedAt = performance.now(), params = { discover: true };
       try {
         const result = await boundedSend(this.targets, "Target.setDiscoverTargets", params);
@@ -453,7 +488,8 @@ export class PlatformLifecycle {
       const { targetInfos } = await boundedSend(this.targets, "Target.getTargets", undefined, timeoutMs);
       const targets = targetInfos.map((t) => ({ ...targetInfo(t),
         ...(phase === "terminal" && (this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true
-          || this.contextConfiguration.nuxtDocumentResources === true)
+          || this.contextConfiguration.nuxtDocumentResources === true || this.contextConfiguration.nextDocumentResources === true
+          || this.contextConfiguration.livewireHome === true)
           && t.targetId === this.target?.target ? { urlSha256: urlHash(t.url) } : {}) }));
       sink.events.push({ event: "Target.getTargets", phase, startedAt, receivedAt: performance.now(), targets,
         observedContexts: [...this.contexts.values()].filter((c) => c.live).map(({ context, uniqueId, frame, default: isDefault }) => ({ context, uniqueId, frame, default: isDefault })),
@@ -938,7 +974,14 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
           || e.event === "Runtime.executionContextsCleared"))) return null;
     const svelteKit = journal.contextConfiguration.svelteKitData === true;
     const hotwireHome = journal.contextConfiguration.hotwireHome === true && doc.path === "/";
+    const livewireHome = journal.contextConfiguration.livewireHome === true && doc.path === "/";
     if (hotwireHome && svelteKit) return null;
+    if (livewireHome) {
+      const port = doc.identityObservation.loopbackPort;
+      if (hotwireHome || svelteKit || !before.path.startsWith("/marketplace/") || before.scope === doc.scope
+        || !Number.isInteger(port) || port < 1 || port > 65535
+        || doc.identityObservation.documentSha256 !== urlHash(new URL(`http://127.0.0.1:${port}/`).href)) return null;
+    }
     const candidates = requests.filter(({ dispatch: d }) => d.frame === doc.frame && d.loader === doc.loader
       && (svelteKit ? d.svelteKitDestination?.urlSha256 : d.urlSha256) === doc.identityObservation.documentSha256
       && d.receivedAt >= before.identityObservation.finishedAt
@@ -983,7 +1026,8 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
         || t.receivedAt > h.receivedAt || h.receivedAt > doc.observedAt) return null;
       return { before, doc, document, request, ...(hotwireHome ? { hotwireHistory: h } : { svelteKitHistory: h }) };
     }
-    return { before, doc, document, request };
+    if (livewireHome && d.initiator?.type !== "script") return null;
+    return { before, doc, document, request, ...(livewireHome ? { livewireHome } : {}) };
   }
   if (!Array.isArray(journal.documents)) reasons.push("Native parser inventory unavailable");
   else for (const doc of journal.documents) {
@@ -1030,7 +1074,7 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
               || e.frame === doc.frame && e.default === true)
             || e.event === "Runtime.executionContextDestroyed" && (e.context === binding.context || e.uniqueId === binding.uniqueId))))
         reasons.push("Leptos Home has no bound same-document history observation");
-      else historyHomes.push({ before, doc, document: prior.document });
+      else historyHomes.push({ before, doc, document: prior.document, landing });
     } else if (matched.length === 1 && documents.length === 1
       && (!prior || prior.document !== document || prior.doc.identityObservation.documentSha256 === identity.documentSha256)) {
       inventories.add(document);
@@ -1074,6 +1118,25 @@ export function defaultIconForDocument(dispatch, doc) {
     && dispatch.urlSha256 === urlHash(new URL(`http://127.0.0.1:${port}/favicon.ico`).href);
 }
 
+export function nativeRequestClock(events) {
+  // Network coverage validates the clock samples. A late delivery does not
+  // prove that the native event happened after a host-side boundary.
+  const clocks = events.filter((r) => r.event === "native-clock-sample" && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
+  const earliest = Math.max(...clocks.map((r) => r.startedAt - r.at * 1000));
+  const latest = Math.min(...clocks.map((r) => r.receivedAt - r.at * 1000));
+  if (clocks.length !== 2 || !(earliest <= latest)) return null;
+  const earliestHost = (row) => earliest + row.at * 1000;
+  const latestHost = (row) => Math.min(row.receivedAt, latest + row.at * 1000);
+  const observedAfterNativeStart = (row) => Number.isFinite(row.at) && row.at >= 0 && earliestHost(row) <= row.receivedAt;
+  const dispatchedAfter = (row, actionAt) => observedAfterNativeStart(row) && earliestHost(row) > actionAt;
+  // The response clock was matched to its independent network-stack receipt.
+  const startedAfter = ({ dispatch, response }, actionAt) => {
+    const at = response?.timing?.requestTime;
+    return Number.isFinite(at) && at >= 0 && earliestHost({ at }) > actionAt && dispatchedAfter(dispatch, actionAt);
+  };
+  return { dispatchedAfter, startedAfter, latestHost, observedAfterNativeStart };
+}
+
 // Playwright omits favicon URLs indiscriminately. Account separately for
 // an icon at the default URL, without guessing whether HTML declared it.
 const contradictsPreWireIcon = (event) => ["Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo",
@@ -1082,8 +1145,8 @@ const contradictsPreWireIcon = (event) => ["Network.requestWillBeSentExtraInfo",
 export const nativeNetworkEvent = (row) => (typeof row?.event === "string" && row.event.startsWith("Network."))
   || row?.event === "native-response-body" || row?.event === "native-document-body";
 
-function canceledBrowserIcons(journal, requests) {
-  const candidates = new Set(), contradicted = new Set();
+function canceledBrowserIcons(journal, requests, home, routes = []) {
+  const candidates = new Map(), contradicted = new Set(), bound = new Map();
   for (const { dispatch: d, response, terminal: t } of requests) {
     if (d.frame === journal.target?.target && d.scheme === "http:" && d.path === "/favicon.ico"
       && d.type === "Other" && d.method === "GET" && d.sameDocumentOrigin === true
@@ -1091,12 +1154,13 @@ function canceledBrowserIcons(journal, requests) {
       && d.redirectStatus === null && d.redirectResponse === null && d.redirectHasExtraInfo === false
       && isDeepStrictEqual(d.initiator, { type: "other", scheme: null, path: null, urlSha256: null, sameDocumentOrigin: false, line: null, request: null })
       && !response && t?.event === "Network.loadingFailed" && t.canceled === true && t.errorText === "net::ERR_ABORTED"
-      && t.blockedReason === null && t.receivedAt <= journal.boundaries?.endedAt) candidates.add(d);
+      && t.blockedReason === null && t.receivedAt <= journal.boundaries?.endedAt) candidates.set(d, t);
   }
-  if (!candidates.size) return new Set();
+  if (!candidates.size) return bound;
   const documents = requests.filter(({ dispatch, response, terminal }) =>
     dispatch.type === "Document" && response && terminal?.event === "Network.loadingFinished");
-  const seen = new Set(), bound = new Set();
+  const seen = new Set(), clock = (home || routes.some(({ svelteKitHistory, hotwireHistory, livewireHome }) => svelteKitHistory || hotwireHistory || livewireHome))
+    && nativeRequestClock(journal.events);
   let commit = null;
   for (const e of journal.events) {
     if (e.frame === journal.target?.target) {
@@ -1106,19 +1170,39 @@ function canceledBrowserIcons(journal, requests) {
     if (e.event === "Network.requestWillBeSent") {
       if (seen.has(e.request)) contradicted.add(e.request);
       seen.add(e.request);
-      if (candidates.has(e) && commit?.parent === null && commit.scheme === "http:" && commit.loader === e.loader
-        && e.document?.scheme === "http:" && e.document.path === commit.path
-        && /^[a-f0-9]{64}$/.test(commit.iconDocumentSha256 ?? "") && commit.iconDocumentSha256 === e.document.urlSha256
-        && commit.defaultIconSha256 === e.urlSha256
-        && documents.some(({ dispatch: d, response, terminal }) => d.frame === e.frame && d.loader === e.loader
-          && d.urlSha256 === commit.iconDocumentSha256 && d.path === commit.path && d.scheme === "http:"
-          && response.at <= e.at
-          && d.receivedAt <= response.receivedAt && response.receivedAt <= commit.receivedAt && commit.receivedAt <= terminal.receivedAt)
+      const canceled = candidates.get(e);
+      if (!canceled || commit?.parent !== null || commit.scheme !== "http:" || commit.loader !== e.loader
+        || e.document?.scheme !== "http:" || !/^[a-f0-9]{64}$/.test(commit.iconDocumentSha256 ?? "")
+        || commit.defaultIconSha256 !== e.urlSha256) continue;
+      const committed = documents.find(({ dispatch: d, response, terminal }) => d.frame === e.frame && d.loader === e.loader
+        && d.urlSha256 === commit.iconDocumentSha256 && d.path === commit.path && d.scheme === "http:"
+        && response.at <= e.at
+        && d.receivedAt <= response.receivedAt && response.receivedAt <= commit.receivedAt && commit.receivedAt <= terminal.receivedAt);
+      if (!committed) continue;
+      if (e.document.path === commit.path && e.document.urlSha256 === commit.iconDocumentSha256
         && journal.documents?.some((doc) => defaultIconForDocument(e, doc)
-          && doc.observedAt >= commit.receivedAt && doc.observedAt <= journal.boundaries.endedAt)) bound.add(e);
+          && doc.observedAt >= commit.receivedAt && doc.observedAt <= journal.boundaries.endedAt)) bound.set(e, null);
+      // The proved history URL is live on this commit's original loader and
+      // default context, not a second HTTP Document or an alias for the old URL.
+      else if (home?.document === committed && defaultIconForDocument(e, home.doc)
+        && clock?.dispatchedAfter(e, home.landing.receivedAt) && canceled.receivedAt <= home.doc.historyHome.seenAt)
+        bound.set(e, home.doc);
+      else {
+        const matched = routes.filter(({ doc, document, request, svelteKitHistory, hotwireHistory, livewireHome }) => {
+          const history = svelteKitHistory ?? hotwireHistory;
+          return (doc.path !== "/" || history || livewireHome) && document === committed && defaultIconForDocument(e, doc)
+            && request.terminal.at < e.at && request.terminal.receivedAt < e.receivedAt
+            && (!history || history.receivedAt < e.receivedAt && clock?.dispatchedAfter(e, history.receivedAt))
+            && (!livewireHome || clock?.dispatchedAfter(e, request.terminal.receivedAt)
+              && clock.observedAfterNativeStart(canceled) && e.at <= canceled.at)
+            && e.receivedAt <= canceled.receivedAt && canceled.receivedAt <= doc.observedAt;
+        });
+        if (matched.length === 1) bound.set(e, matched[0].doc.path === "/" ? matched[0].doc : null);
+      }
     } else if (contradictsPreWireIcon(e.event)) contradicted.add(e.request);
   }
-  return new Set([...bound].filter((d) => !contradicted.has(d.request)));
+  for (const d of bound.keys()) if (contradicted.has(d.request)) bound.delete(d);
+  return bound;
 }
 
 // Reuse the native redirect/clock/commit coverage rules without interpreting
@@ -1154,11 +1238,18 @@ export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
     if (!extras.has(e.request)) extras.set(e.request, []); extras.get(e.request).push(e);
   }
   for (const request of extras.keys()) if (!chains.has(request)) reasons.push("Orphan native network-stack dispatch receipt");
-  const icons = canceledBrowserIcons(journal, requests);
+  const coverage = networkCoverage(journal, requests, [], routeReads, historyHomes);
+  const completeCoverage = !coverage.length && Array.isArray(journal.observationFailures) && !journal.observationFailures.length;
+  const home = completeCoverage && historyHomes.length === 1 ? historyHomes[0] : null;
+  const icons = canceledBrowserIcons(journal, requests, home, completeCoverage ? routeReads : []);
   const clock = events.find((e) => e.event === "native-clock-sample" && e.phase === "initial-native-clock"), endClock = events.find((e) => e.event === "native-clock-sample" && e.phase === "terminal-native-clock");
   for (const [request, chain] of chains) {
     const stack = extras.get(request) ?? [];
-    if (chain.length === 1 && icons.has(chain[0].dispatch)) { browserAttempts.push(chain[0]); continue; }
+    if (chain.length === 1 && icons.has(chain[0].dispatch)) {
+      const retainedHome = icons.get(chain[0].dispatch);
+      browserAttempts.push(retainedHome ? { ...chain[0], retainedHome } : chain[0]);
+      continue;
+    }
     // A classified disabled preload can stop before it reaches the HTTP stack.
     // Only its independently observed browser-side dispatch/failure survives.
     if (preNetworkBlocks.has(request)) {
@@ -1173,7 +1264,7 @@ export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
         || requestTime !== undefined && requestTime !== e.at) reasons.push("Native/network-stack dispatch clock identity differs");
     });
   }
-  reasons.push(...networkCoverage(journal, requests, [], routeReads, historyHomes));
+  reasons.push(...coverage);
   return { requests: requests.filter((r) => !icons.has(r.dispatch)), browserAttempts, routeReads, historyHomes, reasons: [...new Set(reasons)] };
 }
 
@@ -1243,6 +1334,8 @@ export function validatePlatformRetirement(journal, { realm, retiredAt, observat
   const live = new Map(initial[0].targets.map((t) => [t.target, t]));
   const discovery = unfilteredTargetDiscovery(events, initial[0]);
   if (!discovery) unknown("Unfiltered target discovery acknowledgement absent or out of order");
+  if (!observedBackForwardCacheDisabled(events, target, discovery))
+    unknown("Bounded startup observation that Chromium disabled back-forward cache absent");
   const omnibox = startupOmniboxTarget(journal, initial[0], terminal[0], discovery);
   if (live.size !== initial[0].targets.length || new Set(terminal[0].targets.map((t) => t.target)).size !== terminal[0].targets.length) unknown("Duplicate inventory target identities");
   const inspectTarget = (t) => {

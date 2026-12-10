@@ -70,9 +70,17 @@ async function recoveryHarness(t, flags = {}, group = "catalog-page", measuredCo
     writeFileSync(join(native, "failed-load.json"), '{"exitCode":99,"timeouts":6,"targets":[]}\n');
   const nativeBytes = readFileSync(join(native, "do-not-run.mjs")).length
     + (exactAttempt ? readFileSync(join(native, "failed-load.json")).length : 0);
+  const wrapperCampaign = join(h.local, old.evidence, "campaign");
+  const changedAttempt = flags.campaignMismatch === "wrapper" ? '{"changed":true}' : undefined;
+  const capturedCampaign = changedAttempt ? join(h.temp, "captured-campaign") : wrapperCampaign;
+  if (changedAttempt) {
+    cpSync(wrapperCampaign, capturedCampaign, { recursive: true });
+    writeFileSync(join(capturedCampaign, ".host-attempt.json"), changedAttempt);
+  }
   const roots = retirement.failedNativeRoots(old).map((path, index) => index > 1 || flags.absentRoot && index === 1 ? { path, present: false }
-    : { path, present: true, treeSha256: treeHash(index === 0 ? join(h.local, old.evidence, "campaign") : native),
+    : { path, present: true, treeSha256: treeHash(index === 0 ? capturedCampaign : native),
       nodes: index === 0 ? 5 : exactAttempt ? 3 : 2, bytes: index === 0 ? 100 : nativeBytes });
+  if (flags.campaignMismatch === "guest") roots[0].treeSha256 = digest("wrong guest campaign");
   for (const name of ["run.log", "host.txt", "exit-code", "results.tgz"]) {
     const bytes = name === "results.tgz" ? originalArchive : readFileSync(join(h.local, old.evidence, name));
     roots.push({ path: `/bench/${name}`, present: true, treeSha256: fileTree(bytes), nodes: 1, bytes: bytes.length });
@@ -81,7 +89,8 @@ async function recoveryHarness(t, flags = {}, group = "catalog-page", measuredCo
   const custodyEntries = [...entries.filter((e) => !e.name.startsWith("campaign")), { name: "campaign/" },
     { name: "campaign/custody-metadata.json", body: metadataBytes }, { name: "campaign/custody-files.json", body: "{}" },
     { name: "campaign/custody-snapshot.json", body: snapshot },
-    ...entries.filter((e) => e.name.startsWith("campaign")).map((e) => ({ ...e, name: e.name.replace(/^campaign/, "campaign/root-0") }))];
+    ...entries.filter((e) => e.name.startsWith("campaign")).map((e) => ({ ...e, name: e.name.replace(/^campaign/, "campaign/root-0"),
+      ...(changedAttempt && e.name === "campaign/.host-attempt.json" ? { body: changedAttempt } : {}) }))];
   if (roots[1].present) {
     custodyEntries.push({ name: "campaign/root-1/" }, { name: "campaign/root-1/do-not-run.mjs", body: readFileSync(join(native, "do-not-run.mjs")) });
     if (exactAttempt)
@@ -299,6 +308,18 @@ test("explicit absent output is retained as absence, never a completed native re
   const record = retirement.verifyFailedNativeRetirement(r.h.local, r.h.saved());
   assert.deepEqual(record.capture.observation.roots[1], { path: "/bench/repo/bench/catalog/results/c21", present: false });
   assert.equal(r.h.saved().validation, undefined);
+});
+
+for (const [campaignMismatch, refusal] of [
+  ["guest", /custody root differs/],
+  ["wrapper", /original campaign changed before custody/],
+]) test(`failed-native custody refuses when root-0 differs from the ${campaignMismatch}`, async (t) => {
+  const r = await recoveryHarness(t, { campaignMismatch });
+  await assert.rejects(r.task().retireFailedNative(), refusal);
+  assert.equal(r.probes, 1);
+  assert.equal(r.h.deletes, 0);
+  assert.equal(r.h.saved().deletionIntentAt, undefined);
+  assert.ok(!existsSync(join(r.h.local, "failed-native-capture.json")));
 });
 
 test("missing custody, stale/uncertain proof, changed evidence, identity and unsettled control never authorize DELETE", async (t) => {

@@ -140,7 +140,7 @@ async fn on_the_wire<M: crate::Middleware>(
 #[tokio::test]
 async fn a_host_refusal_does_not_advertise_the_routes_methods() {
     for own in [false, true] {
-        let app = App::new(wire_url::router()).policy(crate::security::Policy::new().host("shop.example")).own_http1(own);
+        let app = App::new(wire_url::router()).policy(crate::security::Policy::new().host("shop.example")).test_connection(own);
         let (addr, stop, server) = on_the_wire(app).await;
         for path in ["/spec", "/lane/spec"] {
             for (host, expected_status, expected_allow) in [("shop.example", 405, Some("GET,HEAD")), ("other.example", 421, None)]
@@ -183,7 +183,7 @@ async fn http_does_not_allow(own: bool) {
     use std::sync::atomic::Ordering::Relaxed;
     const GOOD: &[u8] = b"GET /spec HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n";
     WIRE_RUNS.store(0, Relaxed);
-    let app = App::new(wire_url::router()).error_page(test_error_page, ()).own_http1(own);
+    let app = App::new(wire_url::router()).error_page(test_error_page, ()).test_connection(own);
     let (addr, stop, server) = on_the_wire(app).await;
     let refused: &[&[u8]] = &[
         // No `Host` line; two that differ; two the same.
@@ -285,8 +285,8 @@ async fn http_does_not_allow(own: bool) {
         assert_eq!((status, body.as_str()), (400, "Bad request."), "{head}");
     }
     assert_eq!(WIRE_RUNS.load(Relaxed), 0);
-    // A target that is not UTF-8 does not reach the app: hyper cannot parse the line, answers a
-    // `400` of its own and closes the connection, as before.
+    // A target that is not UTF-8 fails in the wire parser: an empty `400` and a closed
+    // connection, without reaching the app.
     let mut unparsed = Wire::to(addr).await;
     let (status, head, body) = unparsed.ask(b"GET /caf\xE9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n").await;
     assert_eq!((status, body.as_str()), (400, ""), "{head}");
@@ -340,9 +340,8 @@ async fn http_does_not_allow(own: bool) {
         (b"CONNECT 127.0.0.1:8080 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 501, "Not implemented."),
         (b"CONNECT [::1]:65535 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, "Not implemented."),
         (b"CONNECT localhost:0 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, "Not implemented."),
-        // A `CONNECT` to a path is a request as any other: no route in the app takes the method,
-        // so it is the router's `501`.
-        (b"CONNECT /spec HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, ""),
+        // A wire CONNECT must name an authority even when its path would have matched a route.
+        (b"CONNECT /spec HTTP/1.1\r\nHost: localhost\r\n\r\n", 400, "Bad request."),
     ];
     let mut runs = 0;
     for (request, status, body) in answered {
@@ -395,7 +394,7 @@ async fn http_does_not_allow(own: bool) {
 
     // An app that answers to any host reads the same rules: what it gives up is the names.
     WIRE_RUNS.store(0, Relaxed);
-    let any = App::new(wire_url::router()).policy(crate::security::Policy::new().any_host()).own_http1(own);
+    let any = App::new(wire_url::router()).policy(crate::security::Policy::new().any_host()).test_connection(own);
     let (addr, stop, server) = on_the_wire(any).await;
     let mut wire = Wire::to(addr).await;
     for request in [
@@ -435,7 +434,7 @@ async fn http_does_not_allow(own: bool) {
             let req = req.map(|body| Body::new(http_body_util::Limited::new(body, 1 << 20)));
             tokio::spawn(next.oneshot(req)).await.unwrap().unwrap()
         }))
-        .own_http1(own);
+        .test_connection(own);
     let (addr, stop, server) = on_the_wire(layered).await;
     let mut wire = Wire::to(addr).await;
     for request in [&b"GET /spec HTTP/1.1\r\n\r\n"[..], b"GET /lane/spec HTTP/1.1\r\nAccept: */*\r\n\r\n"] {
@@ -475,7 +474,7 @@ async fn only_the_answer_to_options_star_says_what_the_server_allows() {
             .route("/", get(|| async { "home" }))
             .route("/save", crate::router::post(|| async { "saved" }))
             .route("/swap", crate::router::put(|| async { "swapped" }));
-        let app = App::new(Routes::from(routes)).middleware(Flood).own_http1(own);
+        let app = App::new(Routes::from(routes)).middleware(Flood).test_connection(own);
         let (addr, stop, server) = on_the_wire(app).await;
         let mut wire = Wire::to(addr).await;
         for (request, status) in [
@@ -2269,7 +2268,7 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
             ("an API in the area", &*walled, false),
         ];
         for (scope, csp, page) in scopes {
-            let lines = applied.lines(csp, page);
+            let lines = crate::security::Lines::from(&applied.lines(csp, page));
             // One case of one answer: whether it was given the lines.
             let mut ready = |kind: &str, taken: bool, swap: bool, seen: Seen| {
                 let slot = page.then(|| NonceSlot::new(7, false));
@@ -2516,6 +2515,7 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_tagged_as_one_whose_li
             // one's answers are tagged without the search. A line that changes that sends them to
             // the search (the test below), which this then says, where only a count would.
             let beside = crate::cache::BesideATag::of(&lines);
+            let lines = crate::security::Lines::from(&lines);
             assert!(beside.holds(), "{name}, {scope}");
             for kind in LINES_KINDS {
                 for caller in [false, true] {
@@ -2591,7 +2591,8 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
     // The answer of `kind` as the pass leaves it with `lines`.
     let one = |kind: &str, lines: &http::HeaderMap| {
         let mut res = lines_answer(kind);
-        assert!(applied.ready(&mut res, lines, Some(&slot), csp, false), "{kind}: given its lines in one pass");
+        let lines = crate::security::Lines::from(lines);
+        assert!(applied.ready(&mut res, &lines, Some(&slot), csp, false), "{kind}: given its lines in one pass");
         res
     };
     // The scope's lines themselves: all an answer that brought none has.
@@ -2631,5 +2632,8 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
     let mut more = fixed.clone();
     more.append("x-served-by", http::HeaderValue::from_static("a"));
     more.append("cache-control", http::HeaderValue::from_static("no-transform"));
+    more.append("x-served-by", http::HeaderValue::from_static("a"));
     assert!(BesideATag::of(&more).holds());
+    let sent = one("nothing", &more);
+    assert_eq!(sent.headers().iter().collect::<Vec<_>>(), more.iter().collect::<Vec<_>>());
 }
