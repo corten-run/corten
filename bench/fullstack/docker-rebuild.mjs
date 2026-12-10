@@ -27,7 +27,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { directDiagnostic } from "./build-diagnostic.mjs";
 import { compiledIn, contextOf, copyFilter, dockerfileOf, median, ranARun, ranSteps, rebuildTimeoutMs, recipes, runChange } from "./builds.mjs";
-import { RebuildCommandUnsettled, RebuildCustodyError, rebuildDockerOutput, runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
+import { RebuildCommandUnsettled, RebuildCustodyError, pinRebuildDocker, rebuildDockerOutput, runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
 
 /** @typedef {import("./docker-rebuild-builder.mjs").Docker} Docker
  * @typedef {{name: string, id: string, verify: () => void}} Builder */
@@ -43,7 +43,8 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
   // Each command ends well inside build.mjs's call limit (90 minutes), so a hang fails this
   // script's app, not the call: a build may take 20 minutes, anything else 10. An app's seven builds
   // together could still pass it at worst, which stops the call as any other.
-  const query = (/** @type {string[]} */ args) => runRebuildCommand("docker", args, 10 * minute).stdout.trim();
+  const daemon = pinRebuildDocker();
+  const query = (/** @type {string[]} */ args) => runRebuildCommand("docker", args, 10 * minute, daemon.env).stdout.trim();
   const hostCores = Number(query(["info", "--format", "{{.NCPU}}"]));
   const cores = process.env.BENCH_BUILD_CPUS ?? `0-${Math.min(4, hostCores || 4) - 1}`;
   const hostMemory = Number(query(["info", "--format", "{{.MemTotal}}"]));
@@ -80,6 +81,7 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
     }
     const ms = Date.now() - s;
     const cpuS = +((usec(must, id) - c) / 1e6).toFixed(1);
+    daemon.verify();
     const ran = ranSteps(output);
     if (mustRun && !ranARun(ran)) throw new Error(`a build after the edit ran no RUN step (it ran: ${ran.join("; ") || "nothing"})`);
     const compiled = compiledIn(output);
@@ -95,13 +97,12 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
     const config = mkdtempSync(join(scratch, "buildx-"));
     let retain = false;
     try {
-      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "BUILDX_CONFIG"));
-      env.BUILDX_CONFIG = config;
+      const env = { ...daemon.env, BUILDX_CONFIG: config };
       const docker = (/** @type {string[]} */ args, timeout = 10 * minute) => {
         const output = runRebuildCommand("docker", args, timeout, env);
         return rebuildDockerOutput(args, output);
       };
-      withRebuildBuilder(docker, cores, memoryCap, (builder) => work(builder, docker));
+      withRebuildBuilder(docker, daemon, cores, memoryCap, (builder) => work(builder, docker));
     } catch (e) {
       retain = e instanceof RebuildCustodyError;
       throw e;

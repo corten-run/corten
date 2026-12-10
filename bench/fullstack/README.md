@@ -1881,7 +1881,11 @@ three runs:
       Dockerfile, cache mounts and all, on a builder of its own (`docker buildx create --driver
       docker-container`) pinned to the build cores with the same memory cap, since BuildKit
       takes no core pinning. Each builder has a fresh name and private Buildx configuration. The
-      diagnostic verifies the owned container ID and labeled state volume before measuring
+      diagnostic pins the effective local Unix socket or Windows named pipe before querying
+      host capacity. A later default context switch does not redirect its commands; a remote
+      endpoint is refused. An unconfirmed Engine identity keeps custody rather than accepting
+      an empty inventory as removal evidence. The checks stay outside the build samples.
+      It verifies the owned container ID and labeled state volume before measuring
       and again before removal. It removes the container by ID, checks the volume before
       non-forced removal, and checks that neither remains in Docker's local inventory.
       The diagnostic only owns local-driver state; Docker CLI volume listings can omit

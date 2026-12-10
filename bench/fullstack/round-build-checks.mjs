@@ -80,7 +80,9 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         };
         syncBuiltinESMExports();
       }
-      let builder, volume, container;
+      const originalEndpoint = "unix:///fixture-original.sock";
+      const otherEndpoint = "unix:///fixture-other.sock";
+      let builder, volume, container, builds = 0, currentEndpoint = originalEndpoint, replaced = false;
       const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
       const refuse = () => ({ status: 1, stdout: "", stderr: "fixture Docker rebuild failure" });
       mock.module("node:child_process", { exports: { spawn, spawnSync(command, args, options) {
@@ -108,17 +110,27 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
           return { status: null, signal: "SIGTERM", stdout: "", stderr: "" };
         }
         if (args[0] === "buildx" && args[1] === "version") return ok("fixture buildx");
+        if (args[0] === "context" && args[1] === "inspect") return ok(process.env.BUILD_REBUILD_ENDPOINT || currentEndpoint);
+        if (args[0] === "info" && args.at(-1) === "{{.ID}}") {
+          return ok(!replaced && (options.env.DOCKER_HOST || currentEndpoint) === originalEndpoint ? "fixture-original" : "fixture-other");
+        }
         if (options?.env?.BUILDX_CONFIG && ["buildx", "container", "volume", "exec"].includes(args[0])) {
           const config = options.env.BUILDX_CONFIG;
           const mode = process.env.BUILD_REBUILD_MODE;
           const command = args.slice(0, 2).join(" ");
           if (!lstatSync(config).isDirectory()) throw new Error("missing private Buildx configuration");
+          if ((options.env.DOCKER_HOST || currentEndpoint) !== originalEndpoint || replaced) {
+            appendFileSync(process.env.BUILD_TRACE, "other daemon " + command + "\\n");
+            if (["container ls", "volume ls"].includes(command)) return ok();
+            throw new Error("operation on another daemon: " + command);
+          }
           switch (command) {
             case "buildx create": {
               if (container || volume) throw new Error("previous builder resources were not removed");
               const name = args[args.indexOf("--name") + 1];
               const token = args.find(arg => arg.startsWith("env.CORTEN_REBUILD_OWNER="))?.split("=")[1];
-              if (name !== "bb-dr-" + token || builder?.config === config || args.includes("--bootstrap")) {
+              if (name !== "bb-dr-" + token || builder?.config === config || args.includes("--bootstrap") ||
+                  args.at(-1) !== originalEndpoint || options.env.DOCKER_HOST !== originalEndpoint) {
                 throw new Error("expected a fresh private registration before bootstrap");
               }
               const node = "buildx_buildkit_" + name + "0";
@@ -152,6 +164,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
               return ok(JSON.stringify(volume));
             case "buildx build":
               if (args[args.indexOf("--builder") + 1] !== builder.name || config !== builder.config) throw new Error("wrong build registration");
+              builds += 1;
               if (process.env.BUILD_SWITCH_TO) {
                 const view = readFileSync(join(args.at(-1), "views/item.ejs"), "utf8");
                 appendFileSync(process.env.BUILD_TRACE, "diagnostic context from " + /fixture-context-[AB]/.exec(view)?.[0] + "\\n");
@@ -159,6 +172,9 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
               if (mode === "rebuild-client-timeout") return { ...ok("#1 [1/1] RUN partial\\n"),
                 error: Object.assign(new Error("fixture Buildx client deadline"), { code: "ETIMEDOUT" }) };
               if (mode === "rebuild-client-signal") return { ...ok(), status: null, signal: "SIGKILL" };
+              if (mode === "rebuild-context-switched") { currentEndpoint = otherEndpoint; return refuse(); }
+              if (mode === "rebuild-daemon-replaced") { replaced = true; return refuse(); }
+              if (mode === "rebuild-later-failure" && builds < 3) return ok("#1 [1/1] RUN fixture\\n");
               return mode === "rebuild-complete" ? ok("#1 [1/1] RUN fixture\\n") : refuse();
             case "container rm":
               if (args.at(-1) !== container?.Id) throw new Error("expected removal by exact container ID");
@@ -394,12 +410,15 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     assert.equal(diagnosed.dirty, false);
     for (const [round, expected, count, removed, volumes] of /** @type {const} */ ([
       ["rebuild-complete", 0, 3, 3, 3], ["rebuild-settled", 0, 1, 1, 1],
+      ["rebuild-context-switched", 0, 1, 1, 1], ["rebuild-daemon-replaced", 4, 1, 0, 0],
+      ["rebuild-later-failure", 0, 1, 1, 1],
       ["rebuild-uncertain", 4, 1, 1, 0], ["rebuild-unacknowledged", 4, 1, 0, 0],
       ["rebuild-client-timeout", 4, 1, 0, 0], ["rebuild-client-signal", 4, 1, 0, 0],
     ])) {
       const rebuild = run("fastapi", "0-3", root, false, round);
       assert.equal(rebuild.status, expected, rebuild.stderr);
       const calls = readFileSync(trace, "utf8");
+      assert.doesNotMatch(calls, /^other daemon /m);
       const owned = [...calls.matchAll(/^create (bb-dr-[a-f0-9-]+) ([a-f0-9]{64})$/gm)];
       assert.equal(owned.length, count, calls);
       assert.equal(new Set(owned.map(([, name]) => name)).size, count);
@@ -411,6 +430,11 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
       assert.equal(existsSync(marker), expected === 4);
       const rows = JSON.parse(readFileSync(join(dirname(marker), "docker-rebuild.json"), "utf8"));
       assert.equal(rows.fastapi.complete, round === "rebuild-complete");
+      if (round === "rebuild-later-failure") {
+        assert.ok(rows.fastapi.cold, "retain the completed cold build");
+        assert.equal(rows.fastapi.kept.runs.length, 1, "retain the completed warm build");
+        assert.equal(rows.fastapi.imported, undefined);
+      }
       if (round.startsWith("rebuild-client-")) {
         assert.match(rows.fastapi.error, /completion unconfirmed.*daemon resources retained/);
         assert.equal(rows.fastapi.cold, undefined, "no partial measured build from an unacknowledged command");
@@ -438,6 +462,11 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     assert.doesNotMatch(gitFailure.stderr, /private fixture/);
     assert.equal(readFileSync(trace, "utf8"), "", "a failed Git read cannot start a diagnostic");
     assert.ok(!existsSync(join(root, "bench/fullstack/results/direct-git-failed", PENDING_DIRECT_BUILD)));
+    const remote = direct("docker-rebuild.mjs", "fastapi", "direct-remote", { BUILD_REBUILD_ENDPOINT: "ssh://fixture.invalid" });
+    assert.notEqual(remote.status, 0);
+    assert.match(remote.stderr, /Docker rebuild needs a confirmed local Unix socket or Windows named pipe/);
+    assert.equal(readFileSync(trace, "utf8"), "context\n", "an unsupported socket must not reach the Engine");
+    assert.ok(!existsSync(join(root, "bench/fullstack/results/direct-remote", PENDING_DIRECT_BUILD)));
     const failed = direct("docker-rebuild.mjs", "fastapi", "direct-rebuild", { BUILD_REBUILD_MODE: "rebuild-uncertain" });
     assert.equal(failed.status, 1, failed.stderr);
     assert.match(failed.stderr, /Docker rebuild builder custody unconfirmed/);

@@ -38,6 +38,31 @@ const ownerEnv = "CORTEN_REBUILD_OWNER";
 const fullId = /^[0-9a-f]{64}$/;
 const rows = (/** @type {string} */ output) => output.trim().split(/\r?\n/).filter(Boolean);
 const resourceTimeout = 30_000;
+
+/** Capture the effective local socket, not a context name whose target or selection may change. */
+export function pinRebuildDocker() {
+  const { stdout, stderr } = runRebuildCommand("docker",
+    ["context", "inspect", "--format", '{{(index .Endpoints "docker").Host}}'], resourceTimeout);
+  const endpoint = stdout.trim();
+  if (stderr.trim() || !/^(?:unix:\/\/\/|npipe:\/\/\/\/\.\/pipe\/)[^\x00-\x1f\x7f]+$/.test(endpoint)) {
+    throw new Error("Docker rebuild needs a confirmed local Unix socket or Windows named pipe");
+  }
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    !["DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "BUILDX_CONFIG"].includes(key.toUpperCase())));
+  env.DOCKER_HOST = endpoint;
+  const readId = () => {
+    const { stdout, stderr } = runRebuildCommand("docker", ["info", "--format", "{{.ID}}"], resourceTimeout, env);
+    const id = stdout.trim();
+    if (stderr.trim() || !/^[a-z0-9:-]{5,128}$/i.test(id)) throw new Error("Docker Engine identity unavailable");
+    return id;
+  };
+  const id = readId();
+  return { endpoint, env, verify() {
+    try { assert.ok(readId() === id); }
+    catch (cause) { throw new RebuildCustodyError([cause], "Docker rebuild Engine identity changed or is unconfirmed", { cause }); }
+  } };
+}
+
 /** @param {Docker} docker @param {string[]} args */
 const resource = (docker, args) => {
   try { return docker(args, resourceTimeout); }
@@ -51,10 +76,11 @@ const inspect = (/** @type {Docker} */ docker, /** @type {string} */ kind, /** @
 /** Use a private Buildx store. Never ask Buildx to delete by daemon name.
  * @template T
  * @param {Docker} docker
+ * @param {{endpoint: string, verify: () => void}} daemon
  * @param {string} cores
  * @param {number} memoryCap
  * @param {(builder: {name: string, id: string, verify: () => void}) => T} run */
-export function withRebuildBuilder(docker, cores, memoryCap, run) {
+export function withRebuildBuilder(docker, daemon, cores, memoryCap, run) {
   const token = randomUUID(), name = `bb-dr-${token}`;
   const container = `buildx_buildkit_${name}0`, volume = `${container}_state`;
   const namedContainer = () => {
@@ -93,9 +119,10 @@ export function withRebuildBuilder(docker, cores, memoryCap, run) {
   };
 
   try {
+    daemon.verify();
     assert.ok(!namedContainer() && !volumeExists(), "builder resources already exist");
     docker(["buildx", "create", "--name", name, "--driver", "docker-container",
-      "--driver-opt", `cpuset-cpus=${cores}`, "--driver-opt", `memory=${memoryCap}`, "--driver-opt", `env.${ownerEnv}=${token}`]);
+      "--driver-opt", `cpuset-cpus=${cores}`, "--driver-opt", `memory=${memoryCap}`, "--driver-opt", `env.${ownerEnv}=${token}`, daemon.endpoint]);
   } catch (cause) {
     throw new RebuildCustodyError([cause], `BuildKit builder ${name}: creation unconfirmed; no removal attempted`, { cause });
   }
@@ -103,6 +130,7 @@ export function withRebuildBuilder(docker, cores, memoryCap, run) {
   let failure, id, createdAt;
   try {
     try {
+      daemon.verify();
       resource(docker, ["volume", "create", "--driver", "local", "--label", `${ownerKey}=${token}`, volume]);
       createdAt = ownedVolume();
       docker(["buildx", "inspect", "--bootstrap", name]);
@@ -115,6 +143,7 @@ export function withRebuildBuilder(docker, cores, memoryCap, run) {
       throw new RebuildCustodyError([cause], `BuildKit builder ${name}: bootstrap or ownership unconfirmed; daemon resources retained`, { cause });
     }
     return run({ name, id, verify() {
+      daemon.verify();
       assert.ok(namedContainer() === id, "builder container changed");
       ownedContainer(id, true);
       assert.ok(ownedVolume() === createdAt, "builder state volume changed");
@@ -127,6 +156,7 @@ export function withRebuildBuilder(docker, cores, memoryCap, run) {
     // again during a build, so even a verified ID and empty post-remove list would not
     // establish that deleting resources and releasing custody are safe.
     if (id && !(failure?.error instanceof RebuildCustodyError)) try {
+      daemon.verify();
       const current = namedContainer();
       if (current) {
         assert.ok(current === id, "builder container changed");
@@ -135,6 +165,7 @@ export function withRebuildBuilder(docker, cores, memoryCap, run) {
         resource(docker, ["container", "rm", "--force", "--volumes", id]);
       }
       assert.ok(!containerExists(id) && !namedContainer(), "builder container removal unconfirmed");
+      daemon.verify();
       if (volumeExists()) {
         assert.ok(ownedVolume() === createdAt, "builder state volume changed");
         // Docker volumes have no ID or conditional remove. Use the fresh ownership check and
@@ -142,6 +173,7 @@ export function withRebuildBuilder(docker, cores, memoryCap, run) {
         resource(docker, ["volume", "rm", volume]);
       }
       assert.ok(!volumeExists(), "builder state removal unconfirmed");
+      daemon.verify();
     } catch (cause) {
       const cleanup = new Error(`BuildKit builder ${name}: removal unconfirmed`, { cause });
       if (!failure) throw new RebuildCustodyError([cleanup], cleanup.message, { cause });

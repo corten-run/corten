@@ -41,6 +41,7 @@ test("bounds a rebuild client that handles SIGTERM without exiting", { skip: pro
 });
 
 const id = "a".repeat(64), foreign = "b".repeat(64);
+const endpoint = "unix:///fixture.sock";
 
 function engine(hooks = {}) {
   const calls = [], state = { name: "", containerName: "", volumeName: "", volume: null, node: null, owner: "" };
@@ -54,9 +55,9 @@ function engine(hooks = {}) {
         state.name = args[3];
         state.containerName = `/buildx_buildkit_${state.name}0`;
         state.volumeName = `${state.containerName.slice(1)}_state`;
-        state.owner = args.at(-1).split("=")[1];
+        state.owner = args.at(-2).split("=")[1];
         assert.deepEqual(args.slice(2), ["--name", state.name, "--driver", "docker-container",
-          "--driver-opt", "cpuset-cpus=1-4", "--driver-opt", "memory=123", "--driver-opt", `env.CORTEN_REBUILD_OWNER=${state.owner}`]);
+          "--driver-opt", "cpuset-cpus=1-4", "--driver-opt", "memory=123", "--driver-opt", `env.CORTEN_REBUILD_OWNER=${state.owner}`, endpoint]);
         return state.name;
       }
       case "volume create":
@@ -93,7 +94,7 @@ function engine(hooks = {}) {
       default: return assert.fail(`unexpected command ${key}`);
     }
   };
-  return { calls, state, with: (run) => withRebuildBuilder(docker, "1-4", 123, run) };
+  return { calls, state, with: (run) => withRebuildBuilder(docker, { endpoint, verify() {} }, "1-4", 123, run) };
 }
 const removals = (calls) => calls.filter((args) => args[1] === "rm").map((args) => args[0]);
 const forbiddenBuild = () => assert.fail("builder did not prove its ownership");
