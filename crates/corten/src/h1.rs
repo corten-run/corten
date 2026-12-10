@@ -144,7 +144,12 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use body::{Asks, Broken, Feed, Step};
 use head::{Asked, Coding, Head, Known, Refusal};
 
-use crate::{body::Body, upgrade::Offered, watch::Answered};
+use crate::{
+    body::Body,
+    security::{PolicyIndex, PolicyLines},
+    upgrade::Offered,
+    watch::Answered,
+};
 
 /// The room a connection's first read is offered, and the read buffer it begins with: the head
 /// of most requests a browser sends fits, and so do forty short requests in a pipeline. A read
@@ -1523,13 +1528,14 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// again ([`Conn::poll_feed`]), [`TURN`] times at the most before other tasks run. Where
     /// that read fails, the handler is polled once more to see the error, and whatever it
     /// answers is dropped unwritten.
-    fn poll_answer<F>(
+    fn poll_answer<'p, F>(
         &mut self,
         cx: &mut Context<'_>,
         mut answering: Pin<&mut Option<F>>,
         mut asked: Asked,
         closing: &AtomicBool,
         turn: &mut u32,
+        wire_policy: impl Fn(PolicyIndex) -> &'p PolicyLines,
     ) -> Poll<io::Result<Written>>
     where
         F: Future<Output = Result<http::Response<Answered>, Infallible>>,
@@ -1553,7 +1559,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.final_switch(cx, &mut answer, &mut asked)?;
                     if matches!(&self.switch, Some(SwitchRequest::Offered(offer)) if offer.tunnel) {
                         answering.set(None);
-                        return Poll::Ready(Ok(self.write_head::<true>(answer, asked, closing, turn)));
+                        return Poll::Ready(Ok(self.write_head::<true>(answer, asked, closing, turn, wire_policy)));
                     }
                 } else if answer.status() == StatusCode::SWITCHING_PROTOCOLS {
                     // HTTP/1.0 has no switch: the encoder replaces this `101` with an empty `500`
@@ -1564,7 +1570,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.ends = true;
                 }
                 answering.set(None);
-                return Poll::Ready(Ok(self.write_head::<false>(answer, asked, closing, turn)));
+                return Poll::Ready(Ok(self.write_head::<false>(answer, asked, closing, turn, wire_policy)));
             }
             match self.poll_feed(cx, true) {
                 Fed::Again => {
@@ -1624,12 +1630,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
 
     /// Write the completed answer where it was polled. Only its body and framing travel back
     /// to the loop; no whole response moves through the switch check's return path.
-    fn write_head<const TUNNEL: bool>(
+    fn write_head<'p, const TUNNEL: bool>(
         &mut self,
         answer: http::Response<Answered>,
         mut asked: Asked,
         closing: &AtomicBool,
         turn: &mut u32,
+        wire_policy: impl FnOnce(PolicyIndex) -> &'p PolicyLines,
     ) -> Written {
         use http_body::Body;
         // A latched EOF ends HTTP/1.0 persistence only after the last buffered request.
@@ -1650,7 +1657,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // encoding as HEAD so the encoder does not synthesize Content-Length: 0; unlike
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
-        let policy = body.body.policy();
+        let policy = body.body.policy().map(wire_policy);
         #[cfg(any(debug_assertions, test))]
         assert!(
             policy.is_some() || parts.extensions.get::<crate::security::PolicyOwed>().is_none(),
@@ -2162,6 +2169,22 @@ fn drain_turn<I: AsyncRead + Unpin>(io: &mut I, cx: &mut Context<'_>, left: &mut
     Poll::Pending
 }
 
+#[cfg(test)]
+pub(crate) fn serve<'a, I, S>(
+    io: I,
+    service: S,
+    http: crate::app::OwnHttp1,
+    send_timeout: Option<Duration>,
+    tunnels: bool,
+    closing: &'a AtomicBool,
+) -> impl Future<Output = Option<(I, Bytes, Offered)>> + 'a
+where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + 'a,
+{
+    serve_with_policies(io, service, http, send_timeout, tunnels, closing, |_, _| unreachable!("no compiled policy table"))
+}
+
 /// Serves one connection until the client closes it, a request or its answer ends it, an error
 /// does, or `closing` is set and the request in progress, if any, has been answered. Setting
 /// `closing` wakes nothing: the caller polls again after setting it. `http.clock`: the runtime that
@@ -2176,13 +2199,14 @@ fn drain_turn<I: AsyncRead + Unpin>(io: &mut I, cx: &mut Context<'_>, left: &mut
 /// only until its handler is called, or an answer only until its head is written, is in a block
 /// that ends before the next wait. The closing drain is the future's last wait, at its top level,
 /// so its timer has room no other wait uses ([`Drain`]).
-pub(crate) fn serve<'a, I, S>(
+pub(crate) fn serve_with_policies<'a, I, S>(
     io: I,
     mut service: S,
     http: crate::app::OwnHttp1,
     send_timeout: Option<Duration>,
     tunnels: bool,
     closing: &'a AtomicBool,
+    wire_policy: impl Fn(&S, PolicyIndex) -> &PolicyLines + Send + Sync + 'a,
 ) -> impl Future<Output = Option<(I, Bytes, Offered)>> + 'a
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -2241,7 +2265,9 @@ where
                 let answered = {
                     let mut answering = pin!(Some(answering));
                     let answer = poll_fn(|cx| {
-                        let answer = conn.poll_answer(cx, answering.as_mut(), asked, closing, &mut turn);
+                        let service = &mut service;
+                        let answer = conn
+                            .poll_answer(cx, answering.as_mut(), asked, closing, &mut turn, |index| wire_policy(service, index));
                         conn.waited |= answer.is_pending();
                         answer
                     });

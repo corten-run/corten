@@ -635,7 +635,7 @@ pub(crate) fn write(
     headers: &mut HeaderMap,
     body: Known,
     asked: Asked,
-    policy: Option<&crate::security::DeferredPolicy>,
+    policy: Option<&crate::security::PolicyLines>,
 ) -> Result<(Coding, bool), Unsendable> {
     let start = out.len();
     let sent = final_status(status, asked.http11);

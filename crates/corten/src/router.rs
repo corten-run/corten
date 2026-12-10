@@ -923,6 +923,7 @@ struct Dispatch {
     /// A method no route in the app has a handler for (`PROPFIND` with no `any` route): `501`.
     not_implemented: Route,
     known: Known,
+    policies: crate::security::WirePolicies,
 }
 
 /// A path's handlers, ready to answer.
@@ -976,6 +977,7 @@ impl Router {
         table: Table,
         connect: Option<(Route, Arc<dyn Stages>)>,
         stages: Option<Arc<dyn Stages>>,
+        policies: crate::security::WirePolicies,
         at: impl Fn(&str) -> Option<Arc<dyn Stages>>,
     ) -> Self {
         let mut paths = matchit::Router::new();
@@ -1016,8 +1018,13 @@ impl Router {
         if connect.is_some() {
             known.slots |= 1 << CONNECT;
         }
-        let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect };
+        let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect, policies };
         Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
+    }
+
+    pub(crate) fn wire_policy(&self, index: crate::security::PolicyIndex) -> &crate::security::PolicyLines {
+        let Inner::Routes(dispatch) = &self.inner else { unreachable!("only the private native router defers policy") };
+        dispatch.policies.get(index)
     }
 
     /// A logging app with tower layers carries its matched name out through those layers.
@@ -1080,7 +1087,7 @@ impl Router {
 #[cfg(test)]
 impl From<Table> for Router {
     fn from(table: Table) -> Router {
-        Router::new(table, None, None, |_| None)
+        Router::new(table, None, None, Default::default(), |_| None)
     }
 }
 

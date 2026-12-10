@@ -1,5 +1,12 @@
 use super::*;
 
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn a_plain_outgoing_whole_body_box_is_five_words() {
+    assert_eq!(Body::from(String::from("text")).boxed_size(), 40);
+    assert_eq!(std::mem::size_of::<Body>(), 16);
+}
+
 /// Each `with_cookie` adds one `Set-Cookie`, in order, with the safe flags.
 #[tokio::test]
 async fn with_cookie_sets_each_cookie_in_order() {

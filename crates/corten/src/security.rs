@@ -1290,19 +1290,40 @@ fn ours_first(res: &mut Response, ours: &HeaderValue) {
 const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
 
 /// A private native API response can defer these ordinary policy fields until its head is
-/// written. Cache-Control stays in the map for compression. A different order or any field
-/// that needs special HTTP framing makes the scope ineligible, rather than skipping a field.
+/// written. Cache-Control stays in the map for compression unless the text answer is complete.
+/// A different order or a field that needs special HTTP framing makes the scope ineligible.
 pub(crate) struct Wire {
-    run: DeferredPolicy,
+    run: PolicyIndex,
     cache: HeaderValue,
+    #[cfg(feature = "compress")]
+    text: PolicyIndex,
 }
 
-#[derive(Clone)]
-pub(crate) struct DeferredPolicy(Arc<Vec<u8>>);
+/// An index into the private router's immutable policy table. The native connection
+/// holds that router while writing the answer, so the body need not own the policy.
+#[derive(Clone, Copy)]
+pub(crate) struct PolicyIndex(std::num::NonZeroUsize);
 
-impl DeferredPolicy {
+/// Bytes compiled only from validated policy fields by [`Wire::of`].
+pub(crate) struct PolicyLines(Box<[u8]>);
+
+impl PolicyLines {
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.0
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct WirePolicies(Vec<PolicyLines>);
+
+impl WirePolicies {
+    fn push(&mut self, bytes: Vec<u8>) -> PolicyIndex {
+        self.0.push(PolicyLines(bytes.into_boxed_slice()));
+        PolicyIndex(std::num::NonZeroUsize::new(self.0.len()).expect("just added a policy"))
+    }
+
+    pub(crate) fn get(&self, index: PolicyIndex) -> &PolicyLines {
+        &self.0[index.0.get() - 1]
     }
 }
 
@@ -1311,14 +1332,68 @@ impl DeferredPolicy {
 #[derive(Clone)]
 pub(crate) struct PolicyOwed(());
 
+#[cfg(all(test, feature = "compress"))]
+std::thread_local! {
+    pub(crate) static TEXT_FINISHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Wire {
-    pub(crate) fn of(lines: &Lines) -> Option<Self> {
+    /// Finish plain buffered text when compression cannot change it. Leave answers with
+    /// extensions to the stages: a relay or a cache mark can change the final lines.
+    #[cfg(feature = "compress")]
+    pub(crate) fn finish_text(&self, res: &mut Response, accepts_coding: bool) -> bool {
+        if !res.extensions().is_empty()
+            || res.headers().len() != 1
+            || !res
+                .headers()
+                .iter()
+                .next()
+                .is_some_and(|(name, value)| name == header::CONTENT_TYPE && value.as_bytes() == crate::response::TEXT.as_bytes())
+            || (accepts_coding && !res.body().held().is_some_and(|bytes| (bytes.len() as u64) < crate::compress::MIN_SIZE))
+            || !res.body_mut().defer_policy(self.text)
+        {
+            return false;
+        }
+        #[cfg(any(debug_assertions, test))]
+        res.extensions_mut().insert(PolicyOwed(()));
+        #[cfg(test)]
+        TEXT_FINISHES.set(TEXT_FINISHES.get() + 1);
+        true
+    }
+
+    pub(crate) fn of(lines: &Lines, policies: &mut WirePolicies) -> Option<Self> {
+        fn append(wire: &mut Vec<u8>, name: &HeaderName, value: &HeaderValue) {
+            wire.extend_from_slice(name.as_str().as_bytes());
+            wire.extend_from_slice(b": ");
+            wire.extend_from_slice(value.as_bytes());
+            wire.extend_from_slice(b"\r\n");
+        }
         let mut wire = Vec::new();
         let mut fields = lines.0.iter();
         while let Some((name, value)) = fields.next() {
             if name == header::CACHE_CONTROL {
-                return (!wire.is_empty() && fields.next().is_none())
-                    .then(|| Self { run: DeferredPolicy(wire.into()), cache: value.clone() });
+                if wire.is_empty() || fields.next().is_some() {
+                    return None;
+                }
+                #[cfg(feature = "compress")]
+                let text = {
+                    let mut bytes = wire.clone();
+                    let mut tail = HeaderMap::new();
+                    tail.insert(header::CACHE_CONTROL, value.clone());
+                    if crate::compress::varies(crate::response::TEXT, &tail) {
+                        crate::compress::vary(&mut tail);
+                    }
+                    for (name, value) in &tail {
+                        append(&mut bytes, name, value);
+                    }
+                    policies.push(bytes)
+                };
+                return Some(Self {
+                    run: policies.push(wire),
+                    cache: value.clone(),
+                    #[cfg(feature = "compress")]
+                    text,
+                });
             }
             if !matches!(
                 *name,
@@ -1332,10 +1407,7 @@ impl Wire {
             {
                 return None;
             }
-            wire.extend_from_slice(name.as_str().as_bytes());
-            wire.extend_from_slice(b": ");
-            wire.extend_from_slice(value.as_bytes());
-            wire.extend_from_slice(b"\r\n");
+            append(&mut wire, name, value);
         }
         None
     }
@@ -1589,7 +1661,7 @@ impl Applied {
                 return false;
             }
         }
-        if let Some(wire) = wire.filter(|wire| res.body_mut().defer_policy(&wire.run)) {
+        if let Some(wire) = wire.filter(|wire| res.body_mut().defer_policy(wire.run)) {
             debug_assert!(nonce.is_none() && !caller);
             #[cfg(any(debug_assertions, test))]
             res.extensions_mut().insert(PolicyOwed(()));

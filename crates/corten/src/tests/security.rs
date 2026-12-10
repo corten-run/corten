@@ -1967,13 +1967,14 @@ struct WalledAnswer<'a> {
 }
 
 /// Every answer [`lines_answer`] makes.
-const LINES_KINDS: [&str; 49] = [
+const LINES_KINDS: [&str; 50] = [
     "text",
     "created",
     "missing",
     "failed",
     "long",
     "json",
+    "large-json",
     "png",
     "svg",
     "html",
@@ -2039,11 +2040,21 @@ fn lines_answer(kind: &str) -> Response {
         "missing" => (StatusCode::NOT_FOUND, "none").into_response(),
         "failed" => (StatusCode::INTERNAL_SERVER_ERROR, "down").into_response(),
         "long" => "long ".repeat(400).into_response(),
-        // What a handler's `Json` is, where the build has it.
+        #[cfg(feature = "compress")]
+        "below-threshold" => "a".repeat(crate::compress::MIN_SIZE as usize - 1).into_response(),
+        #[cfg(feature = "compress")]
+        "at-threshold" => "a".repeat(crate::compress::MIN_SIZE as usize).into_response(),
+        "duplicate-type" => {
+            let mut res = "double".into_response();
+            res.headers_mut().append(header::CONTENT_TYPE, http::HeaderValue::from_static(crate::response::TEXT));
+            res
+        }
+        // JSON both below and above the compression threshold.
+        "json" => ([("content-type", "application/json")], "[7]").into_response(),
         #[cfg(feature = "json")]
-        "json" => crate::Json(vec![7_u32; 800]).into_response(),
+        "large-json" => crate::Json(vec![7_u32; 800]).into_response(),
         #[cfg(not(feature = "json"))]
-        "json" => ([("content-type", "application/json")], r#"{"a":1}"#.repeat(200)).into_response(),
+        "large-json" => ([("content-type", "application/json")], r#"{"a":1}"#.repeat(200)).into_response(),
         "png" => crate::Media::new("image/png", "png").into_response(),
         "svg" => crate::Media::new("image/svg+xml", "<svg/>".repeat(300)).into_response(),
         "html" => ([("content-type", "text/html; charset=utf-8")], "<!doctype html><title>A</title>").into_response(),
@@ -2372,8 +2383,11 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
     let keep10 = "GET /closed/text HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n";
     let close10 = "GET /closed/relayed-bare HTTP/1.0\r\nHost: localhost\r\n\r\n";
     let first11 = "GET /closed/text HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let nested11 = "GET /walled/api/json HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let head = "HEAD /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    let coding = "GET /closed/long HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
+    let offer = |path: &str, coding: &str| {
+        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: {coding}\r\n\r\n")
+    };
     // The Viewer fixture's header lets the handler read a Caller without cookies or Authorization.
     let caller = "GET /closed/caller HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nViewer: Pat\r\n\r\n";
     // An upgrade the route does not take: the deferred answer passes the connection's switch
@@ -2389,14 +2403,29 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
         ("upgrade offered, not taken", upgrade.into(), ok, 1),
         ("HTTP/1.0 close", close10.into(), ok, 1),
         ("HTTP/1.0 keep-alive", format!("{keep10}{close10}"), &[200, 200], 2),
-        ("HTTP/1.1 pipeline", format!("{first11}{first11}{}", get("/closed/stream")), &[200, 200, 200], 2),
-        ("coding offer", coding.into(), ok, 0),
+        ("HTTP/1.1 pipeline", format!("{first11}{nested11}{}", get("/closed/stream")), &[200, 200, 200], 2),
+        ("long text without an offer", get("/closed/long"), ok, 1),
+        ("long text with a coding offer", offer("/closed/long", "br"), ok, 0),
+        ("short text with a coding offer", offer("/closed/text", "gzip"), ok, usize::from(cfg!(feature = "compress"))),
+        ("gzip explicitly refused", offer("/closed/long", "gzip;q=0, identity"), ok, 1),
+        #[cfg(feature = "compress")]
+        ("one byte below the coding threshold", offer("/closed/below-threshold", "gzip"), ok, 1),
+        #[cfg(feature = "compress")]
+        ("at the coding threshold", offer("/closed/at-threshold", "gzip"), ok, 0),
+        ("nested API with an offer", offer("/walled/api/text", "gzip"), ok, usize::from(cfg!(feature = "compress"))),
         ("CORS scope", get("/open/text"), ok, 0),
+        ("page scope", offer("/a/text", "gzip"), ok, 0),
         ("HEAD", head.into(), ok, 0),
-        ("header of its own", get("/closed/no-referrer"), ok, 0),
+        ("header of its own", offer("/closed/no-referrer", "gzip"), ok, 0),
+        ("duplicate type", get("/closed/duplicate-type"), ok, 0),
+        ("cache extension", get("/closed/bare-no-store"), ok, 0),
+        ("no-transform override", offer("/closed/no-transform", "gzip"), ok, 0),
+        ("relay with a coding offer", offer("/closed/relayed-bare", "gzip"), ok, 0),
         ("stream", get("/closed/stream"), ok, 0),
         ("unboxed empty body", get("/closed/nothing"), ok, 0),
         ("buffered 201", get("/closed/created"), &[201], 0),
+        ("buffered 404", offer("/closed/missing", "gzip"), &[404], 0),
+        ("buffered 500", get("/closed/failed"), &[500], 0),
         ("Caller read", caller.into(), ok, 0),
     ];
     for (policy, access_log, cases) in [
@@ -2429,6 +2458,75 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
         serve_direct.await.unwrap().unwrap();
         serve_eager.await.unwrap().unwrap();
     }
+}
+
+// Wire equality alone cannot show which writer ran: the text shortcut must take plain
+// text, but not PNG or JSON, even if taking it for short JSON leaves the same bytes.
+async fn native_api_policy(path: &str, offer: bool, expected_deferred: usize, expected_text: usize) {
+    use crate::h1::DEFERRED;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let coding = if offer { "Accept-Encoding: gzip\r\n" } else { "" };
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{coding}\r\n");
+    let capture = async |eager| {
+        let app = lines_app(crate::security::Policy::new().hsts(), false).test_eager_policy(eager);
+        let (addr, stop, server) = on_the_wire(app).await;
+        let before = DEFERRED.get();
+        let text_finishes = || {
+            #[cfg(feature = "compress")]
+            return crate::security::TEXT_FINISHES.get();
+            #[cfg(not(feature = "compress"))]
+            0
+        };
+        let text_before = text_finishes();
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut bytes)).await.unwrap().unwrap();
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+        (super::h1::undated(&bytes), DEFERRED.get() - before, text_finishes() - text_before)
+    };
+    let (direct, deferred, text) = capture(false).await;
+    let (eager, eager_deferred, eager_text) = capture(true).await;
+    assert!(eager.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    assert_eq!(
+        direct,
+        eager,
+        "{path}, coding offer {offer}:\n{}\n!=\n{}",
+        String::from_utf8_lossy(&direct),
+        String::from_utf8_lossy(&eager)
+    );
+    assert_eq!((text, eager_text), (expected_text, 0), "{path}, coding offer {offer}: text shortcut answers");
+    assert_eq!((deferred, eager_deferred), (expected_deferred, 0), "{path}, coding offer {offer}: deferred answers");
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn native_api_short_text_takes_the_text_shortcut() {
+    for offer in [false, true] {
+        native_api_policy("/closed/text", offer, 1, 1).await;
+    }
+}
+
+#[tokio::test]
+async fn native_api_json_without_a_coding_offer() {
+    native_api_policy("/closed/json", false, 1, 0).await;
+}
+
+#[tokio::test]
+async fn native_api_json_with_a_coding_offer() {
+    native_api_policy("/closed/json", true, 0, 0).await;
+}
+
+#[tokio::test]
+async fn native_api_png_without_a_coding_offer() {
+    native_api_policy("/closed/png", false, 1, 0).await;
+}
+
+#[tokio::test]
+async fn native_api_png_with_a_coding_offer() {
+    native_api_policy("/closed/png", true, 0, 0).await;
 }
 
 /// The private native optimization is invisible to a public router and to an outer Tower
