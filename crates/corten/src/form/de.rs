@@ -85,33 +85,50 @@ pub fn with_sorted_pairs<'a, T>(query: &'a str, read: impl FnOnce(&[Pair<'a>]) -
     // empty value when there is no `=`. `half` borrows plain text and decodes only escapes.
     let bytes = query.as_bytes();
     let mut at = 0;
-    let mut next = || {
-        while bytes.get(at) == Some(&b'&') {
-            at += 1;
-        }
-        if at >= bytes.len() {
-            return None;
-        }
-        let key = half(query, &mut at, true);
-        let value = if bytes.get(at) == Some(&b'=') {
-            at += 1;
-            half(query, &mut at, false)
-        } else {
-            Cow::Borrowed("")
-        };
-        at += 1;
-        Some((key, value))
-    };
-    let Some(first) = next() else { return read(&[]) };
-    let Some(second) = next() else { return read(&[first]) };
-    let Some(third) = next() else {
+    if !seek_pair(bytes, &mut at) {
+        return read(&[]);
+    }
+    let first = query_pair(query, &mut at);
+    if !seek_pair(bytes, &mut at) {
+        return read(&[first]);
+    }
+    let second = query_pair(query, &mut at);
+    if !seek_pair(bytes, &mut at) {
         return if first.0 <= second.0 { read(&[first, second]) } else { read(&[second, first]) };
-    };
+    }
     let mut pairs = Vec::with_capacity(4);
-    pairs.extend([first, second, third]);
-    pairs.extend(std::iter::from_fn(next));
+    pairs.push(first);
+    pairs.push(second);
+    loop {
+        pairs.push(query_pair(query, &mut at));
+        if !seek_pair(bytes, &mut at) {
+            break;
+        }
+    }
     pairs.sort_by(|a, b| a.0.cmp(&b.0));
     read(&pairs)
+}
+
+/// Skip separators with no field between them. A field of just `=` is still a pair.
+#[inline]
+fn seek_pair(bytes: &[u8], at: &mut usize) -> bool {
+    while bytes.get(*at) == Some(&b'&') {
+        *at += 1;
+    }
+    *at < bytes.len()
+}
+
+#[inline]
+fn query_pair<'a>(query: &'a str, at: &mut usize) -> Pair<'a> {
+    let key = half(query, at, true);
+    let value = if query.as_bytes().get(*at) == Some(&b'=') {
+        *at += 1;
+        half(query, at, false)
+    } else {
+        Cow::Borrowed("")
+    };
+    *at += 1;
+    (key, value)
 }
 
 /// The key (`key`) or the value of a query's field that starts at `at`, which is left at its
