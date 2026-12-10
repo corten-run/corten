@@ -9,12 +9,23 @@ import { performance } from "node:perf_hooks";
 import { chromium } from "@playwright/test";
 import { waitForInitialReactHydration } from "./journey.mjs";
 import { replacementHomeURL } from "./navigation.mjs";
-import { hotwireResourceObserverSource, installResourceObserver, livewireResourceObserverSource, observeRetiredLivewireSubmit, ResourceAudit } from "./resources.mjs";
-import { hotwireResourceOwners, PlatformLifecycle } from "./lifecycle.mjs";
+import { hotwireResourceObserverSource, installResourceObserver, leptosResourceObserverSource, livewireResourceObserverSource,
+  nuxtResourceObserverSource, observeRetiredLivewireSubmit, ResourceAudit } from "./resources.mjs";
+import { hotwireObserverSha256, hotwireResourceOwners, leptosObserverSha256, livewireObserverSha256,
+  nuxtObserverSha256, PlatformLifecycle } from "./lifecycle.mjs";
 import { astroClientRouterPath } from "./navigation.mjs";
 import { nativeDOM, nativeForm, observeLivewireSubmit, observeNetwork } from "./observe.mjs";
 import { probeRetainedLivewireSubmit, readLivewireForm, readRetiredDOM } from "./retired.mjs";
 import { lacksLivewireRetirement, lacksLivewireWrite, projectForm, releasedLivewireForm } from "./capture.mjs";
+
+test("document-start observers match their replay digests", () => {
+  for (const [name, source, digest] of [
+    ["Hotwire", hotwireResourceObserverSource, hotwireObserverSha256],
+    ["Leptos", leptosResourceObserverSource, leptosObserverSha256],
+    ["Livewire", livewireResourceObserverSource, livewireObserverSha256],
+    ["Nuxt", nuxtResourceObserverSource, nuxtObserverSha256],
+  ]) assert.equal(createHash("sha256").update(source).digest("hex"), digest, name);
+});
 
 test("Livewire capture distinguishes a renewed Document observer from an unrelated one", { timeout: 30000 }, async () => {
   const script = `const observer = new MutationObserver(() => {});

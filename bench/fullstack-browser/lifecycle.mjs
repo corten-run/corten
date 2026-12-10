@@ -119,10 +119,10 @@ export function svelteKitDataDestination(value) {
 }
 // The frozen replay source set excludes resources.mjs. Capture checks this
 // pin against the exact source it sends, and replay checks the saved receipt.
-export const leptosObserverSha256 = "add0cc07484ec5edb03764593085ff8b8e83143472b06ab8476dbb76628fa3af";
-export const hotwireObserverSha256 = "0e7630308f6f8b919864038109aab03c068a46e975f4a4ec87ed8f6d7255157d";
-export const nuxtObserverSha256 = "29bed74c63553f185c285c0cd6a4c0bfe55b6e77d6a5649a630b4dfad0879997";
-export const livewireObserverSha256 = "241d1a65a5f231af2cb6c1674745df612bfb32db57a7dda50730fe528da84be6";
+export const leptosObserverSha256 = "c9680f4470b6e952124d9d31e46ead51c22859cd447a7be4ade32cd3d5c71f91";
+export const hotwireObserverSha256 = "5c195856230b21d75211565437e592e6863b1e3f3e1238f9a2bcb413799eb8b8";
+export const nuxtObserverSha256 = "7266c5b7d5813afe443cfae455f2324c62a6f2b2ac9510783868190f2410d59b";
+export const livewireObserverSha256 = "9425ef432a1402076bba1b37e8d4993b3483edb61e2fa2fda99fe16e253abeb6";
 const hotwireTurboSha256 = "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f";
 const hotwireStimulusSha256 = "65673dff8b9041eb1d415c9648f261b64e59031f8dab3fb9ed60b820a10058eb";
 export const hotwireModulePaths = Object.freeze({
