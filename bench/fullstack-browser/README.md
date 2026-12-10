@@ -520,9 +520,11 @@ failure. Native v2 never falls back to body/error text or original secret-bearin
 page, form, request, status and retirement checks are unchanged. A command-prerequisite control
 is not production qualification.
 The typed DOM scan recognizes one canonical same-origin production script from the Laravel app's
-locked Livewire revision. The public version query must match the pinned
-[Livewire 4.4.11 asset manifest](https://github.com/livewire/livewire/blob/53f6c77b796cd7eb310300875afa877cfdf86bf5/dist/manifest.json),
-and the script, module and update URLs must use the same installation prefix. The typed transcript
+  locked [Livewire 4.4.11 source](https://github.com/livewire/livewire/tree/53f6c77b796cd7eb310300875afa877cfdf86bf5).
+  The Laravel image checks that release's original bundle before replacing it with the
+  hash-checked build of [the retirement patch](../fullstack/apps/laravel/livewire-retirement.patch).
+  The public version query uses the rebuilt script's digest prefix, and the script, module and
+  update URLs must use the same installation prefix. The typed transcript
 does not record these attributes; the script's credential field is checked for reflection, never
 retained. Other URLs still go through the existing guard. This is not script or endpoint
 attestation. The scan does not change navigation or network accounting; a new Livewire
@@ -776,6 +778,9 @@ The probe dispatches a prevented submit on that exact detached form, even when i
 ledger is empty. A retained native `onsubmit` is not an inert declaration. The probe must
 still show an unchanged detached root and no resources, requests, or errors.
 The declaration does not account for document-wide listeners, subscriptions or timers.
+The script and call sites must independently bind those registrations to the live document.
+Known one-shot progress timers may be present only during Home cleanup, and none may
+remain when the final sample is sealed.
 For an ordinary no-JS full-document journey, native CDP destruction and the replacement
 binding can prove retirement instead. The dead realm's DOM, counts and event probe stay null.
 The bounded window requires proved empty long-lived peer and worker populations, reconciled

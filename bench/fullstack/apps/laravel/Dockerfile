@@ -7,11 +7,30 @@ RUN install-php-extensions mbstring pcntl intl zip opcache uv >/dev/null \
   && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
+# Rebuild only the benchmark's Livewire browser assets from the Composer release.
+FROM node:26.13.1-trixie@sha256:f8e5d4bb28fa55c74f1345166a082a10b7c68f22304350c1ce0d18358ae94996 AS livewire-assets
+WORKDIR /livewire
+RUN git init -q \
+  && git fetch --no-tags --depth=1 https://github.com/livewire/livewire.git 53f6c77b796cd7eb310300875afa877cfdf86bf5 \
+  && git checkout --detach FETCH_HEAD \
+  && test "$(git rev-parse HEAD)" = 53f6c77b796cd7eb310300875afa877cfdf86bf5 \
+  && npm ci --ignore-scripts --no-audit --no-fund
+COPY livewire-retirement.patch /tmp/livewire-retirement.patch
+RUN git apply /tmp/livewire-retirement.patch \
+  && npm run build \
+  && printf '%s  %s\n' \
+    7724a616d08bf1339f27f1fe9ce2517bbfa95cd9d0edcfb2b70e78bdb21d312a dist/livewire.min.js \
+    ca2ffc6471f0468494fc3a3ae3560b7e806b1caf628d15262a4e088cbb34b1e0 dist/livewire.min.js.map | sha256sum -c - \
+  && printf '%s\n' '{"/livewire.js":"7724a616"}' > dist/manifest.json
+
 FROM tools
 WORKDIR /app
 COPY composer.json composer.lock ./
 RUN composer install --no-dev --no-interaction --no-scripts --no-autoloader --prefer-dist -q
 COPY . .
+RUN printf '%s  %s\n' 4c27d2845fa8819b3473eedb7334af4bf38ad114e02adbe5aad8bfe83042d0cd \
+    vendor/livewire/livewire/dist/livewire.min.js | sha256sum -c -
+COPY --from=livewire-assets /livewire/dist/livewire.min.js /livewire/dist/livewire.min.js.map /livewire/dist/manifest.json vendor/livewire/livewire/dist/
 RUN cp .env.example .env && composer dump-autoload --optimize --no-dev -q \
   && php artisan key:generate --force -q && php artisan package:discover -q \
   && php artisan octane:install --server=frankenphp -n -q \
