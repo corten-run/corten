@@ -2129,6 +2129,7 @@ impl Connections {
             tunnels: self.tunnels,
             // Probe once per server, not once per client. A worker runtime always has a clock.
             http: OwnHttp1 {
+                read_plans: false,
                 head: self.head,
                 clock: has_clock(),
                 ahead: if self.strict_pipelining { 1 } else { crate::h1::AHEAD },
@@ -2591,6 +2592,8 @@ struct Held {
 /// What each connection served by Corten's own HTTP/1.1 connection is given by its server.
 #[derive(Clone, Copy)]
 pub(crate) struct OwnHttp1 {
+    /// Whether any matched method on this listener can return pre-encoded fields.
+    pub read_plans: bool,
     /// [`App::max_request_head`].
     pub head: usize,
     /// The runtime has a clock ([`crate::h1::has_clock`]).
@@ -2675,7 +2678,7 @@ where
     // Each connection holds a sender; the listener is done when every one has dropped. One
     // closed because shutdown's drain ran out sends first, to be counted.
     let (alive, mut closed) = tokio::sync::mpsc::channel::<()>(1);
-    let read_plans = router.has_read_plan();
+    let http = OwnHttp1 { read_plans: router.has_read_plan(), ..held.http };
     loop {
         let permit = match &held.open {
             None => None,
@@ -2706,12 +2709,8 @@ where
             oracle::spawn(wrap, io, connection, held.http.head, held.tunnels, watch, bound, permit, alive, stop);
             continue;
         }
-        let task = OwnConnection { http: held.http, watch, bound, permit, alive, stop, tunnels: held.tunnels };
-        if read_plans {
-            task.spawn::<true, _, _, _, _, _, _>(wrap, io, router.clone(), peer);
-        } else {
-            task.spawn::<false, _, _, _, _, _, _>(wrap, io, router.clone(), peer);
-        }
+        let task = OwnConnection { http, watch, bound, permit, alive, stop, tunnels: held.tunnels };
+        task.spawn(wrap, io, router.clone(), peer);
     }
     drop(listener);
     drop(alive);
@@ -2740,7 +2739,7 @@ impl OwnConnection {
     // The task belongs to the accepted stream, not the listener. Both accept loops use the
     // same task and poll function; the wrapping step is constructed inside the task.
     #[inline(always)] // Move the step into the task without copying it across a call boundary.
-    fn spawn<const PLANNED: bool, W, Raw, F, Io, E, D>(self, wrap: Arc<W>, io: Raw, router: Router, peer: Peer)
+    fn spawn<W, Raw, F, Io, E, D>(self, wrap: Arc<W>, io: Raw, router: Router, peer: Peer)
     where
         Raw: Send + 'static,
         W: Fn(Raw) -> F + Send + Sync + 'static,
@@ -2748,16 +2747,12 @@ impl OwnConnection {
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
     {
-        tokio::spawn(crate::deadline::Keeps::new(self.serve::<PLANNED, _, _, _>(
-            async move { wrap(io).await.ok() },
-            router,
-            peer,
-        )));
+        tokio::spawn(crate::deadline::Keeps::new(self.serve(async move { wrap(io).await.ok() }, router, peer)));
     }
 
     /// One connection, from its step (`step`: the IO it gives, or `None` when it fails) to its
     /// end, under the listener's clock, cap and shutdown.
-    fn serve<const PLANNED: bool, S, Io, D>(self, step: S, router: Router, peer: Peer) -> impl Future<Output = ()>
+    fn serve<S, Io, D>(self, step: S, router: Router, peer: Peer) -> impl Future<Output = ()>
     where
         S: Future<Output = Option<(Io, D)>> + Send + 'static,
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -2787,14 +2782,8 @@ impl OwnConnection {
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };
             let switched = 'own: {
-                let mut conn = std::pin::pin!(crate::h1::serve_routes::<PLANNED, _, _>(
-                    io,
-                    data.service(connection),
-                    http,
-                    send_timeout,
-                    tunnels,
-                    &ending
-                ));
+                let mut conn =
+                    std::pin::pin!(crate::h1::serve(io, data.service(connection), http, send_timeout, tunnels, &ending));
                 let closing = match until_stopped(conn.as_mut(), &mut stop).await {
                     Ok(handed) => break 'own handed,
                     Err(closing) => closing,
