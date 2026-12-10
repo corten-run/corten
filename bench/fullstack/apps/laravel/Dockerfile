@@ -1,6 +1,5 @@
 # Laravel Octane on FrankenPHP: the app boots once per worker and stays in memory.
-# The toolchain alone (tools) is what bench/fullstack/build.mjs builds the app with.
-FROM dunglas/frankenphp:1.14.1-php8.6-trixie@sha256:73beb7cdadacdd8bfd1872de5c73ae8c7511a75fd07d98127ec1ac1a4560e9fe AS tools
+FROM dunglas/frankenphp:1.14.1-php8.6-trixie@sha256:73beb7cdadacdd8bfd1872de5c73ae8c7511a75fd07d98127ec1ac1a4560e9fe AS php-tools
 # This FrankenPHP base omits mbstring; the Laravel lock requires it.
 # uv: Reverb's event loop on libuv, which is not limited to 1,024 sockets as stream_select is.
 RUN install-php-extensions mbstring pcntl intl zip opcache uv >/dev/null \
@@ -25,14 +24,19 @@ RUN printf '%s  %s\n' 6028439171d65ebd8cc7e9bcd76c7805dac955490002ee24141f72b0a8
     f67060d68ab31ea423f76f2e0da9558c44b7f3b85b488a73487b9b845b4c79a2 dist/livewire.min.js.map | sha256sum -c - \
   && printf '%s\n' '{"/livewire.js":"7724a616"}' > dist/manifest.json
 
+# The app image and the standalone build recipe use the same toolchain and pinned assets.
+FROM php-tools AS tools
+COPY --from=livewire-assets /livewire/dist/livewire.min.js /livewire/dist/livewire.min.js.map /livewire/dist/manifest.json /opt/livewire-assets/
+
 FROM tools
 WORKDIR /app
 COPY composer.json composer.lock ./
-RUN composer install --no-dev --no-interaction --no-scripts --no-autoloader --prefer-dist -q
+RUN composer install --no-dev --no-interaction --no-scripts --no-autoloader --prefer-dist -q \
+  && printf '%s  %s\n' 4c27d2845fa8819b3473eedb7334af4bf38ad114e02adbe5aad8bfe83042d0cd \
+    vendor/livewire/livewire/dist/livewire.min.js | sha256sum -c - \
+  && cp /opt/livewire-assets/livewire.min.js /opt/livewire-assets/livewire.min.js.map \
+    /opt/livewire-assets/manifest.json vendor/livewire/livewire/dist/
 COPY . .
-RUN printf '%s  %s\n' 4c27d2845fa8819b3473eedb7334af4bf38ad114e02adbe5aad8bfe83042d0cd \
-    vendor/livewire/livewire/dist/livewire.min.js | sha256sum -c -
-COPY --from=livewire-assets /livewire/dist/livewire.min.js /livewire/dist/livewire.min.js.map /livewire/dist/manifest.json vendor/livewire/livewire/dist/
 RUN cp .env.example .env && composer dump-autoload --optimize --no-dev -q \
   && php artisan key:generate --force -q && php artisan package:discover -q \
   && php artisan octane:install --server=frankenphp -n -q \
