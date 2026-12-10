@@ -80,6 +80,47 @@ async fn planned_json_fields_reach_only_the_native_writer() {
 
 #[cfg(feature = "json")]
 #[tokio::test]
+async fn planned_json_declines_other_slots_hosts_and_ambiguous_scopes() {
+    #[derive(crate::Route)]
+    #[route("/api/{section}/quote")]
+    struct Quote<'a> {
+        section: &'a str,
+    }
+    let app = || {
+        App::new(Routes::new())
+            .dev(false)
+            .policy(crate::security::Policy::new().host("localhost"))
+            .api::<ApiRoot>(|api| {
+                api.route::<ApiSlow>(
+                    crate::route::get(|| async { crate::Json(7_i64) })
+                        .__merge(crate::route::post(|| async { crate::Json(8_i64) })),
+                )
+                .route::<Quote>(crate::route::get(|| async { crate::Json(9_i64) }))
+            })
+            .api::<ApiInner>(|api| api)
+    };
+    let (native, eager) = (app().build_router(true), app().router());
+    for (method, path, host) in [
+        ("POST", "/api/slow", "localhost"),
+        ("GET", "/api/slow", "elsewhere.test"),
+        ("GET", "/api/outer/quote", "localhost"),
+        ("GET", "/api/inner/quote", "localhost"),
+    ] {
+        let request = || Request::builder().method(method).uri(path).header("host", host).body(Body::empty()).unwrap();
+        let got = native.clone().oneshot(request()).await.unwrap();
+        let expected = eager.clone().oneshot(request()).await.unwrap();
+        assert!(got.body().json_fields().is_none(), "{method} {path} {host}");
+        assert_eq!(got.status(), expected.status());
+        if host == "elsewhere.test" {
+            assert_eq!(got.status(), StatusCode::MISDIRECTED_REQUEST);
+        }
+        assert_eq!(got.headers(), expected.headers());
+        assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
 async fn planned_json_classifies_an_explicit_head_separately() {
     for (head, planned) in [
         (crate::route::head(|| async { crate::Json(1234_i64) }), true),
@@ -120,6 +161,15 @@ async fn planned_json_failures_match_the_stages() {
     };
     let router = app().build_router(true);
     let public = app().router();
+    let success = || Request::builder().uri("/api/read/7").header("host", "localhost").body(Body::empty()).unwrap();
+    let native = router.clone().oneshot(success()).await.unwrap();
+    assert!(native.body().json_fields().is_some(), "the successful Params route really was planned");
+    let eager = public.clone().oneshot(success()).await.unwrap();
+    assert!(eager.body().json_fields().is_none());
+    assert_eq!(native.status(), eager.status());
+    let bytes = native.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&bytes[..], b"7");
+    assert_eq!(bytes, eager.into_body().collect().await.unwrap().to_bytes());
     for (path, expected) in [
         ("/api/read/0", StatusCode::SERVICE_UNAVAILABLE),
         ("/api/read/1", StatusCode::INTERNAL_SERVER_ERROR),

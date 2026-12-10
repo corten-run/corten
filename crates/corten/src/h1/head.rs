@@ -1039,6 +1039,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parsed_field_count_preserves_wire_multiplicity_except_for_equal_lengths() {
+        for (fields, skipped) in [
+            (vec!["Host: localhost"], 0),
+            (vec!["Host: localhost", "Host: localhost"], 0),
+            (vec!["Host: localhost", "Connection: keep-alive", "Upgrade: example", "Expect: 100-continue"], 0),
+            (vec!["Host: localhost", "X-Name: a", "X-Name: b", "Transfer-Encoding: chunked"], 0),
+            (vec!["Host: localhost", "Content-Length: 0", "Content-Length: 0"], 1),
+        ] {
+            let bytes = Bytes::from(format!("GET / HTTP/1.1\r\n{}\r\n\r\n", fields.join("\r\n")));
+            let mut indices = Vec::new();
+            let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
+            assert_eq!(indices.len(), fields.len());
+            let head = build(&bytes, scanned, &indices, &mut None, &mut None).unwrap();
+            assert_eq!(head.parts.headers.len(), fields.len() - skipped);
+            if skipped != 0 {
+                assert!(head.parts.headers.contains_key(header::CONTENT_LENGTH));
+            }
+        }
+    }
+
+    #[test]
     fn built_targets_agree_with_the_general_uri_parser() {
         for (method, target) in [
             ("GET", "/"),
