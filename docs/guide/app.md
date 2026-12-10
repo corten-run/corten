@@ -414,7 +414,10 @@ limits and [host checks](#host-names) apply. The details are:
    normally, the server shuts its write side and checks once for unread input (on TCP by
    asking the kernel). If any was read or already buffered, it briefly drains without
    dispatching requests. Input arriving after that check or the drain's bound can still
-   cause a reset.
+   cause a reset. The drain begins with the connection's request state released: an answer
+   body that was never sent is dropped first, so a drop guard it owns runs before the wait,
+   and a request body still being read elsewhere ends with the closed-body error then, not
+   when the socket closes.
 9. A bare LF among chunk trailers fails the handler's read and closes the connection behind
    the answer. The server does not treat the LF as part of a trailer.
 10. The connection reads a body when the handler asks; the chunk boundaries the app reads

@@ -586,7 +586,8 @@ const PASSED: usize = 8_192 + 16_384;
 /// [`crate::App::send_timeout`] is `None`: its default. Behind a proxy, the proxy's clean close of
 /// its connection is how its client's abort arrives, and a half-close looks the same.
 const QUIET: Duration = Duration::from_secs(60);
-/// The longest a closing connection reads past what its client sent behind the last answer.
+/// The longest a closing connection waits for more of what its client sent behind the last answer.
+/// Bytes already there when the wait ends may still be read and discarded ([`Drain`]).
 const DRAIN: Duration = Duration::from_millis(50);
 
 /// A connection's bound on a quiet wait ([`Conn::poll_quiet`]). Its boxed timer is made only
