@@ -11875,7 +11875,11 @@ rules something out.
     connections must close before the probe, for a reason independent of the token: the request
     does not permit persistence, the response says close, the body ends at EOF without a
     length, or both test clients sent FIN after the pipes accepted all their planned bytes.
-    The FIN case cannot excuse leaving another buffered request unanswered.
+    When the difference depends on FIN, the same writes without FIN must keep Corten's
+    connection open and retain the token, or leave the final cut upload waiting for its body.
+    This counterfactual rules out a late client shutdown being credited for an earlier close.
+    The FIN case cannot excuse leaving another buffered request unanswered. The judge refuses
+    opaque request Connection fields rather than treating their bytes as parsed request tokens.
     The judge requires each answered request to have no transfer coding and at most one
     decimal Content-Length, and accepts only removal of the
     exact `keep-alive` tokens with their separators or empty field in a canonically spaced list.
@@ -11893,7 +11897,9 @@ rules something out.
 
     The [hosted checks](../CONTRIBUTING.md#checks) run the long gate at seed 20261124 for both
     feature sets and at nine more seeds of 30,000 streams. The closing HTTP/1.0 class is
-    independently bounded to fewer than one stream in 200. A verdict applies to the exact
+    independently bounded to fewer than one generated stream in 200. Fixed cases still must
+    match the exact verdict and count pins; their deliberately concentrated coverage is not
+    a rate sample. A verdict applies to the exact
     tested tree, not to an untested merge or each constituent change. Follow the CONTRIBUTING
     rule for verified reuse. The audited Request Cost tooling scope requires both long gate
     steps and the release suite green on the exact base push; candidate Rust checks and Request
