@@ -469,7 +469,7 @@ mod admission {
     struct ClosingTcp {
         io: tokio::net::TcpStream,
         head_left: usize,
-        write_waited: bool,
+        writes_to_wait: u8,
         shut: bool,
         tail_queued: Arc<Notify>,
         drained: Arc<std::sync::atomic::AtomicUsize>,
@@ -504,8 +504,10 @@ mod admission {
 
     impl tokio::io::AsyncWrite for ClosingTcp {
         fn poll_write(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
-            // Take the blocked-delivery branch at least once, even on a fast loopback socket.
-            if !std::mem::replace(&mut self.write_waited, true) {
+            // Stay pending through the first poll and Watched's immediate retry, so delivery
+            // really takes the blocked-write path and looks for a read error.
+            if self.writes_to_wait != 0 {
+                self.writes_to_wait -= 1;
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
@@ -541,7 +543,7 @@ mod admission {
                     std::future::ready(Ok::<_, Infallible>(ClosingTcp {
                         io,
                         head_left: head.len(),
-                        write_waited: false,
+                        writes_to_wait: 2,
                         shut: false,
                         tail_queued: queued.clone(),
                         drained: read.clone(),
