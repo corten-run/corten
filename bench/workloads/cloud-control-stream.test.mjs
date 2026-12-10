@@ -205,7 +205,7 @@ test("the live stream answers a lease challenge while its seal SSH is outstandin
 test("late close is actual local evidence even after the foreground lost the lease", async (t) => {
   const f = fixture(t, { autoClose: false }), { monitor } = await f.ready;
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
-  monitor.cancel(); t.mock.timers.tick(15001);
+  monitor.cancel(); t.mock.timers.tick(streamLimits.leaseMs + 1);
   await assert.rejects(monitor.done, (error) => error.controlTreeUncertain === true);
   const path = join(f.local, "monitor-local-closed.json");
   assert.equal(existsSync(path), false);
@@ -215,12 +215,12 @@ test("late close is actual local evidence even after the foreground lost the lea
   const record = JSON.parse(readFileSync(path));
   assert.equal(record.helperLine, 251); assert.ok(!JSON.stringify(record).includes("do not retain"));
   assert.equal(record.code, 255); assert.equal(record.signal, null);
-  assert.equal(record.remoteDrained, false); assert.equal(record.recoverAfterMs - record.closedAtMs, 30000);
+  assert.equal(record.remoteDrained, false); assert.equal(record.recoverAfterMs - record.closedAtMs, 2 * streamLimits.leaseMs);
   assert.equal(localStreamStatus(f.local).kind, "invalid");
   assert.equal(existsSync(join(f.local, "monitor-terminal.json")), false);
   const saved = { id: registration.id, registrationSha256: digest(JSON.stringify(registration)) };
   assert.equal(streamRecoveryReady(f.local, saved), false);
-  t.mock.timers.tick(30000); assert.equal(streamRecoveryReady(f.local, saved), true);
+  t.mock.timers.tick(2 * streamLimits.leaseMs); assert.equal(streamRecoveryReady(f.local, saved), true);
 });
 
 async function queuedAudit(t, onInput) {

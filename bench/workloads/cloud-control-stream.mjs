@@ -142,7 +142,8 @@ export function streamRecoveryReady(local, monitor) {
   assert.equal(closed.id, monitor.id); assert.equal(closed.remoteDrained, false);
   assert.deepEqual(closed.binding, registration.binding); assert.deepEqual(status.binding, registration.binding);
   assert.ok(Number.isSafeInteger(closed.closedAtMs) && closed.closedAtMs > 0);
-  assert.equal(closed.recoverAfterMs, closed.closedAtMs + 2 * streamLimits.leaseMs);
+  // A close saved under the earlier 15 s lease keeps its own recorded recovery delay.
+  assert.ok([streamLimits.leaseMs, streamLimits.legacyLeaseMs].some((ms) => closed.recoverAfterMs === closed.closedAtMs + 2 * ms));
   return Date.now() >= closed.recoverAfterMs;
 }
 
