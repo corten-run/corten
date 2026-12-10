@@ -2724,7 +2724,9 @@ rules something out.
     (`Applied::ready`), where the stages look each up and insert it. That is a second path to
     the same lines, taken for what it saves a short answer (Stands on), and it is not a second
     list of them: a scope's lines are what the stages themselves give an empty answer, made
-    once when the router is built, and the pass leaves to the stages every answer they would
+    once when the router is built. The scope keeps them in an ordered slice, since the pass
+    copies every line, including repeats, without looking up a name. The answer's own header
+    map does not change. The pass leaves to the stages every answer they would
     treat differently (one with a header that is not its type, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:
@@ -3296,7 +3298,10 @@ rules something out.
     word). How the search is compiled decides more than the change does on a tagged
     page: at `dd17a6e8c`, which handed the stage the byte itself where `10bfc8a21` hands it by
     reference, `page-browser` counted 211,891, 55 more, the lookup of `Cache-Control` a call
-    there); value
+    there); measured (with compiled lines kept in an ordered slice, a scope is 256 bytes with
+    `types` and 248 without it. The tag byte still follows `own`, at offsets 249 and 241
+    respectively. One `a_scope_s_layout` test run per feature set, x86-64 Linux, rustc 1.100.1,
+    test profile); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
@@ -3366,7 +3371,8 @@ rules something out.
     it kept what its lines say, or to keep that where a request reads nothing else, which
     `a_scope_s_layout` fails on.
 
-    Last checked: 2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
+    Last checked: 2026-12-09, the scope layout with ordered lines at `a756eddc09`, all features
+    and no default features; 2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
     `e87ad02da`, instructions and allocations a request and idle memory by
     `bench/request-cost` (valgrind 3.24.0, rustc 1.100.0; no cycles), a scope's size and
     its fields' offsets on both, and the crate's tests against eleven ways of breaking it. Ten
