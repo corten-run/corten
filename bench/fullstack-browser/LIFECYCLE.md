@@ -13,8 +13,11 @@ navigation cleanup. CDP sessions are local to the runner's owned Chromium browse
 When the hosted startup-omnibox smoke cannot prove platform retirement, its failure
 summary can show up to eight dispatches for request IDs with refused terminal evidence,
 and the total. It reports fixture/resource classes and receipt order relative to dispatch,
-the replacement commit and the journal seal, not raw URLs, IDs or timestamps. A missing
-receipt remains missing; this does not change capture, replay or qualification.
+the replacement commit and the journal seal, not raw URLs, IDs or timestamps. Only on a
+request refusal, the test looks for late responses and terminals for up to 200 ms after the
+proof check, before closing the context. It distinguishes a late same-ID receipt for a
+single dispatch, ambiguous reuse and no receipt seen in that window. The sealed proof
+never uses these later receipts. This does not change capture, replay or qualification.
 
 For new runs the launcher explicitly passes `--enable-automation` and
 `--disable-back-forward-cache`. Before enabling target discovery, the same
