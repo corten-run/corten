@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 
+/** The client did not acknowledge command completion. A descendant can still hold its pipes. */
+export class RebuildCommandUnsettled extends Error {}
+
 /** @param {string} command @param {string[]} args @param {number} timeout */
 export function runRebuildCommand(command, args, timeout, env = process.env) {
   const result = spawnSync(command, args, { env, encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout, killSignal: "SIGKILL" });
@@ -10,7 +13,8 @@ export function runRebuildCommand(command, args, timeout, env = process.env) {
   if (error || status !== 0 || signal) {
     const outcome = error?.message ?? (signal ? `terminated by ${signal}` : `exit ${status}`);
     const tail = ((stdout ?? "") + (stderr ?? "")).trim().slice(-3000);
-    throw new Error(`${command} ${args.slice(0, 3).join(" ")}: ${outcome}${tail ? `\n${tail}` : ""}`, { cause: error });
+    const Failure = error || signal || status === null ? RebuildCommandUnsettled : Error;
+    throw new Failure(`${command} ${args.slice(0, 3).join(" ")}: ${outcome}${tail ? `\n${tail}` : ""}`, { cause: error });
   }
   return { stdout, stderr };
 }
@@ -63,6 +67,8 @@ export function withRebuildBuilder(docker, cores, memoryCap, run) {
     assert.ok(found.length <= 1 && found.every((value) => value === id), "uncertain builder ID listing");
     return found.length !== 0;
   };
+  // Docker CLI listings do not expose all Engine volume-driver warnings. Only local-driver
+  // state is in scope; a returned name never proves ownership without an exact inspection.
   const volumeExists = () => {
     const found = rows(resource(docker, ["volume", "ls", "--filter", `name=^${volume}$`, "--format", "{{.Name}}"]));
     assert.ok(found.length <= 1 && found.every((value) => value === volume), "uncertain builder state listing");
@@ -117,8 +123,10 @@ export function withRebuildBuilder(docker, cores, memoryCap, run) {
     failure = { error };
     throw error;
   } finally {
-    // A failed bootstrap can finish late. We did not bind an ID, so no daemon mutation is safe.
-    if (id) try {
+    // An unacknowledged bootstrap or measured build can finish late. Buildx can bootstrap
+    // again during a build, so even a verified ID and empty post-remove list would not
+    // establish that deleting resources and releasing custody are safe.
+    if (id && !(failure?.error instanceof RebuildCustodyError)) try {
       const current = namedContainer();
       if (current) {
         assert.ok(current === id, "builder container changed");

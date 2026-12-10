@@ -27,7 +27,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { directDiagnostic } from "./build-diagnostic.mjs";
 import { compiledIn, contextOf, copyFilter, dockerfileOf, median, ranARun, ranSteps, rebuildTimeoutMs, recipes, runChange } from "./builds.mjs";
-import { RebuildCustodyError, rebuildDockerOutput, runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
+import { RebuildCommandUnsettled, RebuildCustodyError, rebuildDockerOutput, runRebuildCommand, withRebuildBuilder } from "./docker-rebuild-builder.mjs";
 
 /** @typedef {import("./docker-rebuild-builder.mjs").Docker} Docker
  * @typedef {{name: string, id: string, verify: () => void}} Builder */
@@ -69,7 +69,15 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
     verify();
     const c = usec(must, id);
     const s = Date.now();
-    const output = must(["buildx", "build", "--builder", name, "--progress", "plain", "--output", "type=cacheonly", "-f", dockerfile, ...extra, context], rebuildTimeoutMs);
+    let output;
+    try {
+      output = must(["buildx", "build", "--builder", name, "--progress", "plain", "--output", "type=cacheonly", "-f", dockerfile, ...extra, context], rebuildTimeoutMs);
+    } catch (cause) {
+      if (cause instanceof RebuildCommandUnsettled) {
+        throw new RebuildCustodyError([cause], `BuildKit builder ${name}: build completion unconfirmed; daemon resources retained`, { cause });
+      }
+      throw cause;
+    }
     const ms = Date.now() - s;
     const cpuS = +((usec(must, id) - c) / 1e6).toFixed(1);
     const ran = ranSteps(output);

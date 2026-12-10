@@ -1883,7 +1883,9 @@ three runs:
       takes no core pinning. Each builder has a fresh name and private Buildx configuration. The
       diagnostic verifies the owned container ID and labeled state volume before measuring
       and again before removal. It removes the container by ID, checks the volume before
-      non-forced removal, and confirms both are absent. Docker has no ID or conditional
+      non-forced removal, and checks that neither remains in Docker's local inventory.
+      The diagnostic only owns local-driver state; Docker CLI volume listings can omit
+      Engine warnings and do not establish plugin-volume absence. Docker has no ID or conditional
       removal for named volumes; do not concurrently manage these diagnostic resources.
       A command that reaches its deadline fails even if its client exited zero. Standalone
       runs must not share a host with the unattended full-round reset, which sweeps the
@@ -1997,9 +1999,9 @@ three runs:
     language-server probes retain their own inputs. When run directly, each uses the working
     tree but takes the same checkout lock and writes a pending marker before changing Docker.
     A failed Docker rebuild with confirmed
-    builder removal leaves the saved app build intact. If builder creation or removal
-    is unconfirmed, stop the round, leave its diagnostic incomplete, and keep the pending
-    marker, builder name and scratch directory (including the private Buildx configuration)
+    builder removal leaves the saved app build intact. If builder creation, build command
+    completion, or removal is unconfirmed, stop the round and leave its diagnostic incomplete.
+    Keep the pending marker, builder name and scratch directory (including the private Buildx configuration)
     for reconciliation on the original host. Likewise, an unconfirmed rust-analyzer build, start,
     or container removal stops later work without discarding the app's saved build result.
     A checkout must have no tracked edits. `build.mjs` uses Git and

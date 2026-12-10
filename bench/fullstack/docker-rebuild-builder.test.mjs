@@ -128,10 +128,12 @@ test("a duplicate or foreign state volume never reaches bootstrap or removal", (
   const malformed = engine({ "volume ls": () => "repeated\nrepeated" });
   assert.throws(() => malformed.with(forbiddenBuild), /creation unconfirmed/);
   assert.ok(!malformed.calls.some(([kind]) => kind === "buildx"));
-  const changed = engine({ "volume inspect": ({ volume }) => JSON.stringify({ ...volume, Labels: {} }) });
-  assert.throws(() => changed.with(forbiddenBuild), /ownership unconfirmed/);
-  assert.ok(!changed.calls.some(([kind, action]) => kind === "buildx" && action === "inspect"));
-  assert.deepEqual(removals(changed.calls), []);
+  for (const changes of [{ Labels: {} }, { Driver: "foreign-driver" }, { Scope: "global" }]) {
+    const changed = engine({ "volume inspect": ({ volume }) => JSON.stringify({ ...volume, ...changes }) });
+    assert.throws(() => changed.with(forbiddenBuild), /ownership unconfirmed/);
+    assert.ok(!changed.calls.some(([kind, action]) => kind === "buildx" && action === "inspect"));
+    assert.deepEqual(removals(changed.calls), []);
+  }
 });
 
 test("unconfirmed bootstrap retains daemon resources for operator cleanup", () => {
