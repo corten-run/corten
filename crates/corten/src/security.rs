@@ -1079,6 +1079,12 @@ pub(crate) fn base64_groups(bytes: &[u8]) -> impl Iterator<Item = [u8; 4]> + '_ 
 /// A scope replays these in order; it never looks up a name in them after startup.
 pub(crate) struct Lines(Box<[(HeaderName, HeaderValue)]>);
 
+impl Lines {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &(HeaderName, HeaderValue)> {
+        self.0.iter()
+    }
+}
+
 impl From<&HeaderMap> for Lines {
     fn from(headers: &HeaderMap) -> Self {
         Self(headers.iter().map(|(name, value)| (name.clone(), value.clone())).collect())

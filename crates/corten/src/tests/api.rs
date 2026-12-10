@@ -1,5 +1,249 @@
 use super::*;
 
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_fields_reach_only_the_native_writer() {
+    let app = || {
+        App::new(Routes::new())
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+    };
+    let request = |method: &'static str| Request::builder().method(method).uri("/api/slow").header("host", "localhost");
+    let public = app().router();
+    let router = app().build_router(true);
+    // Inspect the returned bodies themselves: a public router must never defer fields.
+    for method in ["GET", "HEAD"] {
+        let make = || request(method).body(Body::empty()).unwrap();
+        let eager = public.clone().oneshot(make()).await.unwrap();
+        assert!(eager.body().json_fields().is_none());
+        let mut expected = Vec::new();
+        for (name, value) in eager.headers().iter().filter(|(name, _)| *name != http::header::CONTENT_LENGTH) {
+            expected.extend_from_slice(name.as_str().as_bytes());
+            expected.extend_from_slice(b": ");
+            expected.extend_from_slice(value.as_bytes());
+            expected.extend_from_slice(b"\r\n");
+        }
+        let native = router.clone().oneshot(make()).await.unwrap();
+        assert_eq!(native.body().json_fields().unwrap().bytes(), expected);
+        assert_eq!(native.headers().get(http::header::CONTENT_LENGTH), eager.headers().get(http::header::CONTENT_LENGTH));
+        assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
+    }
+    let eager = |res: &crate::http::Response| {
+        assert!(res.body().json_fields().is_none());
+        assert!(res.headers().contains_key(http::header::X_CONTENT_TYPE_OPTIONS));
+        assert!(res.headers().contains_key(http::header::CACHE_CONTROL));
+    };
+    for (name, value) in [("accept-encoding", "gzip"), ("authorization", "Bearer abc"), ("cookie", "a=b")] {
+        eager(&router.clone().oneshot(request("GET").header(name, value).body(Body::empty()).unwrap()).await.unwrap());
+    }
+    for method in ["GET", "HEAD", "POST"] {
+        let req = || request(method).version(http::Version::HTTP_10).body(Body::empty()).unwrap();
+        let got = router.clone().oneshot(req()).await.unwrap();
+        let expected = public.clone().oneshot(req()).await.unwrap();
+        eager(&got);
+        assert_eq!(got.status(), expected.status());
+        assert_eq!(got.headers(), expected.headers());
+    }
+    let refused =
+        router.clone().oneshot(request("GET").header("host", "other.example").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    eager(&refused);
+    let layered = app()
+        .layer(OuterFn(|req, inner: crate::Router| async move {
+            let res = inner.oneshot(req).await.unwrap();
+            assert!(res.headers().contains_key(http::header::CONTENT_SECURITY_POLICY));
+            res
+        }))
+        .build_router(true);
+    for router in [
+        layered,
+        app().middleware(Step("app", false)).build_router(true),
+        app().access_log(true).build_router(true),
+        // Page routes may be tagged. A body reader needs the scope's body and deadline stages.
+        App::new(Routes::from(Table::new().route("/api/slow", crate::route::get(|| async { crate::Json(1_i64) }).0)))
+            .build_router(true),
+        App::new(Routes::new())
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|_: crate::http::Bytes| async { crate::Json(1_i64) })))
+            .build_router(true),
+        App::new(Routes::new())
+            .api::<ApiRoot>(|api| {
+                api.allow_origin("https://example.test").route::<ApiSlow>(crate::route::get(|| async { crate::Json(1_i64) }))
+            })
+            .build_router(true),
+        App::new(Routes::new())
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|_: Signal| async { crate::Json(1_i64) })))
+            .build_router(true),
+    ] {
+        eager(&router.clone().oneshot(request("GET").body(Body::empty()).unwrap()).await.unwrap());
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_leaves_scoped_middleware_on_the_native_path() {
+    struct Mark(&'static str);
+    impl crate::Middleware for Mark {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            let mut res = next.run(req).await;
+            res.headers_mut().insert("x-ran", ::http::HeaderValue::from_static(self.0));
+            res
+        }
+    }
+    let get = || crate::route::get(|| async { crate::Json(42_i64) });
+    for (app, marker) in [
+        (App::new(Routes::new()).api::<ZoneApi>(|api| api.route::<ZoneApiPing>(get()).middleware(Mark("api"))), "api"),
+        (
+            App::new(Routes::new())
+                .area::<Zone>(|area| area.middleware(Mark("area")))
+                .api::<ZoneApi>(|api| api.route::<ZoneApiPing>(get())),
+            "area",
+        ),
+    ] {
+        let req = Request::builder().uri("/zone/api/ping").header("host", "localhost").body(Body::empty()).unwrap();
+        let res = app.dev(false).build_router(true).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.body().json_fields().is_none());
+        assert_eq!(res.headers()["x-ran"], marker);
+        assert_eq!(&res.into_body().collect().await.unwrap().to_bytes()[..], b"42");
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_declines_dev_stored_and_fallible_answers() {
+    async fn fallible() -> crate::JsonResult<i64> {
+        Ok(crate::Json(42))
+    }
+    let base = || App::new(Routes::new()).dev(false);
+    for app in [
+        base().dev(true).api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) }))),
+        base().api::<ApiRoot>(|api| {
+            api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(crate::json::Raw::new("42").unwrap()) }))
+        }),
+        base().api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(fallible))),
+    ] {
+        let req = Request::builder().uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
+        let res = app.build_router(true).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.body().json_fields().is_none());
+        assert_eq!(res.headers()[header::CONTENT_TYPE], crate::api::JSON);
+        assert_eq!(&res.into_body().collect().await.unwrap().to_bytes()[..], b"42");
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_declines_other_slots_hosts_and_ambiguous_scopes() {
+    #[derive(crate::Route)]
+    #[route("/api/{section}/quote")]
+    struct Quote<'a> {
+        section: &'a str,
+    }
+    let app = || {
+        App::new(Routes::new())
+            .dev(false)
+            .policy(crate::security::Policy::new().host("localhost"))
+            .api::<ApiRoot>(|api| {
+                api.route::<ApiSlow>(
+                    crate::route::get(|| async { crate::Json(7_i64) })
+                        .__merge(crate::route::post(|| async { crate::Json(8_i64) })),
+                )
+                .route::<Quote>(crate::route::get(|| async { crate::Json(9_i64) }))
+            })
+            .api::<ApiInner>(|api| api)
+    };
+    let (native, eager) = (app().build_router(true), app().router());
+    let get = Request::builder().uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
+    assert!(native.clone().oneshot(get).await.unwrap().body().json_fields().is_some());
+    for (method, path, host) in [
+        ("POST", "/api/slow", "localhost"),
+        ("GET", "/api/slow", "elsewhere.test"),
+        ("GET", "/api/outer/quote", "localhost"),
+        ("GET", "/api/inner/quote", "localhost"),
+    ] {
+        let request = || Request::builder().method(method).uri(path).header("host", host).body(Body::empty()).unwrap();
+        let got = native.clone().oneshot(request()).await.unwrap();
+        let expected = eager.clone().oneshot(request()).await.unwrap();
+        assert!(got.body().json_fields().is_none(), "{method} {path} {host}");
+        assert_eq!(got.status(), expected.status());
+        if host == "elsewhere.test" {
+            assert_eq!(got.status(), StatusCode::MISDIRECTED_REQUEST);
+        }
+        assert_eq!(got.headers(), expected.headers());
+        assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_classifies_an_explicit_head_separately() {
+    for (head, planned) in [
+        (crate::route::head(|| async { crate::Json(1234_i64) }), true),
+        (crate::route::head(|_: Signal| async { crate::Json(1234_i64) }), false),
+    ] {
+        let router = App::new(Routes::new())
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) }).__merge(head)))
+            .build_router(true);
+        let req =
+            |method| Request::builder().method(method).uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
+        assert!(router.clone().oneshot(req("GET")).await.unwrap().body().json_fields().is_some());
+        let res = router.oneshot(req("HEAD")).await.unwrap();
+        assert_eq!(res.body().json_fields().is_some(), planned);
+        assert_eq!(res.headers()[http::header::CONTENT_LENGTH], "4");
+        assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+    }
+}
+
+#[cfg(feature = "json")]
+pub(super) fn planned_read_app() -> App {
+    #[derive(crate::Route)]
+    #[route("/api/read/{id}")]
+    struct Read {
+        id: u32,
+    }
+    App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
+        api.deadline(Duration::ZERO).route::<Read>(crate::route::get(|crate::Params(at): crate::Params<Read>| async move {
+            match at.id {
+                0 => std::future::pending().await,
+                1 => panic!("read failed"),
+                id => crate::Json(id),
+            }
+        }))
+    })
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_failures_match_the_stages() {
+    let router = planned_read_app().build_router(true);
+    let public = planned_read_app().router();
+    let success = || Request::builder().uri("/api/read/7").header("host", "localhost").body(Body::empty()).unwrap();
+    let native = router.clone().oneshot(success()).await.unwrap();
+    assert!(native.body().json_fields().is_some(), "the successful Params route really was planned");
+    let eager = public.clone().oneshot(success()).await.unwrap();
+    assert!(eager.body().json_fields().is_none());
+    assert_eq!(native.status(), eager.status());
+    let bytes = native.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&bytes[..], b"7");
+    assert_eq!(bytes, eager.into_body().collect().await.unwrap().to_bytes());
+    for (path, expected) in [
+        ("/api/read/0", StatusCode::SERVICE_UNAVAILABLE),
+        ("/api/read/1", StatusCode::INTERNAL_SERVER_ERROR),
+        ("/api/read/x", StatusCode::BAD_REQUEST),
+    ] {
+        let req = || Request::builder().uri(path).header("host", "localhost").body(Body::empty()).unwrap();
+        let eager = public.clone().oneshot(req()).await.unwrap();
+        let native = router.clone().oneshot(req()).await.unwrap();
+        assert_eq!(native.status(), expected);
+        assert_eq!(eager.status(), expected);
+        assert!(native.extensions().get::<crate::cache::Unshared>().is_some());
+        assert!(native.body().json_fields().is_none());
+        assert_eq!(native.headers(), eager.headers());
+        assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
+    }
+}
+
 /// An area or an API with a deadline of its own: its routes get it, and every other page keeps
 /// the app's. In nested areas the innermost that sets one decides; one that sets none takes its
 /// parent's.

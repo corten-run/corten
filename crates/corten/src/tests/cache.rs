@@ -4403,6 +4403,8 @@ struct Named {
 }
 
 impl crate::handler::Handler<(), ()> for Named {
+    type Output = crate::response::Response;
+
     fn keeps(&self) -> Option<crate::kept::Shape> {
         Some(crate::kept::Shape::Body)
     }

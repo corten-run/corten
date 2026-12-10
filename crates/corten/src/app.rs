@@ -1444,7 +1444,7 @@ impl<M: Middleware> App<M> {
         self.build_router(false)
     }
 
-    fn build_router(mut self, native: bool) -> Router {
+    pub(crate) fn build_router(mut self, native: bool) -> Router {
         let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;
         // An API inside another takes what it leaves unset from the nearest one around it, which
@@ -3192,6 +3192,151 @@ struct At<S> {
     wire: Option<crate::security::Wire>,
 }
 
+/// A scope with no response reader after its JSON handler. Only the private native service
+/// selects this plan. The public router (including any outer service) takes the ordinary path.
+#[derive(Clone)]
+#[doc(hidden)]
+pub(crate) struct JsonFields(Arc<CompiledJson>);
+
+struct CompiledJson {
+    encoded: Box<[u8]>,
+    headers: http::HeaderMap,
+}
+
+/// Private output of a matched read. The parsed map stays in an HTTP message throughout.
+#[doc(hidden)]
+pub struct JsonOutput(Response<JsonFields>);
+
+impl JsonOutput {
+    #[inline(never)]
+    fn prepare(req: &mut Request, fields: JsonFields) -> Self {
+        let mut output = Self(Response::new(fields));
+        std::mem::swap(req.headers_mut(), output.0.headers_mut());
+        output.0.headers_mut().clear();
+        output
+    }
+
+    #[cfg(feature = "json")]
+    pub(crate) fn finish(self, bytes: bytes::Bytes) -> Response {
+        self.0.map(|fields| crate::http::Body::planned_json(bytes, fields))
+    }
+}
+
+impl JsonFields {
+    fn new(lines: &crate::security::Lines) -> Option<Self> {
+        let mut fields = http::HeaderMap::new();
+        fields.insert(header::CONTENT_TYPE, http::HeaderValue::from_static(crate::api::JSON));
+        for (name, value) in lines.iter() {
+            fields.append(name.clone(), value.clone());
+        }
+        #[cfg(feature = "compress")]
+        if crate::compress::varies(crate::api::JSON, &fields) {
+            crate::compress::vary(&mut fields);
+        }
+        let mut bytes = Vec::new();
+        for (name, value) in &fields {
+            // Never bypass the writer for a framing field, even if scope defaults change.
+            match name.as_str() {
+                "content-type"
+                | "vary"
+                | "content-security-policy"
+                | "content-security-policy-report-only"
+                | "x-content-type-options"
+                | "referrer-policy"
+                | "x-frame-options"
+                | "cross-origin-opener-policy"
+                | "strict-transport-security" => (),
+                "cache-control" if value == cache::PRIVATE => (),
+                _ => return None,
+            }
+            bytes.extend_from_slice(name.as_str().as_bytes());
+            bytes.extend_from_slice(b": ");
+            bytes.extend_from_slice(value.as_bytes());
+            bytes.extend_from_slice(b"\r\n");
+        }
+        Some(Self(Arc::new(CompiledJson { encoded: bytes.into(), headers: fields })))
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.0.encoded
+    }
+
+    /// Restore the fields before the ordinary writer handles a changed response.
+    #[cold]
+    pub(crate) fn materialize(&self, headers: &mut http::HeaderMap) {
+        let overrides = std::mem::replace(headers, self.0.headers.clone());
+        headers.extend(overrides);
+    }
+}
+
+pub(crate) struct JsonRead {
+    fields: JsonFields,
+    host: crate::security::HostCheck,
+    bounds: bool,
+    scope: Arc<Scope>,
+    failure: Box<dyn Fn(Response) -> crate::router::Answering + Send + Sync>,
+}
+
+impl JsonRead {
+    fn for_scope<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>) -> Option<Arc<Self>> {
+        let mount = scope.mount.as_ref()?;
+        if layer.shared.dev || !mount.origins().is_empty() || S::has_middleware(&layer.steps.scope(scope)) {
+            return None;
+        }
+        let fields = JsonFields::new(&scope.lines)?;
+        let failure = {
+            let (layer, scope) = (layer.clone(), scope.clone());
+            Box::new(move |res| {
+                let (layer, scope) = (layer.clone(), scope.clone());
+                Box::pin(async move {
+                    let shape = scope.mount.as_ref().and_then(|mount| mount.errors.as_ref());
+                    let mut res = crate::api::json_failure(res, false, shape).await;
+                    layer.policy.headers(&mut res, None, &scope.csp, false);
+                    cache::settle_refused(&mut res);
+                    #[cfg(feature = "compress")]
+                    let res = crate::compress::finish(res, crate::compress::negotiate(&http::HeaderMap::new()), None, None).await;
+                    res
+                }) as crate::router::Answering
+            })
+        };
+        Some(Arc::new(Self { fields, host: layer.policy.host_check(), bounds: layer.bounds, scope: scope.clone(), failure }))
+    }
+
+    pub(crate) fn accepts(&self, req: &Request) -> bool {
+        // The parser already counted fields in HeaderMap::append. One entry, the Host, excludes
+        // credentials, encoding offers, framing and upgrades without scanning any header list.
+        matches!(*req.method(), http::Method::GET | http::Method::HEAD)
+            && req.version() == http::Version::HTTP_11
+            && req.headers().len() == 1
+            && req.headers().contains_key(header::HOST)
+            && self.host.asked(req) == crate::security::Asked::Here
+    }
+
+    pub(crate) async fn run<F: Future<Output = Response>>(
+        &self,
+        mut req: Request,
+        handler: impl FnOnce(Request, JsonOutput) -> F,
+    ) -> Response {
+        let deadline = self.scope.deadline;
+        if self.bounds {
+            crate::client::answering(deadline);
+        }
+        // No reader gets a signal and the answer cannot stream; nobody can observe one.
+        // The same deadline still polls the handler, which is dropped on cancellation.
+        // A URL-only reader needs none of the admitted fields. Give their storage back to the
+        // connection in the reply instead of allocating and later clearing another map.
+        let output = JsonOutput::prepare(&mut req, self.fields.clone());
+        let mut held = Some(req);
+        let res =
+            page::run(Inbound(&mut held), |req| page::within(move || handler(req.take(), output), deadline), deadline, None)
+                .await;
+        if res.status() != http::StatusCode::OK {
+            return (self.failure)(res).await;
+        }
+        res
+    }
+}
+
 /// A handle to the request held once in the stage future. Each stage moves it to the next,
 /// and dispatch consumes it, so neither can read the request after handing it off.
 pub(crate) struct Inbound<'a>(&'a mut Option<Request>);
@@ -3240,16 +3385,12 @@ impl<S: Steps> crate::router::Stages for At<S> {
             let accepts_coding = coding.any();
             #[cfg(not(feature = "compress"))]
             let accepts_coding = cache::accepts_a_coding(pending.get().headers());
-<<<<<<< HEAD
             let Secured {
                 res,
                 asset,
                 #[cfg(feature = "compress")]
                 given,
-            } = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref()).await;
-=======
-            let (res, asset) = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref()).await;
->>>>>>> ccde2bb41c
+            } = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref()).await;
             #[cfg(feature = "compress")]
             let res = crate::compress::finish(res, coding, asset, given).await;
             #[cfg(not(feature = "compress"))]
@@ -3277,17 +3418,18 @@ fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direc
     };
     // One for each scope, which all its routes share.
     let scopes = &layer.scopes;
-    let each: Vec<(&Arc<Scope>, Arc<dyn crate::router::Stages>)> = [&scopes.own, &scopes.app]
+    let each: Vec<_> = [&scopes.own, &scopes.app]
         .into_iter()
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
-        .map(|scope| (scope, at(Some(scope))))
+        .map(|scope| (scope, at(Some(scope)), direct.then(|| JsonRead::for_scope(&layer, scope)).flatten()))
         .collect();
     // The tunnel endpoint has no path. Fix its scope at registration, not for every empty path.
     let connect = connect.map(|route| (route, at(Some(&scopes.app))));
     Router::new(table, connect, Some(at(None)), |path| {
         let scope = scopes.of_route(path)?;
-        let (_, stages) = each.iter().find(|(each, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
-        Some(stages.clone())
+        let (_, stages, plan) = each.iter().find(|(each, _, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
+        let plan = plan.as_ref().filter(|p| p.scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));
+        Some((stages.clone(), plan.cloned()))
     })
 }
 
@@ -3426,9 +3568,6 @@ impl Secured {
 impl<S: Steps> Layer<S> {
     /// The security policy around the request: the host and same-origin checks first, the
     /// headers last.
-<<<<<<< HEAD
-    async fn secure(&self, mut pending: Inbound<'_>, route: Route, accepts_coding: bool, scope: Option<&Scope>) -> Secured {
-=======
     async fn secure(
         &self,
         mut pending: Inbound<'_>,
@@ -3436,8 +3575,7 @@ impl<S: Steps> Layer<S> {
         accepts_coding: bool,
         scope: Option<&Scope>,
         wire: Option<&crate::security::Wire>,
-    ) -> (Response, Option<Box<crate::assets::PendingMatch>>) {
->>>>>>> ccde2bb41c
+    ) -> Secured {
         let req = pending.get();
         let wire = wire.filter(|_| !accepts_coding && matches!(*req.method(), http::Method::GET | http::Method::POST));
         let headers = req.headers();
