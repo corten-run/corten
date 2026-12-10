@@ -109,6 +109,7 @@ mod admission {
         ready: bool,
         next: Arc<Mutex<oneshot::Receiver<()>>>,
         waiting: Arc<Notify>,
+        only_first: Option<Arc<std::sync::atomic::AtomicBool>>,
     }
     impl Gated {
         fn after(calls: usize) -> (oneshot::Sender<()>, Self) {
@@ -120,6 +121,7 @@ mod admission {
                     ready: false,
                     next: Arc::new(Mutex::new(next)),
                     waiting: Arc::new(Notify::new()),
+                    only_first: None,
                 },
             )
         }
@@ -131,6 +133,9 @@ mod admission {
         type Future = Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>;
 
         fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> Poll<Result<(), Infallible>> {
+            if self.only_first.take().is_some_and(|seen| seen.swap(true, std::sync::atomic::Ordering::Relaxed)) {
+                self.before_gate = None;
+            }
             if self.before_gate == Some(0) {
                 self.waiting.notify_one();
                 std::task::ready!(Pin::new(&mut *self.next.lock().unwrap()).poll(cx)).unwrap();
@@ -408,6 +413,71 @@ mod admission {
         stop.send(()).unwrap();
         unavailable(timeout(Duration::from_secs(2), read_answer(&mut client)).await.expect("buffered input hid shutdown"));
         assert_eq!(timeout(Duration::from_secs(2), client.read(&mut [0])).await.unwrap().unwrap(), 0);
+        timeout(Duration::from_secs(2), server).await.unwrap().unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn public_server_published_stop_wins_when_readiness_wakes_at_the_same_time() {
+        use super::super::h1_fuzz::Piped;
+        let (accept, pipes) = mpsc::unbounded_channel();
+        let (permit, service) = Gated::after(0);
+        let waiting = service.waiting.clone();
+        let (stop, stopped) = oneshot::channel();
+        let server = tokio::spawn(crate::Server::default().header_timeout(None).serve_on(vec![Piped(pipes)], service, async {
+            stopped.await.unwrap();
+            // On this current-thread runtime, this poll wakes readiness, then publishes stop
+            // before yielding to the connection task.
+            permit.send(()).unwrap();
+        }));
+        let (mut client, io) = tokio::io::duplex(512);
+        client.write_all(b"GET /held HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        accept.send(io).unwrap();
+        timeout(Duration::from_secs(2), waiting.notified()).await.unwrap();
+        stop.send(()).unwrap();
+        unavailable(timeout(Duration::from_secs(2), read_answer(&mut client)).await.unwrap());
+        assert_eq!(timeout(Duration::from_secs(2), client.read(&mut [0])).await.unwrap().unwrap(), 0);
+        timeout(Duration::from_secs(2), server).await.unwrap().unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn public_server_releases_a_tower_permit_before_the_socket_finishes_draining() {
+        use super::super::h1_fuzz::Piped;
+        let (accept, pipes) = mpsc::unbounded_channel();
+        let (_permit, mut service) = Gated::after(0);
+        service.only_first = Some(Arc::default());
+        let waiting = service.waiting.clone();
+        let service = tower::limit::ConcurrencyLimit::new(service, 1);
+        let (stop, stopped) = oneshot::channel();
+        let server = tokio::spawn(crate::Server::default().header_timeout(Duration::from_millis(180)).serve_on(
+            vec![Piped(pipes)],
+            service,
+            async {
+                let _ = stopped.await;
+            },
+        ));
+        let (mut first, io) = tokio::io::duplex(512);
+        first
+            .write_all(b"GET /held HTTP/1.1\r\nHost: localhost\r\n\r\nGET /unread HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        accept.send(io).unwrap();
+        timeout(Duration::from_secs(2), waiting.notified()).await.unwrap();
+        unavailable(timeout(Duration::from_secs(2), read_answer(&mut first)).await.unwrap());
+        assert_eq!(timeout(Duration::from_secs(2), first.read(&mut [0])).await.unwrap().unwrap(), 0);
+        // The write side is closed, but unread input and an open client writer leave the
+        // socket in its 50 ms closing drain. A different clone must acquire capacity now.
+        let (mut second, io) = tokio::io::duplex(512);
+        second.write_all(b"GET /next HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        accept.send(io).unwrap();
+        assert_eq!(
+            timeout(Duration::from_millis(25), read_answer(&mut second))
+                .await
+                .expect("the closing drain held the Tower permit")
+                .1,
+            "/next"
+        );
+        drop(first);
+        stop.send(()).unwrap();
         timeout(Duration::from_secs(2), server).await.unwrap().unwrap().unwrap();
     }
 

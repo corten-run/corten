@@ -2119,6 +2119,7 @@ pub(crate) trait Readiness<S> {
     const MAY_WAIT: bool;
     type Held: PendingHead;
     fn watch(service: &S) -> Option<&crate::watch::Watch>;
+    fn release(_: &mut S) {}
 }
 
 /// Reuse the App's parser unchanged. This service only returns the parsed request; the actual
@@ -2381,6 +2382,7 @@ where
                     if ended {
                         if R::MAY_WAIT {
                             if let Some((asked, _)) = held.take() {
+                                R::release(&mut service);
                                 conn.unavailable(asked);
                             }
                         }

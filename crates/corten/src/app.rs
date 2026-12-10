@@ -865,7 +865,7 @@ impl Server {
         D: ConnectionData,
         S: HttpService,
     {
-        serve_service(listeners, wrap, Standalone(service), self.0, stop, prepare).await;
+        serve_service(listeners, wrap, Standalone(Some(service)), self.0, stop, prepare).await;
     }
 }
 
@@ -894,9 +894,10 @@ async fn serve_service<L, W, F, Io, E, D, S>(
     }
 }
 
-/// Selects the standalone admission policy without changing the user's service.
+/// Only standalone connections can hold Tower capacity while waiting to admit a request.
+/// The socket can continue draining after it has dropped its service clone.
 #[derive(Clone)]
-struct Standalone<S>(S);
+struct Standalone<S>(Option<S>);
 
 impl<S: HttpService> tower_service::Service<Request> for Standalone<S> {
     type Response = Response;
@@ -904,11 +905,11 @@ impl<S: HttpService> tower_service::Service<Request> for Standalone<S> {
     type Future = S::Future;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Infallible>> {
-        self.0.poll_ready(cx)
+        self.0.as_mut().expect("a draining service is not polled").poll_ready(cx)
     }
 
     fn call(&mut self, req: Request) -> Self::Future {
-        self.0.call(req)
+        self.0.as_mut().expect("a draining service is not called").call(req)
     }
 }
 
@@ -933,6 +934,7 @@ pub(crate) trait TransportService: HttpService {
     type Connected: NativeService;
 
     fn connected(connection: Connection<Self>) -> Self::Connected;
+    fn release(&mut self) {}
 }
 
 impl TransportService for Router {
@@ -952,6 +954,10 @@ impl<S: HttpService> TransportService for Standalone<S> {
 
     fn connected(connection: Connection<Self>) -> Self::Connected {
         connection
+    }
+
+    fn release(&mut self) {
+        drop(self.0.take());
     }
 }
 
@@ -3113,7 +3119,12 @@ impl OwnConnection {
                     tunnels,
                     &ending,
                 ));
-                let closing = match until_stopped(conn.as_mut(), &mut stop).await {
+                let stopped = if S::MAY_WAIT {
+                    until_standalone_stopped(conn.as_mut(), &mut stop).await
+                } else {
+                    until_stopped(conn.as_mut(), &mut stop).await
+                };
+                let closing = match stopped {
                     Ok(handed) => break 'own handed,
                     Err(closing) => closing,
                 };
@@ -3143,6 +3154,22 @@ impl OwnConnection {
             }
         }
     }
+}
+
+/// A published stop takes priority over dispatch of a standalone request waiting for readiness.
+async fn until_standalone_stopped<C: Future>(
+    mut conn: std::pin::Pin<&mut C>,
+    stop: &mut tokio::sync::watch::Receiver<Option<Closing>>,
+) -> Result<C::Output, Option<Closing>> {
+    use std::task::Poll;
+    let mut stopping = std::pin::pin!(stop.wait_for(Option::is_some));
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(closing) = stopping.as_mut().poll(cx) {
+            return Poll::Ready(Err(closing.ok().and_then(|closing| *closing)));
+        }
+        conn.as_mut().poll(cx).map(Ok)
+    })
+    .await
 }
 
 /// `conn` polled until it ends (`Ok`) or shutdown begins (`Err`, with the closing, or `None` when
@@ -3252,6 +3279,10 @@ impl<C: NativeService, T> crate::h1::Readiness<Self> for Informed<C, T> {
     fn watch(service: &Self) -> Option<&crate::watch::Watch> {
         C::watch(&service.connection)
     }
+
+    fn release(service: &mut Self) {
+        C::release(&mut service.connection);
+    }
 }
 
 impl<C: NativeService, T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Informed<C, T> {
@@ -3275,6 +3306,10 @@ impl<S: TransportService> crate::h1::Readiness<Self> for Connection<S> {
 
     fn watch(service: &Self) -> Option<&crate::watch::Watch> {
         service.watch.as_deref()
+    }
+
+    fn release(service: &mut Self) {
+        service.service.release();
     }
 }
 
