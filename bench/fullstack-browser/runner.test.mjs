@@ -27,6 +27,7 @@ import { ExecutionLedger, replayExecution, participantSnapshot } from "./native-
 import { OwnedDocker } from "./run.mjs";
 import { NativeNetworkAudit } from "./cancellations.mjs";
 import { inspectBrowserParticipants } from "../workloads/isolated/host-lifetime.mjs";
+import { recordSchema, stageSummary } from "./cell-records.mjs";
 
 test("isolated runner binds Docker actor limits and refuses to start outside the delegated scope", async () => {
   assert.deepEqual(browserDockerLimits("application", true), ["--cpus", "1", "--memory", "1073741824", "--cpuset-cpus", "1"]);
@@ -251,6 +252,34 @@ test("a cancellation delivered while the final summary is written is recorded be
   assert.deepEqual(saved.failures, summary.failures);
   assert.equal(saved.qualificationPassed, false);
   assert.equal(readdirSync(out).includes("summary.json.tmp"), false);
+});
+
+test("a cancellation after the last check before publication fails the run instead of being dropped", async (t) => {
+  const records = await import("./cell-records.mjs"), nativeSource = await import("./native-source.mjs");
+  t.mock.module("./native-source.mjs", { exports: { ...nativeSource, captureSource: () => { throw new Error("Synthetic early run failure"); } } });
+  let delivered = false;
+  t.mock.module("./cell-records.mjs", { exports: { ...records,
+    stageSummary(folder, summary) {
+      const publish = records.stageSummary(folder, summary);
+      return () => { if (!delivered) process.nextTick(() => { delivered = true; process.emit("SIGTERM"); }); publish(); };
+    } } });
+  const runner = await import("./run.mjs?pre-rename-cancellation-test");
+  t.mock.method(runner.OwnedDocker.prototype, "cleanup", async () => []);
+  using folder = mkdtempDisposableSync(join(tmpdir(), "browser-pre-rename-cancel-"));
+  const out = join(folder.path, "w1");
+  await assert.rejects(runner.run(["w1", "--out", out, "--build"]), /Browser run interrupted after its summary was published/);
+  assert.ok(delivered, "the signal arrived just before the rename");
+  const saved = JSON.parse(readFileSync(join(out, "summary.json"), "utf8"));
+  assert.deepEqual(saved.failures, ["Synthetic early run failure"]);
+  assert.equal(readdirSync(out).includes("summary.json.tmp"), false);
+});
+
+test("a summary that cannot be published leaves no staged copy", () => {
+  using folder = mkdtempDisposableSync(join(tmpdir(), "browser-summary-stage-"));
+  mkdirSync(join(folder.path, "summary.json"));
+  const publish = stageSummary(folder.path, { schema: recordSchema, cells: {} });
+  assert.throws(publish);
+  assert.equal(readdirSync(folder.path).includes("summary.json.tmp"), false);
 });
 
 test("native host tool identities require complete canonical lock proof", () => {

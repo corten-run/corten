@@ -628,11 +628,16 @@ export async function run(args) {
       await settle(); recordInterrupt();
       summary.finishedAt = new Date(executionTime(options.isolated)).toISOString();
       // Stage the complete bytes, then check once more for a cancellation that
-      // arrived while they were written. The rename below is the publication point.
+      // arrived while they were written. That last event-loop check is the
+      // cancellation cutoff: a signal after it cannot reach the summary, so it
+      // fails the command instead of being dropped.
       let publish = stageSummary(folder, summary);
       await settle();
       if (recordInterrupt()) publish = stageSummary(folder, summary);
       publish();
+      await settle();
+      if (interrupted && !summary.failures.includes("Browser run interrupted"))
+        throw new Error("Browser run interrupted after its summary was published; summary.json records the run as it finished");
     } finally {
       process.off("SIGINT", interrupt); process.off("SIGTERM", interrupt);
     }
