@@ -674,7 +674,9 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
         await journal.finishObservation({ observationMs: 100, realms: [realm] });
         const saved = JSON.parse(JSON.stringify(journal.snapshot())), options = { realm, retiredAt, observationMs: 100 };
         const startup = saved.events.find((e) => e.event === "Target.targetCreated" && e.type === "browser_ui" && e.context === saved.target.context);
-        if (startup) assert.equal(startup.startupOmnibox, true);
+        if (startup && startup.startupOmnibox !== true) {
+          assert.equal(startup.startupOmnibox, true, JSON.stringify({ uncoveredTargets: uncoveredTargetDiagnostic(saved) }));
+        }
         const workers = replayWorkerAbsence(saved), platform = validatePlatformRetirement(saved, options);
         if (transientWorker) {
           const initial = saved.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
@@ -686,7 +688,10 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
           assert.ok(platform.reasons.some((reason) => reason.includes("lacks complete owned page coverage")));
           continue;
         }
-        assert.equal(workers.status, "verified", workers.blocked.join("; "));
+        if (workers.status !== "verified") {
+          assert.equal(workers.status, "verified", JSON.stringify({ blocked: workers.blocked,
+            uncoveredTargets: workers.blocked.includes("uncovered-native-target-type") ? uncoveredTargetDiagnostic(saved) : undefined }));
+        }
         assert.equal(platform.outcome, "proved", platform.reasons.join("; "));
         if (startup) observedStartup = true;
 
