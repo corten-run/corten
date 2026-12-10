@@ -3958,7 +3958,7 @@ async fn the_future_a_connection_is_served_in_is_small() {
     assert_eq!(statuses(&got), [200]);
     let size = crate::h1::SERVE.get();
     eprintln!("own HTTP/1.1 connection future: {size} bytes");
-    // Keep the tighter bound on x86-64 Linux, where the connection layout is measured.
+    // Leave 16 bytes above the measured 720-byte debug layout on Linux x86-64.
     let limit = if cfg!(all(target_os = "linux", target_arch = "x86_64")) { 736 } else { 1_024 };
     assert!((1..=limit).contains(&size), "{size} bytes");
     own.stop().await;
