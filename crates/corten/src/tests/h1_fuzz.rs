@@ -3405,7 +3405,8 @@ async fn judged(
                 if let Some(own) = replay_own {
                     let open = observed_exchange(own, &Stream { closes: false, ..stream.clone() }).await;
                     let wire = &theirs.before.0;
-                    holds_http10_fin(&open, own_sent, &wire[..cut_reply_at.unwrap_or(wire.len())])
+                    judged.replayed = holds_http10_fin(&open, own_sent, &wire[..cut_reply_at.unwrap_or(wire.len())]);
+                    judged.replayed
                 } else {
                     false
                 }
