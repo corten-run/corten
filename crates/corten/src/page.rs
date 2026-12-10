@@ -4160,7 +4160,7 @@ async fn errors_rendered<S: crate::app::Steps>(
     let dispatch = |pending| within_deadline(pending, next, deadline);
     if json {
         let shape = api.and_then(|mount| mount.errors.as_ref());
-        return crate::api::json_failure(run(pending, dispatch, deadline, Some(signal)).await, shared.dev, shape).await;
+        return crate::api::json_failure(run(pending, dispatch, deadline, signal).await, shared.dev, shape).await;
     }
     if shared.layout_reads.is_empty() || mode.swaps() {
         return page_or_error(shared, pending, dispatch, deadline, signal, page).await;
@@ -4216,7 +4216,7 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     // answers it as the whole document at the address it asked; its method, for what it is told.
     #[cfg(debug_assertions)]
     let plain = (page.accepts_html && !page.mode.1 && top_level(req.headers())).then(|| req.method().clone());
-    let res = run(pending, dispatch, deadline, Some(signal)).await;
+    let res = run(pending, dispatch, deadline, signal).await;
     #[cfg(debug_assertions)]
     let res = refresh_header_is_an_error(res, shared.dev);
     #[cfg(debug_assertions)]
@@ -4458,11 +4458,11 @@ fn sign_in_loops(path: &str, to: &HeaderValue) -> Option<String> {
 
 /// The handler's response, its deadline failure or, if it panics, a 500 whose message only
 /// `corten dev` shows.
-pub(crate) async fn run<'r, F: Future<Output = Result<Response, Late>>>(
+async fn run<'r, F: Future<Output = Result<Response, Late>>>(
     mut pending: Inbound<'r>,
     dispatch: impl FnOnce(Inbound<'r>) -> F,
     deadline: Option<std::time::Duration>,
-    signal: Option<&crate::Signal>,
+    signal: &crate::Signal,
 ) -> Response {
     use std::{panic::AssertUnwindSafe, pin::pin, task::Poll};
     // For the log only: a method and a URI clone without allocating.
@@ -4475,7 +4475,7 @@ pub(crate) async fn run<'r, F: Future<Output = Result<Response, Late>>>(
         match std::panic::catch_unwind(AssertUnwindSafe(|| {
             fut.as_mut()
                 .poll(cx)
-                .map(|result| result.unwrap_or_else(|late| deadline_failure(late, deadline, signal, (&method, &uri))))
+                .map(|result| result.unwrap_or_else(|late| deadline_failure(late, deadline, Some(signal), (&method, &uri))))
         })) {
             Ok(Poll::Ready(res)) => Poll::Ready(Ok(res)),
             Ok(Poll::Pending) => Poll::Pending,
@@ -4485,20 +4485,24 @@ pub(crate) async fn run<'r, F: Future<Output = Result<Response, Late>>>(
     .await;
     match outcome {
         Ok(res) => res,
-        Err(panic) => {
-            let message = panic
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "a panic with no message".to_string());
-            tracing::error!("corten: {method} {} panicked: {message}", uri.path());
-            let mut res = Error::corten(format!("the handler panicked: {message}")).into_response();
-            res.extensions_mut().insert(Cause::Panicked);
-            res
-        }
+        Err(panic) => panicked(panic, &method, &uri),
     }
 }
 
+#[cold]
+fn panicked(panic: Box<dyn std::any::Any + Send>, method: &http::Method, uri: &Uri) -> Response {
+    let message = panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no message".to_string());
+    tracing::error!("corten: {method} {} panicked: {message}", uri.path());
+    let mut res = Error::corten(format!("the handler panicked: {message}")).into_response();
+    res.extensions_mut().insert(Cause::Panicked);
+    res
+}
+
+#[cold]
 fn deadline_failure(
     Late(waited): Late,
     deadline: Option<std::time::Duration>,
@@ -4544,22 +4548,21 @@ fn deadline_failure(
 /// connection keeps one ([`crate::deadline`]). With a deadline, each poll starts with no wait for
 /// the body marked, so the mark read when the timer fires is that poll's; without one the dispatch
 /// is polled as it is.
-macro_rules! until_deadline {
-    ($dispatch:expr, $deadline:expr) => {{
-        use std::{pin::pin, task::Poll};
-        let mut fut = pin!($dispatch);
-        let mut timer = pin!(crate::deadline::Timer::Unset);
-        std::future::poll_fn(|cx| {
-            let Some(limit) = $deadline else { return fut.as_mut().poll(cx).map(Ok) };
-            // The mark at timeout belongs to this poll. A ready answer never registers a timer.
-            crate::extract::forget_wait();
-            if let Poll::Ready(out) = fut.as_mut().poll(cx) {
-                return Poll::Ready(Ok(out));
-            }
-            waited_until(timer.as_mut(), limit, cx)
-        })
-        .await
-    }};
+#[inline(always)]
+fn poll_until<F: Future<Output = Response>>(
+    fut: std::pin::Pin<&mut F>,
+    timer: std::pin::Pin<&mut crate::deadline::Timer>,
+    deadline: Option<std::time::Duration>,
+    cx: &mut std::task::Context<'_>,
+) -> std::task::Poll<Result<Response, Late>> {
+    use std::task::Poll;
+    let Some(limit) = deadline else { return fut.poll(cx).map(Ok) };
+    // The mark at timeout belongs to this poll. A ready answer never registers a timer.
+    crate::extract::forget_wait();
+    if let Poll::Ready(out) = fut.poll(cx) {
+        return Poll::Ready(Ok(out));
+    }
+    waited_until(timer, limit, cx)
 }
 
 async fn within_deadline<S: crate::app::Steps>(
@@ -4567,14 +4570,30 @@ async fn within_deadline<S: crate::app::Steps>(
     next: Next<'_, S>,
     deadline: Option<std::time::Duration>,
 ) -> Result<Response, Late> {
-    until_deadline!(next.run(pending.take()), deadline)
+    let mut fut = std::pin::pin!(next.run(pending.take()));
+    let mut timer = std::pin::pin!(crate::deadline::Timer::Unset);
+    std::future::poll_fn(|cx| poll_until(fut.as_mut(), timer.as_mut(), deadline, cx)).await
 }
 
-pub(crate) async fn within<F: Future<Output = Response>>(
-    dispatch: impl FnOnce() -> F,
+/// A matched read has one handler, so it needs no stage-to-stage request slot. Calling the
+/// handler, polling it and constructing a refusal all remain within the same panic boundary.
+pub(crate) async fn read<F: Future<Output = Response>>(
+    req: Request,
     deadline: Option<std::time::Duration>,
-) -> Result<Response, Late> {
-    until_deadline!(dispatch(), deadline)
+    dispatch: impl FnOnce(Request) -> F,
+) -> Response {
+    use std::{panic::AssertUnwindSafe, pin::pin, task::Poll};
+    let (method, uri) = (req.method().clone(), req.uri().clone());
+    let mut fut = pin!(async move { dispatch(req).await });
+    let mut timer = pin!(crate::deadline::Timer::Unset);
+    std::future::poll_fn(|cx| {
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            poll_until(fut.as_mut(), timer.as_mut(), deadline, cx)
+                .map(|result| result.unwrap_or_else(|late| deadline_failure(late, deadline, None, (&method, &uri))))
+        }))
+        .unwrap_or_else(|panic| Poll::Ready(panicked(panic, &method, &uri)))
+    })
+    .await
 }
 
 /// The deadline expired, and what the future's last poll waited for of the request body

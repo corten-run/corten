@@ -3278,10 +3278,7 @@ impl JsonRead {
         // A URL-only reader needs none of the admitted fields. Give their storage back to the
         // connection in the reply instead of allocating and later clearing another map.
         let output = JsonOutput::prepare(&mut req, self.fields.clone());
-        let mut held = Some(req);
-        let res =
-            page::run(Inbound(&mut held), |req| page::within(move || handler(req.take(), output), deadline), deadline, None)
-                .await;
+        let res = page::read(req, deadline, |req| handler(req, output)).await;
         if res.status() != http::StatusCode::OK {
             return (self.failure)(res).await;
         }
