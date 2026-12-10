@@ -891,6 +891,57 @@ mod tests {
         assert!(no_transform(&HeaderValue::from_static("private, no-cache, no-transform")));
     }
 
+    #[tokio::test]
+    async fn scope_defaults_block_buffered_coding_as_the_final_headers_do() {
+        let accepts = negotiate(&accept("gzip"));
+        let original = Bytes::from_static(&[b'x'; 2048]);
+        let no_transform = (header::CACHE_CONTROL, "no-transform");
+        let cacheable = (header::CACHE_CONTROL, "public, max-age=60");
+        for (case, defaults, blocked) in [
+            ("no blocker", &[][..], false),
+            ("no-transform", &[no_transform.clone()], true),
+            ("content-encoding", &[(header::CONTENT_ENCODING, "identity")], true),
+            ("content-range", &[(header::CONTENT_RANGE, "bytes 0-2047/4096")], true),
+            ("no-transform first", &[no_transform.clone(), cacheable.clone()], true),
+            ("no-transform second", &[cacheable, no_transform], false),
+        ] {
+            let mut lines = HeaderMap::new();
+            for (name, value) in defaults {
+                lines.append(name.clone(), HeaderValue::from_static(value));
+            }
+            let finish_with = |given| {
+                let mut res = Response::new(Body::from(original.clone()));
+                res.headers_mut().insert(HTML.0, HeaderValue::from_static(HTML.1));
+                for (name, value) in &lines {
+                    res.headers_mut().append(name.clone(), value.clone());
+                }
+                finish(res, accepts, None, given)
+            };
+            let ordered = |headers: &HeaderMap| {
+                headers
+                    .iter()
+                    .map(|(name, value)| {
+                        let value = if *name == header::DATE { HeaderValue::from_static("masked") } else { value.clone() };
+                        (name.clone(), value)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let given = BesideCoding::of(&lines);
+            let (fast, fast_body) = finish_with(Some(given)).await.into_parts();
+            let (searched, searched_body) = finish_with(None).await.into_parts();
+            assert_eq!(fast.status, searched.status, "{case}: status");
+            assert_eq!(ordered(&fast.headers), ordered(&searched.headers), "{case}: headers");
+            let body = fast_body.collect().await.unwrap().to_bytes();
+            assert_eq!(body, searched_body.collect().await.unwrap().to_bytes(), "{case}: body");
+            assert_eq!(!given.0, blocked, "{case}: scope proof");
+            if blocked {
+                assert_eq!(body, original, "{case}: unencoded body");
+            } else {
+                assert_eq!(fast.headers[header::CONTENT_ENCODING], "gzip", "{case}");
+            }
+        }
+    }
+
     #[test]
     fn vary_preserves_order_and_reads_all_lines_on_both_paths() {
         use crate::page::{VARY, VARY_LANGUAGE};
