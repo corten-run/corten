@@ -154,7 +154,9 @@ snapshot cannot rule out a change, and a matching notification does not establis
 cause. The check can reread a stale snapshot within the existing diagnostic deadline
 without moving the cutoff. It keeps up to 128 eligible notifications from those reads,
 even if the listener ring evicts them before the next snapshot. The drop count still
-includes listener ring evictions. This evidence never changes the readiness verdict.
+includes listener ring evictions. When sampled wall and monotonic intervals disagree by
+more than 5 ms, the host correlation is unavailable. This evidence never changes the
+readiness verdict.
 
 The Docker events are host-wide: each keeps its type, an allowlisted action, its time and
 whether the container is one of the driver's own. To decide that, the read-only

@@ -28,6 +28,8 @@ const networkActions = ['create', 'connect', 'disconnect', 'destroy', 'remove'];
 const hostNetworkKinds = ['link', 'address', 'route'];
 const hostNetworkBytes = 8 * 1024;
 const hostNetworkEventLimit = 128;
+const hostNetworkClockSlackMs = 5; // Allow rounding and nearby reads of two different clocks.
+const wallAgrees = (start, end) => Math.abs((end.wall - start.wall) - (end.mono - start.mono)) <= hostNetworkClockSlackMs;
 
 // Only the hosted wrapper's private, atomic snapshots are an input. Check descriptor type
 // without following a final symlink or waiting on a FIFO; the capture also has its own deadline.
@@ -247,14 +249,19 @@ async function bounded(operation, milliseconds, controller = new AbortController
   } finally { clearTimeout(timer); }
 }
 
-async function hostNetworkContext(read, origin, failed, anchor) {
+async function hostNetworkContext(read, origin, failed, anchor, clock) {
+  const clockChanged = { unavailable: true, reason: 'clock-changed' };
+  if (!wallAgrees(origin, anchor) || !wallAgrees(anchor, failed)) return clockChanged;
   let best;
   let events = [];
   try {
-    await bounded(async signal => {
+    const disagreement = await bounded(async signal => {
       while (!signal.aborted) {
-        const snapshot = projectHostNetwork(await read(signal), origin, failed, anchor);
-        if (signal.aborted || !snapshot) return;
+        const text = await read(signal);
+        if (signal.aborted) return;
+        if (!wallAgrees(failed, clock())) return clockChanged;
+        const snapshot = projectHostNetwork(text, origin.wall, failed.wall, anchor.wall - origin.wall);
+        if (!snapshot) return;
         if (!best || (snapshot.startedAt === best.startedAt && snapshot.received >= best.received
           && snapshot.publishedAt >= best.publishedAt)) {
           // Snapshot indexes count parsed notifications, including evicted ones. Keep
@@ -269,11 +276,12 @@ async function hostNetworkContext(read, origin, failed, anchor) {
         // Wait for publication of eligible reads, not proof the socket was drained.
         // A later read stamped after the inclusive cutoff is outside the receipt,
         // even if the datagram was already queued when the browser failed.
-        if (best.publishedAt - origin > best.receipt.untilMs) return;
+        if (best.publishedAt - origin.wall > best.receipt.untilMs) return;
         // The listener publishes asynchronously; do not widen the window or budget.
         await delay(100, undefined, { signal });
       }
     }, diagnosticLimits.snapshotMs);
+    if (disagreement) return disagreement;
   } catch { /* Keep the latest valid snapshot, even if the next read stalled. */ }
   return best ? { ...best.receipt, events } : { unavailable: true };
 }
@@ -300,7 +308,7 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
   now = () => performance.now(), wall = Date.now }) {
   let events = [], eventBytes = 2, dropped = 0, sequence = 0, navigation = null, navigationIndex = 1, stage = 'idle';
   let origin = { mono: now(), wall: wall() };
-  let networkFailureMs = null;
+  let networkFailure = null;
   const listeners = [];
   const add = event => {
     const record = { sequence: sequence = Math.min(sequence + 1, 1e9), ...event };
@@ -330,14 +338,15 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
   const requestCode = request => {
     try { return requestFailureCode(request.failure()?.errorText); } catch { return 'other'; }
   };
+  const rememberNetworkFailure = mono => { networkFailure ??= { mono, wall: wall() }; };
   listen('requestfailed', request => {
-    const failure = requestCode(request), ms = offset(now() - origin.mono);
-    if (failure === 'ERR_NETWORK_CHANGED') networkFailureMs ??= ms;
+    const failure = requestCode(request), mono = now(), ms = offset(mono - origin.mono);
+    if (failure === 'ERR_NETWORK_CHANGED' && typeof hostNetworkEvents === 'function') rememberNetworkFailure(mono);
     let resourceType = 'other';
     try { resourceType = category(request.resourceType(), resourceTypes); } catch { /* A broken accessor is 'other'. */ }
     add({ kind: 'requestfailed', resourceKind: resourceKind(request.url()), resourceType, failure, stage, ms });
   }, typeof hostNetworkEvents === 'function' ? request => {
-    if (networkFailureMs === null && requestCode(request) === 'ERR_NETWORK_CHANGED') networkFailureMs = offset(now() - origin.mono);
+    if (networkFailure === null && requestCode(request) === 'ERR_NETWORK_CHANGED') rememberNetworkFailure(now());
   } : undefined);
   listen('response', response => {
     if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
@@ -372,9 +381,9 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
     // deadline does not become the anchor when a browser request already named the class.
     let failure = null;
     if (failedStage === 'goto') { try { failure = gotoFailureCode(error?.message); } catch { failure = 'other'; } }
-    const anchor = networkFailureMs ?? (failure === 'ERR_NETWORK_CHANGED' ? offset(failed.mono - origin.mono) : null);
+    const anchor = networkFailure ?? (failure === 'ERR_NETWORK_CHANGED' ? failed : null);
     const network = typeof hostNetworkEvents === 'function' && anchor !== null
-      ? hostNetworkContext(hostNetworkEvents, origin.wall, failed.wall, anchor)
+      ? hostNetworkContext(hostNetworkEvents, origin, failed, anchor, () => ({ mono: now(), wall: wall() }))
       : undefined;
     let state;
     try {
@@ -445,7 +454,7 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
   return {
     dispose,
     reset() {
-      events = []; eventBytes = 2; dropped = 0; sequence = 0; navigation = null; networkFailureMs = null; navigationIndex++; stage = 'idle';
+      events = []; eventBytes = 2; dropped = 0; sequence = 0; navigation = null; networkFailure = null; navigationIndex++; stage = 'idle';
       origin = { mono: now(), wall: wall() };
     },
     // Runs the caller's own navigation unchanged and returns its result.

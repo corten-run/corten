@@ -8,6 +8,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -113,11 +114,15 @@ class SanitizedNetworkEvents(unittest.TestCase):
         self.assertFalse(Path(result.stdout).parent.exists())
 
     def test_unavailable_socket_preserves_child_status_and_ignores_inherited_path(self):
-        with patch.dict(os.environ, {module['LOG_ENV']: '/tmp/inherited-CANARY'}), \
-                patch.multiple(socket, AF_NETLINK=object(), NETLINK_ROUTE=object(), create=True), \
-                patch('socket.socket', side_effect=OSError('unavailable')), \
+        family, protocol = object(), object()
+        directory = tempfile.TemporaryDirectory()
+        with directory, patch('tempfile.TemporaryDirectory', return_value=directory), \
+                patch.dict(os.environ, {module['LOG_ENV']: '/tmp/inherited-CANARY'}), \
+                patch.multiple(socket, AF_NETLINK=family, NETLINK_ROUTE=protocol, create=True), \
+                patch('socket.socket', side_effect=OSError('unavailable')) as open_socket, \
                 patch('subprocess.call', return_value=17) as child:
             self.assertEqual(module['run'](['test-command', 'arg']), 17)
+            open_socket.assert_called_once_with(family, socket.SOCK_RAW, protocol)
             child.assert_called_once()
             self.assertEqual(child.call_args.args, (['test-command', 'arg'],))
             self.assertEqual(child.call_args.kwargs['env'][module['LOG_ENV']], 'unavailable')

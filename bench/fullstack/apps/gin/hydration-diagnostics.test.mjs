@@ -80,6 +80,37 @@ test('host network witness does not change successful or unrelated readiness che
   }
 });
 
+test('a wall-clock step does not correlate host reads to the wrong browser failure', async () => {
+  const epoch = 1_700_000_000_000;
+  for (const phase of ['goto', 'request', 'snapshot']) {
+    const page = new FakePage();
+    let elapsed = 0, wallStep = 0, reads = 0;
+    const failure = new Error('page.goto: net::ERR_NETWORK_CHANGED');
+    const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed + wallStep,
+      hostNetworkEvents: async () => {
+        reads++;
+        if (phase === 'snapshot') wallStep = -3000;
+        return JSON.stringify({ startedAt: epoch - 5000, publishedAt: epoch + 4100, received: 2,
+          dropped: 0, overflow: false, events: [[epoch + 10, 'route'], [epoch + 3010, 'link']] });
+      } });
+    await diagnostics.goto(() => {
+      elapsed = 30;
+      if (phase === 'goto') { wallStep = 3000; throw failure; }
+      if (phase === 'request') wallStep = 3000;
+      page.emit('requestfailed', { url: () => 'https://fixture.invalid/script.js', resourceType: () => 'script',
+        failure: () => ({ errorText: 'net::ERR_NETWORK_CHANGED' }) });
+      // The gate and navigation clocks agree again; the request's pair still detects the step.
+      wallStep = 0;
+    }).catch(error => { assert.equal(phase, 'goto'); assert.equal(error, failure); });
+    if (phase !== 'goto') {
+      elapsed = 100;
+      await assert.rejects(diagnostics.wait(), error => error === page.error);
+    }
+    assert.deepEqual(JSON.parse(saved[0]).hostNetwork, { unavailable: true, reason: 'clock-changed' }, phase);
+    assert.equal(reads, phase === 'snapshot' ? 1 : 0, phase);
+  }
+});
+
 test('unavailable or malformed host network input does not mask the original goto failure', async () => {
   const epoch = 1_700_000_000_000;
   for (const text of [undefined, 'x'.repeat(8193), JSON.stringify({
