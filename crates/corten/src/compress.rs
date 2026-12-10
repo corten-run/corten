@@ -893,17 +893,17 @@ mod tests {
 
     #[tokio::test]
     async fn scope_defaults_block_buffered_coding_as_the_final_headers_do() {
+        const NO_TRANSFORM: (header::HeaderName, &str) = (header::CACHE_CONTROL, "no-transform");
+        const CACHEABLE: (header::HeaderName, &str) = (header::CACHE_CONTROL, "public, max-age=60");
         let accepts = negotiate(&accept("gzip"));
         let original = Bytes::from_static(&[b'x'; 2048]);
-        let no_transform = (header::CACHE_CONTROL, "no-transform");
-        let cacheable = (header::CACHE_CONTROL, "public, max-age=60");
         for (case, defaults, blocked) in [
             ("no blocker", &[][..], false),
-            ("no-transform", &[no_transform.clone()], true),
+            ("no-transform", &[NO_TRANSFORM], true),
             ("content-encoding", &[(header::CONTENT_ENCODING, "identity")], true),
             ("content-range", &[(header::CONTENT_RANGE, "bytes 0-2047/4096")], true),
-            ("no-transform first", &[no_transform.clone(), cacheable.clone()], true),
-            ("no-transform second", &[cacheable, no_transform], false),
+            ("no-transform first", &[NO_TRANSFORM, CACHEABLE], true),
+            ("no-transform second", &[CACHEABLE, NO_TRANSFORM], false),
         ] {
             let mut lines = HeaderMap::new();
             for (name, value) in defaults {
