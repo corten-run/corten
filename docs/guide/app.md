@@ -1315,7 +1315,7 @@ handler that takes a `Caller`, so static files, the runtime, the health checks a
 never touch the session store.
 
 A JSON API handler returning `Json<T>` and taking only `Params` or no arguments needs no
-extra configuration. For a `GET` or `HEAD` carrying only `Host`, Corten's own server can run
+extra configuration. For an HTTP/1.1 `GET` or `HEAD` with exactly one field, `Host`, Corten's own server can run
 that handler and its stages in one future and write the scope's fixed response fields together.
 The host check, the scope's deadline, and the private JSON failure responses still apply.
 A compression offer, a scope with middleware or allowed origins, an outer layer or access

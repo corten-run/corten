@@ -132,6 +132,7 @@ impl Body {
         }
     }
 
+    #[cfg(feature = "json")]
     pub(crate) fn planned_json(bytes: Bytes, fields: crate::app::JsonFields) -> Self {
         Body(Some(Box::pin(Whole::<false, _>(bytes, fields))))
     }

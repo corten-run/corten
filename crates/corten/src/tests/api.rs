@@ -81,6 +81,27 @@ async fn planned_json_fields_reach_only_the_native_writer() {
 
 #[cfg(feature = "json")]
 #[tokio::test]
+async fn planned_json_classifies_an_explicit_head_separately() {
+    for (head, planned) in [
+        (crate::route::head(|| async { crate::Json(1234_i64) }), true),
+        (crate::route::head(|_: Signal| async { crate::Json(1234_i64) }), false),
+    ] {
+        let router = App::new(Routes::new())
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) }).__merge(head)))
+            .build_router(true);
+        let req =
+            |method| Request::builder().method(method).uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
+        assert!(router.clone().oneshot(req("GET")).await.unwrap().body().json_fields().is_some());
+        let res = router.oneshot(req("HEAD")).await.unwrap();
+        assert_eq!(res.body().json_fields().is_some(), planned);
+        assert_eq!(res.headers()[http::header::CONTENT_LENGTH], "4");
+        assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
 async fn planned_json_failures_match_the_stages() {
     #[derive(crate::Route)]
     #[route("/api/read/{id}")]

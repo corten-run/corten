@@ -2559,9 +2559,11 @@ rules something out.
     validator, a cache could freshen an older page of the same length ([Limit 21](#limit-etag)).
     The matched GET or HEAD method can bind its buffered `Json<T>` handler and stages into one
     future at startup. It needs a single API scope with no middleware or CORS, and readers that
-    are all Corten's `Params` (or none). On the native connection a request with only `Host` can
-    use the scope's compiled JSON type, security, cache and compression `Vary` fields. An
-    explicit HEAD handler is classified separately. No second path match or author option.
+    are all Corten's `Params` (or none). On HTTP/1.1 the parser's field count and a `Host`
+    lookup establish that the request has one field, `Host`; the normal host check still applies.
+    The JSON body carries the scope's compiled type, security, cache and compression `Vary` fields
+    to the writer, leaving the request's emptied header map for the next request. An explicit
+    HEAD handler is classified separately. No second path match or author option.
     The public service, an outer layer, an access log, page tags, compression offers and error
     responses never receive deferred fields.
 
@@ -3052,8 +3054,10 @@ rules something out.
     writer); measured (with one kept connection, the first integrated plan for a 202-byte
     JSON answer took 13,258 instead of 17,465 instructions per request at depth 1, and 10,497
     instead of 14,735 at depth 16; Callgrind, two fresh processes per cell, 96 warm and 480
-    counted requests per process, with complete replies equal except for `Date`); measured
-    (callgrind, release, five runs each, on a bench binary that is not in the
+    counted requests per process, with complete replies equal except for `Date`; the direct-body
+    revision `07a9a1a8a8` took 11,766 and 9,002 instructions, and 9 allocation calls instead of
+    14 at both depths. These are gains for the planned handler, not a claim about other routes);
+    measured (callgrind, release, five runs each, on a bench binary that is not in the
     repository, against main `9200aae4`: a request in an area with a pass-through middleware,
     one boxed future, 21,374 to 21,511 instructions against 20,497 to 20,646 with none; a request
     outside that area 19,909 to 19,913 against 19,706, which was then a scan of the areas'
