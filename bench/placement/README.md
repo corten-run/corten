@@ -201,9 +201,13 @@ space outside the checkout.
    order (`turns.sh`) and writes the report. Leave the host alone until `run.out` ends with
    `ALL-DONE`; the line before it is `RUN-ENDED <outcome>: ...`.
 5. `<work dir>/results/report.md` is the page for the pull request, `report.json` the same
-   figures, and `results/` what an evidence tag keeps: the probe's source as built, the request
-   script and each build's environment among it. `node report.mjs <results dir>` prints the page
-   again and writes `report.json` again, from the same files.
+   figures, and `results/` the evidence: the probe's source as built, the request script and each
+   build's environment among it. An evidence tag keeps the reports, summaries and provenance; raw
+   per-turn records go in an archive outside Git, recorded by its location and SHA-256, as
+   [Benchmark results](../../CONTRIBUTING.md#benchmark-results) asks, and a file left out of both
+   because a commit holds it (such as the probe's source) is listed with how to restore it.
+   `node report.mjs <results dir>` prints the page again and writes `report.json` again, from the
+   same files.
 
 A part is run once. `run.sh` refuses a work directory that already holds results, and the rule's
 "no placement is rerun, replaced or dropped for its result" goes further than a script can see:
@@ -248,7 +252,7 @@ gated part binds to its pilot, that the K passes, or that `build.sh`, `run.sh` a
 take a part of that size. Resolving the gated part without `DRYRUN` shows the first two and
 builds nothing. Only a run shows the third, and a part that is read is run once, so a fault met
 there is not mended by running it again. The kit has gone down that path in a test read for
-nothing and in both trend runs, though the second sized a gated part only for `unstaged`
+nothing and in all three trend runs, though the second sized a gated part only for `unstaged`
 ([Tests](#tests) says what each was and what no kept run has shown).
 
 `sh selftest/selftest.sh <work dir>`, after `build.sh`, shows on that host that a wrong answer
@@ -712,7 +716,7 @@ probe, and nothing else.
    results held the list of files the plan names by path. The `report.mjs` of that commit reads
    its results, and this one refuses them, as it refuses any results without that list.
 
-Apart from those tests, the kit has made two [trend runs](#the-trend) that read workloads.
+Apart from those tests, the kit has made three [trend runs](#the-trend) that read workloads.
 The first, kept under `evidence/trend-2026-11-26`, read `056aba61c` against `v0.2.0`. Both
 100-placement pilots sized their gated parts, at K = 60 for `plain` and K = 28 for `unstaged`.
 Every part ended complete and both A/As resolved. So the sizing check has run on a pilot of
@@ -726,20 +730,24 @@ permutation test gave p = 0.045, below 0.05. As the [reading rules](#the-trend) 
 no K, no gated part was planned for `plain`, and the row is not a pass. The dry run exited 0
 and read nothing.
 
+The third, of 2026-12-10, read both workloads at `940e4df7f` against `v0.3.2`. Both
+100-placement pilots sized their gated parts, at K = 62 for `plain` and K = 37 for `unstaged`.
+Every part completed and both A/As resolved. The preparation output from `setup.sh` is kept with
+the third run's evidence. The first dry run's host was also prepared by `setup.sh`; the other two
+tests borrowed a host with no git. The first two trend runs' operators report that `setup.sh`
+prepared their hosts, but their tags do not keep its output.
+
 What no kept run shows:
 
 1. A gated part in which a side has code aligned beyond 16 bytes, so that each placement's
-   second pad is chosen. Neither trend run has such code (their records list no such section
-   and no part had a second pad), the part the tests turned had one commit on both sides and
-   none, and the first dry run linked 18 placements with a second pad and turned none.
+   second pad is chosen. None of the three trend runs has such a part, the part the tests turned
+   had one commit on both sides and none, and the first dry run linked 18 placements with a
+   second pad and turned none.
 2. A workload of Corten's own with a masked header that has a range (item 12 of
    [what it does not do](#what-it-does-not-do)). The trend's plan masks no header.
-3. A run read on a host that `setup.sh` prepared for it, with the preparation output kept.
-   `setup.sh` prepared the first dry run's host and has not changed since; the other two tests
-   borrowed a host that other work had prepared, which had no git. Whoever made each trend
-   run records that `setup.sh` prepared its host, described as fresh for the second run.
-   Neither tag keeps the preparation output.
-4. A run read with records showing that nobody looked in on it. In the two later tests a login
+3. A run read with records showing that nobody looked in on it. In the two later tests a login
    was made on the host while turns ran, in the third only to ask whether the run's process was
-   alive; a run that is read does not allow it. Whoever made each trend run records that the
-   host was left alone from start to end.
+   alive. The procedure asks the operator to leave the host alone. The first two trend runs'
+   operators report doing so. For the 2026-12-10 trend the operator checked progress over SSH
+   near the end of the last gated part. The kit reports both workloads as read, but this does
+   not show a run left alone from start to end.

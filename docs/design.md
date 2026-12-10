@@ -10859,8 +10859,8 @@ rules something out.
     ([#2280 Release Corten 0.3.1 with the compatible submit-key privacy fix](https://github.com/corten-run/corten/pull/2280)),
     two tags and not every one; the
     trend is made, weekly and before a release, before counted costs add up past what a
-    release can carry. Two runs are kept, one reading both workloads and one only `unstaged`,
-    which does not establish that coverage; its threshold, `main` at least +2% over the
+    release can carry. Three runs are kept, the first and third reading both workloads and the
+    second only `unstaged`, which does not establish that coverage; its threshold, `main` at least +2% over the
     release on a workload by the lower bound of its cycles, which the maintainer settled on
     2026-11-27, is the rise worth an issue, and a smaller one is not, which no run shows:
     the first run's A/A bounds, +0.31% to +0.62%, are what it resolved and not what rise a
@@ -10922,11 +10922,12 @@ rules something out.
     requests, read from four hosted jobs' logs and, for one reading of 4,096 and the one of
     12,288, given by two descriptions of another host and not read from a log; the
     default band and the estimate of a reading across placements, which are
-    [design Choice 72](#choice-placement-runs)'s; and the two trend runs, kept under
-    `evidence/trend-2026-11-26` and `evidence/trend-2026-12-03`. Both workloads and their A/As
-    resolved in the first. In the second, only `unstaged` was read, from -1.67% to -0.78%
-    at K = 26 with its A/A resolved. This does not show what the second run would have read
-    on `plain`); measured
+    [design Choice 72](#choice-placement-runs)'s; and three trend runs. The first two are kept
+    under `evidence/trend-2026-11-26` and `evidence/trend-2026-12-03`. Both workloads and their
+    A/As resolved in the first. In the second, only `unstaged` was read, from -1.67% to -0.78%
+    at K = 26 with its A/A resolved. This does not show what the second run would have read on
+    `plain`. The 2026-12-10 row reads `940e4df7f` against `v0.3.2`: `plain` -7.78% to -6.97%
+    at K = 62 and `unstaged` -8.74% to -8.12% at K = 37, both with their A/As resolved); measured
     ([#2431 Count a protocol switch and a close, one connection a request, in the request-cost kit](https://github.com/corten-run/corten/pull/2431):
     two earlier local runs of the four turnover rows of the hosted plan, three instruction windows a row
     on each side and one checksum per run. On `fa9146420`, the two sides' medians differed by
@@ -11055,7 +11056,10 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-08, the request-cost kit's native-only mode at `211d98fd0` keeps every reading slot
+    Last checked: 2026-12-10, the third trend row at `940e4df7f` against `v0.3.2`, checked
+    against its two gated reports. No workload was unread or past the threshold, and the table
+    has three weekly rows, so the trend conditions above did not reopen the decision;
+    2026-12-08, the request-cost kit's native-only mode at `211d98fd0` keeps every reading slot
     and uses a native wire oracle on both probes. 2026-12-06, the preceding entry-only parked-FIN fixture at `ecff0ec522`:
     one [hosted Request Cost job](https://github.com/corten-run/corten/actions/runs/47608763914/job/145953360332)
     reused identical binaries and reported 10 to 22 instructions of spread in the four refusal
