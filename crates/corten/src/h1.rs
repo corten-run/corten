@@ -2099,8 +2099,10 @@ type Written = (Answered, Option<(Coding, bool)>);
 
 pin_project_lite::pin_project! {
     /// The closing drain, prepared by [`Conn::start_drain`]. It discards input behind the last
-    /// answer until EOF, a read error, the remaining byte allowance or its [`DRAIN`] deadline.
-    /// Its timer is made only when the drain begins, inline in the connection future's final wait.
+    /// answer until EOF, a read error or the remaining byte allowance, and waits for more no longer
+    /// than [`DRAIN`]: a poll reads what is ready before it checks the timer, so the poll that sees
+    /// the deadline may still discard what had arrived. Its timer is made only when the drain
+    /// begins, inline in the connection future's final wait.
     /// No other wait holds the timer, and nothing of the drain outlives the connection.
     struct Drain<'a, I> {
         io: &'a mut I,
