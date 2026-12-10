@@ -364,7 +364,9 @@ limits and [host checks](#host-names) apply. The details are:
    one with `Connection: close`. [RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6)
    allows this: a half-close neither delimits a request nor means an answer is unwanted. A
    merely incomplete request head gets no answer, and a malformed unfinished one gets a 400; a
-   body cut short fails the handler's read and can get a 400.
+   body cut short fails the handler's read and can get a 400. A standalone `Server` also
+   keeps a complete request waiting for readiness after a clean half-close, under its
+   [admission timeout](#serve-without-an-app).
 
    A read error (such as a reset) ends the connection. A handler reading its body
    is given the error first, but nothing it answers after that is written; answers already
@@ -1263,14 +1265,20 @@ authority wins; the original `Host` value still reaches the service unchanged. A
 read time: apply those bounds in the service or a proxy.
 
 Only a complete, valid request head waits for service readiness. An idle socket holds no
-service permit, and bad heads are refused without waiting. Earlier replies can still flush;
-blocked writes remain subject to `send_timeout`. If the header clock expires or `stop` resolves
-while the service is pending, the connection closes without dispatching or answering that
-request. The header clock runs from acceptance or the previous reply's flush. `App` retains
-its always-ready dispatch and answers a request it has already begun.
+service permit, and bad heads are refused without waiting. A clean half-close still lets a
+complete request wait for readiness; a read error still ends the connection. Earlier replies can
+flush while admission waits, even with input already buffered. Blocked writes remain subject to
+`send_timeout`. A complete request not dispatched before the header clock expires, or before
+shutdown is published, gets an empty `503` with `Cache-Control: private, no-store`, then the
+connection closes. Published shutdown wins when readiness wakes at the same time. The server
+drops that service clone before flushing or draining. The header clock runs from acceptance or
+the previous reply's flush. `App` retains its always-ready dispatch and answers a request it has
+already begun.
 
 The server does not supply a host allowlist, origin policy, security headers, cache rules,
-error pages or request deadlines. The service owns those decisions. Keep
+error pages or request deadlines. A slow upload can keep a service permit. Set `max_connections`
+to bound open connections, and limit body reads and request time in the service or a proxy.
+The service owns those decisions. Keep
 `corten::serve(App::new(routes))` for the app defaults, including state-changing routes that
 rely on the same-origin check.
 
@@ -1283,8 +1291,9 @@ progress get `shutdown_grace` to finish before the server drops their futures an
 Passing a custom `stop` future does not resolve `corten::draining()`; `corten::shutdown_signal()`
 sets that process-wide signal. Give separately spawned work its own cancellation: `Server`
 neither signals it nor waits for it. Passing `app.router()` uses the router but ignores the
-App's connection settings, tasks and drain. Standalone `Server` refuses CONNECT and Upgrade
-requests; protocol handoff is available only when serving an `App`.
+App's connection settings, tasks and drain. Standalone `Server` refuses CONNECT and ignores
+Upgrade offers, including HTTP/1.0 and `h2c` offers. If the service answers `101`, the server
+sends an empty `500` and closes instead. Protocol handoff is available only when serving an `App`.
 
 ## One event loop per core
 

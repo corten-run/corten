@@ -11852,11 +11852,13 @@ rules something out.
     Only a complete head that passes the transport checks asks the standalone connection's
     service for a tower `poll_ready` permit. Idle sockets reserve none, and transport refusals
     do not need one. While readiness is pending, the connection can flush a finished reply
-    without reading past input already buffered. The header timeout still applies to admission;
-    on expiry or shutdown the server closes without dispatching or answering the waiting head.
-    Closing releases its connection permit. A reply waiting on write progress is still subject
-    to the send timeout. `App` keeps its always-ready path, including how it answers its request
-    in progress at shutdown.
+    without reading past input already buffered. A clean FIN does not cancel the held head, and
+    the header timeout still applies. Admission expiry or published shutdown sends an empty
+    `503` with `Cache-Control: private, no-store`, then closes, without dispatching. Published
+    shutdown is polled before readiness. The standalone service clone is dropped before flushing
+    or draining, so it cannot retain a Tower permit during close. The socket keeps its connection
+    permit until it closes. A reply waiting on write progress is still subject to the send timeout.
+    `App` keeps its always-ready path, including how it answers its request in progress at shutdown.
 
     Corten drops response trailers and does not send `Trailer`. It writes standard status
     reason phrases rather than app-supplied ones. Apps that used the former fallback to send
@@ -11866,7 +11868,9 @@ rules something out.
     test-only `ReferenceAnswer` use `watch::said_as_http11` to normalize version markers HTTP/1
     cannot carry. Corten never switches on a raw `101`: to `CONNECT` it sends `501`, to
     HTTP/1.0 or an HTTP/1.1 switch offer without the helper's marker it sends an empty `500`,
-    and with no HTTP/1.1 offer it sends just the head and closes.
+    and with no HTTP/1.1 offer App sends just the head and closes. Standalone `Server` ignores
+    upgrade offers without making switch state and always replaces a service's `101` with an
+    empty `500` and a closing connection.
 
     Batching stays the default. Apps that relied on the fallback's ordering can use
     [`App::strict_pipelining(true)`](guide/app.md#cortens-own-connection): the next handler waits
@@ -11878,8 +11882,8 @@ rules something out.
     **CONNECT.** Authority form has no path. The [app-wide opt-in](guide/app.md#connect-tunnels)
     runs after the usual checks and app middleware, not through a path or prefix's policy. It
     always uses document mode, even when middleware rewrites the method. The app must
-    authorize the caller and exact destination. Standalone `Server` refuses CONNECT and Upgrade
-    requests without handing over a socket.
+    authorize the caller and exact destination. Standalone `Server` refuses CONNECT without
+    handing over a socket.
     On the wire, a CONNECT target must be a host and port alone
     (RFC 9110 9.3.6 and RFC 9112 3.2.3). A path, absolute URL or `*` gets `400` at
     the host and target check, before a route handler runs. Incorrect syntax or nonempty
