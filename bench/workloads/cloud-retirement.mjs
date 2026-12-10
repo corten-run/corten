@@ -796,7 +796,7 @@ export async function verifyExternalTerminalFailure(local, state) {
     "external terminal failure collection manifest differs");
   verifyExitOneManifest(dir, entries);
   const seal = read("control-stream-seal.json"), drain = read("control-stream-drain.json");
-  assert.deepEqual(seal.registration, grouped.registration, "external terminal failure registration differs");
+  assert.ok(isDeepStrictEqual(seal.registration, grouped.registration), "external terminal failure registration differs");
   verifyStreamSeal(grouped.registration.binding, seal);
   verifyStreamDrain(grouped.registration.binding, grouped.registration, drain);
   assert.ok(BigInt(drain.monoNs) >= BigInt(seal.sealedMonoNs), "external terminal failure drain predates seal");
@@ -849,7 +849,10 @@ export async function verifyExternalTerminalFailure(local, state) {
       const wanted = subject.identities.find(({ app, key }) => app === receipt.identity.app && key === receipt.identity.key);
       assert.equal(deploymentSha256(receipt.identity), deploymentSha256(wanted), "sealed audit identity differs");
     }
-  } catch (cause) { throw new Error("external terminal audit delivery differs", { cause }); }
+  } catch {
+    // Validator errors can contain archive-supplied audit findings and config.
+    throw new Error("external terminal audit delivery differs");
+  }
   // The monitor seals the original inbox bytes, not the campaign's reserialized
   // copy. The local submission may be gone; the seal still binds the inbox.
   const localSubject = join(local, "monitor-audit-json-api", "json-audit-subject.json");
@@ -879,7 +882,7 @@ export async function verifyExternalTerminalFailure(local, state) {
     }, streamLimits.journalBytes);
     assert.ok(sealed < terminal);
     checkAudit();
-  } catch (cause) { throw new Error("external terminal monitor audit differs", { cause }); }
+  } catch { throw new Error("external terminal monitor audit differs"); }
   const native = read(`${timing}/native-manifest.json`);
   assert.ok(phaseSeal?.kind === "phase-sealed" && phaseSeal.sequence === last + 1 && phaseSeal.group === state.group
     && phaseSeal.phase === "timing" && phaseSeal.artifactRoot === grouped.phases.timing
@@ -911,7 +914,7 @@ export async function verifyExternalTerminalFailure(local, state) {
     assert.ok(lifetime.context.bootId === grouped.registration.host.bootId && posix.basename(lifetime.context.parent) === state.unit
       && command.hostManifestSha256 === tree(host)
       && lifetime.manifestSha256 === command.hostManifestSha256 && lifetime.status === "verified" && lifetime.cleanupComplete);
-  } catch (cause) { throw new Error("external terminal command lifetime differs", { cause }); }
+  } catch { throw new Error("external terminal command lifetime differs"); }
   try {
     // Reuse the producer's ordering rules without re-running native checks.
     const replay = replayJournal(plan, campaign, journal, status);
@@ -962,10 +965,10 @@ export async function verifyExternalTerminalFailure(local, state) {
     assert.equal(proof.intent.campaign, campaign);
     assert.equal(proof.intent.sha256, digest(inboxBytes));
     assert.equal(proof.intent.bytes, inboxBytes.length);
-  } catch (cause) { throw new Error("external terminal preparation differs", { cause }); }
+  } catch { throw new Error("external terminal preparation differs"); }
   try {
     validateAuditDelivery(delivery, { ...subject, subjectSha256 }, join(dir, "audit-sources"));
-  } catch (cause) { throw new Error("external terminal audit delivery differs", { cause }); }
+  } catch { throw new Error("external terminal audit delivery differs"); }
   await verifyArchiveTree(join(local, "results.tgz"), wrapper.extracted, state.archiveSha256);
   unchanged();
   checkAudit();

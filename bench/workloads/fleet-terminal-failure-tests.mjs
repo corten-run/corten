@@ -18,8 +18,9 @@ import { cpuSettings, descriptor, identity, parseArgs as parseJsonOptions, paylo
 import { campaignRounds, jsonPreparationInvocation, jsonPreparationRound, jsonTimingInvocation, nativeArtifactRoot } from "./registry.mjs";
 
 const privateEntrypoint = "synthetic-private-entrypoint-canary", privateCommand = "synthetic-private-command-canary";
+const privateAuditFinding = "synthetic-private-audit-finding-canary";
 export function registerTerminalFailureTests({ fixture, externalFailureFixture, futureCatalogController }) {
-  const readOnlyChecks = ["private image config", "historical timing defaults"];
+  const readOnlyChecks = ["private image config", "private audit findings", "historical timing defaults"];
   for (const check of ["index.json", "transport index.json", "state.json", "operation.lock", "reserved state.json",
     ...readOnlyChecks])
   test(readOnlyChecks.includes(check) ? `sealed terminal failure verification: ${check}`
@@ -172,7 +173,7 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
       files["campaign-result.json"] = JSON.stringify(terminal);
       files["json-audit-subject.json"] = JSON.stringify({ ...subject, subjectSha256 });
       const review = { subjectSha256: changedAudit === "review subject" ? "e".repeat(64) : subjectSha256, decision: "approved",
-        findings: changedAudit === "review findings" ? ["unresolved"] : [], reviewer: "synthetic reviewer", reviewedAt: "2026-11-17T12:00:00.000Z" };
+        findings: changedAudit === "review findings" ? [privateAuditFinding] : [], reviewer: "synthetic reviewer", reviewedAt: "2026-11-17T12:00:00.000Z" };
       const firstIdentity = { ...subject.identities[0], ...(changedAudit === "member" ? { app: "fastapi" } : {}),
         ...(changedAudit === "member provenance" ? { commit: "c".repeat(40) } : {}) };
       const receipts = [firstIdentity, ...subject.identities.slice(1)].map((identity, i) =>
@@ -261,9 +262,21 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
         const output = inspect(error, { depth: null, showHidden: true });
         for (const canary of [privateEntrypoint, privateCommand])
           assert.equal(output.includes(canary), false, "inspected refusal exposed a private image argument");
-        assert.equal(error.cause?.message, "sealed preparation images differ");
+        assert.equal(error.cause, undefined);
         return true;
       });
+      return;
+    }
+    if (check === "private audit findings") {
+      await sealArchive({ changedAudit: "review findings" });
+      await assert.rejects(publishTerminalFailureReceipt(fleet, "c".repeat(64)), error => {
+        assert.equal(error.message, "external terminal audit delivery differs");
+        assert.equal(error.cause, undefined);
+        assert.equal(inspect(error, { depth: null, showHidden: true }).includes(privateAuditFinding), false,
+          "inspected refusal exposed a private audit finding");
+        return true;
+      });
+      assert.equal(readExternalFailedHost(fleet), undefined, "refused publication leaves no receipt");
       return;
     }
     if (check === "historical timing defaults") {
@@ -277,15 +290,10 @@ export function registerTerminalFailureTests({ fixture, externalFailureFixture, 
           assert.deepEqual(await future.verify.terminalFailureBinding(historical), prior);
           if (change === "roster") continue;
           await sealArchive({ changedTiming: "unbound duration" });
-          await assert.rejects(future.verify.terminalFailureBinding(historical), error => {
-            assert.equal(error.message, "external terminal command lifetime differs");
-            assert.match(error.cause.actual, /^[a-f0-9]{64}$/);
-            assert.match(error.cause.expected, /^[a-f0-9]{64}$/);
-            return true;
-          });
+          await assert.rejects(future.verify.terminalFailureBinding(historical), /external terminal command lifetime differs/);
           await sealArchive({ changedTiming: "missing recipe" });
           await assert.rejects(future.verify.terminalFailureBinding(historical),
-            error => error.cause?.message === "saved v5 JSON timing recipe differs");
+            /external terminal command lifetime differs/);
           await sealArchive({ changedTiming: "wrong argv" });
           await assert.rejects(future.verify.terminalFailureBinding(historical), /recorded unsuccessful command and sealed failed outcome/);
         } finally { future.close(); }

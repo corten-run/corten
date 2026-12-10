@@ -976,6 +976,8 @@ to the same file with the exact receipt bytes. The ordinary command-lifetime rea
 checks the saved leader and samples against the full timing binding and the monitor's boot.
 The verifier reconstructs that binding from the sealed plan's JSON defaults and the
 exact v5 timing arguments, not today's defaults. Missing or inconsistent recipes refuse.
+Audit, lifetime, and preparation refusals name the stage without printing the underlying
+archive values.
 The original download digest sidecar is required and must match the saved archive.
 This verifies the recorded failure, not the timing data. Later launch checks
 read only small custody records, the ends of the monitor journal and the
