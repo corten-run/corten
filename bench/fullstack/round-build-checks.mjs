@@ -138,6 +138,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
               const id = createHash("sha256").update(name).digest("hex");
               builder = { name, node, id, config, token };
               appendFileSync(process.env.BUILD_TRACE, "create " + name + " " + id + "\\n");
+              if (mode === "rebuild-interrupted") process.exit(73);
               return mode === "rebuild-unacknowledged" ? refuse() : ok();
             }
             case "volume create": {
@@ -500,7 +501,23 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     assert.equal(ra.status, 1, ra.stderr);
     assert.match(ra.stderr, /rust-analyzer Docker work unconfirmed/);
     assert.match(readFileSync(trace, "utf8"), /^remove a{64}$/m);
-    assert.match(readFileSync(join(root, "bench/fullstack/results/direct-ra-uncertain", PENDING_DIRECT_BUILD), "utf8"), /^direct-build\/v1 /);
+    const raPending = join(root, "bench/fullstack/results/direct-ra-uncertain", PENDING_DIRECT_BUILD);
+    assert.match(readFileSync(raPending, "utf8"), /^direct-build\/v1 /);
+    rmSync(raPending); // There was no real Docker work.
+
+    const interruptedRound = join(root, "bench/fullstack/results/direct-rebuild-interrupted");
+    const interruptedOutput = join(interruptedRound, "docker-rebuild.json");
+    mkdirSync(interruptedRound, { recursive: true });
+    writeFileSync(interruptedOutput, JSON.stringify({ fastapi: oldDiagnostic, express: oldDiagnostic }));
+    const interruptedRebuild = direct("docker-rebuild.mjs", "fastapi", "direct-rebuild-interrupted",
+      { BUILD_REBUILD_MODE: "rebuild-interrupted" });
+    assert.equal(interruptedRebuild.status, 73, interruptedRebuild.stderr);
+    assert.match(readFileSync(trace, "utf8"), /\ncreate bb-dr-[^\n]+\n$/, "the first builder registration was the last Docker call");
+    assert.match(readFileSync(join(interruptedRound, PENDING_DIRECT_BUILD), "utf8"), /^direct-build\/v1 /);
+    const afterInterruption = JSON.parse(readFileSync(interruptedOutput, "utf8"));
+    assert.equal(afterInterruption.fastapi.complete, false, "a rerun has already replaced its old completed result");
+    for (const kind of ["cold", "kept", "imported"]) assert.equal(afterInterruption.fastapi[kind], undefined);
+    assert.deepEqual(afterInterruption.express, oldDiagnostic);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

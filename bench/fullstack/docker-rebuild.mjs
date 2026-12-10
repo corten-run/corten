@@ -150,6 +150,8 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
         if (original.split(from).length !== 2) throw new Error(`${name}: ${r.edit} does not have exactly one ${from}`);
         writeFileSync(editFile, original.replace(from, to));
       };
+      // Do not leave the previous completed result on disk once Docker mutation can start.
+      save();
       rebuildWith((kept, docker) => {
         keep("cold", build(kept, docker, context, dockerfile, ["--cache-to", `type=local,dest=${cache},mode=max`], false));
         console.log(name, "cold", JSON.stringify(entry.cold));

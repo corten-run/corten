@@ -1883,11 +1883,16 @@ three runs:
       Maud unless it names others), after the rest of the app's results are saved: its
       Dockerfile, cache mounts and all, on a builder of its own (`docker buildx create --driver
       docker-container`) pinned to the build cores with the same memory cap, since BuildKit
-      takes no core pinning. Each builder has a fresh name and private Buildx configuration. The
+      takes no core pinning. Each builder has a fresh name and private Buildx configuration.
+      It does not load the caller's default BuildKit configuration (`buildkitd.default.toml`),
+      so that file's registry mirrors or custom CAs do not carry over. Account for the registry
+      configuration when comparing cold build times with earlier runs. The
       diagnostic pins the effective local Unix socket or Windows named pipe before querying
       host capacity. A later default context switch does not redirect its commands; a remote
       endpoint is refused before mutation. A read-only preflight refusal saves an incomplete
-      diagnostic, not an unresolved build marker. Once mutation may have started, an
+      diagnostic, not an unresolved build marker. Before the first builder mutation, the
+      runner saves an incomplete row in place of that app's previous result and leaves
+      other apps' rows intact. Once mutation may have started, an
       unconfirmed Engine identity keeps custody rather than accepting
       an empty inventory as removal evidence. The checks stay outside the build samples.
       It verifies the owned container ID and labeled state volume before measuring
