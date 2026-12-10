@@ -22,7 +22,7 @@ RUN printf '%s  %s\n' 6028439171d65ebd8cc7e9bcd76c7805dac955490002ee24141f72b0a8
   && npm run build \
   && printf '%s  %s\n' \
     7724a616d08bf1339f27f1fe9ce2517bbfa95cd9d0edcfb2b70e78bdb21d312a dist/livewire.min.js \
-    ca2ffc6471f0468494fc3a3ae3560b7e806b1caf628d15262a4e088cbb34b1e0 dist/livewire.min.js.map | sha256sum -c - \
+    f67060d68ab31ea423f76f2e0da9558c44b7f3b85b488a73487b9b845b4c79a2 dist/livewire.min.js.map | sha256sum -c - \
   && printf '%s\n' '{"/livewire.js":"7724a616"}' > dist/manifest.json
 
 FROM tools
