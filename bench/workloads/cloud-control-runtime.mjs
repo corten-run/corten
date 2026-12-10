@@ -13,6 +13,10 @@ export const guardianSha256 = hash(guardianSource);
 const guardianSources = new Map([controlSessionSource(false), controlSessionSource(true), controlSessionSource(true, true), guardianSource]
   .map((source) => [hash(source), source]));
 export const knownGuardianSource = (sha256) => guardianSources.has(sha256);
+export function leaseMsFor(helperSha256) {
+  assert.ok(knownGuardianSource(helperSha256), "unknown saved control source");
+  return helperSha256 === guardianSha256 ? streamLimits.leaseMs : streamLimits.legacyLeaseMs;
+}
 export function savedGuardianSource(sha256) {
   assert.ok(knownGuardianSource(sha256), "unknown saved control source");
   return guardianSources.get(sha256);

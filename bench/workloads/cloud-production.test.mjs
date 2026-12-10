@@ -8,7 +8,7 @@ import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { accountId, archive, commit, context, harness, metadata, syntheticDelivery, syntheticProviderRequest } from "./cloud-fixtures.mjs";
+import { accountId, archive, commit, context, expireMonitorClose, harness, metadata, syntheticDelivery, syntheticProviderRequest } from "./cloud-fixtures.mjs";
 import { controllerPaths, nativePaths, parseProductionArgs, productionMain, productionPlan } from "./cloud-production.mjs";
 import { benchPackagePaths, publicError } from "./droplet.mjs";
 import { captureValidation, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
@@ -18,7 +18,7 @@ import { groupNames } from "./registry.mjs";
 import { bootstrapReadScript, remoteFiles, sourceUrl } from "./cloud-remote.mjs";
 import { preloginUserDataFor, providerFailure, unitQuery } from "./cloud-options.mjs";
 import { registration as streamRegistration } from "./test-fixtures/control-stream-fixture.mjs";
-import { controlRegistration, controlRequest, guardianSha256, guardianSource } from "./cloud-control-runtime.mjs";
+import { controlRegistration, controlRequest, guardianSha256, guardianSource, leaseMsFor } from "./cloud-control-runtime.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { digest, extractArchive } from "./cloud-local.mjs";
 import { idleArchiveScript } from "./cloud-sealed-collection.mjs";
@@ -101,8 +101,7 @@ function productionHarness(t, flags = {}) {
 async function verifiedDeletionRetry(t, flags = { active: true, reportStatus: "verified" }) {
   const p = productionHarness(t, flags), { h } = p;
   await h.launch().launch();
-  const closePath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closePath));
-  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closePath, JSON.stringify(closed));
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
   Object.assign(flags, { active: false, expired: true, deleteLost: true });
   h.setArchive(archive([...metadata().filter(e => e.name !== "exit-code"), { name: "exit-code", body: "0\n" }, { name: "campaign/" }]));
   await assert.rejects(h.task().collect(), /acknowledgement lost/);
@@ -251,8 +250,7 @@ test("approved sealed collection uses the measured replay and does not create or
   const flags = { active: true, reportStatus: "verified" };
   const p = productionHarness(t, flags), { h } = p;
   await h.launch().launch();
-  const closePath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closePath));
-  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closePath, JSON.stringify(closed));
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
   Object.assign(flags, { active: false, expired: true });
   h.setArchive(archive([...metadata().filter(e => e.name !== "exit-code"), { name: "exit-code", body: "0\n" }, { name: "campaign/" }]));
   await assert.rejects(h.task({ inspect: async () => { throw new Error("unavailable"); } }).collect(),
@@ -475,11 +473,12 @@ for (const mode of ["verified", "blocked replay", "unconfirmed deletion", "late 
     host: { ...streamRegistration.host, hostname: state.name } };
   const campaign = `${round}-${token}`, sealSha256 = digest("synthetic r207 seal"), registrationSha256 = digest(JSON.stringify(apparatus));
   const terminal = { id: apparatus.id, binding: apparatus.binding, nativeTerminal: true, localClosed: true, remoteDrained: false, campaign, sealSha256 };
-  const terminalPath = join(h.local, "monitor-terminal.json"), closedAtMs = Date.now() - 31000;
+  const terminalPath = join(h.local, "monitor-terminal.json"), embargo = 2 * leaseMsFor(apparatus.binding.helperSha256);
+  const closedAtMs = Date.now() - embargo - 1000;
   writeFileSync(join(h.local, "monitor-registration.json"), JSON.stringify(apparatus));
   writeFileSync(terminalPath, JSON.stringify(terminal));
   writeFileSync(join(h.local, "monitor-local-closed.json"), JSON.stringify({ id: apparatus.id, binding: apparatus.binding,
-    code: 0, signal: null, remoteDrained: false, closedAtMs, recoverAfterMs: closedAtMs + 30000 }));
+    code: 0, signal: null, remoteDrained: false, closedAtMs, recoverAfterMs: closedAtMs + embargo }));
   const key = "synthetic pinned SSH host key\n";
   writeFileSync(join(h.local, "known_hosts"), key); state.launchHostKeySha256 = digest(key);
   const ledger = [];
@@ -640,11 +639,11 @@ test("pinned pending archive read survives approval, dispatch and a lost DELETE 
   const campaign = `${round}-${token}`, sealSha256 = digest("synthetic terminal seal"), registrationSha256 = digest(JSON.stringify(apparatus));
   state.validation = { status: "verified", campaign, collectionIntegrity: "manifest-verified" };
   const terminal = { id: apparatus.id, binding: apparatus.binding, nativeTerminal: true, localClosed: true, remoteDrained: false, campaign, sealSha256 };
-  const closedAtMs = Date.now() - 31000;
+  const embargo = 2 * leaseMsFor(apparatus.binding.helperSha256), closedAtMs = Date.now() - embargo - 1000;
   writeFileSync(join(h.local, "monitor-registration.json"), JSON.stringify(apparatus));
   writeFileSync(join(h.local, "monitor-terminal.json"), JSON.stringify(terminal));
   writeFileSync(join(h.local, "monitor-local-closed.json"), JSON.stringify({ id: apparatus.id, binding: apparatus.binding,
-    code: 0, signal: null, remoteDrained: false, closedAtMs, recoverAfterMs: closedAtMs + 30000 }));
+    code: 0, signal: null, remoteDrained: false, closedAtMs, recoverAfterMs: closedAtMs + embargo }));
   const key = "synthetic pinned SSH host key\n";
   writeFileSync(join(h.local, "known_hosts"), key); state.launchHostKeySha256 = digest(key);
   const archivePath = join(h.local, "results.tgz"), bytes = archive([...metadata().filter(e => e.name !== "exit-code"),

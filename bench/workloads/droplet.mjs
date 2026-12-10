@@ -25,7 +25,7 @@ import { failedNativeArchive, failedNativeObservation, failedNativeScript, group
   interruptedFirstUpload, settledBootstrap, setupProofRefused, SetupWatcherProofMissing, setupWatcherFailures, terminalSetupScript, unusedBootstrap, unusedEvidence, unusedHostScript, verifyFailedNativeCustody, verifyFailedNativeReservation, verifyFailedNativeRetirement,
   verifyUnusedEvidence, createErroredBytes, createErroredCustody, createErroredReceipt, createErroredRecord, createRecheckLock, pendingCreateErroredReceipt,
   verifyCreateErrored, offlineNeverStarted, createContradiction, contradictionStages, createReappeared, createReappearedWitness, publicationStages } from "./cloud-retirement.mjs";
-import { acknowledgedBootstrapSeal, controlRequest, controlRegistration, guardianSha256 } from "./cloud-control-runtime.mjs";
+import { acknowledgedBootstrapSeal, controlRequest, controlRegistration, guardianSha256, leaseMsFor } from "./cloud-control-runtime.mjs";
 import { controlCheckpoint, controlResultFailure, pinnedHostOptions } from "./cloud-transport.mjs";
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -811,7 +811,8 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     state.id = String(d.id); state.ip = d.networks.v4.find((n) => n.type === "public").ip_address;
     state.status = state.status === "creating" ? "preparing" : state.status; save();
   };
-  const sshLimits = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"];
+  const keepaliveSeconds = 15, shortKeepalive = "ServerAliveCountMax=2";
+  const sshLimits = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", `ServerAliveInterval=${keepaliveSeconds}`, "-o", shortKeepalive];
   const sshOptions = ["-o", "StrictHostKeyChecking=accept-new", "-o", `UserKnownHostsFile=${join(local, "known_hosts").replaceAll("\\", "/")}`, ...sshLimits];
   const launchSshOptions = [...sshOptions, "-o", "GlobalKnownHostsFile=none", "-o", "UpdateHostKeys=no"];
   async function withHostKeySnapshot(key, prefix, fn, deferCleanup) {
@@ -1075,7 +1076,9 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           assert.equal(state.control.monitor.phase, "pending");
           const expected = { id: state.control.monitor.id, binding: { round: state.round, commit: state.commit,
             token: state.token, helperSha256: state.control.helperSha256 } };
-          const connect = (opts) => execute("ssh", [...opts, 'root@' + state.ip], 30000, false, undefined, undefined,
+          const count = Math.max(2, Math.ceil(leaseMsFor(expected.binding.helperSha256) / (1000 * keepaliveSeconds)));
+          const connect = (opts) => execute("ssh", [...opts.map((v) => v === shortKeepalive ? `ServerAliveCountMax=${count}` : v),
+            'root@' + state.ip], 30000, false, undefined, undefined,
             { stream: true, expected, local, interrupted, peerLease: !!fleet?.single });
           if (state.launchHostKeySha256) await usingLaunchHostKey(connect);
           else await connect(sshOptions);

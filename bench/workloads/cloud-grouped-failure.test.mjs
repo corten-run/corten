@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { accountId, archive, commit, context, harness, metadata, syntheticCatalogProvider, syntheticInspection, syntheticPlacement, userId } from "./cloud-fixtures.mjs";
 import { fleetPlan, reservation, selection, tags } from "./cloud-contract.mjs";
-import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
+import { controlRequest, guardianSha256, leaseMsFor } from "./cloud-control-runtime.mjs";
 import { digest, extractArchive, treeHash } from "./cloud-local.mjs";
 import { productionMain, productionPlan } from "./cloud-production.mjs";
 import { providerTransport } from "./cloud-provider.mjs";
@@ -80,9 +80,9 @@ function fixture(t, group, flags = {}) {
   h.hosts([{ ...h.host(), name: saved.name, tags: [...tags, saved.tag], size_slug: saved.host.size, region: { slug: saved.host.region } }]);
   const put = (name, value) => writeFileSync(join(h.local, name), JSON.stringify(value));
   put("monitor-registration.json", reg);
-  const closedAtMs = Date.now() - 2 * streamLimits.leaseMs - 1000;
+  const embargo = 2 * leaseMsFor(helperSha256), closedAtMs = Date.now() - embargo - 1000;
   put("monitor-local-closed.json", { binding, id: reg.id, code: closed ? 0 : 255, signal: null, remoteDrained: false,
-    closedAtMs, recoverAfterMs: closedAtMs + 2 * streamLimits.leaseMs });
+    closedAtMs, recoverAfterMs: closedAtMs + embargo });
   const seal = exitOne ? JSON.stringify({ schema: "benchmark-control-stream-seal/v1", registration: reg,
     lease: { id: reg.id, host: reg.host, expiresMonoNs: "4000000" }, sealedMonoNs: "2000000",
     observations: [{ sequence: 1, monoNs: "1500000", registrationSha256: digest(JSON.stringify(reg)) }] }) : "synthetic seal";

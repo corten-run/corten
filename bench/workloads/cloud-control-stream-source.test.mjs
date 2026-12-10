@@ -59,6 +59,7 @@ for (const mode of ["lost-lease", "new-child", "namespace", "affinity", "unknown
     const result = kernel(mode); assert.equal(result.failed, true); assert.equal(result.invalid, true); assert.equal(result.terminal, false); assert.equal(result.drain, null);
     const fault = /^CORTEN_MONITOR_FAULT ([a-f0-9]{32}) ([1-9][0-9]{0,4})\n$/.exec(result.diagnostic);
     assert.ok(fault); assert.equal(fault[1], result.registration.id);
+    if (mode === "lost-lease") assert.equal(result.reason, "control lease expired");
     if (mode === "unknown-login") assert.match(guardianSource.split("\n")[Number(fault[2]) - 1], /foreign SSH\/login participant/);
   });
 for (const [mode, status] of [["drain-survivor", 3], ["drain-listener", 254], ["drain-scope", 254], ["drain-unknown", 254]])

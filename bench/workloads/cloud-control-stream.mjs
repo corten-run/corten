@@ -6,6 +6,7 @@ import { constants, closeSync, existsSync, fsyncSync, fstatSync, lstatSync, mkdi
 import { dirname, join, resolve, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { durable, digest, fileHash, physical, regular, syncDirectory } from "./cloud-local.mjs";
+import { leaseMsFor } from "./cloud-control-runtime.mjs";
 import { streamLimits, verifyApparatus } from "./isolated/control-stream.mjs";
 import { auditDelivery, replayAuditDelivery } from "./cloud-audit.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
@@ -127,7 +128,8 @@ export function livePeerLease(local, state) {
     if (["progress", "audit-begin", "audit-end", "delivery-sealed"].includes(frame.kind)) continue;
     if (frame.kind !== "peer-lease" || !Number.isSafeInteger(frame.atMs)) return false;
     const age = Date.now() - frame.atMs;
-    return age >= 0 && age < streamLimits.leaseMs && monitorRegistration(local, state).host.hostname === state.name && !ended();
+    return age >= 0 && age < leaseMsFor(state.control.helperSha256)
+      && monitorRegistration(local, state).host.hostname === state.name && !ended();
   }
   return false;
 }
@@ -142,8 +144,7 @@ export function streamRecoveryReady(local, monitor) {
   assert.equal(closed.id, monitor.id); assert.equal(closed.remoteDrained, false);
   assert.deepEqual(closed.binding, registration.binding); assert.deepEqual(status.binding, registration.binding);
   assert.ok(Number.isSafeInteger(closed.closedAtMs) && closed.closedAtMs > 0);
-  // A close saved under the earlier 15 s lease keeps its own recorded recovery delay.
-  assert.ok([streamLimits.leaseMs, streamLimits.legacyLeaseMs].some((ms) => closed.recoverAfterMs === closed.closedAtMs + 2 * ms));
+  assert.equal(closed.recoverAfterMs, closed.closedAtMs + 2 * leaseMsFor(registration.binding.helperSha256), "monitor recovery delay differs");
   return Date.now() >= closed.recoverAfterMs;
 }
 
@@ -171,7 +172,7 @@ function settledMonitorWithLedger(local, state, ledger) {
 // This is local custody only. It does not say what happened on the guest.
 export function requireOrphanedAuditMonitor(local, state) {
   requireAcknowledgedStart(state);
-  const { id, host } = monitorRegistration(local, state), { group, round } = state;
+  const { id, host, binding } = monitorRegistration(local, state), { group, round } = state;
   assert.ok(group === "json-api" || group === "mixed-production", "unsupported native audit group");
   assert.ok(host.hostname === state.name, "monitor hostname differs");
   const requireJournal = (value) => assert.ok(value, "monitor journal requires reconciliation");
@@ -202,7 +203,7 @@ export function requireOrphanedAuditMonitor(local, state) {
     }
   }
   requireJournal(registered && !leaseNeedsEarlierActive && audit.length === 3);
-  assert.ok(lastLease && now - lastLease >= 2 * streamLimits.leaseMs, "expired peer lease required");
+  assert.ok(lastLease && now - lastLease >= 2 * leaseMsFor(binding.helperSha256), "expired peer lease required");
   const [delivery, end, begin] = audit, { campaign, subjectSha256 } = begin;
   requireJournal(typeof campaign === "string" && campaign.startsWith(round + "-") && /^[a-f0-9]{16}$/.test(campaign.slice(round.length + 1))
     && delivery.campaign === campaign && [end, delivery].every((p) => p.subjectSha256 === subjectSha256));
@@ -445,6 +446,7 @@ export function queueStreamAudit(local, state, options, approvedDeliverySha256) 
 }
 
 export function openControlStream({ repo, argv, env, expected, local, launch = spawn, interrupted = () => false, peerLease = false }) {
+  const leaseMs = leaseMsFor(expected.binding.helperSha256);
   physical(local); assert.ok(!existsSync(join(local, "monitor-journal.jsonl")), "monitor cannot restart/adopt a stream");
   const fd = openSync(join(local, "monitor-journal.jsonl"), "wx", 0o600);
   let bytes = 0, sequence = 0, buffer = Buffer.alloc(0), registration, terminal, child, timer, file, audit, auditBytes = 0;
@@ -469,7 +471,7 @@ export function openControlStream({ repo, argv, env, expected, local, launch = s
   };
   function revoke() {
     if (!existsSync(join(local, "monitor-invalid.json"))) durable(join(local, "monitor-invalid.json"), JSON.stringify({
-      id: expected.id, binding: expected.binding, at: new Date().toISOString(), recoverAfterMs: Date.now() + 2 * streamLimits.leaseMs,
+      id: expected.id, binding: expected.binding, at: new Date().toISOString(), recoverAfterMs: Date.now() + 2 * leaseMs,
       publicationRevoked: true, remoteTerminal: false }));
   }
   function fail() {
@@ -478,7 +480,7 @@ export function openControlStream({ repo, argv, env, expected, local, launch = s
     closing = true; revoke(); clearInterval(timer); child?.stdin.destroy();
     // Closing input requests cooperative EOF only. No guessed remote/local kill.
     readyReject(uncertain());
-    timer = setTimeout(() => { if (!settled) { closeSync(fd); settled = true; doneReject(uncertain()); } }, streamLimits.leaseMs);
+    timer = setTimeout(() => { if (!settled) { closeSync(fd); settled = true; doneReject(uncertain()); } }, streamLimits.legacyLeaseMs);
   }
   const replaceProgress = (frame) => {
     // Progress is append-only in the journal; a separate exclusive latest frame
@@ -608,7 +610,7 @@ export function openControlStream({ repo, argv, env, expected, local, launch = s
         const reported = Array.from(stderr.toString("latin1").matchAll(/^CORTEN_MONITOR_FAULT ([0-9a-f]{32}) ([1-9][0-9]{0,4})\n/gm));
         const helperLine = code !== 0 && registration && reported.length === 1 && reported[0][1] === expected.id ? Number(reported[0][2]) : null;
         durable(join(local, "monitor-local-closed.json"), JSON.stringify({ id: expected.id, binding: expected.binding,
-          code, signal, remoteDrained: false, closedAtMs, recoverAfterMs: closedAtMs + 2 * streamLimits.leaseMs,
+          code, signal, remoteDrained: false, closedAtMs, recoverAfterMs: closedAtMs + 2 * leaseMs,
           ...(helperLine !== null ? { helperLine } : {}) }));
         if (late) return; // Uncertain result and closed journal stand; only add the actual local observation.
         if (!terminal || closing || code !== 0 || signal !== null || buffer.length) {
@@ -623,7 +625,8 @@ export function openControlStream({ repo, argv, env, expected, local, launch = s
     let delivered = new Set(), delivery;
     timer = setInterval(() => {
       try {
-        assert.ok(!interrupted() && Date.now() < deadline && Date.now() - last < streamLimits.leaseMs, "monitor lease lost");
+        assert.ok(!interrupted() && Date.now() < deadline
+          && Date.now() - last < (registration ? leaseMs : streamLimits.legacyLeaseMs), "monitor lease lost");
         if (terminal || closing || child.stdin.writableLength > 65536) return;
         if (!delivery) for (const group of ["json-api", "mixed-production"]) {
           const path = join(local, `monitor-delivery-${group}.json`);

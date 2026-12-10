@@ -3641,7 +3641,8 @@ Real OS behavior of that publication step remains an integration/host check.
 The monitored JSON and Mixed source audits send at most 256 KiB of audit frames
 between accepted renewals. When the next frame could breach that budget, the
 guardian requests a renewal and waits before sending more audit material. The
-existing 15-second lease still expires without a valid renewal. This bounds how
+lease still expires without a valid renewal: 15 seconds for historical guardians,
+120 seconds for the new one. This bounds how
 much audit data can be ahead of a challenge even when the transport accepts
 writes faster than the controller reads them; it does not bypass the independent
 review or change timed work. Existing reservations keep their source-bound

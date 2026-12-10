@@ -176,7 +176,8 @@ def pin(pid, cpus):
 def select(readers, writers, errors, timeout):
     global clock
     clock += 100000000
-    assert clock < (90000000000 if slow_receiver else 30000000000), 'fixture producer did not terminate'
+    limit = 150_000_000_000 if mode in ('lost-lease', 'audit-renewal-stopped', 'scan-lost-lease') else (90_000_000_000 if slow_receiver else 30_000_000_000)
+    assert clock < limit, 'fixture producer did not terminate'
     if slow_receiver:
         received.extend(wire[:4096])
         del wire[:4096]
