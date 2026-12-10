@@ -2883,6 +2883,8 @@ where
     S: Send + 'static,
     T: 'static,
 {
+    type Output = Response;
+
     const ACTION_PATCHES: bool = <O::Kind as AnswerKind>::PATCHES;
     const JSON_READ: bool = O::FIXED_JSON.0 && H::URL_ONLY;
     const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;

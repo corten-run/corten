@@ -261,6 +261,9 @@ impl<S> std::ops::DerefMut for State<S> {
 /// impl from another's. Public in a private module: functions an app calls name it as a bound,
 /// and an app cannot name or implement it.
 pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
+    /// The value before conversion; internal handlers wrapping an HTTP response use `Response`.
+    type Output: IntoResponse;
+
     const URL_ONLY: bool = false;
     const JSON_READ: bool = false;
 
@@ -300,6 +303,8 @@ where
     S: Send + Sync + 'static,
     Res: IntoResponse,
 {
+    type Output = Res;
+
     const DISCARDS_BARE_REQUEST: bool = true;
     const URL_ONLY: bool = true;
 
@@ -346,6 +351,8 @@ macro_rules! handlers {
             $( $ty: FromRequestParts<S> + Send + 'static, )*
             $last: FromRequest<S, M> + Send + 'static,
         {
+            type Output = Res;
+
             const URL_ONLY: bool = $($ty::URL_ONLY.0 &&)* $last::URL_ONLY.0;
 
             fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
