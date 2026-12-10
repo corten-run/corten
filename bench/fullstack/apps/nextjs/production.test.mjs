@@ -5,9 +5,11 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -15,6 +17,7 @@ import { chromium } from "@playwright/test";
 import { collectBrowserDOM, replayBrowserDOM } from "../../../fullstack-browser/native-browser-dom.mjs";
 import { installResourceObserver } from "../../../fullstack-browser/resources.mjs";
 import { qualify } from "../../../marketplace/qualify.mjs";
+import { startOwner } from "./production-owner.mjs";
 
 const directory = fileURLToPath(new URL(".", import.meta.url));
 const fixture = fileURLToPath(new URL("../../../marketplace/fixtures/marketplace.json", import.meta.url));
@@ -23,30 +26,38 @@ const loopback = "127.0.0.1";
 const appBanner = `Next.js listening on ${loopback}:`;
 const upstreamBanner = `Marketplace fixture listening on ${loopback}:`;
 
-function child(script, args = [], env = {}, processTree = false) {
+function child(script, args = [], env = {}, externalOwner = false) {
   const environment = { ...globalThis.process.env, ...env };
   for (const [name, value] of Object.entries(environment)) if (value === undefined) delete environment[name];
   const process = spawn(globalThis.process.execPath, [script, ...args], {
-    cwd: directory, env: environment, stdio: ["ignore", "pipe", "pipe"],
-    detached: processTree && globalThis.process.platform !== "win32", windowsHide: true,
+    cwd: directory, env: environment, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
   });
   let log = "";
   let stdout = "";
   for (const stream of [process.stdout, process.stderr]) stream.on("data", (part) => log = (log + part).slice(-16384));
   process.stdout.on("data", (part) => stdout = (stdout + part).slice(-16384));
-  const exit = once(process, "exit");
-  void exit.catch(() => {});
+  process.on("error", (error) => { log = (log + error.message).slice(-16384); });
+  const closed = new Promise((resolve) => process.once("close", () => resolve(true)));
+  async function closeWithin(ms) {
+    let timer;
+    try {
+      return await Promise.race([closed, new Promise((resolve) => { timer = setTimeout(resolve, ms, false); })]);
+    } finally { clearTimeout(timer); }
+  }
   const alive = () => process.pid !== undefined && process.exitCode === null && process.signalCode === null;
   const deadline = performance.now() + 30_000;
   return {
     alive, log: () => log, deadline,
     port: async (banner) => {
       // Read the complete banner from this child's own stdout before making any HTTP request.
+      const announcement = () => stdout.split(/\r?\n/).slice(0, -1).find((line) => line.startsWith(banner));
       for (let left; (left = deadline - performance.now()) > 0;) {
-        assert.ok(alive(), `child exited before binding: ${log}`);
-        const lines = stdout.split(/\r?\n/);
-        lines.pop();
-        const line = lines.find((line) => line.startsWith(banner));
+        if (!alive()) {
+          assert.ok(await closeWithin(Math.min(1000, left)), "exited child's output did not close before the startup deadline");
+          assert.ok(!announcement(), `child announced a port and then exited: ${log}`);
+          assert.fail(`child exited before binding: ${log}`);
+        }
+        const line = announcement();
         if (line) {
           const text = line.slice(banner.length);
           assert.match(text, /^[1-9]\d{0,4}$/, "child's listening banner must name a bound port");
@@ -59,19 +70,18 @@ function child(script, args = [], env = {}, processTree = false) {
       assert.fail(`child did not publish its bound port: ${log}`);
     },
     stop: async () => {
-      if (alive()) {
-        if (processTree && globalThis.process.platform === "win32") {
-          const killer = spawn("taskkill.exe", ["/PID", String(process.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
-          await once(killer, "exit");
-        } else if (processTree) globalThis.process.kill(-process.pid, "SIGTERM");
-        else process.kill();
-      }
-      let limit;
+      const stopBy = performance.now() + 5000;
       try {
-        await Promise.race([exit, new Promise((_resolve, reject) => {
-          limit = setTimeout(() => reject(new Error("owned child failed to exit")), 5000);
-        })]);
-      } finally { clearTimeout(limit); }
+        // An external owner closes the server's lease first, without looking up its PID.
+        if (!externalOwner && alive()) process.kill("SIGTERM");
+        if (await closeWithin(Math.max(0, Math.min(1500, stopBy - performance.now())))) return;
+        if (alive()) process.kill("SIGKILL");
+        assert.ok(await closeWithin(Math.max(0, stopBy - performance.now())), "owned child's output did not settle during teardown");
+      } finally {
+        process.stdout.destroy();
+        process.stderr.destroy();
+        process.unref();
+      }
     },
   };
 }
@@ -89,26 +99,37 @@ async function ready(base, process, path = "/health/live") {
   assert.fail("server did not become live: " + process.log());
 }
 
+async function boundApp(app, { path, upstreamPort } = {}) {
+  const port = await app.port(appBanner);
+  assert.notEqual(port, upstreamPort, "app and upstream own different bound loopback ports");
+  const base = `http://${loopback}:${port}`;
+  await ready(base, app, path);
+  return { base, port };
+}
+
 async function fixtureApp(profile, run, env = {}, npmStart = false) {
   const entry = npmStart ? process.env.npm_execpath : "server.mjs";
   assert.ok(entry, "run the normal-start regression through npm run test:production");
-  const app = child(entry, npmStart ? ["start"] : [], {
-    NODE_ENV: undefined, NEXT_TELEMETRY_DISABLED: "1", PROFILE: profile,
-    PORT: "0", HOSTNAME: loopback, HOSTS: "localhost,127.0.0.1",
-    MARKETPLACE_SOURCE: "fixture", MARKETPLACE_FIXTURE_PATH: fixture,
-    ITEM_SOURCE: "fixture", FIXTURE_PATH: fileURLToPath(new URL("../../fixtures/items.json", import.meta.url)),
-    ...env,
-  }, npmStart);
-  let port;
+  const owner = npmStart ? await startOwner() : undefined;
+  let app, port;
   try {
-    port = await app.port(appBanner);
-    const base = `http://${loopback}:${port}`;
-    await ready(base, app, "/api/marketplace/item_1");
+    app = child(entry, npmStart ? ["start"] : [], {
+      NODE_ENV: undefined, NEXT_TELEMETRY_DISABLED: "1", PROFILE: profile,
+      PORT: "0", HOSTNAME: loopback, HOSTS: "localhost,127.0.0.1",
+      MARKETPLACE_SOURCE: "fixture", MARKETPLACE_FIXTURE_PATH: fixture,
+      ITEM_SOURCE: "fixture", FIXTURE_PATH: fileURLToPath(new URL("../../fixtures/items.json", import.meta.url)),
+      ...env,
+      ...(owner ? { CORTEN_NEXT_FIXTURE_OWNER: owner.path, NODE_OPTIONS: [env.NODE_OPTIONS ?? process.env.NODE_OPTIONS,
+        `--import=${new URL("./production-owner.mjs", import.meta.url).href}`].filter(Boolean).join(" ") } : {}),
+    }, Boolean(owner));
+    const { base, port: bound } = await boundApp(app, { path: "/api/marketplace/item_1" });
+    port = bound;
     await run(base);
   } finally {
-    await app.stop();
+    try { await owner?.close(); }
+    finally { await app?.stop(); }
     if (npmStart && port !== undefined) {
-      // Verify the outcome, not taskkill's racy per-process exit code: npm and its server are gone.
+      // The output pipes closed; also check that no server remains at the announced address.
       await new Promise((resolve, reject) => {
         const socket = connect({ host: loopback, port });
         socket.on("connect", () => { socket.destroy(); reject(new Error("npm start server survived cleanup")); });
@@ -375,17 +396,62 @@ if (profile) test("native matched bounded production qualification: a failed bin
   await once(other, "listening");
   const { port } = other.address();
   try {
-    const app = child("server.mjs", [], {
-      NODE_ENV: undefined, NEXT_TELEMETRY_DISABLED: "1", PROFILE: profile,
-      HOSTNAME: loopback, PORT: String(port), HOSTS: loopback,
-    });
-    try {
-      await assert.rejects(app.port(appBanner), /child exited before binding:[\s\S]*EADDRINUSE/);
-      assert.equal(requests, 0, "startup never probed the other listener");
-    } finally { await app.stop(); }
+    await assert.rejects(fixtureApp(profile, () => assert.fail("occupied port became ready"), {
+      PORT: String(port), HOSTS: loopback,
+    }), /child exited before binding:[\s\S]*EADDRINUSE/);
+    assert.equal(requests, 0, "startup never probed the other listener");
     const stillOwned = await fetch(`http://${loopback}:${port}`, { signal: AbortSignal.timeout(1000) });
     assert.equal(await stillOwned.text(), "other listener");
   } finally { await new Promise((resolve) => other.close(resolve)); }
+});
+
+if (profile) test("native matched bounded production qualification: a dead child cannot advertise readiness", { timeout: 10000 }, async () => {
+  const app = child("-e", [`console.log(${JSON.stringify(appBanner + "12345")}); process.exitCode = 1;`]);
+  try {
+    const bound = performance.now() + 5000;
+    while (app.alive() && performance.now() < bound) await delay(10);
+    assert.ok(!app.alive(), "the stand-in did not exit");
+    await assert.rejects(boundApp(app), /child announced a port and then exited/);
+  } finally { await app.stop(); }
+});
+
+if (profile) test("native matched bounded production qualification: an orphan server without a port follows its original owner", { timeout: 15000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "nextjs-owner-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const receipt = join(directory, "exit");
+  const module = new URL("./production-owner.mjs", import.meta.url).href;
+  const leaf = `import { writeFileSync } from "node:fs";
+import { exitOnOwnerClose } from ${JSON.stringify(module)};
+process.on("exit", (code) => writeFileSync(${JSON.stringify(receipt)}, String(code), { flag: "wx" }));
+setTimeout(() => process.exit(91), 10000);
+await exitOnOwnerClose(process.env.CORTEN_NEXT_FIXTURE_OWNER);
+process.send("server waiting for owner");`;
+  const launch = `const leaf = require("node:child_process").spawn(process.execPath,
+    ["--input-type=module", "-e", ${JSON.stringify(leaf)}], { stdio: [0, 1, 2, "ipc"], detached: true, windowsHide: true });
+leaf.once("message", (message) => { console.log(message); leaf.disconnect(); leaf.unref(); });`;
+  const owner = await startOwner();
+  let app;
+  try {
+    app = child("-e", [launch], { CORTEN_NEXT_FIXTURE_OWNER: owner.path }, true);
+    const bound = performance.now() + 5000;
+    while ((app.alive() || !app.log().includes("server waiting for owner")) && performance.now() < bound) await delay(10);
+    assert.ok(!app.alive() && app.log().includes("server waiting for owner"), app.log());
+    await assert.rejects(readFile(receipt), { code: "ENOENT" });
+  } finally {
+    try { await owner.close(); }
+    finally { await app?.stop(); }
+  }
+  // Windows can close the parent's output on its exit. Use a receipt from the
+  // server's own exit, not that output or a recycled numeric PID.
+  const stopBy = performance.now() + 2000;
+  let status;
+  do {
+    try { status = await readFile(receipt, "utf8"); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+    if (status) break;
+    await delay(10);
+  } while (performance.now() < stopBy);
+  assert.equal(status, "0", "the server exited when its owner disconnected, not at its fallback deadline");
 });
 
 for (const source of profile ? ["fixture", "api"] : []) {
@@ -400,10 +466,7 @@ for (const source of profile ? ["fixture", "api"] : []) {
         PORT: "0", HOSTS: "localhost,127.0.0.1", MAX_CONNECTIONS: "1000",
         API_BASE: upstreamBase, MARKETPLACE_SOURCE: source, MARKETPLACE_FIXTURE_PATH: fixture,
       });
-      const port = await app.port(appBanner);
-      assert.notEqual(port, upstreamPort, "app and upstream own different bound loopback ports");
-      const base = `http://${loopback}:${port}`;
-      await ready(base, app);
+      const { base } = await boundApp(app, { upstreamPort });
       const result = await qualify({ base, source, upstream: upstreamBase });
       await mkdir(new URL("./work/", import.meta.url), { recursive: true });
       await writeFile(new URL(`./work/bounded-qualification-${source}.json`, import.meta.url), JSON.stringify(result, null, 2));

@@ -47,6 +47,9 @@ Checks from this directory:
    The qualifier starts the app and fixture upstream on separate kernel-assigned
    loopback ports. It reads each bound port from that child's stdout before
    sending requests, and checks that a failed bind cannot use another listener.
+   The server started by `npm start` uses a private local connection to the test
+   owner. Closing that connection stops the server even if npm exits before it
+   announces a port. Startup and teardown have deadlines, including output drainage.
    Connection-flood resistance: not measured.
    Each artifact checks its prerender manifest, rejects the opposite runtime
    profile, checks the normal start entry with `NODE_ENV` absent, and captures
