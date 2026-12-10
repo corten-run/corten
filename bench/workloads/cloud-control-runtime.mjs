@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { quote } from "./cloud-transport.mjs";
 import controlSessionSource from "./isolated/control-session-source.mjs";
+import { streamLimits } from "./isolated/control-stream.mjs";
 
-export const guardianSource = controlSessionSource(true, true);
+export const guardianSource = controlSessionSource(true, true, streamLimits.leaseMs);
 export const guardianBootstrap = "import sys;length=int(sys.argv[1]);assert 0<length<=8388608;source=sys.stdin.buffer.read(length);assert len(source)==length;sys.argv=['corten-control','guard-stdin',sys.argv[2],source.hex()];exec(compile(source,'<corten-control>','exec'))";
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 export const guardianSha256 = hash(guardianSource);
 // Historical proof replay selects only these fixed, shipped sources, never bytes from a receipt.
-const guardianSources = new Map([controlSessionSource(false), controlSessionSource(true), guardianSource]
+const guardianSources = new Map([controlSessionSource(false), controlSessionSource(true), controlSessionSource(true, true), guardianSource]
   .map((source) => [hash(source), source]));
 export const knownGuardianSource = (sha256) => guardianSources.has(sha256);
 export function savedGuardianSource(sha256) {
