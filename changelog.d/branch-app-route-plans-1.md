@@ -1,1 +1,2 @@
 - On Corten's HTTP/1 server, a buffered JSON API read can run the handler and its stages in one future and write the scope's fixed headers together, without changing the route declaration. [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path).
+  [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049), part of [#3030 Corten's defaults are not built from public primitives](https://github.com/corten-run/corten/issues/3030).

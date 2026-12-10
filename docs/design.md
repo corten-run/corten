@@ -2250,8 +2250,10 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-10, the native and public read paths against ordinary stages at
-    `cfe79c30ac`, including header visibility and the planned GET measurement;
+    Last checked: 2026-12-10, the code and tests at `1660a54193` in the final head of
+    [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049/commits):
+    a scoped middleware runs on the native router and sees real headers, and the stored,
+    fallible and dev-mode answers do not take the plan;
     2026-12-08, step 2 and the native service edge in `crates/corten/src/app.rs` at `211d98fd0`;
     2026-11-05, the split by crate on `b79a6b23`, recorded at `0154ac63`; 2026-11-06,
     the `original-uri` runs on `fa597483`; 2026-11-06, rustc 1.99.1's error for an argument no
@@ -3075,12 +3077,11 @@ rules something out.
 
     Stands on: reasoned (the JSON read plan uses the handler's concrete reader and return
     types, the existing route-to-scope resolution and an uninterrupted path to the native
-    writer); measured (with one kept connection, the first integrated plan for a 202-byte
-    JSON answer took 13,258 instead of 17,465 instructions per request at depth 1, and 10,497
-    instead of 14,735 at depth 16; Callgrind, two fresh processes per cell, 96 warm and 480
-    counted requests per process, with complete replies equal except for `Date`; the direct-body
-    revision `07a9a1a8a8` took 11,766 and 9,002 instructions, and 9 allocation calls instead of
-    14 at both depths. These are gains for the planned handler, not a claim about other routes);
+    writer); measured (against `ba8aeb9643`, `29c84c5a16` took 11,763 instead of 17,119
+    instructions per request at depth 1 and 8,998 instead of 14,385 at depth 16 for a 202-byte
+    JSON answer. Both depths took 9 allocations instead of 14. Callgrind, one kept connection,
+    two fresh processes per cell, 96 warm and 480 counted requests per process, with complete
+    replies equal except for `Date`. These are gains for the planned handler, not a claim about other routes);
     measured (callgrind, release, five runs each, on a bench binary that is not in the
     repository, against main `9200aae4`: a request in an area with a pass-through middleware,
     one boxed future, 21,374 to 21,511 instructions against 20,497 to 20,646 with none; a request
@@ -12095,8 +12096,10 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-10, the planned and eager JSON pipeline and the layered writer's
-    header visibility at `cfe79c30ac`;
+    Last checked: 2026-12-10, the code and tests at `1660a54193` in the final head of
+    [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049/commits):
+    the planned writer sends no body on HEAD even with a positive buffer length. Timeout,
+    panic and parameter failure replies match the layered service byte for byte except for `Date`;
     2026-12-09, `468ae42586351e24a2502bf42b3f7510053813e6`: the
     [hosted release check](https://github.com/corten-run/corten/actions/runs/48308596493/job/148319427749)
     ran the CONNECT admission tests and both canonical HTTP/1.1 comparisons. Each feature set
