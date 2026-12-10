@@ -51,14 +51,17 @@
 //! client sends and by the app's deadline ([`crate::App::deadline`]), where it has one, as with
 //! hyper, whose pieces share its reads' buffers too.
 //!
-//! **Nothing is read ahead of the app.** The connection reads the socket for a body only when the
-//! app has asked the body for a piece and there is none ([`Coming`]'s `poll_frame`), and gives it
-//! one piece: the bytes the read brought, up to where the body or its chunk ends. So what the
-//! server holds of a body its handler is not reading is one read ([`super::Inbox`]) and one piece
-//! given and not taken, which is a part of a read. hyper reads one piece further: it keeps a
-//! piece ready beyond what the app has taken. A body the app drops unfinished is the one case in
-//! which the connection reads with nobody asking, to find whether the body ends within what its
-//! client has already sent (`super::Conn::pass`). Reuse requires finding the end within two
+//! **Bodies are read on demand once dispatched.** The connection reads the socket for a body when
+//! the app has asked for a piece and there is none ([`Coming`]'s `poll_frame`), and gives it one
+//! piece: the bytes the read brought, up to where the body or its chunk ends. What the server
+//! holds of a body its handler is not reading is one read ([`super::Inbox`]) and one piece given
+//! and not taken, which is a part of a read. hyper reads one piece further: it keeps a piece ready
+//! beyond what the app has taken. Before standalone admission, a held head may do one read into
+//! an empty inbox to notice FIN or a failed read. It may bring some of an unfinished body, but no
+//! further read follows while those bytes are buffered.
+//!
+//! A body the app drops unfinished can also be read with nobody asking, to find whether it ends
+//! within what its client has already sent (`super::Conn::pass`). Reuse requires finding the end within two
 //! pieces and 24 KiB without waiting. The last read or decoder step can pass that threshold.
 //! If reuse is refused, nothing more is parsed. While that request's answer waits, the
 //! connection reads and drops at most 24 KiB more as it comes, to learn of its client's end or a reset

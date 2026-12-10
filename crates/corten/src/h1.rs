@@ -2127,7 +2127,7 @@ pub(crate) trait Readiness<S> {
     type Held: PendingHead;
     fn watch(service: &S) -> Option<&crate::watch::Watch>;
     /// Ends a held request's wait before its refusal is written and drained.
-    fn abandon(_: &mut S) {}
+    fn abandon(service: &mut S);
 }
 
 /// Reuse the App's parser unchanged. This service only returns the parsed request; the actual
@@ -2250,6 +2250,10 @@ where
 
         fn watch(_: &S) -> Option<&crate::watch::Watch> {
             None
+        }
+
+        fn abandon(_: &mut S) {
+            unreachable!("an always-ready service never holds a head");
         }
     }
 
@@ -2572,6 +2576,10 @@ mod tests {
 
             fn watch(service: &Self) -> Option<&crate::watch::Watch> {
                 Some(&service.0)
+            }
+
+            fn abandon(service: &mut Self) {
+                service.0.busy();
             }
         }
 

@@ -1265,9 +1265,13 @@ authority wins; the original `Host` value still reaches the service unchanged. A
 read time: apply those bounds in the service or a proxy.
 
 Only a complete, valid request head waits for service readiness. An idle socket holds no
-service permit, and bad heads are refused without waiting. A clean half-close still lets a
-complete request wait for readiness; a read error still ends the connection. Earlier replies can
-flush while admission waits, even with input already buffered.
+service permit, and bad heads are refused without waiting. Earlier replies can flush while
+admission waits. A clean half-close still lets a complete request wait for readiness. With an
+empty read buffer and no FIN seen, the server can observe a failed read and end the connection;
+that read can also buffer one piece of an unfinished upload. As with `App` when it stops reading,
+a reset behind buffered input or after a known FIN can go unseen. Unless a write reports failure,
+that wait ends only on readiness, idle expiry or shutdown. With `header_timeout(None)`, the socket
+can keep its connection slot until readiness or shutdown.
 
 Readiness uses the same idle clock as keep-alive: `header_timeout` runs from acceptance or the
 previous reply's flush, not from when the new head arrives. A request on a long-idle connection
@@ -1283,8 +1287,9 @@ further wait for service capacity. A saturated concurrency or rate limit can the
 admission into `503`s at idle expiry or shutdown.
 
 A transport refusal after parsing a complete head, or an admission `503`, stops the idle clock.
-On an admission `503`, the server also drops the service clone before flushing or draining. Blocked writes remain subject to `send_timeout`; the
-usual closing drain still applies to unread input.
+On an admission `503`, the server also drops the service clone before flushing or draining.
+Blocked writes remain subject to `send_timeout`; the usual closing drain still applies to
+unread input.
 
 The server does not supply a host allowlist, origin policy, security headers, cache rules,
 error pages or request deadlines. A slow upload can keep a service permit. Set `max_connections`

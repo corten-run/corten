@@ -11844,20 +11844,25 @@ rules something out.
     own the implementation bounds; fixed tests hold the buffer and connection-future sizes,
     batching and fairness, read and discard limits, response framing and switch boundaries.
     Corten batches ready answers but drains and flushes before it waits; hyper's `pipeline_flush`
-    instead makes delivery depend on unread input. Corten reads bodies on demand rather than
-    keeping an unsolicited piece per connection. The request head limit also bounds request
-    trailers; only the test reference gives that limit to hyper.
+    instead makes delivery depend on unread input. After dispatch, Corten reads bodies on demand
+    rather than keeping an unsolicited piece per connection. The request head limit also bounds
+    request trailers; only the test reference gives that limit to hyper.
 
     A standalone service gets the same HTTP framing and `Host` and request-target checks, not
     App's host allowlist, same-origin check, response policy or deadline. App still checks target
     and host together, so its refusals keep their existing response policy and wire form.
     Only a complete head that passes the transport checks asks the standalone connection's
     service for a tower `poll_ready` permit. Idle sockets reserve none, and transport refusals
-    do not need one. While readiness is pending, the connection can flush a finished reply
-    without reading past input already buffered. A clean FIN does not cancel the held head. The
-    keep-alive idle clock runs from acceptance or the preceding reply's flush, so a head on a
-    long-idle connection gets only the remaining time to wait for readiness. Expiry without a
-    complete head closes without a reply.
+    do not need one. While readiness is pending, the connection can flush a finished reply.
+    Before dispatch it may read into an empty inbox to notice a FIN or failed read. That can
+    bring a piece of an unfinished body, bounded by one read: the connection does not consume
+    those bytes or read past them before dispatch. This accepts a bounded read before there is a
+    body reader, not body prefetch for an admitted handler. A clean FIN does not cancel the held
+    head. As on an App path that is not reading, a reset need not be observed behind buffered
+    input or after a known FIN; without the idle clock or a failed write, the held head then
+    waits for readiness or shutdown. The keep-alive idle clock runs from acceptance or the
+    preceding reply's flush, so a head on a long-idle connection gets only the remaining time
+    to wait for readiness. Expiry without a complete head closes without a reply.
 
     Both App and standalone poll the connection before checking the stop watch, which they poll
     at first and when its own waker fires. A head that arrives on the same wake as shutdown can
@@ -11867,8 +11872,9 @@ rules something out.
     `Cache-Control: private, no-store` and closes without dispatching. Shutdown grace covers work
     already started, not another admission wait. Admission refusals and transport refusals of a
     complete head stop the idle clock so blocked delivery and the final drain still work
-    (RFC 9112 section 9.6); the send and drain limits still apply. For an admission refusal the
-    standalone service clone drops before flushing or draining, so it cannot retain a Tower permit
+    (RFC 9112 section 9.6); the send and drain limits still apply. A parser-level refusal does not
+    disarm the watch, as on App. For an admission refusal the standalone service clone drops
+    before flushing or draining, so it cannot retain a Tower permit
     during close. The socket keeps its connection permit until it closes.
 
     Corten drops response trailers and does not send `Trailer`. It writes standard status
@@ -12058,8 +12064,10 @@ rules something out.
     takes the gate's second or third class off its list; `httparse` in hyper's
     tree and Corten's part versions; hyper changes HTTP/1.0 persistence or close-delimited
     answers, or offers a constructor for `Upgraded`;
-    HTTP/2 changes which transport supplies switched streams; reading a body ahead of the app
-    is proposed, which reopens what a connection holds for a body no handler reads; a current
+    HTTP/2 changes which transport supplies switched streams; body prefetch for an admitted
+    handler is proposed, the one-read admission probe needs to read past buffered input, or a
+    reset hidden by that buffer holds a connection often enough to change the admission bound;
+    any of these reopens what a connection holds for a body no handler reads; a current
     native build's peak memory or new-client latency under a repeatable flood worsens beyond
     run-to-run variation against a checked native baseline; the extra copy of a
     bodiless request's head returns or starting the body grows the serving future beyond its
