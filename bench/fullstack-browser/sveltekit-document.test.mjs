@@ -76,6 +76,12 @@ test("Livewire replay requires the exact served script, caller and Document obse
   assert.equal(home(37), null, "The timer must have started after Home was clicked");
   receipt.registrations.at(-1)[9] = 0;
   assert.equal(home(35), null, "The clock must use the reviewed delay");
+  receipt.registrations.at(-1).splice(4, 2, 0, 1580);
+  receipt.registrations.at(-1)[9] = 200;
+  assert.ok(home(35), "A pinned progress transition clock is allowed during Home cleanup");
+  assert.equal(read(good), null);
+  receipt.registrations.at(-1)[5]++;
+  assert.equal(home(35), null, "A different 200 ms callback is not a progress clock");
 });
 
 test("Nuxt binds five exact listener births to one live default context and delivered body", () => {

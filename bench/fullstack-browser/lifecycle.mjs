@@ -119,10 +119,10 @@ export function svelteKitDataDestination(value) {
 }
 // The frozen replay source set excludes resources.mjs. Capture checks this
 // pin against the exact source it sends, and replay checks the saved receipt.
-export const leptosObserverSha256 = "83226f4b40bb843bae154d4c38518e90843bdc66a65c29952edb69f6cfd50437";
-export const hotwireObserverSha256 = "f051843a2416e2065e5c4c02d88e1df5bcba23294519836ec521ed7d33ea9d5e";
-export const nuxtObserverSha256 = "7799f86e49c450345c880b45199449d4ac1eb16ad011db8c89d6b74550ae1cfc";
-export const livewireObserverSha256 = "cfb31ecb0049bdaae4e3ff8279b4becabc06ef44b5cc59f76ac799887cba707a";
+export const leptosObserverSha256 = "add0cc07484ec5edb03764593085ff8b8e83143472b06ab8476dbb76628fa3af";
+export const hotwireObserverSha256 = "0e7630308f6f8b919864038109aab03c068a46e975f4a4ec87ed8f6d7255157d";
+export const nuxtObserverSha256 = "29bed74c63553f185c285c0cd6a4c0bfe55b6e77d6a5649a630b4dfad0879997";
+export const livewireObserverSha256 = "241d1a65a5f231af2cb6c1674745df612bfb32db57a7dda50730fe528da84be6";
 const hotwireTurboSha256 = "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f";
 const hotwireStimulusSha256 = "65673dff8b9041eb1d415c9648f261b64e59031f8dab3fb9ed60b820a10058eb";
 export const hotwireModulePaths = Object.freeze({
@@ -682,8 +682,7 @@ export class PlatformLifecycle {
           || nuxt && kind === "network-information" || livewire && kind === "header-link")) return;
       if ((nuxt || livewire) && (typeof detail !== "string" || !/^[A-Za-z:-]{1,32}$/.test(detail))) return;
       if (nuxt && kind === "one-shot-clock") return;
-      if (livewire && (kind === "one-shot-clock" ? detail !== "Timeout" || !Number.isSafeInteger(observerIdentity)
-        || observerIdentity < 0 || observerIdentity > 1000
+      if (livewire && (kind === "one-shot-clock" ? detail !== "Timeout" || ![0, 150, 200].includes(observerIdentity)
         : observerIdentity !== null && !(kind === "document" && Number.isSafeInteger(observerIdentity) && observerIdentity > 0))) return;
       if (!this.cortenRegistrations.has(executionContextId)) this.cortenRegistrations.set(executionContextId, []);
       const rows = this.cortenRegistrations.get(executionContextId);

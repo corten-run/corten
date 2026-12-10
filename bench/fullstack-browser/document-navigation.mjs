@@ -205,7 +205,11 @@ const livewireSites = new Set(["document:click:12:34849", "document:touchmove:12
   "window:online:117:6879", "document:visibilitychange:117:6959", "document:DOMContentLoaded:117:8897",
   "window:focusin:12:15324", "window:popstate:12:78457", "header-link:click:12:79978",
   "header-link:mousedown:12:79978", "header-link:keydown:12:79978", "document:MutationObserver:0:17700"]);
-const livewireClocks = new Set(["116:16393:0", "116:5837:0", "116:25163:0", "4:7161:0", "116:17764:0", "12:84719:150"]);
+const livewireClocks = new Set([
+  "116:16393:0", "116:5837:0", "116:25163:0", "4:7161:0", "116:17764:0", "12:84719:150",
+  // NProgress trickle and transition completion on the mobile Home navigation.
+  "0:1509:200", "0:1580:200", "0:1626:200", "0:1762:200",
+]);
 
 export function replayLivewireDocumentSample(j, sample, receipt, start, end, throughSeal = false, clocksAfter) {
   const active = sample?.unattributedDetails, rows = receipt?.registrations;
