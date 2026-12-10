@@ -942,6 +942,27 @@ mod tests {
         }
     }
 
+    /// A scope's answer replaces the search of the final headers, so the two are never both
+    /// consulted: where they disagree, the answer given decides.
+    #[tokio::test]
+    async fn a_given_scope_answer_decides_buffered_coding_in_place_of_the_final_headers() {
+        let accepts = negotiate(&accept("gzip"));
+        let finish_with = |no_transform: bool, given| {
+            let mut res = Response::new(Body::from(Bytes::from_static(&[b'x'; 2048])));
+            res.headers_mut().insert(HTML.0, HeaderValue::from_static(HTML.1));
+            if no_transform {
+                res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-transform"));
+            }
+            finish(res, accepts, None, given)
+        };
+        let blocked = finish_with(false, Some(BesideCoding(false))).await;
+        assert!(!blocked.headers().contains_key(header::CONTENT_ENCODING), "a blocked answer given is kept");
+        let allowed = finish_with(true, Some(BesideCoding(true))).await;
+        assert_eq!(allowed.headers()[header::CONTENT_ENCODING], "gzip", "an allowed answer given is not searched again");
+        let searched = finish_with(true, None).await;
+        assert!(!searched.headers().contains_key(header::CONTENT_ENCODING), "without one, the final headers decide");
+    }
+
     #[test]
     fn vary_preserves_order_and_reads_all_lines_on_both_paths() {
         use crate::page::{VARY, VARY_LANGUAGE};
