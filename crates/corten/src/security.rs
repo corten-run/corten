@@ -2584,7 +2584,7 @@ pub(crate) fn transport_refusal(req: &Request) -> Option<StatusCode> {
             crate::upgrade::tunnel_framing(req.headers()).map_or(StatusCode::NOT_IMPLEMENTED, |refused| refused.status()),
         );
     }
-    req.headers().contains_key(header::UPGRADE).then_some(StatusCode::NOT_IMPLEMENTED)
+    None
 }
 
 /// [`Policy::asked`], held apart from the policy: the names the app answers to, or `None` when

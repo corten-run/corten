@@ -708,7 +708,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// Returns true if a transport refusal has already been written and the connection must close.
     #[inline(never)]
     fn receive(&mut self, held: &mut impl PendingHead) -> Result<bool, Refusal> {
-        if let Some((asked, received)) = self.parse(&mut ReceiveHead)? {
+        if let Some((asked, received)) = self.parse::<_, false>(&mut ReceiveHead)? {
             let Ok(req) = received.into_inner();
             if let Some(status) = crate::security::transport_refusal(&req) {
                 let mut headers = HeaderMap::new();
@@ -724,7 +724,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// Dispatches a complete head in place. Only the handler's future and the facts needed to
     /// write its answer leave here, not another copy of the request's parts.
     #[inline(never)]
-    fn parse<S: tower_service::Service<http::Request<Body>>>(
+    fn parse<S: tower_service::Service<http::Request<Body>>, const SWITCHES: bool>(
         &mut self,
         service: &mut S,
     ) -> Result<Option<(Asked, S::Future)>, Refusal> {
@@ -796,7 +796,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let http11 = scanned.http11;
         let mut body = None;
         let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)?;
-        head.offer(&mut self.switch, self.tunnels);
+        if SWITCHES {
+            head.offer(&mut self.switch, self.tunnels);
+        } else if let Some(said) = &mut body {
+            said.switches = false;
+        }
         let Head { parts, keep_alive, .. } = head;
         self.http11 = http11;
         let asked = Asked { head: parts.method == Method::HEAD, http11, keep_alive };
@@ -2349,7 +2353,7 @@ where
                             Err(refusal) => break 'closed conn.refuse(refusal).await,
                         }
                     } else {
-                        match conn.parse(&mut service) {
+                        match conn.parse::<_, true>(&mut service) {
                             Ok(Some(started)) => break started,
                             Ok(None) => {}
                             Err(refusal) => break 'closed conn.refuse(refusal).await,

@@ -627,8 +627,13 @@ impl Default for Connections {
 /// tower service on each connection. No application policy is added: the service owns origin
 /// checks, response security, cache policy, error handling, and any request deadline. The server
 /// enforces HTTP framing and checks the request target and authority without restricting which
-/// hosts are allowed. It does not support CONNECT or protocol upgrades. It shares the head and
-/// send limits, connection accounting, and graceful drain of [`serve`].
+/// hosts are allowed. It refuses CONNECT, ignores upgrade offers, and never sends a `101`.
+/// It shares the head and send limits, connection accounting, and graceful drain of [`serve`].
+///
+/// By default there is no connection cap, body-read limit, or request deadline. A slow client
+/// can occupy a connection or a service permit. Set [`Server::max_connections`] and enforce
+/// body limits and request deadlines in the service or a proxy. [`Server::header_timeout`]
+/// and [`Server::send_timeout`] cover admission and write progress, not body reads.
 ///
 /// ```no_run
 /// use corten::{Server, http::{Request, Response}};
@@ -655,8 +660,9 @@ impl Default for Server {
 
 impl Server {
     /// Bounds a request head, including a handshake and the wait to dispatch a complete head
-    /// to a ready service: 30 seconds by default. On expiry the server closes without dispatching
-    /// a waiting request. `None` removes this bound. It is not a body-read timeout.
+    /// to a ready service: 30 seconds by default. A complete request still waiting for readiness
+    /// at expiry gets a `503`, then the connection closes. `None` removes this bound. It is not
+    /// a body-read timeout.
     pub fn header_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.0.header_timeout = timeout.into();
         self
@@ -706,8 +712,9 @@ impl Server {
 
     /// Serve a service on supplied listeners until `stop` resolves, then drop the server's copies
     /// of the listeners and drain accepted connections. A service clone belongs to one connection;
-    /// only a complete, valid request head waits for Tower readiness. Shutdown closes a connection
-    /// with an undispatched request without answering it. In-progress calls and writes have
+    /// only a complete, valid request head waits for Tower readiness. Published shutdown takes
+    /// precedence over readiness and sends `503` for that undispatched request before closing.
+    /// In-progress calls and writes have
     /// [`Server::shutdown_grace`] to finish; the server then drops their futures and sockets.
     ///
     /// A custom `stop` future does not trigger [`crate::draining`]; [`crate::shutdown_signal`]
@@ -899,17 +906,37 @@ async fn serve_service<L, W, F, Io, E, D, S>(
 #[derive(Clone)]
 struct Standalone<S>(Option<S>);
 
+type StandaloneAnswer = Result<Response, Infallible>;
+
+fn standalone_answer(answer: StandaloneAnswer) -> StandaloneAnswer {
+    use crate::response::IntoResponse;
+    answer.map(|answer| {
+        if answer.status() != http::StatusCode::SWITCHING_PROTOCOLS {
+            return answer;
+        }
+        // There is no switch to commit on a standalone connection, even after an offer.
+        cache::unshared(
+            (
+                http::StatusCode::INTERNAL_SERVER_ERROR,
+                [(header::CONNECTION, http::HeaderValue::from_static("close")), (header::CACHE_CONTROL, cache::PRIVATE_NO_STORE)],
+            )
+                .into_response(),
+        )
+    })
+}
+
 impl<S: HttpService> tower_service::Service<Request> for Standalone<S> {
     type Response = Response;
     type Error = Infallible;
-    type Future = S::Future;
+    type Future = futures_util::future::Map<S::Future, fn(StandaloneAnswer) -> StandaloneAnswer>;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Infallible>> {
         self.0.as_mut().expect("a draining service is not polled").poll_ready(cx)
     }
 
     fn call(&mut self, req: Request) -> Self::Future {
-        self.0.as_mut().expect("a draining service is not called").call(req)
+        use futures_util::FutureExt;
+        self.0.as_mut().expect("a draining service is not called").call(req).map(standalone_answer as fn(_) -> _)
     }
 }
 

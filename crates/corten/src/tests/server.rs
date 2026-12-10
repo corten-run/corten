@@ -55,7 +55,7 @@ async fn public_server_serves_a_plain_service() {
 }
 
 #[tokio::test]
-async fn public_server_refuses_connect_and_upgrade_without_dispatch() {
+async fn public_server_refuses_connect_without_dispatch() {
     use crate::http::{Request, Response};
     use std::convert::Infallible;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -75,7 +75,6 @@ async fn public_server_refuses_connect_and_upgrade_without_dispatch() {
         ("CONNECT dest.test HTTP/1.1\r\nHost: localhost\r\n\r\n", 400),
         ("CONNECT dest.test:443 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\n", 400),
         ("CONNECT dest.test:443 HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n", 400),
-        ("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n", 501),
     ] {
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         client.write_all(head.as_bytes()).await.unwrap();
@@ -85,6 +84,59 @@ async fn public_server_refuses_connect_and_upgrade_without_dispatch() {
     }
     stop.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn public_server_ignores_upgrade_offers_and_refuses_service_switches() {
+    use crate::http::{Request, Response, StatusCode};
+    use std::convert::Infallible;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let service = tower::service_fn(|req: Request| async move {
+        let answer = if req.uri().path() == "/switch" {
+            Response::builder()
+                .status(StatusCode::SWITCHING_PROTOCOLS)
+                .header("upgrade", "test")
+                .body(crate::body::Body::empty())
+                .unwrap()
+        } else {
+            assert!(req.headers().contains_key(http::header::UPGRADE));
+            Response::new("ordinary answer".into())
+        };
+        Ok::<_, Infallible>(answer)
+    });
+    let wait = Duration::from_secs(5);
+    let server = tokio::spawn(crate::Server::default().serve_on(vec![listener], service, async {
+        let _ = stopped.await;
+    }));
+    for (version, offer) in [("1.0", "websocket"), ("1.1", "websocket"), ("1.1", "h2c")] {
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(
+                format!("GET /offer HTTP/{version}\r\nHost: localhost\r\nConnection: upgrade\r\nUpgrade: {offer}\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let (head, body) = tokio::time::timeout(wait, read_answer(&mut client)).await.unwrap();
+        assert!(head.starts_with(&format!("http/{version} 200 ")), "{head}");
+        assert_eq!(body, "ordinary answer");
+    }
+    for offer in ["", "Connection: upgrade\r\nUpgrade: test\r\n"] {
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(format!("GET /switch HTTP/1.1\r\nHost: localhost\r\n{offer}\r\n").as_bytes()).await.unwrap();
+        let (head, body) = tokio::time::timeout(wait, read_answer(&mut client)).await.unwrap();
+        assert!(head.starts_with("http/1.1 500 "), "{head}");
+        assert!(head.contains("cache-control: private, no-store\r\n"), "{head}");
+        assert!(!head.contains("upgrade:"), "{head}");
+        assert!(body.is_empty(), "{body}");
+        assert_eq!(tokio::time::timeout(wait, client.read(&mut [0])).await.unwrap().unwrap(), 0);
+    }
+    stop.send(()).unwrap();
+    tokio::time::timeout(wait, server).await.unwrap().unwrap().unwrap();
 }
 
 mod admission {
@@ -162,32 +214,42 @@ mod admission {
         }
     }
 
-    struct ObservedEof(tokio::io::DuplexStream, Arc<Notify>);
+    struct ObservedPipe {
+        io: tokio::io::DuplexStream,
+        eof: Option<Arc<Notify>>,
+        pause_at_shutdown: bool,
+    }
 
-    impl tokio::io::AsyncRead for ObservedEof {
+    impl tokio::io::AsyncRead for ObservedPipe {
         fn poll_read(
             mut self: Pin<&mut Self>,
             cx: &mut std::task::Context<'_>,
             buf: &mut tokio::io::ReadBuf<'_>,
         ) -> Poll<std::io::Result<()>> {
             let before = buf.filled().len();
-            let result = Pin::new(&mut self.0).poll_read(cx, buf);
+            let result = Pin::new(&mut self.io).poll_read(cx, buf);
             if matches!(result, Poll::Ready(Ok(()))) && buf.filled().len() == before {
-                self.1.notify_one();
+                if let Some(eof) = &self.eof {
+                    eof.notify_one();
+                }
             }
             result
         }
     }
 
-    impl tokio::io::AsyncWrite for ObservedEof {
+    impl tokio::io::AsyncWrite for ObservedPipe {
         fn poll_write(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
-            Pin::new(&mut self.0).poll_write(cx, buf)
+            Pin::new(&mut self.io).poll_write(cx, buf)
         }
         fn poll_flush(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<std::io::Result<()>> {
-            Pin::new(&mut self.0).poll_flush(cx)
+            Pin::new(&mut self.io).poll_flush(cx)
         }
         fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<std::io::Result<()>> {
-            Pin::new(&mut self.0).poll_shutdown(cx)
+            if std::mem::take(&mut self.pause_at_shutdown) {
+                // The header clock uses real time; only the closing drain uses Tokio time.
+                tokio::time::pause();
+            }
+            Pin::new(&mut self.io).poll_shutdown(cx)
         }
     }
 
@@ -296,7 +358,9 @@ mod admission {
         let (stop, stopped) = oneshot::channel();
         let server = tokio::spawn(crate::Server::default().serve_wrapped(
             vec![Piped(pipes)],
-            move |io| std::future::ready(Ok::<_, Infallible>(ObservedEof(io, observe.clone()))),
+            move |io| {
+                std::future::ready(Ok::<_, Infallible>(ObservedPipe { io, eof: Some(observe.clone()), pause_at_shutdown: false }))
+            },
             service,
             async {
                 let _ = stopped.await;
@@ -439,7 +503,7 @@ mod admission {
         timeout(Duration::from_secs(2), server).await.unwrap().unwrap().unwrap();
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn public_server_releases_a_tower_permit_before_the_socket_finishes_draining() {
         use super::super::h1_fuzz::Piped;
         let (accept, pipes) = mpsc::unbounded_channel();
@@ -448,8 +512,13 @@ mod admission {
         let waiting = service.waiting.clone();
         let service = tower::limit::ConcurrencyLimit::new(service, 1);
         let (stop, stopped) = oneshot::channel();
-        let server = tokio::spawn(crate::Server::default().header_timeout(Duration::from_millis(180)).serve_on(
+        let wrapped_first = std::sync::atomic::AtomicBool::new(false);
+        let server = tokio::spawn(crate::Server::default().header_timeout(Duration::from_millis(180)).serve_wrapped(
             vec![Piped(pipes)],
+            move |io| {
+                let pause_at_shutdown = !wrapped_first.swap(true, std::sync::atomic::Ordering::Relaxed);
+                std::future::ready(Ok::<_, Infallible>(ObservedPipe { io, eof: None, pause_at_shutdown }))
+            },
             service,
             async {
                 let _ = stopped.await;
