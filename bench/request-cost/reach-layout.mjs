@@ -7,24 +7,14 @@ const tools = { encoding: /** @type {const} */ ("utf8"), maxBuffer: 128 * 1024 *
 const hex = (/** @type {string} */ text) => Number.parseInt(text, 16);
 const digest = (/** @type {Buffer | string} */ value) => createHash("sha256").update(value).digest("hex");
 const initial = /^(?:\.rodata|\.srodata|\.data|\.sdata|\.tdata|\.got|\.(?:preinit|init|fini)_array|\.ctors|\.dtors)(?:\.|$)/;
-const rustSymbol = /^(?<stem>_R[A-Za-z0-9_]+|_ZN[A-Za-z0-9_$]+17h[0-9a-f]{16}E)(?:\.(?:llvm\.\d+|cold(?:\.\d+)?|part\.\d+))*$/;
+// The historical pair changed only LLVM's numeric decoration, not the Rust v0
+// name. Keep the exact mangling, including crate and definition disambiguators,
+// generic arguments, and closure numbers. In particular, do not merge fragments.
+const rustClone = /^(_R[A-Za-z0-9_]+)\.llvm\.\d+$/;
 
-/** A candidate identity only. Extent pairing and relocation targets separately demand uniqueness. @param {string[]} names */
-export function symbolIdentities(names) {
-  const selected = [...new Set(names)].flatMap(name => {
-    const match = rustSymbol.exec(name);
-    return match ? [[name, match.groups.stem]] : [];
-  });
-  if (!selected.length) return new Map();
-  const output = execFileSync("c++filt", ["--format=rust"], { ...tools, input: selected.map(([, stem]) => stem).join("\n") + "\n" }).trimEnd().split(/\r?\n/);
-  if (output.length !== selected.length) throw new Error("Rust symbol demangler did not return one line per name");
-  return new Map(selected.flatMap(([name, stem], i) => {
-    if (!output[i] || output[i] === stem) return [];
-    // Preserve generic arguments and closure numbers. Demangling does not prove that
-    // differently numbered closures are the same definition.
-    const path = stem.startsWith("_ZN") ? output[i].replace(/::h[0-9a-f]{16}$/, "") : output[i].replace(/(?<=\w)\[[0-9a-f]{1,16}\](?=::|$)/g, "");
-    return [[name, path]];
-  }));
+/** A candidate only: extent pairing and relocation targets demand uniqueness. @param {string} name */
+export function symbolIdentity(name) {
+  return rustClone.exec(name)?.[1] ?? name;
 }
 
 /** @param {string} path @param {string} elf @param {Buffer} bytes @param {import('./reach.mjs').Code[]} code */

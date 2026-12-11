@@ -579,7 +579,7 @@ Its artifact, named for the workflow run and attempt, has a SHA-256 in the job l
 The summary lists each row's status, original base span and original median movement. Replay
 counts are separate: equal totals do not prove that the original windows reached the same code.
 
-To reproduce this diagnostic on Linux with GNU binutils (`readelf`, `objdump` and `c++filt`), use the
+To reproduce this diagnostic on Linux with GNU binutils (`readelf` and `objdump`), use the
 verified ordinary readings from `job.sh read ... --reuse-identical` (or both assembled shards):
 
 ```sh
@@ -595,10 +595,11 @@ a reached changed or unmatched function in either phase, or an unresolved initia
 difference prevents a clear replay result.
 
 The map lists code differences (including changes no row reached), and where changed
-extents ran before or inside each replay window. It compares unique demangled Rust paths,
-removing recognized compiler clone suffixes, legacy hashes and crate disambiguators without
-removing generic arguments or closure numbers. Ambiguous symbols stay unmatched. The report
-keeps raw names, original byte hashes and the normalized reached-set differences. Certain
+extents ran before or inside each replay window. It can ignore a trailing numeric `.llvm`
+decoration on a Rust v0 symbol when the complete remaining mangled identity is unique.
+It retains crate and definition disambiguators, generic arguments, closure numbers, and
+fragment suffixes. Ambiguous symbols stay unmatched. The report keeps raw names, original
+byte hashes and the normalized reached-set differences. Certain
 x86-64 PC-relative branches, RIP-relative references and data relocations to unique symbols can
 be layout-only when the remaining bytes and identities match. A named import's relocation
 can identify its slot without guessing from its address. GNU startup labels without sizes

@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
-import { normalizedCode, normalizedData, symbolIdentities } from "./reach-layout.mjs";
+import { normalizedCode, normalizedData, symbolIdentity } from "./reach-layout.mjs";
 
 const sha256 = (/** @type {Buffer} */ bytes) => createHash("sha256").update(bytes).digest("hex");
 /** @typedef {{ kind: 'function' | 'section', names: string[], identities?: string[], start: number, size: number, digest: string | null, normalized?: string }} Code */
@@ -26,8 +26,7 @@ export function image(binary, { normalize = true } = {}) {
   const extentSha256 = sha256(Buffer.from(JSON.stringify({ code, segments })));
   const index = { binary: path, sha256: sha256(bytes), extentSha256, code, ends, segments };
   if (!normalize) return index;
-  const names = symbolIdentities(code.flatMap(entry => entry.names));
-  const identified = code.map(entry => ({ ...entry, identities: entry.names.map(name => names.get(name) ?? name).sort() }));
+  const identified = code.map(entry => ({ ...entry, identities: entry.names.map(symbolIdentity).sort() }));
   const { targets, data } = normalizedData(path, elf, bytes, identified);
   return { ...index, code: normalizedCode(path, bytes, identified, targets), data };
 }

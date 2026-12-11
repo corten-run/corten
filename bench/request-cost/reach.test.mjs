@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { relativeOperand, symbolIdentities } from "./reach-layout.mjs";
+import { relativeOperand, symbolIdentity } from "./reach-layout.mjs";
 import { differences, executableCode, executableSegments, image, windowReach } from "./reach.mjs";
 import { mapCases, pairFor, validatedReach } from "./reach-report.mjs";
 
@@ -239,16 +239,14 @@ test("normalized aliases do not disguise changed bytes or collide ambiguously", 
   assert.deepEqual(differences([base], [head, entry("ambiguous", ["work", "other"], "equal")]).map(x => x.status), ["unmatched", "unmatched", "unmatched"]);
 });
 
-test("strip only recognized Rust hash and clone decorations", { skip: spawnSync("c++filt", ["--version"]).status !== 0 }, () => {
-  const a = "_ZN4demo4work17h0123456789abcdefE.llvm.1";
-  const b = "_ZN4demo4work17hfedcba9876543210E.part.2";
-  const c = "_RNvCsjvQ92qYVd2b_5hello4main";
-  const d = "_RNvCs1234_5hello4main.cold";
-  const unknown = `${c}.invented.1`;
-  const found = symbolIdentities([a, b, c, d, unknown]);
-  assert.equal(found.get(a), "demo::work");
-  assert.equal(found.get(b), "demo::work");
-  assert.equal(found.get(c), "hello::main");
-  assert.equal(found.get(d), "hello::main");
-  assert.equal(found.has(unknown), false);
+test("drop only the numeric LLVM decoration from a Rust v0 identity", () => {
+  const stem = "_RNvCsjvQ92qYVd2b_5hello4main";
+  const other = "_RNvCs1234_5hello4main";
+  assert.equal(symbolIdentity(`${stem}.llvm.1`), stem);
+  assert.equal(symbolIdentity(`${stem}.llvm.2`), stem);
+  assert.equal(symbolIdentity(`${other}.llvm.2`), other);
+  for (const suffix of [".cold", ".part.2", ".llvm.1.part.2", ".invented.1"]) {
+    assert.equal(symbolIdentity(stem + suffix), stem + suffix);
+  }
+  assert.equal(symbolIdentity("_ZN4demo4work17h0123456789abcdefE.llvm.1"), "_ZN4demo4work17h0123456789abcdefE.llvm.1");
 });
