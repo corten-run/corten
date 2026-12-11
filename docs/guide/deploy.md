@@ -135,12 +135,12 @@ passes the upstream's headers on, so a stream without the header can be buffered
 
 A proxy tells the app that a browser left by closing its connection to the app (nginx does unless
 [`proxy_ignore_client_abort`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_ignore_client_abort)
-is on). Corten sees that clean close as a client that closed only its
-sending side and still reads, so the request is not cancelled by it: a handler or stream that has
-written nothing since is dropped after `App::send_timeout` (60 seconds, also when it is `None`),
-and a live stream or feed finds the departed viewer by its next keep-alive writes, 15 to 30
-seconds later. When the read for the next request's head finds a TCP reset, the server offers
-already-complete answers once and does not wait for the peer. Unread input can hide a reset.
+is on). Corten cannot distinguish a clean close from a client that closed only its sending side
+and still reads. A started [live feed subscription](live-data.md#rows-feeds) is cut once EOF is
+known, the producer waits, and its output has flushed. Other responses keep the ordinary
+half-close rule and the quiet bound of `App::send_timeout` (60 seconds when it is `None`).
+When a read finds a TCP reset, the server offers already-complete answers once and does not wait
+for the peer. Unread input can hide a reset.
 A failed write alone does not trigger the offer. Keep `App::deadline` set so handlers end sooner
 ([Corten's own connection](app.md#cortens-own-connection), item 8).
 

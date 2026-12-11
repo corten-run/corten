@@ -284,7 +284,8 @@ function serve() {
           if (line === "GET /cookie-path") {
             body = "1";
             type = "content-type: application/json\r\n";
-            fields = Buffer.from("set-cookie: a=1; Path=/caf\u00e9; SameSite=Lax; HttpOnly; Secure\r\n").toString("latin1");
+            const path = process.env.STAND_IN_COOKIE_PATH === "raw" ? "/caf\xc3\xa9" : "/caf%C3%A9";
+            fields = "set-cookie: a=1; Path=" + path + "; SameSite=Lax; HttpOnly; Secure\r\n";
           }
           if (line === "GET /redirect-target") {
             body = "";

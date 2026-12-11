@@ -11955,9 +11955,22 @@ rules something out.
     without processing more requests. The live judge requires zero cases of the hyper
     reference opening an unadmitted tunnel, with or without a half-close.
 
-    <a id="own-http1-half-close"></a>**A client that closes its side.** A clean FIN alone does
-    not cancel a complete request (RFC 9112, section 9.6). The ordinary connection-ending rules
-    still apply. Bound quiet work after EOF or an exhausted abandoned-upload discard, and treat
+    <a id="own-http1-half-close"></a>**A client that closes its side.** A clean FIN alone
+    does not cancel a complete request (RFC 9112, section 9.6). The ordinary connection-ending rules
+    still apply. Browser and proxy closes can look like half-closes; an idle feed otherwise
+    holds its reader until its writes detect loss. Only the feed's open-ended subscription
+    carries the policy on its body. Returning `FeedResponse` as an answer attaches it;
+    Corten's lifetime and compression wrappers preserve it. Turning a raw feed body
+    from `into_http()` into a generic `Body::new` does not attach it; Corten's native
+    benchmark relay uses the feed-specific wrapper instead. A replacement body cannot
+    inherit it from response metadata. Once the answer has begun,
+    cut it on EOF only with the producer pending and all output flushed to the transport,
+    not when only the writer is blocked. There is no lookup in the response head and no app
+    option. A feed's finite resync reply, length-framed answers and other streams, even SSE,
+    keep the ordinary rule. Revisit the exception if feed clients need to keep reading a subscription
+    after half-closing, or the transport can reliably distinguish those peers from departed readers.
+
+    Bound quiet work after EOF or an exhausted abandoned-upload discard, and treat
     a reset as an error, not EOF. A reset ends processing after one best-effort offer of completed
     answers; it does not wait or drain. The quiet floor under `send_timeout(None)` is not a
     shutdown deadline, so TLS can still hold its connection while sending `close_notify`. The
@@ -12139,7 +12152,19 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-10, the code and tests at `1660a54193` in the final head of
+    Last checked: 2026-12-10, `59235c3ee` (feed-only EOF exception): the loopback test
+    observes both identity and gzip feeds lose their subscriber after TCP FIN within the
+    5 s test bound, before any keep-alive. Chromium, Firefox and WebKit closed a native
+    EventSource against a quiet Watchlist feed and its reader count went from one to zero.
+    Deterministic pipe tests deliver the tail of ordinary SSE in HTTP/1.0 and HTTP/1.1,
+    including a replacement for a feed body, and flush a slow reader's ready bytes plus the
+    chunk terminator when the producer ends. The generic tail and slow-reader controls failed
+    at `8cf531a332`. The x86-64 Linux all-features debug connection future was 720 bytes
+    at `8c28806a33`, 728 bytes at `8cf531a332`, and 720 bytes with the body policy.
+    Before any fix, an idle benchmark feed held its reader for 30.009 s on local TCP after a
+    clean close. These are teardown and layout checks, not comparative request cost or
+    whole-group qualification;
+    2026-12-10, the code and tests at `1660a54193` in the final head of
     [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049/commits):
     the planned writer sends no body on HEAD even with a positive buffer length. Timeout,
     panic and parameter failure replies match the layered service byte for byte except for `Date`;

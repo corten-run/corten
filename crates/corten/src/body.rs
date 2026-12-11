@@ -26,7 +26,7 @@ pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub struct Body(Option<Pin<Box<dyn Piece>>>);
 
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
-trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
+pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
     fn empty_for_head(self: Pin<&mut Self>) -> bool {
         false
     }
@@ -48,6 +48,11 @@ trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
 
     fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
         None
+    }
+
+    #[cfg(feature = "feed")]
+    fn is_live_feed(&self) -> bool {
+        false
     }
 
     fn framing(&self) -> Framing<'_> {
@@ -170,7 +175,34 @@ impl Body {
         if let Some(own) = (&mut body as &mut dyn std::any::Any).downcast_mut::<Option<Body>>() {
             return own.take().expect("taken once");
         }
-        Body(Some(Box::pin(Boxing { body: body.expect("taken once") })))
+        Body(Some(Box::pin(Boxing { body: body.expect("taken once"), _kind: () })))
+    }
+
+    /// Wrap a feed producer without losing its subscription identity. A replacement body
+    /// made with `Body::new` or `Body::from_stream` does not inherit it.
+    #[doc(hidden)]
+    #[cfg(feature = "feed")]
+    pub fn wrap_feed<B>(feed: corten_feed::FeedBody, wrap: impl FnOnce(corten_feed::FeedBody) -> B) -> Self
+    where
+        B: http_body::Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<BoxError>,
+    {
+        let live = feed.is_subscription();
+        let body = wrap(feed);
+        if live {
+            Body(Some(Box::pin(Boxing { body, _kind: LiveFeed })))
+        } else {
+            Self::new(body)
+        }
+    }
+
+    #[cfg(feature = "feed")]
+    pub(crate) fn is_live_feed(&self) -> bool {
+        self.0.as_ref().is_some_and(|body| body.is_live_feed())
+    }
+
+    pub(crate) fn piece(piece: impl Piece) -> Self {
+        Body(Some(Box::pin(piece)))
     }
 
     /// A complete incoming frame. If the app returns it as its answer, it is still a received
@@ -274,7 +306,19 @@ impl Body {
         S::Ok: Into<Bytes>,
         S::Error: Into<BoxError>,
     {
-        Body(Some(Box::pin(Streamed { stream })))
+        Self::piece(Streamed { stream, _kind: () })
+    }
+
+    #[cfg(all(feature = "feed", feature = "compress"))]
+    pub(crate) fn from_encoded_stream<S>(stream: S, live_feed: bool) -> Self
+    where
+        S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static,
+    {
+        if live_feed {
+            Self::piece(Streamed { stream, _kind: LiveFeed })
+        } else {
+            Self::from_stream(stream)
+        }
     }
 
     /// The body's pieces as a stream (its trailers, if any, are skipped).
@@ -375,13 +419,14 @@ impl http_body::Body for Body {
 
 pin_project_lite::pin_project! {
     /// A body of another type, its error boxed.
-    struct Boxing<B> {
+    struct Boxing<B, Kind> {
         #[pin]
         body: B,
+        _kind: Kind,
     }
 }
 
-impl<B> http_body::Body for Boxing<B>
+impl<B, Kind> http_body::Body for Boxing<B, Kind>
 where
     B: http_body::Body<Data = Bytes>,
     B::Error: Into<BoxError>,
@@ -403,22 +448,37 @@ where
     }
 }
 
-impl<B> Piece for Boxing<B>
+impl<B> Piece for Boxing<B, ()>
 where
     B: http_body::Body<Data = Bytes> + Send + 'static,
     B::Error: Into<BoxError>,
 {
 }
 
-pin_project_lite::pin_project! {
-    /// A body made of a stream's pieces.
-    struct Streamed<S> {
-        #[pin]
-        stream: S,
+#[cfg(feature = "feed")]
+struct LiveFeed;
+
+#[cfg(feature = "feed")]
+impl<B> Piece for Boxing<B, LiveFeed>
+where
+    B: http_body::Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<BoxError>,
+{
+    fn is_live_feed(&self) -> bool {
+        true
     }
 }
 
-impl<S> http_body::Body for Streamed<S>
+pin_project_lite::pin_project! {
+    /// A body made of a stream's pieces.
+    struct Streamed<S, Kind> {
+        #[pin]
+        stream: S,
+        _kind: Kind,
+    }
+}
+
+impl<S, Kind> http_body::Body for Streamed<S, Kind>
 where
     S: TryStream,
     S::Ok: Into<Bytes>,
@@ -435,12 +495,22 @@ where
     }
 }
 
-impl<S> Piece for Streamed<S>
+impl<S> Piece for Streamed<S, ()>
 where
     S: TryStream + Send + 'static,
     S::Ok: Into<Bytes>,
     S::Error: Into<BoxError>,
 {
+}
+
+#[cfg(all(feature = "feed", feature = "compress"))]
+impl<S> Piece for Streamed<S, LiveFeed>
+where
+    S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static,
+{
+    fn is_live_feed(&self) -> bool {
+        true
+    }
 }
 
 /// A [`Body`]'s pieces as a stream: [`Body::into_data_stream`].
