@@ -4,14 +4,14 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { records as fixture } from "../marketplace/fixtures.mjs";
 import { createPlan } from "../workloads/mixed.mjs";
-import { control, sleep, upstreamEvidence, emptyCapture, checkCell, sha256 } from "./capture.mjs";
+import { control, sleep, upstreamEvidence, emptyCapture, checkCell } from "./capture.mjs";
 import { loadUpstream } from "./load-upstream.mjs";
 import { reconcileLedger, upstreamManifest, upstreamPhase } from "./upstream-ledger.mjs";
 import { nativeTransport } from "./native.mjs";
 import { mergeResourceSamples } from "./resources.mjs";
 import { referenceHtml } from "../marketplace/reference.mjs";
 import { expectedPage } from "../marketplace/records.mjs";
-import { buildInputPaths, sourceAuditIdentity, sourceSnapshot, verifySourceAudit, nativeDeployment, springWebflux, verifyDeploymentCommand } from "./source-audit.mjs";
+import { buildInputPaths, sourceSnapshot, nativeDeployment, springWebflux, verifyDeploymentCommand, verifyImageDeployment } from "./source-audit.mjs";
 import { parseArgs } from "./run.mjs";
 
 const records = fixture(), path = "/marketplace/records/item_1", token = "review-private";
@@ -55,7 +55,7 @@ test("a valid API POST/303/GET observation retains two primary reads in the ledg
   assert.equal(manifest.find((r) => r.id === `cycle_0_${post.request.id}`).requests, 2);
 });
 
-test("a real byte-forwarding native endpoint passes semantic JSON extraction, not a source audit", { skip: !process.env.MIXED_BROWSER_TESTS }, async () => {
+test("a real byte-forwarding native endpoint passes semantic JSON extraction", { skip: !process.env.MIXED_BROWSER_TESTS }, async () => {
   const { chromium } = await import("@playwright/test"), browser = await chromium.launch();
   const upstream = loadUpstream(records, token), base = await listen(upstream);
   const app = createServer(async (req, res) => {
@@ -73,61 +73,11 @@ test("a real byte-forwarding native endpoint passes semantic JSON extraction, no
       contentEncoding: response.contentEncoding, record: JSON.parse(response.body), page: null, form: null, state: null,
       upstream: upstreamEvidence(await control(base, token, "json")) };
     assert.equal(checkCell(plan, capture, records, request).passed, true,
-      "the semantic oracle cannot certify native parsing: a separate exact-source gate is required");
-    assert.throws(() => verifySourceAudit(null, { commit: "a".repeat(40), nativeProfile: "defaults", contextArchiveSha256: "f".repeat(64) }, { sourceFiles: [], files: {} },
-      { buildCommit: "a".repeat(40), buildDirty: "false", profile: "defaults", contextArchiveSha256: "f".repeat(64), id: `sha256:${"a".repeat(64)}` }), /independent source audit/);
+      "the semantic oracle checks parsed values, not their implementation");
   } finally { await transport.close(); await browser.close(); await close(app); await close(upstream); }
 });
 
-// Audit objects below are deliberately test-only attestations, never evidence
-// about an actual adapter/image. The runner cannot mint these positive receipts.
-function auditVector() {
-  const files = { "bench/fullstack/apps/express/server.mjs": Buffer.from("const record = await source.get(id); res.json(record);"),
-    "bench/fullstack/apps/express/lib/source.mjs": Buffer.from("export const get = async id => (await fetch(base + id)).json();") };
-  const sourceFiles = Object.entries(files).map(([path, body]) => ({ path, sha256: sha256(body) }));
-  const expected = { app: "express", payload: "marketplace-v2", key: "mixed-native-source", commit: "a".repeat(40),
-    contractSha256: "b".repeat(64), nativeProfile: "defaults", contextArchiveSha256: "f".repeat(64), buildInputsSha256: sha256(JSON.stringify(sourceFiles)) };
-  const receipt = { schema: "json-api-native-audit/v1", identity: expected, auditor: "independent-unit-vector", auditedAt: "2026-11-12T00:00:00Z",
-    traceContext: { requestScoped: true, delayedWorkRetainsTrace: true, noAmbientCurrentOperation: true },
-    findings: [], verified: { typedCompleteRecord: true, nativeSerialization: true, noOutputCache: true, noJsonPassthrough: true,
-      fixtureParsedAtStartup: true, requestTimeFetchParse: true, upstreamErrors: true }, sourceFiles };
-  return { expected, snapshot: { files, sourceFiles }, receipt, image: { id: `sha256:${"c".repeat(64)}`,
-    buildCommit: expected.commit, buildDirty: "false", profile: "defaults", contextArchiveSha256: expected.contextArchiveSha256 } };
-}
-
-test("source audits bind the independent review to exact complete inputs, source commit, native configuration and built image", () => {
-  const x = auditVector(); assert.equal(verifySourceAudit(x.receipt, x.expected, x.snapshot, x.image).imageId, x.image.id);
-  for (const mutate of [
-    (x) => { x.receipt = null; },
-    (x) => { x.receipt.sourceFiles.pop(); },
-    (x) => { x.receipt.auditor = ""; },
-    (x) => { x.receipt.findings.push("byte forwarding"); },
-    (x) => { x.receipt.verified.nativeSerialization = false; },
-    (x) => { x.receipt.verified.requestTimeFetchParse = false; },
-    (x) => { delete x.receipt.traceContext; },
-    (x) => { x.receipt.traceContext.delayedWorkRetainsTrace = false; },
-    (x) => { x.receipt.traceContext.noAmbientCurrentOperation = false; },
-    (x) => { x.image.buildCommit = "d".repeat(40); },
-    (x) => { x.image.buildDirty = "true"; },
-    (x) => { x.image.profile = "matched"; },
-    (x) => { x.image.contextArchiveSha256 = "0".repeat(64); },
-    (x) => { delete x.expected.contextArchiveSha256; },
-    (x) => { x.receipt.identity = { ...x.expected, contractSha256: "e".repeat(64) }; },
-    (x) => { x.snapshot.files["bench/fullstack/apps/express/server.mjs"] = Buffer.from("res.end(await upstream.arrayBuffer());"); },
-  ]) { const bad = auditVector(); mutate(bad); assert.throws(() => verifySourceAudit(bad.receipt, bad.expected, bad.snapshot, bad.image)); }
-});
-
-test("source requests are derived from native build inputs, not positive qualification declarations", () => {
-  const x = auditVector(), summary = { provenance: { nativeSource: { commit: x.expected.commit } }, contractSha256: x.expected.contractSha256,
-    options: { profile: "defaults" }, apps: { express: { buildInputs: x.snapshot.sourceFiles, contextArchiveSha256: x.expected.contextArchiveSha256 } } };
-  assert.deepEqual(sourceAuditIdentity(summary, "express"), x.expected);
-  assert.deepEqual(buildInputPaths("express"), ["bench/fullstack/apps/express"]);
-  assert.deepEqual(buildInputPaths("corten"), ["."]);
-  assert.throws(() => sourceSnapshot(process.cwd(), ["../outside"]));
-  assert.equal(parseArgs(["w123", "--build", "--measure", "--native-audits", "reviewed.json"]).nativeAudits, "reviewed.json");
-});
-
-test("Django ASGI opts in only for a matched fresh build, and cannot reuse a WSGI source audit", () => {
+test("Django ASGI opts in only for a matched fresh build", () => {
   const flag = ["--django-deployment", "django-granian-asgi"], matched = ["w123", "--build", "--profile", "matched"];
   const old = parseArgs(matched), options = parseArgs([...matched, ...flag]);
   assert.ok(!Object.hasOwn(old, "djangoDeployment"));
@@ -137,17 +87,22 @@ test("Django ASGI opts in only for a matched fresh build, and cannot reuse a WSG
   for (const args of [["w123", "--build", ...flag], ["w123", "--profile", "matched", ...flag],
     [...matched, "--apps", "corten", ...flag], [...matched, flag[0], "django-other"], [...matched, ...flag, ...flag]])
     assert.throws(() => parseArgs(args));
-  const x = auditVector(), { buildCommit: commit } = x.image, files = { "bench/fullstack/apps/django/Dockerfile": Buffer.from("FROM matched AS matched-asgi\n") };
-  const sourceFiles = Object.entries(files).map(([path, body]) => ({ path, sha256: sha256(body) }));
-  const contextArchiveSha256 = x.image.contextArchiveSha256;
-  const summary = { provenance: { nativeSource: { commit } }, contractSha256: x.expected.contractSha256, options,
-    apps: { django: { buildInputs: sourceFiles, contextArchiveSha256 } } };
-  const asgi = sourceAuditIdentity(summary, "django"), wsgi = sourceAuditIdentity({ ...summary, options: old }, "django");
-  const snapshot = { files, sourceFiles }, image = { ...x.image, profile: "matched", buildProfile: "matched-asgi", nativeDeployment: "django-granian-asgi" };
-  const receipt = { ...x.receipt, sourceFiles, identity: asgi };
-  assert.equal(verifySourceAudit(receipt, asgi, snapshot, image).imageId, image.id);
-  assert.throws(() => verifySourceAudit({ ...receipt, identity: wsgi }, asgi, snapshot, image), /native audit identity differs/);
-  assert.throws(() => verifySourceAudit(receipt, asgi, snapshot, { ...image, buildProfile: "matched" }), /native image deployment differs/);
+  const asgi = nativeDeployment(options, "django");
+  const image = { nativeDeployment: asgi.deployment, buildProfile: asgi.buildProfile };
+  assert.doesNotThrow(() => verifyImageDeployment(image, asgi));
+  assert.throws(() => verifyImageDeployment(image, nativeDeployment(old, "django")), /native image deployment differs/);
+  assert.throws(() => verifyImageDeployment({ ...image, buildProfile: "matched" }, asgi), /native image deployment differs/);
+});
+
+test("Mixed accepts a timed build without a bundle, and preserves build input boundaries", () => {
+  const args = ["w1", "--build", "--measure"];
+  const options = parseArgs(args);
+  assert.equal(options.build, true);
+  assert.equal(options.measure, true);
+  assert.throws(() => parseArgs([...args, "--native-audits", "old.json"]), /unknown option/);
+  assert.deepEqual(buildInputPaths("express"), ["bench/fullstack/apps/express"]);
+  assert.deepEqual(buildInputPaths("corten"), ["."]);
+  assert.throws(() => sourceSnapshot(process.cwd(), ["../outside"]));
 });
 
 test("Spring WebFlux requires a fresh matched Spring build and cannot accept the MVC entrypoint", () => {

@@ -31,7 +31,7 @@ export async function withPhaseCleanup(run, cleanup, recordCleanupFailure) {
   }
 }
 
-export async function capturePhase({ folder, path, stage, config, expected, options, tools, context, native, priorTailUnobserved = false, io }) {
+export async function capturePhase({ folder, path, stage, config, expected, options, tools, context, priorTailUnobserved = false, io }) {
   const raw = { schema: timedPhaseSchema, identity: expected, phase: stage, config,
     tools: { nodeImageId: tools.node.imageId, k6ImageId: tools.k6.imageId }, captureErrors: [], priorTailUnobserved };
   const prefix = `${path}/${stage}`, output = join(folder, `${prefix}-events.jsonl`), log = join(folder, `${prefix}-stderr.jsonl`);
@@ -105,7 +105,7 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
       sampleFailure = new Error(sampleErrors[0]);
       throw sampleFailure;
     }
-    const metrics = deriveProductionPhase(raw, expected, stage, options, tools, context, { stream, native, priorTailUnobserved });
+    const metrics = deriveProductionPhase(raw, expected, stage, options, tools, context, { stream, priorTailUnobserved });
     return { raw: io.write(`${prefix}.json`, raw), metrics };
   } catch (error) {
     // A native command fault is the cause; a capture check it provoked (no closed

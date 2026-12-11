@@ -100,6 +100,8 @@ test("built native routes: complete SSR, form POSTs, exact JSON, statuses and so
           assert.match(body, new RegExp(`<html[^>]*lang="${locale}"`));
           assert.equal((body.match(/<article[^>]*class="marketplace"/g) ?? []).length, 1);
           assert.match(body, /<header[^>]*class="site-header__bar"/);
+          assert.match(body, /<a href="\/\?marketplace-cleanup=1">Card Market<\/a>/);
+          assert.doesNotMatch(body, /<script[^>]*type="speculationrules"/);
           assert.match(body, /href="\/marketplace.css"/);
           assert.ok(text(body.match(/<h1[^>]*>([\s\S]*?)<\/h1>/)[1]).includes(records.item_1.title));
           assert.ok(!body.includes("<h1><script>"));
@@ -157,6 +159,14 @@ test("built native routes: complete SSR, form POSTs, exact JSON, statuses and so
         result = await get("/catalog/record_1");
         assert.equal(result.response.status, 200);
         assert.ok(result.body.includes("Legacy catalog"));
+        for (const path of ["/", "/?marketplace-cleanup=2", "/?marketplace-cleanup=1"]) {
+          const response = await fetch(base + path);
+          assert.equal(response.status, 200);
+          const html = await response.text();
+          assert.match(html, /<h1[^>]*>Popular items<\/h1>/);
+          if (path.endsWith("=1")) assert.doesNotMatch(html, /<script\b|rel="(?:modulepreload|prefetch)"/);
+          else assert.match(html, /<script[^>]*type="module"/);
+        }
         if (source === "http") {
           assert.ok((await get("/marketplace/en-US/failed")).response.status >= 500);
           assert.ok((await get("/api/marketplace/failed")).response.status >= 500);

@@ -1,0 +1,1 @@
+- A benchmark can retry after an operator confirms the original host is gone and reviews its pre-campaign failure, without reopening that archive or removing its locks. [#2963 JSON API r197 exits before publishing its first campaign state](https://github.com/corten-run/corten/issues/2963)

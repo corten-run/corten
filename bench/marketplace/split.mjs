@@ -1,6 +1,6 @@
 // A marketplace round split across droplets started together (#816): the merge of the droplets'
 // part summaries into one round of a named group, and how Corten's own numbers differ between the
-// droplets. Pure, so split.test.mjs tests it; report.mjs prints it and droplet.mjs collects and merges.
+// droplets. Pure, so split.test.mjs tests it; report.mjs prints it and the former launcher collects and merges.
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { withinNoise } from "../fullstack/passes.mjs";
@@ -41,6 +41,8 @@ export function mergeParts(round, parts) {
     for (const key of ["schema", "workload", "commit", "fixtureSha256", "measurement", "scope"]) {
       assert.ok(isDeepStrictEqual(s[key], first[key]), `${at}'s ${key} differs from d1's: not one round`);
     }
+    assert.equal(Object.hasOwn(s.apps[splitSubject], "runtimeObservation"), Object.hasOwn(first.apps[splitSubject], "runtimeObservation"),
+      "split parts differ in runtime evidence");
     assert.ok(isDeepStrictEqual(shared(s.options), shared(first.options)), `${at}'s options differ from d1's: not one round`);
     for (const [key, value] of Object.entries(cleanOutcome(first.commit))) assert.ok(isDeepStrictEqual(s[key], value), `${at}'s ${key} is ${JSON.stringify(s[key])}, not ${JSON.stringify(value)}: an unfinished or failed part does not merge`);
   });

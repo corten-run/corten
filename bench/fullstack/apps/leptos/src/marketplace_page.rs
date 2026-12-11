@@ -347,7 +347,9 @@ fn MarketplaceDetail(record: Arc<Record>, locale: Locale, query: Query, message:
             </section>
             <section class="marketplace__alert">
                 <h2>{locale.text("alert")}</h2>
-                <form method="post" action=query_href(locale, &record.id, &query) on:submit=move |event| {
+                <form method="post" action=query_href(locale, &record.id, &query)
+                    data-leptos-alert-action={<CreateMarketplaceAlert as leptos::server_fn::ServerFn>::PATH}
+                    on:submit=move |event| {
                     event.prevent_default();
                     if let Ok(input) = CreateMarketplaceAlert::from_event(&event) { action.dispatch(input); }
                 }>

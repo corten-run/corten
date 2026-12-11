@@ -2,8 +2,11 @@
 // their existing byte identity; only structured observations use these nodes.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { deflateSync, inflateSync } from "node:zlib";
 
 const leafBytes = 16 * 1024, nodeBytes = 64 * 1024, width = 64, maxDepth = 96;
+const packedLeafBytes = 240 * 1024, decodedPageBytes = 256 * 1024;
+export const maxPackedPageBytes = 257 * 1024; // includes zlib framing and block overhead
 const maxLogical = 256 * 1024 ** 2, maxMaterial = 32 * 1024 ** 2, maxSlots = 1024 ** 2;
 const size = (s) => Buffer.byteLength(s);
 
@@ -102,24 +105,35 @@ export function encodeMetadata(value) {
   parts.push("\n"); flush(); return Buffer.concat(chunks, bytes);
 }
 
-function small(value) {
+function small(value, limit) {
   const parts = []; let bytes = 0;
   for (const part of jsonParts(value)) {
-    bytes += size(part); if (bytes > leafBytes) return null; parts.push(part);
+    bytes += size(part); if (bytes > limit) return null; parts.push(part);
   }
   return parts.join("");
 }
 
-export function writeJSON(value, blob, structured) {
-  const active = new Set(), memo = new WeakMap(), pages = new Map();
+export function writeJSON(value, blob, structured, packed = false) {
+  const active = new Set(), memo = new WeakMap(), pages = new Map(), decodedHashes = packed ? new Map() : pages;
+  const maxPage = packed ? decodedPageBytes : nodeBytes, maxValue = packed ? packedLeafBytes : leafBytes;
   let material = 0;
   const node = (packet) => {
-    const bytes = Buffer.from(JSON.stringify(packet) + "\n");
-    assert.ok(bytes.length <= nodeBytes, "JSON record page exceeds bounds");
-    const hash = createHash("sha256").update(bytes).digest("hex");
-    if (pages.has(hash)) return pages.get(hash).ref;
-    material += bytes.length; assert.ok(material <= maxMaterial, "JSON record material exceeds bounds");
-    const ref = blob(bytes); structured.add(ref.sha256); pages.set(hash, { ref, bytes }); return ref;
+    const decoded = Buffer.from(JSON.stringify(packet) + "\n");
+    assert.ok(decoded.length <= maxPage, "JSON record page exceeds bounds");
+    const hash = createHash("sha256").update(decoded).digest("hex");
+    if (decodedHashes.has(hash)) return decodedHashes.get(hash).ref;
+    material += decoded.length; assert.ok(material <= maxMaterial, "JSON record material exceeds bounds");
+    let bytes = decoded;
+    if (packed) {
+      const compressed = deflateSync(decoded, { level: 1 });
+      assert.ok(compressed.length <= maxPackedPageBytes, "Packed JSON record page exceeds bounds");
+      // Do not pin the compressor's larger backing buffer for every page.
+      bytes = Buffer.allocUnsafeSlow(compressed.length); compressed.copy(bytes);
+    }
+    const ref = blob(bytes);
+    const entry = { ref, bytes };
+    structured.add(ref.sha256); if (packed) decodedHashes.set(hash, entry);
+    pages.set(ref.sha256, entry); return ref;
   };
   const combine = (kind, refs) => {
     while (refs.length > width) {
@@ -132,7 +146,7 @@ export function writeJSON(value, blob, structured) {
   const visit = (v, depth = 0) => {
     assert.ok(depth <= maxDepth && !active.has(v), "Cyclic/deep evidence record");
     if (v && typeof v === "object" && memo.has(v)) return memo.get(v);
-    const text = small(v); let ref;
+    const text = small(v, maxValue); let ref;
     if (text !== null) ref = node(["v", JSON.parse(text)]);
     else {
       active.add(v);
@@ -165,12 +179,13 @@ export function writeJSON(value, blob, structured) {
   readJSON(ref, (r) => {
     const page = pages.get(r.sha256);
     assert.ok(page && r.path === page.ref.path && r.bytes === page.ref.bytes, "Invalid producer page reference"); return page.bytes;
-  }, structured, (bytes) => JSON.parse(bytes.toString("utf8")));
+  }, structured, (bytes) => JSON.parse(bytes.toString("utf8")), packed);
   return ref;
 }
 
 /** A fresh cache per root, never a cache of the complete run's hydrated cells. */
-export function readJSON(ref, read, structured, parse) {
+export function readJSON(ref, read, structured, parse, packed = false) {
+  const maxPage = packed ? decodedPageBytes : nodeBytes, maxValue = packed ? packedLeafBytes : leafBytes;
   const cache = new Map(), active = new Set(); let material = 0, slots = 0;
   const visit = (ref, depth = 0) => {
     assert.ok(depth <= maxDepth && structured.has(ref.sha256) && !active.has(ref.sha256), "Invalid/cyclic JSON record reference");
@@ -182,17 +197,22 @@ export function readJSON(ref, read, structured, parse) {
       assert.ok(depth + cached.height <= maxDepth, "JSON record nesting exceeds bounds");
       return cached;
     }
-    assert.ok(ref.bytes <= nodeBytes, "Oversized JSON record page");
-    const bytes = read(ref);
+    assert.ok(ref.bytes <= (packed ? maxPackedPageBytes : nodeBytes), "Oversized JSON record page");
+    let bytes = read(ref);
+    if (packed) {
+      const { buffer, engine } = inflateSync(bytes, { maxOutputLength: Math.min(maxPage, maxMaterial - material), info: true });
+      assert.equal(engine.bytesWritten, bytes.length, "Trailing packed JSON record bytes");
+      bytes = buffer;
+    }
     material += bytes.length;
-    assert.ok(bytes.length <= nodeBytes && material <= maxMaterial, "JSON record material exceeds bounds");
+    assert.ok(bytes.length <= maxPage && material <= maxMaterial, "JSON record material exceeds bounds");
     const packet = parse(bytes);
     assert.ok(Array.isArray(packet) && packet.length === 2 && typeof packet[0] === "string", "Malformed JSON record node");
     const [kind, body] = packet;
     active.add(ref.sha256); let value, logical, height = 0;
     try {
       if (kind === "v") {
-        logical = size(JSON.stringify(body)); assert.ok(logical <= leafBytes, "Oversized JSON value page"); value = body;
+        logical = size(JSON.stringify(body)); assert.ok(logical <= maxValue, "Oversized JSON value page"); value = body;
         const count = (v, nesting = depth) => {
           assert.ok(nesting <= maxDepth, "JSON record nesting exceeds bounds");
           height = Math.max(height, nesting - depth);

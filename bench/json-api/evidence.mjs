@@ -6,7 +6,7 @@ import { aggregate, deriveLoad, loadConfig, payloads, phases, route, sha256, ups
 import { captureLimits, deriveProductionPhase, successfulUpstream, verifyLife } from "./production.mjs";
 
 // Replay retained functional observations, not application code. In particular,
-// byte forwarding can pass this gate; only a separate native audit can qualify it.
+// byte forwarding can pass this gate; the observed checks do not prove how JSON was produced.
 export function verifyFunctional(functional, events, profile, records) {
   return functionalVerifier(profile, records)(functional, events);
 }
@@ -179,7 +179,25 @@ export function verifyAggregates(saved, runs, asked) {
   }
 }
 
-export function replayTimedRun(run, expected, options, load, tools, context, native, { prefix = false } = {}) {
+export function readTimedPhase(saved, phase, load) {
+  const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
+  const raw = load(saved.raw);
+  same(Object.keys(raw.files ?? {}).sort(), ["clock", "stderr", ...(phase === "fixed" ? [] : ["stdout"]), "summary"], "raw auxiliary byte references missing");
+  for (const [name, field] of [["stderr", "logs"], ["summary", "k6"], ["clock", "clock"]]) {
+    assert.equal(typeof load.bytes, "function", "bounded native byte replay required");
+    const bytes = load.bytes(raw.files[name], name === "stderr" ? captureLimits.stderrBytes : captureLimits.auxiliaryBytes);
+    let value;
+    try {
+      const text = new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      value = name === "stderr" ? text : JSON.parse(text);
+    } catch { throw new Error("invalid retained native auxiliary artifact"); }
+    same(raw[field], value, "embedded native artifact differs from retained raw bytes");
+  }
+  if (phase !== "fixed") assert.equal(load.bytes(raw.files.stdout, captureLimits.auxiliaryBytes).length, 0, "closed native stdout not empty");
+  return { raw, stream: phase === "fixed" ? load.stream?.(raw.eventStream) : undefined };
+}
+
+export function replayTimedRun(run, expected, options, load, tools, context, { prefix = false } = {}) {
   const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
   same(run.identity, expected, "wrong v2 timing identity");
   if (!prefix) {
@@ -198,7 +216,7 @@ export function replayTimedRun(run, expected, options, load, tools, context, nat
     // teardown/window joins, so its run stays incomplete.
     if (prefix && !saved?.metrics) break;
     try {
-      assert.ok(saved, "missing v2 phase"); const raw = load(saved.raw);
+      assert.ok(saved, "missing v2 phase"); const { raw, stream } = readTimedPhase(saved, phase, load);
       assert.equal(raw.before?.runtime?.containerId, appId, "app replaced between cold/load phases");
       assert.equal(raw.before?.liveness?.app?.startedAt, cold.result.containerStartedAt, "app restarted after cold probe");
       same(raw.before?.liveness?.upstream, cold.upstreamLife, "upstream replaced/restarted between cold/load phases");
@@ -206,16 +224,7 @@ export function replayTimedRun(run, expected, options, load, tools, context, nat
       loadIds.add(raw.before?.participants?.load?.containerId);
       same(raw.upstreamReads?.before, previousReads, "cross-phase upstream reads/contamination");
       assert.ok(raw.before.at >= previousEnd, "overlapping/out-of-order phases");
-      same(Object.keys(raw.files ?? {}).sort(), ["clock", "stderr", ...(phase === "fixed" ? [] : ["stdout"]), "summary"], "raw auxiliary byte references missing");
-      for (const [name, field] of [["stderr", "logs"], ["summary", "k6"], ["clock", "clock"]]) {
-        assert.equal(typeof load.bytes, "function", "bounded native byte replay required");
-        const bytes = load.bytes(raw.files[name], name === "stderr" ? captureLimits.stderrBytes : captureLimits.auxiliaryBytes);
-        const text = new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(bytes);
-        same(raw[field], name === "stderr" ? text : JSON.parse(text), "embedded native artifact differs from retained raw bytes");
-      }
-      if (phase !== "fixed") assert.equal(load.bytes(raw.files.stdout, captureLimits.auxiliaryBytes).length, 0, "closed native stdout not empty");
-      const stream = phase === "fixed" ? load.stream?.(raw.eventStream) : undefined;
-      const derived = deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, native, priorTailUnobserved });
+      const derived = deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, priorTailUnobserved });
       timedUpstreamLife = raw.after.liveness.upstream;
       same(saved.metrics, derived, `${phase} saved metrics differ from independent raw replay`);
       for (const [role, counter] of Object.entries(raw.counters)) {

@@ -22,9 +22,10 @@ pub struct Number<'a, I, T, S = T> {
     pub name: FieldName,
     /// The input's value: a number, the text a refused form sent, or nothing (`Entry::default()`).
     pub value: Entry<T>,
-    /// Its `min`, `max` and `step`: the amount a button or arrow key adds, which also sets the
-    /// decimals shown (`0.1` shows `0.5` as `0.5`, `0.25` shows it as `0.50`). Page Up and Page
-    /// Down add ten steps. `Bounds::<f64>::any_step` has no step for a button to add: a number is shown
+    /// Its `min`, `max` and `step`: a button adds one step; Page Up and Page Down add ten.
+    /// A stored float can use a finer minimum's decimals or a different `f32` spelling to stay
+    /// on the native grid without changing its value. Native arrow keys use the input's own hints.
+    /// `Bounds::<f64>::any_step` has no step for a button to add: a number is shown
     /// as it is, both buttons are drawn disabled, so the field keeps its layout, and the arrow
     /// keys are the browser's, which add 1 and never step past the ends the input says.
     pub bounds: Bounds<T, S>,
@@ -155,8 +156,8 @@ impl<'a, I: Id, T: Numeric, S: Spacing<T>> Number<'a, I, T, S> {
 ///
 /// let qty = Number { value: 1.into(), ..Number::new(QtyId, Order::FIELDS.qty, Bounds::new(1, 99), "Fewer", "More") };
 /// let html = NumberField { field: &qty }.to_html();
-/// assert!(html.starts_with(r#"<div data-scope="ui-number-field" data-on='connect:ui.number_field.connect(@decrease,@input,@increase,$s)'><button data-ref="decrease" type="button" aria-controls="ui-qty" aria-label="Fewer" tabindex="-1" disabled"#));
-/// assert!(html.contains(r#"<input data-ref="input" type="number" inputmode="decimal" id="ui-qty" name="qty" value="1" min="1" max="99" step="1""#));
+/// assert!(html.starts_with(r#"<div data-scope="ui-number-field" data-on='connect:ui.number_field.connect(@decrease,=input,@increase,$s)'><button data-ref="decrease" type="button" aria-controls="ui-qty" aria-label="Fewer" tabindex="-1" disabled"#));
+/// assert!(html.contains(r#"<input data-ref="input" data-ref-value='false' type="number" inputmode="decimal" id="ui-qty" name="qty" value="1" min="1" max="99" step="1""#));
 /// ```
 #[component(js)]
 pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I, T, S>) -> impl Render {
@@ -166,7 +167,9 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
     // `step="any"` has no step for a button to add (`stepUp` throws).
     let stepless = f.bounds.is_any_step();
     let at_min = stepless || number.is_some_and(|v| v <= f.bounds.min());
-    let at_max = stepless || number.is_some_and(|v| v >= f.bounds.max());
+    let max = S::input_max(&f.bounds);
+    let at_max = stepless || number.is_some_and(|v| v >= max);
+    let wide = S::wide_integer_grid(&f.bounds, max);
     let shown = f.bounds.input_value(&f.value);
     html! {
         <div on:connect={js::connect(decrease, input, increase, signal)}>
@@ -183,7 +186,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 {f.decrease.content}
             </button>
             <input
-                ref={input}
+                ref={input.with(wide)}
                 type="number"
                 inputmode="decimal"
                 id={&f.id}
@@ -218,6 +221,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn increase_is_disabled_at_the_last_integer_step_before_script_loads() {
+        #[derive(Fields)]
+        #[allow(dead_code)]
+        struct Form {
+            qty: Entry<i32>,
+        }
+        #[derive(Id)]
+        struct QtyId;
+        for (limit, value, last, disabled) in [(-1, -6, -2, false), (-1, -2, -2, true), (2, -2, 2, false), (2, 2, 2, true)] {
+            let bounds = Bounds::new(-10, limit).step(4);
+            let field = Number { value: value.into(), ..Number::new(QtyId, Form::FIELDS.qty, bounds, "Less", "More") };
+            let html = NumberField { field: &field }.to_html();
+            assert!(html.contains(&format!(r#"min="-10" max="{last}" step="4""#)), "{html}");
+            let (_, button) = html.split_once(r#"data-ref="increase""#).unwrap();
+            assert_eq!(button.contains(" disabled"), disabled, "{html}");
+        }
+    }
+
+    #[test]
+    fn only_wide_integer_ranges_ask_the_widget_for_exact_steps() {
+        #[derive(Fields)]
+        #[allow(dead_code)]
+        struct Form {
+            whole: Entry<u128>,
+            signed: Entry<i64>,
+            measure: Entry<f64>,
+        }
+        #[derive(Id)]
+        struct GridId;
+        for (max, wide) in [(9_007_199_254_740_991_u128, false), (9_007_199_254_740_992, true), (u128::MAX, true)] {
+            let f = Number::new(GridId, Form::FIELDS.whole, Bounds::new(0, max), "Less", "More");
+            assert_eq!(NumberField { field: &f }.to_html().contains("data-ref-value='true'"), wide);
+        }
+        let bounds = Bounds::new(-9_007_199_254_740_991, 2).step(9_007_199_254_740_993);
+        let signed = Number::new(GridId, Form::FIELDS.signed, bounds, "Less", "More");
+        assert!(NumberField { field: &signed }.to_html().contains("data-ref-value='true'"));
+        let measure = Number::new(GridId, Form::FIELDS.measure, Bounds::new(0.0, 1e30).step(3.0), "Less", "More");
+        assert!(!NumberField { field: &measure }.to_html().contains("data-ref-value='true'"));
+    }
+
+    #[test]
     fn values_keep_the_decimals_of_the_step() {
         #[derive(Fields)]
         #[allow(dead_code)]
@@ -233,6 +277,21 @@ mod tests {
         let sent = Number { value: Entry::typed("12.5x"), ..Number::new(PriceId, Form::FIELDS.p, cents, "Less", "More") };
         let html = NumberField { field: &sent }.to_html();
         assert!(html.contains(r#"value="12.5x""#) && !html.contains(" disabled"), "{html}");
+    }
+
+    #[test]
+    fn the_first_draw_keeps_a_value_on_the_finer_minimums_grid() {
+        #[derive(Fields)]
+        #[allow(dead_code)]
+        struct Form {
+            weight: Entry<f64>,
+        }
+        #[derive(Id)]
+        struct WeightId;
+        let bounds = Bounds::new(0.5, 10.0).step(1.0);
+        let field = Number { value: 1.5.into(), ..Number::new(WeightId, Form::FIELDS.weight, bounds, "Less", "More") };
+        let html = NumberField { field: &field }.to_html();
+        assert!(html.contains(r#"value="1.5" min="0.5" max="10" step="1""#), "{html}");
     }
 
     #[test]

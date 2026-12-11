@@ -7,8 +7,13 @@ error bodies. GET and Express's implicit HEAD remain available; other methods re
 The error boundary follows Express's native case-insensitive route matching, including
 malformed IDs on upper- and mixed-case aliases.
 
-These JSON reads own a ten-second whole-read deadline and cancel their fetch, including
-body consumption, when the caller disconnects. The matched profile's existing request timeout
+These JSON routes make one upstream HTTP(S) GET with Node's keep-alive Agent, without
+redirecting or retrying a 421 on a reused socket. The benchmark's Catalog and Marketplace
+record upstreams serve uncompressed JSON. These routes request identity encoding and accept
+only no `Content-Encoding` header or a single `identity` value. They close coded or ambiguous
+responses without reading the body, and parse only a complete successful identity response.
+The ten-second whole-read deadline and caller disconnect
+abort that same request and its reader. The matched profile's existing request timeout
 still applies and returns JSON on these two routes. Page localization, native form APIs, legacy item routes
 and the choice of default/matched production middleware are unchanged.
 
@@ -27,7 +32,8 @@ requests, observes upstream socket closure and checks recovery. Raw responses, s
 image identity and a summary stay in ignored `tests/results/`; labeled containers are removed.
 `--quick` skips only deadline/disconnect probes. This is focused correctness evidence, not a
 native serialization audit receipt, clean-image provenance or load readiness.
-`--regressions-only` runs just the case-alias regression probes. Test containers have a
+`--regressions-only` runs the case-alias and complete/truncated upstream 404 probes.
+Test containers have a
 one-CPU, 1 GiB budget; Linux hosts receive an explicit host-gateway mapping.
 
 The native source audit is still pending. Existing parsers do not enforce requested-record

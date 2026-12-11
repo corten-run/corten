@@ -74,6 +74,79 @@ is mount-to-visible-screen-and-subscription readiness, not document load time.
 These local bounded numbers are diagnostics, not a
 ranking or cloud/load readiness. Offline `readyForLoad` remains false.
 
+## Repeated lifecycle diagnostic
+
+`retention.mjs` is an opt-in, untimed Chromium diagnostic. It does not run a
+qualification pass, produce a native receipt or use a saved round as input. From
+the repository root, with the root and `bench/browser` npm installs and Playwright
+Chromium already available:
+
+```sh
+mkdir -p bench/client-heavy/work/retention
+node bench/client-heavy/retention.mjs --print-workload > bench/client-heavy/work/retention/workload.json
+cargo run --release --manifest-path bench/browser/gen/Cargo.toml --bin client -- \
+  bench/client-heavy/work/retention/workload.json bench/client-heavy/work/retention/generated
+node bench/client-heavy/retention.mjs --corten-generated bench/client-heavy/work/retention/generated
+```
+
+Use the Rust generator output from this checkout, not a saved campaign result.
+The report gives the workload digest, served asset hashes and Chromium version;
+it does not authenticate the supplied generator output. If `--corten-generated`
+is omitted, Corten is explicitly `not-run` and the diagnostic exits nonzero even
+if the other five complete. The default is 12 cycles per selected app; use
+`--cycles 2` through `--cycles 40` to vary the length. Browsing has a 45-second
+deadline per app, with separate context and browser shutdown bounds. Build and
+generator time are not part of that deadline. The JSON goes to stdout. A failed
+build, incomplete cycle, unconfirmed shutdown or retention signal exits nonzero
+and stays visible. Failure identifies the app, cycle and phase when known.
+
+An app gets one page and one context for the whole series. Each cycle creates a
+new mount host in that same document, verifies initial visible state and runs the
+ordinary DOM controls for the first 18 workload operations (omitting the final
+clear, so disposal has populated rows and cards to remove). State and surviving
+keyed identities are checked independently. Corten uses its generated markup and
+normal `on:connect`/removal path. The npm clients build the normal components with
+an in-memory replacement of only their one-shot entry tail. Each gets a native
+root or app instance per mount and releases the disposer after calling it. The
+harness only removes the now-empty host after confirming that the app removed
+its rendered elements. It then sends a source tick and observes a 100 ms quiet
+interval plus two animation frames. No reload, resource-counter reset, or
+round-trip to a server is used. The ordinary entry files and builds are unchanged.
+
+Read the three observations separately:
+
+- **Active resources:** subscriptions on the real shared input target; window,
+  document, HTML and body listeners and handler properties; timers and the tracked
+  task APIs. Listener options are read at registration. A `MessageChannel` post to
+  a closed peer does not count as pending; work queued for an open peer still
+  counts until delivered or discarded by closing the receiving port. Known fixed
+  document-lifetime framework listeners are listed separately, not subtracted from
+  a first-cycle leak. Unexpected HTTP and WebSockets are blocked and refused.
+  Other event targets, arbitrary promise chains and uninstrumented browser APIs
+  are outside the resource count.
+- **Reachable detached DOM:** cumulative weak probes of hosts, screens, observed
+  rows and cards. Two Chromium garbage collections precede each post-disposal
+  sample. A sampled element still connected outside the mount host fails the
+  lifecycle check rather than counting as reachable detached DOM. The report
+  groups still-reachable detached wrappers by their original cycle, so a
+  survivor from the latest cycle is distinguishable from older survivors stacking
+  up. No survivor after this window is not proof of leak freedom; a survivor is
+  a signal to inspect retaining paths, not a count of all retained DOM or bytes.
+- **Page heap:** V8 used and allocated heap bytes before the first mount and after
+  each forced collection. This includes framework, harness and other page-isolate
+  state. It is context for the resource and reachability signals, not app-owned
+  bytes, browser or renderer RSS, a pass/fail threshold, or a framework ranking.
+
+Run `node --test bench/client-heavy/retention.test.mjs` for the real-browser
+controls. Hosted Benchmark Evidence runs the npm-client controls in its existing
+browser suite after installing the locked browser dependencies. Set
+`CLIENT_RETENTION_CORTEN_GENERATED` to the generated directory to include Corten
+in a local run. The controls independently keep timers/subscriptions alive and
+hold a real detached screen with zero active resources, verify native disposal
+and real mutations cannot be skipped, reject escaped connected DOM and unexpected
+HTTP, and interrupt a stalled browser evaluation. These checks neither replace
+nor extend r87.
+
 ## Candidate freshness
 
 The single-sample diagnostic runner writes `client-heavy-native/v3`; the
@@ -94,16 +167,18 @@ keep their original `unsupported` Solid row
 qualification or measurement. Replay rejects attempted builds or captures under
 that disposition. A failed build is never renamed unsupported.
 
-New attempts use Solid and `@solidjs/web` 2.0.3 with the official
-[`@solidjs/compiler` 2.0.2 DOM transform](https://github.com/solidjs/solid/blob/7f86b2dee029a82be946918fcaa248ce52d1a96d/packages/compiler/README.md),
-observed on 2026-11-23. The compiler runs inside the existing esbuild hook;
+New attempts use Solid and `@solidjs/web` 2.0.4 with the official
+[`@solidjs/compiler` 2.0.3 DOM transform](https://registry.npmjs.org/@solidjs/compiler/2.0.3),
+observed on 2026-12-04 UTC. The compiler runs inside the existing esbuild hook;
 neither Babel nor Vite is in this candidate's build. The same
 `npm --prefix bench/browser ci` installs both suites. The historical browser
 builder alone uses the `solid-js-legacy` alias (Solid 1.9.19), Babel 7.29.13
-and the DOM plugin with the old preset's options.
+and the DOM plugin with the old preset's options. The published DOM plugin
+0.40.14 still requires Babel core `^7.20.12`, so the legacy builder does not
+take Babel 8 or override the plugin's peer range.
 
 The policy checks the exact published archive entries and compiler dependency and
-runtime peer declarations, including the transitive `@solidjs/signals` 2.0.3
+runtime peer declarations, including the transitive `@solidjs/signals` 2.0.4
 archive. The build checks the installed compiler entry and native binding,
 refuses fallback or overrides, and verifies the complete Solid 2 runtime input
 set that esbuild uses against hashes from the three published runtime archives.
@@ -115,13 +190,18 @@ unpublished nested manifests along the runtime paths. The lock must retain the
 published native add-on platform selectors. This clears the Solid input
 gate, not parity: the same browser asset and operation assertions, keyed DOM
 checks, readiness, timing boundaries and cleanup still apply before comparison.
-No old disposition or performance number changes.
+Replay an old round with its measured checkout, including the original compiler
+and runtime byte pins. No old disposition or performance number changes.
 
 Other candidates retain their own compiler and runtime closures. New builds
-use Remix 3.3.0, Svelte 5.59.1 and Vue and its SFC compiler 3.5.46. The supported
-browser candidate/build roots and Vue's SFC compiler match their observed
-latest stable versions. This is freshness of those explicit
-targets, not native qualification. Published supported internal dependency pins
+use Svelte 5.60.2 and Vue and its SFC compiler 3.5.47. Remix stays on 3.3.0
+because the 3.4.0 refresh fails the strict repeat-mount check
+([#2729 Remix 3.4.0 leaves reachable detached DOM in the Client-heavy repeat-mount check](https://github.com/corten-run/corten/issues/2729)).
+Its registry observation still records 3.4.0, so it is not eligible as latest
+stable. The other supported browser candidate/build roots and Vue's SFC compiler
+match their observed latest stable versions; the refreshed Svelte, Vue and SFC
+locks also match the reviewed archive URLs and digests. This is freshness of
+those explicit targets, not native qualification. Published supported internal dependency pins
 remain intact, including Vue's Babel parser 7 dependency; this does not invent
 a requirement that every transitive package independently use its latest release.
 Every actual consumer of the existing explicit Babel-core target still inherits
@@ -137,8 +217,9 @@ optional or peer is not. An incompatible edge blocks each actual consumer,
 without imposing latest-every-transitive or hiding that consumer. The reviewed
 `@remix-run/test` 1.2.0 publishes esbuild `^0.27.1`; it uses a private 0.27.2,
 outside [the Windows dev-server advisory](https://github.com/advisories/GHSA-g7r4-m6w7-qqqr).
-Only that dependency edge may resolve the private copy. Replay checks both
-archives' identities and the private copy's platform dependency declarations.
+Only that dependency edge may resolve the private copy. Replay checks the held
+Remix archives' identities and dependency declarations, including the private
+copy's platform dependencies.
 The actual benchmark bundler remains the observed latest root esbuild 0.28.2.
 Root tooling source/lock identity
 is part of candidate replay; no global or transitive parser fallback is used.

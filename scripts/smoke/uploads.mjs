@@ -1,4 +1,4 @@
-import { base, engine, skip, check, steps, within } from "./helpers.mjs";
+import { base, engine, skip, check, steps, within, driverStep, withContext, openPage } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
 export async function patchUploads(errors, page, part) {
@@ -7,11 +7,11 @@ export async function patchUploads(errors, page, part) {
   let uploadTaken = ' class="taken"';
   /** @type {Promise<void>} */
   let uploadHeld = Promise.resolve();
-  await page.route("**/upload-test", async (route) => {
+  await driverStep("patch upload: install route **/upload-test", page.route("**/upload-test", async (route) => {
     const body = part(uploadStatus === 422 ? ' class="refused"' : uploadTaken);
     await uploadHeld;
     await route.fulfill({ status: uploadStatus, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body }).catch(() => {});
-  });
+  }));
   await page.setInputFiles("#upload [name=photo]", { name: "card.png", mimeType: "image/png", buffer: Buffer.from("png") });
   const chosenFiles = () => page.evaluate(() => Array.from(/** @type {HTMLInputElement} */ (document.querySelector("#upload [name=photo]")).files ?? [], (f) => f.name).join());
   await page.click("#upload button");
@@ -53,7 +53,7 @@ export async function patchUploads(errors, page, part) {
   const otherKept = await pickedWhileOut("another png", "taken-other");
   const sameTaken = await pickedWhileOut("png", "taken-same");
   uploadHeld = Promise.resolve();
-  await page.unroute("**/upload-test");
+  await driverStep("patch upload: remove route **/upload-test", page.unroute("**/upload-test"));
   await page.evaluate(() => document.querySelector("#upload")?.remove());
   // The refusal is a 422 on purpose; the browser logs that as a failed resource.
   errors.splice(errorsBeforeUpload, Infinity, ...errors.slice(errorsBeforeUpload).filter((e) => !e.includes("422")));
@@ -264,7 +264,7 @@ export async function uploads(page, live, errors, signsIn) {
   // A network failure reaches the form as corten:error, as a fetch's does. The browser logs the
   // request it fails on purpose (Chromium's net::ERR_FAILED), and the one a navigation abandons.
   const failedOnPurpose = errors.length;
-  await page.route(atAccount, uploads((route) => route.abort()));
+  await driverStep("aborted upload: install route", page.route(atAccount, uploads((route) => route.abort())));
   const uploadFailed = page.evaluate(
     () =>
       new Promise((resolve) => {
@@ -275,7 +275,7 @@ export async function uploads(page, live, errors, signsIn) {
   await page.setInputFiles("main input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
   await page.click("main form[enctype] button");
   check("an upload the network fails dispatches corten:error with status 0", (await uploadFailed) === 0, String(await uploadFailed));
-  await page.unroute(atAccount);
+  await driverStep("aborted upload: remove route", page.unroute(atAccount));
   // An upload answered with a status that takes no body (204, 205, 304) is made a Response with
   // none, as fetch's is: one made with the answer's empty body would throw. A status a Response
   // cannot have (600 or more) is the failure a network error is, corten:error with status 0, and
@@ -351,7 +351,7 @@ export async function uploads(page, live, errors, signsIn) {
   // Corten's own 204, the redirect a write's handler answers with (`corten-location`), back to
   // this page: the page the form is on is drawn again, and nothing failed.
   await watchUpload();
-  await page.route(atAccount, uploads((route) => route.fulfill({ status: 204, headers: { "corten-location": "/account" } })));
+  await driverStep("upload to the same address: install route", page.route(atAccount, uploads((route) => route.fulfill({ status: 204, headers: { "corten-location": "/account" } }))));
   await page.evaluate(() => document.querySelector("main form[enctype]")?.setAttribute("data-smoke-old", ""));
   await pressUpload();
   const redirectedIn = await page
@@ -366,7 +366,7 @@ export async function uploads(page, live, errors, signsIn) {
     const w = /** @type {any} */ (window);
     return { error: sessionStorage.getItem("smoke-upload-error"), loaded: w.__xhrStatus?.join() ?? "a full load", busy: document.querySelector("main form[enctype]")?.getAttribute("aria-busy") ?? null, path: location.pathname };
   });
-  await page.unroute(atAccount);
+  await driverStep("upload to the same address: remove route", page.unroute(atAccount));
   check(
     "an upload answered with Corten's 204 redirect goes there, with no corten:error and the form not busy",
     redirectedIn && afterRedirect.error === null && afterRedirect.busy === null && afterRedirect.path === "/account",
@@ -389,20 +389,20 @@ export async function uploads(page, live, errors, signsIn) {
       continue;
     }
     await watchUpload();
-    await page.route(atAccount, uploads((route) => answerUpload(route, status)));
+    await driverStep(`upload error ${status}: install route`, page.route(atAccount, uploads((route) => answerUpload(route, status))));
     await pressUpload();
     const bare = await uploadEnded(quiet);
-    await page.unroute(atAccount);
+    await driverStep(`upload error ${status}: remove route`, page.unroute(atAccount));
     if (status === 304 && bare.loaded !== "304") skip(bareName, `the engine's XMLHttpRequest did not load a 304: ${unfulfilled || `loaded ${bare.loaded || "nothing"}, corten:error ${bare.error}`}`);
     else check(bareName, bare.error === (quiet ? null : status) && bare.busy === null && bare.loaded === String(status) && (status !== 205 || bare.files === 0), JSON.stringify(bare));
   }
   // A status of 600 or more, which a browser may log as a failed resource.
   const beyondLogged = errors.length;
   await watchUpload();
-  await page.route(atAccount, uploads((route) => answerUpload(route, 600)));
+  await driverStep("upload status 600: install route", page.route(atAccount, uploads((route) => answerUpload(route, 600))));
   await pressUpload();
   const beyond = await uploadEnded();
-  await page.unroute(atAccount);
+  await driverStep("upload status 600: remove route", page.unroute(atAccount));
   errors.splice(beyondLogged, errors.length, ...errors.slice(beyondLogged).filter((e) => !/status of 600\b/.test(e)));
   const beyondName = "an upload answered with a status of 600 dispatches corten:error with status 0, and the form is not busy";
   if (beyond.loaded !== "600") skip(beyondName, `the engine did not hand XMLHttpRequest a status of 600: ${unfulfilled || `loaded ${beyond.loaded || "nothing"}, corten:error ${beyond.error}`}`);
@@ -415,6 +415,7 @@ export async function uploads(page, live, errors, signsIn) {
     w.__xhrWatched = false;
     sessionStorage.removeItem("smoke-upload-error");
   });
+  const browser = /** @type {import("playwright").Browser} */ (page.context().browser());
   // A followed redirect on the progress path: the answer the upload module hands the runtime has
   // the redirect's URL (`responseURL`), as fetch's has, which the runtime reads to know the answer
   // is this origin's before it draws it. The module is called as the runtime calls it, and its
@@ -422,24 +423,24 @@ export async function uploads(page, live, errors, signsIn) {
   // redirect.
   if (engine === "webkit") skip("an upload's answer after a followed redirect has the redirect's URL, as fetch's does", "Playwright cannot fulfill a redirect in WebKit");
   else {
-    const redirectContext = await /** @type {import("playwright").Browser} */ (page.context().browser()).newContext();
-    await redirectContext.addCookies(await page.context().cookies());
-    const redirected = await redirectContext.newPage();
-    await redirected.route(atAccount, uploads((route) => route.fulfill({ status: 303, headers: { location: "/news" } })));
-    await redirected.goto(`${base}/account`);
-    const answered = await redirected.evaluate(async () => {
-      const url = performance
-        .getEntriesByType("resource")
-        .map((e) => e.name)
-        .find((name) => /\/corten-upload\.js(\?|$)/.test(name));
-      if (!url) return { url: "", status: 0, path: "no module loaded" };
-      /** @type {typeof import("../crates/corten/js/upload.js")} */
-      const module = await import(url);
-      const body = new FormData(/** @type {HTMLFormElement} */ (document.querySelector("main form[enctype]")));
-      const res = await module.upload(new URL("/account", location.href), "POST", body, new AbortController().signal, () => {}, { corten: "action", prefer: "corten-draws=whole" });
-      return { url: res.url, status: res.status, path: new URL(res.url, location.href).pathname };
+    const answered = await withContext(browser, "upload redirect", async (redirectContext) => {
+      await redirectContext.addCookies(await page.context().cookies());
+      const redirected = await openPage(redirectContext, "upload redirect");
+      await driverStep("upload redirect: install route", redirected.route(atAccount, uploads((route) => route.fulfill({ status: 303, headers: { location: "/news" } }))));
+      await redirected.goto(`${base}/account`);
+      return redirected.evaluate(async () => {
+        const url = performance
+          .getEntriesByType("resource")
+          .map((e) => e.name)
+          .find((name) => /\/corten-upload\.js(\?|$)/.test(name));
+        if (!url) return { url: "", status: 0, path: "no module loaded" };
+        /** @type {typeof import("../crates/corten/js/upload.js")} */
+        const module = await import(url);
+        const body = new FormData(/** @type {HTMLFormElement} */ (document.querySelector("main form[enctype]")));
+        const res = await module.upload(new URL("/account", location.href), "POST", body, new AbortController().signal, () => {}, { corten: "action", prefer: "corten-draws=whole" });
+        return { url: res.url, status: res.status, path: new URL(res.url, location.href).pathname };
+      });
     });
-    await redirectContext.close();
     check(
       "an upload's answer after a followed redirect has the redirect's URL, as fetch's does",
       answered.status === 200 && answered.path === "/news" && answered.url.startsWith(base),
@@ -450,52 +451,52 @@ export async function uploads(page, live, errors, signsIn) {
   // opened before it may call this module, and a runtime loaded after it may be handed the module
   // from before. Called as the runtime before `headers` was passed calls it (five arguments), the
   // module sends the action header alone, so the server answers with <main>, which that runtime draws.
-  const deployContext = await /** @type {import("playwright").Browser} */ (page.context().browser()).newContext();
-  await deployContext.addCookies(await page.context().cookies());
-  const olderCaller = await deployContext.newPage();
-  /** @type {Record<string, string> | null} */
-  let olderSent = null;
-  await olderCaller.route(
-    atAccount,
-    uploads((route) => {
-      olderSent = route.request().headers();
-      return route.fulfill({ status: 200, contentType: "text/html", body: "<p>answered</p>" });
-    }),
-  );
-  await olderCaller.goto(`${base}/account`);
-  const olderCall = await olderCaller.evaluate(async () => {
-    const url = performance
-      .getEntriesByType("resource")
-      .map((e) => e.name)
-      .find((name) => /\/corten-upload\.js(\?|$)/.test(name));
-    if (!url) return "no module loaded";
-    /** @type {typeof import("../crates/corten/js/upload.js")} */
-    const module = await import(url);
-    const body = new FormData(/** @type {HTMLFormElement} */ (document.querySelector("main form[enctype]")));
-    try {
-      const res = await module.upload(new URL("/account", location.href), "POST", body, new AbortController().signal, () => {});
-      return `${res.status} ${await res.text()}`;
-    } catch (error) {
-      return `threw ${error}`;
-    }
-  });
-  const olderHeaders = /** @type {Record<string, string> | null} */ (olderSent);
-  check(
-    "the upload module called with an older runtime's arguments sends the action header alone and answers",
-    olderCall === "200 <p>answered</p>" && olderHeaders?.corten === "action" && olderHeaders.prefer === undefined,
-    JSON.stringify({ olderCall, corten: olderHeaders?.corten ?? null, prefer: olderHeaders?.prefer ?? null }),
-  );
-  // And this runtime handed the module from before `headers` was passed (its signature, sending the
-  // action header itself): the upload goes without the preference, and the <main> the server answers
-  // with is drawn.
-  const olderModule = await deployContext.newPage();
-  let olderServed = 0;
-  await olderModule.route("**/corten-upload*", (route) => {
-    olderServed += 1;
-    return route.fulfill({
-      status: 200,
-      contentType: "text/javascript",
-      body: `export function upload(url, method, body, signal, progress) {
+  const { olderServed, olderAnswer, olderModuleHeaders } = await withContext(browser, "upload across a deploy", async (deployContext) => {
+    await deployContext.addCookies(await page.context().cookies());
+    const olderCaller = await openPage(deployContext, "upload across a deploy: older caller");
+    /** @type {Record<string, string> | null} */
+    let olderSent = null;
+    await driverStep("older upload caller: install route", olderCaller.route(
+      atAccount,
+      uploads((route) => {
+        olderSent = route.request().headers();
+        return route.fulfill({ status: 200, contentType: "text/html", body: "<p>answered</p>" });
+      }),
+    ));
+    await olderCaller.goto(`${base}/account`);
+    const olderCall = await olderCaller.evaluate(async () => {
+      const url = performance
+        .getEntriesByType("resource")
+        .map((e) => e.name)
+        .find((name) => /\/corten-upload\.js(\?|$)/.test(name));
+      if (!url) return "no module loaded";
+      /** @type {typeof import("../crates/corten/js/upload.js")} */
+      const module = await import(url);
+      const body = new FormData(/** @type {HTMLFormElement} */ (document.querySelector("main form[enctype]")));
+      try {
+        const res = await module.upload(new URL("/account", location.href), "POST", body, new AbortController().signal, () => {});
+        return `${res.status} ${await res.text()}`;
+      } catch (error) {
+        return `threw ${error}`;
+      }
+    });
+    const olderHeaders = /** @type {Record<string, string> | null} */ (olderSent);
+    check(
+      "the upload module called with an older runtime's arguments sends the action header alone and answers",
+      olderCall === "200 <p>answered</p>" && olderHeaders?.corten === "action" && olderHeaders.prefer === undefined,
+      JSON.stringify({ olderCall, corten: olderHeaders?.corten ?? null, prefer: olderHeaders?.prefer ?? null }),
+    );
+    // And this runtime handed the module from before `headers` was passed (its signature, sending the
+    // action header itself): the upload goes without the preference, and the <main> the server answers
+    // with is drawn.
+    const olderModule = await openPage(deployContext, "upload across a deploy: older module");
+    let olderServed = 0;
+    await driverStep("older upload module: install route **/corten-upload*", olderModule.route("**/corten-upload*", (route) => {
+      olderServed += 1;
+      return route.fulfill({
+        status: 200,
+        contentType: "text/javascript",
+          body: `export function upload(url, method, body, signal, progress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open(method, url);
@@ -519,18 +520,19 @@ export async function uploads(page, live, errors, signsIn) {
   });
 }
 `,
-    });
+      });
+    }));
+    await olderModule.goto(`${base}/account`);
+    const olderRequest = olderModule.waitForRequest((req) => req.method() === "POST" && (req.headers()["content-type"] ?? "").startsWith("multipart/form-data"), { timeout: 8000 });
+    await olderModule.setInputFiles("main input[type=file]", [{ name: "page.png", mimeType: "image/png", buffer: Buffer.from("<script>alert(1)</script>") }]);
+    await olderModule.click("main form[enctype] button");
+    const olderAnswer = await olderModule
+      .waitForFunction(() => document.querySelector("#avatar-result")?.textContent, null, { timeout: 8000 })
+      .then((handle) => handle.jsonValue())
+      .catch(() => "");
+    const olderModuleHeaders = await olderRequest.then((req) => req.allHeaders()).catch(() => /** @type {Record<string, string>} */ ({}));
+    return { olderServed, olderAnswer, olderModuleHeaders };
   });
-  await olderModule.goto(`${base}/account`);
-  const olderRequest = olderModule.waitForRequest((req) => req.method() === "POST" && (req.headers()["content-type"] ?? "").startsWith("multipart/form-data"), { timeout: 8000 });
-  await olderModule.setInputFiles("main input[type=file]", [{ name: "page.png", mimeType: "image/png", buffer: Buffer.from("<script>alert(1)</script>") }]);
-  await olderModule.click("main form[enctype] button");
-  const olderAnswer = await olderModule
-    .waitForFunction(() => document.querySelector("#avatar-result")?.textContent, null, { timeout: 8000 })
-    .then((handle) => handle.jsonValue())
-    .catch(() => "");
-  const olderModuleHeaders = await olderRequest.then((req) => req.allHeaders()).catch(() => /** @type {Record<string, string>} */ ({}));
-  await deployContext.close();
   check(
     "this runtime handed the upload module from before sends the upload and draws the <main> it is answered with",
     olderServed > 0 && String(olderAnswer).startsWith("That file is not a picture") && olderModuleHeaders.corten === "action" && olderModuleHeaders.prefer === undefined,
@@ -540,90 +542,93 @@ export async function uploads(page, live, errors, signsIn) {
   // it, nor its answer the page. In a context of its own (with the session's cookie), closed after,
   // since a request Playwright held and answered after the page let it go leaves the context's
   // next request to the same path unanswered.
-  const leaveContext = await /** @type {import("playwright").Browser} */ (page.context().browser()).newContext();
-  await leaveContext.addCookies(await page.context().cookies());
-  const leave = await leaveContext.newPage();
-  await leave.goto(`${base}/account`);
-  await leave.evaluate(() => {
-    /** @type {any} */ (window).__progress = 0;
-    document.querySelector("main form[enctype]")?.addEventListener("corten:progress", () => (/** @type {any} */ (window).__progress += 1));
+  const { wasBusy, held, beforeLeaving, afterLeaving, leftFor, formLeft } = await withContext(browser, "leave a waiting upload", async (leaveContext) => {
+    await leaveContext.addCookies(await page.context().cookies());
+    const leave = await openPage(leaveContext, "leave a waiting upload");
+    await leave.goto(`${base}/account`);
+    await leave.evaluate(() => {
+      /** @type {any} */ (window).__progress = 0;
+      document.querySelector("main form[enctype]")?.addEventListener("corten:progress", () => (/** @type {any} */ (window).__progress += 1));
+    });
+    /** @type {import("playwright").Route[]} */
+    const heldUploads = [];
+    await driverStep("leave a waiting upload: install route", leave.route(
+      atAccount,
+      uploads((route) => {
+        heldUploads.push(route);
+      }),
+    ));
+    await leave.setInputFiles("main input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
+    await leave.click("main form[enctype] button");
+    const wasBusy = await leave
+      .waitForFunction(() => document.querySelector("main form[enctype]")?.getAttribute("aria-busy") === "true", null, { timeout: 4000 })
+      .then(() => true)
+      .catch(() => false);
+    const beforeLeaving = await leave.evaluate(() => /** @type {any} */ (window).__progress);
+    await leave.click('header a[href="/"]');
+    await leave.waitForFunction(() => !document.querySelector("main form[enctype]"), null, { timeout: 5000 }).catch(() => {});
+    // The held upload then answers, sending the page elsewhere: an upload still listened to would
+    // take the page there.
+    for (const route of heldUploads) await route.fulfill({ status: 204, headers: { "corten-location": "/news" } }).catch(() => {});
+    await leave.waitForTimeout(500);
+    const afterLeaving = await leave.evaluate(() => /** @type {any} */ (window).__progress);
+    const leftFor = await leave.evaluate(() => location.pathname);
+    const formLeft = !!(await leave.$("main form[enctype]"));
+    return { wasBusy, held: heldUploads.length, beforeLeaving, afterLeaving, leftFor, formLeft };
   });
-  /** @type {import("playwright").Route[]} */
-  const heldUploads = [];
-  await leave.route(
-    atAccount,
-    uploads((route) => {
-      heldUploads.push(route);
-    }),
-  );
-  await leave.setInputFiles("main input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
-  await leave.click("main form[enctype] button");
-  const wasBusy = await leave
-    .waitForFunction(() => document.querySelector("main form[enctype]")?.getAttribute("aria-busy") === "true", null, { timeout: 4000 })
-    .then(() => true)
-    .catch(() => false);
-  const beforeLeaving = await leave.evaluate(() => /** @type {any} */ (window).__progress);
-  await leave.click('header a[href="/"]');
-  await leave.waitForFunction(() => !document.querySelector("main form[enctype]"), null, { timeout: 5000 }).catch(() => {});
-  // The held upload then answers, sending the page elsewhere: an upload still listened to would
-  // take the page there.
-  for (const route of heldUploads) await route.fulfill({ status: 204, headers: { "corten-location": "/news" } }).catch(() => {});
-  await leave.waitForTimeout(500);
-  const afterLeaving = await leave.evaluate(() => /** @type {any} */ (window).__progress);
-  const leftFor = await leave.evaluate(() => location.pathname);
-  const formLeft = !!(await leave.$("main form[enctype]"));
-  await leaveContext.close();
   check(
     "a navigation abandons a waiting upload, its progress and its answer",
-    wasBusy && heldUploads.length === 1 && afterLeaving === beforeLeaving && leftFor === "/" && !formLeft,
-    `busy ${wasBusy}, ${heldUploads.length} held, ${beforeLeaving} then ${afterLeaving} events, at ${leftFor}`,
+    wasBusy && held === 1 && afterLeaving === beforeLeaving && leftFor === "/" && !formLeft,
+    `busy ${wasBusy}, ${held} held, ${beforeLeaving} then ${afterLeaving} events, at ${leftFor}`,
   );
   // A navigation while the upload module is still loading: the upload is never sent, as a fetch
   // is never sent with an aborted signal, and its answer cannot take the page.
   // In a context of its own (with the session's cookie), closed after, so nothing it holds reaches
   // the pages after it.
-  const raceContext = await /** @type {import("playwright").Browser} */ (page.context().browser()).newContext();
-  await raceContext.addCookies(await page.context().cookies());
-  const race = await raceContext.newPage();
-  /** @type {import("playwright").Route[]} */
-  const heldModules = [];
-  await race.route("**/corten-upload*", (route) => {
-    heldModules.push(route);
+  const { moduleHeld, sentUploads, landed } = await withContext(browser, "leave an upload while its module loads", async (raceContext) => {
+    await raceContext.addCookies(await page.context().cookies());
+    const race = await openPage(raceContext, "leave an upload while its module loads");
+    /** @type {import("playwright").Route[]} */
+    const heldModules = [];
+    await driverStep("leave an upload while its module loads: install route **/corten-upload*", race.route("**/corten-upload*", (route) => {
+      heldModules.push(route);
+    }));
+    let sentUploads = 0;
+    /** @param {import("playwright").Request} request */
+    const countUpload = (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/account") sentUploads += 1;
+    };
+    race.on("request", countUpload);
+    // The form is put on a page that did not load the module (as a script or a patch may add one),
+    // so its first submit waits for the module to load.
+    const accountPage = await (await race.request.get(`${base}/account`)).text();
+    const pictureForm = /<form[^>]*enctype="multipart\/form-data"[\s\S]*?<\/form>/.exec(accountPage)?.[0] ?? "";
+    await race.goto(`${base}/`);
+    await race.evaluate((html) => {
+      const holder = document.createElement("div");
+      holder.id = "smoke-upload-race";
+      holder.innerHTML = /** @type {any} */ (/** @type {any} */ (window).__html(html));
+      document.querySelector("main")?.append(holder);
+    }, pictureForm);
+    await race.waitForTimeout(100);
+    await race.setInputFiles("#smoke-upload-race input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
+    await race.click("#smoke-upload-race button");
+    await race.waitForTimeout(200);
+    await race.click('header a[href="/news"]');
+    await race.waitForFunction(() => location.pathname === "/news" && !document.querySelector("#smoke-upload-race"), null, { timeout: 5000 }).catch(() => {});
+    const moduleHeld = heldModules.length;
+    // Answered from a request of the test's own, so the held request ends here whatever the page did.
+    for (const route of heldModules) {
+      const module = await race.request.get(route.request().url());
+      await route.fulfill({ response: module }).catch(() => {});
+    }
+    await race.waitForTimeout(500);
+    race.off("request", countUpload);
+    const landed = await race.evaluate(() => location.pathname);
+    // Keep intercepting until the observation ends, then remove the exact pattern.
+    await driverStep("leave an upload while its module loads: remove route **/corten-upload*", race.unroute("**/corten-upload*"));
+    return { moduleHeld, sentUploads, landed };
   });
-  let sentUploads = 0;
-  /** @param {import("playwright").Request} request */
-  const countUpload = (request) => {
-    if (request.method() === "POST" && new URL(request.url()).pathname === "/account") sentUploads += 1;
-  };
-  race.on("request", countUpload);
-  // The form is put on a page that did not load the module (as a script or a patch may add one),
-  // so its first submit waits for the module to load.
-  const accountPage = await (await race.request.get(`${base}/account`)).text();
-  const pictureForm = /<form[^>]*enctype="multipart\/form-data"[\s\S]*?<\/form>/.exec(accountPage)?.[0] ?? "";
-  await race.goto(`${base}/`);
-  await race.evaluate((html) => {
-    const holder = document.createElement("div");
-    holder.id = "smoke-upload-race";
-    holder.innerHTML = /** @type {any} */ (/** @type {any} */ (window).__html(html));
-    document.querySelector("main")?.append(holder);
-  }, pictureForm);
-  await race.waitForTimeout(100);
-  await race.setInputFiles("#smoke-upload-race input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
-  await race.click("#smoke-upload-race button");
-  await race.waitForTimeout(200);
-  await race.click('header a[href="/news"]');
-  await race.waitForFunction(() => location.pathname === "/news" && !document.querySelector("#smoke-upload-race"), null, { timeout: 5000 }).catch(() => {});
-  const moduleHeld = heldModules.length;
-  // Answered from a request of the test's own, so the held request ends here whatever the page did.
-  for (const route of heldModules) {
-    const module = await race.request.get(route.request().url());
-    await route.fulfill({ response: module }).catch(() => {});
-  }
-  await race.unroute("**/corten-upload*", { behavior: "ignoreErrors" });
-  await race.waitForTimeout(500);
-  race.off("request", countUpload);
-  const landed = await race.evaluate(() => location.pathname);
-  await raceContext.close();
   check("an upload left while its module loads is never sent", moduleHeld > 0 && sentUploads === 0 && landed === "/news", `${moduleHeld} module requests held, ${sentUploads} uploads sent, at ${landed}`);
   await page.goto(`${base}/account`);
   // A multipart form with no progress handler and a control named getAttribute is still sent (by
@@ -686,80 +691,66 @@ export async function uploads(page, live, errors, signsIn) {
       `${upload.url()} ${uploadType} ${await page.textContent("#avatar-result")}`,
     );
   }
-  {
-    const noScript = await /** @type {import("playwright").Browser} */ (page.context().browser()).newContext({ javaScriptEnabled: false });
-    let failed = false;
-    try {
-      await noScript.addCookies(await page.context().cookies());
-      const plainAccount = await noScript.newPage();
-      await plainAccount.goto(`${base}/account`);
-      /** Return the POST response from this main-frame navigation, not an unrelated POST seen while it loads.
-       * @param {string} button @param {string} action */
-      const post = async (button, action) => {
-        const budget = steps(30_000, "native account form exceeded 30 s");
-        const target = new URL("/account?do=" + action, base).href;
-        let phase = "load the previous document";
-        try {
-          await budget.step(() => plainAccount.waitForLoadState("load"));
-          // Arm before activating. The catch also handles page closure if the press fails.
-          const loaded = plainAccount.waitForNavigation({ waitUntil: "load", timeout: 30_000 }).catch(() => null);
-          const sent = plainAccount.waitForRequest((r) => r.isNavigationRequest() && r.frame() === plainAccount.mainFrame() && r.method() === "POST" && r.url() === target,
-            { timeout: 30_000 }).catch(() => null);
-          phase = "activate submit";
-          await budget.step(() => plainAccount.locator(button).press("Enter", { noWaitAfter: true, timeout: 30_000 }));
-          phase = "observe the form POST";
-          const request = await budget.step(() => sent);
-          if (!request) throw new Error("no matching request");
-          phase = "load the POST destination";
-          const navigation = await budget.step(() => loaded);
-          let origin = navigation?.request();
-          while (origin?.redirectedFrom()) origin = origin.redirectedFrom();
-          if (origin !== request) throw new Error("loaded navigation did not originate at the form POST");
-          phase = "read the POST response";
-          const response = await budget.step(() => request.response());
-          if (!response) throw new Error("no POST response");
-          return response;
-        } catch (error) {
-          throw new Error("native account " + action + ": " + phase + ": " + String(error).split("\n")[0]);
-        }
-      };
-      const nameButton = "main form:has(input[name=name]) button";
-      await plainAccount.fill("main input[name=name]", "Ada");
-      const renamed = await post(nameButton, "name");
-      const at = new URL(plainAccount.url());
-      check(
-        "without JavaScript the name's urlencoded post goes to do=name and the browser back to the page",
-        new URL(renamed.url()).search === "?do=name" && renamed.status() === 303 && at.pathname === "/account" && at.search === "" && ((await plainAccount.textContent("main")) ?? "").includes("Signed in as Ada."),
-        `${renamed.url()} ${renamed.status()} ${plainAccount.url()}`,
-      );
-      await plainAccount.fill("main input[name=name]", " ");
-      const refused = await post(nameButton, "name");
-      check(
-        "without JavaScript a refused name is the page at its post's address, the reason in it",
-        refused.status() === 422 && new URL(plainAccount.url()).search === "?do=name" && (await plainAccount.textContent("#name-result")) === "Choose a name of 1 to 40 characters.",
-        `${refused.status()} ${plainAccount.url()} ${await plainAccount.textContent("#name-result")}`,
-      );
-      // From the page drawn at do=name, the picture's form still posts to its own address.
-      await plainAccount.setInputFiles("main input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
-      const uploadedPlain = await post("main form[enctype] button", "picture");
-      const plainType = (await uploadedPlain.request().headerValue("content-type")) ?? "";
-      check(
-        "without JavaScript the picture's multipart post goes to do=picture, from the page drawn at do=name",
-        new URL(uploadedPlain.url()).search === "?do=picture" && plainType.startsWith("multipart/form-data") && uploadedPlain.status() === 200 && (await plainAccount.textContent("#avatar-result")) === "Saved card.png as your picture.",
-        `${uploadedPlain.url()} ${plainType} ${uploadedPlain.status()} ${await plainAccount.textContent("#avatar-result")}`,
-      );
-    } catch (error) {
-      failed = true;
-      throw error;
-    } finally {
+  await withContext(browser, "native account form", async (noScript) => {
+    await noScript.addCookies(await page.context().cookies());
+    const plainAccount = await openPage(noScript, "native account form");
+    await plainAccount.goto(`${base}/account`);
+    /** Return the POST response from this main-frame navigation, not an unrelated POST seen while it loads.
+     * @param {string} button @param {string} action */
+    const post = async (button, action) => {
+      const budget = steps(30_000, "native account form exceeded 30 s");
+      const target = new URL("/account?do=" + action, base).href;
+      let phase = "load the previous document";
       try {
-        await within(30_000, "native account form: context did not close", noScript.close());
+        await budget.step(() => plainAccount.waitForLoadState("load"));
+        // Arm before activating. The catch also handles page closure if the press fails.
+        const loaded = plainAccount.waitForNavigation({ waitUntil: "load", timeout: 30_000 }).catch(() => null);
+        const sent = plainAccount.waitForRequest((r) => r.isNavigationRequest() && r.frame() === plainAccount.mainFrame() && r.method() === "POST" && r.url() === target,
+          { timeout: 30_000 }).catch(() => null);
+        phase = "activate submit";
+        await budget.step(() => plainAccount.locator(button).press("Enter", { noWaitAfter: true, timeout: 30_000 }));
+        phase = "observe the form POST";
+        const request = await budget.step(() => sent);
+        if (!request) throw new Error("no matching request");
+        phase = "load the POST destination";
+        const navigation = await budget.step(() => loaded);
+        let origin = navigation?.request();
+        while (origin?.redirectedFrom()) origin = origin.redirectedFrom();
+        if (origin !== request) throw new Error("loaded navigation did not originate at the form POST");
+        phase = "read the POST response";
+        const response = await budget.step(() => request.response());
+        if (!response) throw new Error("no POST response");
+        return response;
       } catch (error) {
-        if (!failed) throw error;
-        console.error("native account form cleanup:", error);
+        throw new Error("native account " + action + ": " + phase + ": " + String(error).split("\n")[0]);
       }
-    }
-  }
+    };
+    const nameButton = "main form:has(input[name=name]) button";
+    await plainAccount.fill("main input[name=name]", "Ada");
+    const renamed = await post(nameButton, "name");
+    const at = new URL(plainAccount.url());
+    check(
+      "without JavaScript the name's urlencoded post goes to do=name and the browser back to the page",
+      new URL(renamed.url()).search === "?do=name" && renamed.status() === 303 && at.pathname === "/account" && at.search === "" && ((await plainAccount.textContent("main")) ?? "").includes("Signed in as Ada."),
+      `${renamed.url()} ${renamed.status()} ${plainAccount.url()}`,
+    );
+    await plainAccount.fill("main input[name=name]", " ");
+    const refused = await post(nameButton, "name");
+    check(
+      "without JavaScript a refused name is the page at its post's address, the reason in it",
+      refused.status() === 422 && new URL(plainAccount.url()).search === "?do=name" && (await plainAccount.textContent("#name-result")) === "Choose a name of 1 to 40 characters.",
+      `${refused.status()} ${plainAccount.url()} ${await plainAccount.textContent("#name-result")}`,
+    );
+    // From the page drawn at do=name, the picture's form still posts to its own address.
+    await plainAccount.setInputFiles("main input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
+    const uploadedPlain = await post("main form[enctype] button", "picture");
+    const plainType = (await uploadedPlain.request().headerValue("content-type")) ?? "";
+    check(
+      "without JavaScript the picture's multipart post goes to do=picture, from the page drawn at do=name",
+      new URL(uploadedPlain.url()).search === "?do=picture" && plainType.startsWith("multipart/form-data") && uploadedPlain.status() === 200 && (await plainAccount.textContent("#avatar-result")) === "Saved card.png as your picture.",
+      `${uploadedPlain.url()} ${plainType} ${uploadedPlain.status()} ${await plainAccount.textContent("#avatar-result")}`,
+    );
+  }, { javaScriptEnabled: false });
   errors.splice(failedOnPurpose, errors.length, ...errors.slice(failedOnPurpose).filter((e) => !/ERR_FAILED|ERR_ABORTED|NS_BINDING_ABORTED|cancelled/i.test(e)));
   if (!signsIn) await page.context().clearCookies({ name: "session" });
 

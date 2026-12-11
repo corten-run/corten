@@ -33,7 +33,7 @@ incomplete requests, connection caps, large bodies or server-enforced deadlines.
 A passed row is not evidence that those protections exist.
 Connection-flood resistance: not measured.
 
-Use the [grouped benchmark procedure](../workloads/CLOUD.md) for an official round.
+Use the [remote runner](../REMOTE.md) to run this group on a throwaway host.
 For a deployed-edge case, nginx accepts the public `localhost:8080` authority
 and forwards the original `Host` and `Origin`. The app receives the exact
 `MARKETPLACE_PUBLIC_ORIGIN=https://localhost:8080` configuration; native direct

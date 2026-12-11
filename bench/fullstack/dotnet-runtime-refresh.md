@@ -212,3 +212,16 @@ passes `TestContext.Current.CancellationToken` where xunit's analyzer rule xUnit
 18 passed, zero failed or skipped, before and after the change, and the build reports no
 warnings after it. `dotnet list package --deprecated`, `--outdated` and `--vulnerable` on the
 project report nothing. The app's normal Dockerfile still builds.
+
+## .NET 11.0.1 security patch (2026-12-09)
+
+The Razor Pages, Native AOT JSON, and Live ASP.NET apps build with the same
+digest-pinned SDK 11.0.101 from [Microsoft's .NET 11.0.1 security release](https://github.com/dotnet/core/blob/main/release-notes/11.0/11.0.1/11.0.1.md).
+The ordinary ASP.NET apps use ASP.NET Core 11.0.1; the Native AOT executable
+instead runs on the 11.0.1 `runtime-deps` image, which has no managed
+runtime to query. Its existing builder receipt names the SDK. Standalone
+rebuild timing and the Catalog checks use the same pinned SDK. The Marketplace
+test project takes MVC Testing 11.0.1 and Test SDK 18.13.0.
+
+This changes build and runtime inputs for future results. It does not change
+the workload, replace recorded inputs, or measure a performance effect.

@@ -118,8 +118,10 @@
 //! # fn main() { let _ = App::new(Routes::new()).api(api::api).router(); }
 //! ```
 //!
-//! An answer type of the app's own (a [`crate::Answer`]) implements [`Answers`] as well, usually
-//! by describing what it sends as that type does:
+//! An extractor that reads a custom media type uses [`Operation::request_body`] in its
+//! [`Argument`] impl. An answer type of the app's own (a [`crate::Answer`]) implements
+//! [`Answers`] as well, using [`Operation::response_body`] for its own status and media type
+//! or delegating when it sends what an existing answer does:
 //!
 //! ```
 //! use corten::{answer::{AnyInputs, Format, NotAFeed}, http::{IntoResponse, Response}, AnyAnswer};
@@ -316,7 +318,8 @@ use crate::{
 /// OpenAPI document implements it too, and so does a caller type (`Caller<Partner>` is described
 /// by `Partner`), with an empty impl when it adds nothing the document shows (a session, a
 /// database handle), [`Operation::api_key`] or [`Operation::bearer`] for the credential it
-/// checks, or [`Operation::header`] for another header it reads.
+/// checks, [`Operation::header`] for another header it reads, or [`Operation::request_body`]
+/// for a body of a custom media type.
 ///
 /// ```
 /// use corten::openapi::{Argument, Operation};
@@ -332,7 +335,7 @@ use crate::{
 #[diagnostic::on_unimplemented(
     message = "`{Self}` does not say how it appears in the API's OpenAPI document",
     label = "an argument of a handler in an API with openapi = ..",
-    note = "implement corten::openapi::Argument for it: an empty impl adds nothing to the document, Operation::header describes a header it reads and Operation::api_key or Operation::bearer a credential; for another crate's type, implement it for a newtype around the type"
+    note = "implement corten::openapi::Argument for it: an empty impl adds nothing to the document; Operation::request_body describes a body, Operation::header a header, and Operation::api_key or Operation::bearer a credential; for another crate's type, implement it for a newtype around the type"
 )]
 pub trait Argument {
     /// Adds what the argument reads to the operation.
@@ -340,7 +343,8 @@ pub trait Argument {
     fn describe(operation: &mut Operation<'_>) {}
 }
 
-/// How a handler's answer appears in its operation's responses.
+/// How a handler's answer appears in its operation's responses. An app's own answer can use
+/// [`Operation::response_body`] to describe what it sends.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` has no description in an OpenAPI document",
     label = "the answer of a handler in an API with openapi = ..",
@@ -354,6 +358,7 @@ pub trait Answers {
 /// One operation (a route's handler for one method) as it is described: what its arguments and
 /// answer add.
 pub struct Operation<'a> {
+    method: &'static str,
     parameters: &'a mut Parameters,
     /// The document's security schemes, by name (`components.securitySchemes`).
     schemes: &'a mut Map<String, Value>,
@@ -476,8 +481,42 @@ impl Operation<'_> {
         self.own_failure.get_or_insert("application/json");
     }
 
+    /// Describes the required body an extractor reads, with its media type and an inline JSON
+    /// Schema, kept as supplied. Call from [`Argument::describe`]. An operation has one request
+    /// body; a later call replaces it. This does not check the request or read the body.
+    ///
+    /// Give a concrete media type without parameters, such as `"application/vnd.example.packet"`.
+    /// It is written in lowercase; an invalid media type panics when the document is built.
+    pub fn request_body(&mut self, media: &str, schema: Value) {
+        self.body(&body_media_type(media), schema);
+    }
+
     fn body(&mut self, media: &str, schema: Value) {
         self.body = Some(json!({ "required": true, "content": { media: { "schema": schema } } }));
+    }
+
+    /// Describes an answer with a specific HTTP status, a media type and an inline JSON Schema.
+    /// Call from [`Answers::describe`]. A later description for the same status replaces it.
+    /// The media type and schema are as in [`Self::request_body`].
+    ///
+    /// At a 4xx or 5xx status the document also includes the operation's `default` failure
+    /// formats, as an explicit status takes precedence over `default`. If they can use the
+    /// same media type, its schema accepts either (`anyOf`). This does not change what is sent.
+    ///
+    /// Panics at document build for `HEAD`, an informational status, 204, 205, 304, or a
+    /// status outside the HTTP range.
+    pub fn response_body(&mut self, status: http::StatusCode, description: &str, media: &str, schema: Value) {
+        assert!(self.method != "head", "corten: an OpenAPI HEAD response cannot describe a body");
+        assert!(
+            (200..600).contains(&status.as_u16())
+                && !matches!(
+                    status,
+                    http::StatusCode::NO_CONTENT | http::StatusCode::RESET_CONTENT | http::StatusCode::NOT_MODIFIED
+                ),
+            "corten: OpenAPI response status {} cannot describe a body",
+            status.as_str()
+        );
+        self.response(status.as_str(), description, Some((&body_media_type(media), schema)));
     }
 
     fn response(&mut self, status: &str, description: &str, content: Option<(&str, Value)>) {
@@ -489,12 +528,28 @@ impl Operation<'_> {
     }
 
     fn read<T: FromJsonSchema + ?Sized>(&mut self) -> Value {
-        T::json_schema(&mut self.parameters.generator)
+        let mut schema = T::json_schema(&mut self.parameters.generator);
+        component_refs(&mut schema);
+        schema
     }
 
     fn written<T: ToJsonSchema + ?Sized>(&mut self) -> Value {
-        T::json_schema(&mut self.parameters.generator)
+        let mut schema = T::json_schema(&mut self.parameters.generator);
+        component_refs(&mut schema);
+        schema
     }
+}
+
+/// A concrete type/subtype as an OpenAPI content key. The lowercase spelling lets an explicit
+/// response and the framework's failure use the same entry even when their spelling differs.
+fn body_media_type(media: &str) -> String {
+    assert!(
+        media.split_once('/').is_some_and(|(ty, sub)| {
+            ty != "*" && sub != "*" && crate::http::is_token(ty.as_bytes()) && crate::http::is_token(sub.as_bytes())
+        }),
+        "corten: OpenAPI body media type {media:?} must be a concrete type/subtype without parameters"
+    );
+    media.to_ascii_lowercase()
 }
 
 /// A handler's arguments, each an [`Argument`].
@@ -815,6 +870,7 @@ impl Document {
             self.paths[path.as_str()][*method]["operationId"] = Value::String(name);
         }
         let mut schemas: Map<String, Value> = self.parameters.generator.definitions().into_iter().collect();
+        schemas.values_mut().for_each(component_refs);
         let failure = if own_errors {
             json!({ "description": "A failure, in the API's own JSON (Api::errors)", "content": { "application/json": { "schema": {} } } })
         } else {
@@ -834,20 +890,63 @@ impl Document {
             responses.insert(name.into(), own);
         }
         responses.insert("Failure".into(), failure);
+        describe_explicit_failures(&mut self.paths, &responses);
         let mut parts = json!({ "schemas": schemas, "responses": responses });
         if !self.schemes.is_empty() {
             parts["securitySchemes"] = Value::Object(self.schemes);
         }
-        let mut document = json!({
+        let document = json!({
             "openapi": "3.1.1",
             "info": { "title": self.title, "version": self.version },
             "paths": self.paths,
             "components": parts,
         });
-        components(&mut document);
         let mut text = serde_json::to_string_pretty(&document).expect("a JSON value writes");
         text.push('\n');
         text
+    }
+}
+
+const RESPONSE_REF: &str = "#/components/responses/";
+
+/// OpenAPI will not use `default` at an explicit status. Carry the formats from that
+/// operation's default response into each of its explicit error statuses.
+fn describe_explicit_failures(paths: &mut Map<String, Value>, defaults: &Map<String, Value>) {
+    for path in paths.values_mut() {
+        for operation in path.as_object_mut().expect("a path holds operations").values_mut() {
+            let responses = operation["responses"].as_object_mut().expect("an operation has responses");
+            let name = responses["default"]["$ref"]
+                .as_str()
+                .and_then(|target| target.strip_prefix(RESPONSE_REF))
+                .expect("an operation refers to its default response");
+            let formats = defaults[name]["content"].as_object().expect("a default response has content");
+            for (status, response) in responses {
+                if !matches!(status.as_bytes(), [b'4' | b'5', b'0'..=b'9', b'0'..=b'9']) {
+                    continue;
+                }
+                let content = response["content"].as_object_mut().expect("an explicit error has content");
+                for (media, format) in formats {
+                    content.entry(media.clone()).or_insert_with(|| format.clone());
+                }
+                for (media, entry) in content {
+                    if media == "*/*" {
+                        continue;
+                    }
+                    // Every concrete key takes precedence over a relay's wildcard, including
+                    // an exact format carried over from the default response.
+                    let mut schemas = vec![&entry["schema"]];
+                    for format in [formats.get(media), formats.get("*/*")].into_iter().flatten() {
+                        let schema = &format["schema"];
+                        if !schemas.contains(&schema) {
+                            schemas.push(schema);
+                        }
+                    }
+                    if schemas.len() > 1 {
+                        entry["schema"] = json!({ "anyOf": schemas });
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -891,23 +990,23 @@ fn snake(name: &str) -> String {
     out
 }
 
-/// Each schema's `$ref` to `#/$defs/Name` (the generator's) made one to the document's
-/// `#/components/schemas/Name`.
-fn components(value: &mut Value) {
+/// Rebase references from the schema generator at emission. Caller-supplied body schemas
+/// do not pass through here: their references can point into their own nested resources.
+fn component_refs(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            for (key, value) in map.iter_mut() {
+            for (key, value) in map {
                 match (key.as_str(), &mut *value) {
                     ("$ref", Value::String(target)) => {
                         if let Some(name) = target.strip_prefix("#/$defs/") {
                             *target = format!("#/components/schemas/{name}");
                         }
                     }
-                    _ => components(value),
+                    _ => component_refs(value),
                 }
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(components),
+        Value::Array(items) => items.iter_mut().for_each(component_refs),
         _ => {}
     }
 }
@@ -959,6 +1058,7 @@ pub mod __private {
         let methods: &[&str] = if method == "any" { &["get", "put", "post", "delete", "patch"] } else { &[method] };
         for &method in methods {
             let mut operation = Operation {
+                method,
                 parameters: &mut document.parameters,
                 schemes: &mut document.schemes,
                 security: Vec::new(),
@@ -969,7 +1069,8 @@ pub mod __private {
             <H as crate::answer::Signature<T>>::Args::describe(&mut operation);
             <H as crate::answer::Signature<T>>::Out::describe(&mut operation);
             let Operation { body, mut responses, security, own_failure, .. } = operation;
-            let parameters = std::mem::take(&mut document.parameters.list);
+            let mut parameters = std::mem::take(&mut document.parameters.list);
+            parameters.iter_mut().for_each(super::component_refs);
             let prefixes = std::mem::take(&mut document.parameters.prefixes);
             let failure = match own_failure {
                 Some(media) => {
@@ -978,7 +1079,7 @@ pub mod __private {
                 }
                 None => "Failure",
             };
-            responses.insert("default".into(), json!({ "$ref": format!("#/components/responses/{failure}") }));
+            responses.insert("default".into(), json!({ "$ref": format!("{}{failure}", super::RESPONSE_REF) }));
             let mut entry = Map::new();
             let doc = doc.trim();
             // The summary is the first paragraph, as rustdoc's is, with its lines joined; the
@@ -1361,6 +1462,7 @@ mod tests {
             let mut parameters = crate::route::__private::Parameters::default();
             let mut schemes = serde_json::Map::new();
             let mut operation = super::Operation {
+                method: "get",
                 parameters: &mut parameters,
                 schemes: &mut schemes,
                 security: Vec::new(),
@@ -1380,6 +1482,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn custom_body_descriptions_require_a_body_bearing_status_and_a_concrete_media_type() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let mut parameters = crate::route::__private::Parameters::default();
+        let mut schemes = serde_json::Map::new();
+        let mut operation = super::Operation {
+            method: "post",
+            parameters: &mut parameters,
+            schemes: &mut schemes,
+            security: Vec::new(),
+            body: None,
+            responses: serde_json::Map::new(),
+            own_failure: None,
+        };
+        let media = "application/vnd.example.packet";
+        for code in [100, 101, 199, 204, 205, 304, 600, 999] {
+            let status = StatusCode::from_u16(code).unwrap();
+            let rejected = catch_unwind(AssertUnwindSafe(|| operation.response_body(status, "Packet", media, json!({}))));
+            assert!(rejected.is_err(), "a response body was described for {status}");
+        }
+        for media in ["application", "application/*", "application/json; charset=utf-8"] {
+            assert!(catch_unwind(AssertUnwindSafe(|| operation.request_body(media, json!({})))).is_err(), "{media}");
+            let rejected = catch_unwind(AssertUnwindSafe(|| operation.response_body(StatusCode::OK, "Packet", media, json!({}))));
+            assert!(rejected.is_err(), "{media}");
+        }
+        assert!(operation.body.is_none() && operation.responses.is_empty());
+        for code in [200, 307, 400, 500, 599] {
+            let status = StatusCode::from_u16(code).unwrap();
+            operation.response_body(status, "Packet", media, json!({}));
+            assert_eq!(operation.responses[status.as_str()]["content"], json!({ (media): { "schema": {} } }));
+        }
+    }
+
     /// A feed is described as server-sent events, which no route in the tested document answers
     /// (#964 review).
     #[cfg(feature = "feed")]
@@ -1388,6 +1524,7 @@ mod tests {
         let mut parameters = crate::route::__private::Parameters::default();
         let mut schemes = serde_json::Map::new();
         let mut operation = super::Operation {
+            method: "get",
             parameters: &mut parameters,
             schemes: &mut schemes,
             security: Vec::new(),

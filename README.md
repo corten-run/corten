@@ -32,7 +32,7 @@ Visit [corten.run](https://corten.run) for a page that demonstrates Corten.
   so a page works before its scripts load, and without them.
 - **Plain JavaScript where it is fastest.** Behavior is a function in a script next to its
   component, called from the markup by name. No WASM, no virtual DOM, no hydration.
-  A 16.5 KB (gzip) runtime.
+  A 17.2 KB (gzip) runtime.
 - **Partial updates from the same handler.** A handler can send just the elements to replace
   when a form marked `data-patch` submits with JavaScript, and the whole page without it.
 - **Live data.** `<corten-live>` fragments and keyed feeds stream numbered patches over
@@ -172,6 +172,8 @@ export function count(total) {
 
 `js::count` exists because the script exports `count`, and it takes `total` because the JSDoc
 says an `HTMLOutputElement` and the ref is on an `<output>`. Either mismatch is a compile error.
+When writing a new handler, [`corten stub`](docs/guide/scripts.md#starting-a-handler) can generate
+its parameters and JSDoc from the call. The script stays plain JavaScript.
 
 ## How it works
 
@@ -317,7 +319,7 @@ In the order to read them; each README says how to run it and where each piece i
 
 | Crate | What it is |
 |---|---|
-| [`corten-run`](crates/corten) | the framework, on hyper, whose library is `corten`: `App`, `Req`, `html!`, handlers, the browser runtime |
+| [`corten-run`](crates/corten) | the framework, whose library is `corten`: `App`, `Req`, `html!`, handlers, the HTTP server, the browser runtime |
 | [`corten-cli`](crates/corten-cli) | the `corten` command: `new`, `dev`, `check`, `build` |
 | [`corten-macros`](crates/corten-macros) | the macros, on `proc_macro` alone (no `syn`) |
 | [`corten-ui`](crates/corten-ui) | optional headless components for widgets the browser lacks |
@@ -377,7 +379,9 @@ that serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
 6. **Small surface, deliberate dependencies.** A dependency or a new concept has to clearly earn
    its place. The framework owns what nearly every app needs, like security headers,
    cancellation, error pages and assets. Domain logic and things only some apps use belong to the
-   app or platform.
+   app or platform. Build higher-level features from the same small, typed pieces an app can use
+   directly; specialize the implementation without making apps give up those pieces or learn a
+   second way to use them.
 7. **Good defaults, easy overrides.** `corten::serve(App::new(routes))` should be production-ready.
    Every default can be replaced in one line, and the common case stays short.
 8. **One server, every surface.** The same handler and data serve the browser, native apps and AI
@@ -388,13 +392,23 @@ that serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
 
 When two values conflict, this order decides:
 
-1. Correctness and reliability. Following a standard where one fits is part of being correct:
+1. Correctness, security, privacy and reliability. We don't keep incorrect or unsafe behavior
+   to meet a performance target. We measure what the fix costs and track any remaining regression
+   under the [performance tradeoff policy](CONTRIBUTING.md#accepting-a-correctness-cost).
+   Following a standard where one fits is part of being correct:
    a header or format of Corten's own in its place needs a recorded reason
    ([design rule 10](docs/design.md#rule-standard-formats)), and typing wraps a standard rather than replacing it.
 2. Performance at the user's end.
 3. Compile-time safety and one way to do things: a mistake the compiler can catch is a compile
    error, not a startup panic or a per-request check ([design rules](docs/design.md#rules)).
 4. Developer convenience.
+
+Corten is built on the premise that AI coding agents make specialized code easier to write and
+maintain. Users still pay for the time each request takes and the memory each connection holds.
+Between equally correct and reliable implementations, we will take code that is harder to read
+when measurements show a meaningful saving in latency, CPU time or memory. When the measurements
+show no meaningful difference, keep the compile-time guarantees and the same way to do each
+thing. Between implementations that preserve both, prefer the clearer code.
 
 So the deadline timer that cost 640 ns per request was reworked rather than kept for
 convenience, and a nicer API that slows every page loses. Every pull request is reviewed against

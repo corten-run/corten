@@ -15,6 +15,9 @@ It does not present the earlier success as the result of the failed request.
 While the native API request is pending, the form disables its submit button
 and ignores additional submit events. After completion or failure, submission
 is available again. No page-GET session allocation or custom transport is added.
+When the page unmounts, it removes the enhanced submit listener and aborts any
+pending browser request without updating the retired page. This does not undo
+a write the server has already received.
 
 Targets are ungrouped locale-decimal inputs. Fractional cents round half away
 from zero using decimal digits, not binary-float dollar arithmetic. The rounded
@@ -75,3 +78,5 @@ These are functional checks, not throughput measurements.
 `node --test alerts-source-http.test.mjs` starts the built native server and a
 synthetic HTTP upstream. Chromium checks prior-success clearing, real upstream
 503 failures, unchanged readback and successful recovery in all three locales.
+It also retains a form across a client-side route change to check listener
+removal and holds a native POST open to check cancellation on retirement.

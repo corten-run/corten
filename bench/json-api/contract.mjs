@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { allApps, jsonPeers } from "../fullstack/inventory.mjs";
 import { contractSha256, definition, registrySchema, selectedApps } from "../workloads/registry.mjs";
 import { aggregate, cpuSettings as catalogCpus, phases, readLoad } from "../catalog/contract.mjs";
@@ -11,10 +12,14 @@ export { aggregate, phases };
 export const schema = "json-api-results/v1";
 export const timedSchema = "json-api-results/v2";
 export const scheduledProducerSchema = "json-api-producer/v3";
+export const appUpstreamSocketPolicy = "wide-ports-tcp-tw-reuse-v1";
+const clientSocketSysctls = Object.freeze({
+  "net.ipv4.ip_local_port_range": "1024 65535",
+  "net.ipv4.tcp_tw_reuse": "1",
+});
+export const clientSocketArgs = Object.freeze(Object.entries(clientSocketSysctls).flatMap(([key, value]) => ["--sysctl", `${key}=${value}`]));
+export const apiWarmupMinIterationMs = 214;
 export const scheduledProducerMarker = "bench/json-api/load-resource-capture.mjs";
-export const timedReceiptSchema = "json-api-native-audit/v2";
-export const auditBundleSchemas = Object.freeze(["json-api-native-audits/v1", "json-api-native-audits/v2"]);
-export const receiptSchema = "json-api-native-audit/v1";
 export const nodeImage = "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067";
 export { k6Image } from "../load-tool.mjs";
 export const sha256 = (value) => createHash("sha256").update(value).digest("hex");
@@ -36,7 +41,7 @@ export function descriptor(savedHash) {
 export function parseArgs(args) {
   const [round, ...rest] = args;
   assert.match(round ?? "", /^j[1-9]\d*$/, "JSON rounds must be jN, without padding");
-  const options = { round, group: null, apps: descriptor().apps, build: false, checkOnly: false, receipts: null,
+  const options = { round, group: null, apps: descriptor().apps, build: false, checkOnly: false,
     passes: 3, duration: 60, warmup: 30, rate: 150, startupTimeout: 120 };
   const numeric = { "--passes": ["passes", 1, 5], "--duration": ["duration", 1, 300], "--warmup": ["warmup", 1, 120],
     "--rate": ["rate", 1, 10000], "--startup-timeout": ["startupTimeout", 1, 300] };
@@ -45,8 +50,8 @@ export function parseArgs(args) {
     const flag = rest[i]; assert.ok(!seen.has(flag), `duplicate option ${flag}`); seen.add(flag);
     if (flag === "--build") options.build = true;
     else if (flag === "--check-only") options.checkOnly = true;
+    else if (flag === "--pace-api-warmup") options.paceApiWarmup = true;
     else if (flag === "--group") { options.group = rest[++i]; assert.equal(options.group, "json-api", "only --group json-api is supported"); }
-    else if (flag === "--receipts") { options.receipts = rest[++i]; assert.ok(options.receipts && !options.receipts.startsWith("--"), "--receipts needs an audited receipt bundle path"); }
     else if (numeric[flag]) {
       const [key, min, max] = numeric[flag], value = rest[++i], n = Number(value);
       assert.ok(/^\d+$/.test(value ?? "") && Number.isSafeInteger(n) && n >= min && n <= max, `${flag} must be ${min}..${max}`);
@@ -111,7 +116,8 @@ export function appArgs({ name, profile, imageId, network, upstream, fixtures, c
   const p = payloads[profile.payload], prefix = p.path.toUpperCase();
   return ["--network", network, ...cpus.app.args, "--memory", "1g", "-p", "127.0.0.1::8080",
     "-v", `${fixtures}:/fixtures:ro`, "-e", `${prefix}_SOURCE=${profile.source}`, "-e", `${prefix}_FIXTURE_PATH=/fixtures/${p.path}.json`,
-    "-e", `API_BASE=${upstream}`, "-e", "PROFILE=", "-e", "PORT=8080", "-e", `HOSTS=${name},localhost,127.0.0.1`, imageId];
+    "-e", `API_BASE=${upstream}`, "-e", "PROFILE=", "-e", "PORT=8080", "-e", `HOSTS=${name},localhost,127.0.0.1`,
+    ...(profile.source === "api" ? clientSocketArgs : []), imageId];
 }
 export function runtimeContext(summary, profile) {
   const checkout = summary.host?.checkout;
@@ -126,6 +132,8 @@ export function runtimeContext(summary, profile) {
     ...(summary.measurement?.generatorPlacement === undefined ? {} : { coldProbe: summary.measurement.generatorPlacement.coldProbe }),
     ...(summary.schema === timedSchema ? { timed: true,
       runStartedAt: summary.startedAt, runFinishedAt: summary.finishedAt, producerSchema: summary.producer?.schema } : {}),
+    ...(summary.schema === timedSchema && summary.producer?.schema === scheduledProducerSchema
+      && summary.producer.appUpstreamSockets === appUpstreamSocketPolicy ? { checkAppSysctls: true } : {}),
     appExecutions: Object.fromEntries(Object.entries(summary.apps ?? {}).map(([app, entry]) => [app, entry.images?.[profile.payload]?.execution])) };
 }
 function observedConfiguration(info, expected, context, role) {
@@ -133,7 +141,7 @@ function observedConfiguration(info, expected, context, role) {
   const env = {};
   for (const item of info.Config?.Env ?? []) {
     const at = item.indexOf("="), key = item.slice(0, at);
-    const keys = role === "load" ? ["BASE", "PAYLOAD", "DURATION", "MODE", "RATE", "VUS", ...(context.timed ? ["JSON_PROTOTYPE_OUTPUT"] : [])]
+    const keys = role === "load" ? ["BASE", "PAYLOAD", "DURATION", "MODE", "RATE", "VUS", "K6_MIN_ITERATION_DURATION", ...(context.timed ? ["JSON_PROTOTYPE_OUTPUT"] : [])]
       : role === "upstream" ? ["NODE_OPTIONS"]
       : [`${payloads[expected.payload].path.toUpperCase()}_SOURCE`, `${payloads[expected.payload].path.toUpperCase()}_FIXTURE_PATH`, "API_BASE", "PROFILE"];
     if (keys.includes(key)) {
@@ -144,6 +152,7 @@ function observedConfiguration(info, expected, context, role) {
     .sort((a, b) => a.destination.localeCompare(b.destination));
   return { name: info.Name, network: Object.keys(info.NetworkSettings?.Networks ?? {}).sort(),
     owner: info.Config?.Labels?.["run.corten.json-api"], mounts, ...(["app", "load"].includes(role) || role === "upstream" && context.timed && (context.cold || context.load) ? { env } : {}),
+    ...(role === "app" && context.checkAppSysctls ? { sysctls: info.HostConfig?.Sysctls ?? {} } : {}),
     entrypoint: info.Config?.Entrypoint ?? null, command: info.Config?.Cmd ?? null, path: info.Path, args: info.Args };
 }
 function expectedConfiguration(expected, context, role) {
@@ -163,8 +172,10 @@ function expectedConfiguration(expected, context, role) {
     ...(role === "app" ? { env: { [`${prefix}_SOURCE`]: expected.source, [`${prefix}_FIXTURE_PATH`]: `/fixtures/${p.path}.json`, API_BASE: context.apiBase, PROFILE: "" } }
       : role === "load" ? { env: { BASE: `http://${context.runId}-app:8080`, PAYLOAD: expected.payload, DURATION: `${context.load.seconds}s`,
         MODE: context.load.mode, RATE: String(context.load.rate), VUS: String(context.load.vus),
+        ...(context.load.minIterationDuration === undefined ? {} : { K6_MIN_ITERATION_DURATION: context.load.minIterationDuration }),
         ...(context.timed && context.load.mode === "fixed" ? { JSON_PROTOTYPE_OUTPUT: "/tmp" } : {}) } }
       : role === "upstream" && context.timed && (context.cold || context.load) ? { env: { NODE_OPTIONS: "--import=/bench/json-api/upstream-observer.mjs" } } : {}),
+    ...(role === "app" && context.checkAppSysctls ? { sysctls: expected.source === "api" ? clientSocketSysctls : {} } : {}),
     entrypoint: image.Entrypoint, command, path: argv[0], args: argv.slice(1) };
 }
 export function runtimeReceipt(info, expected, context) {
@@ -175,9 +186,12 @@ export function runtimeReceipt(info, expected, context) {
 }
 export function verifyRuntime(observed, expected, context) {
   assert.match(observed?.containerId ?? "", /^[0-9a-f]{64}$/, "missing runtime container identity");
+  const configuration = expectedConfiguration(expected, context, "app");
+  if (context.checkAppSysctls) assert.ok(isDeepStrictEqual(observed.configuration?.sysctls, configuration.sysctls),
+    "runtime app namespace sysctls differ");
   assert.deepEqual(observed, { containerId: observed.containerId, imageId: expected.imageId, source: expected.source, payload: expected.payload,
     memoryBytes: 2 ** 30, quota: expected.cpus.app.quota, cpuset: expected.cpus.app.cpuset,
-    configuration: expectedConfiguration(expected, context, "app") }, "runtime source/image/CPU/memory/mount/profile/routing differs");
+    configuration }, "runtime source/image/CPU/memory/mount/profile/routing differs");
 }
 export function participantReceipt(info, expected, context, role) {
   const observed = { role, containerId: info.Id, imageId: info.Image, memoryBytes: info.HostConfig?.Memory,
@@ -187,6 +201,8 @@ export function participantReceipt(info, expected, context, role) {
 function verifyParticipant(observed, expected, context, role) {
   assert.ok(["upstream", "load", "probe"].includes(role), "unknown participating runtime role");
   assert.match(observed?.containerId ?? "", /^[a-f0-9]{64}$/, "missing participating container identity");
+  if (role === "load") assert.ok(observed.configuration?.env?.K6_MIN_ITERATION_DURATION === context.load.minIterationDuration,
+    "load iteration pacing differs");
   const budget = role === "probe" && context.coldProbe !== undefined ? context.coldProbe : expected.cpus[role === "upstream" ? "api" : "load"];
   assert.deepEqual(observed, { role, containerId: observed.containerId, imageId: role === "load" ? context.k6ImageId : context.nodeImageId,
     memoryBytes: role === "upstream" ? 512 * 2 ** 20 : role === "probe" ? 256 * 2 ** 20 : 2 ** 31,
@@ -198,10 +214,15 @@ export function verifyParticipants(raw, expected, context, roles) {
   const ids = [raw.runtime.containerId, ...roles.map((role) => raw.participants[role].containerId)];
   assert.equal(new Set(ids).size, ids.length, "participating containers must be distinct");
 }
-export function loadConfig(options, phase) {
+export function loadConfig(options, phase, source) {
   assert.ok(["warmup", ...phases].includes(phase), "unknown load phase");
+  if (options.paceApiWarmup && phase === "warmup")
+    assert.ok(source === "api" || source === "fixture", "explicit warmup source required for pacing");
   return { seconds: phase === "warmup" ? options.warmup : options.duration, mode: phase === "fixed" ? "fixed" : "closed",
-    rate: options.rate, vus: phase === "sat256" ? 256 : phase === "warmup" ? 32 : 64, encoding: "identity" };
+    rate: options.rate, vus: phase === "sat256" ? 256 : phase === "warmup" ? 32 : 64, encoding: "identity",
+    // 32 users per 214 ms is about 150 iterations/s after the initial burst.
+    ...(options.paceApiWarmup && phase === "warmup" && source === "api"
+      ? { minIterationDuration: `${apiWarmupMinIterationMs}ms` } : {}) };
 }
 export function timedLoadCommand(config) {
   return ["run", "--quiet", "--log-format", "json", "--summary-export", "/tmp/json-summary.json",
@@ -217,6 +238,31 @@ export function upstreamReadDelta(counts) {
   }
   assert.ok(Number.isSafeInteger(delta), "upstream read delta overflow"); return delta;
 }
+// Docker stats timestamps mark receipt by the Node reader, not collection by
+// Docker. A pipe chunk can bring several rows at once, so cadence is not evidence.
+export function summarizeResourceWindow(rows, start, end) {
+  assert.ok(Array.isArray(rows), "missing resource samples");
+  const samples = rows.filter((s) => {
+    assert.ok(Number.isFinite(s?.t), "invalid resource sample timestamp");
+    return s.t >= start && s.t <= end && (s.cpu !== 0 || s.mem !== 0);
+  }).sort((a, b) => a.t - b.t);
+  assert.ok(samples.length && samples[0].t - start <= 5000 && end - samples.at(-1).t <= 5000,
+    "resource samples do not cover timed window");
+  assert.ok(samples.every((s) => Number.isFinite(s.cpu) && s.cpu >= 0 && Number.isFinite(s.mem) && s.mem > 0),
+    "invalid CPU/memory sample");
+  return summarizeSamples(samples);
+}
+
+export const upstreamCpuBoundPct = 80;
+
+// The sampler can deliver a row after k6 exits that reflects CPU used during load.
+// It can veto headroom through the terminal observation, but cannot supply coverage.
+export function delayedUpstreamAtBound(rows, end, observedAt) {
+  return Array.isArray(rows) && Number.isFinite(observedAt) && rows.some((s) =>
+    s?.t > end && s.t <= observedAt && Number.isFinite(s.cpu) && s.cpu >= upstreamCpuBoundPct
+    && Number.isFinite(s.mem) && s.mem > 0);
+}
+
 export function deriveLoad(raw, expected, phase, options, tools, context) {
   context = { ...context, load: loadConfig(options, phase) };
   assert.deepEqual(raw.identity, expected, "wrong raw load identity");
@@ -259,53 +305,18 @@ export function deriveLoad(raw, expected, phase, options, tools, context) {
   const roles = expected.source === "api" ? ["app", "upstream"] : ["app"];
   assert.deepEqual(Object.keys(raw.counters).sort(), [...roles].sort(), "wrong CPU counter roles");
   assert.deepEqual(Object.keys(raw.samples).sort(), [...roles].sort(), "wrong stats roles");
+  const stats = {};
   for (const role of roles) {
     const counter = raw.counters[role];
     assert.ok(Number.isSafeInteger(counter.before) && counter.before >= 0 && Number.isSafeInteger(counter.after) && counter.after > counter.before, "invalid CPU counters");
-    assert.ok(Array.isArray(raw.samples[role]) && raw.samples[role].length > 0, "missing raw stats");
-    const samples = raw.samples[role];
-    for (const [i, s] of samples.entries()) {
-      assert.ok(Number.isFinite(s.cpu) && s.cpu >= 0 && Number.isFinite(s.mem) && s.mem > 0
-        && Number.isFinite(s.t) && s.t >= start && s.t <= end, "invalid/out-of-window raw CPU/memory sample");
-      if (i) assert.ok(s.t > samples[i - 1].t && s.t - samples[i - 1].t <= 5000, "stats sample order/gap differs");
-    }
-    assert.ok(samples[0].t - start <= 5000 && end - samples.at(-1).t <= 5000, "stats samples do not cover phase window");
+    stats[role] = summarizeResourceWindow(raw.samples[role], start, end);
   }
-  const stats = summarizeSamples(raw.samples.app), cpuUsec = raw.counters.app.after - raw.counters.app.before;
-  const upstream = expected.source === "api" ? { ...summarizeSamples(raw.samples.upstream),
+  const cpuUsec = raw.counters.app.after - raw.counters.app.before;
+  const upstream = expected.source === "api" ? { ...stats.upstream,
     cpuUsec: raw.counters.upstream.after - raw.counters.upstream.before } : null;
   {
     const delta = upstreamReadDelta(raw.upstreamReads);
     assert.equal(delta, upstream ? metrics.requests : 0, upstream ? "load requires exactly one upstream read per JSON request" : "fixture timing must perform zero upstream reads");
   }
-  return { ...metrics, ...stats, cpuUsec, perCpuSecond: metrics.requests / (cpuUsec / 1e6), upstream };
-}
-
-// Receipts attest source inspection, not wire formatting. The operator supplies an
-// independently audited receipt; this harness never creates a positive audit.
-export function verifyNativeReceipt(receipt, expected, files, { timed = false } = {}) {
-  const extended = timed && receipt?.schema === timedReceiptSchema;
-  assert.ok(receipt?.schema === receiptSchema || extended, "audited native receipt required");
-  assert.deepEqual(receipt.identity, expected, "native audit identity differs");
-  assert.ok(typeof receipt.auditor === "string" && receipt.auditor.trim().length > 0 && Number.isFinite(Date.parse(receipt.auditedAt)), "named/date-stamped independent audit required");
-  assert.deepEqual(receipt.findings, [], "unresolved native source findings");
-  assert.deepEqual(receipt.verified, { typedCompleteRecord: true, nativeSerialization: true, noOutputCache: true,
-    noJsonPassthrough: true, fixtureParsedAtStartup: true, requestTimeFetchParse: true, upstreamErrors: true,
-    ...(extended ? { atMostOneUpstreamFetch: true, noTransportRetries: true, noBackgroundUpstream: true,
-      responseAfterUpstreamCompletion: true } : {}) }, "native source guarantees not audited");
-  if (extended) {
-    assert.ok(Array.isArray(receipt.transportSourceFiles) && receipt.transportSourceFiles.length > 0, "audited transport/retry source required");
-    assert.equal(new Set(receipt.transportSourceFiles).size, receipt.transportSourceFiles.length, "duplicate transport source");
-    assert.ok(receipt.transportSourceFiles.every((p) => receipt.sourceFiles?.some((f) => f.path === p)), "transport audit not bound to source snapshots");
-  }
-  assert.ok(Array.isArray(receipt.sourceFiles) && receipt.sourceFiles.length > 0, "audited source files required");
-  assert.deepEqual(Object.keys(files).sort(), receipt.sourceFiles.map((f) => f.path).sort(), "source snapshot set differs");
-  assert.equal(new Set(receipt.sourceFiles.map((f) => f.path)).size, receipt.sourceFiles.length, "duplicate source file");
-  const prefix = expected.app === "corten" ? `bench/${payloads[expected.payload].path}/corten/` : `bench/fullstack/apps/${expected.app}/`;
-  assert.ok(receipt.sourceFiles.some((f) => f.path.startsWith(prefix)), "audit must include this native adapter's source");
-  for (const file of receipt.sourceFiles) {
-    assert.ok(/^(bench|crates)\/[^\\:]+$/.test(file.path) && file.path.split("/").every((part) => part && part !== "." && part !== ".."), "audit source path must stay in bench/crates");
-    assert.equal(sha256(files[file.path]), file.sha256, "audited source snapshot hash differs");
-  }
-  return true;
+  return { ...metrics, ...stats.app, cpuUsec, perCpuSecond: metrics.requests / (cpuUsec / 1e6), upstream };
 }

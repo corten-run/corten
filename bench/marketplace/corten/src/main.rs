@@ -1,6 +1,8 @@
 mod alerts;
 mod model;
 mod source;
+#[path = "../../../json-api/corten-source-http.rs"]
+mod source_http;
 mod text;
 mod trace;
 mod views;
@@ -155,7 +157,7 @@ async fn read_alerts(State(alerts): State<alerts::Store>, session: alerts::Sessi
     Ok(Json(alerts.read(&session)))
 }
 async fn json(State(source): State<Source>, Params(at): Params<api::Record<'_>>, trace: TraceParent) -> JsonResult<Arc<Record>> {
-    Ok(Json(source.record(&at.id, trace.0.as_deref()).await?.ok_or_else(corten::Error::not_found)?))
+    Ok(Json(source.native_record(&at.id, trace.0.as_deref()).await?.ok_or_else(corten::Error::not_found)?))
 }
 fn app(source: Source, hardening_edge: bool) -> App {
     let state = AppState { source, alerts: Default::default(), hardening_edge };
@@ -200,6 +202,21 @@ mod tests {
     }
     fn at(tag: &str) -> routes::Marketplace<'static> {
         routes::Marketplace { locale: Locale::parse(tag).unwrap(), id: "item_1", query: Default::default() }
+    }
+    #[tokio::test]
+    async fn the_site_home_link_loads_its_different_shell_directly() {
+        let app = client();
+        for locale in ["en-US", "fr-FR", "de-DE"] {
+            let item = app.get(&at(locale)).header(header::ACCEPT_LANGUAGE, locale).await;
+            let home = app.get(&routes::Home).header(header::ACCEPT_LANGUAGE, locale).await;
+            assert_eq!(item.status(), StatusCode::OK);
+            assert_eq!(home.status(), StatusCode::OK);
+            assert!(item.text().contains(r#"href="/" data-reload"#));
+            let (Some(item_shell), Some(home_shell)) = (item.headers().get("corten-shell"), home.headers().get("corten-shell")) else {
+                panic!("both pages must send a shell key");
+            };
+            assert_ne!(item_shell, home_shell, "a shared shell can use ordinary client navigation");
+        }
     }
     #[test]
     fn public_origin_setting_is_the_fixed_benchmark_authority() {
@@ -644,18 +661,31 @@ mod tests {
         }
     }
 
-    /// An item's JSON whose upstream connection sat idle past the fixture's keep-alive is answered
-    /// from a new connection with one upstream request, not failed with a 500 (#1893). The control
+    #[tokio::test]
+    async fn native_json_does_not_reuse_upstream_connections() {
+        let upstream = ClosingUpstream::start(include_str!("../tests/marketplace.json"));
+        let app = app(Source::api(&upstream.at).unwrap(), false).test();
+        let item = api::Record { id: "item_1" };
+        for _ in 0..2 {
+            assert_eq!(app.get(&item).await.status(), StatusCode::OK);
+        }
+        let seen = upstream.stop();
+        assert_eq!(connections(&seen, "GET /marketplace/records/item_1 HTTP/1.1"), [0, 1], "{seen:?}");
+        assert_eq!(seen.iter().filter(|(_, _, event)| matches!(event, Seen::Answered(_))).count(), 2, "{seen:?}");
+    }
+
+    /// An item page whose upstream connection sat idle past the fixture's keep-alive is answered
+    /// from a new connection with one upstream request, not failed with a 500. The control
     /// is the same item through the same handler with the pool policy before that change (reqwest's
     /// default of 90 s): it reuses the connection the upstream closed, and the item fails.
     #[tokio::test]
-    async fn json_after_the_upstream_s_keep_alive_does_not_reuse_its_closed_connection() {
+    async fn a_page_after_the_upstream_s_keep_alive_does_not_reuse_its_closed_connection() {
         const ITEM: &str = include_str!("../tests/marketplace.json");
         assert!(source::UPSTREAM_IDLE < FIXTURE_KEEP_ALIVE);
         let (fixed_upstream, old_upstream) = (ClosingUpstream::start(ITEM), ClosingUpstream::start(ITEM));
         let fixed = app(Source::api(&fixed_upstream.at).unwrap(), false).test();
         let old = app(Source::api_pooled(&old_upstream.at, None).unwrap(), false).test();
-        let item = api::Record { id: "item_1" };
+        let item = routes::Marketplace { locale: Locale::parse("en-US").unwrap(), id: "item_1", query: Default::default() };
         assert_eq!(fixed.get(&item).await.status(), StatusCode::OK);
         assert_eq!(old.get(&item).await.status(), StatusCode::OK);
         tokio::time::sleep(FIXTURE_KEEP_ALIVE + std::time::Duration::from_millis(250)).await;

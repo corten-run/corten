@@ -5,7 +5,7 @@
 # is that compile's final link run again with a pad first in .text:
 #   base   the plan's base   bin/base (unpadded), bin/base-p<n> for every n of both pad lists
 #   head   the plan's head   bin/head (unpadded), bin/head-p<n> for every n of the first list
-#          (a gated part only: a pilot reads the base alone)
+#          (second list in balanced-phase mode; a pilot reads the base alone)
 # For each side the plan's paths of that commit are put at <work dir>/work (git archive), its
 # Cargo.lock beside a copy of the probe (<work dir>/probe), and the plan's build command run there
 # with a copy of wrap/ first on PATH, so the `cc` rustc runs records the probe's final link
@@ -42,6 +42,7 @@
 # build-<side>.log and build-<side>.env under the work directory, and ends with BUILD-DONE.
 set -eu
 [ $# -eq 1 ] && [ -f "$1/plan/resolved.sh" ] || { echo "usage: build.sh <work dir>   (after plan.mjs wrote <work dir>/plan/)" >&2; exit 2; }
+unset PADS_HEAD
 . "$1/plan/resolved.sh"
 B=$WORK/bin; M=$WORK/maps
 fail() { echo "build: $*" >&2; exit 1; }
@@ -143,7 +144,7 @@ done
 [ "$SECOND" = 0 ] || { echo "a second pad in every placement of every side (the fifth point)"; : >"$B/second-pads.txt"; }
 started=$(date +%s)
 for n in $PADS_P $PADS_Q; do place base "$n"; done
-case " $SIDES " in *" head "*) for n in $PADS_P; do place head "$n"; done ;; esac
+case " $SIDES " in *" head "*) for n in ${PADS_HEAD:-$PADS_P}; do place head "$n"; done ;; esac
 for s in $SIDES; do
     dups=$(awk -v s="$s" '$1 == s || index($1, s "-p") == 1 { print $2 }' "$B/sha256.txt" | sort | uniq -d)
     [ -z "$dups" ] || fail "$s: binaries of one build with the same sha256: $dups"

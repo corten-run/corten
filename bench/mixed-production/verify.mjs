@@ -13,15 +13,16 @@ import { cpuSettings } from "../catalog/contract.mjs";
 import { memoryMiB, summarizeSamples } from "../catalog/stats.mjs";
 import { spread } from "../fullstack/passes.mjs";
 import { boundedFeatureProfile, boundedQualificationSettings, featureProfile, qualification, sourceFeatures, validateProbes } from "../marketplace/feature-contract.mjs";
-import { checkCell, combine, emptyCapture, expectedOutcome, oracle, sha256, upstreamEvidence } from "./capture.mjs";
+import { answeredFunctionalRequest, checkCell, combine, emptyCapture, expectedOutcome, functionalFindings, oracle, sha256, timingExclusion, unsent, upstreamEvidence } from "./capture.mjs";
 import { calibrationPolicy, deriveWindow, observedCpuCeiling } from "./metrics.mjs";
 import { resourceCoveragePolicy, mergeResourceSamples } from "./resources.mjs";
 import { reconcileLedger, upstreamManifest, upstreamPhase } from "./upstream-ledger.mjs";
-import { buildInputPaths, sourceAuditIdentity, verifySourceAudit, nativeDeployment, validateDeploymentOption, verifyImageDeployment } from "./source-audit.mjs";
+import { buildInputPaths, nativeDeployment, validateDeploymentOption, verifyImageDeployment } from "./source-audit.mjs";
 import { replayResponseEvidence } from "./response-evidence.mjs";
 import { replayExecutionInputs } from "./execution-inputs.mjs";
 import { producerEvidenceFiles, qualificationProbeKeys, qualificationScope, replayQualificationEvidence } from "./qualification-evidence.mjs";
-import { replayCpuBoundary } from "./producer-evidence.mjs";
+import { nativeEvidenceStorage, packedTimingPath, readTimingFile, replayCpuBoundary, timingJsonExpandedMax, timingJsonMax,
+  unpackTimingJson } from "./producer-evidence.mjs";
 import { replayStatsClient } from "./stats.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -29,8 +30,7 @@ const sources = ["fixture", "api"], roles = ["app", "upstream", "load"];
 const gaps = new Set(["native-form-unavailable", "independent-alert-readback-unavailable", "native-body-extraction-failed",
   "capture-failed-after-primary-start", "preparation-or-injector-failed", "native-preparation-failed"]);
 const windowOutcome = (slot) => slot == null ? "not-run" : ["not-run", "failed", "measured", "calibration-or-window-rejected"].includes(slot.outcome) ? slot.outcome : "invalid-outcome";
-export const limits = Object.freeze({ files: 100000, bytes: 1024 ** 3, fileBytes: 256 * 1024 ** 2,
-  jsonBytes: 32 * 1024 ** 2, depth: 64, gitTimeoutMs: 60000 });
+export const limits = Object.freeze({ ...nativeEvidenceStorage, jsonBytes: timingJsonMax, gitTimeoutMs: 60000 });
 const equal = (a, b) => assert.ok(isDeepStrictEqual(a, b), "saved evidence differs");
 const keys = (value, expected) => equal(Object.keys(value).sort(), [...expected].sort());
 // Exact pre-migration mixed-production registry digest, not an alternative active
@@ -154,17 +154,34 @@ function savedFolder(folder) {
     visit(); return files;
   };
   const original = scan();
-  const body = (path) => {
-    safePath(path); const item = original.get(path); assert.ok(item, "artifact missing");
-    const data = readFileSync(join(root, path)); assert.equal(sha256(data), item.sha256, "artifact changed"); return data;
+  const packed = new Map(), storedNames = new Set(Array.from(original.keys(), (path) => path.toLowerCase()));
+  let decodeRemaining = timingJsonExpandedMax;
+  const decode = (stored, remaining) => {
+    const file = original.get(stored), bytes = readTimingFile(join(root, stored), { ...file, nlink: 1 });
+    assert.equal(sha256(bytes), file.sha256, "packed timing evidence changed");
+    return unpackTimingJson(bytes, remaining);
   };
-  const read = (path) => { assert.ok(original.get(path)?.size <= limits.jsonBytes, "JSON missing/oversized"); return json(body(path).toString("utf8")); };
+  for (const path of original.keys()) if (path.toLowerCase().endsWith(".gz") && packedTimingPath(path.slice(0, -3).toLowerCase())) {
+    const logical = path.slice(0, -3);
+    assert.ok(path.endsWith(".gz") && packedTimingPath(logical), "packed timing evidence path is not canonical");
+    assert.ok(!storedNames.has(logical.toLowerCase()), "raw and packed timing evidence overlap");
+    const bytes = decode(path, decodeRemaining);
+    decodeRemaining -= bytes.length;
+    packed.set(logical, { path, size: bytes.length, sha256: sha256(bytes) });
+  }
+  const member = (path) => original.get(path) ?? packed.get(path);
+  const body = (path) => {
+    safePath(path); const item = member(path); assert.ok(item, "artifact missing");
+    const data = item.path ? decode(item.path, item.size) : readFileSync(join(root, path));
+    assert.equal(sha256(data), item.sha256, "artifact changed"); return data;
+  };
+  const read = (path) => { assert.ok(member(path)?.size <= limits.jsonBytes, "JSON missing/oversized"); return json(body(path).toString("utf8")); };
   const artifact = (ref, expected) => {
     equal(ref?.path, expected); assert.match(ref?.sha256 ?? "", /^[a-f0-9]{64}$/);
-    assert.equal(original.get(safePath(expected))?.sha256, ref.sha256, "artifact digest differs"); return read(expected);
+    assert.equal(member(safePath(expected))?.sha256, ref.sha256, "artifact digest differs"); return read(expected);
   };
-  return { read, body, artifact, has: (path) => original.has(safePath(path)),
-    digest: (path) => { assert.ok(original.has(safePath(path)), "artifact missing"); return original.get(path).sha256; },
+  return { read, body, artifact, has: (path) => !!member(safePath(path)),
+    digest: (path) => { const item = member(safePath(path)); assert.ok(item, "artifact missing"); return item.sha256; },
     finish: () => equal(scan(), original), files: original };
 }
 
@@ -249,7 +266,7 @@ function archiveFiles(body, expected) {
   throw new Error("archive terminator missing");
 }
 
-function nativeObservation(value, request, missing = () => {}, readSource) {
+export function nativeObservation(value, request, missing = () => {}, readSource, observeFindings = false) {
   assert.ok(outcomes.includes(value.row.outcome));
   equal(value.row.request, request); equal([value.evidence.requestId, value.evidence.source], [request.id, request.source]);
   assert.ok(Array.isArray(value.evidence.gaps) && value.evidence.gaps.every((v) => gaps.has(v)));
@@ -268,12 +285,22 @@ function nativeObservation(value, request, missing = () => {}, readSource) {
   }
   const primaries = stages.filter((s) => s.stage === "primary");
   assert.ok(primaries.length <= 1);
-  const unsent = ["dropped", "not-run", "unsupported"].includes(value.row.outcome);
-  if (!unsent) {
+  const notSent = ["dropped", "not-run", "unsupported"].includes(value.row.outcome);
+  if (!notSent) {
     assert.equal(primaries.length, 1, "actual primary receipt required");
     const p = primaries[0];
-    equal([p.status, p.contentType, p.contentEncoding, p.error], [value.row.status, value.row.contentType, value.row.contentEncoding, value.row.error]);
-    equal(upstreamEvidence(value.evidence.upstream, request), value.row.upstream);
+    // Redirect validation may refuse after a real POST response, but before
+    // the driver can normalize a row or read back the injector.
+    const refusedRedirect = observeFindings && request.method === "POST" && [302, 303].includes(p.status) && p.error === null
+      && value.evidence.gaps.includes("capture-failed-after-primary-start") && value.evidence.upstream === undefined
+      && value.row.outcome === "network-error" && value.row.status === 0;
+    if (refusedRedirect) {
+      equal(value.row, { ...unsent(request), outcome: "network-error", error: "network-error" });
+      assert.ok(stages.slice(stages.indexOf(p) + 1).every((s) => s.stage === "native-redirect" && [302, 303].includes(s.status)));
+    } else {
+      equal([p.status, p.contentType, p.contentEncoding, p.error], [value.row.status, value.row.contentType, value.row.contentEncoding, value.row.error]);
+      equal(upstreamEvidence(value.evidence.upstream, request), value.row.upstream);
+    }
   } else {
     assert.equal(primaries.length, 0, "attempted operation relabeled unsent");
     equal(value.row.status, 0);
@@ -306,7 +333,7 @@ function nativeObservation(value, request, missing = () => {}, readSource) {
       [request.id, request.category, request.locale, request.variant, request.client, value.row.outcome, value.row.status]);
     assert.ok([op.startedMs, op.finishedMs, op.journeyMs].every((n) => Number.isFinite(n) && n >= 0));
     assert.ok(op.finishedMs >= op.startedMs && Math.abs(op.finishedMs - op.startedMs - op.journeyMs) < 0.01);
-    if (unsent) equal([op.primaryStartedMs, op.primaryMs], [null, null]);
+    if (notSent) equal([op.primaryStartedMs, op.primaryMs], [null, null]);
     else {
       assert.ok(Number.isFinite(op.primaryStartedMs) && Number.isFinite(op.primaryMs) && op.primaryMs >= 0
         && op.primaryStartedMs >= op.startedMs && op.primaryStartedMs <= op.finishedMs);
@@ -325,7 +352,7 @@ function nativeObservation(value, request, missing = () => {}, readSource) {
       assert.ok((elapsed === 0 || span > 0) && elapsed <= span + roundoff, "HTTP work exceeds its monotonic lifetime");
     };
     fits(stages, op.startedMs, op.finishedMs);
-    if (!unsent) {
+    if (!notSent) {
       const primary = stages.indexOf(primaries[0]), before = stages.slice(0, primary), after = stages.slice(primary);
       assert.ok(before.every((s) => ["form-discovery", "state-before"].includes(s.stage))
         && after.slice(1).every((s) => ["native-redirect", "state-after", "state-readback"].includes(s.stage)), "HTTP step crosses primary boundary");
@@ -517,6 +544,8 @@ function windowReplay(fs, ref, summary, plan, records, cpus, app, source, stage,
   const settings = fs.read(`${dir}/settings.json`);
   equal([settings.plan, settings.records, settings.app, settings.source, settings.settings, settings.seconds, settings.warmup, settings.tailSeconds, settings.maxCycles, settings.folder],
     [plan, records, app, source, summary.options, window.seconds, summary.options.warmup, summary.options.tailSeconds, summary.options.maxCycles, `/out/${dir}`]);
+  const observeFindings = Object.hasOwn(summary, "timingExcluded");
+  equal(settings.observeFindings, observeFindings ? true : undefined);
   equal(settings.startupObservation, raw.startupObservation);
   equal(settings.base, "http://127.0.0.1:8080");
   equal(settings.upstream, `http://${summary.runId}-${stage}-${pass}-${app}-${source}-up:8080`);
@@ -547,13 +576,13 @@ function windowReplay(fs, ref, summary, plan, records, cpus, app, source, stage,
     return Array.from({ length: count }, (_, index) => {
       const sub = `${dir}/${phase}_${index}`, saved = fs.artifact(refs[index], `${sub}/capture.json`), rebuilt = emptyCapture(plan, app);
       const observations = selected.map((request) => {
-        const path = `${sub}/${request.id}.json`, value = nativeObservation(fs.read(path), request, (code) => missing(code, path), fs.artifact);
+        const path = `${sub}/${request.id}.json`, value = nativeObservation(fs.read(path), request, (code) => missing(code, path), fs.artifact, observeFindings);
         assert.equal(value.incomplete, false); rebuilt.results[request.index] = value.row;
         if (phase === "cycle") expectedArtifacts.push({ path, sha256: sha256(fs.body(path)) }); return value;
       });
       equal(saved.capture, rebuilt);
       equal(saved.oracle, oracle(plan, rebuilt, records));
-      assert.ok(saved.oracle.valid && saved.passed && observations.every((o) => o.evidence.gaps.length === 0));
+      if (!observeFindings) assert.ok(saved.oracle.valid && saved.passed && observations.every((o) => o.evidence.gaps.length === 0));
       return { ...saved, observations };
     });
   };
@@ -580,7 +609,8 @@ function windowReplay(fs, ref, summary, plan, records, cpus, app, source, stage,
     [...warmups.map((c, i) => upstreamPhase("warmup", i, c.capture, source)), ...captures.map((c, i) => upstreamPhase("cycle", i, c.capture, source))]);
   equal(raw.upstreamReconciliation, reconcileLedger(raw.finalUpstreamLedger, manifest));
   const workerLedger = fs.read(`${dir}/upstream-ledger.json`);
-  equal(window.upstreamReconciliation, reconcileLedger(workerLedger, manifest)); assert.ok(window.upstreamReconciliation.valid);
+  equal(window.upstreamReconciliation, reconcileLedger(workerLedger, manifest));
+  if (!observeFindings) assert.ok(window.upstreamReconciliation.valid);
   const boundaries = fs.read(`${dir}/resource-boundaries.json`); equal(boundaries, raw.resourceBoundaries);
   const stream = fs.read(`${dir}/stats.log.json`), names = Object.keys(stream.samples); assert.equal(names.length, 3);
   if (summary.executionInputs) replayStatsClient(fs.read(`${dir}/stats.log.process.json`), names, fs.digest(`${dir}/stats.log`), window);
@@ -603,7 +633,7 @@ function windowReplay(fs, ref, summary, plan, records, cpus, app, source, stage,
     sampled[role] = mergeResourceSamples(parsed[0], stream.samples[name], parsed[1]);
   }
   assert.ok(rows.every((r) => names.includes(r.Name))); equal(stream.summary, stats); equal(raw.samples, sampled);
-  const metrics = deriveWindow({ ...raw, captures, warmups, plan, records,
+  const metrics = deriveWindow({ ...raw, captures, warmups, plan, records, observeFindings,
     quotas: Object.fromEntries(Object.entries(cpus).map(([role, cpu]) => [role === "api" ? "upstream" : role, observedCpuCeiling(cpu)])) });
   return { metrics, stats };
 }
@@ -615,8 +645,9 @@ export async function validateSaved({ folder, round, commit } = {}) {
     proof: { schema: "mixed-native-saved-proof/v1", resources: "blocked", sources: "blocked", sourceFiles: [], cleanupComplete: false, blockers: [] } };
   const issue = (kind, code, at) => result.issues.push({ kind, code, at });
   const attempt = (at, fn) => { try { return fn(); } catch { issue("failed", "invalid-or-missing-evidence", at); return undefined; } };
+  const buildSources = new Map();
   let fs, executionProof, inputFiles, bindParticipant, workerCompleted, nativeSourceProof = true, measureRequested = false, functionalGateRejected = false, completeComparison = false, functionalHealthPassed = true;
-  let checkpoint = "arguments";
+  let checkpoint = "arguments", partialTiming = false, measuredAttemptComplete = false;
   try {
     assert.ok(typeof round === "string" && round.length <= 32 && /^w[1-9]\d*$/.test(round));
     assert.ok(typeof commit === "string" && /^[a-f0-9]{40}$/.test(commit));
@@ -630,8 +661,10 @@ export async function validateSaved({ folder, round, commit } = {}) {
     equal(summary.retainedFamilies, retainedFamilies);
     const options = summary.options;
     measureRequested = options.measure;
+    partialTiming = Object.hasOwn(summary, "timingExcluded");
+
     checkpoint = "configuration";
-    keys(options, ["round", "apps", "images", "readbacks", "nativeAudits", "build", "buildRef", "seed", "clients", "repetitions", "measure", "profile", "passes", "duration", "warmup", "calibration", "tailSeconds", "maxCycles", "requestTimeoutMs", "completeDelayMs", "slowDelayMs", "cancelAfterMs", "cleanupMs", "startupTimeoutMs",
+    keys(options, ["round", "apps", "images", "readbacks", "build", "buildRef", "seed", "clients", "repetitions", "measure", "profile", "passes", "duration", "warmup", "calibration", "tailSeconds", "maxCycles", "requestTimeoutMs", "completeDelayMs", "slowDelayMs", "cancelAfterMs", "cleanupMs", "startupTimeoutMs",
       ...["djangoDeployment", "springDeployment"].filter((key) => Object.hasOwn(options, key))]);
     equal(options.round, round); assert.ok(["matched", "defaults"].includes(options.profile));
     assert.ok(typeof options.build === "boolean" && typeof options.measure === "boolean");
@@ -642,6 +675,7 @@ export async function validateSaved({ folder, round, commit } = {}) {
     assert.ok(Number.isSafeInteger(options.clients) && options.clients >= 1 && options.clients <= 32);
     assert.ok(Number.isSafeInteger(options.repetitions) && options.repetitions >= 1 && options.repetitions <= 10);
     assert.ok(Array.isArray(options.apps) && new Set(options.apps).size === options.apps.length && options.apps.every((a) => inventory.includes(a)));
+    if (partialTiming) assert.equal(options.measure, true);
     validateDeploymentOption(options);
     for (const [key, max] of [["passes", 5], ["duration", 300], ["warmup", 120], ["calibration", 120], ["maxCycles", 128], ["tailSeconds", 120]])
       assert.ok(Number.isSafeInteger(options[key]) && options[key] >= 1 && options[key] <= max);
@@ -732,16 +766,24 @@ export async function validateSaved({ folder, round, commit } = {}) {
     if (summary.executionInputs) {
       const lock = JSON.parse(tracked["package-lock.json"]);
       equal(summary.tools.playwright, lock.packages["node_modules/@playwright/test"].version);
-      if (summary.sourceAudits !== undefined) keys(summary.sourceAudits, Object.keys(summary.sourceAudits).filter((app) => inventory.includes(app)));
     }
     checkpoint = "functional";
     let functionalProof = true;
+    const answeredApps = new Set();
     const missingProof = (code, at) => { functionalProof = false; issue("blocked", code, at); };
     if (options.images || options.readbacks) issue("blocked", "external-configuration-map-not-retained", "configuration");
     for (const app of inventory) {
-      const entry = summary.apps[app], output = result.apps[app] = { cells: [], oracle: null, sourceAudit: null, execution: {} };
+      const entry = summary.apps[app], output = result.apps[app] = { cells: [], oracle: null, execution: {} };
       equal(entry.selected, options.apps.includes(app));
-      attempt(`${app}/source`, () => {
+      if (partialTiming && !entry.selected) {
+        equal(entry.sources, {}); equal(entry.image, undefined);
+        output.cells = sources.flatMap((source) => plan.requests.filter((r) => r.source === source).map((r) =>
+          ({ requestId: r.id, source, outcome: "not-run", status: 0, passed: false, reasons: ["development-subset-not-selected"] })));
+        continue;
+      }
+      if (partialTiming && !entry.image && !Object.values(entry.sources).some((source) => source.complete || source.container))
+        issue("blocked", "native-image-unavailable", app);
+      else attempt(`${app}/source`, () => {
         const prefix = buildInputPaths(app)[0], paths = Object.keys(tracked).filter((p) => prefix === "." || p.startsWith(prefix + "/")).sort();
         const sourceFiles = paths.map((path) => ({ path, sha256: sha256(tracked[path]) }));
         equal(entry.buildInputs, sourceFiles);
@@ -758,20 +800,8 @@ export async function validateSaved({ folder, round, commit } = {}) {
             equal(fs.digest(`build-source/${path}`), sha256(tracked[path]));
             equal(fs.digest(`${app}-build-context/${app === "corten" ? path : path.slice(prefix.length + 1)}`), sha256(tracked[path]));
           }
+          buildSources.set(app, sourceFiles);
         }
-        const audit = summary.sourceAudits?.[app] ?? summary.timing?.sourceAudits?.[app];
-        if (summary.sourceAudits?.[app] !== undefined) {
-          if (audit?.artifact) { keys(audit, ["eligible", "artifact", "failure"]); equal([audit.eligible, audit.failure], [true, null]); }
-          else { keys(audit, ["eligible", "failure"]); equal([audit.eligible, audit.failure], [false, "missing-or-invalid-independent-native-source-audit"]); }
-        }
-        if (audit?.artifact) {
-          const saved = fs.artifact(audit.artifact, summary.sourceAudits ? `source-audits/${app}.json` : `measurement/${app}-source-audit.json`);
-          const verified = verifySourceAudit(saved.receipt, sourceAuditIdentity(summary, app), { files: Object.fromEntries(paths.map((p) => [p, tracked[p]])), sourceFiles }, image);
-          equal(saved, { ...verified, receipt: saved.receipt }); output.sourceAudit = verified;
-          equal(audit.eligible, true);
-          if (summary.sourceAudits && summary.timing?.sourceAudits?.[app]?.artifact)
-            equal(fs.artifact(summary.timing.sourceAudits[app].artifact, `measurement/${app}-source-audit.json`), saved);
-        } else if (summary.timing || summary.executionInputs) issue("blocked", "independent-native-source-audit-missing", app);
       });
       const parts = [], checks = new Map();
       keys(entry.sources, Object.keys(entry.sources).filter((s) => sources.includes(s)));
@@ -814,6 +844,7 @@ export async function validateSaved({ folder, round, commit } = {}) {
           output.cells.push(cell);
           if (!fs.has(path)) { cell.reasons.push("raw-request-artifact-missing"); issue("blocked", "raw-request-artifact-missing", path); continue; }
           const raw = attempt(path, () => fs.read(path));
+          if (partialTiming && answeredFunctionalRequest(raw, request)) answeredApps.add(app);
           if (raw?.evidence?.responseSchema !== "mixed-native-response-source/v1") nativeSourceProof = false;
           if (["not-run", "dropped"].includes(raw?.row?.outcome) || !raw?.evidence?.stages?.length
             || raw?.evidence?.gaps?.some((gap) => ["preparation-or-injector-failed", "capture-failed-after-primary-start"].includes(gap))) nativeSourceProof = false;
@@ -822,7 +853,7 @@ export async function validateSaved({ folder, round, commit } = {}) {
           const proofReasons = [];
           const observed = raw && attempt(path, () => nativeObservation(raw, request, (code) => {
             proofReasons.push(code); missingProof(code, path);
-          }, fs.artifact));
+          }, fs.artifact, partialTiming));
           if (observed) { capture.results[request.index] = observed.row; Object.assign(cell, { outcome: observed.row.outcome, status: observed.row.status, reasons: [...observed.evidence.gaps] }); }
           else cell.reasons.push("raw-request-evidence-invalid");
           cell.reasons.push(...proofReasons);
@@ -834,7 +865,12 @@ export async function validateSaved({ folder, round, commit } = {}) {
         const allPassed = sourceOracle.valid && selected.every((r) => capture.results[r.index].outcome === expectedOutcome(r));
         // The full source oracle already checked every successful row and its state
         // transitions. Isolated checks are needed only to explain a failing source.
-        for (const request of selected) checks.set(request.id, allPassed ? { passed: true, error: null } : checkCell(plan, capture, records, request));
+        for (const request of selected) checks.set(request.id, allPassed ? { passed: true, error: null }
+          : checkCell(plan, capture, records, request, Object.hasOwn(summary, "functionalFindings")));
+        if (partialTiming && !entry.sources[source]?.complete) {
+          missingProof("functional-source-capture-incomplete", `${app}/${source}`);
+          continue;
+        }
         attempt(`${app}/${source}/capture`, () => {
           const saved = fs.read(`${app}/${source}/capture.json`); equal(saved.capture, capture);
           equal(entry.sources[source].capture, `${app}/${source}/capture.json`); equal(entry.sources[source].complete, true);
@@ -856,22 +892,44 @@ export async function validateSaved({ folder, round, commit } = {}) {
       for (const cell of output.cells) {
         const check = checks.get(cell.requestId);
         cell.passed = check.passed && cell.reasons.length === 0;
+        if (partialTiming && check.error) cell.reasons.unshift(check.error);
         if (!cell.passed && !cell.reasons.length) cell.reasons.push(check.error ?? "native-outcome-not-successful");
       }
       attempt(`${app}/combined`, () => { equal(fs.read(`${app}-capture.json`), capture); equal(entry.oracle, checked);
-        const expectedCells = plan.requests.map((request) => {
+        const checkedRequests = plan.requests.filter((request) => !partialTiming || entry.sources[request.source]?.complete);
+        const expectedCells = checkedRequests.map((request) => {
           const value = fs.read(`${app}/${request.source}/${request.id}.json`), check = checks.get(request.id);
           return { requestId: request.id, category: request.category, source: request.source, locale: request.locale, variant: request.variant,
             outcome: value.row.outcome, status: value.row.status, passed: check.passed, error: check.error, gaps: value.evidence.gaps };
-        }); equal(entry.cells, expectedCells);
+        });
+        equal(partialTiming ? entry.cells.filter((c) => entry.sources[c.source]?.complete) : entry.cells, expectedCells);
       });
     }
     result.complete = inventory.every((app) => sources.every((s) => summary.apps[app].sources[s]?.complete === true))
       && Object.values(result.apps).every((a) => a.cells.every((c) => !c.reasons.includes("raw-request-artifact-missing")));
+    const exclusions = partialTiming ? Object.fromEntries(options.apps.map((app) => [app,
+      timingExclusion(summary.apps[app], answeredApps.has(app))]).filter(([, reason]) => reason)) : {};
+    if (partialTiming) {
+      equal(summary.timingExcluded, exclusions);
+      result.timingExcluded = exclusions;
+      result.functionalFindings = Object.fromEntries(options.apps.map((app) => [app, functionalFindings(plan, result.apps[app].cells)])
+        .filter(([, cells]) => cells.length));
+      // Fully retained producer summaries can be checked verbatim. Missing raw
+      // captures stay blocked and the report uses only independently derived reasons.
+      if (result.complete) equal(summary.functionalFindings, Object.fromEntries(options.apps
+        .map((app) => [app, functionalFindings(plan, summary.apps[app].cells)]).filter(([, cells]) => cells.length)));
+      for (const app of inventory.filter((app) => !options.apps.includes(app) || Object.hasOwn(exclusions, app))) {
+        assert.ok(![...fs.files.keys()].some((path) => path.startsWith(`measurement/${app}/`)), "unadmitted adapter has timing artifacts");
+        assert.ok(!executionProof?.participants.some((p) => p.app === app && p.stage !== "functional"), "unadmitted adapter has timing participants");
+      }
+    }
+    const timingApps = inventory.filter((app) => !partialTiming || options.apps.includes(app) && !Object.hasOwn(exclusions, app));
+    if (partialTiming) for (const app of timingApps) for (const source of sources)
+      if (result.apps[app].execution[source]?.healthy === false) issue("blocked", "native-functional-participant-unhealthy", `${app}/${source}`);
     const normalizedFunctionalPassed = functionalHealthPassed && result.complete && options.apps.length === inventory.length
       && Object.values(result.apps).every((a) => a.oracle?.valid && a.oracle.result.functionalPassed);
-    result.functionalPassed = functionalHealthPassed && functionalProof && result.complete && options.apps.length === inventory.length
-      && Object.values(result.apps).every((a) => a.oracle?.valid && a.oracle.result.functionalPassed && a.cells.every((c) => c.passed));
+    result.functionalPassed = normalizedFunctionalPassed && functionalHealthPassed && functionalProof
+      && Object.values(result.apps).every((a) => a.cells.every((c) => c.passed));
     attempt("functional-summary", () => { equal(summary.complete, result.complete); equal(summary.functionalPassed, normalizedFunctionalPassed); });
     functionalGateRejected = result.complete && nativeSourceProof && functionalProof && !normalizedFunctionalPassed;
     if (!result.functionalPassed) issue("blocked", "complete-native-functional-gate-not-passed", "functional");
@@ -890,15 +948,21 @@ export async function validateSaved({ folder, round, commit } = {}) {
       });
       equal([timing.schema, timing.nativeProfile, timing.planSha256], ["mixed-native-measurement/v1", options.profile, plan.sha256]);
       assert.ok(options.measure && options.build && options.clients >= 2);
+      if (partialTiming) assert.ok(timingApps.length, "no qualifying adapter can have a timing report");
       equal(timing.calibrationPolicy, calibrationPolicy); equal(timing.resourceCoveragePolicy, resourceCoveragePolicy);
       const cpus = cpuSettings(Object.fromEntries(["app", "load", "api"].map((r) => [`CATALOG_${r.toUpperCase()}_CPUS`, timing.cpus[r].cpuset ?? undefined])));
-      equal(timing.cpus, cpus); keys(timing.cells, inventory); keys(timing.sourceAudits, inventory);
+      equal(timing.cpus, cpus); keys(timing.cells, inventory);
       for (const app of inventory) {
         keys(timing.cells[app], sources); derived.cells[app] = {};
         for (const source of sources) {
           const saved = timing.cells[app][source], cell = derived.cells[app][source] = { qualification: null, calibration: null, passes: [], aggregate: null,
-            outcomes: { qualification: "invalid-outcome",
+            outcomes: { qualification: !timingApps.includes(app) ? "not-run" : "invalid-outcome",
               calibration: windowOutcome(saved.calibration), passes: saved.passes?.map(windowOutcome) ?? [] } };
+          if (!timingApps.includes(app)) {
+            equal(saved, { qualification: null, calibration: null,
+              passes: Array.from({ length: options.passes }, (_, i) => ({ pass: i + 1, outcome: "not-run", metrics: null })) });
+            continue;
+          }
           const qualificationState = attempt(`${app}/${source}/qualification`, () => {
             const outcome = qualificationOutcome(saved.qualification);
             if (outcome === "not-run" || saved.qualification.artifact === undefined) {
@@ -969,45 +1033,72 @@ export async function validateSaved({ folder, round, commit } = {}) {
           }
         }
       }
-      const cells = Object.values(derived.cells).flatMap(Object.values);
-      derived.qualified = cells.every((c) => c.qualification?.eligible);
-      derived.calibrated = cells.every((c) => c.calibration?.eligible);
-      derived.complete = cells.every((c) => c.passes.every((p) => p?.eligible));
-      completeComparison = derived.complete && options.passes >= 3 && Object.values(cpus).every((c) => c.cpuset !== null);
-      const qualificationRejected = summary.executionInputs && cells.every((c) => c.qualification !== null) && !derived.qualified;
-      const calibrationRejected = summary.executionInputs && derived.qualified && cells.every((c) => c.calibration !== null) && !derived.calibrated;
-      const gated = qualificationRejected ? ["calibration-not-run", "steady-not-run"] : calibrationRejected ? ["steady-not-run"] : [];
-      if (gated.length) {
-        assert.ok(cells.every((c) => (!qualificationRejected || c.calibration === null && c.outcomes.calibration === "not-run")
-          && c.passes.every((p) => p === null) && c.outcomes.passes.every((p) => p === "not-run")), "work executed after a rejecting native gate");
-        result.issues = result.issues.filter((i) => !gated.includes(i.code));
+      const cells = timingApps.flatMap((app) => Object.values(derived.cells[app]));
+      if (partialTiming) {
+        const qualified = (app) => Object.values(derived.cells[app]).every((c) => c.qualification?.eligible);
+        const calibratedApps = timingApps.filter((app) => qualified(app) && Object.values(derived.cells[app]).every((c) => c.calibration?.eligible));
+        const timedApps = timingApps.filter((app) => Object.values(derived.cells[app]).every((c) => c.passes.every((p) => p !== null)));
+        Object.assign(derived, { qualified: timingApps.every(qualified), calibrated: calibratedApps.length === timingApps.length,
+          complete: timedApps.length === timingApps.length, calibratedApps, timedApps });
+        measuredAttemptComplete = derived.complete && cells.every((c) => c.qualification !== null && c.calibration !== null);
+        if (measuredAttemptComplete) {
+          if (!derived.qualified) issue("blocked", "complete-native-qualification-gate-not-passed", "measurement");
+          if (!derived.calibrated) issue("blocked", "complete-native-calibration-gate-not-passed", "measurement");
+          if (cells.some((c) => c.passes.some((p) => !p.eligible))) issue("blocked", "complete-native-steady-gate-not-passed", "measurement");
+        }
+        const timingsEligible = normalizedFunctionalPassed && result.functionalPassed && !summary.failures.length && !summary.cleanupFailures.length
+          && derived.complete && timedApps.length === inventory.length && options.passes >= 3 && Object.values(cpus).every((role) => role.cpuset !== null)
+          && cells.every((c) => c.passes.every((p) => p.eligible));
+        completeComparison = derived.calibrated && timingsEligible;
+        attempt("measurement-summary", () => {
+          if (cells.every((c) => c.qualification !== null)) {
+            equal([timing.qualified, timing.calibrated, timing.calibratedApps, summary.readyForLoad, timing.comparisonEligible],
+              [derived.qualified, derived.calibrated, calibratedApps, calibratedApps.length > 0, completeComparison]);
+          }
+          equal([timing.complete, timing.timedApps, summary.timingBlocked, timing.timingBlocked],
+            [derived.complete, timedApps, timedApps.length === 0, timedApps.length === 0]);
+        });
+      } else {
+        derived.qualified = cells.every((c) => c.qualification?.eligible);
+        derived.calibrated = cells.every((c) => c.calibration?.eligible);
+        derived.complete = cells.every((c) => c.passes.every((p) => p?.eligible));
+        completeComparison = derived.complete && options.passes >= 3 && Object.values(cpus).every((c) => c.cpuset !== null);
+        const qualificationRejected = summary.executionInputs && cells.every((c) => c.qualification !== null) && !derived.qualified;
+        const calibrationRejected = summary.executionInputs && derived.qualified && cells.every((c) => c.calibration !== null) && !derived.calibrated;
+        const gated = qualificationRejected ? ["calibration-not-run", "steady-not-run"] : calibrationRejected ? ["steady-not-run"] : [];
+        if (gated.length) {
+          assert.ok(cells.every((c) => (!qualificationRejected || c.calibration === null && c.outcomes.calibration === "not-run")
+            && c.passes.every((p) => p === null) && c.outcomes.passes.every((p) => p === "not-run")), "work executed after a rejecting native gate");
+          result.issues = result.issues.filter((i) => !gated.includes(i.code));
+        }
+        attempt("measurement-summary", () => {
+          if (cells.every((c) => c.qualification !== null)) equal(timing.qualified, derived.qualified);
+          equal(timing.calibrated, derived.calibrated); equal(timing.complete, derived.complete); equal(timing.timingBlocked, !derived.complete);
+          equal(summary.readyForLoad, timing.qualified && derived.calibrated); equal(summary.timingBlocked, !derived.complete);
+          equal(timing.comparisonEligible, completeComparison);
+        });
+        if (!derived.qualified) issue("blocked", cells.every((c) => c.qualification !== null) ? "complete-native-qualification-gate-not-passed" : "production-qualification-not-replayable", "measurement");
+        if (calibrationRejected) issue("blocked", "complete-native-calibration-gate-not-passed", "measurement");
+        if (summary.executionInputs && derived.qualified && derived.calibrated && !derived.complete && cells.every((c) => c.passes.every((p) => p !== null)))
+          issue("blocked", "complete-native-steady-gate-not-passed", "measurement");
       }
-      if (derived.complete) for (const app of inventory) for (const source of sources) {
-        const cell = derived.cells[app][source]; cell.aggregate = {
+      for (const app of inventory) for (const source of sources) {
+        const cell = derived.cells[app][source];
+        if (partialTiming ? derived.timedApps.includes(app) : derived.complete) cell.aggregate = {
           achievedOperationsPerSecond: spread(cell.passes.map((m) => m.achievedPrimaryOperationsPerSecond)),
           primaryHttpP99Ms: spread(cell.passes.map((m) => m.primaryHttpLatency.p99Ms)),
           cpuUsecPerOperation: spread(cell.passes.map((m) => m.resources.app.cpuUsecPerPrimaryOperation)),
           peakMemoryMiB: spread(cell.passes.map((m) => m.resources.app.memMaxMiB)),
-        }; attempt(`${app}/${source}/aggregate`, () => equal(timing.cells[app][source].aggregate, cell.aggregate));
+        };
+        attempt(`${app}/${source}/aggregate`, () => equal(timing.cells[app][source].aggregate, cell.aggregate ?? undefined));
       }
-      else for (const app of inventory) for (const source of sources)
-        attempt(`${app}/${source}/partial-aggregate`, () => equal(timing.cells[app][source].aggregate, undefined));
-      attempt("measurement-summary", () => {
-        if (cells.every((c) => c.qualification !== null)) equal(timing.qualified, derived.qualified);
-        equal(timing.calibrated, derived.calibrated); equal(timing.complete, derived.complete); equal(timing.timingBlocked, !derived.complete);
-        equal(summary.readyForLoad, timing.qualified && derived.calibrated); equal(summary.timingBlocked, !derived.complete);
-        equal(timing.comparisonEligible, derived.complete && options.passes >= 3 && Object.values(cpus).every((c) => c.cpuset !== null));
-      });
       // The collector does not retain the cgroup reader's raw ID-keyed response or
       // RestartCount. Scalars and selected inspect fields cannot prove those facts.
       if (!summary.executionInputs) issue("blocked", "v1-original-cgroup-and-restart-receipts-not-retained", "measurement");
-      if (!derived.qualified) issue("blocked", cells.every((c) => c.qualification !== null) ? "complete-native-qualification-gate-not-passed" : "production-qualification-not-replayable", "measurement");
-      if (calibrationRejected) issue("blocked", "complete-native-calibration-gate-not-passed", "measurement");
-      if (summary.executionInputs && derived.qualified && derived.calibrated && !derived.complete && cells.every((c) => c.passes.every((p) => p !== null)))
-        issue("blocked", "complete-native-steady-gate-not-passed", "measurement");
+
     } else {
       attempt("unmeasured-summary", () => equal([summary.readyForLoad, summary.timingBlocked], [false, true]));
-      if (!(functionalGateRejected && options.measure)) issue("blocked", options.measure ? "measurement-not-run" : "functional-only-no-performance-claim", "measurement");
+      if (!(functionalGateRejected && options.measure && (!partialTiming || !timingApps.length))) issue("blocked", options.measure ? "measurement-not-run" : "functional-only-no-performance-claim", "measurement");
     }
     assert.ok(Array.isArray(summary.failures) && Array.isArray(summary.cleanupFailures));
     if (summary.failures.length || summary.cleanupFailures.length) issue("blocked", "runner-or-cleanup-failures-retained", "summary");
@@ -1018,10 +1109,9 @@ export async function validateSaved({ folder, round, commit } = {}) {
     result.proof.cleanupComplete = executionProof.cleanupComplete;
     result.proof.resources = result.issues.some((i) => ["functional-process-limits-not-retained", "measurement-process-limits-not-retained"].includes(i.code)) ? "blocked" : executionProof.resources;
   }
-  if (inputFiles && executionProof && result.verdict !== "failed" && Object.values(result.apps).length === selectedApps("mixed-production").length
-    && Object.values(result.apps).every((app) => app.sourceAudit !== null)) {
+  if (inputFiles && executionProof && result.verdict !== "failed" && buildSources.size === selectedApps("mixed-production").length) {
     result.proof.sources = "verified";
-    result.proof.sourceFiles = [...inputFiles, ...Object.values(result.apps).flatMap((app) => app.sourceAudit.sourceFiles)]
+    result.proof.sourceFiles = [...inputFiles, ...[...buildSources.values()].flat()]
       .filter((file, index, all) => all.findIndex((other) => other.path === file.path) === index).sort((a, b) => a.path.localeCompare(b.path, "en"));
   }
   result.proof.blockers = [...new Set(result.issues.map((i) => i.code))];
@@ -1029,10 +1119,21 @@ export async function validateSaved({ folder, round, commit } = {}) {
   const targetGateCodes = ["complete-native-functional-gate-not-passed", "complete-native-qualification-gate-not-passed", "complete-native-calibration-gate-not-passed", "complete-native-steady-gate-not-passed"];
   const proofIssues = result.issues.filter((i) => !targetGateCodes.includes(i.code));
   if (sourceClosed && proofIssues.length === 0 && measureRequested) {
-    if (functionalGateRejected && result.measurement === null) {
+    if (functionalGateRejected && result.measurement === null && (!partialTiming || Object.keys(result.timingExcluded).length === Object.values(result.apps).length)) {
       result.attemptComplete = true;
       result.dispositions = { functional: "recorded-failed", qualification: "gated-not-run", calibration: "gated-not-run", steady: "gated-not-run", gate: "native-functional" };
-    } else if (result.functionalPassed && result.measurement) {
+    } else if (partialTiming && measuredAttemptComplete) {
+      const { qualified, calibrated, cells, timedApps } = result.measurement;
+      const complete = timedApps.every((app) => Object.values(cells[app]).every((c) => c.passes.every((p) => p.eligible)));
+      result.attemptComplete = true;
+      result.dispositions = {
+        functional: result.functionalPassed ? "passed" : "recorded-failed",
+        qualification: qualified ? "passed" : "recorded-failed",
+        calibration: calibrated ? "passed" : "recorded-failed",
+        steady: complete ? "passed" : "recorded-failed",
+        gate: !qualified ? "native-qualification" : !calibrated ? "native-calibration" : !complete ? "native-steady" : null,
+      };
+    } else if (!partialTiming && result.functionalPassed && result.measurement) {
       const cells = Object.values(result.measurement.cells).flatMap(Object.values);
       if (cells.every((c) => c.qualification !== null) && !result.measurement.qualified
         && cells.every((c) => c.calibration === null && c.outcomes.calibration === "not-run" && c.passes.every((p) => p === null) && c.outcomes.passes.every((p) => p === "not-run"))) {

@@ -6,9 +6,9 @@ import { statsInfrastructure } from "../catalog/stats.mjs";
 import { locales } from "./contract.mjs";
 import { groupApps } from "./groups.mjs";
 const labels = {
-  nextjs: "Next.js 16.4 (Pages Router, React SSR)",
-  phoenix: "Phoenix 1.8 (Elixir, controller + HEEx)",
-  laravel: "Laravel 13 (PHP, Octane on FrankenPHP, Blade)",
+  nextjs: "Next.js (Pages Router, React SSR)",
+  phoenix: "Phoenix (Elixir, controller + HEEx)",
+  laravel: "Laravel (PHP, Octane on FrankenPHP, Blade)",
 };
 // The longest run.mjs gives one app's image build.
 export const imageBuildTimeoutMs = 60 * 60 * 1000;
@@ -30,16 +30,33 @@ export const resultSchema = "marketplace-results/v6";
 export const v3Schema = "marketplace-results/v3";
 export const v4Schema = "marketplace-results/v4";
 export const v5Schema = "marketplace-results/v5";
-export const readableSchemas = [v3Schema, v4Schema, v5Schema, resultSchema];
+export const browserRowsSchema = "marketplace-results/v7";
+// A measured producer with this literal must retain a post-load runtime receipt.
+export const recordRuntimeObservations = true;
+export const readableSchemas = [v3Schema, v4Schema, v5Schema, resultSchema, browserRowsSchema];
 const profiles = (pageLocales) => sources.flatMap((source) => [
   ...pageLocales.map((locale) => ({ key: `${source}-${locale}-page`, source, locale, target: "page" })),
   { key: `${source}-neutral-json`, source, locale: null, target: "json" },
 ]);
 export const timedProfiles = profiles(["rotating"]);
+const browserProfiles = [...timedProfiles, ...timedProfiles.map((p) => ({ ...p, key: p.key + "-browser", encoding: "browser" }))];
 const legacyProfiles = profiles(locales);
 export function timedProfilesFor(schema) {
   assert.ok(readableSchemas.includes(schema), "unknown marketplace result schema");
+  if (schema === browserRowsSchema) return browserProfiles;
   return schema === resultSchema ? timedProfiles : legacyProfiles;
+}
+export const profileEncoding = (profile) => profile.encoding ?? "identity";
+export function rawPassName(schema, profile, pass) {
+  const legacy = `p${pass}-${profile.locale ?? "neutral"}-${profile.target}`;
+  return schema === browserRowsSchema ? `${legacy}-${profileEncoding(profile)}` : legacy;
+}
+export function validateBrowserRowsOptions(options, v7) {
+  assert.ok(v7 ? options.browserRows === true && Object.hasOwn(options, "browserRows") : !Object.hasOwn(options, "browserRows"),
+    "browser rows require the true-only v7 marker");
+  if (v7) assert.ok(options.group === "localized-marketplace" && !Object.hasOwn(options, "part") && options.checkOnly === false,
+    "browser rows require the whole localized-marketplace group and load enabled");
+  if (v7) assert.equal(options.passes, 3, "browser rows require three passes");
 }
 export function roundIdentity(round) {
   assert.match(round ?? "", /^[rw][1-9]\d*$/, "round must be rN (N >= 17), or wN for development");
@@ -92,6 +109,13 @@ export const partName = (round, part) => (part ? `${round}-d${part.index}` : rou
 export function parseArgs(args, inventory) {
   const identity = roundIdentity(args[0]);
   const rest = args.slice(1), at = rest.indexOf("--group");
+  const browserRows = rest.includes("--browser-rows");
+  if (browserRows) {
+    assert.equal(rest.filter((flag) => flag === "--browser-rows").length, 1, "duplicate option --browser-rows");
+    // Leave adjacent argument validation to the ordinary parser; the flag takes no value.
+    assert.ok(!["--group", "--part", "--apps", "--passes", "--duration", "--warmup", "--rate", "--startup-timeout"].includes(rest[rest.indexOf("--browser-rows") - 1]),
+      "--browser-rows is a standalone flag, not an option value");
+  }
   let group;
   if (at !== -1) {
     group = rest[at + 1]; groupApps(group);
@@ -107,6 +131,7 @@ export function parseArgs(args, inventory) {
     assert.ok(!rest.includes("--part"), "duplicate option --part");
     assert.ok(group !== undefined, "--part splits a named group; pass --group");
   }
+  if (browserRows) rest.splice(rest.indexOf("--browser-rows"), 1);
   const options = catalogArgs([args[0].replace(/^[rw]/, "c"), ...rest], inventory);
   if (group !== undefined) {
     options.group = group; options.apps = part ? splitApps(group, part.of)[part.index - 1] : groupApps(group);
@@ -117,7 +142,9 @@ export function parseArgs(args, inventory) {
     assert.equal(options.passes, 3, "official rounds require three passes");
     assert.equal(options.checkOnly, false, "use wN for check-only development");
   }
-  return { ...options, round: args[0], ...(part ? { part } : {}) };
+  const parsed = { ...options, round: args[0], ...(part ? { part } : {}), ...(browserRows ? { browserRows: true } : {}) };
+  validateBrowserRowsOptions(parsed, browserRows);
+  return parsed;
 }
 // A phase as measured, with what the app could not serve under its profile (#1128): requests
 // that failed (any answer but a 200) or timed out, and fixed-rate iterations k6 could not start,

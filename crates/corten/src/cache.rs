@@ -390,7 +390,7 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
     // An answer marked as no handler's own ([`Unshared`]): never shared, whatever it says and
     // whatever status it goes out with. The usual answer has no extensions, so this is a null check.
     if res.extensions().get::<Unshared>().is_some() {
-        settle_unshared(res, drew_key);
+        settle_unshared(res, drew_key, seen.caller);
         return;
     }
     // An answer that drew a submit key ([`Unrepeatable`]) is the browser's alone, whatever its
@@ -612,15 +612,19 @@ pub(crate) fn drop_cdn_caching(headers: &mut HeaderMap) {
 }
 
 /// Removes from an answer that drew a form's new submit key what would let it be given again: the
-/// caching headers a CDN reads first ([`drop_cdn_caching`]) and a tag, whoever set it (the app, a
-/// middleware, an upstream it relays). Corten makes no tag for one ([`tag`]); one it was given
-/// names a body whose key a browser may already have sent, and a `304` to it would keep that body.
-/// One pass over the names finds both, as [`drop_cdn_caching`]'s does: the usual answer has none.
+/// caching headers a CDN reads first ([`drop_cdn_caching`]) and its validators, a tag or a date,
+/// whoever set them (the app, a middleware, an upstream it relays). Corten makes no tag for one
+/// ([`tag`]) and answers no `If-Modified-Since` itself; a validator it was given names a body whose
+/// key a browser may already have sent, and a `304` to the browser's `If-None-Match` or
+/// `If-Modified-Since` (one the app answers itself) would keep that body. One pass over the names
+/// finds them all, as [`drop_cdn_caching`]'s does: the usual answer has none.
 pub(crate) fn drop_keyed_reuse(headers: &mut HeaderMap) {
-    let (mut cdn, mut tag) = (false, false);
+    let (mut cdn, mut tag, mut dated) = (false, false, false);
     for name in headers.keys() {
         if *name == header::ETAG {
             tag = true;
+        } else if *name == header::LAST_MODIFIED {
+            dated = true;
         } else if CDN_CACHING.contains(&name.as_str()) {
             cdn = true;
         }
@@ -632,6 +636,9 @@ pub(crate) fn drop_keyed_reuse(headers: &mut HeaderMap) {
     }
     if tag {
         headers.remove(header::ETAG);
+    }
+    if dated {
+        headers.remove(header::LAST_MODIFIED);
     }
 }
 
@@ -734,7 +741,11 @@ impl Marks {
 /// One that drew a submit key ([`Unrepeatable`], an error page with a form) loses a tag it was
 /// given too ([`drop_keyed_reuse`]).
 #[cold]
-fn settle_unshared(res: &mut Response, drew_key: bool) {
+fn settle_unshared(res: &mut Response, drew_key: bool, caller: bool) {
+    // Match `Applied::ready`: even an unshared answer carries a caller read.
+    if caller && res.extensions().get::<Personal>().is_none() {
+        res.extensions_mut().insert(Personal);
+    }
     let kept_out = Typed::is_no_store(res);
     let drew_key = drew_key || res.extensions().get::<Unrepeatable>().is_some();
     let headers = res.headers_mut();
@@ -751,7 +762,7 @@ fn settle_unshared(res: &mut Response, drew_key: bool) {
 /// an [`Unshared`] one: an app that relays it inline settles it the same way.
 pub(crate) fn settle_refused(res: &mut Response) {
     res.extensions_mut().insert(Unshared);
-    settle_unshared(res, false);
+    settle_unshared(res, false, false);
 }
 
 /// The empty answer sent in place of one whose exact-size body failed as it was read after the
@@ -935,10 +946,12 @@ fn weak_tag(body: &[u8], headers: &HeaderMap) -> [u8; 20] {
 /// page's request (`bench/request-cost`, `page-browser`) counted more than with it in line.
 #[inline(always)]
 fn untagged(headers: &HeaderMap) -> bool {
-    headers.contains_key(header::ETAG)
-        || headers.contains_key(header::CONTENT_ENCODING)
-        || headers.contains_key(header::CONTENT_RANGE)
-        || headers.get_all(header::CACHE_CONTROL).iter().any(|line| {
+    // Keep this lookup separate from the many owned-name lookups in switch validation. Sharing
+    // their out-of-line get_all cost the compressed page even when it offered no switch.
+    static CACHE_CONTROL: header::HeaderName = header::CACHE_CONTROL;
+    static UNTAGGED: [header::HeaderName; 3] = [header::ETAG, header::CONTENT_ENCODING, header::CONTENT_RANGE];
+    UNTAGGED.iter().any(|name| headers.contains_key(name))
+        || headers.get_all(&CACHE_CONTROL).iter().any(|line| {
             // The default says neither, and most answers have it: it is compared, not searched.
             // An immutable answer is never asked about again.
             *line != PRIVATE
@@ -1007,28 +1020,46 @@ fn tagged(mut hasher: std::hash::DefaultHasher, headers: &HeaderMap, ready: bool
 /// Whether an `If-None-Match` line names `opaque` (a tag with its quotes, `W/` aside), compared
 /// weakly (RFC 9110 8.8.3.2), or is `*`. A line that does not parse names nothing.
 pub(crate) fn names(line: &[u8], opaque: &[u8]) -> bool {
-    if line.trim_ascii() == b"*" {
-        return true;
-    }
+    line.trim_ascii() == b"*" || names_list::<false>(line, opaque).unwrap_or(false)
+}
+
+/// A list in `If-Match` names this representation only by a strong tag. A malformed list is
+/// distinct from a well-formed one naming another representation: another field line cannot
+/// rescue it. The caller handles `*`, which must be the whole field.
+pub(crate) fn names_strong(line: &[u8], etag: &[u8]) -> Option<bool> {
+    names_list::<true>(line, etag)
+}
+
+fn names_list<const STRONG: bool>(line: &[u8], etag: &[u8]) -> Option<bool> {
     let mut rest = line;
+    let mut matched = false;
     loop {
         rest = rest.trim_ascii_start();
         while let [b',', tail @ ..] = rest {
             rest = tail.trim_ascii_start();
         }
         if rest.is_empty() {
-            return false;
+            return Some(matched);
         }
-        rest = rest.strip_prefix(b"W/").unwrap_or(rest);
-        let [b'"', inner @ ..] = rest else { return false };
-        let Some(end) = inner.iter().position(|&b| b == b'"') else { return false };
+        let weak = rest.starts_with(b"W/");
+        if weak {
+            rest = &rest[2..];
+        }
+        let [b'"', inner @ ..] = rest else { return None };
+        let end = inner.iter().position(|&b| b == b'"')?;
         let (tag, after) = (&rest[..end + 2], inner[end + 1..].trim_ascii_start());
         // A tag ends at a comma or the end of the line.
         if !(after.is_empty() || after[0] == b',') {
-            return false;
+            return None;
         }
-        if tag == opaque {
-            return true;
+        if STRONG && inner[..end].iter().any(|b| *b == b' ' || b.is_ascii_control()) {
+            return None;
+        }
+        if tag == etag {
+            if !STRONG {
+                return Some(true);
+            }
+            matched |= !weak;
         }
         rest = after;
     }

@@ -4,15 +4,14 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
-import { descriptor, identity, k6Image, nodeImage, payloads, phases, runtimeContext, scheduledProducerMarker, scheduledProducerSchema, schema, sha256, timingPlan, verifyImage, verifyImageExecution, verifyNativeReceipt, verifyParticipants, verifyRuntime } from "./contract.mjs";
+import { descriptor, identity, k6Image, nodeImage, payloads, phases, runtimeContext, scheduledProducerMarker, scheduledProducerSchema, schema, sha256, timingPlan, verifyImage, verifyImageExecution, verifyParticipants, verifyRuntime } from "./contract.mjs";
 import { reader } from "./artifacts.mjs";
-import { functionalVerifier, verifyFunctionalFailure, verifyFunctionalLiveness, verifyAggregates, verifyRun } from "./evidence.mjs";
+import { functionalVerifier, readTimedPhase, replayTimedRun, verifyFunctionalFailure, verifyFunctionalLiveness, verifyAggregates, verifyRun } from "./evidence.mjs";
 import { spread } from "../fullstack/passes.mjs";
 import { verifyK6Provenance } from "../load-tool.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { timedSummarySchema, timedCaseProjection } from "./timed-outcomes.mjs";
-import { legacyProducerSchema, producerSourceNames, verifyProducer } from "./production.mjs";
-import { replayTimedRun } from "./evidence.mjs";
+import { deriveProductionPhase, legacyProducerSchema, verifyProducer, verifyProducerSources } from "./production.mjs";
 import { describePlacement, recordedPlacement } from "./placement.mjs";
 
 function gitAtMeasuredCheckout(repo, args, options) {
@@ -38,11 +37,11 @@ export function producerPolicyAtCommit(commit, repo = process.cwd()) {
 
 export function verifyProducerAtCommit(producer, commit, repo = process.cwd()) {
   requireMeasuredCommit(commit);
-  for (const name of producerSourceNames(producer?.schema)) {
+  verifyProducerSources(producer, (name) => {
     const result = gitAtMeasuredCheckout(repo, ["cat-file", "blob", `${commit}^{commit}:bench/json-api/${name}`], { maxBuffer: 1024 ** 2 });
     assert.ok(result.status === 0 && !result.error, `cannot read measured JSON producer file: ${name}`);
-    assert.ok(producer.sources?.[name] === sha256(result.stdout), `JSON producer differs from measured commit: ${name}`);
-  }
+    return sha256(result.stdout);
+  }, "measured");
 }
 
 export function inspectJson(summary, { load, commit } = {}) {
@@ -55,6 +54,36 @@ export function inspectJson(summary, { load, commit } = {}) {
       assert.ok(timed && summary.producer?.schema === required, "JSON producer differs from the measured commit policy");
     if (timed) verifyProducerAtCommit(summary.producer, commit);
   } });
+}
+
+// Diagnose individual recorded phases, not whole-run parity, continuity, or qualification.
+export function recheckSavedPhases(summary, load) {
+  assert.equal(summary.schema, timedSummarySchema, "v2 timed summary required");
+  assert.ok(isDeepStrictEqual(summary.group, descriptor(summary.group?.contractSha256)), "JSON group differs");
+  assert.equal(summary.producer?.schema, producerPolicyAtCommit(summary.commit), "JSON producer differs from measured commit policy");
+  verifyProducerAtCommit(summary.producer, summary.commit);
+  const rows = [];
+  for (const { app, profile, pass } of timingPlan(summary.options, summary.group.contractSha256)) {
+    const run = summary.apps?.[app]?.runs?.[profile.key]?.find((r) => r.pass === pass);
+    let priorTailUnobserved = false;
+    for (const phase of ["warmup", ...phases]) {
+      const saved = phase === "warmup" ? run?.warmup : run?.phases?.[phase];
+      const row = { app, case: profile.key, pass, phase };
+      if (!saved) { rows.push({ ...row, state: "missing" }); continue; }
+      try {
+        const expected = { ...identity(summary, app, profile), pass }, context = runtimeContext(summary, profile);
+        const { raw, stream } = readTimedPhase(saved, phase, load);
+        const oldRefusal = isDeepStrictEqual(raw.captureErrors, ["resource sample order/gap differs"]);
+        const metrics = deriveProductionPhase(oldRefusal ? { ...raw, captureErrors: [] } : raw,
+          expected, phase, summary.options, summary.tools, context, { stream, priorTailUnobserved });
+        priorTailUnobserved ||= metrics.counts.timeout > 0;
+        rows.push({ ...row, state: metrics.observationComplete ? metrics.loadOutcome : "incomplete",
+          requests: metrics.requests, failed: metrics.failed, dropped: metrics.dropped, counts: metrics.counts,
+          successfulRps: metrics.successfulRps, reasons: metrics.incompleteReasons });
+      } catch (error) { rows.push({ ...row, state: "refused", reason: error.message }); }
+    }
+  }
+  return { diagnosticOnly: true, commit: summary.commit, rows };
 }
 
 // Isolated callers supply their trusted source-binding gate instead of probing local Git.
@@ -94,6 +123,8 @@ function inspectReport(summary, { load, commit, verifySource }) {
   if (verifySource) check("producer provenance", verifySource);
   check("configuration", () => {
     if (timed) verifyProducer(summary.producer);
+    if (Object.hasOwn(summary.options, "paceApiWarmup"))
+      assert.ok(timed && summary.options.paceApiWarmup === true, "invalid API warmup pacing");
     assert.deepEqual(summary.timingPlan, timingPlan(summary.options, summary.group.contractSha256), "missing/wrong effective timing plan");
     for (const [key, max] of [["duration", 300], ["warmup", 120], ["rate", 10000], ["startupTimeout", 300]]) {
       assert.ok(Number.isSafeInteger(summary.options[key]) && summary.options[key] >= 1 && summary.options[key] <= max, `invalid ${key}`);
@@ -137,10 +168,10 @@ function inspectReport(summary, { load, commit, verifySource }) {
       assert.deepEqual(Object.keys(entry?.[section] ?? {}).sort(), cases.map((c) => c.key).sort(), "missing/extra payload/source/target evidence");
     });
     for (const profile of cases) {
-      const key = profile.key, row = rows[key] = { functional: false, nativeQualified: false, complete: false, passes: 0, rps: null };
+      const key = profile.key, row = rows[key] = { functional: false, complete: false, passes: 0, rps: null };
       const expected = entry && summary.measurement ? identity(summary, app, profile) : null;
       if (timed) row.projection = timedCaseProjection([], summary.options.passes);
-      let native, derivedRuns = [];
+      const derivedRuns = [];
       const checked = entry?.checks?.[key];
       row.functionalComplete = check(`${app} ${key} functional`, () => {
         assert.deepEqual(checked?.identity, expected, "missing/wrong functional identity");
@@ -156,12 +187,6 @@ function inspectReport(summary, { load, commit, verifySource }) {
           assert.ok(Object.values(raw.liveness).every((s) => Date.parse(s.startedAt) >= Date.parse(summary.startedAt)), "participant started before native run");
         } else { functionalVerifiers[key](checked.functional, raw.events); row.functional = true; }
       });
-      row.nativeQualified = check(`${app} ${key} native audit`, () => {
-        native = load(checked?.native);
-        verifyNativeReceipt(native.receipt, expected, native.files, { timed });
-        assert.equal(checked.nativeSerializationVerified, true, "native audit not qualified");
-        assert.equal(checked.nativeSourceVerified, true, "native source audit not qualified");
-      }, false);
       const runs = entry?.runs?.[key] ?? [];
       let observationComplete = true, targetFailed = false;
       const timing = check(`${app} ${key} timing`, () => {
@@ -181,10 +206,10 @@ function inspectReport(summary, { load, commit, verifySource }) {
           const passExpected = { ...expected, pass: run.pass }, context = runtimeContext(summary, profile);
           if (timed) {
             let replay;
-            try { replay = replayTimedRun(run, passExpected, summary.options, load, summary.tools, context, native); }
+            try { replay = replayTimedRun(run, passExpected, summary.options, load, summary.tools, context); }
             catch (error) {
               // Keep the independently joined phases before an apparatus fault, never as a complete pass.
-              try { derivedRuns.push(replayTimedRun(run, passExpected, summary.options, load, summary.tools, context, native, { prefix: true })); } catch {}
+              try { derivedRuns.push(replayTimedRun(run, passExpected, summary.options, load, summary.tools, context, { prefix: true })); } catch {}
               throw error;
             }
             derivedRuns.push(replay);
@@ -221,8 +246,8 @@ function inspectReport(summary, { load, commit, verifySource }) {
         row.efficiency = Object.fromEntries(["perCpuSecond", "memMaxMiB", "p95", "cpuAvgPct"].map((metric) => [metric, spread(available.map((r) => r.phases.sat64.metrics[metric]))]));
         row.efficiency.upstreamCpuAvgPct = spread(available.map((r) => r.phases.sat64.metrics.upstream?.cpuAvgPct));
       }
-      row.complete = row.functional && row.nativeQualified && timing && !gated && (!timed || observationComplete && !targetFailed);
-      row.attemptComplete = row.functionalComplete && row.nativeQualified && timing && (!timed || gated || observationComplete);
+      row.complete = row.functional && timing && !gated && (!timed || observationComplete && !targetFailed);
+      row.attemptComplete = row.functionalComplete && timing && (!timed || gated || observationComplete);
       if (row.rps && !row.complete) row.rps.unverifiedPartial = true;
     }
   }
@@ -246,7 +271,7 @@ function inspectReport(summary, { load, commit, verifySource }) {
   check("suite outcome", () => {
     assert.equal(gated, negative, "global timing disposition differs from replayed functional outcomes");
     assert.equal(summary.complete, timed ? !preparation && !gated && !timedNegative && Object.values(apps).every((rows) => Object.values(rows).every((r) => r.complete)) : !gated, "runner outcome differs from replayed gates");
-    assert.equal(summary.checksPassed, preparation ? Object.values(apps).every((rows) => Object.values(rows).every((r) => r.functional && r.nativeQualified)) : !gated);
+    assert.equal(summary.checksPassed, preparation ? Object.values(apps).every((rows) => Object.values(rows).every((r) => r.functional)) : !gated);
     if (timed) assert.equal(summary.attemptComplete, !preparation && Object.values(apps).every((rows) => Object.values(rows).every((r) => r.attemptComplete)), "runner attempt outcome differs from replay");
     if (gated) {
       assert.ok(negative, "no replayed target violation for global gate");
@@ -261,7 +286,7 @@ function inspectReport(summary, { load, commit, verifySource }) {
     : Object.values(apps[app]).some((r) => r.functionalComplete && !r.functional || r.timedOutcome === "failed") ? "failed"
     : Object.values(apps[app]).some((r) => !r.functionalComplete || timed && !r.attemptComplete) ? "incomplete" : "passed" }));
   // A coherent, supported timed target failure blames only its app. Peers stay comparable
-  // only when every report-wide and per-row gate (harness, provenance, source/native audit,
+  // only when every report-wide and per-row gate (harness, provenance, source identity,
   // headroom, continuity, cleanup) passed, i.e. the attempt has no warning at all.
   const peers = timed && attemptComplete && !gated && !negative && timedNegative;
   const comparisonEligibleApps = baseline ? [...summary.group.apps]
@@ -288,16 +313,17 @@ export function renderJson(report) {
     `Registry: \`${report.group.registrySchema}\`; contract SHA-256: \`${report.group.contractSha256}\`.`, "",
     `After-run commit: \`${config.commitAfter ?? "missing"}\`; dirty before/after: ${config.dirty ?? "missing"}/${config.dirtyAfter ?? "missing"}.`,
     `Requested passes: ${config.options.passes}; duration/warmup: ${config.options.duration}/${config.options.warmup} s; fixed rate: ${config.options.rate} req/s; encoding: ${config.measurement?.encoding ?? "missing"}.`,
+    ...(config.options.paceApiWarmup === true ? ["Requested API warmup: paced (32 users, minimum 214 ms per iteration); fixture warmup and measured phases unchanged."] : []),
     "Timing order: pass, registry profile, then rotated app order; rotation offset is floor((pass - 1) * apps / passes). The exact effective schedule is retained in summary.timingPlan, not proof it executed.",
     "Native JSON only: catalog-v1 and marketplace-v2 stay distinct, with fixture/API sources. No HTML, forms or browser qualification.",
-    "Functional checks do not prove native serialization. A separate audited native source receipt is required for every app/case.",
+    "Functional checks do not prove native serialization.",
     "Throughput is the median [min, max] of sat64 passes, not a claim of CPU saturation. Unverified partial numbers are not comparisons.",
     `Outcomes: ${report.outcomes.map((o) => `${o.app} ${o.outcome}`).join(", ")}. Comparison-eligible apps: ${report.comparisonEligibleApps.join(", ") || "none"}.`, "",
-    "| App | Payload / source | Functional | Native audit | Verified passes | req/s | req/CPU-s | Peak MiB | p95 ms | App CPU % | Upstream CPU % |", "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|"];
+    "| App | Payload / source | Functional | Verified passes | req/s | req/CPU-s | Peak MiB | p95 ms | App CPU % | Upstream CPU % |", "|---|---|---|---:|---:|---:|---:|---:|---:|---:|"];
   for (const [app, rows] of Object.entries(report.apps)) for (const profile of report.group.cases) {
     const r = rows[profile.key], rate = r.rps ? `${r.rps.median} [${r.rps.min}, ${r.rps.max}]${r.rps.unverifiedPartial ? " (unverified partial)" : ""}` : "pending";
     const metric = (key) => r.efficiency?.[key]?.median ?? "pending";
-    lines.push(`| ${app} | ${profile.payload} / ${profile.source} | ${r.functional} | ${r.nativeQualified} | ${r.passes} | ${rate} | ${metric("perCpuSecond")} | ${metric("memMaxMiB")} | ${metric("p95")} | ${metric("cpuAvgPct")} | ${metric("upstreamCpuAvgPct")} |`);
+    lines.push(`| ${app} | ${profile.payload} / ${profile.source} | ${r.functional} | ${r.passes} | ${rate} | ${metric("perCpuSecond")} | ${metric("memMaxMiB")} | ${metric("p95")} | ${metric("cpuAvgPct")} | ${metric("upstreamCpuAvgPct")} |`);
   }
   if (Object.values(report.apps).some((rows) => Object.values(rows).some((r) => r.projection))) {
     lines.push("", "## Timed Outcomes", "", "Observed request/offer extent is separate from nominal configuration. Null comparisons are not zero baselines.",
@@ -326,18 +352,24 @@ export function renderJson(report) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [file, ...args] = process.argv.slice(2); assert.ok(file, "summary.json required");
-    let commit, strict = false;
+    let commit, strict = false, recheck = false;
     for (let i = 0; i < args.length; i++) {
       if (args[i] === "--require-complete" && !strict) strict = true;
+      else if (args[i] === "--recheck-phases" && !recheck) recheck = true;
       else if (args[i] === "--commit" && commit === undefined && /^[0-9a-f]{40}$/.test(args[i + 1] ?? "")) commit = args[++i];
       else throw new Error(`unknown/duplicate report argument ${args[i]}`);
     }
     const summary = JSON.parse(readFileSync(file, "utf8"));
     const load = reader(dirname(file));
-    const measured = commit ?? summary.commit;
-    if (strict) requireMeasuredCommit(measured);
-    const report = strict ? inspectJson(summary, { load, commit: measured }) : inspectReport(summary, { load, commit });
-    console.log(renderJson(report));
-    if (strict && !report.baseline) process.exitCode = 1;
+    if (recheck) {
+      assert.ok(!strict && commit === undefined, "--recheck-phases uses the saved commit and does not qualify a run");
+      console.log(JSON.stringify(recheckSavedPhases(summary, load), null, 2));
+    } else {
+      const measured = commit ?? summary.commit;
+      if (strict) requireMeasuredCommit(measured);
+      const report = strict ? inspectJson(summary, { load, commit: measured }) : inspectReport(summary, { load, commit });
+      console.log(renderJson(report));
+      if (strict && !report.baseline) process.exitCode = 1;
+    }
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

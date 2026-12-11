@@ -1,9 +1,9 @@
 // One fixed qualification attempt, using the unchanged native warmup/sat256 recipe.
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { apparatus, digest, workerHeadroom } from "./apparatus.mjs";
+import { apparatus, digest, runtimeAware, runtimeReceiptFile, workerHeadroom } from "./apparatus.mjs";
 import { verifyTimedPhase } from "./timed.mjs";
-import { cpuSettings } from "./contract.mjs";
+import { cpuSettings, wideLayout } from "./contract.mjs";
 
 export const preflightSchema = "catalog-apparatus-preflight/v1";
 export const preflightCases = ["fixture", "api"].map((source) => ({ app: "corten", source, target: "page" }));
@@ -14,6 +14,7 @@ export const preflightArtifacts = () => preflightCases.flatMap(({ source }) => [
 export function requiredRoundArtifacts(summary) {
   const gated = summary.timingDisposition === "gated-functional";
   const keys = ["fixture.json", "tools.json", "cleanup.json", "apparatus-source.json", "upstream.log",
+    ...(runtimeAware(summary) ? [runtimeReceiptFile] : []),
     ...(gated ? [] : ["preflight.json", ...preflightArtifacts()])];
   for (const app of summary.group.apps) {
     keys.push(`image-${app}.json`, `build-${app}.log`);
@@ -23,7 +24,7 @@ export function requiredRoundArtifacts(summary) {
       if (summary.apps[app].checks[source].failure) keys.push(`${prefix}/checks.json.failure.json`);
       if (!gated) for (let pass = 1; pass <= summary.options.passes; pass++) {
         const raw = `${prefix}/p${pass}-page`;
-        if (summary.measurement.loadLayout === "c16-generator-v1") keys.push(`${raw}/cold-probe.json`);
+        if (wideLayout(summary.measurement.loadLayout)) keys.push(`${raw}/cold-probe.json`);
         keys.push(...["cold.json", "cold.log", "container.json", "app.log",
           ...["warmup", "fixed", "sat64", "sat256"].flatMap(phaseArtifacts)].map((k) => `${raw}/${k}`));
       }
@@ -36,8 +37,15 @@ export function verifyArtifactIndex(summary, reader) {
   assert.equal(digest(text), summary.savedEvidence.artifactsSha256, "round artifact index digest differs");
   assert.equal(index.schema, "catalog-artifact-index/v1"); assert.equal(index.commit, summary.commit);
   assert.equal(index.sourceSha256, summary.savedEvidence.apparatusSourceSha256);
-  assert.ok(isDeepStrictEqual(Object.keys(index.hashes), requiredRoundArtifacts(summary)), "round artifact inventory differs");
-  for (const key of requiredRoundArtifacts(summary)) assert.equal(digest(reader.readText(key)), index.hashes[key], "round artifact digest differs");
+  const keys = requiredRoundArtifacts(summary);
+  assert.ok(isDeepStrictEqual(Object.keys(index.hashes), keys), "round artifact inventory differs");
+  let runtimeReceipt;
+  for (const key of keys) {
+    const bytes = reader.readText(key);
+    assert.equal(digest(bytes), index.hashes[key], "round artifact digest differs");
+    if (key === runtimeReceiptFile) runtimeReceipt = bytes;
+  }
+  return runtimeReceipt;
 }
 export const preflightBinding = (s) => ({ commit: s.commit, sourceSha256: s.savedEvidence.apparatusSourceSha256,
   fixtureSha256: s.fixtureSha256, tools: s.tools, imageId: s.apps.corten.imageId, cpus: s.measurement.cpus, apparatus,

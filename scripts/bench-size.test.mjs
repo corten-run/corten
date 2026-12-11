@@ -222,6 +222,29 @@ function history(withList = true) {
   return { d, base, listed };
 }
 
+test("source Markdown can grow without a byte limit; an oversized result later removed still fails", () => {
+  const { d, base } = history();
+  const prose = "A line in the operator guide.\n".repeat(20000);
+  const guide = "bench/workloads/README.md";
+  const other = "bench/new-group/docs/setup.MARKDOWN";
+  const docs = commit(d, { [guide]: prose, [other]: prose + prose });
+  assert.deepEqual(size.run(d, { head: docs, base, env }).problems, []);
+  const files = {
+    "bench/new-group/results/r1/report.md": prose,
+    "bench/new-group/evidence/notes.md": prose,
+    "bench/new-group/run.log": prose,
+    "bench/new-group/docs/guide.md.gz": prose,
+    "bench/new-group/binary.md": Buffer.concat([Buffer.from(prose), Buffer.of(0)]),
+    "bench/new-group/invalid-text.md": Buffer.concat([Buffer.from(prose), Buffer.of(0xff)]),
+  };
+  const paths = Object.keys(files);
+  const outputs = commit(d, files);
+  const end = commit(d, Object.fromEntries(paths.map((p) => [p, null])));
+  const problems = size.run(d, { head: end, base, env }).problems;
+  assert.equal(problems.length, paths.length, problems.join("\n"));
+  for (const path of paths) assert.ok(problems.some((p) => p.startsWith(path + ":") && p.includes(outputs)), path);
+});
+
 test("a pull request cannot list its own archive: the line is not the base's and the commit is named", () => {
   const { d, base, listed } = history();
   const archive = "bench/r2/new.zip";

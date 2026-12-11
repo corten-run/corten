@@ -198,7 +198,7 @@ test("no runtime role can hide unexpected executable, root, source or volume ove
     }
 });
 
-test("all payload/source/phase cells require clocks, sustained samples, correct participating budgets and source read deltas", () => {
+test("all payload/source/phase cells require clocks, sample coverage, participant budgets and source read deltas", () => {
   const e = result([], { artifacts: new ByteStore() }), s = e.summary;
   for (const profile of descriptor().cases) {
     const checked = s.apps.corten.checks[profile.key], run = s.apps.corten.runs[profile.key][0], context = runtimeContext(s, profile);
@@ -216,12 +216,17 @@ test("all payload/source/phase cells require clocks, sustained samples, correct 
     for (const phase of ["warmup", "fixed", "sat64", "sat256"]) {
       const raw = e.load((phase === "warmup" ? run.warmup : run.phases[phase]).raw);
       const derive = (r) => deriveLoad(r, run.identity, phase, s.options, s.tools, context);
-      assert.ok(derive(raw));
+      const measured = derive(raw);
+      const sparse = structuredClone(raw), app = sparse.samples.app;
+      sparse.samples.app = [app.at(-1), app[0], { ...app[0], t: -1 }, app[0]];
+      const rechecked = derive(sparse);
+      assert.equal(rechecked.rps, measured.rps);
+      assert.equal(rechecked.memMaxMiB, measured.memMaxMiB);
+      assert.equal(rechecked.samples, 3);
       for (const mutate of [
         (r) => { delete r.clock; }, (r) => { r.clock.k6DurationMs = 1000; }, (r) => { r.clock.finishedAt = r.clock.startedAt; },
         (r) => { r.k6.metrics.http_reqs.values.rate *= 2; }, (r) => { r.samples.app = r.samples.app.slice(0, 1); },
-        (r) => { r.samples.app.reverse(); }, (r) => { r.samples.app[0].t = -1; },
-        (r) => { r.samples.app.splice(1, 10); }, (r) => { delete r.participants.upstream; },
+        (r) => { r.samples.app = r.samples.app.slice(10); }, (r) => { delete r.participants.upstream; },
         (r) => { delete r.participants.load; }, (r) => { r.participants.load.memoryBytes /= 2; },
         (r) => { r.participants.upstream.quota = 1; }, (r) => { r.participants.load.containerId = r.runtime.containerId; },
         (r) => { r.upstreamReads = null; }, (r) => { r.upstreamReads.after = { record_1: profile.source === "api" ? 0 : 1 }; },

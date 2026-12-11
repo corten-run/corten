@@ -1,0 +1,1 @@
+- MCP endpoints check the JSON-RPC version without creating a temporary string on each call. The accepted version is still the string `"2.0"`. [#2906 Recover the extra instructions on ordinary MCP calls after the serde_json security update](https://github.com/corten-run/corten/issues/2906).

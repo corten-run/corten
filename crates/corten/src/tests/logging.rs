@@ -31,9 +31,7 @@ async fn an_app_logs_a_slow_prefetch_and_not_a_slow_click() {
         router.clone().oneshot(req.body(Body::empty()).unwrap())
     };
     let lines = Lines(Arc::default());
-    let writer = lines.clone();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let _logging = log_to(&lines);
     let text = || String::from_utf8(std::mem::take(&mut *lines.0.lock().unwrap())).unwrap();
     assert!(ask(false).await.unwrap().status().is_success());
     assert!(!text().contains("ahead of a click"));
@@ -53,9 +51,7 @@ async fn an_unstaged_route_s_panic_is_logged_with_its_path() {
     use std::sync::Arc;
     let router = App::new(unstaged_url::router()).router();
     let lines = Lines(Arc::default());
-    let writer = lines.clone();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let _logging = log_to(&lines);
     let (status, _, _) = call_with(router, "GET", "/boom", None, None).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
@@ -70,13 +66,12 @@ fn a_slow_hover_prefetch_is_logged_in_a_debug_build() {
     use std::sync::Arc;
     let logged = |took: u64, answered: bool| {
         let lines = Lines(Arc::default());
-        let writer = lines.clone();
-        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-        tracing::subscriber::with_default(subscriber, || {
+        {
+            let _logging = log_to(&lines);
             let mut prefetched = crate::page::Prefetched::new(&"/export?step=pull".parse().unwrap());
             prefetched.began -= Duration::from_millis(took);
             prefetched.answered = answered;
-        });
+        }
         let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
         text
     };
@@ -97,12 +92,11 @@ fn a_slow_hover_prefetch_is_logged_in_a_debug_build() {
 #[test]
 fn a_failure_is_logged_with_each_cause_under_it() {
     let lines = Lines(std::sync::Arc::default());
-    let writer = lines.clone();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-    let status = tracing::subscriber::with_default(subscriber, || {
+    let status = {
+        let _logging = log_to(&lines);
         let reset = Failed("client error (SendRequest)", Some(Box::new(Failed("connection reset", None))));
         Error::new(Failed("error sending request", Some(Box::new(reset)))).into_response().status()
-    });
+    };
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
     assert!(text.contains("error=error sending request"), "{text}");
@@ -134,10 +128,8 @@ impl std::error::Error for Failed {
 #[tokio::test]
 async fn a_failed_stream_is_logged_with_each_cause_under_it() {
     let lines = Lines(std::sync::Arc::default());
-    let writer = lines.clone();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
     // A test runs on one thread, so the stream is pulled, and logs, under this subscriber.
-    let _logged = tracing::subscriber::set_default(subscriber);
+    let _logged = log_to(&lines);
     let routes = Table::new()
         .route(
             "/error",
@@ -210,4 +202,53 @@ fn a_line_another_thread_reached_first_is_still_logged() {
     line();
     let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
     assert!(text.contains("corten: first reached on a thread with no subscriber"), "{text}");
+}
+
+#[test]
+fn the_first_capture_keeps_callsite_interest_thread_local_after_it_ends() {
+    use tracing::level_filters::LevelFilter;
+
+    // The dispatch registry and the macro's callsite must both be fresh, even in a parallel run.
+    const CHILD: &str = "CORTEN_TEST_FIRST_CAPTURE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::the_first_capture_keeps_callsite_interest_thread_local_after_it_ends");
+        let (_, test) = test.split_once("::").unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{}{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"), "child must actually run the test");
+        return;
+    }
+
+    // Only the real capture helper has run before the probe. Its scoped subscriber is gone.
+    let first = Lines(std::sync::Arc::default());
+    {
+        let _logging = log_to(&first);
+        tracing::info!("first capture is active");
+    }
+    assert!(!first.0.lock().unwrap().is_empty(), "the first capture did not run");
+
+    // Dropping the scope does not refresh the global max. Rebuild with only the retained dispatchers.
+    tracing::callsite::rebuild_interest_cache();
+    assert_eq!(LevelFilter::current(), LevelFilter::OFF, "the retained dispatchers must leave tracing off");
+
+    fn line() {
+        tracing::info!("registered after the first capture ended");
+    }
+
+    // Register a subscriber without making it the default. If it is the only one left in the
+    // registry, the first emission caches `never` from the silent default. Installing an already
+    // registered dispatcher changes the thread's default without rebuilding that cache.
+    let lines = Lines(std::sync::Arc::default());
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).without_time().with_writer(move || writer.clone()).finish();
+    let dispatch = tracing::Dispatch::new(subscriber);
+    line();
+    assert!(lines.0.lock().unwrap().is_empty(), "the first emission must have no capture");
+    tracing::dispatcher::with_default(&dispatch, line);
+    let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("registered after the first capture ended"), "the silent first emission hid the line: {text:?}");
 }

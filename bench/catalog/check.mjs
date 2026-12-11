@@ -22,6 +22,107 @@ export function intentionalDisabledPreload({ javaScriptEnabled, resourceType, er
   return !javaScriptEnabled && resourceType === "script" && errorText === "csp" && scriptPreload && !hasCsp;
 }
 
+const pageAsset = (request) => ["stylesheet", "script"].includes(request.resourceType());
+const redirects = new Set([301, 302, 303, 307, 308]);
+
+// Page load does not wait for dynamic imports. Before leaving the document,
+// let already observed asset requests finish without waiting for unrelated I/O.
+export function trackPageAssets(page, timeout = 10_000) {
+  const pending = new Map();
+  let waiting;
+  let settle;
+  page.on("request", (request) => {
+    const continued = pending.delete(request.redirectedFrom());
+    if (continued || pageAsset(request)) pending.set(request, false);
+  });
+  page.on("response", (response) => {
+    const request = response.request();
+    if (pending.has(request) && redirects.has(response.status()) && response.headers().location) pending.set(request, true);
+  });
+  const finish = (request) => { if (pending.delete(request) && !pending.size) settle?.(); };
+  // Playwright completes the old request before emitting its redirect successor.
+  page.on("requestfinished", (request) => { if (!pending.get(request)) finish(request); });
+  page.on("requestfailed", finish);
+  return async () => {
+    if (!pending.size) return;
+    waiting ??= new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`Catalog page assets did not settle within ${timeout} ms (${pending.size} pending)`));
+      }, timeout);
+      settle = () => { clearTimeout(timer); resolve(); };
+    }).finally(() => { waiting = undefined; settle = undefined; });
+    await waiting;
+  };
+}
+
+// A request can outlive its document. Keep these diagnostics separate from
+// Playwright's pass/fail events: matching the two streams by URL is ambiguous.
+export async function assetSteps(session, base, javaScriptEnabled = true) {
+  const addresses = new Map();
+  const documents = new Map();
+  const pending = new Map();
+  const observations = [];
+  const disabledScriptBlocks = [];
+  const origin = new URL(base).origin;
+  let number = 0;
+  let step = "unknown";
+  let omitted = 0;
+  const { frameTree } = await session.send("Page.getFrameTree");
+  session.on("Network.requestWillBeSent", ({ requestId, type, frameId, loaderId, request }) => {
+    if (type === "Document" && frameId === frameTree.frame.id && loaderId) {
+      const number = documents.get(loaderId)?.number ?? documents.size + 1;
+      documents.set(loaderId, { number, label: `document ${number} (${addresses.get(request.url) ?? "unknown address"})` });
+    }
+    pending.delete(requestId);
+    if (type === "Script" || type === "Stylesheet") {
+      const url = URL.parse(request.url);
+      pending.set(requestId, { type, asset: url?.origin === origin ? url.pathname.slice(0, 160) : "other origin",
+        document: documents.get(loaderId)?.label ?? "unknown document", step });
+    }
+  });
+  const observe = (id, outcome, blockedReason) => {
+    const entry = pending.get(id);
+    if (!entry) return;
+    // JS-disabled Chromium can report a whole page of module preloads as CSP blocks.
+    // Keep a sample without letting those events crowd out an HTTP or stylesheet failure.
+    // This order is diagnostic only; the Playwright gate still evaluates each request.
+    const bucket = !javaScriptEnabled && entry.type === "Script" && blockedReason === "csp" ? disabledScriptBlocks : observations;
+    if (bucket.length < 16) bucket.push(`${entry.asset}: ${outcome}; ${entry.document}; requested during ${entry.step}; reported during ${step}`);
+    else omitted++;
+  };
+  session.on("Network.responseReceived", ({ requestId, response }) => {
+    if (response.status >= 400) observe(requestId, `HTTP ${response.status}`);
+  });
+  session.on("Network.loadingFailed", ({ requestId, blockedReason }) => {
+    observe(requestId, "request failed", blockedReason); pending.delete(requestId);
+  });
+  session.on("Network.loadingFinished", ({ requestId }) => pending.delete(requestId));
+  await session.send("Network.enable");
+  return {
+    get current() { return step; },
+    begin(kind, path) {
+      step = `${kind} ${++number}`;
+      addresses.set(new URL(path, base).href, path);
+    },
+    evidence() {
+      const rows = [...observations];
+      // Prefer confirmed blocks to speculation. If room remains for both, retain
+      // a pending example too, rather than filling the report with preload blocks.
+      const free = 16 - rows.length;
+      rows.push(...disabledScriptBlocks.slice(0, free - (pending.size && free > 1 ? 1 : 0)));
+      // Chromium does not always emit a terminal event to a second CDP session
+      // on document teardown. Do not guess which pending request Playwright saw fail.
+      for (const { asset, document, step } of pending.values()) {
+        if (rows.length === 16) break;
+        rows.push(`${asset}: no terminal event observed; ${document}; requested during ${step}`);
+      }
+      const extra = omitted + observations.length + pending.size + disabledScriptBlocks.length - rows.length;
+      if (extra) rows.push(`${extra} further observations omitted`);
+      return rows;
+    },
+  };
+}
+
 // Executed in the browser. Only framework wrappers/metadata are transparent, not native
 // elements, hidden data rows, extra text, or missing list/table containers.
 export function snapshotArticle() {
@@ -158,37 +259,44 @@ export async function checkApp({ base, catalog, source, upstream, browser, app }
   for (const javaScriptEnabled of [false, true]) {
     for (const [profile, viewport, colorScheme] of [["desktop-light", { width: 1280, height: 800 }, "light"], ["desktop-dark", { width: 1280, height: 800 }, "dark"], ["phone-light", { width: 390, height: 844 }, "light"], ["phone-dark", { width: 390, height: 844 }, "dark"]]) {
       const context = await browser.newContext({ javaScriptEnabled, viewport, colorScheme, reducedMotion: "reduce", serviceWorkers: "block" });
-      context.setDefaultTimeout(10000);
-      context.setDefaultNavigationTimeout(20000);
-      const page = await documentPage(context);
-      const reference = await context.newPage();
-      const failures = [];
-      const failedResources = [];
-      const documentResponses = [];
-      const scriptPreloads = new Set();
-      let metaCsp = false;
-      page.on("pageerror", (error) => failures.push(error.message));
-      page.on("console", (message) => { if (message.type() === "error") failures.push(message.text()); });
-      page.on("requestfailed", (request) => { if (["stylesheet", "script"].includes(request.resourceType())) failedResources.push({ url: request.url(), resourceType: request.resourceType(), errorText: request.failure()?.errorText }); });
-      page.on("response", (response) => {
-        if (response.request().resourceType() === "document") documentResponses.push(response);
-        if (["stylesheet", "script"].includes(response.request().resourceType()) && response.status() >= 400) failures.push(`${response.url()}: HTTP ${response.status()}`);
-      });
-      const visit = async (r, prefix = "") => {
-        const path = catalogPagePath(r.id, prefix);
-        const response = await page.goto(base + path, { waitUntil: "load" });
-        assert.equal(response?.status(), 200, path);
-        await observeDocument(response, path);
-        await page.waitForFunction(() => [...document.querySelectorAll('link[rel="stylesheet"]')].every((l) => l.sheet));
-        await page.evaluate(() => document.fonts.ready);
-        for (const link of await page.locator('link[rel]').evaluateAll((links) => links.map((link) => ({ href: link.href, rel: link.rel, as: link.as })))) {
-          if (isScriptPreload(link)) scriptPreloads.add(link.href);
-        }
-        metaCsp ||= await page.locator('meta[http-equiv="Content-Security-Policy" i]').count() > 0;
-        assert.deepEqual(await page.evaluate(snapshotArticle), expectedArticle(r, prefix), `${profile} js=${javaScriptEnabled} ${path}`);
-        result.pages++;
-      };
+      let steps;
       try {
+        context.setDefaultTimeout(10000);
+        context.setDefaultNavigationTimeout(20000);
+        const page = await context.newPage();
+        const reference = await context.newPage();
+        const failures = [];
+        const failedResources = [];
+        const documentResponses = [];
+        const scriptPreloads = new Set();
+        const network = await context.newCDPSession(page);
+        steps = await assetSteps(network, base, javaScriptEnabled);
+        const settleAssets = trackPageAssets(page);
+        if (result.documentHeaders) await network.send("Network.setCacheDisabled", { cacheDisabled: true });
+        let metaCsp = false;
+        page.on("pageerror", (error) => failures.push(error.message));
+        page.on("console", (message) => { if (message.type() === "error") failures.push(message.text()); });
+        page.on("requestfailed", (request) => { if (pageAsset(request)) failedResources.push({ url: request.url(), resourceType: request.resourceType(), errorText: request.failure()?.errorText, step: steps.current }); });
+        page.on("response", (response) => {
+          if (response.request().resourceType() === "document") documentResponses.push(response);
+          if (pageAsset(response.request()) && response.status() >= 400) failures.push(`${response.url()}: HTTP ${response.status()}`);
+        });
+        const visit = async (r, prefix = "") => {
+          const path = catalogPagePath(r.id, prefix);
+          await settleAssets();
+          steps.begin("visit", path);
+          const response = await page.goto(base + path, { waitUntil: "load" });
+          assert.equal(response?.status(), 200, path);
+          await observeDocument(response, path);
+          await page.waitForFunction(() => [...document.querySelectorAll('link[rel="stylesheet"]')].every((l) => l.sheet));
+          await page.evaluate(() => document.fonts.ready);
+          for (const link of await page.locator('link[rel]').evaluateAll((links) => links.map((link) => ({ href: link.href, rel: link.rel, as: link.as })))) {
+            if (isScriptPreload(link)) scriptPreloads.add(link.href);
+          }
+          metaCsp ||= await page.locator('meta[http-equiv="Content-Security-Policy" i]').count() > 0;
+          assert.deepEqual(await page.evaluate(snapshotArticle), expectedArticle(r, prefix), `${profile} js=${javaScriptEnabled} ${path}`);
+          result.pages++;
+        };
         for (const id of representative) await visit(catalog[id]);
         for (const prefix of filterPrefixes(record)) await visit(record, prefix);
         // Reference is generated from the contract, not from Corten's output. The normal
@@ -201,24 +309,38 @@ export async function checkApp({ base, catalog, source, upstream, browser, app }
         await visit(record);
         const prefix = filterPrefixes(record)[1];
         await page.locator('article input[name="field"]').fill(prefix);
+        await settleAssets();
+        steps.begin("submit", catalogPagePath(record.id, prefix));
         await page.locator('article button[type="submit"]').click();
         await page.waitForURL((url) => url.pathname === `/catalog/${record.id}` && url.searchParams.get("field") === prefix);
         await page.waitForFunction(() => document.querySelector('article input[name="field"]')?.value === new URL(location.href).searchParams.get("field"));
         assert.deepEqual(await page.evaluate(snapshotArticle), expectedArticle(record, prefix), "GET form submission");
         const related = record.related[0];
         assert.ok(related, "record_1 must exercise related navigation");
+        await settleAssets();
+        steps.begin("related", catalogPagePath(related.id));
         await page.locator(`article nav a[href="/catalog/${related.id}"]`).click();
         await page.waitForURL((url) => url.pathname === `/catalog/${related.id}`);
         await page.waitForFunction((title) => document.querySelector("article h1")?.textContent === title, catalog[related.id].title);
         assert.deepEqual(await page.evaluate(snapshotArticle), expectedArticle(catalog[related.id]), "related navigation");
         const hasCsp = metaCsp || (await page.locator('meta[http-equiv="Content-Security-Policy" i]').count() > 0) || (await Promise.all(documentResponses.map((response) => response.headerValue("content-security-policy")))).some(Boolean);
+        await settleAssets();
         const disabledScriptPreloads = [];
         for (const failure of failedResources) {
           if (intentionalDisabledPreload({ ...failure, javaScriptEnabled, scriptPreload: scriptPreloads.has(failure.url), hasCsp })) disabledScriptPreloads.push(failure.url);
-          else failures.push(`${failure.url}: ${failure.errorText}`);
+          else failures.push(`${failure.url}: ${failure.errorText} (reported during ${failure.step})`);
         }
-        assert.deepEqual(failures, [], `${profile}: browser/resource errors`);
+        assert.deepEqual(failures, [], `${profile} js=${javaScriptEnabled}: browser/resource errors`);
         result.profiles.push({ profile, javaScriptEnabled, forms: true, related: true, styles: true, disabledScriptPreloads: [...new Set(disabledScriptPreloads)] });
+      } catch (error) {
+        const observations = steps?.evidence() ?? [];
+        if (observations.length) {
+          const note = `\n${profile} js=${javaScriptEnabled} asset observations:\n${observations.join("\n")}`;
+          const stack = error.stack;
+          error.message += note;
+          if (stack) error.stack = stack + note;
+        }
+        throw error;
       } finally { await context.close(); }
     }
   }

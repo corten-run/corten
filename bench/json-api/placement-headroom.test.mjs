@@ -26,12 +26,12 @@ async function fixture(t, options) {
 // One saved fixed phase and the inputs replay gives deriveProductionPhase.
 function savedPhase(f) {
   const app = f.summary.group.apps[0], profile = f.summary.group.cases[0], entry = f.summary.apps[app], run = entry.runs[profile.key][0];
-  const raw = f.load(run.phases.fixed.raw), native = f.load(entry.checks[profile.key].native), stream = f.load.stream(raw.eventStream);
+  const raw = f.load(run.phases.fixed.raw), stream = f.load.stream(raw.eventStream);
   const context = runtimeContext(f.summary, profile);
   return { run, raw, metrics: run.phases.fixed.metrics,
-    legacy: (r) => deriveProductionPhase(r, run.identity, "fixed", f.summary.options, f.summary.tools, context, { native, stream }),
+    legacy: (r) => deriveProductionPhase(r, run.identity, "fixed", f.summary.options, f.summary.tools, context, { stream }),
     scheduled: (r) => deriveProductionPhase(r, run.identity, "fixed", f.summary.options, f.summary.tools,
-      { ...context, producerSchema: scheduledProducerSchema }, { native, stream }) };
+      { ...context, producerSchema: scheduledProducerSchema }, { stream }) };
 }
 
 // The saved phase as the scheduled producer records it: three 1 s load acquisitions

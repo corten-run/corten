@@ -50,7 +50,38 @@ export function placement(a, b) {
   return { a: median(a), b: median(b), median: median(changes), swapped: median(swapped), min: Math.min(...changes), max: Math.max(...changes) };
 }
 
-/** Across placements: the K placement medians of one measure. No bound with fewer than 5. */
+/** Four placements' worth of per-request costs, [A, B] per placement, in repetition order. */
+export function block(costs) {
+  const R = costs[0]?.[0].length;
+  if (costs.length !== 4 || !R || costs.some(([a, b]) => a.length !== R || b.length !== R)) throw new Error("a block needs four placements with all their pairs");
+  const means = [0, 1].map((side) => Array.from({ length: R }, (_, i) => costs.reduce((s, p) => s + p[side][i], 0) / 4));
+  return placement(...means);
+}
+
+// Leave each placement out when predicting its median from its ordered phase cell. Compare
+// squared errors to predicting from the other placements regardless of phase. A small cell
+// cannot qualify: a predictor based on one placement would merely repeat its noise.
+export function phaseEffect(placements) {
+  const cells = Array.from({ length: 16 }, () => []);
+  for (const { a, b, median } of placements) cells[a / 16 * 4 + b / 16].push(median);
+  const counts = cells.map((xs) => xs.length);
+  let explained = null;
+  if (counts.every((n) => n >= 3) && placements.some((p) => p.median !== placements[0].median)) {
+    const sum = placements.reduce((s, p) => s + p.median, 0);
+    let baseline = 0, error = 0;
+    for (const xs of cells) {
+      const total = xs.reduce((s, x) => s + x, 0);
+      for (const x of xs) {
+        baseline += (x - (sum - x) / (placements.length - 1)) ** 2;
+        error += (x - (total - x) / (xs.length - 1)) ** 2;
+      }
+    }
+    if (baseline > 0) explained = 1 - error / baseline;
+  }
+  return { counts, explained, followsPhase: explained !== null && explained >= 0.5 };
+}
+
+/** Across observations: the K placement or block medians of one measure. No bound with fewer than 5. */
 export function across(medians) {
   const K = medians.length, s = [...medians].sort((x, y) => x - y), j = upperRank(K);
   const has = K >= 5 && j >= 1 && j <= K;
@@ -95,4 +126,50 @@ export function win(change, recorded, swapped, reduction) {
   if (aa !== "resolved") return `${aa === "no bound" ? "the A/A has no bound" : "not resolved"}: no win`;
   if (!(recorded.lower > -reduction && swapped.lower > -reduction)) return "the A/A's lower bound is not above minus the reduction: no win";
   return change.bound <= -reduction ? "reduction established" : "reduction not established";
+}
+
+function fixedThreshold(values, rank, operator, threshold) {
+  // For a lower bound above a threshold, count from the high end instead.
+  const need = operator === ">" ? values.length + 1 - rank : rank;
+  const against = values.length + 1 - need;
+  let yes = 0;
+  for (const [i, v] of values.entries()) {
+    if (operator === ">" ? v > threshold : operator === "<=" ? v <= threshold : v < threshold) yes++;
+    const turn = i + 1;
+    if (yes >= need || turn - yes >= against) return { rank, operator, threshold, turn, holds: yes >= need };
+  }
+}
+
+/** Shadow the threshold decisions, using the complete paired medians in execution order. */
+export function shadowCurtailment(placements, { rank, lowerRank, readsMargin, reduction }) {
+  if (placements.some((p) => !p.every(Number.isFinite))) return null;
+  const read = (side, rank, op, t) => fixedThreshold(placements.map((p) => p[side]), rank, op, t);
+  const checks = {
+    aaRecordedMargin: read(0, rank, "<", MARGIN),
+    aaSwappedMargin: read(1, rank, "<", MARGIN),
+  };
+  if (readsMargin) checks.changeMargin = read(2, rank, "<", MARGIN);
+  if (reduction != null) {
+    checks.aaRecordedReduction = read(0, lowerRank, ">", -reduction);
+    checks.aaSwappedReduction = read(1, lowerRank, ">", -reduction);
+    checks.changeReduction = read(2, rank, "<=", -reduction);
+  }
+
+  const both = (a, b) => {
+    const failures = [a, b].filter((x) => !x.holds);
+    return failures.length ? { holds: false, turn: Math.min(...failures.map((x) => x.turn)) }
+      : { holds: true, turn: Math.max(a.turn, b.turn) };
+  };
+  const aa = both(checks.aaRecordedMargin, checks.aaSwappedMargin);
+  const outcomes = { resolution: aa.turn };
+  // Preserve the verdict's reason as well as pass/miss: an unresolved A/A takes
+  // precedence over a margin miss or a failure of either reduction condition.
+  if (readsMargin) outcomes.margin = aa.holds ? Math.max(aa.turn, checks.changeMargin.turn) : aa.turn;
+  if (reduction != null) {
+    const lower = both(checks.aaRecordedReduction, checks.aaSwappedReduction);
+    outcomes.reduction = aa.holds ? Math.max(aa.turn, lower.turn, lower.holds ? checks.changeReduction.turn : 0) : aa.turn;
+  }
+  const settledAt = Math.max(...Object.values(outcomes));
+  for (const check of Object.values(checks)) check.verdictSettled = check.turn >= settledAt;
+  return { settledAt, outcomes, checks };
 }

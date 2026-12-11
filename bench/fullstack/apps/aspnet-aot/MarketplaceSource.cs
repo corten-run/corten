@@ -68,7 +68,8 @@ public sealed class MarketplaceSource
     public async Task<MarketplaceRecord?> Get(string id, CancellationToken cancel)
     {
         if (fixture is not null) return fixture.GetValueOrDefault(id);
-        using var response = await http.GetAsync($"/marketplace/records/{Uri.EscapeDataString(id)}", cancel);
+        using var request = RecordRequest.Get($"/marketplace/records/{Uri.EscapeDataString(id)}");
+        using var response = await http.SendAsync(request, cancel);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
         return Validate(await response.Content.ReadFromJsonAsync(RecordJson.Default.MarketplaceRecord, cancel)

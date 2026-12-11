@@ -31,7 +31,7 @@ const JOIN_ROOM: usize = 64 * 1024;
 /// A piece smaller than this is joined in that room.
 pub(crate) const SMALL_PIECE: usize = 1024;
 /// A file that came in one piece at least this long is kept as it came; a shorter one is copied
-/// out of the buffer it was cut from (hyper's read buffer is up to about 408 KiB).
+/// out of the buffer it was cut from.
 pub(crate) const KEPT_AS_IT_CAME: usize = 64 << 10;
 
 /// The first room a request takes, before it has used one up.
@@ -290,6 +290,7 @@ impl<T> Upload<T> {
 }
 
 impl<T, S: Send + Sync> FromRequest<S> for Upload<T> {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Response;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, Response> {

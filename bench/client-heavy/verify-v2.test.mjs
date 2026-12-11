@@ -23,7 +23,7 @@ const producerRoot = "/producer", outputPath = "bench/client-heavy/work/unit";
 
 test("Solid 2 replay requires the exact compiler, package manifests and bundled browser runtime", () => {
   const target = "linux-x64-gnu", files = solidCompilerFiles(target, "linux");
-  const receipt = { version: "2.0.2", target, files };
+  const receipt = { version: "2.0.3", target, files };
   const dependencies = new Map(Object.entries(files).map(([path, sha256]) => [path, { sha256 }]));
   const manifests = Object.entries(solidManifestFiles(target));
   for (const [path, sha256] of manifests) if (sha256 !== null) dependencies.set(path, { sha256 });

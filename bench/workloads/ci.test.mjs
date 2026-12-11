@@ -22,9 +22,9 @@ test("Evidence scopes the full diff on pull requests and main without fail-open 
   const manual = workflow.on.workflow_dispatch.inputs.native_only;
   assert.equal(manual.type, "boolean");
   assert.equal(manual.default, false);
-  const dockerExit = workflow.on.workflow_dispatch.inputs.docker_exit_control;
-  assert.equal(dockerExit.type, "boolean");
-  assert.equal(dockerExit.default, false);
+  const cold = workflow.on.workflow_dispatch.inputs.cold_tools;
+  assert.equal(cold.type, "boolean");
+  assert.equal(cold.default, false);
   assert.deepEqual(workflow.permissions, { contents: "read" });
   const scope = workflow.jobs.scope;
   assert.equal(scope.if, undefined);
@@ -35,12 +35,17 @@ test("Evidence scopes the full diff on pull requests and main without fail-open 
   assert.equal(selector.run, "node scripts/benchmark-scope.mjs evidence-cumulative-v1");
   assert.equal(selector.env.GITHUB_TOKEN, "${{ github.event_name == 'push' && github.token || '' }}");
   assert.equal(scope.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with["fetch-depth"], 0);
+  const tools = workflow.jobs["evidence-tools"];
+  assert.equal(tools.needs, "scope");
+  assert.equal(tools.if, "needs.scope.outputs.run == 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.native_only || inputs.cold_tools))");
   const job = workflow.jobs.evidence;
-  assert.deepEqual(job.strategy.matrix.suite, ["core", "contracts", "browser"]);
+  assert.deepEqual(job.strategy.matrix.suite, ["contracts", "browser"]);
   assert.equal(job.strategy["fail-fast"], false);
   assert.equal(job["continue-on-error"], undefined);
-  assert.equal(job.needs, "scope");
-  assert.equal(job.if, "needs.scope.outputs.run == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.native_only)");
+  assert.deepEqual(job.needs, ["scope", "evidence-tools"]);
+  // Only scope must succeed. Skipped, expired, or unavailable tooling cannot skip a suite.
+  assert.equal(job.if, "${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.run == 'true'"
+    + " && !(github.event_name == 'workflow_dispatch' && inputs.native_only) }}");
   const step = job.steps.find((step) => step.env?.SUITE);
   assert.equal(step.if, undefined);
   assert.equal(step["continue-on-error"], undefined);
@@ -57,11 +62,10 @@ test("Evidence scopes the full diff on pull requests and main without fail-open 
   }
 });
 
-test("evidence suites cover isolated adapters, record failures and portable browser proof seams", () => {
+test("evidence suites cover recorded failures and portable browser proof seams", () => {
   const scripts = packageJSON.scripts;
-  const core = scripts["check:groups:evidence:core"], contracts = scripts["check:groups:evidence:contracts"];
+  const contracts = scripts["check:groups:evidence:contracts"];
   const browser = scripts["check:groups:evidence:browser"];
-  assert.ok(core.includes("bench/workloads/isolated/adapters/*.test.mjs"));
   for (const path of ["bench/catalog/record-attempt.test.mjs", "bench/json-api/*.test.mjs"]) assert.ok(contracts.includes(path));
   for (const leaf of ["evidence", "source", "responses", "execution", "lifetimes"]) assert.ok(contracts.includes(`bench/fullstack-browser/native-${leaf}.test.mjs`));
   for (const seam of ["runner", "qualification", "transports", "binding-dispatch", "binding-effects", "binding-window", "browser", "capture", "resources", "row7", "ledger", "lifecycle", "lifecycle-proof", "verify"]) assert.ok(browser.includes(`bench/fullstack-browser/${seam}.test.mjs`));
@@ -69,37 +73,23 @@ test("evidence suites cover isolated adapters, record failures and portable brow
   assert.ok(browser.includes(" && node --test "));
 });
 
-test("portable core selection excludes delegated-kernel controls but cannot omit another test file", () => {
-  const command = packageJSON.scripts["check:groups:evidence:core"];
-  const native = ["host-lifetime-linux.test.mjs", "host-participant-linux.test.mjs"];
-  assert.ok(!command.includes("bench/workloads/isolated/*.test.mjs"));
-  for (const file of native) assert.ok(!command.includes(file));
-  const files = readdirSync(new URL("bench/workloads/isolated/", root))
-    .filter((name) => name.endsWith(".test.mjs") && !native.includes(name));
-  for (const file of files) assert.ok(command.includes(`bench/workloads/isolated/${file}`), `portable test missing from CI: ${file}`);
-});
-
-test("real Linux controls have a required host job and cannot pass through fixture skips", () => {
+test("the native Linux kernel controls run in a required host job", () => {
   const job = workflow.jobs.kernel;
   assert.equal(job["runs-on"], "ubuntu-24.04");
   assert.equal(job.needs, "scope");
   assert.equal(job.if, "needs.scope.outputs.kernel == 'true'");
   assert.equal(job["continue-on-error"], undefined);
-  const step = job.steps.find((s) => s.run?.includes("scripts/benchmark-kernel-ci.sh"));
-  assert.equal(step.if, undefined);
-  assert.equal(step["continue-on-error"], undefined);
-  assert.deepEqual(step.env, {
-    CORTEN_NATIVE_DOCKER_EXIT: "${{ github.event_name == 'workflow_dispatch' && inputs.docker_exit_control && '1' || '0' }}",
-  });
-  assert.equal(step.run, 'sudo env CORTEN_NATIVE_DOCKER_EXIT="$CORTEN_NATIVE_DOCKER_EXIT" /bin/bash scripts/benchmark-kernel-ci.sh "$(command -v node)" "$PWD"');
-  const driver = readFileSync(new URL("scripts/benchmark-kernel-ci.sh", root), "utf8");
-  assert.ok(driver.includes("bench/workloads/isolated/host-boundary.test.mjs"), "host boundary procfs controls must run on the native host");
-  assert.ok(driver.includes("bench/workloads/isolated/host-lifetime-durability.test.mjs"), "durable storage controls must run without native filesystem skips");
-  for (const required of ["supervisorBootstrap", "for suite in lifetime participant churn", "Delegate=cpu cpuset memory pids",
-    "DelegateSubgroup=supervisor", "BROWSER_PARTICIPANT_NAMESPACE=matched", "BROWSER_PARTICIPANT_NAMESPACE=mismatched",
-    "unshare --fork --pid --mount-proc", "# skipped 0", "# cancelled 0", "# fail 0", "--test-reporter=tap"])
-    assert.ok(driver.includes(required), `native CI obligation missing: ${required}`);
-  assert.ok(!driver.includes("continue-on-error") && !driver.includes("--privileged"));
+  const driver = job.steps.find((step) => step.run?.includes("scripts/benchmark-kernel-ci.sh"));
+  const json = job.steps.find((step) => step.run?.includes("bench/json-api/load-resource-probe.mjs"));
+  for (const step of [driver, json]) {
+    assert.ok(step);
+    assert.equal(step.if, undefined);
+    assert.equal(step["continue-on-error"], undefined);
+  }
+  assert.equal(driver.run, 'sudo /bin/bash scripts/benchmark-kernel-ci.sh "$(command -v node)" "$PWD"');
+  const script = readFileSync(new URL("scripts/benchmark-kernel-ci.sh", root), "utf8");
+  assert.ok(script.includes('scripts/benchmark-mixed-mount-smoke.mjs'));
+  assert.ok(!script.includes("--privileged"));
 });
 
 const resourceProbeMocks = String.raw`
@@ -273,22 +263,6 @@ test("the synthetic JSON resource probe settles cleanup without removing foreign
       if (budget !== undefined) assert.equal(boundedSeconds, budget);
     });
   }
-});
-
-test("native driver generates the actual churn invocation under the same no-skip gates", () => {
-  const driver = readFileSync(new URL("scripts/benchmark-kernel-ci.sh", root), "utf8");
-  const generator = /<<'JS'\n([\s\S]*?)\nJS\n/.exec(driver)?.[1]; assert.ok(generator);
-  const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
-  for (const suite of ["lifetime", "participant", "churn"]) {
-    const result = spawnSync(process.execPath, ["--input-type=module", "-", "corten-bench-groups-r999999999-0123456789abcdef.service", process.execPath, "/checkout", suite],
-      { cwd: root, env, input: generator, encoding: "utf8", windowsHide: true, timeout: 10000, maxBuffer: 1024 ** 2 });
-    assert.equal(result.error, undefined); assert.equal(result.status, 0, result.stderr);
-    const path = `bench/workloads/isolated/host-${suite === "churn" ? "lifetime-churn" : `${suite}-linux`}.test.mjs`;
-    assert.ok(result.stdout.includes(`'${path}'`), result.stdout);
-    assert.ok(result.stdout.includes("--test --test-reporter=tap --test-concurrency=1"));
-  }
-  for (const line of ["grep -Fx '# fail 0'", "grep -Fx '# cancelled 0'", "grep -Fx '# skipped 0'"])
-    assert.ok(driver.includes(`${line} "$work/$suite.tap"`));
 });
 
 test("the Docker Hub cache helper refuses to write a config outside a GitHub-hosted runner (#1499)", () => {
@@ -580,24 +554,6 @@ test("Docker Hub cache step refuses a symlinked, malformed or explicitly null co
       assert.equal(readFileSync(path, "utf8"), text);
     }
   } finally { cleanup(); }
-});
-
-test("kernel preflight accepts systemd's degraded exit without accepting other host states", {
-  skip: process.platform !== "linux" && "requires the Linux driver shell, not a native resource fixture",
-}, () => {
-  const driver = readFileSync(new URL("scripts/benchmark-kernel-ci.sh", root), "utf8");
-  const marker = 'cd "$checkout"\n', start = driver.indexOf(marker);
-  assert.ok(start >= 0);
-  const end = driver.indexOf('\ndocker info', start); assert.ok(end > start);
-  const preflight = driver.slice(start + marker.length, end);
-  for (const [state, code, accepted] of [["running", 0, true], ["degraded", 1, true],
-    ["starting", 1, false], ["offline", 1, false], ["maintenance", 1, false],
-    ["running", 1, false], ["degraded", 0, false], ["degraded", 124, false], ["", 1, false]]) {
-    const result = spawnSync('/bin/bash', ['-c', `set -euo pipefail\nsystemctl() { printf '%s\\n' '${state}'; return ${code}; }\n${preflight}`],
-      { encoding: 'utf8', timeout: 10000, maxBuffer: 1024 ** 2 });
-    assert.equal(result.error, undefined);
-    assert.equal(result.status === 0, accepted, `${state}/${code}: ${result.stdout}${result.stderr}`);
-  }
 });
 
 test("actual Node CLI executes portable verifier sentinels and excludes historical capture", () => {

@@ -4,6 +4,8 @@
 export const WARM = 240;
 /** Requests counted. */
 export const COUNTED = 1000;
+/** Counted turnover allocations only: leave time for the probe's one-second clock between batches. */
+export const TURNOVER_ALLOCATION_PACE = Object.freeze({ batch: 160, pauseMs: 1250 });
 
 /**
  * How many of `count` requests are written `depth` at a time: whole batches only, so 992 of
@@ -33,20 +35,21 @@ export const TICK = 300;
 export const ticks = (seconds) => (Math.floor(seconds) + 2) * TICK;
 
 /**
- * Refuses a window that is not a count of its requests. A count reads the probe's first thread
- * alone, so that thread must have served (at least an instruction a request), and the other
- * threads together must have run no more than the clock's ticks explain: work a commit moves to
- * another thread is otherwise a saving that is none.
+ * Refuses a window that is not a count of its requests. The probe's first thread must have
+ * served (at least an instruction a request). Unless the count includes all threads, the others
+ * must have run no more than the clock's ticks explain: work a commit moves to another thread
+ * is otherwise a saving that is none.
  * @param {{ serving: number, others: number, threads: number, seconds: number }} window what the
  *   first thread ran, what the `threads` other ones ran together, and how long the window lasted
  * @param {number} depth
+ * @param {boolean} [allThreads]
  */
-export function alone({ serving, others, threads, seconds }, depth) {
+export function alone({ serving, others, threads, seconds }, depth, allThreads = false) {
   const requests = sent(COUNTED, depth);
   if (serving < requests) {
     throw new Error(`not a count: the probe's first thread ran ${serving} instructions for ${requests} requests, so it did not serve them (${threads} other threads ran ${others})`);
   }
-  if (others > ticks(seconds)) {
+  if (!allThreads && others > ticks(seconds)) {
     throw new Error(
       `not a count: ${threads} other threads ran ${others} instructions in a window of ${seconds.toFixed(1)} s, where the clock's ticks explain ${ticks(seconds)} at most; ` +
         `the first thread ran ${serving}, and a count reads it alone`,
@@ -81,6 +84,20 @@ export function held({ connections, before, after, closed, accepted }) {
 }
 
 /**
+ * Refuses one build's idle sample if it cannot be used in a comparison.
+ * @param {string} side @param {number[]} growths @param {number} page @param {number} connections
+ */
+export function checkIdleSample(side, growths, page, connections) {
+  if (!Number.isSafeInteger(page) || page <= 0) throw new Error(`a page of ${page} bytes is not one`);
+  if (!Number.isSafeInteger(connections) || connections <= 0) throw new Error(`${connections} connections are not a count of them`);
+  if (connections < page) throw new Error(`not a gate reading: ${FLOOR_WORD} ${page}-byte pages over ${connections} connections are more than ${FLOOR_WORD} bytes a connection; open at least ${page}`);
+  if (growths.length !== 3) throw new Error(`${side} has ${growths.length} idle readings, not three`);
+  for (const growth of growths) {
+    if (!Number.isSafeInteger(growth)) throw new Error(`${side}'s growth of ${growth} bytes is not a whole number`);
+  }
+}
+
+/**
  * The pages a rise of idle memory is allowed whatever base's runs span: the floor of the rule,
  * in pages of the size the runs were read in. It was one page, the least a reading can show,
  * until the maintainer raised it to four on 2026-11-27 (docs/design.md#choice-counted-or-measured).
@@ -107,15 +124,8 @@ export const FLOOR_WORD = ["no", "one", "two", "three", "four", "five", "six", "
  *   runs opened
  */
 export function idleRise({ base, head, page, connections }) {
-  if (!Number.isSafeInteger(page) || page <= 0) throw new Error(`a page of ${page} bytes is not one`);
-  if (!Number.isSafeInteger(connections) || connections <= 0) throw new Error(`${connections} connections are not a count of them`);
-  if (connections < page) throw new Error(`not a gate reading: ${FLOOR_WORD} ${page}-byte pages over ${connections} connections are more than ${FLOOR_WORD} bytes a connection; open at least ${page}`);
-  for (const [side, growths] of /** @type {const} */ ([["base", base], ["head", head]])) {
-    if (growths.length !== 3) throw new Error(`${side} has ${growths.length} idle readings, not three`);
-    for (const growth of growths) {
-      if (!Number.isSafeInteger(growth)) throw new Error(`${side}'s growth of ${growth} bytes is not a whole number`);
-    }
-  }
+  checkIdleSample("base", base, page, connections);
+  checkIdleSample("head", head, page, connections);
   const rise = median(head) - median(base);
   const allowed = Math.max(Math.max(...base) - Math.min(...base), FLOOR_PAGES * page);
   return { rise, allowed, rose: rise > allowed };

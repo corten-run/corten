@@ -1,0 +1,1 @@
+- Fullstack Browser verifies Nuxt's document listeners, form writes and Home cleanup on the built app. See [#2639 Fullstack Browser Nuxt loads a script during cleanup without a retired-page event](https://github.com/corten-run/corten/issues/2639).

@@ -13,14 +13,14 @@
 // connection while it runs and refuses one once it has ended.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { replayWireStarts } from "./answers.mjs";
-import { requestScript, wireProof } from "./request.mjs";
+import { handoff, replayStarts, sha256 } from "./answers.mjs";
+import { answerProof, requestScript, wireProof } from "./request.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const tools = process.platform === "linux" && spawnSync("sh", ["-c", "command -v taskset && command -v timeout && command -v curl"]).status === 0;
@@ -88,7 +88,9 @@ function fixture(kind, life = LIFE, late = 0) {
         reply.end(String(i + 1));
       }
     });`
-        : 'if (q.url === "/drop") s.socket.destroy(); else if (q.url === "/hang") note("hung"); else s.end("ok");';
+        : kind === "nonce"
+          ? 'if (q.url !== "/") s.setHeader("x-nonce", String(process.pid)); s.end("ok");'
+          : 'if (q.url === "/drop") s.socket.destroy(); else if (q.url === "/hang") note("hung"); else s.end("ok");';
   return `#!/usr/bin/env node
 const at = (f) => require("node:path").join(__dirname, "..", f), note = (f, v = process.pid) => require("node:fs").appendFileSync(at(f), v + "\\n");
 setTimeout(() => process.exit(0), ${life});
@@ -120,12 +122,12 @@ function prepare(t, name, path, { kind = "stubborn", start = "$BIN $PORT", life 
   mkdirSync(join(work, "plan"), { recursive: true });
   mkdirSync(join(work, "bin"));
   writeFileSync(join(work, "plan", "resolved.sh"), Object.entries(vars).map(([k, v]) => `${k}='${v}'\n`).join(""));
-  for (const [f, text] of [["headers.txt", headers], ["mask.sed", ""], ["mask.json", mask], ["request.lua", readFileSync(join(here, "get.lua"))]]) writeFileSync(join(work, "plan", f), text);
+  for (const [f, text] of [["headers.txt", headers], ["mask.json", mask], ["request.lua", readFileSync(join(here, "get.lua"))]]) writeFileSync(join(work, "plan", f), text);
   writeFileSync(join(work, "bin", "base"), fixture(kind, life, late), { mode: 0o755 });
   for (const pad of pads.split(" ").filter(Boolean)) writeFileSync(join(work, "bin", `base-p${pad}`), fixture(kind, life, late), { mode: 0o755 });
   if (own) {
     mkdirSync(join(work, "kit"));
-    for (const f of ["serve.mjs", "answers.mjs", "mask.mjs", "request.mjs", "get.lua", "turns.sh"]) if (existsSync(join(here, f))) copyFileSync(join(here, f), join(work, "kit", f));
+    for (const f of ["serve.mjs", "answers.mjs", "mask.mjs", "request.mjs", "get.lua", "turns.sh", "turn-tools.mjs"]) if (existsSync(join(here, f))) copyFileSync(join(here, f), join(work, "kit", f));
     mkdirSync(join(work, "request-cost"));
     copyFileSync(join(here, "..", "request-cost", "requests.mjs"), join(work, "request-cost", "requests.mjs"));
     if (serve !== null) writeFileSync(join(work, "kit", "serve.mjs"), serve);
@@ -142,8 +144,9 @@ function prepare(t, name, path, { kind = "stubborn", start = "$BIN $PORT", life 
  * goes to a file rather than a pipe, so its end is verify.sh's own, not that of the last process
  * holding the pipe.
  */
-async function verify(t, name, path, { env = process.env, before = null, file = false, ...options } = {}) {
+async function verify(t, name, path, { env = process.env, before = null, file = false, runId, ...options } = {}) {
   const { work, args } = prepare(t, name, path, options);
+  if (runId) args.push(runId);
   if (before) await before(work);
   const began = Date.now(), log = join(work, "verify.out"), fd = file ? openSync(log, "w") : null;
   const r = spawnSync("sh", args, { encoding: "utf8", timeout: 60000, killSignal: "SIGKILL", env, ...(file ? { stdio: ["ignore", fd, fd] } : {}) });
@@ -237,13 +240,179 @@ test("verify.sh's starts and turns.sh's comparison send the one request, Host an
   // Two starts of the base, and then one placement, base-p1, whose comparison asks A twice and B
   // once: five requests for the page, each with the same header names. A request with a client's
   // own User-Agent or Accept could be answered otherwise than the one the comparison makes.
-  const r = await verify(t, "one-request", "/page", { kind: "yielding", headers: "X-Plan: 1\n", pads: "1" });
+  const runId = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950e";
+  const mask = [{ header: "x-nonce" }];
+  const workload = { name: "plain", status: 200, request: { path: "/page", headers: ["X-Plan: 1"] }, mask };
+  const planned = (work) => writeFileSync(join(work, "plan", "plan.json"), JSON.stringify({ workloads: [workload] }));
+  const inputs = { headers: "X-Plan: 1\n", mask: JSON.stringify(mask) + "\n", before: planned, runId };
+  const rejected = await verify(t, "wrong-planned-path", "/wrong", inputs);
+  assert.equal(rejected.status, 1, rejected.said);
+  assert.match(rejected.said, /effective GET path differs/);
+  assert.deepEqual(rejected.pids, [], "an unbound GET started a server");
+  const r = await verify(t, "one-request", "/page", { ...inputs, kind: "nonce", pads: "1" });
   assert.equal(r.error, undefined, `verify.sh did not end within 60 s (${r.seconds} s): ${r.said}`);
   assert.equal(r.status, 0, r.said);
   const names = readFileSync(join(r.work, "names"), "utf8").split("\n").filter(Boolean);
   assert.deepEqual(names, Array(5).fill("host,x-plan"), `the requests for the page did not all send Host and the plan's header alone: ${names.join(" | ")}`);
   assert.ok(r.said.includes("verify: 1 placements answer as their unpadded binary"), r.said);
   assert.match(readFileSync(join(r.work, "verify", "verdicts.txt"), "utf8"), /^base-p1 as base: answers: same; body 2 bytes as received, sha256 [0-9a-f]{16} A and [0-9a-f]{16} B\n$/);
+  const seal = readFileSync(join(r.work, "verify", "base-p1", "answers", "handoff.json"));
+  const base = sha256(readFileSync(join(r.work, "bin", "base"))), pad = sha256(readFileSync(join(r.work, "bin", "base-p1")));
+  assert.equal(JSON.parse(seal).verification, `${runId} ${base} base-p1 ${pad}`);
+  assert.deepEqual(JSON.parse(seal).wire, answerProof(workload));
+  writeFileSync(join(r.work, "verify.log"), r.stdout);
+  replayStarts(r.work, workload, null, runId);
+  assert.match(readFileSync(join(r.work, "verify", "base-p1.log"), "utf8"), new RegExp(`^turns: plain: handoff sha256 ${sha256(seal)}$`, "m"));
+});
+
+test("verify.sh uses the head pad list from a balanced plan, not the first list or caller environment", LINUX, async (t) => {
+  const r = await verify(t, "head-pads", "/page", {
+    kind: "yielding", pads: "320", env: { ...process.env, PADS_HEAD: "16" },
+    before(work) {
+      const resolved = join(work, "plan", "resolved.sh");
+      writeFileSync(resolved, readFileSync(resolved, "utf8") + "PADS_Q='22848'\nPADS_HEAD='22848'\nSIDES='base head'\n");
+      for (const name of ["base-p22848", "head", "head-p22848"]) copyFileSync(join(work, "bin", "base"), join(work, "bin", name));
+    },
+  });
+  assert.equal(r.status, 0, r.said);
+  const verified = readFileSync(join(r.work, "verify", "verdicts.txt"), "utf8").trim().split("\n");
+  assert.deepEqual(verified.map((l) => l.split(":")[0]), ["base-p320 as base", "base-p22848 as base", "head-p22848 as head"]);
+});
+
+function validMachineId() {
+  try {
+    const id = readFileSync("/etc/machine-id", "utf8").replace(/\n+$/, "");
+    return /^[0-9a-f]{32}$/.test(id) && id !== "0".repeat(32);
+  } catch { return false; }
+}
+
+test("balanced gated dry run builds, verifies and turns q on the head; a failed turn drops its block", {
+  skip: !tools ? LINUX.skip : !validMachineId() ? "needs a valid /etc/machine-id (32 lowercase hex digits, not all zero)" :
+    spawnSync("sh", ["-c", "command -v cc && command -v readelf && command -v git"]).status !== 0 ? "needs cc, readelf and git" : false,
+}, (t) => {
+  const dir = join(tmp, "balanced-gated"), work = join(dir, "work"), kit = join(dir, "bench", "placement"), bin = join(dir, "tools");
+  t.after(() => { for (const port of [18083, ...PORTS]) assert.ok(!taken(port), `still listening on ${port}`); });
+  cpSync(here, kit, { recursive: true });
+  cpSync(join(here, "..", "request-cost", "requests.mjs"), join(dir, "bench", "request-cost", "requests.mjs"));
+  for (const port of [18083, ...PORTS]) assert.ok(!taken(port), `port ${port} needs to be free`);
+  mkdirSync(bin);
+  mkdirSync(join(dir, "home"));
+  const env = { ...process.env, HOME: join(dir, "home"), PATH: `${bin}:${process.env.PATH}`, DRYRUN: "1", DRY_K: "5", DRY_R: "1", DRY_TURN: "1" };
+  for (const k of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete env[k];
+  const run = (p, args, timeout = 60000) => {
+    const r = spawnSync(p, args, { cwd: dir, env, encoding: "utf8", timeout });
+    assert.equal(r.error, undefined, `${p}: ${r.error}\n${r.stdout ?? ""}${r.stderr ?? ""}`);
+    return r;
+  };
+  const ok = (p, ...args) => { const r = run(p, args); assert.equal(r.status, 0, r.stdout + r.stderr); return r.stdout.trim(); };
+  ok("git", "init", "-q");
+  writeFileSync(join(dir, "Cargo.lock"), "version = 4\n");
+  ok("git", "add", "Cargo.lock");
+  ok("git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture base");
+  const commit = ok("git", "rev-parse", "HEAD");
+  const cpus = ok("taskset", "-cp", String(process.pid)).split(": ").at(-1).split(",").flatMap((range) => {
+    const [lo, hi = lo] = range.split("-").map(Number);
+    return Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
+  });
+  t.diagnostic(`balanced handoff runner: ${cpus.length} available CPUs`);
+  if (cpus.length < 2) { t.skip("needs separate CPUs for the fixture server and load"); return; }
+  const pl = JSON.parse(readFileSync(join(here, "example", "plan.json")));
+  pl.base = pl.head = commit;
+  const host = ok("sh", join(kit, "run.sh"), "--host-id");
+  const model = /^model (.+)$/m.exec(host)?.[1];
+  assert.ok(model && model.length > 1 && /[A-Za-z0-9]/.test(model), host);
+  assert.match(host, /^machine-id [a-f0-9]{64}$/m);
+  assert.match(host, /^boot-id [a-f0-9-]{36}$/m);
+  pl.host.split = true;
+  pl.host.cpuModel = model;
+  const driver = cpus[2] ?? Math.max(...cpus) + 1;
+  pl.host.cpus = { server: cpus[0], load: [cpus[1]], driver };
+  pl.probe = { ...pl.probe, tree: ["Cargo.lock"], env: {}, build: "fixture-build", start: "$BIN $PORT" };
+  pl.workloads[0].balancedPhase = true;
+  mkdirSync(join(dir, "probe"));
+  writeFileSync(join(dir, "probe", "Cargo.toml"), '[package]\nname = "probe"\n');
+  const exec = (name, text) => writeFileSync(join(bin, name), `#!/bin/sh\nset -eu\n${text}\n`, { mode: 0o755 });
+  // Substitute the Rust build and link/layout tools, not the kit's selection, HTTP checks or
+  // shell handoff. Each linked stand-in carries the actual pad object name it was given.
+  writeFileSync(join(dir, "server"), '#!/usr/bin/env node\nrequire("node:http").createServer((q, r) => r.end("ok")).listen(+process.argv[2], "127.0.0.1");\nsetTimeout(() => process.exit(0), 12000);\n', { mode: 0o755 });
+  exec("fixture-build", `mkdir -p "$CARGO_TARGET_DIR/release"\ncp '${join(dir, "server")}' "$CARGO_TARGET_DIR/release/probe"\nprintf '{}\\n' >"$LINK_CAPTURE/args.json"`);
+  exec("rustc", 'printf "rustc fixture\\n"');
+  const readelf = ok("sh", "-c", "command -v readelf");
+  exec("readelf", `[ "$1" != -p ] || { printf 'Linker: LLD\\n'; exit; }\nexec '${readelf}' "$@"`);
+  writeFileSync(join(kit, "relink.mjs"), `import { appendFileSync, copyFileSync, writeFileSync } from "node:fs";
+import { basename } from "node:path";
+const [, , , dest, flag, input] = process.argv;
+copyFileSync(${JSON.stringify(join(dir, "server"))}, dest);
+if (flag === "--pad") appendFileSync(dest, "// " + basename(input) + "\\n");
+else writeFileSync(input, "1000 1000 40 16 .text\\n1000 1000 40 16         probe.o:(.text)\\n1000 1000 0 1                 main\\n2000 2000 10 8 .data\\n");
+`);
+  writeFileSync(join(kit, "layout.mjs"), `import { readFileSync } from "node:fs";
+const [, , , file, pad] = process.argv;
+if (!readFileSync(file, "utf8").endsWith("// pad-" + pad + ".o\\n")) process.exit(1);
+console.log("JSON " + JSON.stringify({ ok: true, pad: +pad, second: false }));
+`);
+  // Record the executable whose PID was really passed for counting. Reject only the first
+  // recorded head turn of one change placement, after its answer check and warmup passed.
+  const observed = join(dir, "counted");
+  exec("perf", `if [ "$1" = version ]; then printf 'perf fixture\\n'; exit; fi
+while [ "$1" != -- ]; do
+  case "$1" in -e) events=$2; shift;; -p) pid=$2; shift;; -o) out=$2; shift;; esac
+  shift
+done
+case "$out" in
+  */turn-*.perf) binary=$(tr '\\000' '\\n' <"/proc/$pid/cmdline" | sed -n '2p'); printf '%s %s\\n' "$out" "\${binary##*/}" >>'${observed}';;
+esac
+case "$out" in */change-plain/p001/turn-1-head.perf) exit 7;; esac
+for event in $(printf '%s' "$events" | tr ',' ' '); do printf '12345,,%s,1000,100.00,,\\n' "$event"; done >"$out"`);
+  exec("wrk", 'printf "RESULT 100 0 0 0 0 0\\n"');
+  writeFileSync(join(dir, "plan.json"), JSON.stringify(pl));
+  ok(process.execPath, join(kit, "plan.mjs"), join(dir, "plan.json"), "gated", "plain", work);
+  const resolved = join(work, "plan", "resolved.sh");
+  let shell = readFileSync(resolved, "utf8").replace("PORT_A='18081'", `PORT_A='${PORTS[0]}'`).replace("PORT_B='18082'", `PORT_B='${PORTS[1]}'`);
+  // Only a fixture with synthetic load and counters can share the driver's and load's CPU.
+  // Keep the declared plan valid and remap the driver only in this dry-run shell handoff.
+  if (cpus.length === 2) shell = shell.replace(`CPU_DRIVER='${driver}'`, `CPU_DRIVER='${cpus[1]}'`);
+  writeFileSync(resolved, shell);
+  assert.match(ok("sh", join(kit, "build.sh"), work), /BUILD-DONE$/);
+  const { P, Q } = JSON.parse(readFileSync(join(work, "plan", "resolved.json")));
+  assert.deepEqual(readdirSync(join(work, "bin")).filter((x) => x.startsWith("head-p")).sort(), Q.map((q) => `head-p${q}`).sort());
+  assert.ok(P.every((p) => !existsSync(join(work, "bin", `head-p${p}`))));
+  // A substring was enough on older plans. A split part must refuse it before preflight.
+  const partialModel = model.match(/[A-Za-z0-9]/)[0];
+  writeFileSync(resolved, shell.replace(/^CPU_MODEL=.*$/m, `CPU_MODEL='${partialModel}'`));
+  const wrongHost = run("sh", [join(kit, "run.sh"), work]);
+  assert.equal(wrongHost.status, 1, wrongHost.stdout + wrongHost.stderr);
+  assert.match(wrongHost.stdout, /not the split plan's exact CPU model/);
+  assert.ok(!existsSync(join(work, "results")));
+  writeFileSync(resolved, shell);
+  const cat = ok("sh", "-c", "command -v cat");
+  exec("cat", `if [ "$1" = /etc/machine-id ]; then printf '%s\\n' '${"0".repeat(32)}'; exit; fi
+exec '${cat}' "$@"`);
+  const invalidId = run("sh", [join(kit, "run.sh"), work]);
+  assert.equal(invalidId.status, 1, invalidId.stdout + invalidId.stderr);
+  assert.match(invalidId.stdout, /refused: cannot record a valid machine and boot ID/);
+  assert.ok(!existsSync(join(work, "results")), "an invalid host identity left a results directory");
+  rmSync(join(bin, "cat"));
+  // This includes 60 answer checks and 40 placements, each running fresh processes.
+  const r = run("sh", [join(kit, "run.sh"), work], 600000);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /RUN-ENDED incomplete: a comparison without all its placements has no bound/);
+  assert.match(r.stdout, /Turn failure and cleanup details: .*\/change-plain\/p001\/turn-1-head\.perf\.tools\.log/);
+  const res = (...p) => readFileSync(join(work, "results", ...p), "utf8");
+  assert.equal(res("host-id.txt"), `${host}\n`);
+  assert.match(res("change-plain", "p001", "turn-1-head.perf.tools.log"), /perf ended with status 7/);
+  const verified = res("verify", "verdicts.txt");
+  for (const q of Q) assert.ok(verified.includes(`head-p${q} as head: answers: same;`));
+  const reads = readFileSync(observed, "utf8").trim().split("\n");
+  for (const [i, q] of Q.entries()) {
+    const name = `p${String(i + 1).padStart(3, "0")}`;
+    assert.equal(reads.filter((l) => l.endsWith(`/change-plain/${name}/turn-1-head.perf head-p${q}`)).length, 1, name);
+  }
+  assert.doesNotMatch(res("change-plain", "p001", "placement.txt"), /^ended /m);
+  const page = JSON.parse(res("report.json"));
+  assert.deepEqual(page.complete, { "change-plain": false, "aa-plain": true });
+  assert.deepEqual([page.gated.changeBound, page.gated.reading, page["change-plain"].blocks.length], [null, "no bound; K not checked by the kit", 4]);
+  assert.ok(page.problems["change-plain"].includes("block 1: incomplete (missing valid placements 1)"));
 });
 
 test("verify.sh takes no answer of another status than the plan's as evidence for its mask, though two such answers differ in the masked header", LINUX, async (t) => {
@@ -257,17 +426,26 @@ test("verify.sh takes no answer of another status than the plan's as evidence fo
 
 test("verify.sh and turns.sh take complete batches and use both starts' last reply in the mask proof", LINUX, async (t) => {
   const request = { method: "POST", body: "ok", batch: 3, path: "/page", headers: [] };
+  const runId = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950e";
+  const workload = { name: "plain", status: 200, request, mask: [{ header: "x-nonce" }] };
   const before = (work) => {
-    writeFileSync(join(work, "plan", "plan.json"), JSON.stringify({ workloads: [{ name: "plain", status: 200, request, mask: [{ header: "x-nonce" }] }] }));
+    writeFileSync(join(work, "plan", "plan.json"), JSON.stringify({ workloads: [workload] }));
     writeFileSync(join(work, "plan", "request.lua"), requestScript(request));
   };
-  const pass = await verify(t, "batches", "/page", { kind: "batch", pads: "1", before });
+  const pass = await verify(t, "batches", "/page", { kind: "batch", pads: "1", before, runId });
   assert.equal(pass.status, 0, pass.said);
   assert.deepEqual(lines(join(pass.work, "slot")), Array.from({ length: 5 }, () => [1, 2, 3]).flat());
   writeFileSync(join(pass.work, "verify.log"), pass.stdout);
-  replayWireStarts(pass.work, { status: 200, mask: [{ header: "x-nonce" }] }, wireProof(request));
+  replayStarts(pass.work, workload, wireProof(request), runId);
   const ans = join(pass.work, "verify", "base-p1", "answers");
-  assert.deepEqual(JSON.parse(readFileSync(join(ans, "handoff.json"))).wire, wireProof(request));
+  const seal = JSON.parse(readFileSync(join(ans, "handoff.json")));
+  const base = sha256(readFileSync(join(pass.work, "bin", "base"))), pad = sha256(readFileSync(join(pass.work, "bin", "base-p1")));
+  assert.deepEqual(seal.wire, answerProof(workload));
+  assert.equal(seal.verification, `${runId} ${base} base-p1 ${pad}`);
+  const log = readFileSync(join(pass.work, "verify", "base-p1.log"), "utf8");
+  for (const changed of [{ ...workload, status: 201 }, { ...workload, mask: [] }]) {
+    assert.match(handoff(ans, log, "turns: plain", ["same"], answerProof(changed), { verification: seal.verification }), /did not seal the declared wire/);
+  }
   assert.equal(readFileSync(join(ans, "B.3.body"), "utf8"), "3");
   const fail = await verify(t, "batch-stable", "/page", { kind: "batch-stable", pads: "1", before });
   assert.notEqual(fail.status, 0);
@@ -276,16 +454,17 @@ test("verify.sh and turns.sh take complete batches and use both starts' last rep
 });
 
 test("the turning selftests refuse generated plans, and failed still supplies the default GET 404 override", LINUX, (t) => {
-  const { work } = prepare(t, "selftest", "/page", { pads: "1", turns: `#!/bin/sh
+  const { work } = prepare(t, "selftest", "/page", { headers: "X-Test: fixture\n", pads: "1", turns: `#!/bin/sh
 set -eu
-[ "$PLACEMENT_PLAN" = "${join(tmp, "selftest", "plan", "plan.json")}" ]
+[ -z "$PLACEMENT_PLAN" ]
 [ "$REQ_PATH" = /no-such-path ] && [ "$STATUS" = 404 ]
+[ "$(cat "$HEADERS")" = "X-Test: fixture" ]
 mkdir -p "$1"
 printf 'pair,version\\n' >"$1/counts-$2.csv"
 echo 'errors in pair'
 exit 1
 ` });
-  const base = { path: "/page", headers: [] };
+  const base = { path: "/page", headers: ["X-Test: fixture"] };
   const pl = join(work, "plan"), out = join(work, "selftest");
   const requestPlan = (request) => {
     writeFileSync(join(pl, "plan.json"), JSON.stringify({ workloads: [{ name: "plain", status: 200, request, mask: [] }] }));
@@ -304,9 +483,17 @@ exit 1
     assert.equal(readFileSync(join(out, "untouched"), "utf8"), "kept");
   }
   requestPlan(base);
+  const plan = readFileSync(join(pl, "plan.json"));
+  writeFileSync(join(pl, "headers.txt"), "X-Test: changed\n");
+  const changed = run("failed");
+  assert.equal(changed.status, 1, changed.error ?? changed.stderr);
+  assert.match(changed.stderr, /effective GET headers differ from the plan/);
+  assert.equal(readFileSync(join(out, "untouched"), "utf8"), "kept");
+  writeFileSync(join(pl, "headers.txt"), "X-Test: fixture\n");
   const r = run("failed");
   assert.equal(r.status, 0, r.error ?? r.stdout + r.stderr);
   assert.match(r.stdout, /failed: a turn with failed requests recorded nothing.*\nSELFTEST-OK/);
+  assert.deepEqual(readFileSync(join(pl, "plan.json")), plan);
 });
 
 test("verify.sh refuses a historical opaque script before starting any server", LINUX, async (t) => {
@@ -437,7 +624,8 @@ const s = require("node:http").createServer((q, r) => { fs.appendFileSync(at("pr
 s.listen(0, "127.0.0.1", () => fs.writeFileSync(at("proxy-port"), String(s.address().port)));`;
 async function proxy(dir) {
   spawn(process.execPath, ["-e", PROXY, dir], { stdio: "ignore" });
-  for (let i = 0; i < 200; i++) { try { return Number(readFileSync(join(dir, "proxy-port"), "utf8")); } catch { await sleep(25); } }
+  // The file is there, empty, for a moment before the port is written to it: that reads as 0.
+  for (let i = 0; i < 200; i++) { let port = 0; try { port = Number(readFileSync(join(dir, "proxy-port"), "utf8")); } catch {} if (port) return port; await sleep(25); }
   throw new Error("the stand-in proxy never listened");
 }
 

@@ -10,8 +10,15 @@ and directories traversable during the image build, independently of checkout um
 The catalog generator likewise explicitly sets readable modes on its synthetic fixture
 and mount directory; neither change opens private results or campaign state.
 
-Both record sources use a request-context-aware Go HTTP client with redirects
-disabled and a ten-second whole-response timeout, including JSON body decoding.
+Both record sources use request-context-aware Go HTTP clients with redirects
+disabled and a ten-second whole-response timeout. Each native JSON fetch uses
+one Go HTTP/1 connection: it dials under the same deadline, sends one GET
+without retrying, and closes the connection locally before responding. A
+successful record needs exactly one typed JSON document and a complete body;
+a missing record or other upstream status needs a complete body too. A framing
+error or read timeout does not count as an ordinary 404. Invalid JSON and
+interrupted exchanges can fail after local close without proving that the
+remote peer finished. Existing page and form reads keep their pooled client.
 The same sources serve their existing native templ pages; templates, localization,
 forms and legacy item transport are not replaced. Native timeout errors return
 504, cancellation errors 408, and other source failures 502. Record-page source
@@ -30,7 +37,10 @@ go vet ./...
 ```
 
 The focused socket tests cover fixture/API reads, JSON methods and errors,
-headers/body stalls, caller disconnects, upstream closure and recovery. They are
+headers/body stalls, caller disconnects, partial responses, and a lost upstream
+response that must not trigger another fetch. The terminal exchange controls
+check body bytes separately from the return of the owned socket's close, and
+check that a canceled dial returns before the handler responds. They are
 functional checks, not independent serialization-audit receipts or a load baseline.
 
 ## Marketplace request traces
@@ -114,6 +124,12 @@ which the helper writes the arguments itself, ending with `--` and the image, so
 set a label or change the image Docker runs. Every Docker command has a deadline. JS and no-JS contexts use their own browser cookie jars for real
 readback, including locale validation, isolation, cross-site rejection and concurrent writes.
 This driver is test code only; no adapter imports it or uses a common alert store.
+For each source the driver launches a fresh Chromium only after the app answers
+its readiness request. On normal completion Chromium finishes closing before the app
+container is removed, keeping the check's own Docker network setup and teardown outside
+the browser's lifetime. If close fails, the check fails rather than starting the next
+source, but still attempts to remove its owned containers. The driver does not retry
+navigation or ignore script failures.
 
 When a script-enabled page's `goto` fails or its readiness mark never appears, the driver
 writes `compiled-alerts-APP-SOURCE-PROFILE-PID-hydration.json` under
@@ -126,6 +142,24 @@ a minute before the navigation to the failure, on the same clock. Chromium abort
 flight with `ERR_NETWORK_CHANGED` when the host's network interfaces change, so these are
 evidence for telling whether a container change preceded a failure, not a record of its cause.
 No URL, page text, console text, container name, image, label or ID is kept.
+
+On hosted Linux, a passive listener in Chromium's network namespace also records link,
+address and route notifications. When a failed request or navigation reports
+`ERR_NETWORK_CHANGED`, the receipt shows only the notification kinds and listener
+receive times around that error, when the snapshot was published, and any known losses.
+It keeps no interface names, addresses or route destinations. The publication time is
+not proof the listener read every queued notification. A notification read after the
+cutoff is outside the window even if it was already queued. An empty or missing
+snapshot cannot rule out a change, and a matching notification does not establish the
+cause. The check can reread a stale snapshot within the existing diagnostic deadline
+without moving the cutoff. It keeps up to 128 eligible notifications from those reads,
+even if the listener ring evicts them before the next snapshot. The drop count still
+includes listener ring evictions. A kernel overrun sets the overflow flag, not a drop
+count, because the kernel does not say how many notifications were lost. The listener
+and Node use Linux's monotonic clock,
+so wall-clock corrections do not move notifications into the window. If they do not
+share a time namespace, the host correlation is unavailable. The namespace identity
+is not published. This evidence never changes the readiness verdict.
 
 The Docker events are host-wide: each keeps its type, an allowlisted action, its time and
 whether the container is one of the driver's own. To decide that, the read-only
