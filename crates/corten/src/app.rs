@@ -3272,21 +3272,22 @@ type JsonOffer = ();
 pub(crate) struct JsonRead {
     fields: JsonFields,
     host: crate::security::HostCheck,
-    // Stored next to `bounds`, in the existing padding of the plan, not in each reply.
-    #[cfg(feature = "compress")]
-    varies: bool,
-    bounds: bool,
+    // Compression eligibility uses a bit in the existing one-byte bounds field.
+    flags: u8,
     scope: Arc<Scope>,
     failure: Box<dyn Fn(Response, JsonOffer) -> crate::router::Answering + Send + Sync>,
 }
 
 impl JsonRead {
+    const BOUNDS: u8 = 1;
+    const VARIES: u8 = 2;
+
     fn for_scope<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>) -> Option<Arc<Self>> {
         let mount = scope.mount.as_ref()?;
         if layer.shared.dev || !mount.origins().is_empty() || S::has_middleware(&layer.steps.scope(scope)) {
             return None;
         }
-        let (fields, _varies) = JsonFields::new(crate::api::JSON, &scope.lines)?;
+        let (fields, varies) = JsonFields::new(crate::api::JSON, &scope.lines)?;
         let failure = {
             let (layer, scope) = (layer.clone(), scope.clone());
             Box::new(move |res, _offer| {
@@ -3306,10 +3307,8 @@ impl JsonRead {
         };
         Some(Arc::new(Self {
             fields,
-            #[cfg(feature = "compress")]
-            varies: _varies,
             host: layer.policy.host_check(),
-            bounds: layer.bounds,
+            flags: (u8::from(layer.bounds) * Self::BOUNDS) | (u8::from(varies) * Self::VARIES),
             scope: scope.clone(),
             failure,
         }))
@@ -3333,7 +3332,7 @@ impl JsonRead {
         handler: impl FnOnce(Request, JsonOutput) -> F,
     ) -> Response {
         let deadline = self.scope.deadline;
-        if self.bounds {
+        if self.flags & Self::BOUNDS != 0 {
             crate::client::answering(deadline);
         }
         // No reader gets a signal and the answer cannot stream; nobody can observe one.
@@ -3354,7 +3353,7 @@ impl JsonRead {
         }
         #[cfg(feature = "compress")]
         let res = match offer {
-            Some(coding) if self.varies => encode_planned_json(res, coding),
+            Some(coding) if self.flags & Self::VARIES != 0 => encode_planned_json(res, coding),
             _ => res,
         };
         res
@@ -3944,15 +3943,13 @@ mod tests {
         let policy = crate::security::Applied::new(crate::security::Policy::new(), "", &[]);
         let own = Own { exact: Vec::new(), prefixes: Vec::new(), companions: Vec::new() };
         let scopes = Scopes::new((Some(Duration::from_secs(5)), 1 << 10), own, &[], Vec::new(), &policy);
-        let (fields, _varies) = JsonFields::new(crate::api::JSON, &scopes.app.lines).unwrap();
+        let (fields, varies) = JsonFields::new(crate::api::JSON, &scopes.app.lines).unwrap();
         let plan = JsonRead {
             fields,
             host: policy.host_check(),
-            bounds: false,
+            flags: u8::from(varies) * JsonRead::VARIES,
             scope: scopes.app,
             failure: Box::new(|res, _| Box::pin(std::future::ready(res))),
-            #[cfg(feature = "compress")]
-            varies: _varies,
         };
         let request = || {
             crate::http::Request::builder()
