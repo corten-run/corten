@@ -3441,7 +3441,18 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-11, reopened against `9775f49abe` for
+    Last checked: 2026-12-11, at `7d8a4830db` against `7205a01c34`, the planned JSON layout
+    test (x86-64 Linux, rustc 1.100.1, debug, all features) read 1,720 bytes for the stage future,
+    128 for the no-argument handler's, and 40 for the body box payload, including 8 for its
+    compiled-fields pointer, on both. The wider wire test also compared fallback writing with
+    coding, a mixed-offer pipeline, compressed deadline and panic failures, and HSTS;
+    2026-12-11, compressed buffered JSON phase diagnostic based on `f38e5db20b`
+    (Callgrind 3.26.0, rustc 1.100.1, release, all features; three identical windows of 1,000
+    calls per phase). For the 50-row fixture's 2,791 identity bytes and 184 Brotli bytes, reading
+    the `gzip, br` offer took 680 instructions per call (coding selection outside that wrapper),
+    copying the 305-byte compiled scope block to a reused buffer 100, and whole-body Brotli 1
+    encoding 147,632. These are separate in-process counts, not socket or savings figures;
+    2026-12-11, reopened against `9775f49abe` for
     [#3092 Plan buffered JSON when the client offers compression](https://github.com/corten-run/corten/issues/3092).
     The planned JSON wire test compares the native and staged answers for GET and HEAD,
     including competing codings, ignored offers, the size boundary and a compressible error.
