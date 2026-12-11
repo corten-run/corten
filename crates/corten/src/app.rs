@@ -3735,7 +3735,7 @@ impl<S: Steps> Layer<S> {
         let steps = self.steps.scope(scope);
         let next = Next { steps: &self.steps, scope: steps, ends: &ends };
         // The signal ends when this future is dropped, then when the response is dropped.
-        let res = page::render_errors(&self.shared, pending, next, deadline, &watch.0, mount, &mut page).await;
+        let res = page::render_errors::<S, PLANNED>(&self.shared, pending, next, deadline, &watch.0, mount, &mut page).await;
         drop(ends);
         // What a `Req` the route made with another signal was marked with, by work its handler
         // moved it to, reaches the stages' signal before it is read below.

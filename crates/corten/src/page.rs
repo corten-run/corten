@@ -4145,7 +4145,7 @@ pub(crate) struct AsIs;
 /// has no route for it. A [`Mode::Data`] request, every request on an `api` route and every
 /// failure of a JSON route ([`crate::JsonResult`]) gets the failure as JSON instead
 /// ([`crate::api`]). A request a [`crate::Caller`] sent to sign in is redirected there.
-pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps>(
+pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const PLANNED: bool>(
     shared: &'s Arc<Shared>,
     mut pending: Inbound<'r>,
     next: Next<'n, S>,
@@ -4153,7 +4153,7 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps>(
     signal: &'g crate::Signal,
     api: Option<&'m crate::api::Mount>,
     page: &'p mut RequestPage,
-) -> impl Future<Output = Response> + Send + use<'s, 'n, 'g, 'm, 'r, 'p, S> {
+) -> impl Future<Output = Response> + Send + use<'s, 'n, 'g, 'm, 'r, 'p, S, PLANNED> {
     let req = pending.get();
     let (mode, _) = page.mode;
     let mut late = false;
@@ -4173,11 +4173,12 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps>(
         late = !shared.layout_reads.is_empty();
         signal.mark_whole(late);
     }
-    errors_rendered(shared, pending, next, deadline, signal, api, page, late)
+    errors_rendered::<S, PLANNED>(shared, pending, next, deadline, signal, api, page, late)
 }
 
+// Like the enclosing security future, keep a single caller per specialization for inlining.
 #[allow(clippy::too_many_arguments)]
-async fn errors_rendered<S: crate::app::Steps>(
+async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
     shared: &Arc<Shared>,
     mut pending: Inbound<'_>,
     next: Next<'_, S>,
