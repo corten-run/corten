@@ -376,9 +376,14 @@ For scripts that keep state (a table of live prices, a grid), a `corten::feed::F
 handler calls `subscribe(feed, { snapshot, patch, status }, { signal })`. When the browser or
 proxy closes its sending side, HTTP/1 releases a started subscription once it sees EOF, the
 producer is waiting, and the output has flushed. Leave the sending side open while you still
-want events. Return the `FeedResponse` as the handler's answer to keep this behavior; converting
-its raw body with `Body::new` treats it as an ordinary stream. Finite replies and other event streams
-keep the ordinary rule ([connection behavior](app.md#cortens-own-connection)).
+want events. Return the `FeedResponse` as the handler's answer if you do not need to wrap it.
+To track presence or metrics around the stream, take the response with `into_http()` and use
+`response.map(|body| corten::http::Body::wrap_feed(body, your_wrapper))`, where
+`your_wrapper` takes the feed body and returns an HTTP body that polls and owns it. Reboxing the
+raw feed with `Body::new` or making an ordinary stream with `Body::from_stream` does not preserve
+idle-disconnect behavior.
+Finite replies and other event streams keep the ordinary rule
+([connection behavior](app.md#cortens-own-connection)).
 
 A row derives `Row` beside `Clone` and `Serialize`, and marks the field that keys it, the id its
 upserts and removes name: a `String` or another type that derefs to `str` (`Box<str>`, `&'static

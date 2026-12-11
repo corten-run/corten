@@ -4994,6 +4994,31 @@ async fn an_idle_feed_releases_its_subscriber_on_fin() {
         }
     };
     let served = Served::start(App::new(Routes::from(Table::new().route("/", get(handler)))), true).await;
+    assert_idle_feed_releases_on_fin(served, &feed).await;
+}
+
+#[cfg(feature = "feed")]
+#[tokio::test]
+async fn a_publicly_wrapped_idle_feed_releases_its_subscriber_on_fin() {
+    let feed = subscription_feed();
+    let handler = {
+        let feed = feed.clone();
+        move || {
+            let feed = feed.clone();
+            async move {
+                let (parts, body) =
+                    feed.live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0)))).into_http().into_parts();
+                let body = Body::wrap_feed(body, |body| Body::from_stream(Body::new(body).into_data_stream()));
+                crate::Relay::new(parts.status, parts.headers, body)
+            }
+        }
+    };
+    let served = Served::start(App::new(Routes::from(Table::new().route("/", get(handler)))), true).await;
+    assert_idle_feed_releases_on_fin(served, &feed).await;
+}
+
+#[cfg(feature = "feed")]
+async fn assert_idle_feed_releases_on_fin<T: corten_feed::Row>(served: Served, feed: &corten_feed::Feed<T>) {
     for gzip in [false, cfg!(feature = "compress")] {
         let mut client = TcpStream::connect(served.addr).await.unwrap();
         let request = if gzip { format!("GET / HTTP/1.1\r\n{HOST}Accept-Encoding: gzip\r\n\r\n") } else { GET.to_owned() };

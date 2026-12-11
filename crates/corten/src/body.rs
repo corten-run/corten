@@ -178,9 +178,15 @@ impl Body {
         Body(Some(Box::pin(Boxing { body: body.expect("taken once"), _kind: () })))
     }
 
-    /// Wrap a feed producer without losing its subscription identity. A replacement body
-    /// made with `Body::new` or `Body::from_stream` does not inherit it.
-    #[doc(hidden)]
+    /// Wrap a feed body for observation or cleanup without losing idle disconnect handling.
+    ///
+    /// The wrapper must poll the supplied body for events and drop it when the wrapper is dropped.
+    /// On Corten's HTTP/1 connection, an open subscription without a declared length ends on
+    /// a client FIN once the response has started, the wrapper is pending, and its output has flushed.
+    /// Snapshots and finite resync replies keep ordinary HTTP/1 behavior.
+    ///
+    /// Only use this to wrap the feed, not to substitute an unrelated producer. To replace
+    /// the feed, use [`Body::new`] or [`Body::from_stream`] instead.
     #[cfg(feature = "feed")]
     pub fn wrap_feed<B>(feed: corten_feed::FeedBody, wrap: impl FnOnce(corten_feed::FeedBody) -> B) -> Self
     where
