@@ -20,8 +20,7 @@
 //! request is read only when that body has ended. A client that waits to be told to send
 //! (`Expect: 100-continue`) is told when the app first asks, and never once any of the answer
 //! is written. Without waiting, [`Conn::pass`] checks whether a body the app dropped ends
-//! within [`PASSED`] bytes and two pieces (fewer by each chunk the app was given gathered behind
-//! another, as hyper would have read past it), so it can keep the connection. The last read
+//! within [`PASSED`] bytes and two pieces, so it can keep the connection. The last read
 //! or decoder step can go past the reuse threshold. If the check does not find an end within the
 //! limits, the connection ends with that request's answer, and nothing more is parsed: while
 //! that answer waits, at most [`PASSED`] bytes more are read and dropped, to learn of the client's end or a
@@ -1286,7 +1285,6 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     Step::Piece(piece) => {
                         // A piece of gathered chunks is a poll's worth of them: it fills the count.
                         self.given += if gathered == 0 { 1 } else { PIECES };
-                        reading.gathered = reading.gathered.saturating_add(gathered);
                         let whole = reading.decoder.given();
                         reading.cut = reading.decoder.partway() && self.inbox.filled;
                         let filled = self.given >= PIECES && !reading.decoder.ends_next(self.inbox.data());
@@ -1394,10 +1392,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// chunk (or the body) is the same piece, as hyper's longer reads could have had it in one;
     /// the piece goes on while reads are cut, and one that is not ends it. hyper's pieces end
     /// where its own reads do too, which this does not follow: the bound in bytes is in their
-    /// place. Each chunk the app was given behind the first of a piece it gathered
-    /// ([`body::Reading::gathered`]) is one of hyper's pieces, which hyper would have given the
-    /// app and read past by now: they take that many from the pieces read here, and where none
-    /// is left, the body's end is past what hyper reads and the connection ends with the answer.
+    /// place. A piece that gathered chunks ([`body::Decoder::gather`]) was one piece the app
+    /// took, though hyper would have given it one a chunk: an app that takes a set number of
+    /// pieces and drops the body has then been given more of it than on hyper's connection, so
+    /// this can find the end, and keep the connection, where hyper's had not read that far and
+    /// closes. It never reads more for it than the pieces and [`PASSED`] bytes above. An app that
+    /// reads to a set number of pieces or of bytes has been given at least what it would have
+    /// had on hyper's connection, so where hyper's keeps the connection this one does too.
     ///
     /// A body found wrong, or cut short by its client's end, in the piece hyper would have read
     /// ahead of the app (the first of two) ends the connection without a word in the answer:
@@ -1416,20 +1417,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn pass(&mut self, cx: &mut Context<'_>, ready: bool, took: bool) -> io::Result<bool> {
         let Some(feed) = self.feed.take() else { return Ok(false) };
         let mut reading = feed.reading();
-        // Each chunk the app was given behind the first of a piece is one of the pieces hyper
-        // would have given it and read past by now: where they are as many as hyper reads here,
-        // the end, if it comes next, is past what hyper reads.
-        let mut pieces = (if ready || took || reading.expects { 1_u32 } else { 2 }).saturating_sub(reading.gathered);
+        let mut pieces = if ready || took || reading.expects { 1 } else { 2 };
         let (ahead, within) = (pieces == 2, reading.within);
         let (mut rest, mut passed, mut quiet) = (reading.cut, 0, false);
         #[cfg(test)]
         PASSES.set((PASSES.get().0 + 1, PASSES.get().1 + usize::from(rest)));
-        if pieces == 0 {
-            drop(reading);
-            self.ends = true;
-            self.unkept = true;
-            return Ok(false);
-        }
         let ended = loop {
             let had = self.inbox.len();
             let step = reading.decoder.step(&mut self.inbox);

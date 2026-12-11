@@ -12339,10 +12339,17 @@ rules something out.
     count by itself: the work a poll gives the app stays bounded by bytes, not by how small the
     chunks are, and a flood of one-byte chunks costs a poll for each 256 bytes of what has
     arrived where it cost one for each two chunks. The piece handed over with the request stays
-    one chunk, as the one hyper reads ahead that it stands for. For a body the app dropped, each
-    chunk gathered behind another is one of hyper's pieces the app was given, which hyper would
-    have read past, so it is taken from the pieces the check reads ahead; a test compares what
-    each connection does with a body dropped after two pieces of one to six one-byte chunks.
+    one chunk, as the one hyper reads ahead that it stands for. For a body the app dropped, a
+    gathered piece counts as one piece, as the check reads no more than before (the pieces and
+    24 KiB past what the app was given). An app that reads to a set number of pieces or bytes
+    has then been given at least what it would have on hyper's connection, so the connection is
+    kept wherever hyper's is; where gathering gave the app chunks it would not have taken on
+    hyper's (every chunk behind the first in a second piece, or past the bytes it wanted), the
+    check can find the end where hyper's, one chunk a piece, had not read that far and closes.
+    So this connection keeps some connections hyper's closes, and a test pins both directions
+    for one to six one-byte chunks. Taking the gathered chunks from the pieces the check reads,
+    to close where hyper closes for an app that counts pieces, would close where hyper keeps
+    for an app that counts bytes, which reads a body as the guide says to.
     Chunk boundaries were never the app's to rely on: the app guide already says the chunks it
     reads need not match the client's.
 

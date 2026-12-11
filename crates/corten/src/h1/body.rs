@@ -439,8 +439,10 @@ impl Decoder {
                         if *size == 0 {
                             *state = State::DataCr;
                             // A body that has had an extension (or a zero before a size) has
-                            // them on its chunks, which are not gathered: it does not look.
-                            if let Some(gathered) = gathered.filter(|_| *extensions == 0) {
+                            // them on its chunks, which are not gathered, and behind a chunk that
+                            // leaves no room for one of a byte (six bytes with its framing) none
+                            // fits: neither looks.
+                            if let Some(gathered) = gathered.filter(|_| *extensions == 0 && count + 6 <= GATHER) {
                                 let (kept, read) = self::gathered(inbox.data_mut(), count, gathered);
                                 if read > count {
                                     let piece = inbox.take(kept);
@@ -690,9 +692,6 @@ pub(crate) struct Reading {
     /// The body has a known length, and its head and it are no longer than hyper's first read
     /// (`READ`): hyper, which reads that much at once, may have had all of it with the head.
     pub(crate) within: bool,
-    /// How many chunks the app has been given behind the first of a piece ([`Decoder::gather`]),
-    /// in all: hyper would have given each as a piece of its own (`super::Conn::pass`).
-    pub(crate) gathered: u32,
 }
 
 /// A body's two ends, in one allocation: what they share, and the connection's own. Two locks, so
@@ -811,7 +810,7 @@ impl Feed {
             reader: None,
             conn: None,
         });
-        Feed { shared: Arc::new(Ends { app, conn: Mutex::new(Reading { decoder, expects, cut: false, within, gathered: 0 }) }) }
+        Feed { shared: Arc::new(Ends { app, conn: Mutex::new(Reading { decoder, expects, cut: false, within }) }) }
     }
 
     /// The app's end of the body, and whether its client waits to be told to send it. Asked
@@ -1344,8 +1343,10 @@ mod tests {
     /// where it did, the size of each piece and how many chunks were gathered.
     fn decoded(sent: &[u8], cuts: &[usize], gathering: bool) -> (Vec<u8>, String, usize, Vec<usize>, u32) {
         let (mut decoder, mut body, mut sizes, mut gathered, mut from) = (Decoder::chunked(LIMIT), Vec::new(), Vec::new(), 0, 0);
+        let mut left = Vec::new();
         for &to in cuts.iter().chain([&sent.len()]) {
-            let mut inbox = Inbox::holding(&sent[from..to]);
+            // What a read left unread is still held when the next brings more, as in a connection.
+            let mut inbox = Inbox::holding(&[std::mem::take(&mut left).as_slice(), &sent[from..to]].concat());
             from = to;
             loop {
                 let step = if gathering { decoder.gather(&mut inbox, &mut gathered) } else { decoder.step(&mut inbox) };
@@ -1355,7 +1356,10 @@ mod tests {
                         body.extend_from_slice(&piece);
                         continue;
                     }
-                    Step::More => break,
+                    Step::More => {
+                        left = inbox.data().to_vec();
+                        break;
+                    }
                     Step::End(trailers) => format!("ended {trailers:?}"),
                     Step::Wrong => "refused".to_owned(),
                 };

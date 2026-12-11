@@ -309,7 +309,8 @@ byte, a chunk of a body of one-byte chunks) each time it runs the connection, co
 handler and an answer streamed from that body take together, and then lets other connections run.
 The body's end does not count. Small chunks that have arrived together are given as one piece of
 up to 256 bytes with their framing, and such a piece is all a run gives behind the piece taken
-first; chunks with extensions are given one at a time. Under a flood of one-byte chunks, a new
+first. The piece handed over with the request, a chunk too large to share 256 bytes, and every
+chunk of a body from its first chunk extension on are given one at a time. Under a flood of one-byte chunks, a new
 client then waits about as long as on hyper's connection in v0.3.2, where without the bound it
 waited about twice as long.
 
@@ -322,8 +323,9 @@ request deadline and any limits the reader sets, but a background task that keep
 unread after the answer can keep the connection open without a body-read deadline. When the
 app drops the reader of a body the connection has not read to its end, Corten's own connection
 keeps the connection only if, checking without waiting, it finds the end within two pieces
-and 24 KiB (fewer pieces where the handler was given chunks gathered into one: hyper's connection,
-which reads a chunk a piece, would have read past them). The last socket read or decoder step can go past this reuse threshold (item 5
+and 24 KiB. A piece of chunks gathered into one counts once, so a handler given such a piece may
+have its connection kept where hyper's, which gives a chunk a piece, closes it; for a handler that reads to a set number of pieces or
+bytes, it is not closed where hyper's is kept. The last socket read or decoder step can go past this reuse threshold (item 5
 below). If the connection is not kept, it stops parsing the body; any read while the
 answer waits is a separate drain (item 8 below).
 
@@ -366,8 +368,7 @@ limits and [host checks](#host-names) apply. The details are:
    answers are sent and the connection closes. If the head and some of the body already went
    out, the answer is cut short.
 5. A body a handler dropped before the connection read it to its end keeps the connection only if
-   the connection, checking without waiting, finds its end within two pieces (fewer where the
-   handler was given chunks gathered into one) and 24 KiB; 24 KiB
+   the connection, checking without waiting, finds its end within two pieces and 24 KiB; 24 KiB
    is a threshold, not a cap on what the last socket read brings or the last decoder step
    consumes. Otherwise it closes behind the answer instead of parsing a new head (a read error
    ends the connection as item 8 says).

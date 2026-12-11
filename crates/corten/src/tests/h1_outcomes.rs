@@ -1125,8 +1125,13 @@ impl Arrived {
 
     /// The request of [`Arrived::CHUNKS`] chunks, each `chunk` with its framing.
     fn chunked(chunk: &[u8]) -> Vec<u8> {
+        Self::many(Self::CHUNKS, chunk)
+    }
+
+    /// The request of `count` chunks, each `chunk` with its framing.
+    fn many(count: usize, chunk: &[u8]) -> Vec<u8> {
         let head = "POST /case HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
-        [head.as_bytes(), &chunk.repeat(Self::CHUNKS), b"0\r\n\r\n"].concat()
+        [head.as_bytes(), &chunk.repeat(count), b"0\r\n\r\n"].concat()
     }
 
     /// How many bytes of a body of [`Arrived::CHUNKS`] one-byte chunks each piece the app takes
@@ -1304,6 +1309,34 @@ async fn a_handler_is_given_a_ready_body_of_one_byte_chunks_gathered_a_poll_at_a
     assert_eq!(*sizes.lock().unwrap(), Arrived::gathered(), "the size of each piece");
     let length = Arrived::CHUNKS.to_string();
     assert_eq!(framed(&polled.wire, "case", ("content-length", length.as_bytes())), b"a".repeat(Arrived::CHUNKS));
+}
+
+// A body of more one-byte chunks than one piece gathers takes a poll for each gathered piece: a
+// piece that gathered fills the count by itself, so behind the piece the app takes first a poll
+// gives it one such piece, however many more the read holds. This is the bound that keeps a
+// flood of small chunks to a poll for each `body::GATHER` bytes; counting a gathered piece as one
+// would give the app two of them a poll.
+#[tokio::test]
+async fn a_handler_is_given_one_gathered_piece_a_poll() {
+    const MANY: usize = 200;
+    let most = 1 + (crate::h1::body::GATHER - 1) / 6;
+    let (full, rest) = ((MANY - 1) / most, (MANY - 1) % most);
+    assert!(full >= 3 && rest > 0, "the body is several gathered pieces and a shorter last one");
+    let sizes = Arc::new(Mutex::new(Vec::new()));
+    let polled = poll_sent(Arrived::many(MANY, b"1\r\na\r\n"), reads_all(&sizes));
+    let expected: Vec<usize> = [1].into_iter().chain(std::iter::repeat_n(most, full)).chain([rest]).collect();
+    assert_eq!(*sizes.lock().unwrap(), expected, "the size of each piece");
+    // The first poll: the piece handed over and the first gathered piece, which ends it. Each
+    // next: the last poll's gathered piece and one more, which ends it; the last takes two, as
+    // the body's end follows its second.
+    let mut taken = vec![1; full + 1];
+    taken[full] = 2;
+    let mut wakes = vec![1; full + 1];
+    wakes[full] = 0;
+    assert_eq!(polled.taken, taken, "pieces taken in each poll");
+    assert_eq!(polled.woken, wakes, "wakes in each poll");
+    let length = MANY.to_string();
+    assert_eq!(framed(&polled.wire, "case", ("content-length", length.as_bytes())), b"a".repeat(MANY));
 }
 
 // Chunks that are not gathered (here each has an extension, which only the decoder reads) are

@@ -122,6 +122,21 @@ fn app(log: &Log) -> App {
                 format!("{} {second:?}", read.split(' ').next().unwrap_or(""))
             }),
         )
+        // Frames of the body until it has three bytes, then the body dropped with the answer.
+        .route(
+            "/three-bytes",
+            any(|req: Request<Body>| async move {
+                let mut body = req.into_body();
+                let mut read = 0;
+                while read < 3 {
+                    match body.frame().await {
+                        Some(Ok(frame)) => read += frame.data_ref().map_or(0, Bytes::len),
+                        _ => break,
+                    }
+                }
+                "three"
+            }),
+        )
         // The first piece, then a moment with the body held, and then the answer.
         .route(
             "/first-held",
@@ -540,24 +555,29 @@ async fn framing_checks_hold_for_switches_and_kept_http_1_0() {
     assert!(find(&ours.before.0, b"HTTP/1.0 400 Bad Request\r\ncontent-length: 0\r\n").is_some(), "{}", brief(&ours));
 }
 
-/// A handler that takes two frames of a body of one-byte chunks that has all arrived and drops
-/// the rest: Corten's own gathers the chunks behind the second frame's first into it, so it has
-/// read past where hyper had when the body was dropped, and each chunk it gathered counts as a
-/// piece hyper read. The connection is kept, or closed, as hyper keeps or closes it, whatever
-/// the number of chunks: the body's end right behind what hyper has read keeps it.
+/// A body of one-byte chunks that has all arrived, dropped by a handler that took a part of it:
+/// Corten's own gives the chunks behind the first gathered into one frame, so the handler has
+/// been given at least what hyper gives it, and the check behind the drop reads as far past that
+/// as hyper's reads past its own. So the connection is kept wherever hyper's is, here behind one
+/// to three chunks for a handler that reads to three bytes and one or two for one that takes two
+/// frames. Behind more, gathering gave the handler chunks it would not have taken on hyper's
+/// connection (past its three bytes, or every chunk behind the first in its second frame), and
+/// own finds the end where hyper's, one chunk a frame, has not read that far and closes: own
+/// keeps a connection hyper's closes, never the other way.
 #[tokio::test(start_paused = true)]
-async fn a_body_dropped_behind_gathered_chunks_keeps_the_connection_as_hyper_does() {
+async fn a_body_dropped_behind_gathered_chunks_is_kept_wherever_hypers_is() {
     let pair = pair();
     let mut wrong = Wrong::default();
-    for chunks in 1..=6_u8 {
-        let body: String = (0..chunks).map(|chunk| format!("1\r\n{}\r\n", char::from(b'a' + chunk))).collect();
-        let sent = format!("POST /second HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n{body}0\r\n\r\n");
-        let (theirs, ours) = pair.send(&[&sent], false).await;
-        wrong.unless(did(&ours) == did(&theirs), || format!("{chunks} chunks: hyper's {}, own {}", brief(&theirs), brief(&ours)));
-        // Behind three, hyper has read past the third and closes; own, which gathered the second
-        // and third into one frame, would find the end next and keep it without the count.
-        if chunks == 3 {
-            wrong.unless(theirs.closed, || format!("hyper's kept the connection behind three: {}", brief(&theirs)));
+    for path in ["/three-bytes", "/second"] {
+        for chunks in 1..=6_u8 {
+            let body: String = (0..chunks).map(|chunk| format!("1\r\n{}\r\n", char::from(b'a' + chunk))).collect();
+            let sent = format!("POST {path} HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n{body}0\r\n\r\n");
+            let (theirs, ours) = pair.send(&[&sent], false).await;
+            let ((answered, kept), (hyper_answered, hyper_kept)) = (did(&ours), did(&theirs));
+            let what = || format!("{path}, {chunks} chunks: hyper's {}, own {}", brief(&theirs), brief(&ours));
+            wrong.unless(answered == hyper_answered && (kept || !hyper_kept), what);
+            let differs = chunks >= if path == "/second" { 3 } else { 4 };
+            wrong.unless((kept == hyper_kept) != differs, what);
         }
     }
     wrong.none();
