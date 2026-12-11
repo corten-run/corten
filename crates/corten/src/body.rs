@@ -40,6 +40,11 @@ trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
     fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
         None
     }
+
+    #[cfg(feature = "feed")]
+    fn is_live_feed(&self) -> bool {
+        false
+    }
 }
 
 /// The whole body, sent as one piece.
@@ -102,7 +107,30 @@ impl Body {
         if let Some(own) = (&mut body as &mut dyn std::any::Any).downcast_mut::<Option<Body>>() {
             return own.take().expect("taken once");
         }
-        Body(Some(Box::pin(Boxing { body: body.expect("taken once") })))
+        Body(Some(Box::pin(Boxing::<_, false> { body: body.expect("taken once") })))
+    }
+
+    /// Wrap a feed producer without losing its subscription identity. A replacement body
+    /// made with `Body::new` or `Body::from_stream` does not inherit it.
+    #[doc(hidden)]
+    #[cfg(feature = "feed")]
+    pub fn wrap_feed<B>(feed: corten_feed::FeedBody, wrap: impl FnOnce(corten_feed::FeedBody) -> B) -> Self
+    where
+        B: http_body::Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<BoxError>,
+    {
+        let live = feed.is_subscription();
+        let body = wrap(feed);
+        if live {
+            Body(Some(Box::pin(Boxing::<_, true> { body })))
+        } else {
+            Self::new(body)
+        }
+    }
+
+    #[cfg(feature = "feed")]
+    pub(crate) fn is_live_feed(&self) -> bool {
+        self.0.as_ref().is_some_and(|body| body.is_live_feed())
     }
 
     /// A complete incoming frame. If the app returns it as its answer, it is still a received
@@ -308,13 +336,13 @@ impl http_body::Body for Body {
 
 pin_project_lite::pin_project! {
     /// A body of another type, its error boxed.
-    struct Boxing<B> {
+    struct Boxing<B, const LIVE: bool = false> {
         #[pin]
         body: B,
     }
 }
 
-impl<B> http_body::Body for Boxing<B>
+impl<B, const LIVE: bool> http_body::Body for Boxing<B, LIVE>
 where
     B: http_body::Body<Data = Bytes>,
     B::Error: Into<BoxError>,
@@ -336,11 +364,15 @@ where
     }
 }
 
-impl<B> Piece for Boxing<B>
+impl<B, const LIVE: bool> Piece for Boxing<B, LIVE>
 where
     B: http_body::Body<Data = Bytes> + Send + 'static,
     B::Error: Into<BoxError>,
 {
+    #[cfg(feature = "feed")]
+    fn is_live_feed(&self) -> bool {
+        LIVE
+    }
 }
 
 pin_project_lite::pin_project! {

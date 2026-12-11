@@ -3,7 +3,7 @@ use crate::{parity_row::ParityRow, parity_screen::ParityScreen};
 use bytes::Bytes;
 use corten::{
     feed::{BACKLOG, Feed, FeedBody, FeedResponse, REPLAY, Row, Since},
-    http::{Extensions, IntoResponse, Response, StatusCode},
+    http::{Response, StatusCode},
     prelude::*,
 };
 use http_body::{Body, Frame};
@@ -244,29 +244,12 @@ async fn fault(State(shared): State<Shared>, Json(input): Json<Value>) -> corten
     Ok(Json(json!({"ok":true})))
 }
 
-// Keep Relay's header handling while forwarding the feed's response extensions through
-// the observation wrapper, including the framework's live subscription marker.
-struct ObservedFeed(Extensions, corten::Relay);
-
-impl IntoResponse for ObservedFeed {
-    fn into_response(self) -> Response {
-        (self.0, self.1).into_response()
-    }
-}
-
-impl corten::Answer for ObservedFeed {
-    const FORMAT: corten::answer::Format = <corten::Relay as corten::Answer>::FORMAT;
-    type Inputs = <corten::Relay as corten::Answer>::Inputs;
-    type Rows = <corten::Relay as corten::Answer>::Rows;
-    type Kind = <corten::Relay as corten::Answer>::Kind;
-}
-
-async fn live(State(shared): State<Shared>, since: Since) -> corten::Result<ObservedFeed> {
+async fn live(State(shared): State<Shared>, since: Since) -> corten::Result<corten::Relay> {
     let (parts, body) = observed(shared, since)?.into_parts();
-    Ok(ObservedFeed(parts.extensions, corten::Relay::new(parts.status, parts.headers, corten::http::Body::new(body))))
+    Ok(corten::Relay::new(parts.status, parts.headers, body))
 }
 
-fn observed(shared: Shared, since: Since) -> corten::Result<Response<Observed>> {
+fn observed(shared: Shared, since: Since) -> corten::Result<Response<corten::http::Body>> {
     let mut p = shared.0.lock().unwrap();
     if p.blocked || p.readers.len() >= 16 {
         return Err(corten::Error::status(StatusCode::SERVICE_UNAVAILABLE));
@@ -279,7 +262,10 @@ fn observed(shared: Shared, since: Since) -> corten::Result<Response<Observed>> 
     p.readers.insert(id, Reader { delivered, duplicate: None, last_frame: None, waker: None });
     let close = p.close;
     let (parts, body) = body.into_parts();
-    Ok(Response::from_parts(parts, Observed { body, shared: shared.clone(), close, first: true, from, id }))
+    Ok(Response::from_parts(
+        parts,
+        corten::http::Body::wrap_feed(body, |body| Observed { body, shared: shared.clone(), close, first: true, from, id }),
+    ))
 }
 
 pub struct Observed {
@@ -361,16 +347,6 @@ mod tests {
             .api(|api| control::api(api, state))
             .router();
     }
-    #[tokio::test]
-    async fn observed_live_response_keeps_the_subscription_marker_but_resync_does_not() {
-        let shared = Shared(Arc::new(Mutex::new(Probe::new(Vec::new()))));
-        let generation = shared.0.lock().unwrap().feed.generation().to_owned();
-        for (since, subscribed) in [(Some(corten::feed::Cursor::new(generation, 0)), true), (None, false)] {
-            let response = live(State(shared.clone()), Since(since)).await.unwrap().into_response();
-            assert_eq!(response.extensions().get::<corten::feed::LiveSubscription>().is_some(), subscribed);
-        }
-    }
-
     #[tokio::test]
     async fn native_publication_rejects_gaps_and_releases_subscriber() {
         let shared = Shared(Arc::new(Mutex::new(Probe::new(Vec::new()))));

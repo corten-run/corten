@@ -502,28 +502,9 @@ pub(crate) enum Known {
 pub(crate) enum Coding {
     /// This many more bytes, and no more.
     Length(u64),
-    Chunked(OnEof),
+    Chunked,
     /// Until the connection closes (an HTTP/1.0 client, a body of unknown length).
-    Close(OnEof),
-}
-
-impl Coding {
-    pub(crate) fn on_eof(self) -> OnEof {
-        match self {
-            Self::Length(_) => OnEof::Finish,
-            Self::Chunked(on_eof) | Self::Close(on_eof) => on_eof,
-        }
-    }
-}
-
-/// What an answer that has started does when its producer waits after a clean EOF.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OnEof {
-    /// Keep the ordinary half-close rule.
-    Finish,
-    /// Cut an open feed subscription once its buffered output has flushed.
-    #[cfg(feature = "feed")]
-    CutIdle,
+    Close,
 }
 
 /// What the answer's head needs of its request.
@@ -719,7 +700,7 @@ pub(crate) fn write(
                 if wrote_len && joined.is_none() {
                     headers.clear();
                     out.truncate(start);
-                    return Err(Unsendable::warn(if matches!(coding, Coding::Chunked(_)) {
+                    return Err(Unsendable::warn(if matches!(coding, Coding::Chunked) {
                         "conflicting response framing fields"
                     } else {
                         "more than one Content-Length"
@@ -801,7 +782,7 @@ pub(crate) fn write(
                 if joined.is_some() {
                     out.extend_from_slice(b", ");
                 } else {
-                    coding = Coding::Chunked(OnEof::Finish);
+                    coding = Coding::Chunked;
                     joined = Some(name);
                     out.extend_from_slice(b"transfer-encoding: ");
                 }
@@ -868,9 +849,9 @@ pub(crate) fn write(
         coding = match body {
             Known::Unknown if chunks => {
                 out.extend_from_slice(b"transfer-encoding: chunked\r\n");
-                Coding::Chunked(OnEof::Finish)
+                Coding::Chunked
             }
-            Known::Unknown => Coding::Close(OnEof::Finish),
+            Known::Unknown => Coding::Close,
             Known::Nothing | Known::Exactly(0) => {
                 if has_length(status) && !asked.head {
                     out.extend_from_slice(b"content-length: 0\r\n");

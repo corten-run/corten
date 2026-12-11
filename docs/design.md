@@ -11898,11 +11898,12 @@ rules something out.
     does not cancel a complete request (RFC 9112, section 9.6). The ordinary connection-ending rules
     still apply. Browser and proxy closes can look like half-closes; an idle feed otherwise
     holds its reader until its writes detect loss. Only the feed's open-ended subscription
-    marks its response for early teardown. Once the answer has begun, cut it on EOF only with
-    the producer pending and all output flushed to the transport, not when only the writer is
-    blocked. This is an internal response extension, not a header or an app option. A feed's
-    finite resync reply, length-framed answers and all unmarked streams, even SSE, keep the
-    ordinary rule. Revisit the exception if feed clients need to keep reading a subscription
+    carries the policy on its body, including through a wrapper made around that producer.
+    A replacement body cannot inherit it from response metadata. Once the answer has begun,
+    cut it on EOF only with the producer pending and all output flushed to the transport,
+    not when only the writer is blocked. There is no lookup in the response head and no app
+    option. A feed's finite resync reply, length-framed answers and other streams, even SSE,
+    keep the ordinary rule. Revisit the exception if feed clients need to keep reading a subscription
     after half-closing, or the transport can reliably distinguish those peers from departed readers.
 
     Bound quiet work after EOF or an exhausted abandoned-upload discard, and treat

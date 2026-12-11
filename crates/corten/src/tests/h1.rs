@@ -814,7 +814,7 @@ fn http_1_0_removes_keep_alive_beside_an_opaque_connection_member() {
 
 #[test]
 fn http_1_0_advertises_persistence_only_when_the_reply_can_keep_the_socket() {
-    use crate::h1::head::{self, Asked, Coding, Known, OnEof};
+    use crate::h1::head::{self, Asked, Coding, Known};
     use ::http::Version;
     let write = |http11, head, keeps, status, known, length: Option<&'static str>, values: &[&'static str]| {
         let mut headers = HeaderMap::new();
@@ -832,7 +832,7 @@ fn http_1_0_advertises_persistence_only_when_the_reply_can_keep_the_socket() {
     };
     let ok = StatusCode::OK;
     let (answer, result) = write(false, false, true, ok, Known::Unknown, None, &["X, KeEp-AlIvE", "x-keep-alive-y"]);
-    assert_eq!(result, (Coding::Close(OnEof::Finish), true));
+    assert_eq!(result, (Coding::Close, true));
     assert_eq!(answer, "HTTP/1.0 200 OK\r\nconnection: X, x-keep-alive-y\r\ndate: -\r\n\r\n");
 
     let (answer, result) = write(false, false, true, ok, Known::Exactly(2), None, &["keep-alive", "close, X"]);
@@ -855,7 +855,7 @@ fn http_1_0_advertises_persistence_only_when_the_reply_can_keep_the_socket() {
     }
 
     let (answer, result) = write(true, false, false, ok, Known::Unknown, None, &["keep-alive"]);
-    assert_eq!(result, (Coding::Chunked(OnEof::Finish), true));
+    assert_eq!(result, (Coding::Chunked, true));
     assert!(answer.contains("connection: keep-alive, close\r\n"), "{answer}");
 }
 
@@ -1152,7 +1152,7 @@ fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
 /// appeared: framing and `connection` values on one line, any other field on a line per value.
 #[test]
 fn native_head_groups_interleaved_values_by_name() {
-    use crate::h1::head::{write, Asked, Coding, Known, OnEof};
+    use crate::h1::head::{write, Asked, Coding, Known};
     let asked = Asked { head: false, http11: true, keep_alive: true };
     let x = ::http::HeaderName::from_static("x-a");
     let cases = [
@@ -1186,7 +1186,7 @@ fn native_head_groups_interleaved_values_by_name() {
         }
         let mut wire = Vec::new();
         let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Unknown, asked);
-        assert_eq!(coded.unwrap(), (Coding::Chunked(OnEof::Finish), false));
+        assert_eq!(coded.unwrap(), (Coding::Chunked, false));
         assert!(headers.is_empty());
         let wire = dateless(&String::from_utf8(wire).unwrap());
         assert_eq!(wire, format!("HTTP/1.1 200 OK\r\n{lines}date: -\r\n\r\n"));
@@ -4770,9 +4770,13 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
     use tokio::sync::oneshot;
 
     for http11 in [true, false] {
-        for (content_type, content_length) in
-            [("text/event-stream", None), ("text/plain", None), ("text/event-stream", Some("25"))]
-        {
+        for (content_type, content_length, _replaces_feed) in [
+            ("text/event-stream", None, false),
+            ("text/plain", None, false),
+            ("text/event-stream", Some("25"), false),
+            #[cfg(feature = "feed")]
+            ("text/event-stream", None, true),
+        ] {
             let (io, mut client) = PipelineIo::with_capacity(8 * 1024, usize::MAX);
             let request = format!("GET / HTTP/1.{}\r\n{HOST}\r\n", u8::from(http11));
             client.write_all(request.as_bytes()).await.unwrap();
@@ -4780,14 +4784,22 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
             let mut source = Some(next);
             let service = Does(move |_| {
                 let next = source.take().unwrap();
-                let mut response = Response::new(Body::from_stream(
-                    stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"data: first\n\n"))]).chain(stream::once(
-                        async move {
+                let body =
+                    Body::from_stream(stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"data: first\n\n"))]).chain(
+                        stream::once(async move {
                             next.await.unwrap();
                             Ok(Bytes::from_static(b"data: last\n\n"))
-                        },
-                    )),
-                ));
+                        }),
+                    ));
+                let mut response = Response::new(body);
+                #[cfg(feature = "feed")]
+                if _replaces_feed {
+                    use crate::response::IntoResponse;
+                    let mut feed =
+                        subscription_feed().live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0)))).into_response();
+                    *feed.body_mut() = response.into_body();
+                    response = feed;
+                }
                 response.headers_mut().insert("content-type", content_type.parse().unwrap());
                 if let Some(content_length) = content_length {
                     response.headers_mut().insert("content-length", content_length.parse().unwrap());
@@ -4836,29 +4848,36 @@ async fn a_slow_reader_gets_the_produced_feed_bytes_after_fin() {
         let service = Does(move |_| {
             let (next, held) = start.take().unwrap();
             let bytes = bytes.clone();
-            let chunks = stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"data: first\n\n"))])
-                .chain(stream::once(async move {
-                    next.await.unwrap();
-                    Ok(bytes)
-                }))
-                .chain(stream::poll_fn(move |_| {
-                    let _held = &held;
-                    if ends {
-                        Poll::Ready(None)
-                    } else {
-                        Poll::Pending
-                    }
-                }));
-            feed.live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0))))
-                .into_http()
-                .map(|_| Body::from_stream(chunks))
+            feed.live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0)))).into_http().map(|feed| {
+                Body::wrap_feed(feed, |feed| {
+                    let mut feed = Body::new(feed).into_data_stream();
+                    Body::from_stream(
+                        stream::once(async move { feed.next().await.unwrap().map(|first| (first, feed)) }).flat_map(|first| {
+                            let (first, feed) = first.unwrap();
+                            stream::iter([Ok(first)])
+                                .chain(stream::once(async move {
+                                    next.await.unwrap();
+                                    Ok(bytes)
+                                }))
+                                .chain(stream::poll_fn(move |_| {
+                                    let _held = (&held, &feed);
+                                    if ends {
+                                        Poll::Ready(None)
+                                    } else {
+                                        Poll::Pending
+                                    }
+                                }))
+                        }),
+                    )
+                })
+            })
         });
         let ending = AtomicBool::new(false);
         let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
         assert!(poll_once(serving.as_mut()).await.is_pending());
         let mut head = [0; 1024];
         let read = client.read(&mut head).await.unwrap();
-        assert!(find(&head[..read], b"data: first\n\n").is_some());
+        assert!(find(&head[..read], b"retry: 1000\n\n").is_some());
 
         client.shutdown().await.unwrap();
         send.send(()).unwrap();

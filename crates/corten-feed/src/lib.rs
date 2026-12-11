@@ -511,10 +511,7 @@ impl<T: Row> Feed<T> {
             let _held = &guard;
             chunk
         });
-        let mut res = Response::new(FeedBody(Kind::Live(Box::pin(chunks))));
-        if !done {
-            res.extensions_mut().insert(LiveSubscription(()));
-        }
+        let mut res = Response::new(FeedBody(Kind::Live(Box::pin(chunks), !done)));
         let headers = res.headers_mut();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
@@ -524,11 +521,6 @@ impl<T: Row> Feed<T> {
         FeedResponse::new(res)
     }
 }
-
-/// Response extension for a live feed that subscribes, rather than sending a finite resync.
-#[doc(hidden)]
-#[derive(Clone)]
-pub struct LiveSubscription(());
 
 /// A feed's snapshot ([`Feed::snapshot`]) or live stream ([`Feed::live`]) of `T` rows: a
 /// response a route names by its type, so a handler that returns one says it serves a feed and
@@ -557,7 +549,15 @@ pub struct FeedBody(Kind);
 
 enum Kind {
     Whole(Option<Bytes>),
-    Live(Pin<Box<dyn Stream<Item = Bytes> + Send>>),
+    Live(Pin<Box<dyn Stream<Item = Bytes> + Send>>, bool),
+}
+
+impl FeedBody {
+    /// Whether this producer is an open subscription, not a finite snapshot or resync.
+    #[doc(hidden)]
+    pub fn is_subscription(&self) -> bool {
+        matches!(self.0, Kind::Live(_, true))
+    }
 }
 
 impl http_body::Body for FeedBody {
@@ -567,7 +567,7 @@ impl http_body::Body for FeedBody {
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
         match &mut self.0 {
             Kind::Whole(bytes) => Poll::Ready(bytes.take().map(|bytes| Ok(Frame::data(bytes)))),
-            Kind::Live(events) => events.as_mut().poll_next(cx).map(|chunk| chunk.map(|chunk| Ok(Frame::data(chunk)))),
+            Kind::Live(events, _) => events.as_mut().poll_next(cx).map(|chunk| chunk.map(|chunk| Ok(Frame::data(chunk)))),
         }
     }
 
@@ -578,7 +578,7 @@ impl http_body::Body for FeedBody {
     fn size_hint(&self) -> SizeHint {
         match &self.0 {
             Kind::Whole(bytes) => SizeHint::with_exact(bytes.as_ref().map_or(0, |bytes| bytes.len() as u64)),
-            Kind::Live(_) => SizeHint::default(),
+            Kind::Live(..) => SizeHint::default(),
         }
     }
 }
