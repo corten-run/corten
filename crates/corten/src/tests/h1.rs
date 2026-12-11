@@ -1119,7 +1119,7 @@ fn http_1_0_does_not_advertise_a_length_it_cannot_send() {
     let (coded, wire) = encode(StatusCode::OK);
     assert!(coded.is_err() && wire.is_empty(), "{wire}");
     let (coded, wire) = encode(StatusCode::NO_CONTENT);
-    assert_eq!(coded.unwrap(), (Coding::Length(0), false));
+    assert_eq!(coded.unwrap(), (Coding::Length(0), false, false));
     assert_eq!(dateless(&wire), "HTTP/1.0 204 No Content\r\nconnection: keep-alive\r\ndate: -\r\n\r\n");
 }
 
@@ -1137,7 +1137,7 @@ fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
                 let mut wire = Vec::new();
                 let result = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
                 if http11 || decimal {
-                    assert_eq!(result.unwrap(), (Coding::Length(0), false));
+                    assert_eq!(result.unwrap(), (Coding::Length(0), false, false));
                     let wire = String::from_utf8(wire).unwrap();
                     assert!(wire.contains(&format!("\r\ncontent-length: {value}\r\n")), "{wire}");
                     assert!(wire.ends_with("\r\n\r\n"), "{wire}");
@@ -1187,7 +1187,7 @@ fn native_head_groups_interleaved_values_by_name() {
         }
         let mut wire = Vec::new();
         let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Unknown, asked);
-        assert_eq!(coded.unwrap(), (Coding::Chunked, false));
+        assert_eq!(coded.unwrap(), (Coding::Chunked, false, false));
         assert!(headers.is_empty());
         let wire = dateless(&String::from_utf8(wire).unwrap());
         assert_eq!(wire, format!("HTTP/1.1 200 OK\r\n{lines}date: -\r\n\r\n"));
