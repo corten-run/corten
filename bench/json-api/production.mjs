@@ -132,14 +132,14 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
   const scheduled = context.producerSchema === scheduledProducerSchema;
   same(Object.keys(raw.samples ?? {}).sort(), scheduled ? ["app", "upstream"] : ["app", "load", "upstream"], "all apparatus resource samples required");
   assert.ok(scheduled === Object.hasOwn(raw, "loadResources"), "load resource evidence differs from producer schema");
-  const stats = {};
-  for (const role of Object.keys(raw.samples)) {
-    const begin = role === "load" ? Date.parse(loadLife.startedAt) : start, finish = role === "load" ? Date.parse(loadLife.finishedAt) : end;
-    stats[role] = summarizeResourceWindow(raw.samples[role], begin, finish);
-  }
+  // Do not let idle rows from Docker's attach/exit overhead count as evidence
+  // of utilization during k6. Receipt timestamps have millisecond precision.
+  const begin = Number((born + 999_999n) / 1_000_000n), finish = Number(exited / 1_000_000n);
+  const stats = Object.fromEntries(Object.entries(raw.samples).map(([role, rows]) => [role, summarizeResourceWindow(rows, begin, finish)]));
   if (scheduled) stats.load = replayScheduledLoadResources(raw.loadResources, loadLife, {
     memoryBytes: raw.before.participants.load.memoryBytes, quota: expected.cpus.load.quota,
   });
+  else assert.ok(stats.load.memMaxMiB * 2 ** 20 < raw.before.participants.load.memoryBytes, "load memory at budget");
   const reasons = [...observed.incompleteReasons];
   if (priorTailUnobserved) reasons.push("prior-phase-application-tail-unobserved");
   // The single-threaded upstream must have headroom below one core, not its two-core quota.

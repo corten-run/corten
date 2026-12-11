@@ -153,6 +153,8 @@ test("load lifetime encloses measured nanoseconds and fixed events, and scopes g
   r.samples.load[0].t = start;
   assert.equal(derive(r).apparatus.load.samples, 1, "sample outside the exact load lifetime does not contribute");
   assert.equal(derive(r).targetOutcome, null, "in-window busy generator still refuses the measurement");
+  r.samples.upstream = [{ ...r.samples.upstream[0], t: start }];
+  assert.throws(() => derive(r), /resource samples do not cover timed window/, "idle upstream samples do not establish coverage");
   for (const change of [(s) => { s.completed[200]--; s.completed[503] = 1; }, (s) => s.completed[200]--,
     (s) => s.aborted++, (s) => { s.status = 503; }, (s) => { delete s.completed; }]) {
     const bad = structuredClone(raw); change(bad.after.upstreamResponses); change(bad.settledResponses);

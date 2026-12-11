@@ -1,1 +1,0 @@
-- [JSON API benchmark timing](../bench/json-api/README.md) accepts batched Docker stats without relaxing request, upstream or load-generator headroom checks.

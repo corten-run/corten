@@ -117,6 +117,7 @@ test('production full official matrix retains normal99, continues and independen
     ['stderr truncation', r => r.command.stderrBytes = 67], ['recorded capture fault', r => r.captureErrors.push('sampler')],
     ['source runtime', r => r.before.runtime.source = 'fixture'], ['load execution', r => r.after.participants.load.configuration.args.push('override')],
     ['load budget', r => r.before.participants.load.quota = 1], ['missing generator resources', r => delete r.samples.load],
+    ['generator memory at budget', r => r.samples.load[0].mem = 2048],
     ['invalid memory', r => r.samples.app[0].mem = -1], ['counter missing', r => delete r.counters.app],
     ['counter decrease', r => r.counters.upstream.after = 0], ['lifetime OOM', r => r.after.liveness.app.oomKilled = true],
     ['lifetime restart', r => r.after.liveness.upstream.restartCount = 1], ['lifetime start', r => r.after.liveness.load.startedAt = '2026-11-18T00:00:00Z'],

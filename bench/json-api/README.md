@@ -464,9 +464,9 @@ App/upstream/load runtime budgets, executable/mount/ownership/identity and lifet
 captured before and after every phase. The upstream's cold identity and start lifetime
 must continue through every phase and adjacent timing cell for the same payload. The load
 container's nanosecond lifetime must contain the measured k6 duration and all fixed-stream
-event timestamps. Legacy Docker stats for the generator use only rows inside that lifetime;
-newer rounds still use the cgroup-based load headroom checks. The app and upstream Docker stats
-report observed memory, not an extra memory-cap gate; Docker OOM failures still refuse.
+event timestamps. Docker stats use only rows inside that lifetime. The load generator must
+stay below its memory budget, using cgroup-based observations in newer rounds. App and upstream
+Docker stats report observed memory, not an extra memory-cap gate; Docker OOM failures still refuse.
 Counted app CPU and, for API mode, upstream CPU stay mandatory. Observed generator peak CPU
 must be below 80% of its configured quota.
 The existing upstream is **one Node process**, not a worker pool: API attribution requires

@@ -28,6 +28,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { summarizeSamples } from "../catalog/stats.mjs";
 import { descriptor, phases } from "./contract.mjs";
+import { timestampNs } from "./fixed-stream.mjs";
 
 // The bounds production.mjs applies; headroom.test.mjs fails if they drift apart.
 export const headroomBounds = Object.freeze({ loadPctOfQuotaCore: 80, upstreamPctOfOneCore: 80 });
@@ -35,14 +36,11 @@ const phaseNames = Object.freeze(["warmup", ...phases]);
 const finite = (n) => typeof n === "number" && Number.isFinite(n);
 const positive = (n) => finite(n) && n > 0;
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
-// An RFC3339 timestamp string with a real calendar date, as a millisecond clock; else null.
-const rfc3339 = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/;
-function timestampMs(value) {
-  const match = typeof value === "string" ? rfc3339.exec(value) : null;
-  const calendar = match ? Date.parse(`${match[1]}Z`) : NaN;
-  if (!finite(calendar) || new Date(calendar).toISOString().slice(0, 19) !== match[1]) return null;
-  const ms = Date.parse(value);
-  return finite(ms) ? ms : null;
+function timestampMs(value, ceil = false) {
+  try {
+    const ns = timestampNs(value);
+    return ns < 0n ? null : Number((ns + (ceil ? 999_999n : 0n)) / 1_000_000n);
+  } catch { return null; }
 }
 const round = (n, d = 1) => finite(n) ? Number(n.toFixed(d)) : null;
 const within = (samples, from, to) => (Array.isArray(samples) ? samples : []).filter((s) => finite(s?.t) && s.t >= from && s.t <= to);
@@ -77,7 +75,7 @@ function measured(raw, identity) {
   const durationMs = raw.clock?.k6DurationMs, requests = raw.k6?.metrics?.http_reqs?.count, metrics = raw.k6?.metrics;
   const seconds = positive(durationMs) ? durationMs / 1000 : null;
   const start = raw.command?.clock?.startedAt, end = raw.command?.clock?.finishedAt, life = raw.after?.liveness?.load;
-  const born = timestampMs(life?.startedAt), exited = timestampMs(life?.finishedAt);
+  const born = timestampMs(life?.startedAt, true), exited = timestampMs(life?.finishedAt);
   const loadQuota = raw.identity.cpus?.load?.quota, appQuota = raw.identity.cpus?.app?.quota;
   if (seconds === null || !count(requests) || !finite(start) || !finite(end) || !positive(loadQuota) || !positive(appQuota))
     return { identity, unavailable: "phase has no measured k6 clock, request count, command clock or CPU budget" };
@@ -91,7 +89,7 @@ function measured(raw, identity) {
   };
   const appUs = counted("app"), upUs = identity.source === "api" ? counted("upstream") : null;
   const load = stats(within(raw.samples?.load, born, exited));
-  const upstream = stats(within(raw.samples?.upstream, start, end)), app = stats(within(raw.samples?.app, start, end));
+  const upstream = stats(within(raw.samples?.upstream, born, exited)), app = stats(within(raw.samples?.app, born, exited));
   const loadBoundPct = loadQuota * headroomBounds.loadPctOfQuotaCore, upBound = headroomBounds.upstreamPctOfOneCore;
   const appPct = appUs === null ? null : appUs / (seconds * 1e4), upPct = upUs === null ? null : upUs / (seconds * 1e4);
   const api = identity.source === "api";

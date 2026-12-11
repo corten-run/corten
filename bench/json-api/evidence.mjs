@@ -186,8 +186,12 @@ export function readTimedPhase(saved, phase, load) {
   for (const [name, field] of [["stderr", "logs"], ["summary", "k6"], ["clock", "clock"]]) {
     assert.equal(typeof load.bytes, "function", "bounded native byte replay required");
     const bytes = load.bytes(raw.files[name], name === "stderr" ? captureLimits.stderrBytes : captureLimits.auxiliaryBytes);
-    const text = new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    same(raw[field], name === "stderr" ? text : JSON.parse(text), "embedded native artifact differs from retained raw bytes");
+    let value;
+    try {
+      const text = new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      value = name === "stderr" ? text : JSON.parse(text);
+    } catch { throw new Error("invalid retained native auxiliary artifact"); }
+    same(raw[field], value, "embedded native artifact differs from retained raw bytes");
   }
   if (phase !== "fixed") assert.equal(load.bytes(raw.files.stdout, captureLimits.auxiliaryBytes).length, 0, "closed native stdout not empty");
   return { raw, stream: phase === "fixed" ? load.stream?.(raw.eventStream) : undefined };

@@ -59,7 +59,7 @@ export function inspectJson(summary, { load, commit } = {}) {
 // Diagnose individual recorded phases, not whole-run parity, continuity, or qualification.
 export function recheckSavedPhases(summary, load) {
   assert.equal(summary.schema, timedSummarySchema, "v2 timed summary required");
-  assert.deepEqual(summary.group, descriptor(summary.group.contractSha256), "JSON group differs");
+  assert.ok(isDeepStrictEqual(summary.group, descriptor(summary.group?.contractSha256)), "JSON group differs");
   assert.equal(summary.producer?.schema, producerPolicyAtCommit(summary.commit), "JSON producer differs from measured commit policy");
   verifyProducerAtCommit(summary.producer, summary.commit);
   const rows = [];
