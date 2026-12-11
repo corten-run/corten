@@ -4426,8 +4426,27 @@ mod tests {
         let long = format!("/{}", "\u{e9}".repeat(171));
         let over = format!("/{}", "a".repeat(1024));
         for path in [
-            "/a\nb", "/a\rb", "/a\tb", "/a\x01", "/a\x7f", "/a;b", "a", "/e\\f", "/a/../b", "/a/./b", "/..", "/a/.", "/a/%2e%2e/b",
-            "/a/%2E/b", "/a/.%2e", "/a/%2e.", "/%61", "/a%7E", "/a%2Db", &long, &over,
+            "/a\nb",
+            "/a\rb",
+            "/a\tb",
+            "/a\x01",
+            "/a\x7f",
+            "/a;b",
+            "a",
+            "/e\\f",
+            "/a/../b",
+            "/a/./b",
+            "/..",
+            "/a/.",
+            "/a/%2e%2e/b",
+            "/a/%2E/b",
+            "/a/.%2e",
+            "/a/%2e.",
+            "/%61",
+            "/a%7E",
+            "/a%2Db",
+            &long,
+            &over,
         ] {
             let set = std::panic::catch_unwind(|| cookie::SetCookie::new("s", "v").path(path));
             assert!(set.is_err(), "{path:?}");
@@ -4439,7 +4458,10 @@ mod tests {
             "s=v; Path=; SameSite=Lax; HttpOnly; Secure".len() + 1021
         );
         let at = format!("/{}", "a".repeat(1023));
-        assert_eq!(cookie::SetCookie::new("s", "v").path(&at).header(), format!("s=v; Path={at}; SameSite=Lax; HttpOnly; Secure"));
+        assert_eq!(
+            cookie::SetCookie::new("s", "v").path(&at).header(),
+            format!("s=v; Path={at}; SameSite=Lax; HttpOnly; Secure")
+        );
         assert_eq!(
             cookie::SetCookie::new("s", "v").path("/account").header(),
             "s=v; Path=/account; SameSite=Lax; HttpOnly; Secure"
