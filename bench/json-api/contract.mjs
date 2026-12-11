@@ -20,10 +20,6 @@ const clientSocketSysctls = Object.freeze({
 export const clientSocketArgs = Object.freeze(Object.entries(clientSocketSysctls).flatMap(([key, value]) => ["--sysctl", `${key}=${value}`]));
 export const apiWarmupMinIterationMs = 214;
 export const scheduledProducerMarker = "bench/json-api/load-resource-capture.mjs";
-// Legacy controller handoff exports; the local runner and report do not use them.
-export const timedReceiptSchema = "json-api-native-audit/v2";
-export const auditBundleSchemas = Object.freeze(["json-api-native-audits/v1", "json-api-native-audits/v2"]);
-export const receiptSchema = "json-api-native-audit/v1";
 export const nodeImage = "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067";
 export { k6Image } from "../load-tool.mjs";
 export const sha256 = (value) => createHash("sha256").update(value).digest("hex");
@@ -304,33 +300,4 @@ export function deriveLoad(raw, expected, phase, options, tools, context) {
     assert.equal(delta, upstream ? metrics.requests : 0, upstream ? "load requires exactly one upstream read per JSON request" : "fixture timing must perform zero upstream reads");
   }
   return { ...metrics, ...stats, cpuUsec, perCpuSecond: metrics.requests / (cpuUsec / 1e6), upstream };
-}
-
-// Receipts attest source inspection, not wire formatting. The operator supplies an
-// independently audited receipt; this harness never creates a positive audit.
-export function verifyNativeReceipt(receipt, expected, files, { timed = false } = {}) {
-  const extended = timed && receipt?.schema === timedReceiptSchema;
-  assert.ok(receipt?.schema === receiptSchema || extended, "audited native receipt required");
-  assert.deepEqual(receipt.identity, expected, "native audit identity differs");
-  assert.ok(typeof receipt.auditor === "string" && receipt.auditor.trim().length > 0 && Number.isFinite(Date.parse(receipt.auditedAt)), "named/date-stamped independent audit required");
-  assert.deepEqual(receipt.findings, [], "unresolved native source findings");
-  assert.deepEqual(receipt.verified, { typedCompleteRecord: true, nativeSerialization: true, noOutputCache: true,
-    noJsonPassthrough: true, fixtureParsedAtStartup: true, requestTimeFetchParse: true, upstreamErrors: true,
-    ...(extended ? { atMostOneUpstreamFetch: true, noTransportRetries: true, noBackgroundUpstream: true,
-      responseAfterUpstreamCompletion: true } : {}) }, "native source guarantees not audited");
-  if (extended) {
-    assert.ok(Array.isArray(receipt.transportSourceFiles) && receipt.transportSourceFiles.length > 0, "audited transport/retry source required");
-    assert.equal(new Set(receipt.transportSourceFiles).size, receipt.transportSourceFiles.length, "duplicate transport source");
-    assert.ok(receipt.transportSourceFiles.every((p) => receipt.sourceFiles?.some((f) => f.path === p)), "transport audit not bound to source snapshots");
-  }
-  assert.ok(Array.isArray(receipt.sourceFiles) && receipt.sourceFiles.length > 0, "audited source files required");
-  assert.deepEqual(Object.keys(files).sort(), receipt.sourceFiles.map((f) => f.path).sort(), "source snapshot set differs");
-  assert.equal(new Set(receipt.sourceFiles.map((f) => f.path)).size, receipt.sourceFiles.length, "duplicate source file");
-  const prefix = expected.app === "corten" ? `bench/${payloads[expected.payload].path}/corten/` : `bench/fullstack/apps/${expected.app}/`;
-  assert.ok(receipt.sourceFiles.some((f) => f.path.startsWith(prefix)), "audit must include this native adapter's source");
-  for (const file of receipt.sourceFiles) {
-    assert.ok(/^(bench|crates)\/[^\\:]+$/.test(file.path) && file.path.split("/").every((part) => part && part !== "." && part !== ".."), "audit source path must stay in bench/crates");
-    assert.equal(sha256(files[file.path]), file.sha256, "audited source snapshot hash differs");
-  }
-  return true;
 }

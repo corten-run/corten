@@ -105,11 +105,10 @@ after-run provenance and saved aggregates. This is implementation,
 not a passing group result or proof of workload readiness; see the [catalog procedure](../catalog/README.md).
 
 The [JSON API runner](../json-api/README.md) keeps catalog and numeric marketplace payloads
-separate in both sources, with no HTML qualification. Functional responses and independently
-audited native parse/serialization sources are separate gates, bound to exact images and
-configuration. Neither gate can be borrowed from a passing subset or a different ASP.NET
-configuration. Native audit receipts and a complete matrix are prerequisites, not assumed
-readiness; no new baseline or cloud integration is claimed.
+separate in both sources, with no HTML qualification. It checks actual responses, binds
+measurement to the exact built images and configuration, and accounts for upstream requests.
+The native verifier needs the complete matrix; a passing subset or a different ASP.NET
+configuration does not fill missing cells. Per-commit audit receipts are no longer required.
 
 The other groups now have explicit local native driver entry points. Their apparatus still
 requires complete native qualification, reviewed measurement settings and isolated evidence.
@@ -159,11 +158,11 @@ The plan displays supplied cells as
 references; it does not carry forward extra verdict or provenance fields. It does not
 check source, images or raw artifacts; use the native verifier for those checks.
 
-Planning is read-only and never creates cloud work. For an authorized official localized
-round use the [marketplace launch and collection procedure](../marketplace/nightly.md), with
-`--group localized-marketplace`; collection always uses its saved reservation. Discover
-current settings from the measured commit and retain complete provenance. Do not compare
-different groups, payloads, native deployments, gate versions or incompatible options.
+Planning is read-only and never creates cloud work. For a remote localized round use
+`node bench/remote.mjs --group localized-marketplace` as described in the
+[remote runner guide](../REMOTE.md). Verify the collected output from its measured checkout.
+Do not compare different groups, payloads, native deployments, gate versions or incompatible
+options.
 
 ## Parity boundaries
 

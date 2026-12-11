@@ -1,7 +1,8 @@
 # Localized Marketplace evidence
 
 This document retains the historical nightly measurement and reporting contract.
-For new remote runs use [the remote runner](../REMOTE.md).
+The old scheduler and reservation-based launch and collection commands are no longer
+available on this branch. For a new run use [the remote runner](../REMOTE.md).
 
 The nightly benchmark is `marketplace-v2`, from official **r17**
 onward (FastAPI and Express joined after r17, which had eighteen). A round whose app set differs

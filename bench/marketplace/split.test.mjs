@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { runtimeEngine } from "../catalog/apparatus.mjs";
 import { summarizeSamples } from "../catalog/stats.mjs";
 import { locales, workload } from "./contract.mjs";
@@ -20,6 +15,7 @@ import { betweenDroplets, cleanOutcome, mergeParts, outcomeFields } from "./spli
 import { evidenceVersion } from "./raw-contract.mjs";
 
 const commit = "a".repeat(40), group = "production";
+const historicalWindows = { passes: 3, duration: 15, warmup: 10, rate: 150 };
 const qualified = (historical = false, missingCsp = false) => Object.fromEntries(sources.map((source) => {
   const probes = historical ? qualificationProbes() : boundedQualificationProbes(source);
   if (missingCsp) delete probes.page.headers["content-security-policy"];
@@ -35,7 +31,7 @@ function full(round = "r17", g = group, schema = resultSchema) {
   const apps = groupApps(g);
   const s = { schema, workload, round, runId: `marketplace-${round}-0000000000`, commit, dirty: false, complete: true, checksPassed: true,
     failures: [], cleanupFailures: [], finishedCommit: commit, finishedDirty: false,
-    startedAt: "2026-01-01T00:00:00.000Z", finishedAt: "2026-01-01T01:00:00.000Z", options: { round, build: true, apps, checkOnly: false, ...nightly, startupTimeout: 120, group: g }, apps: {},
+    startedAt: "2026-01-01T00:00:00.000Z", finishedAt: "2026-01-01T01:00:00.000Z", options: { round, build: true, apps, checkOnly: false, ...historicalWindows, startupTimeout: 120, group: g }, apps: {},
     host: { cpu: "Synthetic CPU", onlineCpus: "0-7", platform: "test", release: "test", node: "test", docker: "test" }, tools: Object.fromEntries(["upstream", "checker", "k6"].map((k) => [k, { imageId: `sha256:${"b".repeat(64)}` }])),
     fixtureSha256: createHash("sha256").update(JSON.stringify(records())).digest("hex"), measurement: { profiles: timedProfiles, upstream: "Synthetic test only", cpuWindow: "Not measured", coldClock: "Synthetic test only", cpus: cpuSettings({}), encoding: "identity", fixedRate: 150, appMemoryBytes: 2 ** 30, upstreamMemoryBytes: 512 * 2 ** 20, featureProfile: historical ? featureProfile : boundedFeatureProfile, qualificationSettings: historical ? qualificationSettings : boundedQualificationSettings } };
   apps.forEach((app, i) => {
@@ -388,6 +384,3 @@ test("a split round compares only with one split the same way, droplet by drople
   const piece = compare(part(1, 2, { round: "r18" }), then);
   assert.equal(piece.compatible, false); assert.match(piece.warnings.join("\n"), /current is one droplet's part of a split round, not a round/);
 });
-
-// A fake DigitalOcean account and droplets for the split launcher: each droplet k answers SSH at
-// 192.0.2.k, runs its unit until finish(k), and serves the archive a part's job would pack.

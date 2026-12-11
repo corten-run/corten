@@ -730,17 +730,14 @@ A shallow clone fails too, since the commits it lacks would go unread: fetch the
 
 ## Pull requests
 
-For nightly performance evidence, use the [marketplace v2 procedure](bench/marketplace/nightly.md).
-Official `rN` rounds start at r17; `wN` stays for development. Require capability evidence for
-every candidate in the reserved [framework group](bench/marketplace/nightly.md#framework-groups),
-and both sources and every browser/content profile for each admitted app before load.
-The nightly suite measures CPU, memory,
-load and cold start only, with three short-window passes (`--duration 15 --warmup 10 --rate 150`)
-on a dedicated c-8, app CPU 1, upstream CPUs 2-3 and load CPUs 4-7, or on several such droplets
-when a [split round](bench/marketplace/nightly.md#split-rounds) is worth launching. Per source and
-pass, time one page profile cycling through `en-US`, `fr-FR`, `de-DE`, and one neutral JSON profile.
-Report medians, ranges and headroom limits, not a guaranteed finish by 7 am. Compare only
-compatible v2 rounds, with no r16 or catalog c1 delta; catalog is not a duplicate nightly run.
+For new performance evidence, use [the remote runner](bench/REMOTE.md) and the
+[native workload instructions](bench/workloads/README.md#explicit-execution).
+For Localized Marketplace, retain capability evidence for every selected candidate and both
+sources and every browser/content profile for each admitted app before load. Per source and
+pass, the identity comparison times one page profile cycling through `en-US`, `fr-FR`, `de-DE`
+and one neutral JSON profile. Report medians, ranges and headroom limits. Compare only
+compatible results. The [old nightly procedure](bench/marketplace/nightly.md) describes
+historical Marketplace rounds starting at r17; r16 and Catalog c1 are different workloads.
 Historical build, browser, byte and instruction evidence remains under its original workload
 labels. The tools below still serve focused measurements not yet covered by the v2 nightly.
 Keep framework feature claims separate from speed; unequal historical localization does not

@@ -16,13 +16,6 @@ export const djangoAsgi = Object.freeze({
   settings: "itempage.mixed_asgi_settings",
 });
 
-export function mixedDeploymentArgs(recipe) {
-  return [
-    ...([djangoAsgi.recipe, springWebflux.recipe].includes(recipe) ? ["--django-deployment", djangoAsgi.deployment] : []),
-    ...(recipe === springWebflux.recipe ? ["--spring-deployment", springWebflux.deployment] : []),
-  ];
-}
-
 export function validateDeploymentOption(options) {
   for (const [app, deployment, option] of [["django", djangoAsgi, "djangoDeployment"], ["spring", springWebflux, "springDeployment"]]) {
     if (!Object.hasOwn(options, option)) continue;
@@ -42,11 +35,6 @@ export function verifyDeploymentCommand(config, deployment) {
   assert.ok(isDeepStrictEqual(config?.Entrypoint ?? null, deployment.entrypoint), "unexpected native image entrypoint");
   assert.ok(isDeepStrictEqual(config?.Cmd ?? null, deployment.command), "unexpected native image command");
   if (deployment.settings) assert.ok(config?.Env?.includes(`DJANGO_SETTINGS_MODULE=${deployment.settings}`), "unexpected Django ASGI image settings");
-}
-
-export function deploymentIdentity(options, app) {
-  const deployment = nativeDeployment(options, app);
-  return deployment ? { nativeDeployment: deployment.deployment, buildProfile: deployment.buildProfile } : {};
 }
 
 export function verifyImageDeployment(image, expected) {

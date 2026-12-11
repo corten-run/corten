@@ -21,7 +21,7 @@ tracked build inputs and actual terminal OS observations. It is not a readiness 
 existing local saved round, `round` is its explicit `wN` identity, and `commit` is the
 full lowercase 40-digit native **and harness** commit available in the local Git
 repository. Different harness/build commits are not silently treated as equivalent.
-The fixed CLI, for an isolated collector to call after collection, is:
+Run the verifier from the measured checkout after collection:
 
 ```sh
 node bench/mixed-production/verify.mjs --folder <saved-round-folder> --round w91 --commit <full-commit>
