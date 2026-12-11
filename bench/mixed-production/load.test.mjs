@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { records as fixture } from "../marketplace/fixtures.mjs";
 import { expectedPage, labels } from "../marketplace/records.mjs";
 import { createPlan } from "../workloads/mixed.mjs";
-import { control, expectedOutcome, prepareOracle, sleep, upstreamEvidence } from "./capture.mjs";
+import { control, expectedOutcome, oracle, prepareOracle, sleep, upstreamEvidence } from "./capture.mjs";
 import { loadCycle, loadPaths } from "./load-capture.mjs";
 import { loadUpstream } from "./load-upstream.mjs";
 import { deriveWindow, observedCpuCeiling } from "./metrics.mjs";
@@ -108,22 +108,21 @@ test("ambiguous native paths are refused rather than manufacturing request attri
   assert.throws(() => loadPaths(changed, "fixture"), /ambiguous/);
 });
 
-test("measurement rejects missing native inventory before any qualification, container or clock operation", async () => {
+test("measurement rejects an empty timing roster before any qualification, container or clock operation", async () => {
   let touched = false;
-  await assert.rejects(measureNativeGroup({ summary: { inventory: ["corten", "express"] }, options: { apps: ["corten"] }, plan, records, captures: {},
+  await assert.rejects(measureNativeGroup({ summary: { inventory: ["corten", "express"] }, options: { apps: ["corten"] }, plan, records, timingApps: [],
     own: () => { touched = true; }, io: { command: () => { touched = true; } } }));
   assert.equal(touched, false);
 });
 
 // Complete orchestration test vectors, not real Docker receipts or framework parity.
-test("qualification runs without a bundle and its negative result never cleans up an uncreated CPU reader", async () => {
-  const parts = await Promise.all([vector("fixture"), vector("api")]);
-  const capture = { ...parts[0].captured.capture, results: plan.requests.map((r) => parts[r.source === "fixture" ? 0 : 1].captured.capture.results[r.index]) };
+test("qualification findings do not block calibration or steady timing attempts", async () => {
   const repo = fileURLToPath(new URL("../../", import.meta.url)), base = tmpdir(), folder = mkdtempSync(join(base, "mixed-negative-measure-"));
   const runId = "mixed-w999-abcdef01", imageId = `sha256:${"a".repeat(64)}`, active = new Map(), removed = [], rejected = [];
-  const options = { apps: ["corten"], profile: "defaults", passes: 3 };
+  const options = { apps: ["corten", "topcoat"], profile: "defaults", passes: 3 };
+  const windowAttempts = [];
   const sourceFiles = sourceSnapshot(repo, ["bench/marketplace/corten/src/main.rs"]).sourceFiles;
-  const summary = { inventory: ["corten"], cleanupFailures: [], options, contractSha256: "b".repeat(64),
+  const summary = { inventory: ["corten", "topcoat"], cleanupFailures: [], options, contractSha256: "b".repeat(64),
     provenance: { commit: "c".repeat(40), nativeSource: { commit: "c".repeat(40), dirty: false } },
     apps: { corten: { buildInputs: sourceFiles, contextArchiveSha256: "d".repeat(64), image: { id: imageId, buildCommit: "c".repeat(40),
       buildDirty: "false", profile: "defaults", contextArchiveSha256: "d".repeat(64) } } } };
@@ -135,10 +134,14 @@ test("qualification runs without a bundle and its negative result never cleans u
   upstream.listen(0, "127.0.0.1"); await once(upstream, "listening");
   try {
     const result = await measureNativeGroup({ summary, options, folder, repo, nativeBuildRoot: repo, runId, network: `${runId}-net`,
-      nodeImage: { Id: imageId }, browserImage: { Id: imageId }, plan, records, captures: { corten: capture }, save() {},
+      nodeImage: { Id: imageId }, browserImage: { Id: imageId }, plan, records, timingApps: ["corten"], save() {},
       io: { command: async () => "" }, ready: async () => {},
       own: async (args, name) => {
-        assert.ok(!name.endsWith("measurement-cpu"), "qualification must reject before CPU reader creation");
+        if (name.includes("-calibration-") || name.includes("-steady-")) {
+          assert.match(name, /-corten-(fixture|api)-up$/);
+          windowAttempts.push(name);
+          throw new Error("fake window setup failure");
+        }
         active.set(name, { Id: String(active.size + removed.length + 1).padStart(64, "0"), Image: imageId, RestartCount: 0,
           Config: { Env: ["PROFILE="] }, HostConfig: { Memory: 2 ** 30, NanoCpus: 1e9, CpusetCpus: "", NetworkMode: `${runId}-net` },
           State: { Running: true, Paused: false, OOMKilled: false, StartedAt: "2026-11-13T00:00:00Z" } });
@@ -150,7 +153,7 @@ test("qualification runs without a bundle and its negative result never cleans u
         return active.get(name).Id;
       },
       inspect: async (name) => { assert.ok(active.has(name)); return active.get(name); },
-      remove: async (name) => { assert.ok(active.has(name), "cleanup requires an actual creation receipt"); active.delete(name); removed.push(name); },
+      remove: async (name) => { if (name.includes("-calibration-") || name.includes("-steady-")) return; assert.ok(active.has(name), "cleanup requires an actual creation receipt"); active.delete(name); removed.push(name); },
       docker: async (args) => {
         assert.deepEqual(args.slice(0, 2), ["start", "-a"]);
         const worker = [...active].find(([, { Id }]) => Id === args[2])?.[0];
@@ -178,16 +181,23 @@ test("qualification runs without a bundle and its negative result never cleans u
         assert.equal(replayQualificationEvidence(evidence, q, config).eligible, false);
         throw Error("unit worker correctly exits nonzero on rejected qualification");
       } });
-    assert.equal(rejected.length, 2); assert.equal(result.qualified, false); assert.equal(result.calibrated, false);
+    assert.equal(rejected.length, 2); assert.equal(result.qualified, false);
+    assert.deepEqual(result.timedApps, []);
+    for (const cell of Object.values(result.cells.topcoat)) {
+      assert.equal(cell.qualification, null);
+      assert.equal(cell.calibration, null);
+      assert.ok(cell.passes.every((pass) => pass.outcome === "not-run"));
+    } assert.equal(result.calibrated, false);
     assert.equal(result.timingBlocked, true); assert.equal(result.comparisonEligible, false);
     assert.equal(result.qualificationProfile, boundedFeatureProfile);
     assert.equal(result.connectionFloodResistance, "Connection-flood resistance: not measured.");
-    assert.deepEqual(summary.cleanupFailures, []); assert.equal(active.size, 0); assert.equal(removed.length, 6);
+    assert.deepEqual(summary.cleanupFailures, []); assert.equal(active.size, 0); assert.equal(removed.length, 7);
+    assert.equal(windowAttempts.length, 8);
     for (const source of ["fixture", "api"]) {
       assert.equal(result.cells.corten[source].qualification.eligible, false);
       assert.deepEqual(result.cells.corten[source].qualification.missing, ["crossSite"]);
-      assert.equal(result.cells.corten[source].calibration, null);
-      assert.ok(result.cells.corten[source].passes.every((pass) => pass.outcome === "not-run" && pass.metrics === null));
+      assert.equal(result.cells.corten[source].calibration.outcome, "failed");
+      assert.ok(result.cells.corten[source].passes.every((pass) => pass.outcome === "failed" && pass.metrics === null));
     }
   } finally {
     upstream.closeAllConnections(); await new Promise((resolve) => upstream.close(resolve));
@@ -197,18 +207,14 @@ test("qualification runs without a bundle and its negative result never cleans u
 });
 
 test("prior failed native cleanup blocks measurement even when unit oracle vectors are valid", async () => {
-  const fixture = (await goodVector()).captured.capture, api = (await vector("api")).captured.capture;
-  const capture = { ...fixture, results: plan.requests.map((r) => (r.source === "fixture" ? fixture : api).results[r.index]) };
   let touched = false;
   await assert.rejects(measureNativeGroup({ summary: { inventory: ["corten"], cleanupFailures: [{ name: "left-behind-native-app" }] },
-    options: { apps: ["corten"] }, plan, records, captures: { corten: capture },
+    options: { apps: ["corten"] }, plan, records, timingApps: ["corten"],
     own: () => { touched = true; }, io: { command: () => { touched = true; } } }), /unclean native participants/);
   assert.equal(touched, false);
 });
 
 test("changed build inputs or mismatched image provenance block qualification after functional success", async () => {
-  const fixture = (await goodVector()).captured.capture, api = (await vector("api")).captured.capture;
-  const capture = { ...fixture, results: plan.requests.map((r) => (r.source === "fixture" ? fixture : api).results[r.index]) };
   const repo = fileURLToPath(new URL("../../", import.meta.url)), base = tmpdir();
   const folder = mkdtempSync(join(base, "review-source-gate-"));
   let touched = false;
@@ -219,7 +225,7 @@ test("changed build inputs or mismatched image provenance block qualification af
     const summary = { inventory: ["corten"], cleanupFailures: [], options, provenance: { nativeSource: { commit, dirty: false } },
       apps: { corten: { buildInputs: inputs, contextArchiveSha256, image: { id: "sha256:" + "d".repeat(64),
         buildCommit: "b".repeat(40), buildDirty: "false", profile: "defaults", contextArchiveSha256 } } } };
-    const run = () => measureNativeGroup({ summary, options, folder, repo, nativeBuildRoot: repo, plan, records, captures: { corten: capture },
+    const run = () => measureNativeGroup({ summary, options, folder, repo, nativeBuildRoot: repo, plan, records, timingApps: ["corten"],
       io: { command: async () => "" }, own: () => { touched = true; }, save: () => {} });
     await assert.rejects(run, /image differs from the clean native build/);
     summary.apps.corten.image.buildCommit = commit;
@@ -238,7 +244,7 @@ async function metricVector(cycles = 3) {
   const window = { schema: "mixed-native-window/v1", source: "fixture", complete: true, failure: null, orphans: [],
     seconds: 10, elapsedMs: 10500, startedUnixMs: 100000, finishedUnixMs: 110500,
     eventLoopLagP99Ms: 2, warmup: { passed: true, cycles: 1 },
-    cycles: Array.from({ length: cycles }, (_, cycle) => ({ cycle, passed: true, operations: structuredClone(captured.operations) })) };
+    cycles: Array.from({ length: cycles }, (_, cycle) => ({ cycle, passed: true, operations: structuredClone(captured.operations), oracle: captured.oracle })) };
   const input = { window, captures: Array.from({ length: cycles }, () => structuredClone(captured)), warmups: [structuredClone(captured)], plan, records, source: "fixture", stage: "steady",
     quotas: { app: 1, load: 4, upstream: 2 }, counters: { app: { before: 10, after: 100010 }, load: { before: 20, after: 200020 }, upstream: { before: 0, after: 0 } },
     samples: Object.fromEntries(["app", "upstream", "load"].map((r) => [r,
@@ -261,6 +267,43 @@ test("metrics derive actual complete-cycle counts, elapsed time, latency, cgroup
   assert.equal(actual.achievedPrimaryOperationsPerSecond, 66 / 10.5);
   assert.equal(actual.primaryHttpLatency.p99Ms, 0.1); assert.equal(actual.resources.app.cpuUsec, 100000);
   assert.equal(actual.resources.app.memMaxMiB, 70); assert.equal(actual.cycles, 3);
+});
+
+test("a timed functional failure is diagnostic but not comparable", async () => {
+  const input = await metricVector(), cycle = input.window.cycles[0], captured = input.captures[0];
+  const operation = cycle.operations.find((op) => op.category === "listings");
+  const observed = captured.observations.find((o) => o.row.request.id === operation.requestId);
+  Object.assign(observed.row, { outcome: "failed", status: 500, page: null });
+  captured.capture.results[observed.row.request.index] = observed.row;
+  Object.assign(observed.operation, { outcome: "failed", status: 500 });
+  Object.assign(operation, observed.operation);
+  cycle.oracle = oracle(plan, captured.capture, records);
+  cycle.passed = false;
+  for (const op of cycle.operations) op.passed = cycle.oracle.valid && op.outcome === expectedOutcome(plan.requests.find((r) => r.id === op.requestId));
+  input.window.upstreamReconciliation = { valid: false };
+  assert.throws(() => deriveWindow(input));
+  const metrics = deriveWindow({ ...input, observeFindings: true });
+  assert.equal(metrics.functionalPassed, false);
+  assert.equal(metrics.upstreamReconciled, false);
+  assert.equal(metrics.eligible, false);
+  assert.equal(metrics.primaryAttempts, 66);
+  assert.equal(metrics.primaryHttpLatency.samples, 66);
+  assert.equal(metrics.usefulCompletionsPerSecond, 65 / 10.5);
+  cycle.passed = true;
+  assert.throws(() => deriveWindow({ ...input, observeFindings: true }));
+});
+
+test("a phase evidence gap keeps its observed timings but disqualifies comparison", async () => {
+  const input = await metricVector();
+  const measured = () => deriveWindow({ ...input, observeFindings: true });
+  input.window.upstreamReconciliation = { valid: true };
+  assert.equal(measured().eligible, true);
+  for (const { observations } of [input.warmups[0], input.captures[0]]) {
+    observations[0].evidence.gaps.push("capture-failed-after-primary-start");
+    const result = measured();
+    assert.deepEqual([result.primaryAttempts, result.functionalPassed, result.evidenceComplete, result.eligible], [66, true, false, false]);
+    observations[0].evidence.gaps.pop();
+  }
 });
 
 test("resource receipts covering only 489 ms cannot admit a 22487.98 ms native window", async () => {
