@@ -3051,16 +3051,17 @@ pub mod cookie {
         /// browser matches a cookie's path against the request's byte for byte (RFC 6265 5.1.4),
         /// and asks for the path its link wrote, encoded. So a byte the URL Standard's path
         /// percent-encode set holds (non-ASCII, a space, `"`, `<`, `>`, `^`, `` ` ``, `{`, `}`)
-        /// is percent-encoded here, as a browser would: `path("/café")` is
+        /// is percent-encoded here, as Chromium's URL parser does: `path("/café")` is
         /// `Path=/caf%C3%A9`. Every other byte is sent as given, `%` included, so a path already
         /// encoded matches links that write the same escapes. A route's `href()` escapes more
         /// than that (`'`, `(`, `@` and the like, in a parameter), so pass the href, not the text
         /// it was made from.
         ///
-        /// Panics on a path no request path can equal: one that does not start with `/`, has a
-        /// `;`, a `?` or `#` (a query or fragment: pass the path alone), an ASCII control byte, a
-        /// `\`, a `.` or `..` segment, an escaped letter, digit or `-._~` (`%2e`, `%61`: a browser
-        /// may ask for those as the plain character), or is longer than the 1,024 bytes a browser
+        /// Panics on a path no request path can equal in every browser: one that does not start
+        /// with `/`, has a `;`, a `?` or `#` (a query or fragment: pass the path alone), a `|`
+        /// (Chromium asks for `%7C`, Firefox for `|`), an ASCII control byte, a `\`, a `.` or `..`
+        /// segment, an escaped letter, digit or `-._~` (`%2e`, `%61`: WebKit may ask for those as
+        /// the plain character), or is longer than the 1,024 bytes a browser
         /// keeps once encoded (it drops a longer `Path` and scopes the cookie to the request's
         /// directory instead). Like [`SetCookie::new`] it suits the app's own literals; for a path
         /// that holds text a request sent (a route whose parameter came from the URL),
@@ -3093,7 +3094,7 @@ pub mod cookie {
                 let mut b = 0;
                 while b < 256 {
                     table[b] = match b as u8 {
-                        b';' | b'\\' | b'?' | b'#' | 0..=0x1f | 0x7f => REFUSE,
+                        b';' | b'\\' | b'?' | b'#' | b'|' | 0..=0x1f | 0x7f => REFUSE,
                         b'%' => PERCENT,
                         b' ' | b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'}' | 0x80.. => ENCODE,
                         _ => 0,
@@ -4475,6 +4476,7 @@ mod tests {
             "/%61",
             "/a%7E",
             "/a%2Db",
+            "/a|b",
             "/a?b",
             "/a#b",
             &long,
@@ -4515,7 +4517,7 @@ mod tests {
             ("/100%", "/100%"),
             ("/a%27s/%2F%40", "/a%27s/%2F%40"),
             ("/a..b/.c/", "/a..b/.c/"),
-            ("/a!$&'()*+,=@[]|~:-._", "/a!$&'()*+,=@[]|~:-._"),
+            ("/a!$&'()*+,=@[]~:-._", "/a!$&'()*+,=@[]~:-._"),
             ("/z\u{fc}rich/caf\u{e9}", "/z%C3%BCrich/caf%C3%A9"),
         ] {
             assert_eq!(

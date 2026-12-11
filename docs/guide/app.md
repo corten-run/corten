@@ -3574,7 +3574,7 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    rest, `%` included, are sent as given. A route's `href()` escapes more than a browser does
    (`'`, `@` in a parameter), so pass the href, not the text it was made from, and leave off any
    query or fragment. A path no request can match is refused: no leading `/`, a semicolon, a `?`
-   or `#`, an ASCII control byte, a backslash, a `.` or `..` segment, an escaped letter, digit or
+   or `#`, a `|` (browsers disagree on it), an ASCII control byte, a backslash, a `.` or `..` segment, an escaped letter, digit or
    `-._~`, or more than 1,024 bytes once encoded. Like `new`, `path` panics on one, which suits
    a literal; for a path that holds text a request sent (a route whose parameter came from the
    URL), `SetCookie::try_path` returns an `InvalidCookiePath` the handler answers instead.
