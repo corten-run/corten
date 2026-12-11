@@ -1639,13 +1639,6 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let (mut parts, body) = answer.into_parts();
         let known =
             if body.is_end_stream() { Known::Nothing } else { body.size_hint().exact().map_or(Known::Unknown, Known::Exactly) };
-        let events = known == Known::Unknown
-            && parts.status == StatusCode::OK
-            && parts
-                .headers
-                .get(header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| crate::api::media_type(value).eq_ignore_ascii_case("text/event-stream"));
         if self.waited {
             head::tick();
             self.waited = false;
@@ -1658,7 +1651,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
         let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
-            .map(|(coding, last)| (coding, TUNNEL || last, events && !matches!(coding, Coding::Length(_))));
+            .map(|(coding, last, events)| (coding, TUNNEL || last, events));
         if written.is_ok() {
             // The next request's headers are built in this map: none of this answer's may remain.
             debug_assert!(parts.headers.is_empty());

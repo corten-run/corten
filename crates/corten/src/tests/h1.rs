@@ -806,7 +806,7 @@ fn http_1_0_removes_keep_alive_beside_an_opaque_connection_member() {
             Asked { head: false, http11: false, keep_alive: keeps },
         )
         .unwrap();
-        assert_eq!(framing, (Coding::Length(2), true));
+        assert_eq!(framing, (Coding::Length(2), true, false));
         assert!(bytes.windows(expected.len()).any(|line| line == expected), "{bytes:?}");
         assert!(!bytes.windows(b"keep-alive".len()).any(|token| token == b"keep-alive"), "{bytes:?}");
     }
@@ -825,10 +825,11 @@ fn http_1_0_advertises_persistence_only_when_the_reply_can_keep_the_socket() {
             headers.append(header::CONNECTION, HeaderValue::from_static(value));
         }
         let mut bytes = Vec::new();
-        let framing =
+        let (coding, last, events) =
             head::write(&mut bytes, status, Version::HTTP_11, &mut headers, known, Asked { head, http11, keep_alive: keeps })
                 .unwrap();
-        (dateless(std::str::from_utf8(&bytes).unwrap()), framing)
+        assert!(!events);
+        (dateless(std::str::from_utf8(&bytes).unwrap()), (coding, last))
     };
     let ok = StatusCode::OK;
     let (answer, result) = write(false, false, true, ok, Known::Unknown, None, &["X, KeEp-AlIvE", "x-keep-alive-y"]);
