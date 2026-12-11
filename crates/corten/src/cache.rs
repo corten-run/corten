@@ -921,14 +921,17 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
         parts.headers.remove(header::TRAILER);
         (hash(&parts.extensions, &bytes), Body::empty(), Some(bytes))
     };
-    let opted_out = cfg!(feature = "compress") && known_opt_out.unwrap_or_else(|| no_transform(parts.headers.get_all(header::CACHE_CONTROL).iter()));
+    let opted_out = cfg!(feature = "compress")
+        && known_opt_out.unwrap_or_else(|| no_transform(parts.headers.get_all(header::CACHE_CONTROL).iter()));
     let tag = tagged(hashed, &parts.headers, ready, opted_out);
     if has.iter().any(|line| names(line.as_bytes(), &tag[2..])) {
         parts.status = StatusCode::NOT_MODIFIED;
         // What a cache updates its copy with (RFC 9110 15.4.5): not the body's type or length, and
         // the `Vary` compression would have given the `200`.
         #[cfg(feature = "compress")]
-        if !opted_out && crate::compress::supports(parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("")) {
+        if !opted_out
+            && crate::compress::supports(parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or(""))
+        {
             crate::compress::vary(&mut parts.headers);
         }
         parts.headers.remove(header::CONTENT_TYPE);
