@@ -426,6 +426,12 @@ fixture script's last observed HTTP status and first browser failure category, i
 `network-changed` when Chromium reports it. The status and failure may come from different requests.
 The report logs neither script URLs nor raw browser error text.
 
+So that the runner's changing interfaces cannot abort the Gallery's script loads this way, the
+hosted Gallery browser joins only the Gallery app's Docker network namespace, not the runner's
+network. It still tests a secure loopback page and explicitly uses the app's non-loopback
+address for the plain-HTTP notice-cookie case. None of the assertions are retried or omitted by
+this isolation.
+
 The watchlist and ui-gallery smokes gate the initial HTTP navigation on each new Linux WebKit
 page, including new tabs in an existing context. A fast `Cross-Origin-Opener-Policy: same-origin`
 response can otherwise start a process swap before WebKit handles the original process's
