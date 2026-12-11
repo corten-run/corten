@@ -4613,6 +4613,81 @@ pub(crate) struct Lane {
     pub(crate) json: Option<(Option<crate::api::ErrorShape>, bool)>,
     /// The route's path as written, for the log of a panic.
     pub(crate) written: &'static str,
+    /// EXPERIMENT: the lane's steps as layers of their own, innermost first, chosen at startup.
+    pub(crate) layers: Vec<std::sync::Arc<dyn Wrap>>,
+}
+
+/// EXPERIMENT: one step of a lane as a layer of its own, its future in a box of its own.
+pub(crate) trait Wrap: Send + Sync {
+    fn wrap(&self, lane: &std::sync::Arc<Lane>, inner: crate::router::Answering) -> crate::router::Answering;
+}
+
+struct Catch;
+struct Headers;
+struct Failures;
+
+impl Wrap for Catch {
+    fn wrap(&self, lane: &std::sync::Arc<Lane>, inner: crate::router::Answering) -> crate::router::Answering {
+        let lane = lane.clone();
+        Box::pin(async move {
+            use std::{panic::AssertUnwindSafe, task::Poll};
+            let mut answering = inner;
+            let polled =
+                std::future::poll_fn(|cx| match std::panic::catch_unwind(AssertUnwindSafe(|| answering.as_mut().poll(cx))) {
+                    Ok(Poll::Pending) => Poll::Pending,
+                    Ok(Poll::Ready(res)) => Poll::Ready(Some(res)),
+                    Err(panic) => {
+                        let message = crate::task::panic_message(&*panic);
+                        tracing::error!("corten: {} (unstaged) panicked: {message}", lane.written);
+                        Poll::Ready(None)
+                    }
+                })
+                .await;
+            polled.unwrap_or_else(|| {
+                crate::cache::unshared(crate::response::IntoResponse::into_response((
+                    http::StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal Server Error",
+                )))
+            })
+        })
+    }
+}
+
+impl Wrap for Headers {
+    fn wrap(&self, _: &std::sync::Arc<Lane>, inner: crate::router::Answering) -> crate::router::Answering {
+        Box::pin(async move { unstaged_headers(inner.await) })
+    }
+}
+
+impl Wrap for Failures {
+    fn wrap(&self, lane: &std::sync::Arc<Lane>, inner: crate::router::Answering) -> crate::router::Answering {
+        let lane = lane.clone();
+        Box::pin(async move {
+            let res = inner.await;
+            match &lane.json {
+                Some((shape, dev)) if res.status().is_client_error() || res.status().is_server_error() => {
+                    Box::pin(crate::api::json_failure(res, *dev, shape.as_ref())).await
+                }
+                _ => res,
+            }
+        })
+    }
+}
+
+impl Lane {
+    /// EXPERIMENT: the lane with its layers: the panic catch, the headers, and under an API the
+    /// failure's JSON.
+    pub(crate) fn new(
+        hosts: crate::security::HostCheck,
+        json: Option<(Option<crate::api::ErrorShape>, bool)>,
+        written: &'static str,
+    ) -> Self {
+        let mut layers: Vec<std::sync::Arc<dyn Wrap>> = vec![std::sync::Arc::new(Catch), std::sync::Arc::new(Headers)];
+        if json.is_some() {
+            layers.push(std::sync::Arc::new(Failures));
+        }
+        Lane { hosts, json, written, layers }
+    }
 }
 
 impl crate::router::Stages for Lane {
@@ -4622,12 +4697,17 @@ impl crate::router::Stages for Lane {
             res.headers_mut().insert(http::header::CACHE_CONTROL, crate::cache::PRIVATE);
             return Box::pin(std::future::ready(unstaged_headers(res)));
         }
-        Box::pin(laned(self, route.call(req)))
+        let mut answering = route.call(req);
+        for layer in &self.layers {
+            answering = layer.wrap(&self, answering);
+        }
+        answering
     }
 }
 
 /// `answering` in `lane`: its answer with [`unstaged_headers`], or a `500` when the handler
 /// panics, and under an API's prefix a failure as the API's JSON.
+#[allow(dead_code)]
 async fn laned<F>(lane: std::sync::Arc<Lane>, answering: F) -> crate::response::Response
 where
     F: std::future::Future<Output = crate::response::Response>,
