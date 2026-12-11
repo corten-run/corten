@@ -12049,8 +12049,56 @@ rules something out.
     did not peak beyond run-to-run variation; six requiring a route the entry lacks were not read.
     In two longer liveness runs per side, the slowest new client took 2.8 seconds with Corten,
     against 1.6 and 1.8 with hyper. This is neither a latency win nor the original memory threshold.
-    [#2644 A new client waits longer under a flood of one-byte chunks on Corten's own connection](https://github.com/corten-run/corten/issues/2644)
-    tracks that separate result. Apps can bound exposure to clients that pipeline and do not read
+
+    That wait came from how much of a body that had already arrived the connection gave the app
+    in one poll of its task
+    ([#2644 A new client waits longer under a flood of one-byte chunks on Corten's own connection](https://github.com/corten-run/corten/issues/2644)):
+    a handler up to 16 pieces (the bound of `TURN`, which counts whole requests), and an answer
+    streamed from its request's body as many as Tokio's budget allowed, where hyper gives one a
+    poll. In a flood of one-byte chunks a piece is a byte, so each flooding connection kept its
+    worker for 16 turns of the app's code before a new client's turn: a build of `9c117adaa`
+    that counted them gave the handler exactly 16 pieces in 766,275 of one second's 766,823
+    polls. The connection now gives at most two (`PIECES` in `crates/corten/src/h1.rs`), counted
+    across the turns of one poll, before it lets other tasks run.
+
+    Measured on a 32-thread Ryzen 9 9955HX under Ubuntu 26.04 (Linux 7.0), shared with other
+    work but with no compiler running in any counted run: HttpArena's `scripts/resilience.sh`
+    at http-arena/HttpArena@42feb9fe37 with its Go attacker and tiny-chunk flood, the server
+    on CPUs 0 and 16 with 4 GiB and jemalloc, the attacker on the other 30, and the harness's
+    liveness GET (one a second, each after the last answered) sent from a second loopback
+    address, so that it does not share the attacker's ports. Each cell gives the median wait of
+    the probes answered between 0.5 and 25 seconds into the flood in each of three runs, the
+    builds' order turned each round, then the slowest answered:
+
+    | Probe cutoff | v0.3.2 (hyper) | `9c117adaa` | `41a8bd30e` |
+    | --- | --- | --- | --- |
+    | 10 s | 0.78, 0.77, 0.77 s; 0.80 | 1.93, 1.92, 1.80 s; 2.29 | 0.72, 0.67, 0.68 s; 0.79 |
+    | 2 s | 0.78, 0.79, 0.78 s; 0.80, none cut off | 1.47, 1.68, 1.74 s; 1.85, 11 of 28 cut off | 0.74, 0.74, 0.75 s; 0.77, none cut off |
+
+    Three runs that a build started during were set aside and taken again. One binary that
+    read the budget at startup, in one or two runs each under the 10-second cutoff, waited a
+    median 0.47 seconds at one piece a poll, 0.74 at two, 1.10 at four, 1.92 at eight and
+    1.60 at sixteen. Two is the largest that kept v0.3.2's wait. One waits less, but an upload
+    of many small chunks would then let other tasks run after every piece.
+
+    What the bound costs in work was counted with the kit's probe (`bench/request-cost`), built
+    against `9c117adaa` and `41a8bd30e` on the same host and counted by Callgrind (valgrind
+    3.24.0, Rust 1.100.1), three windows of 1,000 requests a case, every case on Corten's
+    connection. A POST of 18 one-byte chunks that have all arrived (`post-chunked-own`) ran
+    48,717 instructions a request against 44,727 (+3,990, +8.9%), and with chunk extensions
+    54,650 against 50,660 (+7.9%): about 220 instructions a chunk for the polls of the
+    connection's task that two pieces a poll adds, with the same 18 allocations. Two cases
+    counted for this reading only, and not added to the kit, put the bound on larger pieces: a
+    POST whose 65,536-byte body is framed by `Content-Length` ran a median 1,227,509
+    instructions against 1,226,912 (+597, +0.05%), and an answer that echoes such a body as it
+    arrives 27,308 against 26,623 (+685, +2.6%), each with the same allocations on both builds.
+    Every other case of the kit, among them a GET, a two-byte POST and a streamed answer
+    (`get-own`, `post-own`, `media-stream`, each 18 or 19 fewer), changed by less than 0.35%,
+    none by more than 10 instructions up, and no case's allocations or idle memory changed. No
+    cycles or times under ordinary load were read, so the counts say what the yields cost in
+    work and not in time.
+
+    Apps can bound exposure to clients that pipeline and do not read
     with `App::max_connections` and `App::send_timeout`, or use a proxy that does not pipeline
     to its origin.
 
@@ -12068,7 +12116,9 @@ rules something out.
     measured (both pinned long differential runs at `3064be1fda`); measured (the interleaved
     HttpArena comparisons at `4614847263`: lower sampled process memory in the pipelining flood,
     higher peak container memory in that flood, and the separate tiny-chunk-flood liveness result,
-    as reported above); measured (handler dispatch counts show strict pipelining waits for the
+    as reported above); measured (the tiny-chunk flood's new-client wait at `41a8bd30e` against
+    `9c117adaa` and v0.3.2, and the request-cost counts of those two commits, as reported above);
+    measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); platform (RFC 9110 and RFC 9112 for the tunnel boundary and differences
     from hyper, and RFC 9931 for closing refused CONNECT); reasoned (the release waiver rests
@@ -12097,7 +12147,9 @@ rules something out.
     HTTP/2 changes which transport supplies switched streams; reading a body ahead of the app
     is proposed, which reopens what a connection holds for a body no handler reads; a current
     native build's peak memory or new-client latency under a repeatable flood worsens beyond
-    run-to-run variation against a checked native baseline; the extra copy of a
+    run-to-run variation against a checked native baseline; a change to how many pieces of a
+    body that has arrived one poll gives the app (`PIECES`), which takes the tiny-chunk flood's
+    new-client wait and the chunked request-cost rows again; the extra copy of a
     bodiless request's head returns or starting the body grows the serving future beyond its
     bound; a write or flush stalls past its send timeout, a quiet handler or stream waits past
     that timeout after a known EOF or the discard cap, a live pipeline is cut by the quiet
@@ -12128,7 +12180,8 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-10, the code and tests at `1660a54193` in the final head of
+    Last checked: 2026-12-11, `41a8bd30e`: the tiny-chunk flood's new-client wait and the
+    request-cost counts above; 2026-12-10, the code and tests at `1660a54193` in the final head of
     [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049/commits):
     the planned writer sends no body on HEAD even with a positive buffer length. Timeout,
     panic and parameter failure replies match the layered service byte for byte except for `Date`;
