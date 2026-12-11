@@ -12608,6 +12608,12 @@ rules something out.
     22.63 seconds in the same binary without it. Opening sockets and serving already open
     ones are different measurements.
 
+    A version that also capped wrapping steps at 64 per worker (`df9384d0f4`) reduced the
+    established-request p99 during 1,024 new arrivals from 9.51 to 4.29 ms (TCP only) and
+    from 51.01 to 11.23 ms (TCP plus TLS), medians of three interleaved loopback runs with
+    16 server CPUs. The cap was removed because stalled handshakes could stop accepts when
+    their head timeout was off. Those timings do not isolate the eight-accept yield.
+
     Without the option, the [request-cost kit](../bench/request-cost/README.md) counted
     16,650 then 16,654 instructions for `get-own`, 25,334 then 25,237 for `close-own` and
     19,359 then 19,360 for `post-own` (`79cb210472` against `2836c2a678`, medians of three
@@ -12632,9 +12638,12 @@ rules something out.
     requests, limits throughput with this setting. Revisit the accept batch if an arrival ramp
     backs up at the listener or steady requests still stall during a burst.
 
-    Last checked: 2026-12-10, a standalone boxed service and wrapped connection metadata on Linux
-    workers at `33d05f398`; 2026-12-06, the shared and separate app modes on the same prototype
-    binary at `abfc550a31`, the staged handlers on `79cb210472` and `4e3d0d8d00`, and the
+    Last checked: 2026-12-11, the Linux regression test at `c5cfba5d1` found that the first
+    wrapping step ran within eight ready accepts and that all 65 started with none finishing.
+    This checks admission, not latency under load. 2026-12-10, a standalone boxed service and
+    wrapped connection metadata on Linux workers at `33d05f398`; 2026-12-06, the shared and
+    separate app modes on the same prototype binary at `abfc550a31`, the staged handlers on
+    `79cb210472` and `4e3d0d8d00`, and the
     real entry on `79cb210472` and `2836c2a678` (three interleaved runs per mode including
     ntex, every response body checked). Each stack comparison sampled the 16 serving workers
     24 times per mode. The earlier samples are linked above. The socket-ownership checks at
