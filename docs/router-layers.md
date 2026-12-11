@@ -328,9 +328,9 @@ shorter, not how much each change saved. So:
    [design Choice 76](design.md#choice-counted-or-measured)'s budget and no other case over
    it, with the binary's size and the build's time recorded beside it, and a cycle reading
    before any claim of speed. The planned JSON read is the one such shape on `main`: 11,763
-   instructions in place of 17,119 and 9 allocations in place of 14 (measured, in
-   [design Choice 28](design.md#choice-fixed-stages)), and 11.1% fewer cycles a request on
-   its `core` workload
+   instructions in place of 17,119 and 9 allocations in place of 14 (measured on a `Host`-only
+   GET in [design Choice 28](design.md#choice-fixed-stages)), and 11.1% fewer cycles a request
+   on its `core` workload
    ([#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049)).
    By the table the `unstaged` lane does not qualify, and stays as it is.
 3. A stack with middleware, error pages or a document stays one boxed stage future: its steps

@@ -3099,6 +3099,19 @@ rules something out.
     instead of 14. Callgrind, one kept connection,
     two fresh processes per cell, 96 warm and 480 counted requests per process, with complete
     replies equal except for `Date`. These are gains for the planned handler, not a claim about other routes);
+    measured ([Request Cost](../bench/request-cost/README.md#the-cases), Callgrind, release,
+    `00dfdc81f6` against `9775f49abe`, three windows of 1,000 requests per build and head,
+    one kept native HTTP/1.1 connection at depth one, medians below). The probe serves `/read/7`,
+    `Params` in and `Json<u32>` out. The six replies matched after masking `Date` and `ETag`:
+    curl 8.23.0 with `Host`, `User-Agent` and `Accept: */*` took 11,157 instead of 16,077
+    instructions; the Firefox `read()` head with its encoding offer replaced by `identity`
+    took 17,498 instead of 22,183. Both took 7 allocations instead of 12. The `Host`-only
+    control, planned in both builds, took 9,700 instead of 9,683 and 7 allocations in both.
+    Node 24.22.1 `fetch`, Firefox 159 `fetch` and Corten's `read()` in that browser sent coding
+    offers and stayed staged, taking 19,240 instead of 19,103, 22,131 instead of 22,025, and
+    22,126 instead of 22,020, respectively, with 12 allocations in both builds. The Node head
+    exceeds the +0.5% counted budget. These are instruction counts on those heads, not a
+    latency or throughput claim;
     measured (callgrind, release, five runs each, on a bench binary that is not in the
     repository, against main `9200aae4`: a request in an area with a pass-through middleware,
     one boxed future, 21,374 to 21,511 instructions against 20,497 to 20,646 with none; a request
@@ -3449,6 +3462,9 @@ rules something out.
     the full stages now keep the same mark and the parity test compares it, not just the
     headers. The separate early refusal test checks the error page's caller read, including
     controls without a read and without an HTML page;
+    2026-12-11, the six client-head Request Cost rows at `00dfdc81f6` against `9775f49abe`
+    and the native wire tests for admission and failures with the new fields (only `Date`
+    masked);
     2026-12-10, historical Request Cost counts at `a4c3ff385c` against
     `257184eca7` (no instruction row over budget). At `1660a54193`, the parameter rejection,
     timeout and panic replies matched the ordinary stages on the wire, including field order,
@@ -12039,9 +12055,10 @@ rules something out.
     or tests of the reference, not runtime choices. The alternate writer for a planned JSON
     read emits the fixed fields with the ordinary connection's length, date and close rules.
     A response outside that shape restores the fields and uses the ordinary encoder. With the
-    `json` feature the HTTP/1.1 differential compares a planned GET and HEAD on one connection
-    against hyper's ordinary service and counts both native writes. Separate wire tests compare
-    refusals, mixed pipelines and graceful drain with a pass-through layer, masking only `Date`.
+    `json` feature the HTTP/1.1 differential compares a planned GET and HEAD with only `Host`
+    on one connection against hyper's ordinary service and counts both native writes. Separate
+    wire tests compare admitted and refused heads ([Choice 28](#choice-fixed-stages)), failures,
+    mixed pipelines and graceful drain with a pass-through layer, masking only `Date`.
 
     On 2026-12-05 the maintainer [waived the dedicated-host cycle reading for the default](https://github.com/corten-run/corten/pull/2636#issuecomment-7438782630)
     at `3064be1fda`. The decision to make Corten's connection the default rested on four pieces
