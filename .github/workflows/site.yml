@@ -45,6 +45,11 @@ jobs:
     # the binary is linked against the C library the machine has, whatever the runner's release.
     container:
       image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    # A job in a container runs its steps with sh unless told otherwise. The steps below were written
+    # for the runner's own default, bash -e, and use its substitutions: they keep it.
+    defaults:
+      run:
+        shell: bash -e {0}
     # The deploy key is this environment's secret. Give the environment a deployment branch rule
     # for main (deploy/README.md), so no other branch's workflow can read it.
     environment: site
