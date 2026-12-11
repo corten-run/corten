@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import test from "node:test";
-import { guardianSource, guardianBootstrap, guardianSha256, savedGuardianSource, controlRequest, controlRegistration, guardianCommand, sftpGuardianCommand } from "./cloud-control-runtime.mjs";
+import { guardianSource, guardianBootstrap, guardianSha256, leaseMsFor, savedGuardianSource, controlRequest, controlRegistration, guardianCommand, sftpGuardianCommand } from "./cloud-control-runtime.mjs";
 import { shellTransport } from "./cloud-transport.mjs";
 import { verifyControlAdmission } from "./isolated/control-admission.mjs";
 
@@ -13,15 +13,19 @@ function loopback(mode) {
   assert.equal(result.error, undefined); assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
-test("the two previous guardian sources remain byte-identical for saved custody", () => {
+test("all three previous guardian sources remain byte-identical and keep their 15-second lease", () => {
   for (const hash of [
     "bef1442e38eac8fa4b65d503a7d334ca2a005559a44e8cd49801cbf6a25e0924",
     "a21c85f24ee47628f581a8746810950eac3b9066fce3df6d6549124dcf0fa0b7",
+    "3f2ca5e5e0d5905054fa0ac70471c94cfc82f46eb25a41fef3d5540944252471",
   ]) {
     assert.notEqual(hash, guardianSha256);
     assert.equal(createHash("sha256").update(savedGuardianSource(hash)).digest("hex"), hash);
+    assert.equal(leaseMsFor(hash), 15000);
   }
   assert.throws(() => savedGuardianSource("0".repeat(64)), /unknown saved control source/);
+  assert.throws(() => leaseMsFor("0".repeat(64)), /unknown saved control source/);
+  assert.equal(leaseMsFor(guardianSha256), 120000);
 });
 
 test("observer keeps a process that becomes a zombie during sampling, never a live unknown or a reused PID", () => {
