@@ -1913,7 +1913,8 @@ file with a `412`. A file sent compressed is sent whole, since the
 compressed bytes' offsets are not the file's, and so is the favicon, whose URL outlives every
 deploy. If middleware supplies its own transfer coding before Corten settles a deferred range,
 Corten also sends the whole file once its preconditions pass: a range names representation bytes,
-not the wire bytes made by that transfer coding. No answer sends `Accept-Ranges`: browsers ask
+not the wire bytes made by that transfer coding. If `If-Match` fails, the empty `412` does not
+carry the discarded body's transfer coding. No answer sends `Accept-Ranges`: browsers ask
 for a range without it ([design Choice 37](../design.md#choice-asset-ranges)). The PWA's service worker leaves a range,
 an `If-Match` request, and the video or audio a player loads to the network. The worker caches
 whole files (including captions and posters), not ranges, and a player does not read a video

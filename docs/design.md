@@ -4039,12 +4039,12 @@ rules something out.
     `Content-Range`, a range the file cannot hold as a bare `416`, and `If-Range` keeps the range only for
     the tag of the bytes sent, compared byte for byte. First `If-Match` must hold (RFC 9110): an exact
     strong tag of the selected encoding in the list or `*` for an existing file. Otherwise a bare
-    `412` carries the selected tag and `private, no-store` without sending those bytes or running
-    the error page. The fixed favicon and a whole file compressed as it is sent have weak tags,
-    so only `*` can satisfy their `If-Match`. Adding a range cannot make a failed precondition
-    pass; an unencoded range keeps the unencoded file's strong tag. A stored Brotli or gzip tag
-    hashes the encoded bytes, since an encoder update can change
-    them without changing the URL. Automatic compression keeps the same weak validator on a
+    `412` carries the selected tag and `private, no-store`, drops the discarded body's transfer
+    coding, and skips the error page. The fixed favicon and a whole file compressed as it is sent
+    have weak tags, so only `*` can satisfy their `If-Match`. Adding a range cannot make a failed
+    precondition pass; an unencoded range keeps the unencoded file's strong tag. A stored Brotli
+    or gzip tag hashes the encoded bytes, since an encoder update can change them without
+    changing the URL. Automatic compression keeps the same weak validator on a
     static `304` as on the whole `200`. Middleware that changes a validator based on the status
     owns keeping its whole and revalidation answers consistent.
     When the handler already knows the coding, it can settle a conditional before response
@@ -4055,12 +4055,14 @@ rules something out.
     its clip: every deploy renames every file, so refusing those ranges would stop the clip for
     every Safari visitor until the page is reloaded, even when its bytes did not change. Sent whole
     instead: several ranges or another unit (RFC 9110 lets a server ignore `Range`); a compressed
-    body, whose offsets are not the file's; and the favicon, whose URL outlives every deploy under
-    a weak tag. The cost, which this Choice brings: a server cannot tell an older version's URL
-    from a newer one's, so while a fleet runs two versions, or when a deploy lands between two
-    ranges of one playback, a file whose bytes changed can be answered from either version at
-    either URL. A client that sends the old tag in `If-Range` then gets the whole file; in `If-Match`,
-    it gets a `412`. Without a version check a client may join ranges of two versions and play neither.
+    body, whose offsets are not the file's; a body middleware has transfer-coded before Corten
+    settles a deferred range, since the range names representation bytes, not wire bytes; and the
+    favicon, whose URL outlives every deploy under a weak tag. The cost, which this Choice brings:
+    a server cannot tell an older version's URL from a newer one's, so while a fleet runs two
+    versions, or when a deploy lands between two ranges of one playback, a file whose bytes changed
+    can be answered from either version at either URL. A client that sends the old tag in `If-Range`
+    then gets the whole file; in `If-Match`, it gets a `412`. Without a version check a client may
+    join ranges of two versions and play neither.
     Sending other versions' URLs whole prevented
     that, and was traded for Safari playing them; a file whose bytes did not change has the same
     tag and bytes in both. No answer advertises ranges: the header is optional and browsers send
@@ -4104,7 +4106,8 @@ rules something out.
     2026-11-10, card-market's smoke in Playwright 1.64.1 against a build of `4ec25ef4`, on Linux
     with Chromium, Firefox and WebKit each playing and seeking the clip, and on Windows with
     Chromium and Firefox; 2026-11-10, the count on `97a63a92` and `92d38464`; 2026-11-10, the
-    count on `84719c0f` and `a7b1c808`.
+    count on `84719c0f` and `a7b1c808`; 2026-12-11, the HTTP/1 wire test for deferred ranges and
+    refusals with an app-supplied transfer coding.
 
 38. <a id="choice-json-derives"></a>**A type's JSON role is the derive that names its direction,
     `ToJson` to write and `FromJson` to read, not a data-role attribute.** Each derive is already

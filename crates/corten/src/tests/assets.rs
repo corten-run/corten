@@ -519,7 +519,7 @@ async fn static_conditions_respect_the_assets_actual_coding_after_middleware() {
 
 #[cfg(feature = "compress")]
 #[tokio::test]
-async fn deferred_asset_range_leaves_an_app_transfer_coding_whole_on_http1() {
+async fn deferred_asset_ranges_and_refusals_with_an_app_transfer_coding_on_http1() {
     use std::io::{Read as _, Write as _};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -528,7 +528,8 @@ async fn deferred_asset_range_leaves_an_app_transfer_coding_whole_on_http1() {
         async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
             let gzip = req.headers().get(header::TE).is_some_and(|value| value == "gzip");
             let mut res = next.run(req).await;
-            if gzip && res.status() == StatusCode::OK {
+            assert_eq!(res.status(), StatusCode::OK, "the asset must settle after middleware");
+            if gzip {
                 let body = std::mem::take(res.body_mut()).collect().await.unwrap().to_bytes();
                 // Keep the transfer-coded body large enough that the base tries content coding.
                 let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
@@ -556,10 +557,17 @@ async fn deferred_asset_range_leaves_an_app_transfer_coding_whole_on_http1() {
     let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
         let _ = stopped.await;
     }));
-    for (accept, transfer) in [("identity", ""), ("zstd", "TE: gzip\r\n")] {
+    let past_end = format!("bytes={}-", plain.len());
+    for (accept, transfer, if_match, range, status) in [
+        ("identity", "", tag.as_str(), "bytes=2-10", 206),
+        ("zstd", "TE: gzip\r\n", tag.as_str(), "bytes=2-10", 200),
+        ("identity", "", tag.as_str(), past_end.as_str(), 416),
+        ("zstd", "TE: gzip\r\n", tag.as_str(), past_end.as_str(), 200),
+        ("zstd", "TE: gzip\r\n", "\"different\"", "bytes=2-10", 412),
+    ] {
         let request = format!(
             "GET {CAPTIONS_URL} HTTP/1.1\r\nHost: {addr}\r\nConnection: close, TE\r\n{transfer}\
-             Accept-Encoding: {accept}\r\nIf-Match: {tag}\r\nRange: bytes=2-10\r\n\r\n"
+             Accept-Encoding: {accept}\r\nIf-Match: {if_match}\r\nRange: {range}\r\n\r\n"
         );
         let wire = tokio::time::timeout(Duration::from_secs(5), async {
             let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -575,13 +583,33 @@ async fn deferred_asset_range_leaves_an_app_transfer_coding_whole_on_http1() {
         let httparse::Status::Complete(end) = head.parse(&wire).unwrap() else { panic!("incomplete response head") };
         let value = |name| head.headers.iter().find(|field| field.name.eq_ignore_ascii_case(name)).map(|field| field.value);
         let mut body = &wire[end..];
-        if transfer.is_empty() {
-            assert_eq!(head.code, Some(206), "{head:?}");
-            assert_eq!(value("content-range"), Some(format!("bytes 2-10/{}", plain.len()).as_bytes()));
-            assert_eq!(value("transfer-encoding"), None);
-            assert_eq!(body, &plain[2..=10]);
+        assert_eq!(head.code, Some(status), "{request}\n{head:?}");
+        assert_eq!(value("etag"), (status != 416).then_some(tag.as_bytes()));
+        assert_eq!(value("vary"), Some(&b"accept-encoding"[..]));
+        assert_eq!(value("accept-ranges"), None);
+        assert_eq!(value("content-encoding"), None);
+        if status != 200 {
+            assert_eq!(value("transfer-encoding"), None, "{head:?}; wire body: {body:?}");
+            match status {
+                206 => {
+                    assert_eq!(value("content-range"), Some(format!("bytes 2-10/{}", plain.len()).as_bytes()));
+                    assert_eq!(value("content-length"), Some(&b"9"[..]));
+                    assert_eq!(body, &plain[2..=10]);
+                }
+                416 => {
+                    assert_eq!(value("content-range"), Some(format!("bytes */{}", plain.len()).as_bytes()));
+                    assert_eq!(value("content-length"), Some(&b"0"[..]));
+                    assert!(body.is_empty());
+                }
+                412 => {
+                    assert_eq!(value("cache-control"), Some(&b"private, no-store"[..]));
+                    assert_eq!(value("content-range"), None);
+                    assert_eq!(value("content-length"), Some(&b"0"[..]));
+                    assert!(body.is_empty());
+                }
+                _ => unreachable!(),
+            }
         } else {
-            assert_eq!(head.code, Some(200), "{head:?}");
             assert_eq!(value("content-range"), None);
             assert_eq!(value("content-length"), None);
             assert_eq!(value("transfer-encoding"), Some(&b"gzip, chunked"[..]));
@@ -602,8 +630,6 @@ async fn deferred_asset_range_leaves_an_app_transfer_coding_whole_on_http1() {
             flate2::read::GzDecoder::new(coded.as_slice()).read_to_end(&mut decoded).unwrap();
             assert_eq!(decoded, plain);
         }
-        assert_eq!(value("etag"), Some(tag.as_bytes()));
-        assert_eq!(value("content-encoding"), None);
     }
     stop.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();

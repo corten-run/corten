@@ -1149,6 +1149,8 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
     }
     headers.remove(header::ACCEPT_RANGES);
     if refused {
+        // The refusal does not send the app's body, so it cannot use that body's transfer coding.
+        headers.remove(header::TRANSFER_ENCODING);
         crate::cache::Cache::no_store().apply(res);
         crate::cache::settle_refused(res);
         res.extensions_mut().insert(crate::page::AsIs);
