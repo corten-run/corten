@@ -191,6 +191,13 @@ pub(crate) const AHEAD: u8 = 16;
 /// How many requests in a row a connection answers without waiting before it lets other tasks
 /// run, as hyper's loop (16 turns). Independent of the send bound.
 const TURN: u32 = 16;
+/// How many pieces of a request's body (and its end) a connection gives the app in one poll of
+/// its task, to its handler ([`Conn::poll_answer`]) or to an answer that streams from them
+/// ([`Conn::poll_waiting`]), before it lets other tasks run. A piece can be one byte, a chunk
+/// of a body of one-byte chunks, and each is a turn of the app's code: so this counts pieces,
+/// not bytes, and is smaller than [`TURN`], which counts whole requests. hyper gives its app
+/// one piece a poll. `docs/design.md#choice-own-http1`.
+const PIECES: u32 = 2;
 
 #[cfg(test)]
 std::thread_local! {
@@ -1518,7 +1525,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// ([`serve`]).
     ///
     /// A handler that waits for its request's body is given the next piece of it and polled
-    /// again ([`Conn::poll_feed`]), [`TURN`] times at the most before other tasks run. Where
+    /// again ([`Conn::poll_feed`]), [`PIECES`] times at the most before other tasks run. Where
     /// that read fails, the handler is polled once more to see the error, and whatever it
     /// answers is dropped unwritten.
     fn poll_answer<F>(
@@ -1533,7 +1540,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         F: Future<Output = Result<http::Response<Answered>, Infallible>>,
     {
         self.poll_left(cx)?;
-        let mut turns = 0;
+        let mut pieces = 0;
         let mut running = answering.as_mut().as_pin_mut().expect("the handler is still running");
         // Its body's read failed in this poll, and it is polled once more to see the error. That
         // read ended the body, so the loop ends at the next look at the body, and only then is
@@ -1593,8 +1600,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 Fed::Nothing => break,
                 Fed::Disconnected => return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
             }
-            turns += 1;
-            if turns == TURN {
+            pieces += 1;
+            if pieces == PIECES {
                 cx.waker().wake_by_ref();
                 break;
             }
@@ -1794,7 +1801,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// What the connection does where an answer's body waits ([`Conn::poll_meanwhile`]), and for
     /// one that waits for its request's body (an echo, a stream made from what the client
     /// sends): it is given the next piece of that and asked again ([`Conn::poll_feed`]),
-    /// [`TURN`] times at the most before other tasks run; what is written of the answer goes out
+    /// [`PIECES`] times at the most in one poll of [`Conn::poll_body`] (`pieces`, which counts
+    /// across the calls one poll makes, as each piece the answer turns straight into one of its
+    /// own comes back here) before other tasks run; what is written of the answer goes out
     /// first, each time, as with hyper, which flushes before it reads on. So an answer whose
     /// body fails with its request's has begun by then, and is cut short.
     ///
@@ -1811,13 +1820,18 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     ///
     /// Apart from [`Conn::poll_body`], which a body that does not wait never leaves.
     #[inline(never)]
-    fn poll_waiting(&mut self, cx: &mut Context<'_>, body: &mut Answered, late: bool) -> Poll<io::Result<Option<Bytes>>> {
+    fn poll_waiting(
+        &mut self,
+        cx: &mut Context<'_>,
+        body: &mut Answered,
+        late: bool,
+        pieces: &mut u32,
+    ) -> Poll<io::Result<Option<Bytes>>> {
         if late {
             if let Poll::Ready(Err(error)) = self.poll_send(cx) {
                 return Poll::Ready(Err(error));
             }
         }
-        let mut turns = 0;
         loop {
             self.poll_meanwhile(cx)?;
             if self.feed.is_none() {
@@ -1839,8 +1853,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             if fed != Fed::Again {
                 return Poll::Pending;
             }
-            turns += 1;
-            if turns == TURN {
+            *pieces += 1;
+            if *pieces == PIECES {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
@@ -1893,6 +1907,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // The body ended here and not ahead: hyper reads that end behind what this turn writes
         // of the answer (`poll_waiting`).
         let late = unfinished && !ended_ahead && self.feed.is_none();
+        // The pieces of the request's body given to the answer in this poll ([`PIECES`]).
+        let mut pieces = 0;
         loop {
             // A piece too large to copy, or enough to fill a write, goes out before anything is
             // written behind it: a client that reads slowly holds the stream back. The body is
@@ -1904,7 +1920,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 if ahead.is_none() {
                     match Self::poll_piece(cx, body)? {
                         Poll::Ready(next) => *ahead = Some(next),
-                        Poll::Pending => match self.poll_waiting(cx, body, late)? {
+                        Poll::Pending => match self.poll_waiting(cx, body, late, &mut pieces)? {
                             Poll::Ready(next) => *ahead = Some(next),
                             Poll::Pending => return Poll::Pending,
                         },
@@ -1916,7 +1932,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 Some(next) => next,
                 None => match Self::poll_piece(cx, body)? {
                     Poll::Ready(next) => next,
-                    Poll::Pending => match self.poll_waiting(cx, body, late)? {
+                    Poll::Pending => match self.poll_waiting(cx, body, late, &mut pieces)? {
                         Poll::Ready(next) => next,
                         Poll::Pending => return Poll::Pending,
                     },

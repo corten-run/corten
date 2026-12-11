@@ -304,6 +304,9 @@ behind that request's answer. What the answer is then is the reader's: `Json`,
 `Form`, `String` and `Bytes` answer 400. An HTTP/1.1 client that sent `Expect: 100-continue` is told to
 send when the handler first asks for the body, and is told nothing if the handler answers
 without asking. The app's usual body limits and request deadline still apply.
+A handler, or an answer streamed from its request's body, is given at most two pieces of that body
+before the connection lets other connections run, so a client that sends many small chunks does not
+hold up new clients.
 
 The body is read from the connection only as the handler asks for it, a read at a time. What its
 client has sent beyond that waits unread (in the socket, or in a transport that reads ahead, such

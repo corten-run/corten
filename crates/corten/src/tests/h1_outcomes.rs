@@ -1105,3 +1105,145 @@ async fn a_body_error_between_the_flush_thresholds_cuts_only_the_reply_that_bega
     }
     assert_eq!(preceding[0], preceding[1]);
 }
+
+/// A request whose whole body of one-byte chunks has arrived: the IO gives all of it to the
+/// first read, then the client's end, and takes every write.
+struct Arrived {
+    request: Vec<u8>,
+    at: usize,
+    reply: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Arrived {
+    const CHUNKS: usize = 64;
+
+    fn new(reply: &Arc<Mutex<Vec<u8>>>) -> Arrived {
+        let head = "POST /case HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+        let request = [head.as_bytes(), &b"1\r\na\r\n".repeat(Self::CHUNKS), b"0\r\n\r\n"].concat();
+        Arrived { request, at: 0, reply: reply.clone() }
+    }
+}
+
+impl AsyncRead for Arrived {
+    fn poll_read(mut self: Pin<&mut Self>, _: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let at = self.at;
+        let take = (self.request.len() - at).min(buf.remaining());
+        buf.put_slice(&self.request[at..at + take]);
+        self.at += take;
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Arrived {
+    fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        self.reply.lock().unwrap().extend_from_slice(buf);
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Counts how often the connection's task asked to be polled again.
+struct Woken(AtomicUsize);
+
+impl std::task::Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Relaxed);
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.fetch_add(1, Relaxed);
+    }
+}
+
+type Answering = Pin<Box<dyn std::future::Future<Output = Response> + Send>>;
+
+/// What [`poll_arrived`] saw: after the first poll of the connection's task, how many pieces
+/// of the body the app had taken and how often the task asked to be polled again; then how
+/// many polls the whole exchange took, and what was written.
+struct Polled {
+    taken: usize,
+    woken: usize,
+    polls: usize,
+    wire: Vec<u8>,
+}
+
+/// Serves one [`Arrived`] request on Corten's connection with `answer`, which is given a
+/// counter to add each piece of the body it takes to, a poll at a time.
+fn poll_arrived(answer: impl Fn(Request<Body>, Arc<AtomicUsize>) -> Answering + 'static) -> Polled {
+    let reply = Arc::new(Mutex::new(Vec::new()));
+    let taken = Arc::new(AtomicUsize::new(0));
+    let service = {
+        let taken = taken.clone();
+        tower::service_fn(move |request: Request<Body>| {
+            let answering = answer(request, taken.clone());
+            crate::watch::Answer {
+                inner: Box::pin(async move { Ok::<_, std::convert::Infallible>(answering.await) }),
+                watch: None,
+                connect: false,
+            }
+        })
+    };
+    let config = crate::app::OwnHttp1 { head: HEAD_LIMIT, clock: false, ahead: 1 };
+    let closing = std::sync::atomic::AtomicBool::new(false);
+    let mut serving = std::pin::pin!(crate::h1::serve(Arrived::new(&reply), service, config, None, false, &closing));
+    let woken = Arc::new(Woken(AtomicUsize::new(0)));
+    let waker = std::task::Waker::from(woken.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(std::future::Future::poll(serving.as_mut(), &mut cx).is_pending(), "the whole body went in one poll");
+    let (taken, woken) = (taken.load(Relaxed), woken.0.load(Relaxed));
+    for polls in 2..=2 * Arrived::CHUNKS {
+        if std::future::Future::poll(serving.as_mut(), &mut cx).is_ready() {
+            let wire = reply.lock().unwrap().clone();
+            return Polled { taken, woken, polls, wire };
+        }
+    }
+    panic!("the request did not finish");
+}
+
+// A body of one-byte chunks that has all arrived is given to its handler at most two pieces
+// in one poll of the connection's task, which then lets other tasks run: under a flood of such
+// bodies a new client waits for each flooding connection's two, not sixteen (#2644; hyper
+// gives one a poll).
+#[tokio::test]
+async fn a_handler_is_given_a_ready_body_of_one_byte_chunks_two_pieces_a_poll() {
+    let polled = poll_arrived(|request, taken| {
+        Box::pin(async move {
+            let mut pieces = request.into_body().into_data_stream();
+            let mut body = Vec::new();
+            while let Some(piece) = pieces.next().await {
+                taken.fetch_add(1, Relaxed);
+                body.extend_from_slice(&piece.unwrap());
+            }
+            reply("case", Body::from(body))
+        })
+    });
+    assert!((1..=2).contains(&polled.taken), "the handler took {} pieces in one poll", polled.taken);
+    assert_eq!(polled.woken, 1, "the task asks to run again");
+    assert!(polled.polls >= Arrived::CHUNKS / 2, "{} polls", polled.polls);
+    let length = Arrived::CHUNKS.to_string();
+    assert_eq!(framed(&polled.wire, "case", ("content-length", length.as_bytes())), b"a".repeat(Arrived::CHUNKS));
+}
+
+// The same for an answer that streams from that body (an echo): each piece it is given comes
+// straight back as one of its own, and the two count across those turns of one poll.
+#[tokio::test]
+async fn an_echo_is_given_a_ready_body_of_one_byte_chunks_two_pieces_a_poll() {
+    let polled = poll_arrived(|request, taken| {
+        let pieces = request.into_body().into_data_stream().inspect(move |_| {
+            taken.fetch_add(1, Relaxed);
+        });
+        Box::pin(ready(reply("case", Body::from_stream(pieces))))
+    });
+    assert!((1..=2).contains(&polled.taken), "the echo took {} pieces in one poll", polled.taken);
+    assert_eq!(polled.woken, 1, "the task asks to run again");
+    assert!(polled.polls >= Arrived::CHUNKS / 2, "{} polls", polled.polls);
+    let chunks = [b"1\r\na\r\n".repeat(Arrived::CHUNKS), b"0\r\n\r\n".to_vec()].concat();
+    assert_eq!(framed(&polled.wire, "case", ("transfer-encoding", b"chunked")), chunks);
+}
