@@ -2917,6 +2917,7 @@ pub mod cookie {
     use http::header;
     use http::HeaderMap;
     use http::HeaderValue;
+    use std::borrow::Cow;
 
     /// The value of cookie `name` in the request, if present.
     pub fn get<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -2939,7 +2940,7 @@ pub mod cookie {
         http_only: bool,
         secure: bool,
         same_site: &'static str,
-        path: String,
+        path: Cow<'static, str>,
     }
 
     /// What [`SetCookie::try_new`] refused: a name or value with a character a cookie cannot carry
@@ -3022,7 +3023,7 @@ pub mod cookie {
                 http_only: true,
                 secure: true,
                 same_site: "Lax",
-                path: "/".into(),
+                path: Cow::Borrowed("/"),
             })
         }
 
@@ -3092,10 +3093,14 @@ pub mod cookie {
         /// assert!(SetCookie::new("s", "v").try_path("/caf\u{e9}").is_ok());
         /// ```
         pub fn try_path(mut self, path: &str) -> Result<Self, InvalidCookiePath> {
+            if !path.starts_with('/') || path.len() > 1024 {
+                return Err(InvalidCookiePath);
+            }
             // Each byte's class, ORed over the path: one load a byte, as `route`'s encoder does.
             const ENCODE: u8 = 1;
             const REFUSE: u8 = 2;
             const PERCENT: u8 = 4;
+            const DOT: u8 = 8;
             const CLASS: [u8; 256] = {
                 let mut table = [0; 256];
                 let mut b = 0;
@@ -3103,6 +3108,7 @@ pub mod cookie {
                     table[b] = match b as u8 {
                         b';' | b'\\' | b'?' | b'#' | b'|' | 0..=0x1f | 0x7f => REFUSE,
                         b'%' => PERCENT,
+                        b'.' => DOT,
                         b' ' | b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'}' | 0x80.. => ENCODE,
                         _ => 0,
                     };
@@ -3110,29 +3116,33 @@ pub mod cookie {
                 }
                 table
             };
-            let class = path.bytes().fold(0, |all, b| all | CLASS[usize::from(b)]);
-            let encoded = if class & ENCODE == 0 { 0 } else { path.bytes().filter(|&b| CLASS[usize::from(b)] == ENCODE).count() };
-            let dotted = path.contains("/.") && path.split('/').any(|s| s == "." || s == "..");
+            let mut encoded = 0;
+            let mut class = 0;
+            for b in path.bytes() {
+                let byte = CLASS[usize::from(b)];
+                encoded += usize::from(byte & ENCODE);
+                class |= byte;
+            }
+            let dotted = class & DOT != 0 && path.split('/').any(|s| s == "." || s == "..");
             // An escaped `.` is unreserved, so this refuses an escaped dot segment (`%2e`) too.
             let escaped = class & PERCENT != 0 && crate::route::escapes_unreserved(path);
-            if !(path.starts_with('/') && class & REFUSE == 0 && !dotted && !escaped && path.len() + 2 * encoded <= 1024) {
+            let len = path.len() + 2 * encoded;
+            if class & REFUSE != 0 || dotted || escaped || len > 1024 {
                 return Err(InvalidCookiePath);
             }
             if encoded == 0 {
-                self.path = path.into();
+                self.path = Cow::Owned(path.to_owned());
                 return Ok(self);
             }
-            let mut out = String::with_capacity(path.len() + 2 * encoded);
+            let mut out = String::with_capacity(len);
             for b in path.bytes() {
                 if CLASS[usize::from(b)] == ENCODE {
-                    out.push('%');
-                    out.push(char::from(b"0123456789ABCDEF"[usize::from(b >> 4)]));
-                    out.push(char::from(b"0123456789ABCDEF"[usize::from(b & 15)]));
+                    out.push_str(percent_encoding::percent_encode_byte(b));
                 } else {
                     out.push(char::from(b));
                 }
             }
-            self.path = out;
+            self.path = Cow::Owned(out);
             Ok(self)
         }
 
@@ -4462,6 +4472,8 @@ mod tests {
         // (escaped ones too), may ask for an escaped unreserved character as itself, ends the
         // path at `?` or `#`, and drops a `Path` longer than 1,024 bytes once encoded.
         let long = format!("/{}", "\u{e9}".repeat(171));
+        let at_encoded = format!("/{}abc", "\u{e9}".repeat(170));
+        let over_encoded = format!("{at_encoded}d");
         let over = format!("/{}", "a".repeat(1024));
         for path in [
             "/a\nb",
@@ -4489,6 +4501,7 @@ mod tests {
             "/a#b",
             &long,
             &over,
+            &over_encoded,
         ] {
             let refused = cookie::SetCookie::new("s", "v").try_path(path);
             assert_eq!(refused.unwrap_err(), cookie::InvalidCookiePath, "{path:?}");
@@ -4503,6 +4516,10 @@ mod tests {
             "s=v; Path=; SameSite=Lax; HttpOnly; Secure".len() + 1021
         );
         let at = format!("/{}", "a".repeat(1023));
+        assert_eq!(
+            cookie::SetCookie::new("s", "v").path(&at_encoded).header(),
+            format!("s=v; Path=/{}abc; SameSite=Lax; HttpOnly; Secure", "%C3%A9".repeat(170))
+        );
         assert_eq!(
             cookie::SetCookie::new("s", "v").path(&at).header(),
             format!("s=v; Path={at}; SameSite=Lax; HttpOnly; Secure")
