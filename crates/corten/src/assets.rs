@@ -936,27 +936,8 @@ impl Assets {
                     }));
         #[cfg(not(feature = "compress"))]
         let may_encode = false;
-        // Without middleware, the original offer reaches final encoding unchanged. If it
-        // cannot code this file, build the satisfiable identity range instead of the whole body.
-        #[cfg(feature = "compress")]
-        let early_range = (may_encode
-            && ranged
-            && strong == Some(FileMatch::Strong)
-            && named.is_none()
-            && matches!(delivery, Delivery::AppUnchanged))
-        .then(|| range_header(headers, &etag, true))
-        .flatten()
-        .filter(|_| {
-            !headers.contains_key(header::ACCEPT_ENCODING)
-                || !file.body.worth_coding()
-                || !crate::compress::negotiate(headers).any()
-        })
-        .and_then(|value| byte_range(value.as_bytes(), body.len())?.ok());
-        #[cfg(not(feature = "compress"))]
-        let early_range = None;
         // An App refusal is sent after error rendering, even if middleware discarded extensions.
-        let late =
-            !matches!(delivery, Delivery::Direct) && (strong == Some(FileMatch::Miss) || (may_encode && early_range.is_none()));
+        let late = !matches!(delivery, Delivery::Direct) && (strong == Some(FileMatch::Miss) || may_encode);
         if !late && strong == Some(FileMatch::Miss) {
             return precondition_failed(etag);
         }
@@ -1019,9 +1000,7 @@ impl Assets {
             crate::compress::encoded_headers(headers, file.content_type, coding);
             return res;
         }
-        let range = early_range
-            .map(Ok)
-            .or_else(|| range_header(headers, &etag, ranged).and_then(|value| byte_range(value.as_bytes(), body.len())));
+        let range = range_header(headers, &etag, ranged).and_then(|value| byte_range(value.as_bytes(), body.len()));
         let head = [
             (header::CONTENT_TYPE, HeaderValue::from_static(file.content_type)),
             (header::CACHE_CONTROL, cache),

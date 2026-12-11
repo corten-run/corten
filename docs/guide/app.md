@@ -1894,8 +1894,8 @@ and a whole file compressed as it is sent have weak tags, so only `*` can satisf
 Corten can settle these conditions in the file handler when it already knows the coding,
 for example for a small identity file or stored gzip. If response middleware changes the
 validator on an already-settled answer, it is responsible for preserving those conditions.
-Without middleware, Corten can also prepare a satisfiable range with a matching strong tag
-directly when the request cannot select an encoding for that file.
+When a matching range must wait for this decision, Corten slices the selected identity bytes
+in their existing response body rather than boxing them again.
 
 A file is sent with the type its extension names: scripts, styles, HTML, JSON and source maps,
 web manifests, images, fonts, `wasm`, video (`mp4`, `webm`), captions (`vtt`), text

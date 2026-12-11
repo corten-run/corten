@@ -255,7 +255,7 @@ const CAPTIONS_URL: &str = "/assets/000000000000/captions.vtt";
 
 #[cfg(feature = "compress")]
 #[tokio::test]
-async fn a_matching_static_range_agrees_with_the_late_app_path() {
+async fn a_matching_static_range_agrees_with_and_without_middleware() {
     const BYTES: [u8; 2048] = {
         let mut bytes = [0; 2048];
         let mut i = 0;
@@ -305,14 +305,14 @@ async fn a_matching_static_range_agrees_with_the_late_app_path() {
             }
             req.body(Body::empty()).unwrap()
         };
-        let early = plain.clone().oneshot(request()).await.unwrap();
-        let late = staged.clone().oneshot(request()).await.unwrap();
-        assert_eq!((early.status(), late.status()), (status, status), "{offer:?}/{range}");
+        let plain_reply = plain.clone().oneshot(request()).await.unwrap();
+        let staged_reply = staged.clone().oneshot(request()).await.unwrap();
+        assert_eq!((plain_reply.status(), staged_reply.status()), (status, status), "{offer:?}/{range}");
         for name in [header::ETAG, header::CACHE_CONTROL, header::CONTENT_RANGE, header::CONTENT_ENCODING, header::VARY] {
-            assert!(early.headers().get_all(&name).iter().eq(late.headers().get_all(&name).iter()), "{offer:?}/{range}: {name}");
+            assert!(plain_reply.headers().get_all(&name).iter().eq(staged_reply.headers().get_all(&name).iter()), "{offer:?}/{range}: {name}");
         }
         let bytes: &[u8] = if status == StatusCode::PARTIAL_CONTENT {
-            for headers in [early.headers(), late.headers()] {
+            for headers in [plain_reply.headers(), staged_reply.headers()] {
                 assert_eq!(headers[header::CONTENT_RANGE], "bytes 157-1180/2048");
                 assert_eq!(headers[header::CONTENT_TYPE], "text/vtt; charset=utf-8");
                 assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
@@ -322,10 +322,10 @@ async fn a_matching_static_range_agrees_with_the_late_app_path() {
         } else {
             &[]
         };
-        let early = early.into_body().collect().await.unwrap().to_bytes();
-        let late = late.into_body().collect().await.unwrap().to_bytes();
-        assert_eq!(&early[..], bytes);
-        assert_eq!(&late[..], bytes);
+        let plain_reply = plain_reply.into_body().collect().await.unwrap().to_bytes();
+        let staged_reply = staged_reply.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&plain_reply[..], bytes);
+        assert_eq!(&staged_reply[..], bytes);
     }
 }
 
