@@ -8,7 +8,7 @@ import { parseStatsSample, summarizeSamples } from "../catalog/stats.mjs";
 import { records } from "./fixtures.mjs";
 import { admitted } from "./feature-contract.mjs";
 import { qualificationValidator, validateSummary } from "./report.mjs";
-import { browserRowsSchema, imageProvenance, inventory, loadPhases, parseArgs, passPlan, phaseEnd, profileEncoding, rawPassName, readLoadSummary, readOutcome, resultSchema, roundIdentity, sources, timedProfilesFor, upstreamErrors, v5Schema } from "./run-contract.mjs";
+import { appUpstreamSysctls, browserRowsSchema, imageProvenance, inventory, loadPhases, parseArgs, passPlan, phaseEnd, profileEncoding, rawPassName, readLoadSummary, readOutcome, resultSchema, roundIdentity, sources, timedProfilesFor, upstreamErrors, v5Schema } from "./run-contract.mjs";
 import { validateLoadExecution } from "./load-evidence.mjs";
 import { encodingSampleWindowMs, evidenceVersion, k6Image, loadCommand, loadEnvironment, maxStatsSamples, nodeImage, producerEvidence, readLoadWithCoding, runtimeObservationsFile, sourceTree, upstreamInterpretation, validateEncodingSamples, validateLocaleCounters, verifyRuntimeObservations } from "./raw-contract.mjs";
 import { savedFiles } from "./saved-files.mjs";
@@ -92,6 +92,8 @@ function replay({ folder, round, commit }) {
     ...(browserRows ? { browserRows: true } : {}) }, "saved source and browser rows selection differ");
   const producer = producerEvidence(source.tree, { browserRows });
   assert.equal(s.schema, producer.schema, "saved schema differs from the measured producer schema");
+  same(s.measurement.appUpstreamSysctls, producer.upstreamSysctls ? appUpstreamSysctls : undefined,
+    "saved upstream socket settings differ from the measured producer requirement");
   assert.ok(s.options.apps.every((app) => Object.hasOwn(s.apps[app], "runtimeObservation") === producer.runtimeObservations),
     "saved runtime observations differ from the measured producer requirement");
   const fixture = files.text("fixture.json");
@@ -193,6 +195,8 @@ function replay({ folder, round, commit }) {
   same(cpu.entrypoint, toolImages.upstream.entrypoint, "CPU sidecar entrypoint differs from the pinned image");
   function appRuntime(c, app, source, { running = true } = {}) {
     const a = s.apps[app], rawImage = images[app];
+    same(c.appUpstreamSysctls, producer.upstreamSysctls && source === "api" ? appUpstreamSysctls : undefined,
+      "raw app upstream socket settings differ from the measured producer requirement");
     runtime(c, a.imageId, "app", 2 ** 30, { running });
     assert.equal(c.name, `${s.runId}-${app}`); assert.equal(c.image, a.imageId); assert.equal(c.network, network.name);
     same(c.cmd, rawImage.cmd, "app command differs from the inspected image");
