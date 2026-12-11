@@ -4966,6 +4966,291 @@ async fn a_client_that_closes_its_side_and_goes_or_reads_nothing_is_not_served_w
     }
 }
 
+#[cfg(feature = "feed")]
+fn subscription_feed() -> corten_feed::Feed<impl corten_feed::Row> {
+    #[derive(Clone, serde::Serialize)]
+    struct Row;
+
+    impl corten_feed::Row for Row {
+        fn id(&self) -> &str {
+            "test"
+        }
+    }
+
+    corten_feed::Feed::follow("test", 0, std::iter::empty::<Row>())
+}
+
+/// A browser closing an idle EventSource can send just a FIN. Release the real feed
+/// subscription without waiting for its next event or keep-alive.
+#[cfg(feature = "feed")]
+#[tokio::test]
+async fn an_idle_feed_releases_its_subscriber_on_fin() {
+    let feed = subscription_feed();
+    let handler = {
+        let feed = feed.clone();
+        move || {
+            let feed = feed.clone();
+            async move { feed.live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0)))) }
+        }
+    };
+    let served = Served::start(App::new(Routes::from(Table::new().route("/", get(handler)))), true).await;
+    for gzip in [false, cfg!(feature = "compress")] {
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        let request = if gzip { format!("GET / HTTP/1.1\r\n{HOST}Accept-Encoding: gzip\r\n\r\n") } else { GET.to_owned() };
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        // Read exactly the head, then one complete chunk without interpreting compressed bytes.
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(tokio::time::timeout(SOON, client.read_u8()).await.unwrap().unwrap());
+        }
+        let head = std::str::from_utf8(&head).unwrap();
+        assert_eq!(statuses(head), [200]);
+        assert_eq!(head.contains("content-encoding: gzip\r\n"), gzip);
+        let mut chunk = Vec::new();
+        while !chunk.ends_with(b"\r\n") {
+            chunk.push(tokio::time::timeout(SOON, client.read_u8()).await.unwrap().unwrap());
+        }
+        let chunk = usize::from_str_radix(std::str::from_utf8(&chunk).unwrap().trim(), 16).unwrap();
+        let mut first = vec![0; chunk + 2];
+        tokio::time::timeout(SOON, client.read_exact(&mut first)).await.unwrap().unwrap();
+        if !gzip {
+            assert_eq!(first, b"retry: 1000\n\n\r\n");
+        }
+        assert_eq!(feed.subscribers(), 1);
+        client.shutdown().await.unwrap();
+        let result = tokio::time::timeout(SOON, client.read(&mut [0; 1])).await;
+        assert_eq!(result.expect("idle feed closed before its keep-alive").unwrap(), 0);
+        assert_eq!(feed.subscribers(), 0);
+    }
+    served.stop().await;
+}
+
+/// Dropping the upload exposes FIN on the second read-side look in the same poll.
+/// No timer, next event, or extra wake is needed after the response has flushed.
+#[cfg(feature = "feed")]
+#[tokio::test(start_paused = true)]
+async fn an_idle_feed_sees_fin_exposed_when_its_upload_ends() {
+    use futures_util::{stream, Stream};
+
+    for block_flush in [false, true] {
+        let feed = subscription_feed();
+        let (io, mut client) = PipelineIo::with_capacity(1024, usize::MAX);
+        let writes = io.writes.clone();
+        let queued = b"data: queued\n\n";
+        client.write_all(format!("POST / HTTP/1.1\r\n{HOST}Content-Length: 1\r\n\r\n").as_bytes()).await.unwrap();
+        let release = Arc::new(AtomicBool::new(false));
+        let service = Does({
+            let (feed, release) = (feed.clone(), release.clone());
+            move |request: Request<Body>| {
+                let release = release.clone();
+                let mut upload = Some(request.into_body());
+                let mut queued = Some(Bytes::from_static(queued));
+                feed.live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0)))).into_http().map(|feed| {
+                    Body::wrap_feed(feed, |feed| {
+                        let mut data = Body::new(feed).into_data_stream();
+                        Body::from_stream(stream::poll_fn(move |cx| {
+                            if release.load(SeqCst) {
+                                if let Some(bytes) = queued.take() {
+                                    return std::task::Poll::Ready(Some(Ok(bytes)));
+                                }
+                                drop(upload.take());
+                            }
+                            std::pin::Pin::new(&mut data).poll_next(cx)
+                        }))
+                    })
+                })
+            }
+        });
+        let ending = AtomicBool::new(false);
+        let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        let mut first = [0; 1024];
+        let read = client.read(&mut first).await.unwrap();
+        assert!(find(&first[..read], b"retry: 1000\n\n").is_some());
+        assert_eq!(feed.subscribers(), 1);
+
+        client.write_all(b"x").await.unwrap();
+        client.shutdown().await.unwrap();
+        if block_flush {
+            writes.lock().unwrap().flush_credit = 0;
+        }
+        release.store(true, SeqCst);
+        if block_flush {
+            assert!(poll_once(serving.as_mut()).await.is_pending(), "pending flush keeps the idle feed");
+            assert_eq!(feed.subscribers(), 1);
+            let state = writes.lock().unwrap();
+            assert!(state.flushed_bytes() < state.writes.iter().sum::<usize>());
+            drop(state);
+            writes.lock().unwrap().resume();
+        }
+        assert!(
+            matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)),
+            "FIN exposed by the upload ends the idle feed in this poll"
+        );
+        assert_eq!(feed.subscribers(), 0);
+        assert_eq!(remaining_wire(&mut client).await, "E\r\ndata: queued\n\n\r\n");
+    }
+}
+
+/// A generic stream keeps the ordinary half-close rule even when it uses SSE framing.
+#[tokio::test(start_paused = true)]
+async fn a_finite_event_stream_delivers_its_tail_after_fin() {
+    use futures_util::{stream, StreamExt};
+    use tokio::sync::oneshot;
+
+    enum Source {
+        Ordinary,
+        #[cfg(feature = "feed")]
+        ReplacesFeed,
+        #[cfg(feature = "feed")]
+        MarkedFeed,
+    }
+    for http11 in [true, false] {
+        for (content_type, content_length, _kind) in [
+            ("text/event-stream", None, Source::Ordinary),
+            ("text/plain", None, Source::Ordinary),
+            ("text/event-stream", Some("25"), Source::Ordinary),
+            #[cfg(feature = "feed")]
+            ("text/event-stream", None, Source::ReplacesFeed),
+            #[cfg(feature = "feed")]
+            ("text/event-stream", Some("25"), Source::MarkedFeed),
+        ] {
+            let (io, mut client) = PipelineIo::with_capacity(8 * 1024, usize::MAX);
+            let request = format!("GET / HTTP/1.{}\r\n{HOST}\r\n", u8::from(http11));
+            client.write_all(request.as_bytes()).await.unwrap();
+            let (send, next) = oneshot::channel::<()>();
+            let mut source = Some(next);
+            let service = Does(move |_| {
+                let next = source.take().unwrap();
+                let body =
+                    Body::from_stream(stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"data: first\n\n"))]).chain(
+                        stream::once(async move {
+                            next.await.unwrap();
+                            Ok(Bytes::from_static(b"data: last\n\n"))
+                        }),
+                    ));
+                let mut response = Response::new(body);
+                #[cfg(feature = "feed")]
+                if !matches!(_kind, Source::Ordinary) {
+                    let feed = subscription_feed().live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0))));
+                    response = if matches!(_kind, Source::ReplacesFeed) {
+                        let mut feed = feed.into_response();
+                        *feed.body_mut() = response.into_body();
+                        feed
+                    } else {
+                        feed.into_http().map(|feed| {
+                            Body::wrap_feed(feed, |feed| {
+                                Body::from_stream(response.into_body().into_data_stream().map(move |piece| {
+                                    let _feed = &feed;
+                                    piece
+                                }))
+                            })
+                        })
+                    };
+                    assert_eq!(response.body().is_live_feed(), matches!(_kind, Source::MarkedFeed));
+                }
+                response.headers_mut().insert("content-type", content_type.parse().unwrap());
+                if let Some(content_length) = content_length {
+                    response.headers_mut().insert("content-length", content_length.parse().unwrap());
+                }
+                response
+            });
+            let ending = AtomicBool::new(false);
+            let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+            assert!(poll_once(serving.as_mut()).await.is_pending());
+            let mut first = [0; 1024];
+            let read = client.read(&mut first).await.unwrap();
+            assert!(find(&first[..read], b"data: first\n\n").is_some());
+
+            client.shutdown().await.unwrap();
+            assert!(poll_once(serving.as_mut()).await.is_pending(), "HTTP/1.{} {content_type}", u8::from(http11));
+            send.send(()).unwrap();
+            assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
+            let mut tail = String::new();
+            client.read_to_string(&mut tail).await.unwrap();
+            assert_eq!(
+                tail,
+                if http11 && content_length.is_none() { "C\r\ndata: last\n\n\r\n0\r\n\r\n" } else { "data: last\n\n" }
+            );
+        }
+    }
+}
+
+/// FIN must not discard output when the peer is still reading it. Exercise both ways the
+/// writer can stall: with the producer's end already known, or while the producer also waits.
+#[cfg(feature = "feed")]
+#[tokio::test(start_paused = true)]
+async fn a_slow_reader_gets_the_produced_feed_bytes_after_fin() {
+    use futures_util::{stream, StreamExt};
+    use std::task::Poll;
+    use tokio::sync::oneshot;
+
+    for ends in [true, false] {
+        let feed = subscription_feed();
+        let (io, mut client) = PipelineIo::with_capacity(1024, usize::MAX);
+        client.write_all(GET.as_bytes()).await.unwrap();
+        let (send, next) = oneshot::channel::<()>();
+        let (held, mut released) = oneshot::channel::<()>();
+        let mut start = Some((next, held));
+        let event = format!("data: {}\n\n", "x".repeat(32 * 1024));
+        let bytes = Bytes::copy_from_slice(event.as_bytes());
+        let service = Does(move |_| {
+            let (next, held) = start.take().unwrap();
+            let bytes = bytes.clone();
+            feed.live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0)))).into_http().map(|feed| {
+                Body::wrap_feed(feed, |feed| {
+                    let mut feed = Body::new(feed).into_data_stream();
+                    Body::from_stream(
+                        stream::once(async move {
+                            let first = feed.next().await.expect("the feed's open frame");
+                            stream::iter([first])
+                                .chain(stream::once(async move {
+                                    next.await.unwrap();
+                                    Ok(bytes)
+                                }))
+                                .chain(stream::poll_fn(move |_| {
+                                    let _feed = &feed;
+                                    if ends {
+                                        Poll::Ready(None)
+                                    } else {
+                                        Poll::Pending
+                                    }
+                                }))
+                        })
+                        .flatten()
+                        .map(move |part| {
+                            let _held = &held;
+                            part
+                        }),
+                    )
+                })
+            })
+        });
+        let ending = AtomicBool::new(false);
+        let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        let mut head = [0; 1024];
+        let read = client.read(&mut head).await.unwrap();
+        assert!(find(&head[..read], b"retry: 1000\n\n").is_some());
+
+        client.shutdown().await.unwrap();
+        send.send(()).unwrap();
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        assert_eq!(released.try_recv(), Err(oneshot::error::TryRecvError::Empty), "writer stalled, ends: {ends}");
+
+        let mut tail = String::new();
+        let (closed, got) =
+            tokio::time::timeout(SOON, async { tokio::join!(serving.as_mut(), client.read_to_string(&mut tail)) })
+                .await
+                .expect("after the peer drains, the feed ends without waiting for the quiet timeout");
+        assert!(closed.is_none());
+        got.unwrap();
+        let terminal = if ends { "0\r\n\r\n" } else { "" };
+        assert!(tail == format!("{:X}\r\n{event}\r\n{terminal}", event.len()), "ends: {ends}, read {} bytes", tail.len());
+        assert_eq!(released.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+    }
+}
+
 /// The quiet bound behind a half-close holds without a send timeout, at 60 s: an answer not
 /// begun is replaced by the connection's 503, which says `connection: close` to an HTTP/1.1
 /// request and nothing of the connection to an HTTP/1.0 one, whose close is its default; an

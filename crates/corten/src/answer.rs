@@ -2054,7 +2054,7 @@ impl<T> IntoResponse for corten_feed::FeedResponse<T> {
     }
 
     fn into_response(self) -> Response {
-        self.into_http().map(Body::new)
+        self.into_http().map(|body| Body::wrap_feed(body, std::convert::identity))
     }
 }
 
@@ -2586,6 +2586,9 @@ pub trait Anonymous {
     ///
     /// Corten's own inputs are keyed only as Corten fills them: a `Form` of a type its extractor
     /// cannot read, which only an extractor of the app's own could fill, is not one at all.
+    /// `State<T>` is keyed for any `T`, as this cannot see the router's state; a page whose
+    /// `State<T>` an extractor of the app's own fills for that state is not kept all the same,
+    /// since the router asks which implementation fills each argument when the route is built.
     ///
     /// ```
     /// fn input<T: corten::answer::Anonymous>() {}
@@ -2888,6 +2891,7 @@ where
     const ACTION_PATCHES: bool = <O::Kind as AnswerKind>::PATCHES;
     const JSON_READ: bool = O::FIXED_JSON.0 && H::URL_ONLY;
     const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
+    const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
 
     fn keeps(&self) -> Option<crate::kept::Shape> {
         self.public()?.ok()
@@ -2898,7 +2902,7 @@ where
         if !self.shared {
             return None;
         }
-        Some(if !self.keyed {
+        Some(if !self.keyed || !H::FILLED_BY_CORTEN {
             Err(Verdict::Unkeyed)
         } else if O::PAGE {
             Ok(Shape::Page)

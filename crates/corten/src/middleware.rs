@@ -343,6 +343,13 @@ pin_project_lite::pin_project! {
     /// not a thread's, so the mark reaches them on whatever thread the answer comes back: a
     /// middleware may poll `next`, or call it, on a scoped thread of its own (a [`Next`] and its
     /// future are `Send`). The usual answer has no extensions, so the look is a null check.
+    /// Each poll also gives the stages' signal what the route's work marked on the thread it ran
+    /// on, a key drawn, a caller read or a locale negotiated, of whatever signal it marked
+    /// (`crate::signal::Custody`): an extractor of the app's own, or a handler that takes the
+    /// whole request, can give its `Req`s another signal, but cannot move a mark off the poll it
+    /// was made in (#2205). A `Req` made in a poll with another signal is tied to the stages', so
+    /// work the handler moves it to marks theirs too, read as the app settles the answer
+    /// (`crate::Signal::gather`).
     struct Keyed<'a, F> {
         #[pin]
         answer: F,
@@ -358,7 +365,11 @@ impl<F: Future<Output = Response>> Future for Keyed<'_, F> {
     #[inline(always)]
     fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Response> {
         let this = self.project();
+        // What the route's work marks on this thread, of whatever signal, reaches the stages' as
+        // the custody is dropped, and a `Req` it makes with another signal is tied to theirs.
+        let custody = crate::signal::Custody::start(this.ends.signal);
         let mut polled = this.answer.poll(cx);
+        drop(custody);
         if let std::task::Poll::Ready(res) = &mut polled {
             if res.extensions().get::<crate::cache::Unrepeatable>().is_some() {
                 keyed(this.ends.signal);
