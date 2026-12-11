@@ -1174,12 +1174,18 @@ struct Polled {
 }
 
 impl Polled {
-    /// Two pieces taken in every poll (in the first, the one handed over with the request and
-    /// one more), the body's end with the last two, and a wake for each poll but the last.
+    /// Two pieces given in each poll, the first poll's the one handed over with the request and
+    /// one more, and the task woken after them: the app takes each poll's second at the start of
+    /// the next, and so two a poll, but for the first poll's one and the last poll's three, as
+    /// all that follows the last piece is the body's end, given with it in that poll. A poll
+    /// for each two, and no poll for the end.
     fn assert_two_a_poll(&self) {
-        assert_eq!(self.taken, vec![2; Arrived::CHUNKS / 2], "pieces taken in each poll");
-        let mut wakes = vec![1; Arrived::CHUNKS / 2];
-        wakes[Arrived::CHUNKS / 2 - 1] = 0;
+        let polls = Arrived::CHUNKS / 2;
+        let mut taken = vec![2; polls];
+        (taken[0], taken[polls - 1]) = (1, 3);
+        assert_eq!(self.taken, taken, "pieces taken in each poll");
+        let mut wakes = vec![1; polls];
+        wakes[polls - 1] = 0;
         assert_eq!(self.woken, wakes, "wakes in each poll");
     }
 }

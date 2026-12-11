@@ -195,9 +195,11 @@ const TURN: u32 = 16;
 /// before it lets other tasks run ([`Conn::feed`], `given`). One count for the request: the
 /// piece handed over with it ([`Conn::request`]), what its handler takes
 /// ([`Conn::poll_answer`]) and what an answer that streams from the body takes
-/// ([`Conn::poll_waiting`], and the look at the top of [`Conn::poll_body`]). The body's end, with
-/// its trailers, is not a piece: where it is all that can come next it is given past the count
-/// ([`body::Decoder::ends_next`]), so a body does not cost a poll for its end. Each request
+/// ([`Conn::poll_waiting`], and the look at the top of [`Conn::poll_body`]). The poll ends with
+/// the piece that fills the share, and the app takes it at the start of the next
+/// ([`Fed::Filled`]). The body's end, with its trailers, is not a piece: where it is all that can
+/// come next it is given past the count ([`body::Decoder::ends_next`]), and the poll goes on, so a
+/// body does not cost a poll for its end. Each request
 /// answered in one poll (as many as [`TURN`]) begins its own count, as the piece handed over
 /// with it stands for the one hyper reads ahead of its app, which a dropped body's rule counts
 /// on ([`Conn::pass`]). A piece can be one byte, a chunk of a body of one-byte chunks, and each
@@ -675,8 +677,14 @@ enum Fed {
     EndedAhead,
     /// The feed ended or was given up while no app reader was waiting to be polled here.
     Released,
-    /// The app asked for the next piece and has had its share of this poll ([`PIECES`]): nothing
-    /// was read, and the caller wakes the task and lets other tasks run before it gives more.
+    /// As [`Fed::Again`], with the piece that fills the app's share of this poll ([`PIECES`]): the
+    /// caller wakes the task and lets other tasks run before it polls the app's end again, which
+    /// then takes the piece first.
+    Filled,
+    /// The app asked for a piece past its share of this poll: nothing was read, and the caller
+    /// wakes the task and lets other tasks run. The piece that fills the share ends the poll
+    /// ([`Fed::Filled`]), so this is for a share filled where the poll went on: a piece given to
+    /// a reader on another task.
     Spent,
     /// Reading the transport failed. The HTTP loop drops the connection without reporting
     /// the OS error, so an ordinary body piece does not need to carry an `io::Error` slot.
@@ -1234,12 +1242,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// client closed its side before its end, fails there: the app's read of it does, and the
     /// connection ends with this request's answer, since where the next request begins is not
     /// known. A transport error also fails the read before this connection ends. [`Fed::Again`]
-    /// when the one that waited is this task. Once the app has had [`PIECES`] in this poll,
-    /// nothing is read or given ([`Fed::Spent`]) unless all that can come next is the body's end.
+    /// when the one that waited is this task, [`Fed::Filled`] when that piece is the
+    /// [`PIECES`]th of this poll and more than the body's end may follow. Past that, nothing is
+    /// read or given ([`Fed::Spent`]) unless all that can come next is the body's end.
     fn feed(&mut self, mut cx: Option<&mut Context<'_>>) -> Fed {
         loop {
             let Some(feed) = &self.feed else { return Fed::Nothing };
-            let (again, over) = {
+            let (again, over, filled) = {
                 let mut reading = feed.reading();
                 if self.given >= PIECES && !reading.decoder.ends_next(self.inbox.data()) {
                     return Fed::Spent;
@@ -1249,12 +1258,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                         self.given += 1;
                         let whole = reading.decoder.given();
                         reading.cut = reading.decoder.partway() && self.inbox.filled;
-                        (feed.give(piece, whole, cx.as_deref_mut()), whole)
+                        let filled = self.given >= PIECES && !reading.decoder.ends_next(self.inbox.data());
+                        (feed.give(piece, whole, cx.as_deref_mut()), whole, filled)
                     }
-                    Step::End(trailers) => (feed.end(trailers, cx.as_deref_mut()), true),
+                    Step::End(trailers) => (feed.end(trailers, cx.as_deref_mut()), true, false),
                     Step::Wrong => {
                         self.ends = true;
-                        (feed.fail(Broken::Reading, cx.as_deref_mut()), true)
+                        (feed.fail(Broken::Reading, cx.as_deref_mut()), true, false)
                     }
                     Step::More => {
                         let Some(cx) = cx.as_deref_mut() else { return Fed::Nothing };
@@ -1265,7 +1275,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                             Poll::Ready(Ok(_)) => {
                                 self.eof = true;
                                 self.ends = true;
-                                (feed.fail(Broken::Reading, Some(cx)), true)
+                                (feed.fail(Broken::Reading, Some(cx)), true, false)
                             }
                             Poll::Ready(Err(error)) => {
                                 // As `end_read`, field by field while the feed is held: the header
@@ -1277,7 +1287,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                                     self.read_failed = true;
                                 }
                                 self.ends = true;
-                                (feed.fail(Broken::Reading, Some(cx)), true)
+                                (feed.fail(Broken::Reading, Some(cx)), true, false)
                             }
                         }
                     }
@@ -1286,7 +1296,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             if over {
                 self.feed = None;
             }
-            return if again {
+            return if again && filled && !over {
+                Fed::Filled
+            } else if again {
                 Fed::Again
             } else if over {
                 Fed::Released
@@ -1431,7 +1443,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             match fed {
                 Fed::Disconnected => return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
                 // The receiver is polled by itself; one that has had its pieces, after other tasks.
-                Fed::Again | Fed::Spent => cx.waker().wake_by_ref(),
+                Fed::Again | Fed::Filled | Fed::Spent => cx.waker().wake_by_ref(),
                 _ => {}
             }
             Poll::Ready(if fed == Fed::EndedAhead || self.ends { self.poll_left(cx) } else { Ok(()) })
@@ -1448,7 +1460,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         match self.poll_feed(cx, false) {
             Fed::Disconnected => return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
             // The receiver is polled by itself; one that has had its pieces, after other tasks.
-            Fed::Again | Fed::Spent => cx.waker().wake_by_ref(),
+            Fed::Again | Fed::Filled | Fed::Spent => cx.waker().wake_by_ref(),
             _ => {}
         }
         if self.feed.is_none() {
@@ -1557,8 +1569,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// ([`serve`]).
     ///
     /// A handler that waits for its request's body is given the next piece of it and polled
-    /// again ([`Conn::poll_feed`]), until it has had [`PIECES`] in this poll (the one handed over
-    /// with the request among them), and then other tasks run. Where
+    /// again ([`Conn::poll_feed`]), until it has been given [`PIECES`] in this poll (the one handed
+    /// over with the request among them); other tasks run before it is polled with the last. Where
     /// that read fails, the handler is polled once more to see the error, and whatever it
     /// answers is dropped unwritten.
     fn poll_answer<F>(
@@ -1629,7 +1641,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.poll_left(cx)?;
                     break;
                 }
-                Fed::Spent => {
+                Fed::Filled | Fed::Spent => {
                     cx.waker().wake_by_ref();
                     break;
                 }
@@ -1832,8 +1844,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// What the connection does where an answer's body waits ([`Conn::poll_meanwhile`]), and for
     /// one that waits for its request's body (an echo, a stream made from what the client
     /// sends): it is given the next piece of that and asked again ([`Conn::poll_feed`]), until
-    /// the request has had [`PIECES`] in this poll of the task, counted with what its handler
-    /// took and the piece handed over with it, and then other tasks run; what is written of the answer goes out
+    /// the request has been given [`PIECES`] in this poll of the task, counted with what its
+    /// handler took and the piece handed over with it; other tasks run before it is asked with
+    /// the last. What is written of the answer goes out
     /// first, each time, as with hyper, which flushes before it reads on. So an answer whose
     /// body fails with its request's has begun by then, and is cut short.
     ///
@@ -1875,7 +1888,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 }
             }
             if fed != Fed::Again {
-                if fed == Fed::Spent {
+                if matches!(fed, Fed::Filled | Fed::Spent) {
                     cx.waker().wake_by_ref();
                 }
                 return Poll::Pending;
@@ -1918,8 +1931,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 _ if self.read_failed => {
                     return Poll::Ready(Err(Self::read_failed_under(cx, body, matches!(ahead, Some(None)))));
                 }
-                // The answer asked for a piece past the request's share of this poll.
-                Fed::Spent => {
+                // The request's share of this poll filled, or asked past.
+                Fed::Filled | Fed::Spent => {
                     cx.waker().wake_by_ref();
                     false
                 }
