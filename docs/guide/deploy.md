@@ -749,7 +749,10 @@ A body that fails while read gives an empty `private, no-store` answer instead
 tag, does not count. Use `Media::stream` or `Media::stream_sized` for a download Corten can
 compress chunk by chunk. If the app sets a `Transfer-Encoding` other than bare `chunked` itself,
 or one Corten cannot parse, Corten does not add a content coding under it; a bare `chunked` only
-frames the bytes, so a content coding goes inside it as usual.
+frames the bytes, so a content coding goes inside it as usual. When your app already has the
+whole payload, return the bytes rather than a custom stream with the same length. If it knows
+a streamed representation's version without reading it, it can send its own `ETag` and answer
+conditional requests itself; setting the header alone does not implement that comparison.
 
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for

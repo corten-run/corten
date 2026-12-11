@@ -13075,6 +13075,32 @@ by design; where it is known, a limit says what would lift it or why it is so.
     HTTP/1 connection does not send an answer's trailers). An event stream of that kind is not
     compressed either
     ([#2560 Compression waits for an exact-sized streaming response before returning its headers](https://github.com/corten-run/corten/issues/2560)).
+    Why not infer a coding or a validator from the length? Two different representations can have
+    the same length. A custom body may have bytes ready, wait indefinitely, or still have trailers;
+    its size hint distinguishes none of these. App-supplied whole bytes already take the buffered
+    path. A received request sometimes fits in one socket read: making that case a whole response
+    would make the coding of an echo depend on how its request arrived. Bytes buffered by the
+    conditional tag read are not proof either: coding just those would make a tag miss select a
+    different representation from an unconditional request.
+
+    In the 4,096-byte cacheable custom-body control, an unconditional gzip-accepting GET and
+    HEAD returned without a generated tag, even with the producer pending (500 ms virtual
+    deadline). A nonmatching tag on the ready GET returned all 4,096 bytes, a generated tag and
+    no trailers; asking again with that tag returned a bodyless 304. Keep the unconditional
+    answer untagged rather than pay that read before headers. An app that already knows the
+    representation version can send its own `ETag` and handle the condition itself; Corten's
+    generated-tag stage leaves that validator alone.
+
+    An app declaration cannot insert a content coding inside an already-applied transfer coding.
+    The client removes the transfer coding first. Nor can a saved coded copy prove which
+    representation a middleware used to produce the current wire body: slicing either the wire
+    bytes or the original asset would guess at range offsets and the validator
+    ([Choice 37](#choice-asset-ranges)). Keep the whole response; bare chunked framing alone is
+    not a transformation. In the two 4 KiB wire fixtures from
+    [#2562 Compress only bytes Corten can safely transform](https://github.com/corten-run/corten/pull/2562),
+    the custom and gzip-transfer-coded replies measured 4,765 and 4,831 bytes respectively
+    (one complete HTTP/1 answer each, Date and ETag masked, both decoded payloads checked).
+    The earlier smaller replies withheld the head or put the codings in the wrong order.
     An otherwise taggable `HEAD` whose body Corten holds gets a weak
     `ETag` in both builds even without an accepted coding or `If-None-Match`. The tag cannot match
     a stored untagged `GET`, so the cache should consider that copy stale even if the new answer
