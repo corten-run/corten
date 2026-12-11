@@ -8605,11 +8605,12 @@ async fn an_outer_coder_can_send_the_empty_member_when_a_get_borrows_an_inner_he
     let res = crate::compress::finish(res, crate::compress::negotiate(&offer), None, None);
     assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(bytes.starts_with(&[0x1f, 0x8b]), "the empty gzip member is present");
     assert_eq!(flate2::read::GzDecoder::new(bytes.as_ref()).read_to_end(&mut Vec::new()).unwrap(), 0);
 }
 
 #[cfg(feature = "compress")]
-fn relayed_events(exact: bool, inner_stages: bool) -> App<RelaysAnotherApp> {
+fn event_table(exact: bool) -> Table {
     let route = get(move || async move {
         let body = if exact {
             Exact::body(4096, false)
@@ -8618,7 +8619,12 @@ fn relayed_events(exact: bool, inner_stages: bool) -> App<RelaysAnotherApp> {
         };
         Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap()
     });
-    let inner = Table::new().route("/", route);
+    Table::new().route("/", route)
+}
+
+#[cfg(feature = "compress")]
+fn relayed_events(exact: bool, inner_stages: bool) -> App<RelaysAnotherApp> {
+    let inner = event_table(exact);
     let inner = if inner_stages { App::new(Routes::from(inner)).router() } else { Router::from(inner) };
     App::new(Routes::from(Table::new().route("/", get(|| async { "not relayed" })))).middleware(RelaysAnotherApp(inner))
 }
@@ -8628,7 +8634,14 @@ fn relayed_events(exact: bool, inner_stages: bool) -> App<RelaysAnotherApp> {
 #[tokio::test]
 #[ignore]
 async fn relayed_head_cost() {
-    let router = relayed_events(std::env::var_os("EXACT_HEAD").is_some(), true).router();
+    let exact = std::env::var_os("EXACT_HEAD").is_some();
+    let router = match std::env::var("HEAD_ROUTE").as_deref() {
+        Err(_) => relayed_events(exact, true).router(),
+        Ok("outer") => relayed_events(exact, false).router(),
+        Ok("direct") => App::new(Routes::from(event_table(exact))).router(),
+        Ok("held") => App::new(Routes::from(Table::new().route("/", get(|| async { "held" })))).router(),
+        Ok(other) => panic!("unknown HEAD_ROUTE: {other}"),
+    };
     let count: usize = std::env::var("ROUTER_REQUESTS").unwrap().parse().unwrap();
     for _ in 0..count {
         let req = Request::head("/").header(header::ACCEPT_ENCODING, "gzip").body(Body::empty()).unwrap();

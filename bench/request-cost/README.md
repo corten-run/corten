@@ -44,7 +44,9 @@ Do not subtract that GET's count from the 405: the two cases do different work.
 For a middleware that returns another router's HEAD, build the all-feature release library
 tests and count `--ignored --exact tests::cache::relayed_head_cost` with the same two
 `ROUTER_REQUESTS` values. Set `EXACT_HEAD=1` for an exact-size unheld event stream or leave
-it unset for an unsized stream. Both offer gzip; neither count includes writing the wire head.
+it unset for an unsized stream. Leave `HEAD_ROUTE` unset for two staged routers, or set it to
+`outer` for coding only at the outer router, `direct` for one staged router, or `held` for
+the direct held-text control. All offer gzip; none includes writing the wire head.
 
 ## The cases
 
