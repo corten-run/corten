@@ -13,7 +13,7 @@ import { cpuSettings } from "../catalog/contract.mjs";
 import { memoryMiB, summarizeSamples } from "../catalog/stats.mjs";
 import { spread } from "../fullstack/passes.mjs";
 import { boundedFeatureProfile, boundedQualificationSettings, featureProfile, qualification, sourceFeatures, validateProbes } from "../marketplace/feature-contract.mjs";
-import { answeredFunctionalRequest, checkCell, combine, emptyCapture, expectedOutcome, functionalFindings, oracle, sha256, timingExclusion, upstreamEvidence } from "./capture.mjs";
+import { answeredFunctionalRequest, checkCell, combine, emptyCapture, expectedOutcome, functionalFindings, oracle, sha256, timingExclusion, unsent, upstreamEvidence } from "./capture.mjs";
 import { calibrationPolicy, deriveWindow, observedCpuCeiling } from "./metrics.mjs";
 import { resourceCoveragePolicy, mergeResourceSamples } from "./resources.mjs";
 import { reconcileLedger, upstreamManifest, upstreamPhase } from "./upstream-ledger.mjs";
@@ -266,7 +266,7 @@ function archiveFiles(body, expected) {
   throw new Error("archive terminator missing");
 }
 
-function nativeObservation(value, request, missing = () => {}, readSource) {
+export function nativeObservation(value, request, missing = () => {}, readSource, observeFindings = false) {
   assert.ok(outcomes.includes(value.row.outcome));
   equal(value.row.request, request); equal([value.evidence.requestId, value.evidence.source], [request.id, request.source]);
   assert.ok(Array.isArray(value.evidence.gaps) && value.evidence.gaps.every((v) => gaps.has(v)));
@@ -285,12 +285,22 @@ function nativeObservation(value, request, missing = () => {}, readSource) {
   }
   const primaries = stages.filter((s) => s.stage === "primary");
   assert.ok(primaries.length <= 1);
-  const unsent = ["dropped", "not-run", "unsupported"].includes(value.row.outcome);
-  if (!unsent) {
+  const notSent = ["dropped", "not-run", "unsupported"].includes(value.row.outcome);
+  if (!notSent) {
     assert.equal(primaries.length, 1, "actual primary receipt required");
     const p = primaries[0];
-    equal([p.status, p.contentType, p.contentEncoding, p.error], [value.row.status, value.row.contentType, value.row.contentEncoding, value.row.error]);
-    equal(upstreamEvidence(value.evidence.upstream, request), value.row.upstream);
+    // Redirect validation may refuse after a real POST response, but before
+    // the driver can normalize a row or read back the injector.
+    const refusedRedirect = observeFindings && request.method === "POST" && [302, 303].includes(p.status) && p.error === null
+      && value.evidence.gaps.includes("capture-failed-after-primary-start") && value.evidence.upstream === undefined
+      && value.row.outcome === "network-error" && value.row.status === 0;
+    if (refusedRedirect) {
+      equal(value.row, { ...unsent(request), outcome: "network-error", error: "network-error" });
+      assert.ok(stages.slice(stages.indexOf(p) + 1).every((s) => s.stage === "native-redirect" && [302, 303].includes(s.status)));
+    } else {
+      equal([p.status, p.contentType, p.contentEncoding, p.error], [value.row.status, value.row.contentType, value.row.contentEncoding, value.row.error]);
+      equal(upstreamEvidence(value.evidence.upstream, request), value.row.upstream);
+    }
   } else {
     assert.equal(primaries.length, 0, "attempted operation relabeled unsent");
     equal(value.row.status, 0);
@@ -323,7 +333,7 @@ function nativeObservation(value, request, missing = () => {}, readSource) {
       [request.id, request.category, request.locale, request.variant, request.client, value.row.outcome, value.row.status]);
     assert.ok([op.startedMs, op.finishedMs, op.journeyMs].every((n) => Number.isFinite(n) && n >= 0));
     assert.ok(op.finishedMs >= op.startedMs && Math.abs(op.finishedMs - op.startedMs - op.journeyMs) < 0.01);
-    if (unsent) equal([op.primaryStartedMs, op.primaryMs], [null, null]);
+    if (notSent) equal([op.primaryStartedMs, op.primaryMs], [null, null]);
     else {
       assert.ok(Number.isFinite(op.primaryStartedMs) && Number.isFinite(op.primaryMs) && op.primaryMs >= 0
         && op.primaryStartedMs >= op.startedMs && op.primaryStartedMs <= op.finishedMs);
@@ -342,7 +352,7 @@ function nativeObservation(value, request, missing = () => {}, readSource) {
       assert.ok((elapsed === 0 || span > 0) && elapsed <= span + roundoff, "HTTP work exceeds its monotonic lifetime");
     };
     fits(stages, op.startedMs, op.finishedMs);
-    if (!unsent) {
+    if (!notSent) {
       const primary = stages.indexOf(primaries[0]), before = stages.slice(0, primary), after = stages.slice(primary);
       assert.ok(before.every((s) => ["form-discovery", "state-before"].includes(s.stage))
         && after.slice(1).every((s) => ["native-redirect", "state-after", "state-readback"].includes(s.stage)), "HTTP step crosses primary boundary");
@@ -566,7 +576,7 @@ function windowReplay(fs, ref, summary, plan, records, cpus, app, source, stage,
     return Array.from({ length: count }, (_, index) => {
       const sub = `${dir}/${phase}_${index}`, saved = fs.artifact(refs[index], `${sub}/capture.json`), rebuilt = emptyCapture(plan, app);
       const observations = selected.map((request) => {
-        const path = `${sub}/${request.id}.json`, value = nativeObservation(fs.read(path), request, (code) => missing(code, path), fs.artifact);
+        const path = `${sub}/${request.id}.json`, value = nativeObservation(fs.read(path), request, (code) => missing(code, path), fs.artifact, observeFindings);
         assert.equal(value.incomplete, false); rebuilt.results[request.index] = value.row;
         if (phase === "cycle") expectedArtifacts.push({ path, sha256: sha256(fs.body(path)) }); return value;
       });
@@ -843,7 +853,7 @@ export async function validateSaved({ folder, round, commit } = {}) {
           const proofReasons = [];
           const observed = raw && attempt(path, () => nativeObservation(raw, request, (code) => {
             proofReasons.push(code); missingProof(code, path);
-          }, fs.artifact));
+          }, fs.artifact, partialTiming));
           if (observed) { capture.results[request.index] = observed.row; Object.assign(cell, { outcome: observed.row.outcome, status: observed.row.status, reasons: [...observed.evidence.gaps] }); }
           else cell.reasons.push("raw-request-evidence-invalid");
           cell.reasons.push(...proofReasons);

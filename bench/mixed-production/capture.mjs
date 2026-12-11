@@ -55,7 +55,7 @@ export function responseOutcome(request, response) {
 
 /** Execute in plan order. This is stricter than per-source/client ordering and makes injector
  * attribution unambiguous. Transport owns cookies/CSRF, never this module or the oracle. */
-export async function captureSource({ plan, records, app, source, transport, injector, settings, save }) {
+export async function captureSource({ plan, records, app, source, transport, injector, settings, save, reportOutcomeMismatch = true }) {
   const capture = emptyCapture(plan, app), cells = [];
   for (const request of plan.requests.filter((r) => r.source === source)) {
     const evidence = { requestId: request.id, source, stages: [], gaps: [], clock: "driver monotonic wall time, not CPU or load latency" };
@@ -112,7 +112,7 @@ export async function captureSource({ plan, records, app, source, transport, inj
       if (started && row.outcome === "not-run") row = { ...row, outcome: "network-error", error: "network-error" };
     }
     capture.results[request.index] = row;
-    const check = checkCell(plan, capture, records, request);
+    const check = checkCell(plan, capture, records, request, reportOutcomeMismatch);
     cells.push({ requestId: request.id, category: request.category, locale: request.locale, variant: request.variant,
       outcome: row.outcome, status: row.status, passed: check.passed, error: check.error, gaps: evidence.gaps });
     await save(request, { row, evidence, check }, "finished");

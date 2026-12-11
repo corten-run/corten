@@ -20,7 +20,7 @@ import { calibrationPolicy, deriveWindow, observedCpuCeiling } from "./metrics.m
 import { resourceCoveragePolicy, mergeResourceSamples } from "./resources.mjs";
 import { reconcileLedger, upstreamManifest, upstreamPhase } from "./upstream-ledger.mjs";
 import { parseArgs } from "./run.mjs";
-import { mixedQualificationProfile, validateSaved } from "./verify.mjs";
+import { mixedQualificationProfile, nativeObservation, validateSaved } from "./verify.mjs";
 import { packTimingEvidence } from "./producer-evidence.mjs";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { createServer } from "node:http";
@@ -174,6 +174,24 @@ async function changed(path, mutate, check) {
 }
 const failed = (result) => { assert.equal(result.verdict, "failed", JSON.stringify(result.issues)); assert.equal(result.comparisonEligible, false); };
 
+test("saved redirect refusal retains the real HTTP clock only as diagnostic evidence", () => {
+  const request = plan.requests.find((r) => r.method === "POST"), { id, source, category, locale, variant, client } = request;
+  const value = { row: { ...unsent(request), outcome: "network-error", error: "network-error" }, evidence: { requestId: id, source,
+    gaps: ["capture-failed-after-primary-start"], stages: [{ stage: "primary", status: 303, error: null, elapsedMs: 2,
+      decodedBodyBytes: 0, decodedBodySha256: sha256(Buffer.alloc(0)) }] },
+    operation: { requestId: id, category, locale, variant, client, startedMs: 0, primaryStartedMs: 1, finishedMs: 4,
+      journeyMs: 4, primaryMs: 2, outcome: "network-error", status: 0, nativeHttpResponses: 1 }, incomplete: false };
+  const observe = (v) => nativeObservation(v, request, assert.fail, undefined, true);
+  assert.equal(observe(value).operation.primaryMs, 2);
+  assert.throws(() => nativeObservation(value, request));
+  for (const mutate of [
+    (v) => { v.evidence.gaps = []; }, (v) => { v.evidence.stages[0].status = 200; },
+    (v) => { v.row.page = {}; }, (v) => { v.operation.primaryMs = 1; },
+  ]) {
+    const changed = structuredClone(value); mutate(changed); assert.throws(() => observe(changed));
+  }
+});
+
 // This vector uses actual local HTTP failures and locked cached tooling. Docker
 // lifecycle inputs are explicitly synthetic unit vectors,
 // never evidence offered to a collector as native framework proof.
@@ -195,7 +213,7 @@ test("complete native HTTP failure evidence admits a gated negative attempt, nev
       const driver = await nativeTransport({ browser, base: `http://127.0.0.1:${server.address().port}`, settings: s.options });
       const saved = {}, modes = new Map();
       try {
-        const result = await captureSource({ plan, records, app: "corten", source, transport: driver, settings: s.options,
+        const result = await captureSource({ plan, records, app: "corten", source, transport: driver, settings: s.options, reportOutcomeMismatch: false,
           injector: { async begin(id, mode) { modes.set(id, mode); }, async read(id) {
             return { requests: 0, completed: 0, cancelled: 0, pending: 0, events: [], mode: modes.get(id) };
           } }, save: async (request, value) => { saved[request.id] = structuredClone(value); } });
