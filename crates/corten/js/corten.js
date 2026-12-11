@@ -965,7 +965,12 @@ export function subscribe(url, handlers, { signal } = {}) {
     // backoff that grows, not straight away in a loop. A `sync` later, or after a reconnect (a
     // reset), loads it at once. 900 ms leaves room for a task that delays the event.
     es.addEventListener("sync", () => {
-      if (!fresh || (opened !== undefined && performance.now() - opened > 900)) {
+      const age = opened === undefined ? 0 : performance.now() - opened;
+      if (!fresh || age > 900) {
+        if (age >= 1000) {
+          failures = 0;
+          quick = true;
+        }
         refused = 0;
         return void sync();
       }
