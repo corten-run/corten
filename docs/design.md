@@ -12339,17 +12339,17 @@ rules something out.
     count by itself: the work a poll gives the app stays bounded by bytes, not by how small the
     chunks are, and a flood of one-byte chunks costs a poll for each 256 bytes of what has
     arrived where it cost one for each two chunks. The piece handed over with the request stays
-    one chunk, as the one hyper reads ahead that it stands for. For a body the app dropped, a
-    gathered piece counts as one piece, as the check reads no more than before (the pieces and
-    24 KiB past what the app was given). An app that reads to a set number of pieces or bytes
-    has then been given at least what it would have on hyper's connection, so the connection is
-    kept wherever hyper's is; where gathering gave the app chunks it would not have taken on
-    hyper's (every chunk behind the first in a second piece, or past the bytes it wanted), the
-    check can find the end where hyper's, one chunk a piece, had not read that far and closes.
-    So this connection keeps some connections hyper's closes, and a test pins both directions
-    for one to six one-byte chunks. Taking the gathered chunks from the pieces the check reads,
-    to close where hyper closes for an app that counts pieces, would close where hyper keeps
-    for an app that counts bytes, which reads a body as the guide says to.
+    one chunk, as the one hyper reads ahead that it stands for. For a body the app dropped, each
+    chunk gathered behind another is one hyper would have given the app as a piece of its own
+    and read past, so it is taken from the pieces the check reads, and none of those is then
+    the piece hyper read ahead (a body found wrong in it is answered, as hyper answers it).
+    For an app that reads to a set number of pieces or bytes this never keeps a connection
+    hyper's closes. An app that reads to a number of bytes is given them in fewer pieces than
+    on hyper's, and can have its connection closed where hyper's keeps it (behind exactly three
+    one-byte chunks, for one that reads three bytes); tests pin both. Counting a gathered piece
+    once instead would keep connections hyper's closes: the differential gate's long run at
+    `7ec7b883a` (seed 20261124), which did, found 19 streams answered on behind hyper's close and
+    one where own refused a request hyper never read, which the gate does not list.
     Chunk boundaries were never the app's to rely on: the app guide already says the chunks it
     reads need not match the client's.
 

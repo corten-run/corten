@@ -568,16 +568,15 @@ async fn framing_checks_hold_for_switches_and_kept_http_1_0() {
 }
 
 /// A body of one-byte chunks that has all arrived, dropped by a handler that took a part of it:
-/// Corten's own gives the chunks behind the first gathered into one frame, so the handler has
-/// been given at least what hyper gives it, and the check behind the drop reads as far past that
-/// as hyper's reads past its own. So the connection is kept wherever hyper's is, here behind one
-/// to three chunks for a handler that reads to three bytes and one or two for one that takes two
-/// frames. Behind more, gathering gave the handler chunks it would not have taken on hyper's
-/// connection (past its three bytes, or every chunk behind the first in its second frame), and
-/// own finds the end where hyper's, one chunk a frame, has not read that far and closes: own
-/// keeps a connection hyper's closes, never the other way.
+/// Corten's own gives the chunks behind the first gathered into one frame, and each chunk it
+/// gathered counts as a piece hyper gave the handler and read past. So a handler that takes two
+/// frames has its connection kept or closed as on hyper's, whatever the number of chunks; behind
+/// three, hyper's has read past the third and closes, where own, counting the gathered frame
+/// once, would find the end next and keep it. A handler that reads to three bytes is given them
+/// in two frames on own and three on hyper's: behind exactly three chunks hyper's keeps the
+/// connection and own closes it, the one difference, and never the other way.
 #[tokio::test(start_paused = true)]
-async fn a_body_dropped_behind_gathered_chunks_is_kept_wherever_hypers_is() {
+async fn a_body_dropped_behind_gathered_chunks_is_never_kept_where_hypers_closes() {
     let pair = pair();
     let mut wrong = Wrong::default();
     for path in ["/three-bytes", "/second"] {
@@ -587,9 +586,11 @@ async fn a_body_dropped_behind_gathered_chunks_is_kept_wherever_hypers_is() {
             let (theirs, ours) = pair.send(&[&sent], false).await;
             let ((answered, kept), (hyper_answered, hyper_kept)) = (did(&ours), did(&theirs));
             let what = || format!("{path}, {chunks} chunks: hyper's {}, own {}", brief(&theirs), brief(&ours));
-            wrong.unless(answered == hyper_answered && (kept || !hyper_kept), what);
-            let differs = chunks >= if path == "/second" { 3 } else { 4 };
+            wrong.unless(answered == hyper_answered && (hyper_kept || !kept), what);
+            let differs = path == "/three-bytes" && chunks == 3;
             wrong.unless((kept == hyper_kept) != differs, what);
+            // Where counting the gathered frame once would keep it and hyper's closes.
+            wrong.unless(!(path == "/second" && chunks == 3 && hyper_kept), what);
         }
     }
     wrong.none();
@@ -597,10 +598,10 @@ async fn a_body_dropped_behind_gathered_chunks_is_kept_wherever_hypers_is() {
 
 /// A body found wrong, or cut short by its client's end, behind two frames a handler took before
 /// it dropped the body and answered a moment later. Behind two one-byte chunks, the fault is in
-/// the piece hyper read ahead of the handler, so neither connection answers. Behind three, own
-/// gave the second and third chunks gathered into the second frame, which holds the chunk hyper
-/// read ahead; the fault is in hyper's second piece, which it read only when it found the body
-/// dropped, so both answer, and close.
+/// the piece hyper read ahead of the handler, so neither connection answers. Behind three or
+/// four, own gave the chunks behind the first gathered into the second frame and counts each it
+/// gathered as a piece hyper gave the handler and read past, so no piece it reads behind the drop
+/// is the one hyper read ahead: the fault is past it, and both answer, and close.
 #[tokio::test(start_paused = true)]
 async fn a_body_found_wrong_behind_gathered_chunks_is_answered_as_hyper_answers_it() {
     let pair = pair();
