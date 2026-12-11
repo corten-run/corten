@@ -44,7 +44,7 @@ raw archives, credentials, host identifiers, or captured pages.
 | catalog-page | Lean HTML rendering from memory and an HTTP upstream | `ac299f4fc886` | 2026-12-11 | [Report](catalog-page/report.md) |
 | localized-marketplace | Localized HTML and neutral JSON under production load | `63aa9895c82b` | 2026-12-11 | [Report](localized-marketplace/report.md) |
 | hardening | Bounded HTTP resilience, directly and through a deployed edge | `ac299f4fc886` | 2026-12-11 | [Report](hardening/report.md) |
-| json-api | JSON API throughput, request latency, and server cost | Pending | — | [Pending](json-api/report.md) |
+| json-api | JSON API throughput, request latency, and server cost | `ac299f4fc886` | 2026-12-11 | [Report](json-api/report.md) |
 | mixed-production | Mixed production journeys and steady operation rates | `ac299f4fc886` | 2026-12-11 | [Report](mixed-production/report.md) |
 | fullstack-browser | Native Marketplace journeys across browser profiles | `ac299f4fc886` | 2026-12-11 | [Report](fullstack-browser/report.md) |
 | client-heavy | Mounting and updating interactive browser screens | `ac299f4fc886` | 2026-12-11 | [Report](client-heavy/report.md) |
