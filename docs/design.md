@@ -9176,9 +9176,26 @@ rules something out.
     on every staged request are the thread's mark cleared and read around each poll of the route;
     the 39 on a keyed answer add the mark where the key is drawn and giving it to the stages'
     signal, an answer that goes out private either way. No future is larger: the custody is a
-    local of `Keyed`'s poll. These are instruction counts, not cycles. Tying a `Req`'s signal made
-    in a poll to the stages' (above) was added after these counts, and is measured with the
-    change's own counts in its pull request.
+    local of `Keyed`'s poll. These are instruction counts, not cycles.
+
+    Tying a `Req`'s signal to the stages' and noting a read that finds no signal (above) came
+    after those counts, and were counted the same way with another scratch loop (so compare
+    within each set), on 2026-12-11 at main (`14397b31e`), the custody alone (`98713f30c`) and with
+    them (`116063087`), instructions a request: a handler taking a `Req` that answers text
+    12,703, 12,712 and 12,738 (+0.28% on main); its text holding a new submit key 16,007, 16,047
+    and 16,102 (+0.6%); a handler that also takes an extractor of the app's own and draws nothing
+    12,684, 12,693 and 12,719 (+0.28%), and drawing a key 16,091, 16,131 and 16,187 (+0.6%); and
+    one whose extractor of the app's own puts another signal in the request and draws nothing
+    13,327, 13,336 and 14,149 (+6.2%). Each is the same within 1.1 in a second round in the
+    opposite order. Allocations a request are the same at all three (16 blocks for the text),
+    but for the route whose extractor puts another signal in, which takes 23 blocks and 5,651
+    bytes where main takes 19 and 5,427: its `Req`'s signal is kept on the stages' signal (an
+    entry in its list and the list itself) until the answer is settled. The 26 instructions more
+    on every staged request than the custody alone are the stages' address left on the thread
+    for each poll and compared by each `Req`, and the look for tied signals before the answer is
+    settled. A request a middleware rebuilt without the stages' signal, to a handler that takes
+    a `Req`, ties the signal made for it (`signal::Detached`) the same way; that case was not
+    counted.
 
     A keyed answer also loses a date it was given (`Last-Modified`), as it loses a tag: Corten
     answers no `If-Modified-Since` itself, but a `304` the app or a middleware gave to one would
@@ -9577,7 +9594,11 @@ rules something out.
     `tests::cache::marks_made_through_a_replaced_signal_reach_the_stages`, which fails at main
     `142d89462` for every keyed path (`/rendered`, whose key marks the request's own signal, only
     by the `Last-Modified` it keeps) and for the locale's `Vary`, keeping every quiet path shared,
-    and passes at `29513b88f`; 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    and passes at `29513b88f`; 2026-12-11 for the tie and the reads with no signal: the second set
+    of counts above, and the same test's rows for a key in a placed fragment, a `Req` moved to a
+    spawned or blocking task, reads of a caller, `ClientIp`, `ClientZone` and `ConnectionInfo`
+    with the signal taken away, and a locale negotiated in a spawned task, which fail at
+    `98713f30c` and pass at `116063087`; 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
     `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
     before counting, then two opposite-order rounds of 1,000 requests per case and build. A
     rebuilt request to a handler with no arguments saved five allocations and about 958
