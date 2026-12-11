@@ -1,0 +1,76 @@
+== run 54fa6e34-3563-4f0b-b6c9-db0ac05ae03c: gated staged, plan d71d2b8d84ce14cf468439bcff291bb1057d10698eea7a03dd9643a2f810c699; verify start 00:19:54
+verify: 105 placements answer as their unpadded binary
+== turns start 00:21:08; 70 placements to run
+1 aa-staged p019 ok 00:21:49
+2 change-staged p019 ok 00:22:29
+3 change-staged p024 ok 00:23:09
+4 aa-staged p024 ok 00:23:49
+5 aa-staged p006 ok 00:24:29
+6 change-staged p006 ok 00:25:09
+7 change-staged p031 ok 00:25:49
+8 aa-staged p031 ok 00:26:29
+9 aa-staged p013 ok 00:27:09
+10 change-staged p013 ok 00:27:49
+11 change-staged p021 ok 00:28:29
+12 aa-staged p021 ok 00:29:09
+13 aa-staged p033 ok 00:29:49
+14 change-staged p033 ok 00:30:29
+15 change-staged p025 ok 00:31:09
+16 aa-staged p025 ok 00:31:49
+17 aa-staged p032 ok 00:32:29
+18 change-staged p032 ok 00:33:09
+19 change-staged p035 ok 00:33:49
+20 aa-staged p035 ok 00:34:29
+21 aa-staged p005 ok 00:35:09
+22 change-staged p005 ok 00:35:49
+23 change-staged p023 ok 00:36:29
+24 aa-staged p023 ok 00:37:09
+25 aa-staged p001 ok 00:37:49
+26 change-staged p001 ok 00:38:29
+27 change-staged p004 ok 00:39:09
+28 aa-staged p004 ok 00:39:49
+29 aa-staged p026 ok 00:40:29
+30 change-staged p026 ok 00:41:09
+31 change-staged p016 ok 00:41:49
+32 aa-staged p016 ok 00:42:29
+33 aa-staged p029 ok 00:43:09
+34 change-staged p029 ok 00:43:49
+35 change-staged p002 ok 00:44:29
+36 aa-staged p002 ok 00:45:09
+37 aa-staged p008 ok 00:45:49
+38 change-staged p008 ok 00:46:29
+39 change-staged p010 ok 00:47:09
+40 aa-staged p010 ok 00:47:49
+41 aa-staged p018 ok 00:48:29
+42 change-staged p018 ok 00:49:09
+43 change-staged p012 ok 00:49:49
+44 aa-staged p012 ok 00:50:29
+45 aa-staged p017 ok 00:51:09
+46 change-staged p017 ok 00:51:49
+47 change-staged p009 ok 00:52:29
+48 aa-staged p009 ok 00:53:09
+49 aa-staged p028 ok 00:53:49
+50 change-staged p028 ok 00:54:29
+51 change-staged p020 ok 00:55:09
+52 aa-staged p020 ok 00:55:49
+53 aa-staged p007 ok 00:56:29
+54 change-staged p007 ok 00:57:09
+55 change-staged p015 ok 00:57:49
+56 aa-staged p015 ok 00:58:29
+57 aa-staged p011 ok 00:59:09
+58 change-staged p011 ok 00:59:50
+59 change-staged p034 ok 01:00:30
+60 aa-staged p034 ok 01:01:10
+61 aa-staged p030 ok 01:01:50
+62 change-staged p030 ok 01:02:30
+63 change-staged p022 ok 01:03:10
+64 aa-staged p022 ok 01:03:50
+65 aa-staged p027 ok 01:04:30
+66 change-staged p027 ok 01:05:10
+67 change-staged p014 ok 01:05:50
+68 aa-staged p014 ok 01:06:30
+69 aa-staged p003 ok 01:07:11
+70 change-staged p003 ok 01:07:51
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE
