@@ -38,7 +38,7 @@ pub mod url {
     pub struct LargeLive;
 
     /// A subscription with no publisher, to observe browser disconnect while idle.
-    #[route("/smoke/feed/idle", get = idle_feed)]
+    #[route("/smoke/feed/idle", get = idle_feed, rows = crate::market::Stock)]
     pub struct IdleFeed;
 
     #[route("/smoke/feed/idle/readers", get = idle_feed_readers)]
