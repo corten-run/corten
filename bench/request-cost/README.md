@@ -609,7 +609,15 @@ The body reset uses the ordinary route that reads a full text body. After exactl
 `100 Continue`, the client sends one byte, waits for it to be read, then resets the TCP
 connection instead of sending FIN. The count requires the serving thread to read that
 byte and then get Linux `ECONNRESET` on the same accepted socket while the declared body
-is still incomplete. Corten reports a read failure to the pending body reader. The
+is still incomplete. In counted windows (`parked-upload-reset/v1`), the client holds
+the head until the accepted socket reads would-block and the reactor finishes its first
+ready turn and waits again. It holds the body byte through the same two waits after the
+interim write. After the byte is read, the next blocking poll releases the reset.
+Each intervening poll must return one ready event. Close and a return to waiting precede
+the next connection. The completed serving-thread trace must prove this sequence for
+every warm and counted connection; old receipts without it need their original kit.
+The count includes these turns: do not compare it to a pre-change count as a server cost.
+Corten reports a read failure to the pending body reader. The
 trace must end with that socket closed. An answer-only capture holds just the interim
 reply; it does not prove what error the server read. The count includes connection
 turnover, not just error handling, and has no switch-off counterpart.

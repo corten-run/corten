@@ -97,26 +97,28 @@ test("an incomplete body reset is proved by a same-socket read error after the i
   const first = read("[sync] --> Success(1)");
   const reset = read("[sync] --> Failure(0x68)");
   const asyncReset = [read("--> [async] ..."), "SYSCALL[7,2](45) ... [async] --> Failure(0xb)", "SYSCALL[7,1](45) ... [async] --> Failure(0x68)"];
-  const prefix = [accept, data, continued, first];
-  const complete = [...prefix, ...asyncReset, close];
-  assert.deepEqual(await checkBodyResets(complete, plan), plan);
+  const poll = "SYSCALL[7,1](232) sys_epoll_wait ( 3, 0x111, 1024, -1 ) --> [async] ...";
+  const wake = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
+  const turn = [poll, wake], ready = [...turn, ...turn];
+  const waiting = [accept, read("[sync] --> Failure(0xb)"), ...ready];
+  const interim = [...waiting, data, continued];
+  const prefix = [...interim, ...ready, first, ...turn];
+  const complete = [...prefix, ...asyncReset, close, poll];
+  assert.deepEqual(await checkBodyResets(complete, plan), { ...plan, sequence: "parked-upload-reset/v1" });
   const two = { ...plan, connections: 2 };
-  const other = [accept.replace("Success(0x4)", "Success(0x5)"), ...[data, continued, first, reset, close].map(line => line.replace("( 4", "( 5"))];
-  assert.deepEqual(await checkBodyResets([...prefix, ...other.slice(0, -1), reset, close, other.at(-1)], two), two);
-  for (const [lines, why] of [
-    [[...prefix, eof, close], /saw EOF instead of a reset/],
-    [[...prefix, read("[sync] --> Failure(0x6e)"), close], /did not read ECONNRESET/],
-    [[...prefix, read("[sync] --> Failure(0x68)", 5), close], /closed without reading the reset/],
-    [[...prefix, read("[sync] --> Failure(0x68)", 4, 4096, 2), close], /closed without reading the reset/],
-    [[...prefix.slice(0, -1), reset, close], /did not read ECONNRESET after the first upload byte/],
-    [[...prefix, write("[sync] --> Failure(0xb)"), reset, close], /attempted a write outside the interim/],
-    [[...prefix, reset, write(), close], /attempted a write after the reset/],
-    [[...prefix, reset, write("[sync] --> Failure(0x20)"), close], /attempted a write after the reset/],
-    [[...prefix, reset], /lacks a completed socket close/],
-  ]) {
-    assert.ok(why instanceof RegExp && Array.isArray(lines));
-    await assert.rejects(checkBodyResets(lines, plan), why);
-  }
+  assert.equal((await checkBodyResets([...complete, wake, ...complete], two)).connections, 2);
+  for (const lines of [
+    [accept, data, continued, first, reset, close], // old, unwitnessed sequence
+    [...interim, ...turn, first, ...turn, reset, close, poll], // body shared the first reactor turn
+    [...interim, poll, wake.replace("0x1", "0x2"), ...turn, first, ...turn, reset, close, poll],
+    [...interim, ...ready, first, poll.replace(", -1", ", 0"), wake, reset, close, poll],
+    [...prefix, eof, close], [...prefix, read("[sync] --> Failure(0x6e)"), close],
+    [...prefix, read("[sync] --> Failure(0x68)", 5), close],
+    [...prefix, read("[sync] --> Failure(0x68)", 4, 4096, 2), close],
+    [...interim, reset, close], [...prefix, write("[sync] --> Failure(0xb)"), reset, close],
+    [...prefix, reset, write(), close], [...prefix, reset, write("[sync] --> Failure(0x20)"), close],
+    [...prefix, reset], [...prefix, reset, close], [...prefix, accept, reset, close],
+  ]) await assert.rejects(checkBodyResets(lines, plan), /body reset trace/);
 });
 
 test("a closing drain proves the direct kernel read after writing and shutting the same socket", async () => {

@@ -202,8 +202,8 @@ export function figure(text, expect, refused) {
       return receipt.head === head && receipt.tail === tail && receipt.connections === WARM + found.requests;
     }
     if (scenario.bodyReset) {
-      const { head, first } = resetPlan(receipt.port);
-      return receipt.head === head && receipt.first === first && receipt.connections === WARM + found.requests;
+      const { head, first, sequence } = resetPlan(receipt.port);
+      return receipt.sequence === sequence && receipt.head === head && receipt.first === first && receipt.connections === WARM + found.requests;
     }
     const request = scenario.request(receipt.port);
     if (scenario.stalledOffer) return receipt.requestBytes === request.length && receipt.replies === OFFER_REPLIES &&

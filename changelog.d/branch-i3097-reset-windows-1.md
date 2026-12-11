@@ -1,0 +1,1 @@
+- Request Cost checks the same reactor turns on every counted upload reset before comparing builds. [#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097).
