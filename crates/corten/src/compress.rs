@@ -43,7 +43,6 @@ use std::{
 
 use bytes::Bytes;
 use http::{header, HeaderMap, HeaderValue, StatusCode};
-use http_body::Body as HttpBody;
 
 use crate::{assets::PendingMatch, body::Body, response::Response};
 
@@ -201,8 +200,8 @@ thread_local! {
 mod small_brotli {
     use super::*;
     use brotli::enc::{
-        writer::CompressorWriterCustomAlloc, AllocatedStackMemory, Allocator, CombiningAllocator, SliceWrapper, SliceWrapperMut,
-        StandardAlloc,
+        encode::{BrotliEncoderDestroyInstance, BrotliEncoderOperation, BrotliEncoderParameter, BrotliEncoderStateStruct},
+        Allocator, BrotliAlloc, CombiningAllocator, SliceWrapper, SliceWrapperMut, StandardAlloc,
     };
 
     pub(super) const LIMIT: usize = 16 << 10;
@@ -248,33 +247,54 @@ mod small_brotli {
     }
     thread_local! { static SCRATCH: RefCell<Scratch> = RefCell::default(); }
 
-    /// `None` when this thread's scratch is in use (an encode under way on it, such as one a panic
-    /// hook started mid-encode); the caller then takes the stock path.
+    struct Encoder<A: BrotliAlloc>(BrotliEncoderStateStruct<A>);
+
+    impl<A: BrotliAlloc> Drop for Encoder<A> {
+        fn drop(&mut self) {
+            // Brotli's state has no Drop of its own to return cells to the scratch allocator.
+            BrotliEncoderDestroyInstance(&mut self.0);
+        }
+    }
+
+    fn allocator<'a>(
+        literals: &'a mut Buffer<u8>,
+        table: &'a mut Buffer<i32>,
+        commands: &'a mut Buffer<u32>,
+    ) -> impl BrotliAlloc + 'a {
+        let heap = StandardAlloc::default();
+        CombiningAllocator::new(
+            literals, heap, table, commands, heap, heap, heap, heap, heap, heap, heap, heap, heap, heap, heap, heap, heap, heap,
+        )
+    }
+
+    impl<A: BrotliAlloc> Encoder<A> {
+        fn finish(&mut self, data: &[u8], block: &mut [u8]) -> Option<usize> {
+            self.0.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_QUALITY, BROTLI_LEVEL);
+            self.0.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_LGWIN, 22);
+            // The entire input and enough output for its worst case are present. Finish this
+            // block directly instead of feeding a writer and asking it to close in a second call.
+            let (mut remaining, mut room, mut written) = (data.len(), block.len(), 0);
+            let ok = self.0.compress_stream(
+                BrotliEncoderOperation::BROTLI_OPERATION_FINISH,
+                &mut remaining,
+                data,
+                &mut 0,
+                &mut room,
+                block,
+                &mut written,
+                &mut None,
+                &mut |_, _, _, _| (),
+            );
+            (ok && remaining == 0 && self.0.is_finished()).then_some(written)
+        }
+    }
+
+    /// `None` if the thread's scratch is already in use or the encoder did not finish in the
+    /// offered space. Either way the caller uses a fresh writer.
     pub(super) fn encode(data: &[u8]) -> Option<Vec<u8>> {
         SCRATCH.with(|scratch| {
             let mut scratch = scratch.try_borrow_mut().ok()?;
             let s = &mut *scratch;
-            let heap = StandardAlloc::default();
-            let alloc = CombiningAllocator::new(
-                &mut s.literals,
-                heap,
-                &mut s.table,
-                &mut s.commands,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-                heap,
-            );
             // The fast encoder writes a whole block in place when it is offered `2 * block + 503`
             // bytes (`max_out_size` in brotli's `encode.rs`), and allocates its own storage
             // otherwise. The kept buffer grows in powers of two so mixed sizes settle quickly.
@@ -288,11 +308,12 @@ mod small_brotli {
             // is, so no byte of an earlier answer can reach this one whatever the encoder reads.
             let block = &mut s.output[..len];
             block.fill(0);
-            let buffer = AllocatedStackMemory { mem: block };
-            let mut writer =
-                CompressorWriterCustomAlloc::new(Vec::with_capacity(data.len() / 3), buffer, alloc, BROTLI_LEVEL, 22);
-            writer.write_all(data).expect("brotli writes to memory");
-            Some(writer.into_inner())
+            let written = {
+                let alloc = allocator(&mut s.literals, &mut s.table, &mut s.commands);
+                let mut encoder = Encoder(BrotliEncoderStateStruct::new(alloc));
+                encoder.finish(data, block)
+            };
+            written.map(|n| block[..n].to_vec())
         })
     }
 
@@ -354,6 +375,25 @@ mod small_brotli {
             });
             assert!(unwound.is_err());
             assert_eq!(encode(&data), Some(stock(&data)), "the scratch is usable after an unwind");
+        }
+
+        #[test]
+        fn unwinding_through_a_live_encoder_returns_its_table_to_scratch() {
+            let mut s = Scratch::default();
+            let data = [42; 4096];
+            let mut block = [0; 2 * 4096 + 503];
+            let mut checked_out = None;
+            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let alloc = allocator(&mut s.literals, &mut s.table, &mut s.commands);
+                let mut encoder = Encoder(BrotliEncoderStateStruct::new(alloc));
+                assert!(encoder.finish(&data, &mut block).is_some());
+                let table = encoder.0.large_table_.slice();
+                assert!(!table.is_empty());
+                checked_out = Some(table.as_ptr());
+                panic!("while the encoder holds the table");
+            }));
+            assert!(unwound.is_err());
+            assert_eq!(checked_out, Some(s.table.0.as_ptr()));
         }
 
         #[test]
@@ -530,10 +570,11 @@ impl BesideCoding {
 }
 
 /// `res` compressed for what the request accepts when it is worth it: a body compressed before
-/// ([`Stored`]) is sent in the form made for it, anything else is compressed now.
+/// ([`Stored`]) is sent in the form made for it. Otherwise only held bytes and explicitly
+/// supported streams can be encoded.
 /// `given` is only supplied for an answer that brought no line but its type, received its
 /// scope's default lines, and did not go through the page tag stage. CORS adds no coding blockers.
-pub(crate) async fn finish(
+pub(crate) fn finish(
     mut res: Response,
     accepts: Accepts,
     pending: Option<Box<PendingMatch>>,
@@ -569,25 +610,26 @@ pub(crate) async fn finish(
         return finish_unencoded(res, pending.as_deref());
     }
     vary(res.headers_mut());
-    let coding =
-        if accepts.any() && res.body().size_hint().exact().is_some_and(|n| n >= MIN_SIZE) { accepts.now() } else { None };
+    // A size hint promises neither held bytes nor the absence of trailers. Choose the actual
+    // representation before settling the asset condition, not just what the client accepts.
+    // An app's bare `chunked` is framing alone; any other transfer coding is kept outermost.
+    let coding = if accepts.any()
+        && res.body_mut().held_mut().is_some_and(|bytes| bytes.len() as u64 >= MIN_SIZE)
+        && !crate::http::transfer_coded(res.headers())
+    {
+        accepts.now()
+    } else {
+        None
+    };
     if pending.is_some_and(|pending| crate::assets::finish_match(&pending, &mut res, coding.is_some())) {
         return res;
     }
     let Some(coding) = coding else { return res };
     let (mut parts, mut body) = res.into_parts();
-    let (body, coding) = if let Some(bytes) = body.held_mut() {
-        let (encoded, coding) = encode_buffered(&parts.extensions, bytes, accepts, coding);
-        *bytes = encoded;
-        (body, coding)
-    } else {
-        // A body may say its size without holding its bytes whole.
-        let Ok(bytes) = crate::body::to_bytes(body, usize::MAX).await else {
-            return crate::cache::unread(parts);
-        };
-        let (encoded, coding) = encode_buffered(&parts.extensions, &bytes, accepts, coding);
-        (Body::from(encoded), coding)
-    };
+    // The same call chose the coding above, and nothing has changed the body since.
+    let Some(bytes) = body.held_mut() else { return Response::from_parts(parts, body) };
+    let (encoded, coding) = encode_buffered(&parts.extensions, bytes, accepts, coding);
+    *bytes = encoded;
     parts.headers.insert(header::CONTENT_ENCODING, coding.header());
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.remove(header::ACCEPT_RANGES);
@@ -639,6 +681,14 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
         return finish_unencoded(res, pending);
     }
     vary(res.headers_mut());
+    // A body of stated size Corten does not hold (an app's own `Body::new`, or what the tag stage
+    // read from one) goes out as a buffered one does: uncoded, with its length and its trailer
+    // frames. An event stream of no stated size, or held bytes, is coded.
+    if crate::http::transfer_coded(res.headers())
+        || (http_body::Body::size_hint(res.body()).exact().is_some() && res.body().held().is_none())
+    {
+        return finish_unencoded(res, pending);
+    }
     let Some(coder) = coding.and_then(StreamCoder::new) else {
         return finish_unencoded(res, pending);
     };
@@ -654,6 +704,8 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.remove(header::ACCEPT_RANGES);
     weaken_etag(&mut parts.headers);
+    #[cfg(feature = "feed")]
+    let live_feed = body.is_live_feed();
     let chunks = futures_util::stream::unfold(Some((body.into_data_stream(), coder)), |state| async move {
         let (mut data, mut coder) = state?;
         loop {
@@ -672,7 +724,11 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
             }
         }
     });
-    Response::from_parts(parts, Body::from_stream(chunks))
+    #[cfg(feature = "feed")]
+    let body = Body::from_encoded_stream(chunks, live_feed);
+    #[cfg(not(feature = "feed"))]
+    let body = Body::from_stream(chunks);
+    Response::from_parts(parts, body)
 }
 
 /// One stream's coder (an event stream's, or a streamed `Media`'s): everything written so far is
@@ -1046,7 +1102,7 @@ mod tests {
         async fn oneshot(self, req: Request) -> Result<Response, std::convert::Infallible> {
             let coding = negotiate(req.headers());
             let res = tower::ServiceExt::oneshot(self.0, req).await?;
-            Ok(finish(res, coding, None, None).await)
+            Ok(finish(res, coding, None, None))
         }
     }
 
@@ -1060,6 +1116,116 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_str(value).unwrap());
         headers
+    }
+
+    async fn exact_custom_answer(pending: bool, accept: &str) -> Response {
+        use http_body::{Frame, SizeHint};
+        use std::{
+            convert::Infallible,
+            pin::Pin,
+            task::{Context, Poll},
+        };
+
+        struct Exact {
+            data: Option<Bytes>,
+            trailers: bool,
+            pending: bool,
+        }
+
+        impl http_body::Body for Exact {
+            type Data = Bytes;
+            type Error = Infallible;
+
+            fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+                if self.pending {
+                    return Poll::Pending;
+                }
+                let frame = if let Some(bytes) = self.data.take() {
+                    Some(Frame::data(bytes))
+                } else if std::mem::take(&mut self.trailers) {
+                    let mut headers = HeaderMap::new();
+                    headers.insert("x-result", HeaderValue::from_static("complete"));
+                    Some(Frame::trailers(headers))
+                } else {
+                    None
+                };
+                Poll::Ready(frame.map(Ok))
+            }
+
+            fn size_hint(&self) -> SizeHint {
+                SizeHint::with_exact(self.data.as_ref().map_or(0, |bytes| bytes.len() as u64))
+            }
+        }
+
+        let router = apply(Table::new().route(
+            "/",
+            get(move || async move {
+                Response::builder()
+                    .header(HTML.0, HTML.1)
+                    .body(Body::new(Exact { data: Some(Bytes::from_static(&[b'x'; 2048])), trailers: true, pending }))
+                    .unwrap()
+            }),
+        ));
+        let req = Request::get("/").header(header::ACCEPT_ENCODING, accept).body(Body::empty()).unwrap();
+        router.oneshot(req).await.unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn compression_ownership_does_not_collect_a_pending_body_of_known_size() {
+        for accept in ["identity", "gzip"] {
+            let res = tokio::time::timeout(std::time::Duration::from_millis(1), exact_custom_answer(true, accept))
+                .await
+                .expect("the response does not wait for body data");
+            assert_eq!(res.status(), StatusCode::OK);
+            assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+        }
+    }
+
+    #[tokio::test]
+    async fn compression_ownership_keeps_trailers_on_a_ready_body_of_known_size() {
+        for accept in ["identity", "gzip"] {
+            let res = exact_custom_answer(false, accept).await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let coding = res.headers().get(header::CONTENT_ENCODING).cloned();
+            let mut body = res.into_body();
+            let data = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            let trailers = body.frame().await.expect("the body retains its trailers").unwrap().into_trailers().unwrap();
+            assert_eq!(trailers["x-result"], "complete");
+            assert_eq!(data, &b"x".repeat(2048)[..]);
+            assert!(coding.is_none());
+            assert!(body.frame().await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn compression_ownership_applies_to_stream_coders_too() {
+        for (content_type, media) in [("text/event-stream", false), ("text/csv", true)] {
+            for transfer in [None, Some("chunked"), Some("gzip, chunked")] {
+                let mut res = Response::builder().header(header::CONTENT_TYPE, content_type);
+                if media {
+                    res = res.extension(crate::answer::Streamed);
+                }
+                if let Some(transfer) = transfer {
+                    res = res.header(header::TRANSFER_ENCODING, transfer);
+                }
+                let coded = transfer.is_some_and(|transfer| transfer != "chunked");
+                let bytes =
+                    if coded { Bytes::from(encode(Coding::Gzip, b"sample", Level::Fast)) } else { Bytes::from_static(b"sample") };
+                let chunk = bytes.clone();
+                let body = Body::from_stream(futures_util::stream::once(async move { Ok::<_, std::io::Error>(chunk) }));
+                let res = finish(res.body(body).unwrap(), negotiate(&accept("gzip")), None, None);
+                if let Some(transfer) = transfer {
+                    assert_eq!(res.headers()[header::TRANSFER_ENCODING], transfer);
+                }
+                if coded {
+                    assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+                    assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), bytes);
+                } else {
+                    // Bare `chunked` only frames the stream: a content coding goes inside it.
+                    assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip", "{content_type}, {transfer:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1150,8 +1316,8 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             let given = BesideCoding::of(&lines);
-            let (fast, fast_body) = finish_with(Some(given)).await.into_parts();
-            let (searched, searched_body) = finish_with(None).await.into_parts();
+            let (fast, fast_body) = finish_with(Some(given)).into_parts();
+            let (searched, searched_body) = finish_with(None).into_parts();
             assert_eq!(fast.status, searched.status, "{case}: status");
             assert_eq!(ordered(&fast.headers), ordered(&searched.headers), "{case}: headers");
             let body = fast_body.collect().await.unwrap().to_bytes();
@@ -1167,8 +1333,8 @@ mod tests {
 
     /// A scope's answer replaces the search of the final headers, so the two are never both
     /// consulted: where they disagree, the answer given decides.
-    #[tokio::test]
-    async fn a_given_scope_answer_decides_buffered_coding_in_place_of_the_final_headers() {
+    #[test]
+    fn a_given_scope_answer_decides_buffered_coding_in_place_of_the_final_headers() {
         let accepts = negotiate(&accept("gzip"));
         let finish_with = |no_transform: bool, given| {
             let mut res = Response::new(Body::from(Bytes::from_static(&[b'x'; 2048])));
@@ -1178,12 +1344,56 @@ mod tests {
             }
             finish(res, accepts, None, given)
         };
-        let blocked = finish_with(false, Some(BesideCoding(false))).await;
+        let blocked = finish_with(false, Some(BesideCoding(false)));
         assert!(!blocked.headers().contains_key(header::CONTENT_ENCODING), "a blocked answer given is kept");
-        let allowed = finish_with(true, Some(BesideCoding(true))).await;
+        let allowed = finish_with(true, Some(BesideCoding(true)));
         assert_eq!(allowed.headers()[header::CONTENT_ENCODING], "gzip", "an allowed answer given is not searched again");
-        let searched = finish_with(true, None).await;
+        let searched = finish_with(true, None);
         assert!(!searched.headers().contains_key(header::CONTENT_ENCODING), "without one, the final headers decide");
+        let mut transferred = Response::new(Body::from(Bytes::from_static(&[b'x'; 2048])));
+        transferred.headers_mut().insert(HTML.0, HeaderValue::from_static(HTML.1));
+        transferred.headers_mut().insert(header::TRANSFER_ENCODING, HeaderValue::from_static("gzip, chunked"));
+        let transferred = finish(transferred, accepts, None, Some(BesideCoding(true)));
+        assert_eq!(transferred.headers()[header::TRANSFER_ENCODING], "gzip, chunked");
+        assert!(!transferred.headers().contains_key(header::CONTENT_ENCODING));
+        // Bare `chunked` is framing, not a transformation: the body is compressed inside it.
+        let mut chunked = Response::new(Body::from(Bytes::from_static(&[b'x'; 2048])));
+        chunked.headers_mut().insert(HTML.0, HeaderValue::from_static(HTML.1));
+        chunked.headers_mut().insert(header::TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+        let chunked = finish(chunked, accepts, None, Some(BesideCoding(true)));
+        assert_eq!(chunked.headers()[header::TRANSFER_ENCODING], "chunked");
+        assert_eq!(chunked.headers()[header::CONTENT_ENCODING], "gzip");
+    }
+
+    #[test]
+    fn only_a_transfer_coding_other_than_chunked_transforms_the_bytes() {
+        for (lines, coded) in [
+            (&[][..], false),
+            (&["chunked"][..], false),
+            (&["Chunked"][..], false),
+            (&[" chunked ,"][..], false),
+            (&["chunked", "chunked"][..], false),
+            (&["gzip, chunked"][..], true),
+            (&["gzip", "chunked"][..], true),
+            (&["chunked, br"][..], true),
+            (&["x-custom"][..], true),
+            (&["CHUNKED", " , chunked"][..], false),
+            (&["chunked;"][..], true),
+            (&["\"chunked\""][..], true),
+            // A quote that never closes hides what it holds: the line counts as coded.
+            (&["gzip; note=\"unfinished, chunked"][..], true),
+            (&["chunked", "gzip; note=\"unfinished, chunked"][..], true),
+            (&["x; note=\"unfinished, chunked", "chunked"][..], true),
+            // A comma inside a closed quote is not a separator.
+            (&["x; note=\"a, chunked\", chunked"][..], true),
+            (&["chunked", "Chunked, x; note=\"a, b\""][..], true),
+        ] {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append(header::TRANSFER_ENCODING, HeaderValue::from_static(line));
+            }
+            assert_eq!(crate::http::transfer_coded(&headers), coded, "{lines:?}");
+        }
     }
 
     #[test]
@@ -1530,6 +1740,9 @@ mod tests {
                 let mut stock = brotli::CompressorWriter::new(Vec::new(), 4096, BROTLI_LEVEL, 22);
                 stock.write_all(&input).unwrap();
                 assert_eq!(encoded, stock.into_inner(), "{len} bytes");
+                if (1..=small_brotli::LIMIT).contains(&len) {
+                    assert_eq!(small_brotli::encode(&input).as_ref(), Some(&encoded), "the block finished without a fallback");
+                }
                 let mut decoded = Vec::new();
                 brotli::BrotliDecompress(&mut &encoded[..], &mut decoded).unwrap();
                 assert_eq!(decoded, input);

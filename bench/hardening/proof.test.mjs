@@ -16,7 +16,7 @@ import { livePaths } from "../fullstack/conformance.mjs";
 import { boundedQualification } from "./qualification.mjs";
 import { qualificationProbes } from "../marketplace/qualification-fixture.mjs";
 import { nativeBuildContext } from "../mixed-production/build-context.mjs";
-import { hardeningCpuGate, hardeningRoleCpu } from "../workloads/isolated/native-roles.mjs";
+import { hardeningCpuGate, hardeningRoleCpu } from "../workloads/native-cpus.mjs";
 
 // Docker-shaped replay vectors test the apparatus, not a native benchmark run.
 const root = mkdtempSync(join(tmpdir(), "hardening-proof-"));

@@ -280,16 +280,49 @@ mod stalled_offer;
 #[cfg(feature = "strict-pipelining")]
 mod strict_check;
 
+/// Long enough for App's conditional compression decision.
+struct Static;
+impl corten::assets::Embed for Static {
+    const DIR: &'static str = "";
+    const OWNER: &'static str = "probe::Static";
+    const FILES: &'static [(&'static str, &'static [u8])] = &[("track.vtt", &{
+        let mut bytes = [0; 3520];
+        let mut i = 0;
+        while i < bytes.len() {
+            // Number each block, so no other 1,024-byte window can equal the range.
+            bytes[i] = match i % 89 {
+                0 => b'~',
+                1 => 33 + (i / 89) as u8,
+                at => 33 + at as u8,
+            };
+            i += 1;
+        }
+        bytes
+    })];
+}
+
+struct Pass;
+impl Middleware for Pass {
+    async fn call(&self, req: corten::http::Request, next: impl corten::Next) -> corten::http::Response {
+        next.run(req).await
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|short-head|pages|public-page|answers|response-fields|rebuilt|screen|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
+    let usage = "usage: <port> <api|short-head|pages|public-page|answers|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
         Some("--strict-pipelining") if matches!(args[2].as_str(), "api" | "check-mode") => true,
         Some(_) => return Err("--strict-pipelining is supported only with the api and check-mode configurations".into()),
     };
+    if args.get(2).is_some_and(|name| name == "static-pass") {
+        let (app, own) = switched(App::new(Routes::new()).assets(Static), own_http1()?)?;
+        let listener = listen(port, "static-pass", own, false)?;
+        return Ok(corten::serve_on(vec![listener], app.middleware(Pass)).await?);
+    }
     if args.get(2).is_some_and(|name| name == "rebuilt") {
         // Select the connection before the middleware changes the app's type.
         let (app, own) = switched(App::new(rebuilt::router()), own_http1()?)?;
@@ -304,6 +337,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
         Some("answers") => App::new(answers::router()),
         Some("response-fields") => App::new(response_fields::router()),
+        Some("static") => App::new(Routes::new()).assets(Static),
         Some("screen") => App::new(screens::router()),
         Some("prefills") => App::new(prefills_routes::router()),
         Some("check-mode" | "detect-mode") => App::new(mode_check::router()).max_request_head(MODE_HEAD_LIMIT),

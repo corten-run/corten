@@ -54,7 +54,7 @@ node run-all.mjs <round>     # build, run, ssr and dashboard into results/<round
 node summarize.mjs <round>   # the client-heavy table in docs/performance.md, from results/<round>/
 ```
 
-On a Linux droplet: `node bench/fullstack/droplet.mjs <round> --ssh-key <id> --suite browser`
+For the separate full-stack browser group, see [the remote runner](../REMOTE.md).
 runs the twenty-app browser pass of `bench/fullstack` and then `run-all.mjs`.
 
 Takeover on the server-rendered pages is the time from the parser finishing to the app being
@@ -91,7 +91,7 @@ The harness uses the repository's Playwright and its Chromium.
 
 ## On Linux, against the most used frameworks (round browser-4)
 
-`droplet.mjs browser-4 --suite browser` on a DigitalOcean c-8 droplet (Xeon Platinum 8358, not
+the former launcher’s `browser-4 --suite browser` invocation on a DigitalOcean c-8 droplet (Xeon Platinum 8358, not
 the 8280 of browser-3), Linux 6.8, headless Chromium 156.0.8078.4, 2026-11-11, at commit `3fb4b1ac`.
 Corten's runtime, `views.js` and the handler module are the ones the framework serves. Every app
 passed the DOM checks after every operation (no page errors), and every server-rendered app kept
@@ -100,7 +100,7 @@ the server's 1,000 rows (none removed or added while starting).
 table in [docs/performance.md](../../docs/performance.md#client-heavy-screens) now comes from this
 round ([summarize.mjs](summarize.mjs)).
 
-The round did not run as `droplet.mjs` intends. In order, from `run.log`:
+The round did not run as the former launcher intended. In order, from `run.log`:
 
 1. `fixtures/items.json` was missing on the droplet, so on the first start (13:41 UTC) six apps
    of `bench/fullstack`'s browser pass did not answer. The operator copied the file onto the
@@ -187,7 +187,7 @@ What it shows:
 
 ## On Linux, against the most used frameworks (round browser-3)
 
-`droplet.mjs browser-3 --suite browser` on a DigitalOcean c-8 droplet (Xeon Platinum 8280),
+the former launcher’s `browser-3 --suite browser` invocation on a DigitalOcean c-8 droplet (Xeon Platinum 8280),
 Ubuntu 24.04, headless Chromium 148.0.7778.96, 2026-10-23, at commit `77002fe`, after the fourteen
 apps of `bench/fullstack`'s browser pass were stopped. Corten's runtime, `views.js` and the
 handler module are the ones the framework serves. Every app passed the DOM checks after every

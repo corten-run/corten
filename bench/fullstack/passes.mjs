@@ -6,7 +6,7 @@
 export const maxPasses = 5;
 
 /**
- * The passes a round asks for (BENCH_PASSES, or droplet.mjs --passes): 1, 3 or 5, 1 when unset. An
+ * The passes a round asks for (BENCH_PASSES, or the former launcher --passes): 1, 3 or 5, 1 when unset. An
  * odd count, so each median is the middle pass, not one end of two.
  * @param {string | undefined} text
  */

@@ -136,6 +136,15 @@ pub trait IntoResponse {
     {
         self.into_response()
     }
+
+    /// Only the native buffered JSON method binds fixed fields to its answer.
+    #[doc(hidden)]
+    fn __json_read(self, _: crate::app::JsonOutput) -> Response
+    where
+        Self: Sized,
+    {
+        self.into_response()
+    }
 }
 
 /// Only the unstaged handler can select this conversion.

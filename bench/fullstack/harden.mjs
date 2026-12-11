@@ -121,11 +121,11 @@ const git = (/** @type {string[]} */ ...args) => {
   return run.status === 0 ? run.stdout.trim() : null;
 };
 // On a droplet the upload has no .git: the commit the images were built from stands in, as
-// droplet.mjs passes it (CONFORM_IMAGES_FROM, "<commit>" or "<commit>-dirty").
+// the former launcher passes it (CONFORM_IMAGES_FROM, "<commit>" or "<commit>-dirty").
 const head = git("rev-parse", "HEAD");
 const built = /^([0-9a-f]+)(-dirty)?$/.exec(process.env.CONFORM_IMAGES_FROM ?? "");
 const commit = head ?? built?.[1] ?? null;
-// The whole repository, as droplet.mjs checks it: the images are built from more than this folder.
+// The whole repository, as the former launcher checks it: the images are built from more than this folder.
 const status = head === null ? null : git("status", "--porcelain", "--", ":(top)", ":(top,exclude)bench/fullstack/results");
 const dirty = status !== null ? status !== "" : built ? built[2] !== undefined : null;
 const file = out ? join(here, "results", out, "hardening.json") : null;
