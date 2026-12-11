@@ -527,6 +527,7 @@ async fn deferred_asset_ranges_and_refusals_with_an_app_transfer_coding_on_http1
     impl crate::Middleware for TransferGzip {
         async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
             let gzip = req.headers().get(header::TE).is_some_and(|value| value == "gzip");
+            let chunked = req.headers().contains_key("x-test-chunked");
             let mut res = next.run(req).await;
             assert_eq!(res.status(), StatusCode::OK, "the asset must settle after middleware");
             if gzip {
@@ -536,6 +537,8 @@ async fn deferred_asset_ranges_and_refusals_with_an_app_transfer_coding_on_http1
                 encoder.write_all(&body).unwrap();
                 *res.body_mut() = Body::from(encoder.finish().unwrap());
                 res.headers_mut().insert(header::TRANSFER_ENCODING, "gzip, chunked".parse().unwrap());
+            } else if chunked {
+                res.headers_mut().insert(header::TRANSFER_ENCODING, "chunked".parse().unwrap());
             }
             res
         }
@@ -564,6 +567,7 @@ async fn deferred_asset_ranges_and_refusals_with_an_app_transfer_coding_on_http1
         ("zstd", "TE: gzip\r\n", "If-Match", tag.as_str(), "bytes=2-10", 200),
         ("zstd", "TE: gzip\r\n", "If-None-Match", tag.as_str(), "bytes=2-10", 304),
         ("identity", "", "If-Match", tag.as_str(), past_end.as_str(), 416),
+        ("identity", "X-Test-Chunked: yes\r\n", "If-Match", tag.as_str(), past_end.as_str(), 416),
         ("zstd", "TE: gzip\r\n", "If-Match", tag.as_str(), past_end.as_str(), 200),
         ("zstd", "TE: gzip\r\n", "If-Match", "\"different\"", "bytes=2-10", 412),
     ] {

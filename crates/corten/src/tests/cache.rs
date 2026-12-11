@@ -8431,8 +8431,8 @@ impl http_body::Body for Exact {
 
 /// An app's body of exact size that Corten does not hold whole is not read for a tag when the
 /// request only accepts a coding, is a `HEAD`, or has an `If-None-Match` that names no tag
-/// (#2560): its head leaves before its body ends, with no tag and no coding, and its trailers
-/// reach the client, with the default `private` `Cache-Control` as with `no-store`. A request
+/// (#2560): its head leaves before its body ends, with no tag and no coding, and its body keeps
+/// the trailer frames, with the default `private` `Cache-Control` as with `no-store`. A request
 /// that names a tag has it read (its documented wait), is sent it tagged and uncoded, as read,
 /// without its trailers, and a `304` for its tag.
 #[tokio::test(start_paused = true)]
@@ -8442,7 +8442,8 @@ async fn an_unheld_exact_body_is_read_for_a_tag_only_when_the_request_names_one(
     const LENGTH: usize = 4096;
     let answer = |pending: bool, no_store: bool| {
         move || async move {
-            let mut res = crate::response::Response::builder().header(header::CONTENT_TYPE, "text/plain; charset=utf-8");
+            let mut res =
+                Response::builder().header(header::CONTENT_TYPE, "text/plain; charset=utf-8").header(header::TRAILER, "x-result");
             if no_store {
                 res = res.header(header::CACHE_CONTROL, "no-store");
             }
@@ -8483,6 +8484,7 @@ async fn an_unheld_exact_body_is_read_for_a_tag_only_when_the_request_names_one(
                     }
                 }
                 if method == "GET" && uri.starts_with("/ready") {
+                    assert_eq!(headers[header::TRAILER], "x-result");
                     let (data, trailers, failed) = frames_of(res.into_body()).await;
                     if failed || data.concat() != whole {
                         wrong.push(format!("{case}: the body changed"));
@@ -8512,6 +8514,7 @@ async fn an_unheld_exact_body_is_read_for_a_tag_only_when_the_request_names_one(
     let res = ask("GET", "/ready", "gzip", Some(&other)).await.expect("a ready body is read at once");
     assert_eq!(res.status(), StatusCode::OK);
     assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "{:?}", res.headers());
+    assert!(!res.headers().contains_key(header::TRAILER), "{:?}", res.headers());
     let tag = res.headers()[header::ETAG].clone();
     assert_eq!(res.body().size_hint().exact(), Some(LENGTH as u64));
     let (data, trailers, failed) = frames_of(res.into_body()).await;
@@ -8520,6 +8523,7 @@ async fn an_unheld_exact_body_is_read_for_a_tag_only_when_the_request_names_one(
     let res = ask("GET", "/ready", "gzip", Some(&tag)).await.expect("a ready body is read at once");
     assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(res.headers()[header::ETAG], tag);
+    assert!(!res.headers().contains_key(header::TRAILER), "{:?}", res.headers());
 }
 
 /// An event stream of exact size that Corten does not hold whole (an app's own `Body::new`)
@@ -8572,6 +8576,32 @@ async fn an_unheld_exact_event_stream_is_sent_uncoded() {
     assert_eq!(data.concat(), whole);
     let res = ask("/stream", None).await.unwrap();
     assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn an_unheld_empty_event_stream_stays_uncoded_after_a_tag_miss() {
+    use http_body::Body as _;
+
+    let routes = Table::new().route(
+        "/",
+        get(|| async {
+            Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(Exact::body(0, false)).unwrap()
+        }),
+    );
+    let router = App::new(Routes::from(routes)).router();
+    for conditional in [false, true] {
+        let mut req = Request::get("/").header(header::ACCEPT_ENCODING, "gzip");
+        if conditional {
+            req = req.header(header::IF_NONE_MATCH, "\"not-this-tag\"");
+        }
+        let res = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers().contains_key(header::ETAG), conditional);
+        assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "conditional={conditional}: {:?}", res.headers());
+        assert_eq!(res.body().size_hint().exact(), Some(0));
+        assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+    }
 }
 
 /// The empty answer sent in place of one whose body failed as it was read for a tag is not sent
@@ -8757,7 +8787,7 @@ impl http_body::Body for CutOff {
 async fn a_failed_tag_read_is_not_cached_but_compression_does_not_read_a_custom_body() {
     let cut = |kind: &'static str, tag: Option<&'static str>| {
         move || async move {
-            let mut res = crate::response::Response::builder().header(header::CONTENT_TYPE, kind);
+            let mut res = Response::builder().header(header::CONTENT_TYPE, kind).header(header::TRAILER, "x-result");
             if let Some(tag) = tag {
                 res = res.header(header::ETAG, tag);
             }
@@ -8785,7 +8815,7 @@ async fn a_failed_tag_read_is_not_cached_but_compression_does_not_read_a_custom_
             wrong.push(format!("tagged, {how}: {status}, {body:?}"));
         }
         wrong.extend(kept_from_cdns(&headers, "private, no-store").into_iter().map(|what| format!("tagged, {how}: {what}")));
-        for name in [header::ETAG, header::CONTENT_LENGTH, header::CONTENT_ENCODING] {
+        for name in [header::ETAG, header::CONTENT_LENGTH, header::CONTENT_ENCODING, header::TRAILER] {
             if let Some(value) = headers.get(&name) {
                 if !(name == header::CONTENT_LENGTH && value == "0") {
                     wrong.push(format!("tagged, {how}: {name} {value:?}"));
@@ -8802,6 +8832,7 @@ async fn a_failed_tag_read_is_not_cached_but_compression_does_not_read_a_custom_
             let res = router.clone().oneshot(req).await.unwrap();
             assert_eq!(res.status(), StatusCode::OK, "{how}, {coding}");
             assert_eq!(res.headers()[header::ETAG], "\"v1\"", "{how}, {coding}");
+            assert_eq!(res.headers()[header::TRAILER], "x-result", "{how}, {coding}");
             assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "{how}, {coding}");
             let error = res.into_body().collect().await.expect_err("the body's error must reach its reader");
             assert_eq!(error.to_string(), "cut off", "{how}, {coding}");
