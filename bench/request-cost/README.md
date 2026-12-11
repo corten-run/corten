@@ -606,9 +606,12 @@ can identify its slot without guessing from its address. GNU startup labels with
 are compared through the next function or section end, including padding; other unsized
 functions remain unmatched. For an unnamed instruction address in the probe, the same
 file-backed executable mapping at both dump boundaries and a unique ELF load segment must
-establish its address in the binary. Read-only and initialized data (including initialization
-arrays) are inspected for differences; a difference not shown to be layout-only blocks every row. Libraries, runtime
-state and inputs outside the fixture are not compared. Replays cannot authorize an exception
+establish its address in the binary. The initialized-data comparison hashes sections and
+named objects with supported relocation slots replaced by a unique target identity and
+addend. It keeps import versions, and recognizes a jump slot only when binding is eager.
+Unresolved slots, unowned bytes, and differences not proved layout-only are not discarded;
+a remaining section difference blocks every row. The replay does not trace data loads or
+compare libraries, runtime state, or inputs outside the fixture. It cannot authorize an exception
 or replace a missing figure, missing answer, allocation miss or idle-memory miss. Each case
 still repeats one request fixture or one fixed sequence, not two independent variants.
 

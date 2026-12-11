@@ -166,11 +166,14 @@ test("normalize only the recognized x86 displacement, preserving other bytes", (
 test("ELF comparison distinguishes layout from a changed table entry or constant", { skip: process.platform !== "linux" || process.arch !== "x64" || ["cc", "readelf", "objdump"].some(tool => spawnSync(tool, ["--version"]).status !== 0) }, t => {
   const dir = mkdtempSync(join(tmpdir(), "request-cost-elf-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const build = (variant, pad, target, constant) => {
+  const build = (variant, pad, target, constant, interior = 1, imported = 4) => {
     const src = join(dir, `${variant}.s`), bin = join(dir, variant);
     writeFileSync(src, `
 .text
-.globl hot, cold, entry, table, constant
+.globl hot, cold, entry, table, constant, use_plt
+.type use_plt,@function
+use_plt: jmp strlen@PLT
+.size use_plt, .-use_plt
 .type hot,@function
 hot: mov $1,%eax; ret
 .size hot, .-hot
@@ -179,7 +182,7 @@ hot: mov $1,%eax; ret
 cold: mov $2,%eax; ret
 .size cold, .-cold
 .type entry,@function
-entry: call hot; mov constant(%rip),%eax; ret
+entry: call hot; mov constant(%rip),%eax; call *puts@GOTPCREL(%rip); ret
 .size entry, .-entry
 .section .rodata
 .type constant,@object
@@ -187,19 +190,27 @@ constant: .long ${constant}
 .size constant, .-constant
 .section .data.rel.ro,"aw"
 .type table,@object
-table: .quad ${target}
+table: .quad ${target}, cold+${interior}, puts+${imported}
 .size table, .-table
 .section .note.GNU-stack,"",@progbits
 `);
-    execFileSync("cc", ["-nostdlib", "-pie", "-Wl,-e,entry", src, "-o", bin]);
+    execFileSync("cc", ["-nostdlib", "-pie", "-Wl,-e,entry,-z,now", src, "-lc", "-o", bin]);
     return image(bin);
   };
   const base = build("base", 0, "cold", 7), shifted = build("shifted", 8, "cold", 7);
   const switched = build("switched", 0, "hot", 7), changedData = build("rodata", 0, "cold", 8);
   const compared = head => mapCases([base, head], false, () => "");
+  assert.equal(base.data.filter(section => /^\.got(?:\.plt)?$/.test(section.name)).reduce((n, section) => n + section.resolved, 0), 2);
   assert.ok(compared(shifted).code.some(change => change.status === "layout only" && change.base?.names.includes("entry")));
   assert.ok(compared(shifted).data.every(section => section.status === "layout only"));
-  assert.ok(compared(switched).data.some(section => section.status === "unattributable data difference" && section.name === ".data.rel.ro"));
+  const tableChange = head => compared(head).data.find(section => section.name === ".data.rel.ro" && section.status === "unattributable data difference");
+  for (const changed of [switched, build("interior", 8, "cold", 7, 2), build("imported", 8, "cold", 7, 1, 8)]) {
+    const change = tableChange(changed);
+    assert.ok(change);
+    assert.equal(change.base.unresolved, 0);
+    assert.equal(change.head.unresolved, 0);
+    assert.notEqual(change.base.symbols.find(s => s.name === "table").hash, change.head.symbols.find(s => s.name === "table").hash);
+  }
   assert.ok(compared(changedData).data.some(section => section.status === "unattributable data difference" && section.name === ".rodata"));
 });
 

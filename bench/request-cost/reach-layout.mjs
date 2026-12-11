@@ -19,7 +19,8 @@ export function symbolIdentity(name) {
 
 /** @param {string} path @param {string} elf @param {Buffer} bytes @param {import('./reach.mjs').Code[]} code */
 export function normalizedData(path, elf, bytes, code) {
-  const locations = new Map(), identities = new Map();
+  const locations = new Map(), identities = new Map(), ranges = new Map(), imports = new Map();
+  const extent = (start, size) => ranges.set(`${start}:${size}`, { start, end: start + size });
   const nameAt = (/** @type {number} */ address, /** @type {string} */ identity) => {
     if (!locations.has(address)) locations.set(address, new Set());
     locations.get(address).add(identity);
@@ -30,7 +31,9 @@ export function normalizedData(path, elf, bytes, code) {
   for (const fn of code) for (const alias of new Set(fn.identities ?? fn.names)) occurrences.set(alias, (occurrences.get(alias) ?? 0) + 1);
   for (const fn of code) {
     const aliases = fn.identities ?? fn.names;
-    if (fn.kind === "function" && fn.size && aliases.every(alias => occurrences.get(alias) === 1)) nameAt(fn.start, JSON.stringify(aliases));
+    if (fn.kind !== "function" || !fn.size) continue;
+    extent(fn.start, fn.size);
+    if (aliases.every(alias => occurrences.get(alias) === 1)) nameAt(fn.start, JSON.stringify(aliases));
   }
   const sections = new Map();
   for (const line of elf.split("\n")) {
@@ -43,7 +46,11 @@ export function normalizedData(path, elf, bytes, code) {
     const raw = bytes.subarray(file, file + end - start);
     sections.set(index, { name, start, end, raw, normalized: Buffer.from(raw), relocations: [], symbols: [] });
   }
+  let dynamic = false;
   for (const line of elf.split("\n")) {
+    if (line.startsWith("Symbol table ")) dynamic = line.startsWith("Symbol table '.dynsym'");
+    const imported = dynamic && /^\s*(\d+):\s+0+\s+\d+\s+\S+\s+\S+\s+\S+\s+UND\s+(\S+)(?:\s+\(\d+\))?\s*$/.exec(line);
+    if (imported) imports.set(Number(imported[1]), imported[2]);
     const symbol = /^\s*\d+:\s+([0-9a-f]+)\s+(\d+)\s+(OBJECT|NOTYPE)\s+\S+\s+\S+\s+(\d+)\s+(\S+)\s*$/.exec(line);
     const section = symbol && sections.get(symbol[4]);
     if (!section) continue;
@@ -52,8 +59,12 @@ export function normalizedData(path, elf, bytes, code) {
       if (size && symbol[3] === "OBJECT") throw new Error("invalid initialized ELF object extent");
       continue;
     }
-    nameAt(address, JSON.stringify([section.name, symbol[5]]));
-    if (size && symbol[3] === "OBJECT") section.symbols.push({ name: symbol[5], start: address - section.start, size });
+    const identity = symbolIdentity(symbol[5]);
+    nameAt(address, JSON.stringify([section.name, identity]));
+    if (size && symbol[3] === "OBJECT") {
+      extent(address, size);
+      section.symbols.push({ name: symbol[5], identity, start: address - section.start, size });
+    }
   }
   const targets = new Map();
   for (const [at, names] of locations) {
@@ -63,45 +74,71 @@ export function normalizedData(path, elf, bytes, code) {
   }
   const x64 = /Machine:\s+Advanced Micro Devices X86-64/.test(execFileSync("readelf", ["-h", "--", path], tools));
   if (!x64) throw new Error("reach data comparison requires x86-64 ELF");
-  // The dynamic relocation table is part of the initial contents even when its destination
-  // holds zero on disk. Normalize only RELA absolute pointers to an exact unique target.
-  const relocs = execFileSync("readelf", ["-Wr", "--", path], tools);
+  const extents = [...ranges.values()];
+  const relative = at => {
+    if (!Number.isSafeInteger(at)) return null;
+    if (targets.has(at)) return ["local", targets.get(at), 0];
+    // An interior pointer can be expressed as symbol + offset only when its complete
+    // containing extent is unique. No guessing by nearest symbol or section address.
+    const found = extents.filter(r => r.start <= at && at < r.end);
+    if (found.length !== 1 || !targets.has(found[0].start)) return null;
+    return ["local", targets.get(found[0].start), at - found[0].start];
+  };
+  const listing = execFileSync("readelf", ["-Wrd", "--", path], tools);
+  const eager = /\(BIND_NOW\)|\(FLAGS(?:_1)?\)[^\n]*\b(?:BIND_NOW|NOW)\b/.test(listing);
   const byAddress = [...sections.values()];
   const slots = new Map();
-  for (const line of relocs.split("\n")) {
-    const m = /^\s*([0-9a-f]+)\s+[0-9a-f]+\s+(R_\S+)\s*(.*?)\s*$/.exec(line);
+  for (const line of listing.split("\n")) {
+    const m = /^\s*([0-9a-f]+)\s+([0-9a-f]+)\s+(R_\S+)\s*(.*?)\s*$/.exec(line);
     if (!m) continue;
-    const at = hex(m[1]);
+    const [, address, info, kind, value] = m;
+    const at = hex(address);
     const section = byAddress.find(({ start, end }) => start <= at && at < end);
     if (!section) continue;
-    const offset = at - section.start;
-    if (/^\.got(?:\.plt)?$/.test(section.name) && /^R_X86_64_(?:GLOB_DAT|JUMP_SLOT)$/.test(m[2]) && !targets.has(at)) {
-      // A RIP-relative reference to an imported symbol's slot may move even though
-      // the imported symbol, its version and the relocation itself have not changed.
-      const external = /^0+\s+(\S+)\s+\+\s+0$/.exec(m[3]);
-      if (external && offset + 8 <= section.raw.length) {
-        const key = JSON.stringify([section.name, m[2], external[1]]);
+    let target = null;
+    const known = /^R_X86_64_(?:RELATIVE|64|GLOB_DAT|JUMP_SLOT)$/.test(kind);
+    if (kind === "R_X86_64_RELATIVE" && /^[0-9a-f]+$/.test(value)) target = relative(hex(value));
+    else if (known && (kind !== "R_X86_64_JUMP_SLOT" || eager)) {
+      const name = imports.get(Number(BigInt(`0x${info}`) >> 32n));
+      const external = /^0+\s+(\S+)\s+([+-])\s+([0-9a-f]+)$/.exec(value);
+      if (external && external[1] === name) target = ["import", name, (BigInt(`0x${external[3]}`) * (external[2] === "-" ? -1n : 1n)).toString()];
+    }
+    section.relocations.push({ offset: at - section.start, kind, value, target, known });
+  }
+  const data = byAddress.map(({ name, start, raw, normalized, relocations, symbols }) => {
+    relocations.sort((a, b) => a.offset - b.offset);
+    // The supported forms overwrite eight bytes. Do not erase stored bytes where a
+    // different relocation may also write them, or where the write crosses the section.
+    const known = relocations.every(r => r.known);
+    const fields = relocations.map(({ offset, kind, value, target }, i) => {
+      const replace = known && target && offset + 8 <= raw.length
+        && (i === 0 || relocations[i - 1].offset + 8 <= offset)
+        && (i + 1 === relocations.length || offset + 8 <= relocations[i + 1].offset);
+      if (!replace) return { offset, entry: [offset, kind, value], resolved: false };
+      normalized.fill(0, offset, offset + 8);
+      const at = start + offset;
+      if (/^\.got(?:\.plt)?$/.test(name) && !targets.has(at)) {
+        const key = JSON.stringify([name, kind, target]);
         if (!slots.has(key)) slots.set(key, []);
         slots.get(key).push(at);
       }
-    }
-    const target = m[2] === "R_X86_64_RELATIVE" && /^[0-9a-f]+$/.test(m[3]) && targets.get(hex(m[3]));
-    if (target && offset + 8 <= section.raw.length) {
-      section.normalized.fill(0, offset, offset + 8);
-      section.relocations.push([offset, m[2], target]);
-    } else {
-      section.relocations.push([offset, m[2], m[3]]);
-    }
-  }
+      return { offset, entry: [offset, kind, target], resolved: true };
+    });
+    return {
+      name, digest: digest(raw), normalized: digest(Buffer.concat([normalized, Buffer.from(JSON.stringify(fields.map(f => f.entry)))])),
+      resolved: fields.filter(f => f.resolved).length, unresolved: fields.filter(f => !f.resolved).length,
+      symbols: [...new Map(symbols.map(({ name, identity, start, size }) => {
+        const end = start + size;
+        const entries = fields.filter(f => f.offset < end && f.offset + 8 > start);
+        const complete = entries.every(f => f.offset >= start && f.offset + 8 <= end);
+        const body = (complete ? normalized : raw).subarray(start, end);
+        const signature = entries.map(({ entry: [offset, ...rest] }) => [offset - start, ...rest]);
+        const hash = digest(Buffer.concat([body, Buffer.from(JSON.stringify(signature))]));
+        return [`${start}:${size}:${name}`, { name, identity, size, hash, unresolved: entries.filter(f => !f.resolved).length + (complete ? 0 : 1) }];
+      })).values()],
+    };
+  });
   for (const [key, addresses] of slots) if (addresses.length === 1) targets.set(addresses[0], key);
-  const data = byAddress.map(({ name, raw, normalized, relocations, symbols }) => ({
-    name, digest: digest(raw), normalized: digest(Buffer.concat([normalized, Buffer.from(JSON.stringify(relocations))])),
-    symbols: [...new Map(symbols.map(({ name, start, size }) => {
-      const relative = relocations.filter(([at]) => at >= start && at < start + size).map(([at, ...value]) => [at - start, ...value]);
-      const hash = digest(Buffer.concat([normalized.subarray(start, start + size), Buffer.from(JSON.stringify(relative))]));
-      return [`${start}:${size}:${name}`, { name, size, hash }];
-    })).values()],
-  }));
   return { targets, data };
 }
 
