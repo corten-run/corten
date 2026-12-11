@@ -304,6 +304,11 @@ behind that request's answer. What the answer is then is the reader's: `Json`,
 `Form`, `String` and `Bytes` answer 400. An HTTP/1.1 client that sent `Expect: 100-continue` is told to
 send when the handler first asks for the body, and is told nothing if the handler answers
 without asking. The app's usual body limits and request deadline still apply.
+Of a body that has already arrived, the connection gives the app two pieces (a piece can be one
+byte, a chunk of a body of one-byte chunks) each time it runs the connection, counting what the
+handler and an answer streamed from that body take together, and then lets other connections run.
+The body's end does not count. Under a flood of one-byte chunks, a new client then waits about as
+long as on hyper's connection in v0.3.2, where without the bound it waited about twice as long.
 
 The body is read from the connection only as the handler asks for it, a read at a time. What its
 client has sent beyond that waits unread (in the socket, or in a transport that reads ahead, such
@@ -1926,8 +1931,11 @@ ranges, a player that sends no strong validator may join ranges of a clip whose 
 old tag in `If-Range` asks for the whole new file; in `If-Match`, it instead refuses the changed
 file with a `412`. A file sent compressed is sent whole, since the
 compressed bytes' offsets are not the file's, and so is the favicon, whose URL outlives every
-deploy. No answer sends `Accept-Ranges`: browsers ask for a range without it
-([design Choice 37](../design.md#choice-asset-ranges)). The PWA's service worker leaves a range,
+deploy. If middleware supplies its own transfer coding before Corten settles a deferred range,
+Corten also sends the whole file once its preconditions pass: a range names representation bytes,
+not the wire bytes made by that transfer coding. If `If-Match` fails, the empty `412` does not
+carry the discarded body's transfer coding. No answer sends `Accept-Ranges`: browsers ask
+for a range without it ([design Choice 37](../design.md#choice-asset-ranges)). The PWA's service worker leaves a range,
 an `If-Match` request, and the video or audio a player loads to the network. The worker caches
 whole files (including captions and posters), not ranges, and a player does not read a video
 back from it, so a video does not play offline. A video is
@@ -2159,7 +2167,7 @@ file's 416, the 421 for another host, the 403 for a cross-site write, the 500 fo
 header is not one (`private, no-store` when the answer was `NoStore` or a `Cache::no_store()` part
 of the same tuple asks for it, whatever order the parts are in), a document with no `<Corten />` or a
 kept page that cannot be read, the empty answer sent in place of one whose body failed as Corten
-read it to tag or compress it (`private, no-store`, without the answer's validators), and a debug
+read it to tag it (`private, no-store`, without the answer's validators or transfer coding), and a debug
 build's error about the app's code, which keeps a `NoStore` answer's `private, no-store` where it
 replaces one. A handler that passes such a failure on with `?`, or gives it another status, keeps
 the mark, as one does that met an extractor's rejection as a value (`Result<Json<T>, BodyRejection>`,
@@ -2469,12 +2477,19 @@ them, and a proxy in front of the app must pass the browser's `Accept-Encoding` 
 ([deploying](deploy.md#response-compression)). With `compress`, only explicitly named codings
 Corten can send count; without it, any
 non-identity coding or `*` with a positive weight counts. In both builds, an otherwise taggable
-`HEAD` gets an `ETag` regardless of coding, so a shared cache does not freshen an untagged `GET`
+`HEAD` gets an `ETag` regardless of coding when Corten holds its body (see below), so a shared cache does not freshen an untagged `GET`
 just because the lengths match ([RFC 9111 section 4.3.5](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.3.5)).
 Not tagged: a body with this request's nonce or a form's new submit key (`SubmitKey::field`;
 either is never the same twice), an answer nothing may
 keep (`NoStore`, or `no_store` on its route) or that is immutable, one with an `ETag` or an encoding of its own, a stream, a
-relayed page, an error, a write and an API's answer. An answer compression sends as it is (a PNG, a
+relayed page, an error, a write and an API's answer. A body of exact size the app did not hand
+over whole (its own `Body::new`, or a request body it sends back) is tagged only for a request
+whose `If-None-Match` names a tag, `HEAD` included: Corten then reads it whole first, with no
+deadline of its own. On a successful read, the head waits until the body ends (its trailers too),
+and the trailer frames and `Trailer` header are dropped. A body that fails while read gives an
+empty `private, no-store` answer instead. Any other request, an empty `If-None-Match` or one that
+names no tag included, gets it untagged and unread
+([deploying](deploy.md#response-compression)). An answer compression sends as it is (a PNG, a
 PDF, `no-transform`) is tagged as well: its `304` saves no compression, but the whole body.
 A header of the app's own that only some answers at one URL carry (`Content-Disposition`, `Link`)
 is not in the tag, and a cache keeps the stored one
