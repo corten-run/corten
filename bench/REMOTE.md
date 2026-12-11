@@ -1,0 +1,69 @@
+# Standalone benchmarks on a remote host
+
+From a checkout with Node, Git, tar, doctl, SSH and SCP:
+
+```sh
+git fetch origin
+node bench/remote.mjs --group json-api --dry-run
+node bench/remote.mjs --group fullstack-browser --ssh-key 123 -- --apps nextjs
+node bench/remote.mjs --cleanup --age-hours 24 --dry-run
+```
+
+Omit `--dry-run` only when ready to incur DigitalOcean charges. The default is
+the local `origin/main` ref and the doctl context named `default`. Use `--commit` to
+select a different local commit and `--context` for a different account. Pass
+`--ssh-key` (or set `DOCTL_SSH_KEY_ID`); otherwise the script requires exactly
+one registered key. Its private key must already work with ordinary batch-mode
+SSH (for example through your SSH agent). SSH trusts the first host key for the
+new address and pins it for the rest of the run. Do not pass credentials as
+runner arguments.
+
+| Group | Entry under `bench/` | Default size | Wall limit |
+| --- | --- | --- | --- |
+| `json-api` | `json-api/run.mjs` | c-32 | 12 h |
+| `catalog-page` | `catalog/run.mjs` | c-32 | 12 h |
+| `localized-marketplace` | `marketplace/run.mjs` | c-8 | 12 h |
+| `fullstack-browser` | `fullstack-browser/run.mjs` | c-8 | 8 h |
+| `mixed-production` | `mixed-production/run.mjs` | c-8 | 8 h |
+| `hardening` | `hardening/run.mjs` | c-8 | 6 h |
+| `live-delivery` | `live/run.mjs` (native mode) | c-8 | 4 h |
+| `recoverable-live` | `recoverable-live/run.mjs` | c-8 | 4 h |
+| `client-heavy` | `client-heavy/run.mjs` | c-8 | 3 h |
+
+The [registry](workloads/registry.mjs) supplies the group names. JSON API and
+Catalog run on 32 dedicated vCPUs so the load generator, not Corten, has the
+headroom: Corten's catalog fixture page saturated a 12-CPU k6 on one app CPU.
+All default to `sfo2`; override with `--size` and `--region`. The wall limits
+are launcher defaults, not measured durations. Each includes guest setup.
+For Catalog commits predating `c32-generator-v1` support, pass `--size c-16`.
+
+The script uploads committed files and a shallow Git directory so the native
+runners see the real commit, not a synthetic commit. Use only source and runner
+arguments you trust: the job runs as root on a disposable host. Arguments after
+`--` go to the native runner. Every group runs its full timed comparison:
+Mixed and both Live groups get `--measure`, and Live Delivery uses the
+`native-feed` profile so the Corten port is included. Client Heavy uses the
+`client-heavy-comparison-v1` profile.
+
+Mixed pins the app to CPU 1, the upstream to CPUs 2–3, and the load generator
+to CPUs 4–7. Use a host with at least eight vCPUs. Marketplace runs as one
+complete group; the remote launcher does not take `--part`.
+
+SSH is polled every 30 seconds; a disconnection during polling does not stop
+the job. The host packs its results into one archive, which is copied back and
+unpacked under `bench/results-remote/` with `run.log` and `remote.json`.
+A failed copy is retried once before cleanup.
+`remote.json` records the runner's exit code; Client Heavy's runner exits 2
+even on a pass, so read each group's own verifier for the verdict. A failure may leave only partial results or a
+log; an unobserved exit has a null exit code. Ctrl-C requests cleanup, not
+collection. If create is not acknowledged, the launcher checks the exact name
+for three minutes and deletes every match it finds. Cleanup retries DELETE by
+exact ID until GET returns an exact-ID 404 or the deadline passes. If the list
+stays unavailable or deletion cannot be verified, use the printed command with
+the same doctl context to check by hand. A killed launcher or an unreachable
+provider can still leave a droplet behind: preview
+`--cleanup --age-hours 24 --dry-run` to see the commands (it makes no API calls).
+Without dry-run, cleanup deletes all matching tagged droplets older than the
+cutoff, even if they are still running. Use a cutoff older than any active job.
+
+Offline checks: `node --test bench/remote.test.mjs`.

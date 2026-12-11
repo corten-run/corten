@@ -3,7 +3,7 @@ import test from "node:test";
 import { summaryFixture, writeSavedFixture } from "./saved-fixture.mjs";
 import { report, validateSummary } from "./report.mjs";
 import { validateSaved } from "./validate.mjs";
-import { containerReceipt, evidenceVersion, imageReceipt, k6Image, nodeImage, producerSchema, sourceTree } from "./raw-contract.mjs";
+import { containerReceipt, evidenceVersion, imageReceipt, k6Image, nodeImage, producerEvidence, producerSchema, runtimeObservationsFile, sourceTree } from "./raw-contract.mjs";
 import { ImagePinRefusal } from "../load-tool.mjs";
 import { inspect } from "node:util";
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
@@ -30,8 +30,9 @@ function temporary(t) {
 
 // Real Git reads even on a depth-one checkout. Only redirect their working
 // directory; no objects are added to the checkout.
-function measuredSource(t, schema, declaration = "  export\tconst resultSchema  =\n 'marketplace-results/v5' ;\n") {
-  if (schema === resultSchema) return { commit, tree: sourceTree(commit) };
+function measuredSource(t, schema, declaration) {
+  if (schema === resultSchema && declaration === undefined) return { commit, tree: sourceTree(commit) };
+  declaration ??= "  export\tconst resultSchema  =\n 'marketplace-results/v5' ;\n";
   const repo = temporary(t), exec = childProcess.execFileSync;
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
   const git = (args, input) => exec("git", args, { cwd: repo, env, input, encoding: "utf8", windowsHide: true }).trim();
@@ -52,6 +53,42 @@ function measuredSource(t, schema, declaration = "  export\tconst resultSchema  
 
 test("a summary-only native round passes the read-only summary reader", () => {
   assert.equal(validateSummary(summaryFixture("a".repeat(40))).complete, true);
+});
+
+test("a current producer requires runtime observations from its exact images after load", (t) => {
+  const folder = temporary(t), args = { folder, round: "r17", commit }, tree = sourceTree(commit);
+  assert.deepEqual(producerEvidence(tree), { schema: resultSchema, runtimeObservations: true });
+  const summary = writeSavedFixture(folder, commit, tree, { whole: true });
+  assert.deepEqual(validateSaved(args), summary);
+  assert.match(report(summary), /Runtime evidence: 1\/8 candidate images reported installed versions after timing/);
+  const path = join(folder, runtimeObservationsFile), original = readFileSync(path, "utf8");
+  for (const [change, message] of [
+    [row => { row.apps.nextjs.imageId = "sha256:" + "c".repeat(64); }, /image binding differs/],
+    [row => { row.apps.nextjs.observation.version = "26.14.0"; }, /summary runtime observation differs/],
+    [row => { row.startedAt = summary.startedAt; }, /must follow load/],
+  ]) {
+    const row = JSON.parse(original); change(row); writeFileSync(path, JSON.stringify(row));
+    assert.throws(() => validateSaved(args), message);
+  }
+  unlinkSync(path);
+  assert.throws(() => validateSaved(args), /runtime observation receipt missing or unreadable/);
+  // Removing the sidecar and all summary fields must not turn a new producer back into a legacy one.
+  for (const app of Object.values(summary.apps)) delete app.runtimeObservation;
+  writeFileSync(join(folder, "summary.json"), JSON.stringify(summary));
+  assert.throws(() => validateSaved(args), /differ from the measured producer requirement/);
+});
+
+test("an older v6 producer replays without runtime evidence and the report remains unchanged", (t) => {
+  const { commit: measured, tree } = measuredSource(t, resultSchema, `export const resultSchema = "${resultSchema}";\n`);
+  const folder = temporary(t), args = { folder, round: "r17", commit: measured };
+  assert.deepEqual(producerEvidence(tree), { schema: resultSchema, runtimeObservations: false });
+  const summary = writeSavedFixture(folder, measured, tree, { whole: true });
+  assert.deepEqual(validateSaved(args), summary);
+  assert.doesNotMatch(report(summary), /Runtime evidence:/);
+  for (const [name, app] of Object.entries(summary.apps)) app.runtimeObservation = { status: "unavailable",
+    reason: ["nextjs", "aspnet", "django"].includes(name) ? "probe-failed" : "no-runtime-probe" };
+  writeFileSync(join(folder, "summary.json"), JSON.stringify(summary));
+  assert.throws(() => validateSaved(args), /differ from the measured producer requirement/);
 });
 
 test("standalone v7 replays the selected commit, both offers and paired samples; no evidence is invented", async (t) => {
@@ -310,6 +347,62 @@ test("a saved k6 image other than the pin is refused by the pin and hint, and a 
   assert.ok(validateSaved(args), "restored evidence replays");
 });
 
+test("marketplace command refusals name the role and field without printing saved argv", (t) => {
+  const folder = temporary(t), args = { folder, round: "r17", commit };
+  writeSavedFixture(folder, commit, sourceTree(commit));
+  assert.ok(validateSaved(args));
+  const argv = ["/usr/local/bin/receipt-canary", "--mode=fixture", "first line\nRECEIPTCANARYSECOND"];
+  const base = "fixture/corten/p1-rotating-page";
+  for (const [path, role, field, peer] of [
+    ["upstream-container.json", "upstream", "entrypoint"], ["upstream-container.json", "upstream", "cmd"],
+    ["cpu-container.json", "CPU sidecar", "entrypoint"], ["cpu-container.json", "CPU sidecar", "cmd"],
+    ["fixture/corten/check-container.json", "checker", "entrypoint"], ["fixture/corten/check-container.json", "checker", "cmd"],
+    [base + "/cold-container.json", "app", "entrypoint"], [base + "/cold-container.json", "app", "cmd"],
+    [base + "/probe-container.json", "cold probe", "entrypoint"], [base + "/probe-container.json", "cold probe", "cmd"],
+    [base + "/fixed-receipt.json", "k6", "entrypoint", "load"], [base + "/fixed-receipt.json", "k6", "cmd", "load"],
+    ["images.json", "app", "cmd", "corten"],
+  ]) {
+    const file = join(folder, path), bytes = readFileSync(file), receipt = JSON.parse(bytes);
+    const message = role + " " + (field === "cmd" ? role === "k6" ? "argv" : "command" : field) + " differs";
+    (peer ? receipt[peer] : receipt)[field] = argv;
+    try {
+      writeFileSync(file, JSON.stringify(receipt));
+      assert.throws(() => validateSaved(args), (e) => e.code === "MARKETPLACE_EVIDENCE_INVALID"
+        && e.message.startsWith("invalid marketplace saved evidence: " + message)
+        && !inspect(e).includes("receipt-canary") && !inspect(e).includes("RECEIPTCANARYSECOND"), role + " " + field);
+    } finally { writeFileSync(file, bytes); }
+  }
+  assert.ok(validateSaved(args), "unaltered receipts still replay");
+});
+
+test("later receipts refuse changed commands and entrypoints privately in both API and CLI", async (t) => {
+  const folder = temporary(t), args = { folder, round: "r17", commit };
+  const summary = writeSavedFixture(folder, commit, sourceTree(commit));
+  const base = join(folder, "fixture/corten/p1-rotating-page");
+  const file = join(base, "fixed-receipt.json"), original = readFileSync(file);
+  assert.equal(JSON.parse(original).app.id, JSON.parse(readFileSync(join(base, "cold-container.json"))).id);
+  const cli = () => spawnSync(process.execPath, ["bench/marketplace/validate.mjs", folder, args.round, commit], { encoding: "utf8", timeout: 30000 });
+  const message = "invalid marketplace saved evidence: container configuration changed";
+  for (const field of ["cmd", "entrypoint"]) await t.test(field, () => {
+    const later = JSON.parse(original);
+    later.app[field] = ["/usr/local/bin/continuity-canary", "--mode=demo\nCONTINUITYSECOND"];
+    try {
+      writeFileSync(file, JSON.stringify(later));
+      const run = cli();
+      assert.equal(run.status, 1);
+      assert.equal(run.stdout, "");
+      assert.equal(run.stderr.trimEnd(), message);
+      assert.throws(() => validateSaved(args), (e) => e.code === "MARKETPLACE_EVIDENCE_INVALID"
+        && e.message === message && e.cause?.message === "container configuration changed"
+        && !/continuity-canary|CONTINUITYSECOND/.test(inspect(e, { depth: null })));
+    } finally { writeFileSync(file, original); }
+  });
+  assert.deepEqual(validateSaved(args), summary);
+  const restored = cli();
+  assert.equal(restored.status, 0); assert.equal(restored.stderr, "");
+  assert.match(restored.stdout, /raw saved evidence valid/);
+});
+
 test("the stats sampler rejects malformed terminal displays and keeps the original rows", async (t) => {
   const folder = temporary(t);
   const child = () => {
@@ -483,7 +576,8 @@ for (const schema of [v5Schema, resultSchema]) test(`native ${schema} binds page
   probe(`${page}/fixed-receipt.json`, (v) => { v.load.env.LOCALE = rotating ? "en-US" : "rotating"; }, /LOCALE/);
   const wrongCold = "/marketplace/fr-FR/item_1";
   probe("summary.json", (v) => { v.apps.corten.runs[`fixture-${locale}-page`][0].cold.path = wrongCold; }, /item_1/);
-  probe(`${page}/probe-container.json`, (v) => { v.cmd[3] = wrongCold; }, /item_1/);
+  probe(`${page}/probe-container.json`, (v) => { v.cmd[3] = wrongCold; }, (e) => e.code === "MARKETPLACE_EVIDENCE_INVALID"
+    && e.message === "invalid marketplace saved evidence: cold probe command differs" && !inspect(e).includes(wrongCold));
   if (!rotating) {
     probe(`${page}/fixed.json`, (v) => { v.metrics.marketplace_locale_en_US = v.metrics.http_reqs; }, /unexpected locale counter/);
     return;

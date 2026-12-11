@@ -98,6 +98,19 @@ static async Task Run<T>(string name, string payload, JsonTypeInfo<T> type,
         cancel.Cancel();
         await Throws<OperationCanceledException>(async () => { await pending.WaitAsync(TimeSpan.FromSeconds(5)); });
         Check(stalled.Active == 0 && stalled.Canceled && stalled.Requests == 1, "in-flight HTTP work released without retry");
+        foreach (var status in new[] { HttpStatusCode.OK, HttpStatusCode.NotFound })
+        {
+            using var bodyCancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var body = new StallingBody();
+            var responding = new Upstream { Status = status, Content = body };
+            using var bodyHttp = new HttpClient(responding) { BaseAddress = new Uri("http://localhost") };
+            var bodyRead = source(new Factory(bodyHttp))("sample", bodyCancel.Token);
+            await body.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(!bodyRead.IsCompleted && body.Active, "headers alone must not complete the source read");
+            await bodyCancel.CancelAsync();
+            await Throws<OperationCanceledException>(async () => { await bodyRead.WaitAsync(TimeSpan.FromSeconds(5)); });
+            Check(!body.Active && body.Disposed && responding.Requests == 1, "body copy stopped and response disposed before cancellation escaped");
+        }
         Console.WriteLine($"PASS {name}: fresh HTTP parse/reserialize, encoded id, 404, errors, redirects, invalid JSON/schema, cancellation");
     }
     finally
@@ -251,6 +264,7 @@ sealed class StallingUpstream : HttpMessageHandler
 sealed class Upstream : HttpMessageHandler
 {
     public string Body = "null";
+    public HttpContent? Content;
     public HttpStatusCode Status = HttpStatusCode.OK;
     public int Requests;
     public string? Path;
@@ -259,6 +273,31 @@ sealed class Upstream : HttpMessageHandler
         cancellationToken.ThrowIfCancellationRequested();
         Requests++;
         Path = request.RequestUri!.AbsolutePath;
-        return Task.FromResult(new HttpResponseMessage(Status) { Content = new StringContent(Body) });
+        return Task.FromResult(new HttpResponseMessage(Status) { Content = Content ?? new StringContent(Body) });
+    }
+}
+
+sealed class StallingBody : HttpContent
+{
+    public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public bool Active, Disposed;
+
+    protected override bool TryComputeLength(out long length) { length = 0; return false; }
+
+    protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+        throw new InvalidOperationException("expected a cancellable body copy");
+
+    protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+    {
+        Active = true;
+        Started.TrySetResult();
+        try { await Task.Delay(Timeout.Infinite, cancellationToken); }
+        finally { Active = false; }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing) Disposed = true;
     }
 }

@@ -1,0 +1,1 @@
+- A failed slow-part link click or toast dismissal now reports the failing browser step rather than a later page state. [#2257 The without-JavaScript slow-part smoke and the gallery dialog's Dismiss clicks still swallow a click's error and judge only what follows](https://github.com/corten-run/corten/issues/2257).

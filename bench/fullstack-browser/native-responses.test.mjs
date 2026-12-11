@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { createServer } from "node:http";
@@ -37,14 +37,27 @@ async function browserDOMFixture(t) {
   t.after(async () => { try { await browser?.close(); } finally { await new Promise((done) => server.close(done)); } });
   browser = await chromium.launch({ headless: true });
   const contextId = randomUUID(), context = await browser.newContext(); await context.addInitScript(installResourceObserver); const page = await context.newPage();
-  await page.route("**/*", (route) => route.request().resourceType() === "document" ? route.continue() : route.abort());
-  return { page, setBody(value) { body = value; }, async read(path = "/marketplace/en-US/item_2") {
-    const response = await page.goto(`http://127.0.0.1:${server.address().port}${path}`), bytes = await response.body();
-    const identity = { context: contextId, case: caseKey, action: `${caseKey}-0`,
-      scope: await page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint().scope),
+  const restrictNetwork = (target) => target.route("**/*", (route) => route.request().resourceType() === "document" ? route.continue() : route.abort());
+  await restrictNetwork(page);
+  const initialPath = "/marketplace/en-US/item_2";
+  async function read(target, id, path, inert = false) {
+    const response = await target.goto(`http://127.0.0.1:${server.address().port}${path}`), bytes = await response.body();
+    if (inert) await target.evaluate(installResourceObserver);
+    const identity = { context: id, case: caseKey, action: `${caseKey}-0`,
+      scope: await target.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint().scope),
       originatingResponse: { requestId: randomUUID(), sha256: sha256(bytes) } };
-    return { identity, observation: await collectBrowserDOM(page, identity), response };
-  } };
+    return { identity, observation: await collectBrowserDOM(target, identity), response };
+  }
+  return {
+    page, setBody(value) { body = value; }, read: (path = initialPath) => read(page, contextId, path),
+    async readInert() {
+      const parser = await browser.newContext({ javaScriptEnabled: false });
+      try {
+        const target = await parser.newPage(); await restrictNetwork(target);
+        return (await read(target, randomUUID(), initialPath, true)).observation;
+      } finally { await parser.close(); }
+    },
+  };
 }
 test("actual strict page/Alice observations replay installed snapshot and preserve mixed API behavior", async (t) => {
   const f = await browserDOMFixture(t);
@@ -161,6 +174,83 @@ test("unknown/secret queries, hidden/meta values, wrong scope and caller-selecte
   f.setBody(referenceHtml(records().item_2, "en-US").replace('action="/marketplace/en-US/item_2" method="post"', 'action="/marketplace/en-US/item_3" method="post"'));
   const wrongForm = await f.read(); assert.equal(wrongForm.observation.failure, "native-dom-snapshot-failed");
   assert.equal(replayBrowserDOM(wrongForm.observation, expectation(wrongForm.observation)).extractionComplete, false);
+});
+test("the native alert form's hidden route fields are public only as an exact bound pair", async (t) => {
+  const f = await browserDOMFixture(t);
+  const page = referenceHtml(records().item_2, "en-US");
+  const fields = '<input name="tag" type="hidden" value="en-US"><input name="item_id" type="hidden" value="item_2">';
+  const alert = (input, action = "/marketplace/en-US/item_2?seller=&sort=asc") => {
+    const marker = '<form action="/marketplace/en-US/item_2" method="post">';
+    assert.ok(page.includes(marker));
+    return page.replace(marker, `<form action="${action}" method="post">${input}`);
+  };
+  f.setBody(alert(fields));
+  for (const observation of [(await f.read()).observation, await f.readInert()]) {
+    assert.equal(observation.failure, null);
+    comparePage(replayBrowserDOM(observation, expectation(observation)).page, records().item_2, "en-US");
+  }
+  for (const id of ["tag", "elements"]) await t.test(`unrelated ${id} ID does not hide named controls`, async () => {
+    f.setBody(alert(fields + `<input id="${id}" type="hidden" value="">`));
+    const { observation } = await f.read();
+    assert.equal(observation.failure, null);
+    comparePage(replayBrowserDOM(observation, expectation(observation)).page, records().item_2, "en-US");
+  });
+  for (const [name, control] of [["tag", "input"], ["item_id", "textarea"]]) await t.test(`${control} dirname contributes ${name} independently of its name`, async () => {
+    f.setBody(control === "input" ? alert(fields).replace('name="target_price"', `name="target_price" dirname="${name}"`)
+      : alert(fields + `<textarea name="direction" dirname="${name}"></textarea>`));
+    const { observation } = await f.read();
+    const count = await f.page.evaluate((key) => new FormData(document.querySelector(".marketplace__alert form")).getAll(key).length, name);
+    assert.equal(count, 2);
+    assert.equal(observation.failure, "credential-filter-blocked");
+    assert.deepEqual(observation.events, []);
+  });
+  for (const customName of ["tag", "other"]) await t.test(`form-associated custom control ${customName} contributes a duplicate`, async () => {
+    f.setBody(alert(fields));
+    const { identity } = await f.read();
+    const count = await f.page.evaluate((name) => {
+      const token = "private-custom-control-canary";
+      class ExtraRouteField extends HTMLElement {
+        static formAssociated = true;
+        constructor() {
+          super();
+          const data = new FormData();
+          data.append("tag", token);
+          this.attachInternals().setFormValue(name === "tag" ? token : data);
+        }
+      }
+      customElements.define("extra-route-field", ExtraRouteField);
+      const extra = document.createElement("extra-route-field");
+      extra.setAttribute("name", name);
+      const form = document.querySelector(".marketplace__alert form");
+      form.append(extra);
+      document.querySelector("article label").htmlFor = token;
+      return new FormData(form).getAll("tag").length;
+    }, customName);
+    assert.equal(count, 2);
+    const observation = await collectBrowserDOM(f.page, identity);
+    assert.equal(observation.failure, "credential-filter-blocked");
+    assert.deepEqual(observation.events, []);
+    assert.doesNotMatch(JSON.stringify(observation), /private-custom-control-canary/);
+  });
+  for (const [name, html] of [
+    ["wrong scope", page.replace("</body>", fields + "</body>")],
+    ["wrong action", alert(fields, "/marketplace/en-US/item_3")],
+    ["same item on a different origin", alert(fields, "http://127.0.0.1:1/marketplace/en-US/item_2")],
+    ["unpaired route field", alert(fields.split('<input name="item_id"')[0])],
+    ["duplicate route field", alert(fields + '<input name="item_id" type="hidden" value="item_2">')],
+    ["image submitter with duplicate name", alert(fields + '<label>Image submitter<input name="tag" type="image" alt="Submit"></label>')],
+    ["private duplicate outside alert form", alert(fields).replace("</body>", '<input name="csrf" type="hidden" value="item_2"></body>')],
+    ["private extra attribute", alert(fields.replace('name="tag"', 'data-extra="private-canary" name="tag"'))],
+    ["nonpublic submitted value", alert(fields.replace('value="item_2"', 'value="private-canary"'))
+      .replace(/<h1>[^<]*<\/h1>/, "<h1>private-canary</h1>")],
+  ]) await t.test(name, async () => {
+    f.setBody(html);
+    const { observation } = await f.read();
+    assert.equal(observation.failure, "credential-filter-blocked");
+    assert.deepEqual(observation.events, []);
+    assert.doesNotMatch(JSON.stringify(observation), /private-canary/);
+    assert.equal(replayBrowserDOM(observation, expectation(observation)).extractionComplete, false);
+  });
 });
 test("private source variants cannot leak through semantically unchanged strict snapshot guards", async (t) => {
   const f = await browserDOMFixture(t);
@@ -343,6 +433,38 @@ function sealedBrowserDOM(t, observation) {
   const reader = openEvidence(root), result = replayResponse(reader, reader.json(ref), expected); reader.finish(); return result;
 }
 
+const nativeTextNodes = (observation) => observation.boundaryObservation.commands
+  .flatMap((command) => command.nodes ?? []).filter((node) => node.nodeType === 3).length;
+
+test("native boundary preserves a static whitespace-only text child", async (t) => {
+  const f = await browserDOMFixture(t), body = referenceHtml(records().item_2, "en-US");
+  const withChild = (text) => body.replace("</body>", `<div>${text}</div></body>`);
+  f.setBody(withChild(""));
+  const baseline = (await f.read()).observation, expectedPage = sealedBrowserDOM(t, baseline).page;
+  f.setBody(withChild(" "));
+  for (const mode of ["live", "inert"]) await t.test(mode, async (t) => {
+    const observation = mode === "live" ? (await f.read()).observation : await f.readInert();
+    assert.equal(observation.failure, null);
+    assert.deepEqual(sealedBrowserDOM(t, observation).page, expectedPage);
+    assert.equal(nativeTextNodes(observation), nativeTextNodes(baseline) + 1);
+  });
+});
+
+test("native boundary preserves an empty text child created only by live script", async (t) => {
+  const f = await browserDOMFixture(t), body = referenceHtml(records().item_2, "en-US");
+  f.setBody(body.replace("</body>", '<div id="empty-text-host"></div><script>document.getElementById("empty-text-host").append(document.createTextNode(""))</script></body>'));
+  const inert = await f.readInert();
+  assert.equal(inert.failure, null);
+  const inertPage = sealedBrowserDOM(t, inert).page;
+  const { observation } = await f.read();
+  assert.deepEqual(await f.page.locator("#empty-text-host").evaluate((host) =>
+    Array.from(host.childNodes, (node) => ({ type: node.nodeType, length: node.length }))), [{ type: 3, length: 0 }]);
+  assert.equal(observation.originatingResponse.sha256, inert.originatingResponse.sha256);
+  assert.equal(observation.failure, null);
+  assert.deepEqual(sealedBrowserDOM(t, observation).page, inertPage);
+  assert.equal(nativeTextNodes(observation), nativeTextNodes(inert) + 1);
+});
+
 function interceptDOMSession(page, hook) {
   const context = page.context(), original = context.newCDPSession;
   context.newCDPSession = async function (target) {
@@ -371,6 +493,90 @@ test("fixed public offers field is not a private substring exception outside its
     const observation = await collectBrowserDOM(f.page, identity), result = sealedBrowserDOM(t, observation);
     if (variant === "public") { assert.equal(observation.failure, null); assert.equal(result.extractionComplete, true); comparePage(result.page, records().item_2, "en-US"); }
     else { assert.equal(result.extractionComplete, false); assert.deepEqual(observation.events, []); assert.doesNotMatch(JSON.stringify(observation), /offers-private-canary/); }
+  });
+});
+
+test("only the literal same-origin header Home link can use the cleanup query", async (t) => {
+  const f = await browserDOMFixture(t), html = referenceHtml(records().item_2, "en-US");
+  const home = "/?marketplace-cleanup=1", link = (url) => `<a href="${url}">Home</a>`;
+  const read = async (markup) => {
+    f.setBody(html.replace("</body>", `${markup}</body>`));
+    return (await f.read()).observation;
+  };
+  const original = await read("");
+  const allowed = await read(`<header>${link(home)}</header>`);
+  assert.equal(allowed.failure, null);
+  assert.deepEqual(allowed.events, original.events);
+  for (const markup of [link(home), `<form action="${home}"></form>`,
+    `<header>${link(home + "&amp;x=1")}</header>`, `<header>${link(home + "#fragment")}</header>`,
+    `<header>${link("http://other.invalid" + home)}</header>`]) {
+    const blocked = await read(markup);
+    assert.equal(blocked.failure, "credential-filter-blocked");
+    assert.deepEqual(blocked.events, []);
+  }
+});
+
+test("only the pinned Livewire production script version leaves the typed DOM unchanged", async (t) => {
+  const lock = JSON.parse(readFileSync(new URL("../fullstack/apps/laravel/composer.lock", import.meta.url), "utf8"));
+  const livewire = lock.packages.find((entry) => entry.name === "livewire/livewire");
+  const revision = "53f6c77b796cd7eb310300875afa877cfdf86bf5";
+  assert.equal(livewire.version, "v4.4.11");
+  assert.equal(livewire.source.reference, revision);
+  assert.equal(livewire.dist.reference, revision);
+  const version = "7724a616", prefix = "http://localhost/livewire-0123abcd";
+  const recipe = readFileSync(new URL("../fullstack/apps/laravel/Dockerfile", import.meta.url), "utf8");
+  assert.ok(recipe.includes(`https://github.com/livewire/livewire.git ${revision}`));
+  assert.ok(recipe.includes(`'{"\/livewire.js":"${version}"}'`));
+  assert.match(recipe, new RegExp(`${version}[a-f0-9]{56} dist/livewire\\.min\\.js`));
+  const src = `${prefix}/livewire.min.js?id=${version}`;
+  const csrf = "synthetic-livewire-private";
+  const script = (source = src, module = prefix, update = `${prefix}/update`) =>
+    `<script src="${source}" data-module-url="${module}" data-update-uri="${update}" data-csrf="${csrf}"></script>`;
+  const f = await browserDOMFixture(t), baseline = referenceHtml(records().item_2, "en-US");
+  const project = async (markup, html = baseline) => {
+    f.setBody(html.replace("</body>", markup + "</body>"));
+    const { observation } = await f.read();
+    const result = sealedBrowserDOM(t, observation);
+    assert.doesNotMatch(JSON.stringify(observation), /livewire-0123abcd|7724a616|5b639a71|eb714c1b|synthetic-livewire-private|synthetic-private/);
+    return { observation, result };
+  };
+  const control = await project(script(`${prefix}/livewire.min.js`));
+  assert.equal(control.observation.failure, null);
+  comparePage(control.result.page, records().item_2, "en-US");
+  const pinned = await project(script());
+  assert.equal(pinned.observation.failure, null);
+  assert.deepEqual(pinned.result, control.result);
+  assert.deepEqual(pinned.observation.events, control.observation.events);
+
+  for (const [label, markup, html] of [
+    ["unpatched-release-marker", script(src.replace(version, "5b639a71"))],
+    ["previous-lock-marker", script(src.replace(version, "eb714c1b"))],
+    ["wrong-version", script(src.replace(version, "fedcba98"))],
+    ["arbitrary-query-value", script(src.replace(version, "replace-this-value"))],
+    ["extra-query", script(src + "&amp;extra=1")],
+    ["duplicate-query", script(src + `&amp;id=${version}`)],
+    ["encoded-query-alias", script(src.replace("?id=", "?%69d="))],
+    ["fragment", script(src + "#")],
+    ["other-origin", script(src.replace("http://localhost", "http://127.0.0.1:1"))],
+    ["url-userinfo", script(src.replace("http://localhost", "http://synthetic-private@localhost"))],
+    ["malformed-src", script("http://[invalid")],
+    ["relative-alias", script(src.slice("http://localhost".length))],
+    ["dot-path-alias", script(src.replace("/livewire.min.js", "/./livewire.min.js"))],
+    ["wrong-asset", script(src.replace("livewire.min.js", "livewire.js"))],
+    ["different-prefix", script(src.replace("0123abcd", "0123abce"))],
+    ["different-module", script(src, prefix + "e")],
+    ["different-update", script(src, prefix, prefix + "/other")],
+    ["missing-marker", script().replace(/ data-update-uri="[^"]*"/, "")],
+    ["missing-csrf", script().replace(/ data-csrf="[^"]*"/, "")],
+    ["explicit-script-type", script().replace("<script ", '<script type="module" ')],
+    ["wrong-element", `<img src="${src}" data-module-url="${prefix}" data-update-uri="${prefix}/update" data-csrf="${csrf}">`],
+    ["form-action", `<form action="${src}"></form>`],
+    ["second-script", script() + script()],
+    ["reflected-script-credential", script(), baseline.replace("<h1>", `<h1>${csrf}`)],
+  ]) await t.test(label, async () => {
+    const { observation, result } = await project(markup, html);
+    assert.equal(result.extractionComplete, false);
+    assert.deepEqual(observation.events, []);
   });
 });
 

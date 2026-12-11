@@ -13,7 +13,18 @@
 set -eu
 export LC_ALL=C
 
-[ $# -eq 2 ] || { echo "usage: sh build.sh <commit> <directory>" >&2; exit 2; }
+usage() { echo "usage: sh build.sh <commit> <directory> [--strict-pipelining]" >&2; exit 2; }
+features=own-http1
+native_features=native-http1
+suffix=
+case $# in
+    2) ;;
+    3) [ "$3" = --strict-pipelining ] || usage
+       features=own-http1,strict-pipelining
+       native_features=native-http1,strict-pipelining
+       suffix=-strict ;;
+    *) usage ;;
+esac
 here=$(cd "$(dirname "$0")" && pwd -P)
 root=$(cd "$(git -C "$here" rev-parse --show-toplevel)" && pwd -P)
 commit=$(git -C "$root" rev-parse --verify "$1^{commit}")
@@ -47,7 +58,7 @@ case "$root/" in "$directory"/work/* | "$directory"/probe/*) echo "build.sh: the
 mkdir -p "$directory/bin"
 
 # The binary of an earlier build of this commit goes too: a build that fails leaves none.
-rm -rf "$directory/work" "$directory/probe" "$directory/bin/$commit" "$directory/bin/$commit.own-http1"
+rm -rf "$directory/work" "$directory/probe" "$directory/bin/$commit$suffix" "$directory/bin/$commit$suffix.own-http1"
 mkdir "$directory/work"
 # -m: every file is as new as this build, so cargo builds the crates again; with the commit's
 # own times a commit older than the last one built here would be taken for already built.
@@ -58,7 +69,7 @@ cp "$directory/work/Cargo.lock" "$directory/probe/Cargo.lock"
 build() (cd "$directory/probe" && CARGO_TARGET_DIR="$directory/target" ZSTD_SYS_USE_PKG_CONFIG=1 cargo build --release "$@")
 # Only a compiler error at the probe's own call saying the method is absent permits a retry.
 status=0
-build --features own-http1 --message-format=json > "$directory/probe/build.json" || status=$?
+build --features "$features" --message-format=json > "$directory/probe/build.json" || status=$?
 diagnostic=0
 (cd "$directory/probe" && node "$here/build-output.mjs" build.json) || diagnostic=$?
 rm "$directory/probe/build.json"
@@ -68,9 +79,21 @@ elif [ "$status" = 101 ] && [ "$diagnostic" = 10 ]; then
     echo "the commit's Corten has no App::own_http1: retrying without the probe's own-http1 feature"
     cp "$directory/work/Cargo.lock" "$directory/probe/Cargo.lock"
     build
-    capability=without
+    capability=$(
+        unset HOSTS PROBE_ALLOCATOR PROBE_IDLE_MEMORY PROBE_OWN_HTTP1 PROBE_ACCESS_LOG
+        "$directory/target/release/probe" 0 detect-mode
+    )
+    case "$capability" in
+        native) build --features "$native_features" ;;
+        without) [ -z "$suffix" ] || { echo "strict pipelining needs the native connection" >&2; exit 1; } ;;
+        *) echo "build.sh: invalid default connection proof" >&2; exit 1 ;;
+    esac
 else
-    echo "build.sh: the feature-on build failed without establishing that App::own_http1 is absent" >&2
+    if [ -n "$suffix" ]; then
+        echo "build.sh: --strict-pipelining build failed (requires App::strict_pipelining); not retrying" >&2
+    else
+        echo "build.sh: the feature-on build failed without establishing that App::own_http1 is absent" >&2
+    fi
     [ "$status" = 0 ] && exit 1
     exit "$status"
 fi
@@ -86,17 +109,25 @@ rm "$directory/locked.txt"
 [ -z "$other" ] || { echo "build.sh: built with versions the commit's Cargo.lock does not have:" >&2; echo "$other" >&2; exit 1; }
 
 # Check the actual connection on each setting before publishing a capable probe for counting.
-if [ "$capability" = with ]; then
+# The strict check also requires its flush-boundary assertion to reject default batching.
+if [ "$capability" != without ]; then
     (
-        unset HOSTS PROBE_ALLOCATOR PROBE_IDLE_MEMORY PROBE_OWN_HTTP1
-        "$directory/target/release/probe" 0 check-mode
-        PROBE_OWN_HTTP1=1 "$directory/target/release/probe" 0 check-mode
+        unset HOSTS PROBE_ALLOCATOR PROBE_IDLE_MEMORY PROBE_OWN_HTTP1 PROBE_ACCESS_LOG
+        proof() {
+            detected=$("$directory/target/release/probe" 0 check-mode) || return
+            [ "$detected" = "$1" ] || { echo "build.sh: expected $1 connection proof, got $detected" >&2; return 1; }
+        }
+        if [ "$capability" = native ]; then proof native; else proof without; fi
+        PROBE_OWN_HTTP1=1 proof native
+        if [ -n "$suffix" ]; then
+            PROBE_OWN_HTTP1=1 "$directory/target/release/probe" 0 check-mode --strict-pipelining
+        fi
     )
 fi
 
-printf '%s\n' "$capability" > "$directory/bin/$commit.own-http1"
-cp "$directory/target/release/probe" "$directory/bin/$commit" || {
-    rm -f "$directory/bin/$commit" "$directory/bin/$commit.own-http1"
+printf '%s\n' "$capability" > "$directory/bin/$commit$suffix.own-http1"
+cp "$directory/target/release/probe" "$directory/bin/$commit$suffix" || {
+    rm -f "$directory/bin/$commit$suffix" "$directory/bin/$commit$suffix.own-http1"
     exit 1
 }
-echo "built $directory/bin/$commit ($capability own-http1)"
+echo "built $directory/bin/$commit$suffix ($capability own-http1)"

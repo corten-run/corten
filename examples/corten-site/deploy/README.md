@@ -20,8 +20,9 @@ what is in use of that limit instead, and each gauge says which it is.
 | `infra/` | the machine, its address and its DNS as OpenTofu configuration, with what a new machine runs as it starts (`boot.sh`, `corten-site-boot.service`) and what gives the repository its keys (`bootstrap.sh`) |
 | [`site-machine.yml`](../../../.github/workflows/site-machine.yml) | the workflow that checks `infra/` and applies it on `main` |
 
-No container runs on the machine. The workflow builds on Ubuntu 24.04, the same release the
-machine runs, so the binary finds the C library it was linked against.
+No container runs on the machine. The workflow builds in a pinned Ubuntu 24.04 container, the
+same release the machine runs, so the binary finds the C library it was linked against. The
+runner itself is Ubuntu 26.04. Change the image with the machine's release.
 
 ## Once
 
@@ -37,6 +38,10 @@ pull request and applies it on `main`, keeping its state in a Spaces bucket. A d
 way is handed `provision.sh`, `nginx.conf` and the service file as it starts (cloud-init), and
 runs them itself: the first one once the site's name reaches it, and one that replaces another
 with that one's certificate and release, before the address moves to it.
+
+The workflow pins one OpenTofu version for both checks and apply. The pull request check
+initializes with the backend disabled and the provider lock read-only; merging a workflow pin
+change into `main` still triggers the normal apply.
 
 1. In DigitalOcean, make an API token and a Spaces access key. The token makes and removes
    droplets, reserved addresses, firewalls, tags, and domains with their records; one with

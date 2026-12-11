@@ -158,7 +158,7 @@ fn DrawAreaPatch(case: Case, open: bool, stage: &str) -> impl Patch {
                     ref={outer}
                     open={open}
                     aria-label="Outer modal"
-                    on:connect={dialog::modal(target)}
+                    on:connect={dialog::modal(target, signal)}
                     on:close={dialog_draw::closed(event, target, false)}
                 >
                     <button type="button">"Inside outer"</button>
@@ -176,7 +176,7 @@ fn DrawAreaPatch(case: Case, open: bool, stage: &str) -> impl Patch {
                             id={DrawInner}
                             open={open}
                             aria-label="Inner modal"
-                            on:connect={dialog::modal(target)}
+                            on:connect={dialog::modal(target, signal)}
                             on:close={dialog_draw::closed(event, target, case == Case::Mutate)}
                         >
                             <form method="post" action={route.draw()} data-patch><button>"Change dialog"</button></form>

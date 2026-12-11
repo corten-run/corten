@@ -15,10 +15,10 @@ import { isDeepStrictEqual } from "node:util";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { fanoutJourney, waitForFanoutDrain } from "./fanout.mjs";
 import { portFor, settingsFor, workloadFor } from "./native.mjs";
-import { browserJourney, runLiveAdapters } from "./parity.mjs";
+import { browserJourney, liveRuntimeBinding, liveRuntimeSources, runLiveAdapters } from "./parity.mjs";
 import { verifyRound } from "./verify.mjs";
-import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity } from "../workloads/isolated/host-lifetime.mjs";
-import { liveActorCpus } from "../workloads/isolated/native-roles.mjs";
+import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity } from "../fullstack-browser/docker-gate.mjs";
+import { liveActorCpus } from "../workloads/native-cpus.mjs";
 
 const group = "live-delivery", workload = workloadFor();
 const settings = settingsFor(group, "normal");
@@ -121,6 +121,7 @@ async function runnerFixture(t, measured) {
     const entry = containers.get(args[0] === "rm" ? args.at(-1) : args[1]);
     assert.ok(entry, "unexpected or unowned Docker ID");
     if (args[0] === "inspect") return ok(JSON.stringify([{ Id: entry.id, Image: entry.image,
+      State: { Running: true },
       Config: { Labels: { "agent.owner": "codex", "agent.task": "bench-parity-live" } },
       NetworkSettings: { Ports: { "8080/tcp": [{ HostPort: entry.port }] } },
       HostConfig: { NanoCpus: 1e9, Memory: 2 ** 30, MemorySwap: 2 ** 30 } }]));
@@ -135,6 +136,100 @@ async function runnerFixture(t, measured) {
 const readArtifact = async (out, name) => JSON.parse(gunzipSync(await readFile(join(out, name))));
 const savedExpress = async (name) => JSON.parse(gunzipSync(await readFile(new URL(
   `./evidence/review-v3-express/express-${name}.json.gz`, import.meta.url))));
+
+for (const cancel of [false, true]) test(cancel ? "cancellation during the final Live source scan skips the runtime command"
+  : "standalone runtime observations follow Live journeys and fanout before owned teardown", async (t) => {
+  const { app, provenance, host } = await savedExpress("fanout-1");
+  const { out, spawn, history } = await runnerFixture(t, { app, provenance, host });
+  t.mock.method(globalThis, "fetch", async () => Response.json({ connections: 0, subscriptions: 0 }));
+  const stop = new AbortController();
+  let finalScan = false;
+  if (cancel) {
+    const readdir = fs.promises.readdir;
+    t.mock.method(fs.promises, "readdir", async (directory, options) => {
+      const entries = await readdir(directory, options);
+      if (finalScan && String(directory).endsWith(join("apps", "express"))) {
+        stop.abort(new Error("stopped during source scan"));
+      }
+      return entries;
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  }
+  const browser = { isConnected: () => true, async close() { history.push("close:browser"); } };
+  const run = runLiveAdapters({ ...options, requested: "express", out, measure: true, runtimeObservations: true }, {
+    signal: stop.signal,
+    chromium: { async launch() { return browser; } },
+    spawn(program, args, invocation) {
+      if (program !== process.execPath) return spawn(program, args);
+      const { imageId, containerId } = provenance;
+      assert.deepEqual(args.slice(0, -1), ["--input-type=module", "-", "express", imageId, containerId]);
+      assert.equal(invocation.timeout, 25_000); assert.equal(invocation.maxBuffer, 8192);
+      assert.equal(invocation.env.NODE_DISABLE_COMPILE_CACHE, "1");
+      assert.equal(Object.keys(invocation.env).some((key) => key.toUpperCase() === "NODE_OPTIONS"), false);
+      assert.equal(JSON.parse(args.at(-1))[liveRuntimeSources[0]], createHash("sha256").update(invocation.input).digest("hex"));
+      history.push("version:express");
+      return { status: 0, signal: null, stdout: JSON.stringify({ imageId, containerId,
+        observation: { status: "observed", imageId, engine: "node", version: "24.22.2" } }) };
+    },
+    async journey(_browser, _base, _input, { scenario }) {
+      const { app, group, scenario: _name, provenance, workload, settings, schema, profile, ...observed } = await savedExpress(scenario);
+      history.push(`journey:${scenario}`);
+      return observed;
+    },
+    async fanout(_browser, _base, _settings, clients) {
+      history.push(`fanout:${clients}`);
+      finalScan = cancel && clients === 4;
+      throw new Error("synthetic measured cell failure");
+    },
+  });
+  if (cancel) await assert.rejects(run, /stopped during source scan/);
+  else await run;
+  const plan = JSON.parse(await readFile(join(out, "plan.json"), "utf8"));
+  for (const path of liveRuntimeSources) {
+    const bytes = await readFile(new URL(`../../${path}`, import.meta.url));
+    assert.equal(plan.runtimeObservationSources[path], createHash("sha256").update(bytes).digest("hex"));
+  }
+  assert.deepEqual(history, ["start:express", ...plan.scenarios.map((s) => `journey:${s}`),
+    ...plan.measurement.clients.map((n) => `fanout:${n}`),
+    ...(cancel ? [] : ["version:express"]), "close:browser", "remove:express"]);
+  const { imageId, containerId } = provenance;
+  assert.deepEqual((await verifyRound(out)).runtimeObservations, { express: { imageId, containerId,
+    observation: cancel ? { status: "unavailable", reason: "capture-not-completed" }
+      : { status: "observed", imageId, engine: "node", version: "24.22.2" } } });
+  if (cancel) return;
+
+  const file = join(out, "runtime-observations.json"), planFile = join(out, "plan.json");
+  const receipt = JSON.parse(await readFile(file));
+  for (const change of [
+    (bad) => { bad.round = "other"; },
+    (bad) => { bad.commit = "f".repeat(40); },
+    (bad) => { bad.sources[liveRuntimeSources[1]] = "b".repeat(64); },
+    (bad) => { delete bad.sources[liveRuntimeSources[2]]; },
+    (bad) => { delete bad.apps.express; },
+    (bad) => { bad.apps.rails = bad.apps.express; },
+    (bad) => { bad.apps.express.containerId = "f".repeat(64); },
+    (bad) => { bad.apps.express.imageId = bad.apps.express.observation.imageId = `sha256:${"f".repeat(64)}`; },
+    (bad) => { bad.apps.express.observation.stdout = "must not be kept"; },
+    (bad) => { bad.apps.express.observation = { status: "unavailable", reason: "capture-not-completed" }; },
+  ]) {
+    const bad = structuredClone(receipt); change(bad);
+    await writeFile(file, JSON.stringify(bad));
+    await assert.rejects(verifyRound(out), /Live runtime observation/);
+  }
+  await rm(file);
+  await assert.rejects(verifyRound(out), /missing Live runtime observations/);
+
+  // Matching replacements in both documents still have to agree with the saved journeys.
+  const substituted = { ...receipt, sources: { ...receipt.sources, [liveRuntimeSources[1]]: "b".repeat(64) } };
+  await writeFile(file, JSON.stringify(substituted));
+  const rebound = { ...plan, runtimeObservationSources: substituted.sources };
+  await writeFile(planFile, JSON.stringify(rebound));
+  await assert.rejects(verifyRound(out), /Live runtime observation plan binding differs/);
+  rebound.code.runtimeObservations = liveRuntimeBinding(rebound);
+  await writeFile(planFile, JSON.stringify(rebound));
+  await assert.rejects(verifyRound(out), /native scenario code differs from the plan/);
+});
 
 test("live runner uses a fresh Chromium for the next adapter after a real disconnect", { timeout: 90000 }, async t => {
   // Existing hosted native-workload step sets this flag in the Playwright image.
@@ -472,12 +567,20 @@ test(gatedRemovalTest, { skip: process.platform !== "linux", timeout: 65000 }, a
   assert.equal(probe(), 0, "peer must be able to acquire the gate after the adapter settles");
 });
 
-for (const stage of ["scenario", "fanout", "fanout-lag"]) test(`production cancellation retains completed ${stage} prefix and never retries`, async (t) => {
+for (const [stage, runtimeObservations] of [
+  ["scenario", false], ["fanout", false], ["fanout-lag", false],
+  ["scenario", true], ["fanout", true], ["fanout-final-teardown", true], ["empty", true],
+]) test(runtimeObservations ? `Live runtime replay refuses observations after cancellation at ${stage}`
+  : `production cancellation retains completed ${stage} prefix and never retries`, async (t) => {
   const { out, history, spawn } = await runnerFixture(t);
   const stop = new AbortController(), attempts = [];
   const publisherLag = { sequence: 2, lagMs: 500.25, previousSendMs: 500.25 };
   let closed = 0;
-  await assert.rejects(runLiveAdapters({ ...options, out, measure: stage !== "scenario" }, {
+  if (stage === "empty") stop.abort(new Error("controlled stop"));
+  if (stage === "fanout-final-teardown") {
+    t.mock.method(globalThis, "fetch", async () => Response.json({ connections: 0, subscriptions: 0 }));
+  }
+  await assert.rejects(runLiveAdapters({ ...options, out, measure: stage.startsWith("fanout"), runtimeObservations }, {
     spawn, signal: stop.signal, chromium: { async launch() { return { async close() { closed++; }, isConnected: () => closed === 0 }; } },
     async journey(_browser, _base, _input, settings, port) {
       assert.equal(port.directory, "aspnet");
@@ -487,17 +590,52 @@ for (const stage of ["scenario", "fanout", "fanout-lag"]) test(`production cance
       if (stage === "scenario") stop.abort(new Error("controlled stop"));
       return observed;
     },
-    fanout(_browser, _base, _settings, clients) {
+    fanout(_browser, _base, _settings, clients, _port, _kernel, _renderer, teardown) {
       attempts.push(clients);
+      if (stage === "fanout-final-teardown") {
+        if (clients === 4) teardown.failure = "context-close";
+        throw new Error("synthetic fanout failure");
+      }
       stop.abort(new Error("controlled stop"));
       if (stage === "fanout-lag") throw Object.assign(new Error("native publisher behind offered rate"), { evidence: { publisherLag } });
       throw new Error("synthetic in-flight fanout failed");
     },
-  }), /controlled stop/);
-  assert.deepEqual(history, ["start:aspnet", "remove:aspnet"]); assert.equal(closed, 1);
-  assert.deepEqual(attempts, stage === "scenario" ? ["normal"] : ["normal", "slow-reader", 1]);
+  }), stage === "fanout-final-teardown" ? /native fanout teardown refused/ : /controlled stop/);
   const replay = await verifyRound(out);
   assert.equal(replay.cancelled, true); assert.equal(replay.readyForLoad, false);
+  if (runtimeObservations) {
+    const file = join(out, "runtime-observations.json"), receipt = JSON.parse(await readFile(file));
+    const { provenance: { imageId, containerId } } = await readArtifact(
+      stage === "empty" ? fileURLToPath(new URL("./evidence/native-delivery/", import.meta.url)) : out, "aspnet-normal.json.gz");
+    const invented = { imageId, containerId, observation: { status: "observed", imageId, engine: "dotnet",
+      netCoreInstalled: "99.88.77", aspNetCoreInstalled: "99.88.77" } };
+    if (stage === "empty") {
+      assert.deepEqual(history, []); assert.equal(closed, 0);
+      assert.deepEqual(replay.runtimeObservations, {});
+      const planFile = join(out, "plan.json"), plan = JSON.parse(await readFile(planFile));
+      receipt.sources[liveRuntimeSources[1]] = "b".repeat(64);
+      plan.runtimeObservationSources = receipt.sources;
+      plan.code.runtimeObservations = liveRuntimeBinding(plan);
+      await writeFile(planFile, JSON.stringify(plan));
+      await writeFile(file, JSON.stringify(receipt));
+      assert.deepEqual((await verifyRound(out)).runtimeObservations, {});
+    } else assert.deepEqual(replay.runtimeObservations, { aspnet: { imageId, containerId,
+      observation: { status: "unavailable", reason: "capture-not-completed" } } });
+    receipt.apps.aspnet = invented;
+    await writeFile(file, JSON.stringify(receipt));
+    await assert.rejects(verifyRound(out), /Live runtime observation (round or inventory differs|differs from the retained work)/);
+    if (stage === "empty") return;
+    if (stage === "fanout-final-teardown") {
+      assert.deepEqual(history, ["start:aspnet", "remove:aspnet"]); assert.equal(closed, 1);
+      assert.deepEqual(attempts, ["normal", "slow-reader", 1, 2, 4]);
+      assert.equal((await readArtifact(out, "aspnet-fanout-4.json.gz")).teardownFailure, "context-close");
+      assert.equal(replay.inspected.length, 5);
+      assert.equal(replay.notAttempted.aspnet, undefined);
+      return;
+    }
+  }
+  assert.deepEqual(history, ["start:aspnet", "remove:aspnet"]); assert.equal(closed, 1);
+  assert.deepEqual(attempts, stage === "scenario" ? ["normal"] : ["normal", "slow-reader", 1]);
   assert.deepEqual(replay.unqualified, []);
   assert.deepEqual(replay.notAttempted.express, { scenarios: ["normal", "slow-reader"], clients: [] });
   assert.equal((await readArtifact(out, "aspnet-normal.json.gz")).schema, "native-live-evidence/v1");

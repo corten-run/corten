@@ -7,13 +7,15 @@
 //   node stand-in.mjs control -d <pid>                                         callgrind_control
 //
 // Both keep their notes in the directory $STAND_IN: `started.json` (the options, the
-// allocator's settings, and the `HOSTS` and `PROBE_OWN_HTTP1` the server was last started with), `control-<pid>` (the port a dump is
-// asked for on), `controls` (how often the control was run) and `parts.json` (what each dump of
+// allocator's settings, `HOSTS`, `PROBE_OWN_HTTP1` and `PROBE_ACCESS_LOG` the server was last
+// started with), `control-<pid>` (the port a dump is asked for on), `controls` (how often the
+// control was run) and `parts.json` (what each dump of
 // the last server held). A dump is callgrind's in name and shape: with `--separate-threads=yes`
 // a file a thread, `<out>.<part>-01` and `-02`, and `<out>-01` and `-02` when the server is
 // stopped. The thread that serves "ran" 1,000 instructions a request and 600 more, a hundred
 // million for a connection opened and ten million for one closed; the other thread ran what the
-// clock runs in a tick.
+// clock runs in a tick. In the switch configuration a separate sweep timer forgets closed
+// connections, doing work and freeing one watch per connection.
 //
 // The server's resident memory is what it writes in `$STAND_IN/proc/<pid>/status`, which
 // run.test.mjs has idle.mjs read in place of /proc (stand-in-status.mjs): 10,240 kB and a 4 kB
@@ -37,11 +39,24 @@
 //   STAND_IN_SWEEP_LOG=1         emit ordinary stdout lines before the allocator reply
 //   STAND_IN_BAD_SWEEP=<n>        write an invalid observer frame before the nth valid reply
 //   STAND_IN_SWEEP_FRAME         split, eof, cr, missing, or oversized final observer reply
+//   STAND_IN_DELAY_WATCHES       hold warm or counted watches past their dump
+//   STAND_IN_WATCH_PROFILE       short warm, split, unrelated thread, clock lookalike, or moved
+//   STAND_IN_GROWS_ONCE=<probe>  add one serving realloc in this probe name's first counted dump
+//   STAND_IN_GROWS=<probe>       add it in every counted dump for this probe name
+//   STAND_IN_OTHER_MALLOCS=<n>   add n clock-thread allocations in the counted dump
+//   STAND_IN_REQUIRE_PACE=<n>    withhold the counted dump without a pause after each n connections
+//   STAND_IN_BAD_TURNOVER=1      give the switch or close request a wrong answer
+//   STAND_IN_HUNG_TURNOVER       startup, eof, or stop: where a turnover capture stalls
+//   STAND_IN_CAPTURE_LOG         append the configurations and modes started to this file
+//   STAND_IN_OPTIONS            serve the OPTIONS * 204; trailing adds bytes and stall waits on EOF
+//   STAND_IN_OPTIONS_FIN        in stall mode, record reply count at the client's FIN
+//   STAND_IN_CONNECT            old or current response for the release turnover control
 import { once } from "node:events";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import net from "node:net";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { answer } from "./test-answer.mjs";
 
 const state = process.env.STAND_IN;
 if (!state) throw new Error("STAND_IN names no directory");
@@ -66,11 +81,22 @@ function serve() {
   const rest = argv.filter((arg) => !arg.startsWith("--"));
   const [port, configuration] = /** @type {[string, string]} */ (rest.slice(-2));
   const out = options.find((option) => option.startsWith("--callgrind-out-file="))?.slice("--callgrind-out-file=".length);
+  // The wire client still sends its RST. Omit just the selected receive from the stand-in's syscall log.
+  const trace = process.env.STAND_IN_MISSING_RESET && options.find((arg) => arg.startsWith("--log-file="))?.slice("--log-file=".length);
+  if (trace) writeFileSync(trace, "");
+  const hang = configuration === "switch" && process.env.STAND_IN_HUNG_TURNOVER;
+  const connectAnswer = configuration === "api" && process.env.STAND_IN_CONNECT;
+  if (process.env.STAND_IN_CAPTURE_LOG) appendFileSync(process.env.STAND_IN_CAPTURE_LOG, `${configuration} ${process.env.PROBE_OWN_HTTP1 ? "on" : "off"}\n`);
   writeFileSync(
     join(/** @type {string} */ (state), "started.json"),
-    JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null }),
+    JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null, PROBE_ACCESS_LOG: process.env.PROBE_ACCESS_LOG ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null }),
   );
-  // As the probe built without its own-http1 feature refuses the switch.
+  // As the probe built without its own-http1 feature refuses the switch. It does not
+  // recognize the feature-gated fin-reply mode at all.
+  if (process.env.STAND_IN_NO_OWN && configuration === "fin-reply") {
+    process.stderr.write("usage: no fin-reply mode in this probe\n");
+    process.exit(1);
+  }
   if (process.env.STAND_IN_NO_OWN && (process.env.PROBE_OWN_HTTP1 !== undefined || process.env.STAND_IN_REFUSES_OFF)) {
     process.stderr.write(`${process.env.STAND_IN_REFUSAL ?? "NO own_http1: this probe was built without the own-http1 feature, as against a Corten that has no App::own_http1"}\n`);
     process.exit(Number(process.env.STAND_IN_EXIT ?? "1"));
@@ -83,29 +109,66 @@ function serve() {
   let part = fresh();
   /** @type {ReturnType<typeof fresh>[]} */
   const parts = [];
+  /** Milliseconds from the last answer to each explicit dump. @type {number[]} */
+  const waits = [];
+  let lastAnswer = 0;
+  const batch = Number(process.env.STAND_IN_REQUIRE_PACE);
+  let missingPause = false;
+  let pending = 0;
+  let forgotten = 0;
+  if (out && (configuration === "switch" || connectAnswer || trace)) {
+    setInterval(() => {
+      const delay = process.env.STAND_IN_DELAY_WATCHES;
+      if (delay && delay === ["warm", "counted"][parts.length]) return;
+      forgotten += pending;
+      pending = 0;
+    }, 100).unref();
+  }
   /** Writes what was done since the last dump: a part's files, or the files of the server's end. */
   function dump(end = false) {
     const n = parts.length + 1;
+    if (!end && n === 2 && missingPause) return;
     const named = end ? "" : `.${n}`;
     const serving = part.requests * 1000 + 600 + part.opened * 100_000_000 + part.closed * 10_000_000;
-    const others = Number(process.env.STAND_IN_OTHERS ?? 243);
+    const wait = performance.now() - lastAnswer;
+    if (!end) waits.push(wait);
+    const others = Number(process.env.STAND_IN_OTHERS ?? 243) + forgotten * 100;
     const mallocs = process.env.STAND_IN_FEWER_MALLOCS ? part.requests - 1 : part.requests * 16;
     // Without --compress-strings=no callgrind names a function by a number after its first use.
     const malloc = options.includes("--compress-strings=no") ? "malloc" : "(7)";
-    const profile = (/** @type {number} */ thread, /** @type {number} */ total, /** @type {number} */ calls) =>
+    const call = (/** @type {string} */ name, /** @type {number} */ count) =>
+      count > 0 ? `cob=/usr/lib/libjemalloc.so.2\ncfn=${name}\ncalls=${count} 0\n1 ${count}\n` : "";
+    const watch = process.env.STAND_IN_WATCH_PROFILE;
+    const grew = join(/** @type {string} */ (state), "grew");
+    const probe = basename(rest[0] ?? "");
+    const growth = !end && n === 2 && (process.env.STAND_IN_GROWS === probe ||
+      (process.env.STAND_IN_GROWS_ONCE === probe && !existsSync(grew)));
+    if (growth) writeFileSync(grew, "1");
+    const otherMallocs = n === 2 ? Number(process.env.STAND_IN_OTHER_MALLOCS ?? 0) : 0;
+    const profile = (/** @type {number} */ thread, /** @type {number} */ total, /** @type {number} */ allocations, frees = 0) =>
       `# callgrind format\nversion: 1\ncreator: stand-in\npart: ${n}\nthread: ${thread}\nevents: Ir\nsummary: ${total}\n\nob=/stand-in/probe\nfn=serve\n` +
-      (calls > 0 ? `cob=/usr/lib/libjemalloc.so.2\ncfn=${malloc}\ncalls=${calls} 0\n1 ${calls}\n` : "") +
+      call(malloc, allocations) + (thread === 1 && growth ? call("realloc", 1) : "") +
+      (thread === 2 && configuration === "switch" && n === 1 ? call("free", 4) : "") +
+      (thread === 3 && n === 2 && watch === "unrelated thread" ? call("free", 7) : "") +
+      (frees > 0 ? `\nfn=std::sys::backtrace::__rust_begin_short_backtrace::<<corten::watch::Clock>::start::{closure#1}, ()>\n` + call("free", frees) : "") +
+      (thread === 2 && n === 2 && watch === "clock lookalike" ? `\nfn=<corten::watch::Clock>::tick\n${call("free", 1)}` : "") +
       `\ntotals: ${total}\n`;
     const serves = Number(process.env.STAND_IN_THREAD ?? 1);
     if (out && options.includes("--separate-threads=yes")) {
-      for (const thread of [1, 2]) writeFileSync(`${out}${named}-0${thread}`, thread === serves ? profile(thread, serving, mallocs) : profile(thread, thread === 1 ? 0 : others, 0));
-      if (process.env.STAND_IN_THIRD) writeFileSync(`${out}${named}-03`, profile(3, Number(process.env.STAND_IN_THIRD), 0));
+      const split = watch === "split" && n === 2 ? Math.floor(forgotten / 2) : 0;
+      const short = watch === "short warm" && n === 1 ? 1 : 0;
+      writeFileSync(`${out}${named}-01`, serves === 1 ? profile(1, serving, mallocs) : profile(1, 0, 0));
+      const clock = watch === "moved" && n === 2 ? 3 : 2;
+      writeFileSync(`${out}${named}-0${clock}`, serves === 2 ? profile(2, serving, mallocs) : profile(clock, others, otherMallocs, forgotten - split - short));
+      if (process.env.STAND_IN_THIRD) writeFileSync(`${out}${named}-03`, profile(3, Number(process.env.STAND_IN_THIRD), forgotten, split));
     } else if (out) {
       writeFileSync(`${out}${named}`, profile(1, serving + others, mallocs));
     }
     parts.push(part);
     part = fresh();
+    forgotten = 0;
     writeFileSync(join(/** @type {string} */ (state), "parts.json"), JSON.stringify(parts));
+    writeFileSync(join(/** @type {string} */ (state), "waits.json"), JSON.stringify(waits));
   }
 
   let requests = 0;
@@ -131,6 +194,8 @@ function serve() {
   const server = net.createServer({ allowHalfOpen: true }, (socket) => {
     part.opened += 1;
     sockets.add(socket);
+    const serial = connections.length + 1;
+    if (trace) appendFileSync(trace, "SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0x4)\n");
     // What this connection holds until it is closed, and the page it leaves behind once it is.
     let held = 2;
     hold(held);
@@ -141,8 +206,10 @@ function serve() {
     };
     const seen = /** @type {string[]} */ ([]);
     connections.push(seen);
+    let options = 0;
     let unread = "";
     socket.on("data", (chunk) => {
+      if (trace) appendFileSync(trace, `SYSCALL[7,1](45) sys_recvfrom ( 4, 0x10, ${chunk.length}, 0, 0x0, 0x0 ) [sync] --> Success(${chunk.length})\n`);
       unread += chunk.latin1Slice();
       const heads = [];
       for (;;) {
@@ -158,19 +225,88 @@ function serve() {
       part.mostInARead = Math.max(part.mostInARead, heads.length);
       for (const head of heads) {
         seen.push(head);
+        const answered = performance.now();
+        if (parts.length === 1 && part.requests > 0 && part.requests % batch === 0 && answered - lastAnswer < 1200) missingPause = true;
         part.requests += 1;
         requests += 1;
-        const line = /** @type {string} */ (head.split("\r\n")[0]).replace(/ HTTP\/1\.1$/, "");
+        lastAnswer = answered;
+        const first = /** @type {string} */ (head.split("\r\n")[0]);
+        const http10 = first.endsWith(" HTTP/1.0");
+        const line = first.replace(/ HTTP\/1\.[01]$/, "");
+        if (configuration === "static" && line === "GET /assets/000000000000/track.vtt") {
+          socket.write(answer("static-range"));
+          continue;
+        }
+        if (line.startsWith("CONNECT ") && connectAnswer) {
+          const old = connectAnswer === "old";
+          const status = old ? "404 Not Found" : "501 Not Implemented";
+          const body = old ? '{"title":"Not Found","status":404}' : "Not implemented.";
+          const type = old ? "content-type: application/problem+json\r\n" : "";
+          part.closed += 1;
+          pending += 1;
+          release();
+          socket.end(`HTTP/1.1 ${status}\r\n${type}content-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`, "latin1");
+          return;
+        }
+        if (configuration === "api" && line === "OPTIONS *" && process.env.STAND_IN_OPTIONS) {
+          options += 1;
+          socket.write("HTTP/1.1 204 No Content\r\nallow: GET,HEAD,POST,OPTIONS\r\n\r\n", "latin1");
+          continue;
+        }
+        if (configuration === "switch" && line === "GET /socket") {
+          const date = `date: ${new Date().toUTCString()}\r\n`;
+          const response = head.split("\r\n").includes("Upgrade: websocket")
+            ? `HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n${date}\r\n\x88\x00`
+            : `HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n${date}\r\nok`;
+          if (hang === "eof") {
+            socket.write(response, "latin1");
+            return;
+          }
+          part.closed += 1;
+          pending += 1;
+          release();
+          socket.end(process.env.STAND_IN_BAD_TURNOVER ? "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n" : response, "latin1");
+          return;
+        }
         let body = bodies[configuration]?.[line];
         let type = "";
+        let found = "200 OK";
+        let fields = "";
+        if (configuration === "answers") {
+          if (line === "GET /json") { body = "42"; type = "content-type: application/json\r\n"; }
+          if (line === "GET /media" || line === "GET /media-stream") { body = line === "GET /media" ? "ok" : "st"; type = "content-type: application/octet-stream\r\n"; }
+        }
+        if (configuration === "rebuilt" && line === "GET /rebuilt-json") {
+          body = "42";
+          type = "content-type: application/json\r\n";
+        }
+        if (configuration === "response-fields") {
+          if (line === "GET /cookie-path") {
+            body = "1";
+            type = "content-type: application/json\r\n";
+            const path = process.env.STAND_IN_COOKIE_PATH === "raw" ? "/caf\xc3\xa9" : "/caf%C3%A9";
+            fields = "set-cookie: a=1; Path=" + path + "; SameSite=Lax; HttpOnly; Secure\r\n";
+          }
+          if (line === "GET /redirect-target") {
+            body = "";
+            found = "301 Moved Permanently";
+            fields = Buffer.from("location: /caf\u00e9?city=Z\u00fcrich\r\n").toString("latin1");
+          }
+        }
         if (configuration === "screen" && line === "GET /listing") {
           const json = process.env.STAND_IN_FIXED_JSON === "1" || head.split("\r\n").includes("Accept: application/json");
           body = json ? '{"title":"Listing","data":{"name":"Ashen"}}' : "<!DOCTYPE html><html><head><title>Listing</title></head><body><main>Ashen</main></body></html>";
           type = `content-type: ${json ? "application/json" : "text/html; charset=utf-8"}\r\n`;
         }
         if (requests >= notFoundFrom) body = undefined;
-        const [status, sent] = body === undefined ? ["404 Not Found", ""] : ["200 OK", body];
-        socket.write(`HTTP/1.1 ${status}\r\n${type}content-length: ${sent.length}\r\ndate: ${new Date().toUTCString()}\r\n\r\n${sent}`, "latin1");
+        const [status, sent] = body === undefined ? ["404 Not Found", ""] : [found, body];
+        const keep = http10 && head.split("\r\n").includes("Connection: keep-alive");
+        const response = `HTTP/${http10 ? "1.0" : "1.1"} ${status}\r\n${body === undefined ? "" : fields}${type}${keep ? "connection: keep-alive\r\n" : ""}content-length: ${sent.length}\r\ndate: ${new Date().toUTCString()}\r\n\r\n${sent}`;
+        if (http10 && !keep) {
+          socket.end(response, "latin1");
+          return;
+        }
+        socket.write(response, "latin1");
         if (held > 0) {
           held += 1;
           hold(1);
@@ -178,11 +314,22 @@ function serve() {
       }
     });
     socket.on("end", () => {
-      part.closed += 1;
+      if (held > 0) part.closed += 1;
       release();
-      socket.end();
+      if (options && process.env.STAND_IN_OPTIONS === "stall") {
+        if (process.env.STAND_IN_OPTIONS_FIN) writeFileSync(process.env.STAND_IN_OPTIONS_FIN, `${options} replies before FIN\n`);
+        setTimeout(() => socket.end(), 3000).unref();
+        return;
+      }
+      socket.end(options && process.env.STAND_IN_OPTIONS === "trailing" ? "extra" : undefined);
     });
     socket.on("close", () => {
+      if (trace) {
+        part.closed++;
+        pending++;
+        if (serial !== Number(process.env.STAND_IN_MISSING_RESET)) appendFileSync(trace, "SYSCALL[7,1](45) sys_recvfrom ( 4, 0x10, 128, 0, 0x0, 0x0 ) [sync] --> Failure(0x68)\n");
+        appendFileSync(trace, "SYSCALL[7,1](3) sys_close ( 4 ) [sync] --> Success(0)\n");
+      }
       sockets.delete(socket);
       release();
     });
@@ -246,6 +393,7 @@ function serve() {
     });
   }
   process.on("SIGTERM", () => {
+    if (hang === "stop") return;
     writeFileSync(join(/** @type {string} */ (state), "connections.json"), JSON.stringify(connections));
     dump(true);
     process.exit(0);
@@ -255,7 +403,8 @@ function serve() {
     control.listen(0, "127.0.0.1", () => {
       writeFileSync(join(/** @type {string} */ (state), `control-${process.pid}`), String(/** @type {net.AddressInfo} */ (control.address()).port));
       const mode = process.env.STAND_IN_READY_MODE ?? (process.env.PROBE_OWN_HTTP1 === "1" ? "on" : "off");
-      process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}\n`);
+      const strict = options.includes("--strict-pipelining") && !process.env.STAND_IN_IGNORE_STRICT ? " strict_pipelining=on" : "";
+      if (hang !== "startup") process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}${strict}\n`);
     });
   });
 }

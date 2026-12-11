@@ -10,7 +10,7 @@ import { groupApps } from "./groups.mjs";
 import { admitted, boundedFeatureProfile, boundedQualificationSettings, featureProfile, qualificationSettings, validateActiveQualification, validateQualification } from "./feature-contract.mjs";
 import { aggregateCold, browserRowsSchema, cpuSettings, inventory, loadPhases, parsePart, phases, profileEncoding, readableSchemas, resultSchema, roundIdentity, sources, splitApps, splitSubject, stageAggregate, timedProfilesFor, v3Schema, v5Schema, validateBrowserRowsOptions } from "./run-contract.mjs";
 import { betweenDroplets, cleanOutcome, differText, outcomeFields, subjectMetrics } from "./split.mjs";
-import { browserAcceptEncoding, codingCategories, maxStatsSamples, validateCodingCoverage, validateEncodingSamples } from "./raw-contract.mjs";
+import { browserAcceptEncoding, codingCategories, maxStatsSamples, runtimeObservationsFile, validateCodingCoverage, validateEncodingSamples, verifyAppRuntimeObservation } from "./raw-contract.mjs";
 const finite = (n, min = 0) => assert.ok(Number.isFinite(n) && n >= min, "missing/invalid measurement");
 const time = (s) => { const n = Date.parse(s); assert.ok(Number.isFinite(n), "missing/invalid timestamp"); return n; };
 /**
@@ -267,6 +267,11 @@ export function validateSummary(s) {
   }
   const windows = s.split === undefined ? {} : splitEvidence(s, v3, start, end, validateQualificationRecord);
   for (const app of selected) validateApp(s, s.apps[app], ...(windows[app] ?? [start, end]), v3, validateQualificationRecord);
+  const runtimeRows = selected.map((app) => [app, s.apps[app]]);
+  if (s.split) for (const p of s.split.parts) runtimeRows.push([splitSubject, p.corten]);
+  if (runtimeRows.some(([, entry]) => Object.hasOwn(entry, "runtimeObservation"))) {
+    for (const [app, entry] of runtimeRows) verifyAppRuntimeObservation(app, entry.imageId, entry.runtimeObservation);
+  }
   return s;
 }
 /**
@@ -337,6 +342,10 @@ export function report(s, { convergence = null } = {}) {
       const missing = sources.flatMap((source) => a.qualification[source].missing.map((k) => `${source}: ${k}`));
       lines.push(`| ${app} |${droplet} ${admitted(a) ? "admitted" : "excluded, not timed"} | ${missing.join("; ") || "none"} |`);
     }
+  }
+  if (candidates.some((app) => Object.hasOwn(s.apps[app], "runtimeObservation"))) {
+    const observed = candidates.filter((app) => s.apps[app].runtimeObservation.status === "observed").length;
+    lines.push("", `Runtime evidence: ${observed}/${candidates.length} ${split ? "distinct candidate adapters" : "candidate images"} reported installed versions after timing. See \`${runtimeObservationsFile}\`${split ? " in each native part" : ""} for versions or unavailable reasons. This is not a running-process trace.`);
   }
   const warnings = [];
   if (s.options.duration < 60) warnings.push(`Short ${s.options.duration}s phase windows (${s.options.warmup}s warmup): variability and sampling limits matter; not comparable to manual 60s phases with 30s warmup.`);

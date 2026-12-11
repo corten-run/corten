@@ -1,0 +1,1 @@
+- The Laravel live benchmark's local browser check saves its bounded receipt even in a clean checkout. [#2690 Laravel's local browser check passes all six cases but cannot save its receipt in a clean checkout](https://github.com/corten-run/corten/issues/2690)

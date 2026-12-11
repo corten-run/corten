@@ -342,6 +342,31 @@ async fn api_json_errors_are_json_and_redirects_are_not_followed() {
 }
 
 #[tokio::test]
+async fn api_json_not_found_requires_a_complete_upstream_response() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let app = App::start(Some(&format!("http://{}", listener.local_addr().unwrap()))).await;
+    let _server = Server(tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let mut socket = BufReader::new(socket);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert_ne!(socket.read_line(&mut head).await.unwrap(), 0);
+            }
+            let path = head.split_ascii_whitespace().nth(1).unwrap();
+            let length = if path.ends_with("/complete") { 2 } else { 64 };
+            let response = format!("HTTP/1.1 404 Not Found\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{{}}");
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    }));
+    for payload in ["catalog", "marketplace"] {
+        for (id, status) in [("complete", StatusCode::NOT_FOUND), ("truncated", StatusCode::BAD_GATEWAY)] {
+            problem(app.request(reqwest::Method::GET, &format!("/api/{payload}/{id}")).await, status).await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn api_json_refuses_redirects_before_an_extra_read() {
     let (app, state, _server) = api_app().await;
     for payload in ["catalog", "marketplace"] {

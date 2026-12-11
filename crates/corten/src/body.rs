@@ -11,6 +11,8 @@ use bytes::Bytes;
 use futures_util::{Stream, TryStream};
 use http_body::{Frame, SizeHint};
 
+use crate::assets::PendingMatch;
+
 /// Why a body could not be read or sent: the connection broke, or the stream it came from failed.
 pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -24,9 +26,18 @@ pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub struct Body(Option<Pin<Box<dyn Piece>>>);
 
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
-trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
-    /// The rest of the body in its box, when it is held whole.
-    fn whole_mut(self: Pin<&mut Self>) -> Option<&mut Bytes> {
+pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
+    fn empty_for_head(self: Pin<&mut Self>) -> bool {
+        false
+    }
+
+    #[cfg(test)]
+    fn json_fields(&self) -> Option<&crate::app::JsonFields> {
+        None
+    }
+
+    /// The rest of the body in its box. Only request reads include complete incoming frames.
+    fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         None
     }
 
@@ -34,12 +45,36 @@ trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
     fn held(&self) -> Option<&Bytes> {
         None
     }
+
+    fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
+        None
+    }
+
+    #[cfg(feature = "feed")]
+    fn is_live_feed(&self) -> bool {
+        false
+    }
+
+    fn framing(&self) -> Framing<'_> {
+        use crate::h1::head::Known;
+        Framing::Ordinary(if self.is_end_stream() {
+            Known::Nothing
+        } else {
+            self.size_hint().exact().map_or(Known::Unknown, Known::Exactly)
+        })
+    }
+}
+
+/// The body supplies its framing in one virtual call. Only a matched read can supply fixed fields.
+pub(crate) enum Framing<'a> {
+    Ordinary(crate::h1::head::Known),
+    Json(&'a Whole<false, crate::app::JsonFields>),
 }
 
 /// The whole body, sent as one piece.
-struct Whole(Bytes);
+pub(crate) struct Whole<const RECEIVED: bool, M = ()>(Bytes, M);
 
-impl http_body::Body for Whole {
+impl<const RECEIVED: bool, M: Unpin> http_body::Body for Whole<RECEIVED, M> {
     type Data = Bytes;
     type Error = BoxError;
 
@@ -60,17 +95,75 @@ impl http_body::Body for Whole {
     }
 }
 
-impl Piece for Whole {
-    fn whole_mut(self: Pin<&mut Self>) -> Option<&mut Bytes> {
+impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
+    fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
+        (!RECEIVED || include_received).then_some(&mut self.get_mut().0)
+    }
+
+    fn held(&self) -> Option<&Bytes> {
+        (!RECEIVED).then_some(&self.0)
+    }
+}
+
+impl Piece for Whole<false, Option<Box<PendingMatch>>> {
+    fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         Some(&mut self.get_mut().0)
     }
 
     fn held(&self) -> Option<&Bytes> {
         Some(&self.0)
     }
+
+    fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
+        self.get_mut().1.take()
+    }
+}
+
+impl Whole<false, crate::app::JsonFields> {
+    pub(crate) fn write(&self, out: crate::h1::head::Output<'_>) -> crate::h1::head::Written {
+        out.json(&self.1, self.0.len() as u64)
+    }
+}
+
+impl Piece for Whole<false, crate::app::JsonFields> {
+    fn framing(&self) -> Framing<'_> {
+        Framing::Json(self)
+    }
+
+    fn empty_for_head(self: Pin<&mut Self>) -> bool {
+        self.get_mut().0 = Bytes::new();
+        true
+    }
+
+    #[cfg(test)]
+    fn json_fields(&self) -> Option<&crate::app::JsonFields> {
+        Some(&self.1)
+    }
 }
 
 impl Body {
+    #[inline]
+    pub(crate) fn framing(&self) -> Framing<'_> {
+        self.0.as_ref().map_or(Framing::Ordinary(crate::h1::head::Known::Nothing), |piece| piece.framing())
+    }
+
+    #[cfg(feature = "json")]
+    pub(crate) fn planned_json(bytes: Bytes, fields: crate::app::JsonFields) -> Self {
+        Body(Some(Box::pin(Whole::<false, _>(bytes, fields))))
+    }
+
+    #[inline(never)]
+    pub(crate) fn empty_for_head(&mut self) {
+        if !self.0.as_mut().is_some_and(|piece| piece.as_mut().empty_for_head()) {
+            *self = Self::empty();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn json_fields(&self) -> Option<&crate::app::JsonFields> {
+        self.0.as_ref()?.json_fields()
+    }
+
     /// A body read from `body`, as it comes.
     pub fn new<B>(body: B) -> Self
     where
@@ -82,7 +175,58 @@ impl Body {
         if let Some(own) = (&mut body as &mut dyn std::any::Any).downcast_mut::<Option<Body>>() {
             return own.take().expect("taken once");
         }
-        Body(Some(Box::pin(Boxing { body: body.expect("taken once") })))
+        Body(Some(Box::pin(Boxing { body: body.expect("taken once"), _kind: () })))
+    }
+
+    /// Wrap a feed producer without losing its subscription identity. A replacement body
+    /// made with `Body::new` or `Body::from_stream` does not inherit it.
+    #[doc(hidden)]
+    #[cfg(feature = "feed")]
+    pub fn wrap_feed<B>(feed: corten_feed::FeedBody, wrap: impl FnOnce(corten_feed::FeedBody) -> B) -> Self
+    where
+        B: http_body::Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<BoxError>,
+    {
+        let live = feed.is_subscription();
+        let body = wrap(feed);
+        if live {
+            Body(Some(Box::pin(Boxing { body, _kind: LiveFeed })))
+        } else {
+            Self::new(body)
+        }
+    }
+
+    #[cfg(feature = "feed")]
+    pub(crate) fn is_live_feed(&self) -> bool {
+        self.0.as_ref().is_some_and(|body| body.is_live_feed())
+    }
+
+    pub(crate) fn piece(piece: impl Piece) -> Self {
+        Body(Some(Box::pin(piece)))
+    }
+
+    /// A complete incoming frame. If the app returns it as its answer, it is still a received
+    /// stream, not an app-created whole answer for `held` or `held_mut`.
+    pub(crate) fn received(bytes: Bytes) -> Self {
+        Body(Some(Box::pin(Whole::<true>(bytes, ()))))
+    }
+
+    /// Take bytes already in memory, including a complete incoming frame. A streamed body is left untouched.
+    pub(crate) fn take_request_bytes(&mut self) -> Option<Bytes> {
+        match &mut self.0 {
+            None => Some(Bytes::new()),
+            Some(body) => body.as_mut().whole_mut(true).map(std::mem::take),
+        }
+    }
+
+    /// An asset still awaiting its conditional check. The route wrapper takes the check
+    /// before returning the original bytes to middleware.
+    pub(crate) fn conditional_asset(bytes: Bytes, pending: Box<PendingMatch>) -> Self {
+        Body(Some(Box::pin(Whole::<false, _>(bytes, Some(pending)))))
+    }
+
+    pub(crate) fn take_asset_match(&mut self) -> Option<Box<PendingMatch>> {
+        self.0.as_mut()?.as_mut().take_asset_match()
     }
 
     /// A body with nothing in it.
@@ -102,7 +246,7 @@ impl Body {
     /// The bytes in an existing whole-body box, without polling.
     #[cfg(feature = "compress")]
     pub(crate) fn held_mut(&mut self) -> Option<&mut Bytes> {
-        self.0.as_mut()?.as_mut().whole_mut()
+        self.0.as_mut()?.as_mut().whole_mut(false)
     }
 
     /// The size in bytes of what its box holds, none for an empty body. A box of a value with no
@@ -112,6 +256,50 @@ impl Body {
         self.0.as_ref().map_or(0, |body| std::mem::size_of_val(&**body))
     }
 
+    /// Count frame polls on a nonempty fixture without changing which bytes it holds whole.
+    #[cfg(test)]
+    pub(crate) fn count_frame_polls(self) -> (Self, impl Fn() -> usize) {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering::Relaxed},
+            Arc,
+        };
+
+        struct Counted(Pin<Box<dyn Piece>>, Arc<AtomicUsize>);
+
+        impl http_body::Body for Counted {
+            type Data = Bytes;
+            type Error = BoxError;
+
+            fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+                let this = self.get_mut();
+                this.1.fetch_add(1, Relaxed);
+                this.0.as_mut().poll_frame(cx)
+            }
+
+            fn is_end_stream(&self) -> bool {
+                self.0.is_end_stream()
+            }
+
+            fn size_hint(&self) -> SizeHint {
+                self.0.size_hint()
+            }
+        }
+
+        impl Piece for Counted {
+            fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
+                self.get_mut().0.as_mut().whole_mut(include_received)
+            }
+
+            fn held(&self) -> Option<&Bytes> {
+                self.0.held()
+            }
+        }
+
+        let polls = Arc::new(AtomicUsize::new(0));
+        let body = Self(Some(Box::pin(Counted(self.0.expect("a boxed body fixture"), Arc::clone(&polls)))));
+        (body, move || polls.load(Relaxed))
+    }
+
     /// A body sent as `stream` gives each piece; an error ends it, and the connection with it.
     pub fn from_stream<S>(stream: S) -> Self
     where
@@ -119,7 +307,19 @@ impl Body {
         S::Ok: Into<Bytes>,
         S::Error: Into<BoxError>,
     {
-        Body(Some(Box::pin(Streamed { stream })))
+        Self::piece(Streamed { stream, _kind: () })
+    }
+
+    #[cfg(all(feature = "feed", feature = "compress"))]
+    pub(crate) fn from_encoded_stream<S>(stream: S, live_feed: bool) -> Self
+    where
+        S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static,
+    {
+        if live_feed {
+            Self::piece(Streamed { stream, _kind: LiveFeed })
+        } else {
+            Self::from_stream(stream)
+        }
     }
 
     /// The body's pieces as a stream (its trailers, if any, are skipped).
@@ -154,7 +354,7 @@ macro_rules! whole {
         impl From<$ty> for Body {
             fn from(bytes: $ty) -> Self {
                 let bytes = Bytes::from(bytes);
-                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole(bytes)))) }
+                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false>(bytes, ())))) }
             }
         }
     )*};
@@ -185,6 +385,12 @@ impl From<Cow<'static, [u8]>> for Body {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    // An empty Body has no inner fixture to wrap. The cost probe only polls boxed bodies.
+    pub(crate) static EMPTY_FRAME_POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl http_body::Body for Body {
     type Data = Bytes;
     type Error = BoxError;
@@ -192,7 +398,11 @@ impl http_body::Body for Body {
     #[inline]
     fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         match &mut self.get_mut().0 {
-            None => Poll::Ready(None),
+            None => {
+                #[cfg(test)]
+                EMPTY_FRAME_POLLS.set(EMPTY_FRAME_POLLS.get() + 1);
+                Poll::Ready(None)
+            }
             Some(body) => body.as_mut().poll_frame(cx),
         }
     }
@@ -210,13 +420,14 @@ impl http_body::Body for Body {
 
 pin_project_lite::pin_project! {
     /// A body of another type, its error boxed.
-    struct Boxing<B> {
+    struct Boxing<B, Kind> {
         #[pin]
         body: B,
+        _kind: Kind,
     }
 }
 
-impl<B> http_body::Body for Boxing<B>
+impl<B, Kind> http_body::Body for Boxing<B, Kind>
 where
     B: http_body::Body<Data = Bytes>,
     B::Error: Into<BoxError>,
@@ -238,22 +449,37 @@ where
     }
 }
 
-impl<B> Piece for Boxing<B>
+impl<B> Piece for Boxing<B, ()>
 where
     B: http_body::Body<Data = Bytes> + Send + 'static,
     B::Error: Into<BoxError>,
 {
 }
 
-pin_project_lite::pin_project! {
-    /// A body made of a stream's pieces.
-    struct Streamed<S> {
-        #[pin]
-        stream: S,
+#[cfg(feature = "feed")]
+struct LiveFeed;
+
+#[cfg(feature = "feed")]
+impl<B> Piece for Boxing<B, LiveFeed>
+where
+    B: http_body::Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<BoxError>,
+{
+    fn is_live_feed(&self) -> bool {
+        true
     }
 }
 
-impl<S> http_body::Body for Streamed<S>
+pin_project_lite::pin_project! {
+    /// A body made of a stream's pieces.
+    struct Streamed<S, Kind> {
+        #[pin]
+        stream: S,
+        _kind: Kind,
+    }
+}
+
+impl<S, Kind> http_body::Body for Streamed<S, Kind>
 where
     S: TryStream,
     S::Ok: Into<Bytes>,
@@ -270,12 +496,22 @@ where
     }
 }
 
-impl<S> Piece for Streamed<S>
+impl<S> Piece for Streamed<S, ()>
 where
     S: TryStream + Send + 'static,
     S::Ok: Into<Bytes>,
     S::Error: Into<BoxError>,
 {
+}
+
+#[cfg(all(feature = "feed", feature = "compress"))]
+impl<S> Piece for Streamed<S, LiveFeed>
+where
+    S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static,
+{
+    fn is_live_feed(&self) -> bool {
+        true
+    }
 }
 
 /// A [`Body`]'s pieces as a stream: [`Body::into_data_stream`].
@@ -311,7 +547,7 @@ impl Stream for BodyDataStream {
 pub(crate) async fn to_bytes(body: Body, max: usize) -> Result<Bytes, BoxError> {
     use futures_util::StreamExt;
     let Some(mut inner) = body.0 else { return Ok(Bytes::new()) };
-    if let Some(bytes) = inner.as_mut().whole_mut() {
+    if let Some(bytes) = inner.as_mut().whole_mut(false) {
         let bytes = std::mem::take(bytes);
         return if bytes.len() > max { Err("length limit exceeded".into()) } else { Ok(bytes) };
     }

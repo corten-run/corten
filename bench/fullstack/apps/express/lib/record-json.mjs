@@ -10,7 +10,7 @@ export function recordJson(read, requestOptions) {
     req.once("timeout", timedout);
     res.set("Cache-Control", "no-store");
     try {
-      const record = await read(req.params.id, { ...options, signal: controller.signal });
+      const record = await read(req.params.id, { ...options, signal: controller.signal, nativeJson: true });
       if (res.destroyed || res.headersSent || req.timedout) return;
       if (!record) return res.status(404).json({ error: "record not found" });
       res.json(record);

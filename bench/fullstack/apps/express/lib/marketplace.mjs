@@ -1,6 +1,7 @@
 // Numeric marketplace records and request-local CLDR presentation (Intl).
 import { readFileSync } from "node:fs";
 import { traceParent } from "./traceparent.mjs";
+import { readNativeRecord } from "./native-record.mjs";
 
 export const labels = JSON.parse(readFileSync(new URL("./marketplace-labels.json", import.meta.url), "utf8"));
 
@@ -132,12 +133,13 @@ const fixture = process.env.MARKETPLACE_SOURCE === "fixture"
     .map(([id, value]) => [id, parseMarketplaceRecord(value)]))
   : null;
 
-export async function fetchMarketplaceRecord(id, { signal, traceparent } = {}) {
+export async function fetchMarketplaceRecord(id, { signal, traceparent, nativeJson = false } = {}) {
   if (fixture) return fixture.get(id) ?? null;
   const parent = traceParent(traceparent);
-  const response = await fetch(`${base}/marketplace/records/${encodeURIComponent(id)}`, {
-    redirect: "manual", signal, headers: parent ? { traceparent: parent } : undefined,
-  });
+  const headers = parent ? { traceparent: parent } : undefined;
+  const url = `${base}/marketplace/records/${encodeURIComponent(id)}`;
+  if (nativeJson) return readNativeRecord(url, { signal, headers, parse: parseMarketplaceRecord });
+  const response = await fetch(url, { redirect: "manual", signal, headers });
   if (!response.ok) {
     await response.body?.cancel();
     if (response.status === 404) return null;

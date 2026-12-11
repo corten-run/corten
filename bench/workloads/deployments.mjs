@@ -46,14 +46,14 @@ const liveNative = freeze({
     refs: ["Gemfile", "Gemfile.lock", "application.rb", "assets.rb", "client.js", "config.ru", "store.rb", "wire.mjs",
       "views/index.html.erb", "views/application/_change.html.erb", "views/application/_counter.html.erb", "views/application/_row.html.erb", "views/application/_screen.html.erb"],
     middleware: "native /parity controls, ERB/Turbo keyed operations and Action Cable; not the fullstack marketplace app" },
-  phoenix: { framework: "Phoenix LiveView keyed streams native application", runtime: "Elixir 1.20.5 / OTP 29.1.3 release",
+  phoenix: { framework: "Phoenix LiveView keyed streams native application", runtime: "Elixir 1.20.5 / OTP 29.2 release",
     build: "MIX_ENV=prod mix compile; native_live esbuild; mix release", server: "Phoenix LiveView / native Channels and LiveSocket",
     workers: "one BEAM node; two normal schedulers and configured dirty schedulers; supervised bounded acknowledged reader state",
     command: ["/app/bin/native_live", "start"],
     environment: { ERL_FLAGS: "+S 2:2 +SDcpu 1 +SDio 1", LANG: "C.UTF-8", MIX_ENV: "prod", PHX_SERVER: "true", PORT: "8080" },
     refs: ["mix.exs", "mix.lock", "client.js", "config/config.exs", "config/runtime.exs", "lib/application.ex", "lib/endpoint.ex", "lib/screen.ex", "lib/store.ex", "lib/web.ex", "wire.mjs"],
     middleware: "native /parity controls, HEEx keyed streams and native LiveView lifecycle; not the fullstack marketplace app" },
-  laravel: { framework: "Laravel Livewire keyed Blade morphs / Reverb native application", runtime: "PHP 8.5.12 ZTS",
+  laravel: { framework: "Laravel Livewire keyed Blade morphs / Reverb native application", runtime: "PHP 8.6.0 ZTS",
     build: "composer install --no-dev; npm ci and native Livewire ESM bundle; Octane install", server: "FrankenPHP Octane / Livewire actions / Echo-Pusher Reverb WebSocket",
     workers: "two persistent Octane workers plus native Reverb process; file-cache locks and bounded acknowledged reader state",
     command: ["/bin/sh", "/app/start.sh"], environment: {},
@@ -62,7 +62,7 @@ const liveNative = freeze({
       "bootstrap/app.php", "bootstrap/providers.php", "config/app.php", "config/broadcasting.php", "config/cache.php", "config/logging.php", "config/session.php", "public/index.php", "routes/web.php",
       "resources/views/home.blade.php", "resources/views/livewire/native-screen.blade.php"],
     middleware: "native /parity controls, Livewire CSRF/locked snapshots, same-site writes and real Reverb delivery before Blade morph/DOM acknowledgement; not the fullstack marketplace app" },
-  corten: { framework: "Corten native keyed feed application", runtime: "Rust 1.100.0 native release",
+  corten: { framework: "Corten native keyed feed application", runtime: "Rust 1.100.1 native release",
     build: "cargo build --release --locked", server: "corten_feed::Feed / native subscribe and generated keyed views / browser EventSource",
     workers: "one native process; Tokio runtime; no broker", command: ["/app/server"], context: ".", dockerfile: "Dockerfile.parity",
     profile: "native-feed; must be explicitly selected for every app under the same work and bounds",
@@ -85,16 +85,16 @@ const liveNative = freeze({
     server: "Kestrel / TypedResults.ServerSentEvents / browser EventSource", workers: "one .NET process; bounded Channels per reader",
     command: ["dotnet", "LiveParity.dll"], environment: { ASPNETCORE_HTTP_PORTS: "8080" }, refs: ["LiveParity.csproj", "Program.cs", "wwwroot/client.js", "wwwroot/index.html"],
     middleware: "Program.cs: UseDefaultFiles, UseStaticFiles, /parity controls and TypedResults.ServerSentEvents; not Razor Pages" },
-  gin: { framework: "Gin native SSE application", runtime: "Go 1.27.4 native", build: "CGO_ENABLED=0 go build -mod=readonly -p 2 -trimpath -o /server .",
+  gin: { framework: "Gin native SSE application", runtime: "Go 1.27.5 native", build: "CGO_ENABLED=0 go build -mod=readonly -p 2 -trimpath -o /server .",
     server: "Gin SSEvent / bounded Go channel / browser EventSource", workers: "one Go process; native scheduler and bounded reader channels",
     command: ["./server"], environment: { GIN_MODE: "release" }, refs: ["go.mod", "go.sum", "main.go", "client.js", "index.html"],
     middleware: "main.go: native Gin /parity controls, SSE and static browser application; no templ marketplace rendering" },
-  topcoat: { framework: "Topcoat native keyed live components", runtime: "Rust 1.100.0 / Topcoat 0.12.1 native release",
+  topcoat: { framework: "Topcoat native keyed live components", runtime: "Rust 1.100.1 / Topcoat 0.12.1 native release",
     build: "cargo build --release --locked; topcoat asset bundle --release", server: "Topcoat live! / emit! / runtime WebSocket",
     workers: "one native process; Tokio runtime; bounded per-reader queues", command: ["/app/server"],
     environment: { HOST: "0.0.0.0", PORT: "8080" }, refs: ["Cargo.toml", "Cargo.lock", "src/main.rs", "src/store.rs", "static/bridge.js", "wire.mjs"],
     middleware: "native /parity controls, generated keyed components and runtime WebSocket; no fullstack marketplace renderer" },
-  leptos: { framework: "Leptos hydrated keyed For application", runtime: "Rust 1.100.0 native server / browser WASM",
+  leptos: { framework: "Leptos hydrated keyed For application", runtime: "Rust 1.100.1 native server / browser WASM",
     build: "cargo leptos build --release --cargo-locked; cargo-leptos 0.3.12", server: "Axum SSE / Tokio bounded mpsc / hydrated Leptos For",
     workers: "one native process; Tokio runtime; bounded per-reader queues", command: ["/app/server"],
     environment: { LEPTOS_OUTPUT_NAME: "live_parity", LEPTOS_SITE_ROOT: "site", LEPTOS_SITE_PKG_DIR: "pkg", LEPTOS_SITE_ADDR: "0.0.0.0:8080", LEPTOS_ENV: "PROD" },
@@ -151,13 +151,13 @@ const native = freeze({
   leptos: { framework: "Leptos SSR + WASM hydration", runtime: "Rust native server + browser WASM", build: "cargo leptos build --release --cargo-locked", server: "axum / Leptos", workers: "one process; Tokio runtime as source configures", command: ["/app/server"], refs: ["Cargo.toml", "src/main.rs"], middleware: "src/main.rs native layers; LEPTOS_ENV=PROD" },
   topcoat: { framework: "Topcoat", runtime: "Rust native release", build: "cargo build --release --locked; topcoat asset bundle --release", server: "Topcoat", workers: "one process; native shards as source configures", command: ["/app/server"], refs: ["Cargo.toml", "src/main.rs"], middleware: "src/main.rs native Topcoat configuration" },
   rails: { framework: "Rails + Hotwire", runtime: "CRuby 4.0.10", build: "bundle install; bootsnap precompile; assets:precompile", server: "Puma", workers: "one worker by checked-in default; three request threads (config/puma.rb); receipt must record WEB_CONCURRENCY and RAILS_MAX_THREADS", command: ["./bin/rails", "server"], refs: ["Gemfile", "config/puma.rb", "config/environments/production.rb", "config/cable.yml"], middleware: "Rails production middleware; Action Cable async adapter for live transport; jemalloc preload in Dockerfile" },
-  laravel: { framework: "Laravel + Blade / Livewire", runtime: "PHP 8.5.12 ZTS", build: "composer --no-dev; optimized autoload; route:cache; view:cache", server: "Octane on FrankenPHP", workers: "two explicitly configured persistent workers; not CPU auto", command: ["php", "artisan", "octane:frankenphp", "--host=0.0.0.0", "--port=8080", "--workers=2"], refs: ["composer.json", "bootstrap/app.php"], middleware: "Laravel bootstrap/app.php middleware; pcntl,intl,zip,opcache,uv installed; php.ini-production; no JIT claim" },
+  laravel: { framework: "Laravel + Blade / Livewire", runtime: "PHP 8.6.0 ZTS", build: "composer --no-dev; optimized autoload; route:cache; view:cache", server: "Octane on FrankenPHP", workers: "two explicitly configured persistent workers; not CPU auto", command: ["php", "artisan", "octane:frankenphp", "--host=0.0.0.0", "--port=8080", "--workers=2"], refs: ["composer.json", "bootstrap/app.php"], middleware: "Laravel bootstrap/app.php middleware; mbstring,pcntl,intl,zip,opcache,uv loaded; php.ini-production; no JIT claim" },
   nuxt: { framework: "Nuxt + Vue", runtime: "Node 26.13.1", build: "npm run build", server: "Nitro node output", workers: "one application process", command: ["node", ".output/server/index.mjs"], refs: ["package.json", "nuxt.config.ts"], middleware: "Nuxt/Nitro checked-in configuration" },
   astro: { framework: "Astro + client router", runtime: "Node 26.13.1", build: "npm run build; npm prune --omit=dev", server: "Astro Node adapter", workers: "one application process", command: ["node", "--import", "./dist/server/virtual_astro_middleware.mjs", "dist/server/entry.mjs"], refs: ["package.json", "astro.config.mjs"], middleware: "generated middleware preloaded before listening; astro.config.mjs" },
   sveltekit: { framework: "SvelteKit", runtime: "Node 26.13.1", build: "npm run build; npm prune --omit=dev", server: "adapter-node", workers: "one application process", command: ["node", "build"], refs: ["package.json", "vite.config.ts"], middleware: "SvelteKit native hooks; workload-specific Dockerfile.marketplace pins origin" },
   "react-router": { framework: "React Router + Express", runtime: "Node 26.13.1", build: "npm run build; npm prune --omit=dev", server: "Express + @react-router/express", workers: "one application process", command: ["node", "server.mjs"], refs: ["package.json", "server.mjs", "react-router.config.ts"], middleware: "compression, immutable assets, static files, React Router handler in server.mjs" },
   "tanstack-start": { framework: "TanStack Start + React", runtime: "Node 26.13.1", build: "npm run build", server: "Nitro node output", workers: "one application process", command: ["node", ".output/server/index.mjs"], refs: ["package.json", "vite.config.ts"], middleware: "TanStack Start / Nitro plugins in vite.config.ts" },
-  phoenix: { framework: "Phoenix + HEEx / LiveView", runtime: "Elixir 1.20.5 / OTP 29.1.3 release", build: "MIX_ENV=prod mix compile; assets.deploy; mix release", server: "Phoenix endpoint (configured adapter)", workers: "one BEAM node; native schedulers; no synthetic worker tuning", command: ["/app/bin/item_page", "start"], refs: ["mix.exs", "config/config.exs", "config/runtime.exs"], middleware: "Phoenix endpoint/router configuration; Channels + PubSub native live transport" },
+  phoenix: { framework: "Phoenix + HEEx / LiveView", runtime: "Elixir 1.20.5 / OTP 29.2 release", build: "MIX_ENV=prod mix compile; assets.deploy; mix release", server: "Phoenix endpoint (configured adapter)", workers: "one BEAM node; native schedulers; no synthetic worker tuning", command: ["/app/bin/item_page", "start"], refs: ["mix.exs", "config/config.exs", "config/runtime.exs"], middleware: "Phoenix endpoint/router configuration; Channels + PubSub native live transport" },
 });
 
 export const optionSources = freeze({
@@ -319,7 +319,6 @@ export function validateDeploymentBudget(group, budget) {
   assert.equal(typeof options.build, "boolean", "reservation build option must be explicit");
   assert.equal(options.checkOnly, false, "check-only apparatus is not a timed reservation");
   const argv = [options.round, "--group", group, ...["passes", "duration", "warmup", "rate", "startupTimeout"].flatMap((key) => [key === "startupTimeout" ? "--startup-timeout" : `--${key}`, String(options[key])]), ...(options.build ? ["--build"] : [])];
-  if (group === "json-api" && options.receipts !== null) { string(options.receipts, "reservation receipts"); argv.push("--receipts", options.receipts); }
   assert.deepEqual(options, native.parse(argv, Object.fromEntries(selectedApps(group).map((app) => [app, {}]))), "reservation must preserve exact native options and full selection");
   keys(budget.cpus, ["app", "api", "load"], "reservation CPU roles");
   const env = Object.fromEntries(Object.entries(budget.cpus).map(([role, value]) => {

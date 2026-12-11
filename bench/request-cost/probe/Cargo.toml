@@ -19,11 +19,15 @@ path = "src/main.rs"
 # commit's Corten has that method, so the probe still builds against one that does not.
 [features]
 own-http1 = []
+native-http1 = []
+strict-pipelining = []
 
 # Features: the template's (the defaults and compress) and json.
 [dependencies]
+futures-util = { version = "0.3", default-features = false }
 corten = { package = "corten-run", path = "../work/crates/corten", features = ["json", "compress"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "signal", "time"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 # The repository's release profile.
 [profile.release]

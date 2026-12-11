@@ -10,6 +10,17 @@ const api = (path) => execFileSync("gh", ["api", `repos/${repo}/${path}`], {
   encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
 });
 
+function stepLines(job, log, name, conclusions) {
+  const steps = job.steps.filter((step) => step.name === name);
+  assert(steps.length === 1 && conclusions.includes(steps[0].conclusion), `missing completed step: ${name}`);
+  return log.map((line) => {
+    const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d+Z (.*)$/.exec(line);
+    // The job API timestamps steps to whole seconds; log lines carry fractions.
+    return match && steps[0].started_at <= match[1] + "Z" && match[1] + "Z" <= steps[0].completed_at
+      ? match[2] : undefined;
+  });
+}
+
 export function record(number, read = api) {
   assert(/^[1-9]\d*$/.test(number), "usage: node scripts/request-cost-record.mjs PR_NUMBER");
   const json = (path) => JSON.parse(read(path));
@@ -29,21 +40,26 @@ export function record(number, read = api) {
     return { id: run.id, base: link.base.sha };
   }
   const run = current();
-  const mergeBase = json(`compare/${run.base}...${head.sha}?per_page=1`).merge_base_commit.sha;
-  assert(sha.test(mergeBase), "unknown measured merge base");
   const { jobs, total_count } = json(`actions/runs/${run.id}/attempts/1/jobs`);
-  assert(total_count === 1 && jobs.length === 1 && jobs[0].name === "request-cost"
-    && jobs[0].status === "completed" && Number.isSafeInteger(jobs[0].id), "missing exact-attempt job");
-  const job = jobs[0];
-  const steps = job.steps.filter((step) => step.name === "The table and the verdict");
-  assert(steps.length === 1 && ["success", "failure"].includes(steps[0].conclusion),
-    "the comparison step did not finish");
-  const lines = read(`actions/jobs/${job.id}/logs`).split(/\r?\n/).map((line) => {
-    const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d+Z (.*)$/.exec(line);
-    // The job API timestamps steps to whole seconds; log lines carry fractions.
-    return match && steps[0].started_at <= match[1] + "Z" && match[1] + "Z" <= steps[0].completed_at
-      ? match[2] : undefined;
-  });
+  const verdicts = jobs.filter((job) => job.name === "request-cost");
+  assert(total_count === jobs.length && verdicts.length === 1 && verdicts[0].status === "completed"
+    && Number.isSafeInteger(verdicts[0].id), "missing unique exact-attempt verdict job");
+  const job = verdicts[0];
+  const log = read(`actions/jobs/${job.id}/logs`).split(/\r?\n/);
+  // job.sh builds from HEAD^1 and HEAD^2 of the checked-out PR merge. The run's
+  // association identifies the PR but can still name its base before a later push.
+  const checkout = stepLines(job, log, "Run actions/checkout@v7", ["success"]);
+  const ref = `[command]/usr/bin/git checkout --progress --force refs/remotes/pull/${number}/merge`;
+  const tip = "[command]/usr/bin/git log -1 --format=%H";
+  const from = checkout.indexOf(ref), at = checkout.indexOf(tip);
+  assert(from >= 0 && checkout.lastIndexOf(ref) === from && at > from && checkout.lastIndexOf(tip) === at
+    && sha.test(checkout[at + 1]), "no unique checkout of this PR merge");
+  const merge = json(`git/commits/${checkout[at + 1]}`);
+  assert(merge.sha === checkout[at + 1] && merge.parents.length === 2 && sha.test(merge.parents[0].sha)
+    && merge.parents[1].sha === head.sha, "checkout is not a merge of this PR head");
+  const mergeBase = json(`compare/${merge.parents[0].sha}...${head.sha}?per_page=1`).merge_base_commit.sha;
+  assert(sha.test(mergeBase), "unknown measured merge base");
+  const lines = stepLines(job, log, "The table and the verdict", ["success", "failure"]);
   const heading = `## What a request costs: \`${head.sha.slice(0, 9)}\` against \`${mergeBase.slice(0, 9)}\``;
   const first = lines.indexOf(heading);
   const ends = lines.flatMap((line, i) => line?.startsWith(`Run ${run.id}, attempt 1, on `) ? [i] : []);

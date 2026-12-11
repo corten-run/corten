@@ -1,18 +1,23 @@
 // Tests for round.mjs: node --test bench/fullstack/round.test.mjs (npm run check runs it).
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
+import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { allApps as apps } from "./apps.mjs";
+import { hasPendingBuild, standaloneBrowserCommand, takeBuildCustody } from "./build-custody.mjs";
 import { admitCount, beginCount, checkCountCollection, countFinish, countIdentity, readCount } from "./count-admission.mjs";
-import { acknowledgments, countRow, measurePerfCounts, parsePerCpuCounts, parsePerfCounts, passEvents, perfCountArgs, perfProbeArgs, PROBE_SETS, probeVerdict, runBounded, selectedCpus, UnconfirmedPerf } from "./count-perf.mjs";
+import "./round-count-checks.mjs";
 import { maxPasses } from "./passes.mjs";
+import { importClosure } from "./round-build-checks.mjs";
 import { roundsIn } from "./trend.mjs";
-import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countRestartError, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot } from "./round.mjs";
+import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countProgressSnapshot, countRestartError, fenceResumeLog, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchGuard, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, roundOutputTarArgs, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { PENDING_DIRECT_BUILD, noPendingDirectBuild } from "./round.mjs";
 
 test("a new round starts at its first step, or at from", () => {
   assert.deepEqual(resumeAt(""), { ended: null, skip: null, app: null, next: "cold-start", boots: 0, built: [] });
@@ -95,22 +100,60 @@ test("the build step starts no build past its budget and names the apps it did n
   assert.deepEqual(built, ["corten", "gin"]);
 });
 
-test("a build stopped at its limit skips its app alone, asks for a clean slate and goes on", async () => {
-  const { log } = await runBuilds([], { gin: { stopped: "build.mjs r13 gin ran past 90 minutes" } });
-  assert.deepEqual(log.slice(2, 6), [
-    "progress build gin", "call gin 90",
-    "skip build: build.mjs r13 gin ran past 90 minutes (gin; the next app's build goes on)", "reset",
-  ]);
-  assert.deepEqual(log.slice(6), ["progress build nextjs", "call nextjs 90", "progress build django", "call django 90"]);
-});
-
-test("a build.mjs that exits with an error or is killed skips that app's results and goes on", async () => {
-  const { log } = await runBuilds([], { corten: { code: 2 }, nextjs: { code: null } });
+test("a build.mjs that exits with an ordinary error skips that app's results and goes on", async () => {
+  const { log } = await runBuilds([], { corten: { code: 2 } });
   assert.deepEqual(log.filter((l) => l.startsWith("skip") || l === "reset"), [
     "skip build: build.mjs exited with 2 for corten, so its results may be missing; the next app's build goes on", "reset",
-    "skip build: build.mjs was killed by a signal for nextjs, so its results may be missing; the next app's build goes on", "reset",
   ]);
   assert.equal(log.filter((l) => l.startsWith("call")).length, 4);
+});
+
+test("a build with unconfirmed container cleanup stops before reset and the next app", async () => {
+  const all = calls("r13", "1", ["corten", "gin"], ["u1", "u2"], ["django"]);
+  for (const [stopped, code, cause] of /** @type {const} */ ([
+    [null, 4, "build.mjs stopped on unresolved custody for corten"],
+    [null, null, "build.mjs was killed by a signal before container cleanup was confirmed for corten"],
+    ["build.mjs ran past 90 minutes", 0, "build.mjs ran past 90 minutes before container cleanup was confirmed for corten"],
+  ])) {
+    const log = [];
+    await assert.rejects(buildStep(all, [], {
+      minutes: () => 0,
+      call: async (_limit, args) => { log.push(`call ${args.at(-1)}`); return { stopped, code }; },
+      progress: (what) => log.push(what),
+      skip: (_step, why) => log.push(why),
+      reset: () => assert.fail("unknown build cleanup is not a clean slate"),
+    }), { message: cause });
+    assert.deepEqual(log, ["build corten", "call corten",
+      `${cause}, so the round stops here and nothing more runs on this host`]);
+  }
+});
+
+test("an unattended build deadline remains a custody halt even if the worker exits zero", async () => {
+  const all = calls("r13", "1", ["corten", "gin"], ["u1", "u2"]);
+  const child = fakeChild(), log = [];
+  await assert.rejects(buildStep(all, [], {
+    minutes: () => 0,
+    call: async (_limit, args) => {
+      log.push(`call ${args.at(-1)}`);
+      return superviseCall(/** @type {any} */ (child), {
+        label: "build.mjs", limitMs: 0, idleMs: Infinity, tickMs: 10, graceMs: 500, releaseMs: 20,
+        write: () => {},
+        signalGroup: (_pid, signal) => {
+          log.push(signal);
+          setImmediate(() => {
+            child.exitCode = 0;
+            child.emit("exit", 0, null);
+            child.emit("close", 0, null);
+          });
+        },
+      });
+    },
+    progress: (what) => log.push(what),
+    skip: (_step, why) => log.push(why),
+    reset: () => assert.fail("a stopped Docker client is not a clean slate"),
+  }), /before container cleanup was confirmed for corten/);
+  assert.deepEqual(log.slice(0, 3), ["build corten", "call corten", "SIGTERM"]);
+  assert.equal(log.length, 4);
 });
 
 /**
@@ -204,7 +247,7 @@ test("a call left running after its stop, in any step, ends the round: no clean 
   assert.ok(exited.log.includes("reset") && exited.log.includes("call count.mjs") && exited.log.includes("progress finished"));
 });
 
-test("a build left running after its stop ends the round; one stopped and seen to exit skips its app alone", async () => {
+test("a build left running after its stop ends the round and records why", async () => {
   const { log, run } = (() => {
     const all = calls("r13", "10", ["corten", "gin"], ["u1", "u2"], ["django"]);
     /** @type {string[]} */
@@ -302,30 +345,41 @@ test("a round that starts again in its count step goes on only where that step s
   }
 });
 
-test("a relaunch on a droplet reads the round's progress file there as run-all.mjs would at a start, before anything clears it", () => {
+test("a relaunch checks every progress journal on the droplet before anything clears it", () => {
   const boot = "0f1e2d3c-4b5a-4968-8776-655443322110", other = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-  const answer = (/** @type {string | null} */ text, id = boot) => `${id}\n${text === null ? "absent" : `present ${Buffer.from(text).toString("base64")}`}\n`;
+  const envelope = (/** @type {string[]} */ rows, id = boot) => [id, "progress-v1", ...rows, "end progress", ""].join("\n");
+  const answer = (/** @type {string | null} */ text, id = boot) => envelope(text === null ? [] : [`results-r1.progress ${Buffer.from(text).toString("base64")}`], id);
   const unfinished = `t boot\nt start fixture\nt end fixture\nt start count ${boot}\n`;
   // A count step that started in this boot and did not end, whether or not the round recorded its
   // failure after a count halt, a cut last line, or no boot ID to compare: refused.
   assert.match(relaunchError(answer(unfinished)) ?? "", /stopped in its count step and it started again in the boot its count step started in/);
   assert.match(relaunchError(answer(`${unfinished}t failed\n`)) ?? "", /it started again in the boot its count step started in/);
   assert.match(relaunchError(answer("t boot\nt start fixture\nt end fixture\nt start co")) ?? "", /ends in a line cut short/);
-  assert.match(relaunchError(answer(unfinished, "")) ?? "", /this boot's ID cannot be read/);
+  assert.match(relaunchError(answer(unfinished, "")) ?? "", /boot ID and progress journals could not be read/);
   assert.match(relaunchError(answer(unfinished).replaceAll("\n", "\r\n")) ?? "", /it started again in the boot/);
   // The controls: a count step that started in another boot or ended, an empty file and none.
   assert.equal(relaunchError(answer(unfinished, other)), null);
   assert.equal(relaunchError(answer(`${unfinished}t end count\nt start conform\n`)), null);
+  const unfinishedBuild = `t boot\nt start build ${boot}\nt build corten\n`;
+  for (const tail of ["", "t failed\n"]) {
+    assert.match(relaunchError(answer(unfinishedBuild + tail)) ?? "", /stopped in its build step.*Docker build containers may still run/);
+  }
+  assert.match(relaunchError(answer(unfinishedBuild, "")) ?? "", /boot ID and progress journals could not be read/);
+  assert.match(relaunchError(answer("t boot\nt start build\nt build corten\n")) ?? "", /build step's start recorded no boot ID/);
+  assert.match(relaunchError(answer(unfinishedBuild + "t end build")) ?? "", /line cut short/);
+  assert.equal(relaunchError(answer(unfinishedBuild, other)), null);
+  assert.equal(relaunchError(answer(unfinishedBuild + "t end build\nt start summary\n")), null);
   assert.equal(relaunchError(answer("")), null);
   assert.equal(relaunchError(answer(null)), null);
   // An answer that is not relaunchCustody's leaves the file's content unknown: refused.
-  const good = Buffer.from(unfinished).toString("base64");
-  for (const bad of ["", boot, `${boot}\n`, `${boot}\nsomething\n`, `${boot}\npresent !!!\n`, `${boot}\npresent ${good}x\n`, `${boot}\npresent ${good}\nmore\n`]) {
+  const good = Buffer.from(unfinished).toString("base64"), row = `results-r1.progress ${good}`;
+  assert.match(relaunchError(envelope(["results-r1.progress ", `results-r2.progress ${good}`])) ?? "", /results-r2\.progress:/);
+  for (const bad of ["", boot, `${boot}\n`, envelope(["something"]), envelope(["results-r1.progress !!!"]), envelope([`${row}x`]), envelope([row, row]), envelope([row, "results-r0.progress "]), envelope([row]).replace("end progress\n", ""), envelope(["results-r1.progress /w=="])]) {
     assert.match(relaunchError(bad) ?? "", /could not be read/, JSON.stringify(bad));
   }
 });
 
-// systemctl as relaunchCustody, startUnit and droplet.mjs call it, answering from FAKE_* variables
+// systemctl as relaunchCustody, startUnit and the former launcher call it, answering from FAKE_* variables
 // (a known, disabled, inactive unit with no control group of its own, whose start succeeds and
 // which is then active, unless they say otherwise; FAKE_RELOAD_HOOK, when set, runs at
 // daemon-reload; with FAKE_STARTED, a start makes that file, and while it exists the unit reads
@@ -356,15 +410,21 @@ const fakeSystemctl = [
   "      exit 0",
   "    fi",
   '    case "$3" in',
-  '      LoadState) [ -z "$FAKE_LOAD_FAIL" ] || exit 1; echo "${FAKE_LOAD-loaded}" ;;',
+  '      LoadState) [ -z "$FAKE_LOAD_FAIL" ] || exit 1; if [ -n "$FAKE_RETIREMENT" ]; then if [ -e "$FAKE_REMOTE/systemd/$5" ] || [ -L "$FAKE_REMOTE/systemd/$5" ]; then echo loaded; else echo not-found; fi; else echo "${FAKE_LOAD-loaded}"; fi ;;',
+  '      FragmentPath) if [ -e "$FAKE_REMOTE/systemd/$5" ] || [ -L "$FAKE_REMOTE/systemd/$5" ]; then echo "$FAKE_REMOTE/systemd/$5"; fi ;;',
+  '      DropInPaths) printf "%s\\n" "$FAKE_DROP_INS" ;;',
+  '      NeedDaemonReload) echo "${FAKE_NEEDS_RELOAD-no}" ;;',
   '      ActiveState) [ -z "$FAKE_STATE_FAIL" ] || exit 1; flip; state ;;',
   '      ControlGroup) [ -z "$FAKE_CG_FAIL" ] || exit 1; echo "${FAKE_CG-}" ;;',
   "    esac ;;",
   '  disable) exit "${FAKE_DISABLE_RC:-0}" ;;',
+  '  enable) if [ -n "$FAKE_LOG_AT_ENABLE" ]; then cp "$FAKE_REMOTE/bench/bench/fullstack/results-r1.log" "$FAKE_LOG_AT_ENABLE"; fi ;;',
   '  stop) exit "${FAKE_STOP_RC:-0}" ;;',
   '  start) [ -z "$FAKE_STARTED" ] || : > "$FAKE_STARTED"; [ -z "$FAKE_START_DONE" ] || echo "all done" >> "$FAKE_START_DONE"; exit "${FAKE_START_RC:-0}" ;;',
   '  is-active) exit "${FAKE_ACTIVE_RC:-0}" ;;',
   '  list-jobs) [ -z "$FAKE_JOBS_FAIL" ] || exit 1; if [ -n "$FAKE_JOBS" ] && [ -e "$FAKE_JOBS" ]; then cat "$FAKE_JOBS"; fi ;;',
+  '  list-units) [ -z "$FAKE_PEERS_FAIL" ] || exit 1; printf "%s\\n" "$FAKE_PEERS" ;;',
+  '  list-unit-files) [ -z "$FAKE_INSTALLED_FAIL" ] || exit 1; printf "%s\\n" "$FAKE_INSTALLED" ;;',
   '  daemon-reload) [ -z "$FAKE_RELOAD_HOOK" ] || sh "$FAKE_RELOAD_HOOK" ;;',
   '  is-enabled) echo "${FAKE_ENABLED-disabled}"; [ "${FAKE_ENABLED-disabled}" = enabled ] ;;',
   "esac",
@@ -415,7 +475,7 @@ test("a relaunch reads the round's progress file only once systemd confirms its 
       return { ...r, calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] };
     };
     // A unit not confirmed stopped is refused (exit 4: the launch leaves the droplet); only a boot
-    // ID or progress file that cannot be read fails (exit 1).
+    // A boot ID or progress journal that cannot be read refuses too.
     const refused = (/** @type {Record<string, string>} */ fake, /** @type {RegExp} */ why, /** @type {string} */ label, body = script, status = 4) => {
       const r = run(fake, body);
       assert.equal(r.status, status, `${label}: ${r.stdout}${r.stderr}`);
@@ -485,9 +545,18 @@ test("a relaunch reads the round's progress file only once systemd confirms its 
     writeFileSync(join(cgroups, "cgroup.controllers"), "cpu io memory pids\n");
     // Confirmed: disabled, stopped, inactive, and its group empty to the bottom, or absent.
     const stopped = ok({}, "group empty");
-    assert.deepEqual(stopped.calls.slice(0, 4), ["show -p LoadState --value corten-bench-r1.service", "disable --quiet corten-bench-r1.service", "stop corten-bench-r1.service", "is-enabled corten-bench-r1.service"]);
-    assert.equal(stopped.stdout, `${bootId}\nabsent\n`);
+    assert.deepEqual(stopped.calls.slice(0, 6), ["list-unit-files --type=service --no-legend --no-pager", "list-units --all --plain --no-legend --no-pager corten-bench-*.service", "show -p LoadState --value corten-bench-r1.service", "disable --quiet corten-bench-r1.service", "stop corten-bench-r1.service", "is-enabled corten-bench-r1.service"]);
+    assert.equal(stopped.stdout, `${bootId}\nprogress-v1\nend progress\n`);
     assert.equal(relaunchError(stopped.stdout), null);
+    // The requested r1 has no progress, but an interrupted count from r2 still owns this boot.
+    const other = join(root, "results-r2.progress");
+    writeFileSync(other, `t boot\nt start count ${bootId}\n`);
+    assert.match(relaunchError(ok({}, "r2 interrupted in this boot").stdout) ?? "", /results-r2\.progress:.*started again in the boot/);
+    writeFileSync(other, `t boot\nt start count ${bootId}\nt end count\n`);
+    assert.equal(relaunchError(ok({}, "r2 count ended").stdout), null);
+    writeFileSync(other, "t boot\nt start count aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\n");
+    assert.equal(relaunchError(ok({}, "r2 count began in an older boot").stdout), null);
+    rmSync(other);
     ok({ FAKE_CG: "/system.slice/corten-bench-r1.service" }, "named group empty");
     // The clear's second check only reads: it disables and stops nothing, so a unit that started
     // again since the first check (active, enabled, or with processes) fails it, and one that did
@@ -509,6 +578,28 @@ test("a relaunch reads the round's progress file only once systemd confirms its 
     const same = ok({}, "observe unchanged", observed);
     stopsNothing(same, "observe unchanged");
     assert.equal(same.stdout, stopped.stdout);
+    const installedPeer = join(units, "corten-bench-r2.service");
+    // An installed peer may be an older unit that does not take the gate, even if inactive
+    // at this instant and its prior journal is complete. Do not try to stop or remove it.
+    writeFileSync(installedPeer, "ExecStart=/bin/bash /bench/round-r2.sh\n");
+    stopsNothing(refused({}, /different benchmark unit is installed/, "legacy peer before any stop"), "legacy peer before any stop");
+    stopsNothing(refused({}, /different benchmark unit is installed/, "legacy peer", observed), "legacy peer");
+    assert.ok(existsSync(installedPeer));
+    rmSync(installedPeer);
+    stopsNothing(refused({ FAKE_PEERS: "corten-bench-r2.service loaded active running Peer" }, /different benchmark unit is loaded/, "loaded peer", observed), "loaded peer");
+    stopsNothing(refused({ FAKE_INSTALLED: "corten-bench-r2.service enabled enabled" }, /different benchmark unit is installed/, "unloaded installed peer"), "unloaded installed peer");
+    stopsNothing(refused({ FAKE_INSTALLED_FAIL: "1" }, /other installed benchmark units could not be checked/, "installed inventory failed", observed), "installed inventory failed");
+    ok({ FAKE_INSTALLED: "cron.service enabled enabled\ncorten-bench-r1.service enabled enabled" }, "other installed services are not standalone peers", observed);
+    stopsNothing(refused({ FAKE_PEERS_FAIL: "1" }, /other loaded benchmark units could not be checked/, "peer inventory failed", observed), "peer inventory failed");
+    ok({ FAKE_PEERS: "corten-bench-r1.service loaded inactive dead Round" }, "the target is the only loaded unit", observed);
+    // A peer journal added after the first observation must fence the actual clear.
+    const lock = join(root, "launch.lock"), sentinel = join(root, "keep");
+    symlinkSync("ours", lock);
+    writeFileSync(sentinel, "still here");
+    writeFileSync(other, `t boot\nt start count ${bootId}\n`);
+    stopsNothing(refused({}, /progress journal inventory changed/, "peer started since first check", clearAfterCustody({ lock, token: "ours", custody: observed, expected: stopped.stdout, clear: `rm ${quote(sentinel)}` })), "changed inventory");
+    assert.equal(readFileSync(sentinel, "utf8"), "still here");
+    rmSync(other);
     // Two snapshots, one query each, and no separate state or job-queue read.
     assert.equal(same.calls.filter((c) => c === "show -p ActiveState -p SubState -p Job -p InvocationID -p StateChangeTimestampMonotonic corten-bench-r1.service").length, 2, same.calls.join("; "));
     assert.ok(!same.calls.some((c) => c.startsWith("list-jobs") || c === "show -p ActiveState --value corten-bench-r1.service"), same.calls.join("; "));
@@ -523,22 +614,151 @@ test("a relaunch reads the round's progress file only once systemd confirms its 
     assert.match(relaunchError(ok({ FAKE_STATE: "failed" }, "failed").stdout) ?? "", /it started again in the boot its count step started in/);
     writeFileSync(progress, "t boot\nt start co");
     assert.match(relaunchError(ok({}, "cut").stdout) ?? "", /ends in a line cut short/);
+    writeFileSync(other, Buffer.alloc(32_768, 0x0a));
+    refused({}, /the progress file inventory could not be read/, "progress inventory exceeds the shell argument budget");
+    rmSync(other);
     // A progress file that cannot be read prints nothing.
     rmSync(progress);
     mkdirSync(progress);
-    refused({}, /the progress file could not be read/, "progress unreadable", script, 1);
+    refused({}, /the progress file inventory could not be read/, "progress unreadable");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
+test("an installed round cannot start after the last journal scan and before the checkout clear", { skip: process.platform !== "linux" && "needs Linux flock" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "round-clear-gate-"));
+  try {
+    const state = join(root, "state"), checkout = join(root, "checkout");
+    mkdirSync(state);
+    mkdirSync(checkout);
+    const lock = launchLock(state), script = join(checkout, "peer.sh");
+    const peer = join(checkout, "results-r2.progress"), started = join(root, "started");
+    const attempted = join(root, "attempted");
+    const ready = join(root, "ready"), notify = join(state, "notify");
+    symlinkSync("ours", lock);
+    copyFileSync(join(import.meta.dirname, "count-progress.mjs"), join(state, "count-progress.mjs"));
+    writeFileSync(join(state, "start-round.sh"), launchGuard({ token: "ours", gate: state, progressDir: checkout, notify }));
+    writeFileSync(notify, `#!/bin/sh\n[ "$1" = --ready ] && touch ${quote(ready)}\n`, { mode: 0o755 });
+    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    writeFileSync(script, `[ -f ${quote(ready)} ] || exit 99; printf 't start count %s\\n' ${quote(boot)} > ${quote(peer)}; touch ${quote(started)}\n`);
+    const start = unit({ description: "peer round", script, log: join(root, "log"), atBoot: true, hours: 1, checkoutGate: state })
+      .split("\n").find((line) => line.startsWith("ExecStart="))?.slice("ExecStart=".length);
+    assert.ok(start);
+    const custody = (/** @type {boolean} */ tryPeer) => [
+      `snapshot=$(bash -c ${quote(countProgressSnapshot(checkout))}) || exit 1`,
+      ...(tryPeer ? [`(${start}); printf '%s\\n' "$?" > ${quote(attempted)}`] : []),
+      'printf "%s\\n" "$snapshot"',
+    ].join("\n");
+    const sh = (/** @type {string} */ command) => spawnSync("bash", ["-c", command], { encoding: "utf8", timeout: 5000 });
+    // The saved snapshot must not be duplicated into the shell command when it is large.
+    writeFileSync(join(checkout, "results-r3.progress"), "t end count\n".repeat(1_700));
+    const first = sh(custody(false));
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(relaunchError(first.stdout), null);
+    assert.ok(first.stdout.length > 27_000);
+    const clear = (/** @type {string} */ clear, tryPeer = false) => sh(clearAfterCustody({ lock, token: "ours", custody: custody(tryPeer), expected: first.stdout, clear }));
+    // Reverse ordering: a round that already owns the gate prevents even the final scan.
+    const blocked = sh(`exec 8<${quote(state)}; flock -nx 8 || exit 99; bash -c ${quote(clearAfterCustody({ lock, token: "ours", custody: custody(true), expected: first.stdout, clear: "exit 99" }))}`);
+    assert.equal(blocked.status, 4, blocked.stderr);
+    assert.match(blocked.stderr, /the shared benchmark checkout is in use/);
+    assert.ok(!existsSync(attempted));
+
+    const legacy = join(state, "launch-r4.lock");
+    symlinkSync("old-controller", legacy);
+    assert.match(sh(start).stderr, /legacy launch reservation/);
+    assert.ok(!existsSync(ready) && !existsSync(started));
+    assert.match(clear("exit 99").stderr, /legacy launch reservation/);
+    assert.ok(existsSync(checkout));
+    assert.equal(readlinkSync(legacy), "old-controller");
+    rmSync(legacy);
+
+    // The same installed unit can run when the gate is free. A contention result must not be a
+    // missing executable or an ordinary failure of the peer script.
+    assert.equal(sh(start).status, 0);
+    assert.ok(existsSync(started));
+    rmSync(started);
+    rmSync(ready);
+    const stopped = sh(start);
+    assert.equal(stopped.status, 4, stopped.stderr);
+    assert.match(stopped.stderr, /results-r2\.progress:.*started again in the boot/);
+    assert.ok(!existsSync(ready) && !existsSync(started), "a resumed checkout must not bypass the installed journal check");
+    assert.equal(readFileSync(peer, "utf8"), `t start count ${boot}\n`);
+    const unfinishedBuild = `t start build ${boot}\nt build corten\n`;
+    writeFileSync(peer, unfinishedBuild);
+    const build = sh(start);
+    assert.equal(build.status, 4, build.stderr);
+    assert.match(build.stderr, /results-r2\.progress:.*Docker build containers may still run/);
+    assert.ok(!existsSync(ready) && !existsSync(started));
+    assert.equal(readFileSync(peer, "utf8"), unfinishedBuild);
+    rmSync(peer);
+    rmSync(lock);
+    symlinkSync("another-controller", lock);
+    assert.match(sh(start).stderr, /another launch owns the checkout/);
+    assert.ok(!existsSync(ready) && !existsSync(started));
+    rmSync(lock);
+    // Boot resumes get the same check without a live launcher. An earlier boot's count
+    // cannot still be running, so a complete record naming that boot is allowed.
+    const earlier = boot === "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" ? "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee" : "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    writeFileSync(peer, `t start count ${earlier}\n`);
+    assert.equal(sh(start).status, 0);
+    assert.ok(existsSync(ready) && existsSync(started));
+    rmSync(peer);
+    rmSync(started);
+    rmSync(ready);
+    symlinkSync("ours", lock);
+    const result = clear(`rm -rf -- ${quote(checkout)}`, true);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(!existsSync(checkout));
+    assert.ok(!existsSync(started), "the peer started and its newly written journal was lost at clear");
+    assert.equal(readFileSync(attempted, "utf8"), "4\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("journal inventory distinguishes a genuinely missing directory from a hidden descendant", { skip: process.platform !== "linux" && "needs Linux's /proc and permissions" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "round-hidden-journal-"));
+  const restricted = join(root, "restricted");
+  try {
+    chmodSync(root, 0o755);
+    mkdirSync(restricted);
+    const actual = join(restricted, "bench", "fullstack");
+    mkdirSync(actual, { recursive: true });
+    writeFileSync(join(actual, "results-r2.progress"), "t start count\n");
+    const asReader = process.getuid?.() === 0 ? { uid: 65534, gid: 65534 } : {};
+    const snapshot = (/** @type {string} */ dir) => spawnSync("bash", ["-c", countProgressSnapshot(dir)], { ...asReader, encoding: "utf8", timeout: 5000 });
+    assert.match(snapshot(actual).stdout, /results-r2\.progress /);
+    const missing = snapshot(join(root, "missing", "fullstack"));
+    assert.equal(missing.status, 0, missing.stderr);
+    assert.match(missing.stdout, /progress-v1\nend progress\n$/);
+    chmodSync(restricted, 0o644);
+    const hidden = snapshot(actual);
+    assert.equal(hidden.status, 1, "an unsearchable path is not proof of an empty inventory");
+    assert.equal(hidden.stdout, "");
+  } finally {
+    if (existsSync(restricted)) chmodSync(restricted, 0o755);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the final clear of a large admitted journal inventory fits a Windows SSH argument", () => {
+  const boot = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const progress = Buffer.from("t end count\n".repeat(1_700)).toString("base64");
+  const expected = `${boot}\nprogress-v1\nresults-r1.progress ${progress}\nend progress\n`;
+  assert.equal(relaunchError(expected), null);
+  assert.ok(expected.length > 27_000);
+  const clear = clearAfterCustody({ lock: launchLock(), token: "ours", custody: "cat /tmp/snapshot", expected, clear: ":" });
+  assert.ok(clear.length < 8_192, `the final clear script embeds ${clear.length} characters`);
+});
+
 test("a launch's lock is taken by one launch at a time, and the clear runs only under it, after a custody check that reads as the first did", { skip: process.platform === "win32" && "needs ln -s and readlink" }, () => {
   const root = mkdtempSync(join(tmpdir(), "launch-lock-"));
   try {
-    const lock = join(root, "var", "launch-r1.lock");
+    const lock = join(root, "var", "launch.lock");
     const sh = (/** @type {string} */ script) => spawnSync("bash", ["-c", script], { encoding: "utf8" });
     const target = () => { try { return readlinkSync(lock); } catch { return null; } };
-    assert.equal(launchLock("r1"), "/var/lib/corten-bench/launch-r1.lock");
+    assert.equal(launchLock(), "/var/lib/corten-bench/launch.lock");
     // The first launch takes it, and takes it again (a step tried again); a second refuses, with
     // how to clear one a stopped launch left, and leaves it.
     assert.equal(sh(takeLaunch(lock, "launch-a")).status, 0);
@@ -546,7 +766,7 @@ test("a launch's lock is taken by one launch at a time, and the clear runs only 
     assert.equal(sh(takeLaunch(lock, "launch-a")).status, 0);
     const second = sh(takeLaunch(lock, "launch-b"));
     assert.equal(second.status, 3);
-    assert.match(second.stderr, /is held \(launch-a\): another droplet\.mjs is launching this round here/);
+    assert.match(second.stderr, /is held \(launch-a\): another launcher is active on this host/);
     assert.ok(second.stderr.includes(`rm ${lock}`), second.stderr);
     assert.equal(target(), "launch-a");
     assert.equal(sh(ownsLaunch(lock, "launch-a")).status, 0);
@@ -621,14 +841,42 @@ test("startUnit says its start settled only when systemctl start succeeded, and 
     const bin = join(root, "bin");
     mkdirSync(bin);
     writeFileSync(join(bin, "systemctl"), fakeSystemctl, { mode: 0o755 });
-    const lock = join(root, "launch-r1.lock");
+    const lock = join(root, "launch.lock");
     symlinkSync("launch-a", lock);
     const log = join(root, "systemctl.log");
-    const run = (/** @type {Record<string, string>} */ fake, token = "launch-a") => {
+    const run = (/** @type {Record<string, string>} */ fake, token = "launch-a", /** @type {string | undefined} */ resumeLog = undefined) => {
       rmSync(log, { force: true });
-      const r = spawnSync("bash", ["-c", startUnit(lock, token, "corten-bench-r1")], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_SYSTEMCTL_LOG: log, ...fake } });
+      const script = [
+        ...(resumeLog ? [fenceResumeLog(lock, token, resumeLog), "systemctl enable --quiet corten-bench-r1"] : []),
+        startUnit(lock, token, "corten-bench-r1"),
+      ].join("\n");
+      const r = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_SYSTEMCTL_LOG: log, ...fake } });
       return { ...r, settled: startSettled(r.stdout), calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] };
     };
+    const resume = join(root, "old log with spaces");
+    writeFileSync(resume, "all done\n");
+    const unowned = run({}, "different-launch", resume);
+    assert.equal(unowned.status, 4);
+    assert.deepEqual(unowned.calls, []);
+    assert.equal(readFileSync(resume, "utf8"), "all done\n");
+    const unwritable = run({}, "launch-a", root);
+    assert.equal(unwritable.status, 4);
+    assert.equal(unwritable.settled, false);
+    assert.deepEqual(unwritable.calls, []);
+    writeFileSync(join(bin, "sync"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const unsynced = run({}, "launch-a", resume);
+    assert.equal(unsynced.status, 4);
+    assert.equal(unsynced.settled, false);
+    assert.deepEqual(unsynced.calls, []);
+    assert.equal(readFileSync(resume, "utf8"), "all done\n\n--- corten-bench standalone resume ---\n");
+    writeFileSync(join(bin, "sync"), '#!/bin/sh\nrm -- "$FAKE_LAUNCH_LOCK" && ln -s replacement "$FAKE_LAUNCH_LOCK"\n');
+    const replaced = run({ FAKE_LAUNCH_LOCK: lock }, "launch-a", resume);
+    assert.equal(replaced.status, 4);
+    assert.equal(replaced.settled, false);
+    assert.deepEqual(replaced.calls, []);
+    assert.equal(readlinkSync(lock), "replacement");
+    rmSync(lock);
+    symlinkSync("launch-a", lock);
     // A start that succeeded has settled; the manager is asked only whether the unit is active.
     const ok = run({});
     assert.equal(ok.status, 0, ok.stderr);
@@ -669,661 +917,66 @@ test("startUnit says its start settled only when systemctl start succeeded, and 
   }
 });
 
-test("droplet.mjs uploads none of a round's progress files or logs from the working tree", () => {
-  for (const member of ["./bench/fullstack/results-r1.progress", "bench/fullstack/results-m3.log", "./bench/live/results-l2.log", "./bench/live/results-l2.progress\r"]) assert.ok(hostOnlyFile(member), member);
-  for (const member of ["./bench/fullstack/round.mjs", "./bench/fullstack/results-r1.progress.bak", "./bench/browser/results-r1.log", "./bench/fullstack/results/r1/run.log", "./x/bench/fullstack/results-r1.progress"]) assert.ok(!hostOnlyFile(member), member);
-});
-
-test("droplet.mjs on a reused droplet holds the round's launch from its custody check through its unit's start, clears what that round left only under it, and uploads no progress file", { skip: process.platform === "win32" && "stands in for ssh with a shell script" }, async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "relaunch-droplet-"));
-  try {
-    // droplet.mjs and what it imports, in a tree of their own with a fixture, so the launch
-    // uploads (with the real tar) only that tree. The tree is dirty: it has a progress file saying
-    // the round finished and a log saying it is all done, as a local round would leave.
-    const tree = join(root, "tree");
-    const fullstack = join(tree, "bench", "fullstack");
-    mkdirSync(join(fullstack, "fixtures"), { recursive: true });
-    mkdirSync(join(tree, "bench", "live"));
-    for (const file of ["droplet.mjs", "apps.mjs", "conformance.mjs", "inventory.mjs", "pack.mjs", "passes.mjs", "round.mjs", "count-perf.mjs", "count-admission.mjs"]) copyFileSync(join(import.meta.dirname, file), join(fullstack, file));
-    writeFileSync(join(fullstack, "trend.mjs"), `import { writeFileSync } from "node:fs";
-if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROGRESS_AFTER_PUBLISH, "t finished " + "0".repeat(32) + "\\n");`);
-    copyFileSync(join(import.meta.dirname, "..", "live", "apps.mjs"), join(tree, "bench", "live", "apps.mjs"));
-    writeFileSync(join(fullstack, "fixtures", "items.json"), JSON.stringify({ item_1: { id: "item_1" } }));
-    writeFileSync(join(fullstack, "results-r1.progress"), "t boot\nt finished\n");
-    writeFileSync(join(fullstack, "results-r1.log"), "all done\n");
-    // The droplet is a directory: ssh runs each script there with its paths moved into it (but
-    // provisioning, which it only records), scp copies into it, and systemctl, docker, npm and
-    // npx are stand-ins; doctl fails (a reused droplet needs none). FAKE_HOOK, when it exists,
-    // runs just before the clear, as another launch or operator would act between the two.
-    const remote = join(root, "remote");
-    const bin = join(root, "bin");
-    mkdirSync(bin);
-    writeFileSync(join(bin, "ssh"), [
-      "#!/bin/sh",
-      "for last; do :; done",
-      'printf "ssh %s\\n=====\\n" "$last" >> "$FAKE_LOG"',
-      'case "$last" in *cloud-init*) exit 0 ;; esac',
-      // The clear's step, by words of it its quoting leaves whole.
-      'case "$last" in *"so nothing is cleared"*) if [ -f "$FAKE_HOOK" ]; then sh "$FAKE_HOOK"; fi ;; esac',
-      // /bench only where a path starts (not the second of /bench/bench). FAKE_FLOCK_WAIT, when
-      // set, is how many seconds a step waits for its turn at the droplet's flock.
-      'wait="s#^##"; [ -z "$FAKE_FLOCK_WAIT" ] || wait="s#-w [0-9][0-9]* /tmp/droplet.lock#-w $FAKE_FLOCK_WAIT /tmp/droplet.lock#"',
-      'script=$(printf "%s" "$last" | sed -E -e "$wait" -e "s#(^|[^A-Za-z0-9_./-])/bench#\\1$FAKE_REMOTE/bench#g" -e "s#/var/lib/corten-bench#$FAKE_REMOTE/lock#g" -e "s#/sys/fs/cgroup#$FAKE_REMOTE/cgroup#g" -e "s#/etc/systemd/system#$FAKE_REMOTE/systemd#g" -e "s#/tmp/droplet.lock#$FAKE_REMOTE/droplet.lock#g" -e "s#/tmp/results.tgz#$FAKE_REMOTE/results.tgz#g")',
-      // FAKE_DROP_START: the unit's start runs there, and then the connection drops before its
-      // output comes back, as ssh reports a connection lost.
-      'case "$last" in *"systemctl start corten-bench-r1"*|*"start settled"*) if [ -n "$FAKE_DROP_START" ]; then bash -c "$script" >/dev/null 2>&1; echo "Connection to 203.0.113.9 closed by remote host." >&2; exit 255; fi ;; esac',
-      // FAKE_DROP_WATCH: the watch's look at the round (its script reads /proc/uptime) gets no
-      // answer, as from a droplet that stopped answering; other calls go through.
-      'case "$last" in */proc/uptime*) if [ -n "$FAKE_DROP_WATCH" ]; then echo "ssh: connect to host 203.0.113.9 port 22: Connection timed out" >&2; exit 255; fi ;; esac',
-      'script=$(printf "%s" "$script" | sed "s#/proc/uptime#$FAKE_REMOTE/uptime#g")',
-      'if [ -f "$FAKE_REMOTE/progress-read-error" ]; then script="$(printf "%s\\n%s" \'tail() { command tail "$@"; return 1; }\' "$script")"; fi',
-      'if [ -f "$FAKE_REMOTE/progress-lookup-error" ]; then script="$(printf "%s\\n%s" \'find() { return 1; }\' "$script")"; fi',
-      // FAKE_START_IN_DOWNLOAD: a download's archive step makes that file, as a start of the unit
-      // that ran while the results were packed (the systemctl stand-in then reads it active).
-      'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_START_IN_DOWNLOAD" ]; then : > "$FAKE_START_IN_DOWNLOAD"; fi ;; esac',
-      // FAKE_DROP: a step whose script holds that text runs there, and then every reply is lost.
-      'if [ -n "$FAKE_DROP" ]; then case "$last" in *"$FAKE_DROP"*) bash -c "$script" >/dev/null 2>&1; echo "Connection to 203.0.113.9 closed by remote host." >&2; exit 255 ;; esac; fi',
-      'p="$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; if [ -n "$FAKE_RESTORE_FINISH" ] && grep -qx "t finished $FAKE_PROGRESS_AFTER_COPY" "$p"; then case "$last" in *"tail -n 1 -- "*) bash -c "$script"; rc=$?; printf "t finished %s\\n" "$FAKE_RESTORE_FINISH" > "$p"; exit "$rc" ;; esac; fi',
-      'exec bash -c "$script"',
-      "",
-    ].join("\n"), { mode: 0o755 });
-    // A download's archive comes from the droplet's directory (/tmp/results.tgz is moved into it).
-    writeFileSync(join(bin, "scp"), [
-      "#!/bin/sh",
-      'printf "scp %s\\n=====\\n" "$*" >> "$FAKE_LOG"',
-      "for last; do :; done",
-      'eval "src=\\${$(($# - 1))}"',
-      'case "$src" in *:/tmp/results.tgz) cp "$FAKE_REMOTE/results.tgz" "$last" ;; *) cp "$src" "$FAKE_REMOTE$(printf "%s" "${last#*:}")" ;; esac',
-      'if [ -n "$FAKE_PROGRESS_AFTER_COPY" ]; then printf "t finished %s\\n" "$FAKE_PROGRESS_AFTER_COPY" > "$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; fi',
-      'if [ -n "$FAKE_COPY_HOOK" ]; then sh "$FAKE_COPY_HOOK" || exit 1; fi',
-      'if [ -d "$FAKE_READY_RESULT" ]; then mkdir -p "$(dirname "$FAKE_RESULT")" && mv "$FAKE_READY_RESULT" "$FAKE_RESULT" || exit 1; fi',
-      "",
-    ].join("\n"), { mode: 0o755 });
-    // doctl fails unless FAKE_DOCTL_CREATE or FAKE_DOCTL_LIST is set: then it lists no droplet (or
-    // FAKE_DOCTL_LIST's line, for a --collect to find), creates one at the droplet's address, and
-    // deletes it when asked. With FAKE_DOCTL_ACCOUNT, DigitalOcean answers (account get) and a
-    // power cycle succeeds, so a droplet that does not answer is taken as stuck.
-    writeFileSync(join(bin, "doctl"), [
-      "#!/bin/sh",
-      'printf "doctl %s\\n=====\\n" "$*" >> "$FAKE_LOG"',
-      '[ -n "$FAKE_DOCTL_CREATE$FAKE_DOCTL_LIST" ] || exit 1',
-      'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_CHANGE_ON_DELETE" ]; then printf "t finished %s\\n" "$FAKE_CHANGE_ON_DELETE" > "$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; exit 1; fi ;; esac',
-      'case "$*" in "compute droplet delete"*) if [ -f "$FAKE_DELETE_HOOK" ]; then sh "$FAKE_DELETE_HOOK"; rm -- "$FAKE_DELETE_HOOK"; exit 1; fi ;; esac',
-      'case "$*" in "account get"*|"compute droplet-action power-cycle"*) [ -n "$FAKE_DOCTL_ACCOUNT" ] && exit 0 ;; esac',
-      'case "$*" in',
-      '  "compute droplet list"*) [ -z "$FAKE_DOCTL_LIST" ] || echo "$FAKE_DOCTL_LIST" ;;',
-      '  "compute droplet create"*) echo "4242 203.0.113.9" ;;',
-      '  "compute droplet delete"*|"compute tag delete"*) exit 0 ;;',
-      "  *) exit 1 ;;",
-      "esac",
-      "",
-    ].join("\n"), { mode: 0o755 });
-    writeFileSync(join(bin, "systemctl"), fakeSystemctl, { mode: 0o755 });
-    // docker exits FAKE_DOCKER_RC (0 unless set), as a build that failed would.
-    writeFileSync(join(bin, "docker"), '#!/bin/sh\nexit "${FAKE_DOCKER_RC:-0}"\n', { mode: 0o755 });
-    for (const stub of ["npm", "npx"]) writeFileSync(join(bin, stub), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-    const other = bootId === "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" ? "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee" : "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-    const unfinished = (/** @type {string} */ boot) => `t boot\nt start fixture\nt end fixture\nt start count ${boot}\n`;
-    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_LOG: join(root, "log"), FAKE_SYSTEMCTL_LOG: join(root, "systemctl"), FAKE_REMOTE: remote, FAKE_HOOK: join(root, "hook") };
-    delete env.GIT_DIR;
-    delete env.GIT_WORK_TREE;
-    const remoteProgress = join(remote, "bench", "bench", "fullstack", "results-r1.progress");
-    const remoteLog = join(remote, "bench", "bench", "fullstack", "results-r1.log");
-    const lock = join(remote, "lock", "launch-r1.lock");
-    const target = () => { try { return readlinkSync(lock); } catch { return null; } };
-    // With `fast`, droplet.mjs waits no minute between the tries of a step (its retry).
-    const fastTimers = `data:text/javascript,${encodeURIComponent("const wait = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => wait(f, ms === 60_000 ? 0 : ms, ...a);")}`;
-    /** @typedef {{ progress?: string | null, extra?: string[], hook?: string, held?: string, fake?: Record<string, string>, fast?: boolean, create?: boolean, detach?: boolean, log?: string, collect?: boolean }} Setup */
-    // Lays out the droplet for a launch and returns droplet.mjs's arguments and environment. With
-    // `create`, the launch creates its droplet (doctl's stand-in) rather than reusing it with --host.
-    // With `collect`, it is a --collect of the round, which finds the droplet DigitalOcean lists
-    // under the round's name, as one this run created, and so may delete it.
-    const prepare = (/** @type {Setup} */ { progress = null, extra = [], hook, held, fake = {}, fast = false, create = false, detach = true, log = "the droplet's own log\n", collect = false }) => {
-      rmSync(remote, { recursive: true, force: true });
-      mkdirSync(join(remote, "bench", "bench", "fullstack"), { recursive: true });
-      mkdirSync(join(remote, "systemd"), { recursive: true });
-      mkdirSync(join(remote, "cgroup"), { recursive: true });
-      writeFileSync(join(remote, "uptime"), "600.00 600.00\n");
-      writeFileSync(join(remote, "cgroup", "cgroup.controllers"), "cpu io memory pids\n");
-      writeFileSync(remoteLog, log);
-      if (progress !== null) writeFileSync(remoteProgress, progress);
-      if (held) {
-        mkdirSync(join(remote, "lock"));
-        symlinkSync(held, lock);
-      }
-      rmSync(join(root, "hook"), { force: true });
-      if (hook) writeFileSync(join(root, "hook"), hook);
-      for (const file of ["log", "systemctl", "started", "jobs", "flips", "download-start"]) rmSync(join(root, file), { force: true });
-      rmSync(join(fullstack, "results"), { recursive: true, force: true });
-      rmSync(join(fullstack, "diagnostics"), { recursive: true, force: true });
-      const argv = [...(fast ? ["--import", fastTimers] : []), join(fullstack, "droplet.mjs"), "r1", ...(collect ? ["--collect"] : [...(create ? ["--ssh-key", "1"] : ["--host", "203.0.113.9"]), ...extra, ...(detach ? ["--detach"] : [])])];
-      return { argv, options: { cwd: tree, encoding: /** @type {const} */ ("utf8"), env: { ...env, ...(create ? { FAKE_DOCTL_CREATE: "1" } : {}), ...(collect ? { FAKE_DOCTL_LIST: "4242 corten-bench-r1 203.0.113.9" } : {}), ...fake } } };
-    };
-    const callsOf = () => existsSync(join(root, "log")) ? readFileSync(join(root, "log"), "utf8").split("\n=====\n").filter(Boolean) : [];
-    /** @param {{ stdout: string, stderr: string, status: number | null }} r */
-    const outcome = (r) => {
-      const calls = callsOf();
-      const units = existsSync(join(root, "systemctl")) ? readFileSync(join(root, "systemctl"), "utf8").trim().split("\n") : [];
-      return { ...r, calls, units, started: units.includes("start corten-bench-r1"), progress: existsSync(remoteProgress) ? readFileSync(remoteProgress, "utf8") : null, downloaded: calls.some((c) => c.includes("tar -czf /tmp/results.tgz")), deleted: calls.some((c) => c.startsWith("doctl compute droplet delete")) };
-    };
-    const launch = (/** @type {Setup} */ setup) => {
-      const { argv, options } = prepare(setup);
-      return outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
-    };
-    // A launch interrupted (SIGINT, as Ctrl-C) once `until` holds of its calls so far.
-    const interrupted = async (/** @type {Setup} */ setup, /** @type {(calls: string[]) => boolean} */ until) => {
-      const { argv, options } = prepare(setup);
-      const child = spawn(process.execPath, argv, options);
-      let stdout = "";
-      let stderr = "";
-      child.stdout.on("data", (d) => { stdout += d; });
-      child.stderr.on("data", (d) => { stderr += d; });
-      const closed = new Promise((done) => child.on("close", (code) => done(code)));
-      let seen = false;
-      for (const deadline = Date.now() + 90_000; Date.now() < deadline && child.exitCode === null; ) {
-        if (until(callsOf())) { seen = true; break; }
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      child.kill("SIGINT");
-      const status = /** @type {number | null} */ (await closed);
-      return { ...outcome({ stdout, stderr, status }), seen };
-    };
-    const label = (/** @type {string[]} */ extra) => extra.join(" ") || "new";
-    const notStarted = (/** @type {ReturnType<typeof launch>} */ r, /** @type {string} */ what) => {
-      assert.ok(!r.started, what);
-      assert.ok(!r.calls.some((c) => c.startsWith("scp ")), what);
-    };
-    for (const extra of [["--from", "count"], []]) {
-      // The same boot: refused, with the progress file as it was, nothing uploaded or started, and
-      // the lock released.
-      const same = launch({ progress: unfinished(bootId), extra });
-      assert.notEqual(same.status, 0, `${label(extra)}: ${same.stdout}`);
-      assert.match(same.stderr, /round r1 may not start again on the droplet at 203\.0\.113\.9: the round stopped in its count step and it started again in the boot its count step started in/, label(extra));
-      assert.equal(same.progress, unfinished(bootId), label(extra));
-      notStarted(same, label(extra));
-      assert.equal(target(), null, label(extra));
-      // Another boot (the droplet rebooted, which ends any perf): the launch goes on and clears the
-      // progress file; none of the working tree's progress file or log reaches the droplet; the
-      // lock is released once the unit has started.
-      const ok = launch({ progress: unfinished(other), extra });
-      assert.equal(ok.status, 0, `${label(extra)}: ${ok.stderr}`);
-      assert.ok(ok.started, label(extra));
-      assert.equal(ok.progress, null, label(extra));
-      assert.ok(existsSync(join(remote, "bench", "bench", "fullstack", "round.mjs")), label(extra));
-      assert.equal(readFileSync(remoteLog, "utf8"), extra.length ? "the droplet's own log\n" : "", label(extra));
-      assert.equal(target(), null, label(extra));
-      assert.ok(!existsSync(`${lock}.cleared`), label(extra));
-      // Every step after the custody check that changes the droplet checks the lock first.
-      const changes = ok.calls.filter((c) => c.startsWith("ssh ") && !c.includes("cloud-init") && !c.includes("launch release") && !c.includes("passes.json"));
-      assert.ok(changes.length >= 5, label(extra));
-      for (const c of changes.slice(1)) assert.ok(c.includes("no longer holds"), `${label(extra)}: ${c.slice(0, 200)}`);
-    }
-    // Another launch holds the lock (or a stopped one left it): refused before the unit is even
-    // stopped, with how to clear it, and the lock is left as it is.
-    const held = launch({ progress: unfinished(other), held: "another-launch" });
-    assert.notEqual(held.status, 0, held.stdout);
-    assert.match(held.stderr, /the launch lock \S+launch-r1\.lock is held \(another-launch\): another droplet\.mjs is launching this round here/);
-    assert.match(held.stderr, /rm \S+launch-r1\.lock\) and launch again/);
-    assert.ok(!held.units.some((u) => u.startsWith("stop ")), held.units.join("; "));
-    assert.equal(held.progress, unfinished(other));
-    notStarted(held, "held");
-    assert.equal(target(), "another-launch");
-    // Between the custody check and the clear, the round's progress file changes (a round that
-    // started meanwhile), or another launch takes the lock: nothing is cleared or started.
-    const moved = launch({ progress: unfinished(other), hook: `printf 't start count ${bootId}\\n' >> '${remoteProgress}'\n` });
-    assert.notEqual(moved.status, 0, moved.stdout);
-    assert.match(moved.stderr, /changed between the launch's custody check and its clear, so nothing is cleared/);
-    assert.equal(moved.progress, `${unfinished(other)}t start count ${bootId}\n`);
-    notStarted(moved, "progress changed");
-    assert.equal(target(), null);
-    const taken = launch({ progress: unfinished(other), hook: `rm -f '${lock}' && ln -s another-launch '${lock}'\n` });
-    assert.notEqual(taken.status, 0, taken.stdout);
-    assert.match(taken.stderr, /this launch no longer holds/);
-    assert.equal(taken.progress, unfinished(other));
-    notStarted(taken, "lock taken");
-    assert.equal(target(), "another-launch");
-    // The unit's start runs under the flock the other steps use, after its lock check. Its
-    // connection drops once the start has run there: the outcome is not known, so it is not tried
-    // again and the lock is left, with how to check the round and remove the lock.
-    const dropped = launch({ progress: unfinished(other), fake: { FAKE_DROP_START: "1" } });
-    assert.notEqual(dropped.status, 0, dropped.stdout);
-    assert.ok(dropped.started, dropped.units.join("; "));
-    const starts = dropped.calls.filter((c) => c.includes("systemctl start corten-bench-r1") || c.includes("start settled"));
-    assert.equal(starts.length, 1, starts.join("\n---\n"));
-    assert.match(starts[0], /flock -E 75 -w \d+ \/tmp\/droplet\.lock/);
-    assert.ok(starts[0].includes("no longer holds"), starts[0]);
-    assert.match(dropped.stdout, /the start of corten-bench-r1 on the droplet at 203\.0\.113\.9 was not acknowledged, so whether round r1 is running is not known and the launch lock \/var\/lib\/corten-bench\/launch-r1\.lock is left there/);
-    assert.match(dropped.stdout, /systemctl status corten-bench-r1/);
-    assert.match(dropped.stdout, /rm \/var\/lib\/corten-bench\/launch-r1\.lock/);
-    assert.ok(!dropped.calls.some((c) => c.includes("launch release")), "an unacknowledged start released the lock");
-    assert.notEqual(target(), null, "an unacknowledged start released the lock");
-    assert.notEqual(target(), "another-launch");
-    // The round may be running: the droplet is left for a --collect, nothing downloaded from it.
-    assert.ok(!dropped.stdout.includes("downloading what it has"), dropped.stdout);
-    assert.match(dropped.stdout, /droplet 203\.0\.113\.9 is left as it is \(a round there goes on by itself\)/);
-    assert.match(dropped.stdout, /systemctl list-jobs/);
-    assert.match(dropped.stdout, /do not run --collect until the unit is running, or no start job for it is queued and it is inactive or failed/);
-    // systemctl start returns nonzero, its reply from systemd lost while its job is still queued
-    // (the unit inactive until the job runs): not settled, so not tried again, and the lock stays.
-    const queued = launch({ progress: unfinished(other), fake: { FAKE_START_RC: "1" } });
-    assert.notEqual(queued.status, 0, queued.stdout);
-    assert.deepEqual(queued.units.filter((u) => u === "start corten-bench-r1"), ["start corten-bench-r1"], queued.units.join("; "));
-    assert.ok(!queued.stdout.includes("start settled"), queued.stdout);
-    assert.ok(!queued.stdout.includes("retrying"), queued.stdout);
-    assert.match(queued.stdout, /the start of corten-bench-r1 on the droplet at 203\.0\.113\.9 was not acknowledged/);
-    assert.match(queued.stdout, /do not run --collect until/);
-    assert.ok(!queued.calls.some((c) => c.includes("launch release")), "a start whose job is queued released the lock");
-    assert.notEqual(target(), null, "a start whose job is queued released the lock");
-    assert.ok(!queued.stdout.includes("downloading what it has"), queued.stdout);
-    // The control: the start failed and the unit then reads failed. Nothing read afterwards ties
-    // that state to this start, so it is not acknowledged either: one start, no retry, the lock and
-    // the droplet left, nothing downloaded, and the operator told how to check.
-    const failed = launch({ progress: unfinished(other), fake: { FAKE_START_RC: "1", FAKE_STATE: "failed" }, fast: true });
-    assert.notEqual(failed.status, 0, failed.stdout);
-    assert.deepEqual(failed.units.filter((u) => u === "start corten-bench-r1"), ["start corten-bench-r1"], failed.units.join("; "));
-    assert.ok(!failed.units.slice(failed.units.indexOf("start corten-bench-r1") + 1).some((u) => u.startsWith("list-jobs") || u.startsWith("show -p ActiveState")), failed.units.join("; "));
-    assert.ok(!failed.stdout.includes("start settled"), failed.stdout);
-    assert.ok(!failed.stdout.includes("retrying"), failed.stdout);
-    assert.match(failed.stdout, /the start of corten-bench-r1 on the droplet at 203\.0\.113\.9 was not acknowledged, so whether round r1 is running is not known and the launch lock \/var\/lib\/corten-bench\/launch-r1\.lock is left there/);
-    assert.match(failed.stdout, /systemctl list-jobs/);
-    assert.match(failed.stdout, /do not run --collect until/);
-    assert.match(failed.stdout, /rm \/var\/lib\/corten-bench\/launch-r1\.lock/);
-    assert.ok(!failed.calls.some((c) => c.includes("launch release")), "a failed start released the lock");
-    assert.notEqual(target(), null, "a failed start released the lock");
-    assert.ok(!failed.stdout.includes("downloading what it has"), failed.stdout);
-    assert.match(failed.stdout, /droplet 203\.0\.113\.9 is left as it is \(a round there goes on by itself\)/);
-    // The lock taken by another launch just before the start (at the unit's daemon-reload): the
-    // start step refuses (exit 4) and starts nothing, so it is not an unknown start, and the other
-    // launch's lock is left as it is.
-    writeFileSync(join(root, "reload-hook"), `rm -f '${lock}' && ln -s another-launch '${lock}'\n`);
-    const lost = launch({ progress: unfinished(other), fake: { FAKE_RELOAD_HOOK: join(root, "reload-hook") }, fast: true });
-    assert.notEqual(lost.status, 0, lost.stdout);
-    assert.ok(lost.units.includes("daemon-reload"), lost.units.join("; "));
-    assert.ok(!lost.started, lost.units.join("; "));
-    assert.match(lost.stderr, /this launch no longer holds/);
-    assert.ok(!lost.stdout.includes("was not acknowledged"), lost.stdout);
-    assert.ok(!/retrying \(\d of \d\): the start/.test(lost.stdout), lost.stdout);
-    assert.equal(target(), "another-launch");
-    // A refusal for custody collects nothing (it would land in the other launch's results) and
-    // destroys nothing, even a droplet this launch created; the operator is told how to delete it.
-    const refusal = /round r1's launch on the droplet at 203\.0\.113\.9 was refused: another launch holds or took its lock/;
-    for (const r of [lost, taken, moved, held]) {
-      assert.ok(!r.downloaded, r.calls.join("\n---\n").slice(0, 2000));
-      assert.ok(!r.stdout.includes("downloading what it has"), r.stdout);
-      assert.match(r.stdout, refusal);
-    }
-    const lostCreated = launch({ progress: unfinished(other), fake: { FAKE_RELOAD_HOOK: join(root, "reload-hook") }, fast: true, create: true });
-    assert.notEqual(lostCreated.status, 0, lostCreated.stdout);
-    assert.ok(lostCreated.calls.some((c) => c.startsWith("doctl compute droplet create")), lostCreated.calls.join("\n---\n").slice(0, 2000));
-    assert.ok(!lostCreated.started, lostCreated.units.join("; "));
-    assert.ok(!lostCreated.downloaded, "a launch that lost its lock downloaded results");
-    assert.ok(!lostCreated.deleted, "a launch that lost its lock deleted the droplet");
-    assert.match(lostCreated.stdout, refusal);
-    assert.match(lostCreated.stdout, /delete it with doctl compute droplet delete 4242 --force/);
-    assert.ok(!existsSync(join(fullstack, "results", "r1")), "a launch that lost its lock wrote into the results tree");
-    assert.equal(target(), "another-launch");
-    // The control: a created droplet whose launch fails for another reason (the same boot's
-    // unfinished count step) is destroyed, so the harness sees a delete.
-    const refusedCreated = launch({ progress: unfinished(bootId), create: true });
-    assert.notEqual(refusedCreated.status, 0, refusedCreated.stdout);
-    assert.match(refusedCreated.stderr, /round r1 may not start again/);
-    assert.ok(refusedCreated.deleted, refusedCreated.calls.join("\n---\n").slice(0, 2000));
-    assert.ok(!refusedCreated.stdout.includes("was refused"), refusedCreated.stdout);
-    // The clear's second check only reads: a unit that started again between the custody check and
-    // the clear (here, just before the clear) refuses it, without that check stopping the unit.
-    // Nothing is cleared, retried, started, downloaded or destroyed.
-    const again = launch({ progress: unfinished(other), hook: `: > '${join(root, "started")}'\n`, fake: { FAKE_STARTED: join(root, "started") }, fast: true, create: true });
-    assert.notEqual(again.status, 0, again.stdout);
-    assert.match(again.stderr, /it is active since the launch's custody check/);
-    assert.match(again.stderr, /so nothing is cleared/);
-    assert.deepEqual(again.units.filter((u) => /^(stop|disable) /.test(u)), ["disable --quiet corten-bench-r1.service", "stop corten-bench-r1.service"], again.units.join("; "));
-    assert.ok(!again.stdout.includes("retrying"), again.stdout);
-    assert.equal(again.progress, unfinished(other));
-    notStarted(again, "started again before the clear");
-    assert.ok(!again.downloaded && !again.deleted, again.calls.join("\n---\n").slice(0, 2000));
-    assert.match(again.stdout, refusal);
-    assert.equal(target(), null);
-    // systemctl start succeeded, but the unit is then not read as active (here is-active fails):
-    // the start settled, so it is not tried again and the lock is released, and the launch goes
-    // on to watch the round as a started one. Interrupted while the watch reads it running, it has
-    // downloaded nothing and destroyed nothing.
-    const startedFile = join(root, "started");
-    const watched = await interrupted({ progress: unfinished(other), fake: { FAKE_STARTED: startedFile, FAKE_ACTIVE_RC: "3" }, create: true, detach: false }, (calls) => calls.some((c) => c.includes("/proc/uptime") && c.includes("-p Job -p InvocationID")));
-    assert.ok(watched.seen, `the launch did not reach the watch: ${watched.stdout}${watched.stderr}`);
-    assert.equal(watched.status, 130, `${watched.stdout}${watched.stderr}`);
-    assert.deepEqual(watched.units.filter((u) => u === "start corten-bench-r1"), ["start corten-bench-r1"], watched.units.join("; "));
-    assert.match(watched.stdout, /start settled 0/);
-    assert.match(watched.stdout, /the start of corten-bench-r1 on the droplet at 203\.0\.113\.9 succeeded, but whether the unit was then active could not be confirmed/);
-    assert.ok(!watched.stdout.includes("was not acknowledged"), watched.stdout);
-    assert.ok(watched.calls.some((c) => c.includes("launch release")), "a settled start kept the lock");
-    assert.equal(target(), null);
-    assert.ok(!watched.downloaded, "a settled start whose round was not seen to end downloaded results");
-    assert.ok(!watched.deleted, "a settled start whose round was not seen to end deleted the droplet");
-    assert.ok(!watched.stdout.includes("downloading"), watched.stdout);
-    assert.match(watched.stdout, /droplet 203\.0\.113\.9 is left as it is/);
-    // With --detach the round is left for --collect, which watches for the same, and the lock is
-    // released: the start settled.
-    const detached = launch({ progress: unfinished(other), fake: { FAKE_STARTED: startedFile, FAKE_ACTIVE_RC: "3" }, create: true });
-    assert.equal(detached.status, 0, `${detached.stdout}${detached.stderr}`);
-    assert.match(detached.stdout, /succeeded, but whether the unit was then active could not be confirmed/);
-    assert.ok(!detached.downloaded && !detached.deleted, detached.calls.join("\n---\n").slice(0, 2000));
-    assert.match(detached.stdout, /collect it with node bench\/fullstack\/droplet\.mjs r1 --collect/);
-    assert.equal(target(), null);
-    // A start queued for the disabled unit between the custody check and the clear (here, just
-    // before the clear), its job waiting while the unit reads inactive with no control group: the
-    // clear's read-only check sees the job and refuses without stopping anything, so /bench and the
-    // progress file are not cleared, and nothing is started, downloaded or destroyed.
-    const jobsFile = join(root, "jobs");
-    const queuedStart = launch({ progress: unfinished(other), hook: `printf '4242 corten-bench-r1.service start waiting\\n' > '${jobsFile}'\n`, fake: { FAKE_JOBS: jobsFile }, fast: true, create: true });
-    assert.notEqual(queuedStart.status, 0, queuedStart.stdout);
-    assert.match(queuedStart.stderr, /a job for it is queued since the launch's custody check \(job 4242\)/);
-    assert.match(queuedStart.stderr, /so nothing is cleared/);
-    assert.deepEqual(queuedStart.units.filter((u) => /^(stop|disable) /.test(u)), ["disable --quiet corten-bench-r1.service", "stop corten-bench-r1.service"], queuedStart.units.join("; "));
-    assert.equal(queuedStart.progress, unfinished(other));
-    assert.equal(readFileSync(remoteLog, "utf8"), "the droplet's own log\n");
-    notStarted(queuedStart, "start queued before the clear");
-    assert.ok(!queuedStart.downloaded && !queuedStart.deleted, queuedStart.calls.join("\n---\n").slice(0, 2000));
-    assert.match(queuedStart.stdout, refusal);
-    // A custody step whose every reply is lost (here after it refused there: another launch holds
-    // the lock, or the progress file changed before the clear) is taken as refused: tried again,
-    // then nothing downloaded and the droplet this launch created not destroyed, with how to delete
-    // it, as for a refusal that came back.
-    const unanswered = /round r1's launch on the droplet at 203\.0\.113\.9 was refused: a step that checks its lock got no answer from the droplet/;
-    const silentHeld = launch({ progress: unfinished(other), held: "another-launch", fake: { FAKE_DROP: "another droplet.mjs is launching" }, fast: true, create: true });
-    const silentClear = launch({ progress: unfinished(other), hook: `printf 't start count ${bootId}\\n' >> '${remoteProgress}'\n`, fake: { FAKE_DROP: "so nothing is cleared" }, fast: true, create: true });
-    for (const [what, r, pattern] of /** @type {const} */ ([["custody check", silentHeld, "another droplet.mjs is launching"], ["clear", silentClear, "so nothing is cleared"]])) {
-      assert.notEqual(r.status, 0, `${what}: ${r.stdout}`);
-      assert.equal(r.calls.filter((c) => c.startsWith("ssh ") && c.includes(pattern)).length, 3, `${what}: tried three times`);
-      assert.ok(r.calls.some((c) => c.startsWith("doctl compute droplet create")), what);
-      assert.ok(!r.started, `${what}: ${r.units.join("; ")}`);
-      assert.ok(!r.downloaded, `${what}: downloaded results`);
-      assert.ok(!r.deleted, `${what}: deleted the droplet`);
-      assert.match(r.stdout, unanswered, what);
-      assert.match(r.stdout, /delete it with doctl compute droplet delete 4242 --force/, what);
-    }
-    assert.equal(target(), null);
-    assert.notEqual(silentClear.progress, null, "an unanswered clear's progress file was cleared");
-    // Another launch's step holds the droplet's flock past this launch's wait for its custody
-    // check (here a second): the check never ran, so whether it would have refused is not known,
-    // and it is taken as refused, as an unanswered one is. Tried again, then nothing started,
-    // downloaded or destroyed, with how to delete the droplet this launch created.
-    const holding = join(root, "holding");
-    rmSync(holding, { force: true });
-    const busy = prepare({ progress: unfinished(other), fake: { FAKE_FLOCK_WAIT: "1" }, fast: true, create: true });
-    // flock -o: only flock holds the lock, not the command; the group is ended below.
-    const holder = spawn("flock", ["-o", join(remote, "droplet.lock"), "-c", `: > '${holding}'; sleep 60`], { detached: true, stdio: "ignore" });
-    let flockBusy;
-    try {
-      for (const deadline = Date.now() + 10_000; !existsSync(holding) && Date.now() < deadline; ) await new Promise((r) => setTimeout(r, 50));
-      assert.ok(existsSync(holding), "the flock holder did not take the lock");
-      flockBusy = outcome(spawnSync(process.execPath, busy.argv, { ...busy.options, timeout: 120_000 }));
-    } finally {
-      // Its leader is not yet reaped (it sleeps a minute), so the group is still its own.
-      if (holder.exitCode === null && holder.signalCode === null && holder.pid) process.kill(-holder.pid, "SIGKILL");
-    }
-    assert.notEqual(flockBusy.status, 0, flockBusy.stdout);
-    assert.equal(flockBusy.calls.filter((c) => c.startsWith("ssh ") && c.includes("another droplet.mjs is launching")).length, 3, "the custody check was not tried three times");
-    assert.ok(flockBusy.calls.some((c) => c.startsWith("doctl compute droplet create")), "no droplet was created");
-    assert.ok(!flockBusy.started, flockBusy.units.join("; "));
-    assert.ok(!flockBusy.downloaded, "a custody check with no turn at the flock downloaded results");
-    assert.ok(!flockBusy.deleted, "a custody check with no turn at the flock deleted the droplet");
-    assert.match(flockBusy.stdout, /round r1's launch on the droplet at 203\.0\.113\.9 was refused: a step that checks its lock got no turn at the droplet's flock within its wait/);
-    assert.match(flockBusy.stdout, /delete it with doctl compute droplet delete 4242 --force/);
-    assert.equal(flockBusy.progress, unfinished(other));
-    assert.equal(target(), null);
-    // The control: a custody step that ran and failed for another reason (its docker build exits
-    // 1) is an ordinary failure, as before: the lock released and the created droplet destroyed.
-    const buildFailed = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1" }, fast: true, create: true });
-    assert.notEqual(buildFailed.status, 0, buildFailed.stdout);
-    assert.match(buildFailed.stderr, /docker build/);
-    assert.ok(!buildFailed.started, buildFailed.units.join("; "));
-    assert.ok(!buildFailed.downloaded, buildFailed.calls.join("\n---\n").slice(0, 2000));
-    assert.ok(buildFailed.deleted, buildFailed.calls.join("\n---\n").slice(0, 2000));
-    assert.ok(!buildFailed.stdout.includes("was refused"), buildFailed.stdout);
-    assert.ok(buildFailed.calls.some((c) => c.includes("launch release")), "a failed build kept the lock");
-    assert.equal(target(), null);
-    // The watch collects a round only once its unit reads inactive or failed with no job queued
-    // for it: the log's "all done" alone, printed before the unit's process exits or kept by a
-    // round resumed with --from, is not the round's end. A --collect that finds the unit active, a
-    // start queued, or its state or job queue unreadable, downloads and destroys nothing and says
-    // where the round is (exit 3).
-    const done = "2026-11-27T00:00:00.000Z all done\n";
-    for (const [what, fake, said] of /** @type {const} */ ([
-      ["active", { FAKE_STATE: "active" }, /round r1 is still running/],
-      ["start queued", { FAKE_JOBS: jobsFile }, /round r1 is still running/],
-      ["state unreadable", { FAKE_STATE_FAIL: "1" }, /whether round r1 has ended is not known: the state of corten-bench-r1 or its job queue could not be read, so nothing is downloaded or destroyed/],
-      ["snapshot without its job", { FAKE_JOBS_FAIL: "1" }, /whether round r1 has ended is not known/],
-    ])) {
-      const { argv, options } = prepare({ log: done, collect: true, fake });
-      if (what === "start queued") writeFileSync(jobsFile, "4242 corten-bench-r1.service start waiting\n");
-      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
-      assert.equal(r.status, 3, `${what}: ${r.stdout}${r.stderr}`);
-      assert.match(r.stdout, said, what);
-      assert.ok(!r.downloaded, `${what}: downloaded results`);
-      assert.ok(!r.deleted, `${what}: deleted the droplet`);
-      assert.match(r.stdout, /droplet 203\.0\.113\.9 is left as it is/, what);
-    }
-    // The control: the unit inactive with no job queued and the log all done is a finished round,
-    // downloaded and its droplet destroyed.
-    const finished = (() => { const { argv, options } = prepare({ log: done, collect: true }); return outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 })); })();
-    assert.match(finished.stdout, /downloading the results/, `${finished.stdout}${finished.stderr}`);
-    assert.ok(finished.downloaded, finished.calls.join("\n---\n").slice(0, 2000));
-    assert.ok(finished.deleted, finished.calls.join("\n---\n").slice(0, 2000));
-    assert.equal(finished.status, 1);
-    assert.ok(!existsSync(join(fullstack, "results", "r1")));
-    const legacy = (/** @type {string} */ timestamp) => timestamp + " finished\n";
-    for (const [label, original, phase, change, status, deletes] of /** @type {const} */ ([
-      ["legacy finish changed before delete", legacy("t1"), "COPY", "echo 't2 finished' > \"$p\"", 3, 0],
-      ["legacy finish became failed", legacy("t1"), "COPY", "echo 't2 failed' > \"$p\"", 3, 0],
-      ["legacy finish changed after first delete failed", legacy("t1"), "DELETE", "echo 't2 finished' > \"$p\"", 3, 1],
-      ["unchanged legacy finish allows a delete retry", legacy("t1"), "DELETE", ":", 1, 2],
-      ["confirmed absent progress stays absent", null, "COPY", ":", 1, 1],
-      ["absent progress becomes unreadable", null, "COPY", "mkdir -- \"$p\"", 3, 0],
-      ["unreadable progress is not an absent baseline", "directory", "COPY", "rmdir -- \"$p\"", 3, 0],
-      ["failed progress read with matching bytes", legacy("t1"), "COPY", 'touch "$FAKE_REMOTE/progress-read-error"', 3, 0],
-      ["failed lookup does not confirm absence", null, "COPY", 'touch "$FAKE_REMOTE/progress-lookup-error"', 3, 0],
-    ])) await t.test(label, () => {
-      const { argv, options } = prepare({ log: done, progress: original === "directory" ? null : original, collect: true });
-      if (original === "directory") mkdirSync(remoteProgress);
-      const hook = join(root, "progress-hook");
-      writeFileSync(hook, "p=" + quote(remoteProgress) + "\n" + change + "\n");
-      Object.assign(options.env, { ["FAKE_" + phase + "_HOOK"]: hook });
-      if (phase === "DELETE") argv.unshift("--import", "data:text/javascript,Atomics.wait%20%3D%20()%20%3D%3E%20'timed-out'");
-      const r = spawnSync(process.execPath, argv, { ...options, timeout: 120_000 });
-      const out = r.stdout + r.stderr;
-      assert.match(out, /archive kept at/, out);
-      assert.ok(!existsSync(join(fullstack, "results", "r1")), out);
-      assert.equal(callsOf().filter((c) => c.startsWith("doctl compute droplet delete")).length, deletes, out);
-      assert.equal(r.status, status, out);
+test("local round files do not mark the uploaded source tree dirty", (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), "round-local-status-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const root = join(scratch, "tree");
+  const env = fixtureGitEnv({ GIT_CONFIG_GLOBAL: join(scratch, "global-config"), GIT_CONFIG_NOSYSTEM: "1", TAR_OPTIONS: "" });
+  const run = (/** @type {string} */ program, /** @type {string[]} */ ...args) => {
+    const result = spawnSync(program, args, {
+      cwd: root, env, encoding: "utf8", timeout: 10_000,
     });
-    for (const mode of ["failed", "plain finish", "torn finish", "different run", "occupied", "new start", "new finish", "archive replacement", "legacy replacement", "after publish", "after delete error", "no count", "new count", "stale summary"]) {
-      const local = join(fullstack, "results", "r1");
-      const remoteResult = join(dirname(remoteProgress), "results", "r1");
-      const { argv, options } = prepare({ log: done, collect: true });
-      const id = beginCount(remoteResult);
-      const old = JSON.stringify({ "corten/json": countRows(123456) });
-      const instructions = join(remoteResult, "instructions.json");
-      writeFileSync(instructions, old);
-      writeFileSync(join(remoteResult, "other-raw.txt"), "partial evidence\n");
-      if (["occupied", "new start", "new finish", "after publish", "after delete error", "new count", "stale summary"].includes(mode)) {
-        const file = join(root, "fresh.json");
-        writeFileSync(file, JSON.stringify({ "corten/json": countRows(1000) }));
-        admitCount(remoteResult, id, file, ["corten/json"], 3);
-        writeFileSync(join(remoteResult, "summary.json"), JSON.stringify({
-          countAdmission: countIdentity(readCount(remoteResult)),
-          instructions: { "corten/json": { user: mode === "stale summary" ? 123456 : 1000, kernel: 1000, kernelLoad: "second", runs: 3, failed: 0 } },
-        }));
-      } else writeFileSync(join(remoteResult, "summary.json"), JSON.stringify({
-        countAdmission: countIdentity(readCount(remoteResult)), instructions: mode === "no count" ? {} : { "corten/json": { user: 123456 } },
-      }));
-      writeFileSync(remoteProgress, `t boot ${id}\n` + (mode === "failed" ? "t failed\n" : ["plain finish", "legacy replacement"].includes(mode) ? "t finished\n"
-        : `t finished ${mode === "different run" ? "0".repeat(32) : id}${mode === "torn finish" ? "" : "\n"}`));
-      if (mode === "occupied") {
-        mkdirSync(local, { recursive: true });
-        writeFileSync(join(local, "instructions.json"), old);
-      }
-      if (mode === "new start") Object.assign(options.env, { FAKE_FLIP: join(root, "flips"), FAKE_FLIP_AT: "3" });
-      if (["new finish", "archive replacement", "legacy replacement"].includes(mode)) Object.assign(options.env, { FAKE_PROGRESS_AFTER_COPY: "0".repeat(32) });
-      if (mode === "new finish") Object.assign(options.env, { FAKE_RESTORE_FINISH: id });
-      if (mode === "after publish") Object.assign(options.env, { FAKE_PROGRESS_AFTER_PUBLISH: remoteProgress });
-      if (mode === "after delete error") {
-        argv.unshift("--import", "data:text/javascript,Atomics.wait%20%3D%20()%20%3D%3E%20'timed-out'");
-        Object.assign(options.env, { FAKE_CHANGE_ON_DELETE: "0".repeat(32) });
-      }
-      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
-      const message = `${mode}: ${r.stdout}${r.stderr}`;
-      const changed = ["new start", "new finish", "archive replacement", "legacy replacement", "after publish", "after delete error"].includes(mode);
-      if (mode === "new finish") assert.equal(r.progress, `t finished ${id}\n`, "the old finish returned after the contradictory snapshot");
-      assert.equal(r.status, changed ? 3 : mode === "no count" || mode === "new count" ? 0 : 1, message);
-      assert.equal(r.calls.filter((c) => c.startsWith("doctl compute droplet delete")).length, changed && mode !== "after delete error" ? 0 : 1, message);
-      const kept = join(fullstack, "diagnostics");
-      const [entry] = readdirSync(kept);
-      const archive = join(kept, entry, "results.tgz");
-      const raw = (/** @type {string} */ name) => spawnSync("tar", ["-xOzf", archive, `r1/${name}`], { encoding: "utf8" }).stdout;
-      assert.equal(raw("other-raw.txt"), "partial evidence\n", message);
-      if (mode === "no count") {
-        assert.equal(raw("instructions.json"), old, message);
-        assert.ok(!existsSync(join(local, "instructions.json")), message);
-        assert.equal(readCount(local)?.rows, null, message);
-      } else if (["new count", "after publish", "after delete error"].includes(mode)) assert.equal(readCount(local)?.rows["corten/json"][0].userPerRequest, 1000, message);
-      else if (mode === "stale summary") {
-        assert.ok(!existsSync(local), message);
-        assert.equal(JSON.parse(raw("instructions.json"))["corten/json"][0].userPerRequest, 1000, message);
-        assert.equal(JSON.parse(raw("summary.json")).instructions["corten/json"].user, 123456, message);
-      }
-      else if (mode === "occupied") {
-        assert.equal(readFileSync(join(local, "instructions.json"), "utf8"), old, message);
-        assert.deepEqual(readdirSync(local), ["instructions.json"], message);
-      } else assert.ok(!existsSync(local), message);
-    }
-    // A local save failure on --attach reaches the fallback partial-download path. It cannot
-    // collect from or delete a replacement finish, even with the same ended unit snapshot.
-    {
-      const original = "1".repeat(32);
-      const { argv, options } = prepare({ collect: true, progress: `t finished ${original}\n`, log: done, fake: { FAKE_PROGRESS_AFTER_COPY: "0".repeat(32) } });
-      argv[argv.indexOf("--collect")] = "--attach";
-      const fault = 'import fs from "node:fs"; import {syncBuiltinESMExports} from "node:module"; const sync = fs.fsyncSync; fs.fsyncSync = (...args) => { fs.fsyncSync = sync; syncBuiltinESMExports(); throw Error("fixture: archive sync failed"); }; syncBuiltinESMExports();';
-      argv.unshift("--import", `data:text/javascript,${encodeURIComponent(fault)}`);
-      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
-      assert.notEqual(r.status, 0);
-      assert.match(r.stderr, /fixture: archive sync failed/);
-      assert.equal(r.progress, `t finished ${"0".repeat(32)}\n`);
-      assert.equal(r.calls.filter((c) => c.startsWith("scp ")).length, 1, r.stdout);
-      assert.ok(!r.deleted, r.stdout);
-    }
-    // A managed directory appears during the suite's first scp, after any local preflight
-    // but before tar extracts. Neither suite's Fullstack-side files may enter that directory.
-    for (const suite of ["browser", "harden"]) {
-      const { argv, options } = prepare({ log: suite === "browser" ? "browser suite done\n" : done, collect: true });
-      argv.push("--suite", suite);
-      const local = join(fullstack, "results", "r1");
-      const ready = join(root, "ready-result");
-      const id = beginCount(ready);
-      writeFileSync(join(ready, "summary.json"), JSON.stringify({ countAdmission: countIdentity(readCount(ready)), instructions: {} }));
-      const suiteDir = join(dirname(remoteProgress), "results", "r1");
-      mkdirSync(suiteDir, { recursive: true });
-      writeFileSync(join(suiteDir, "summary.json"), '{"sentinel":123456}');
-      writeFileSync(join(suiteDir, "hardening.json"), "{}");
-      if (suite === "browser") {
-        const browser = join(remote, "bench", "bench", "browser", "results", "r1");
-        mkdirSync(browser, { recursive: true });
-        writeFileSync(join(browser, "separate.txt"), "browser results");
-      }
-      Object.assign(options.env, { FAKE_READY_RESULT: ready, FAKE_RESULT: local, FAKE_DOCTL_LIST: `4242 corten-bench-${suite}-r1 203.0.113.9` });
-      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
-      assert.equal(r.status, 0, r.stdout + r.stderr);
-      assert.ok(r.deleted && r.downloaded);
-      assert.deepEqual(readdirSync(local).sort(), ["count-admission.json", "summary.json"]);
-      assert.equal(checkCountCollection(local, id)?.id, id);
-      assert.equal(readFileSync(join(fullstack, "results", ".suites", suite, "r1", "summary.json"), "utf8"), '{"sentinel":123456}');
-      if (suite === "browser") assert.equal(readFileSync(join(tree, "bench", "browser", "results", "r1", "separate.txt"), "utf8"), "browser results");
-    }
-    // A launch whose start settled but whose unit was not then read as active, going on from a step
-    // with the earlier run's "all done" still in its log: the watch reads the unit active and keeps
-    // watching; interrupted after three looks it has downloaded and destroyed nothing.
-    const keptMarker = await interrupted({ progress: unfinished(other), extra: ["--from", "count"], log: done, fake: { FAKE_STARTED: startedFile, FAKE_ACTIVE_RC: "3" }, create: true, detach: false, fast: true }, (calls) => calls.filter((c) => c.includes("/proc/uptime")).length >= 3);
-    assert.ok(keptMarker.seen, `the watch did not look three times: ${keptMarker.stdout}${keptMarker.stderr}`);
-    assert.equal(keptMarker.status, 130, `${keptMarker.stdout}${keptMarker.stderr}`);
-    assert.match(keptMarker.stdout, /succeeded, but whether the unit was then active could not be confirmed/);
-    assert.ok(!keptMarker.downloaded, "a watch that read the unit active downloaded results");
-    assert.ok(!keptMarker.deleted, "a watch that read the unit active deleted the droplet");
-    // An ordinary launch, waited on, whose round finishes (its unit then inactive with no job
-    // queued and its log all done) is still downloaded and its droplet destroyed.
-    const ordinary = launch({ progress: unfinished(other), fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_START_DONE: remoteLog }, create: true, detach: false, fast: true });
-    assert.match(ordinary.stdout, /downloading the results/, `${ordinary.stdout}${ordinary.stderr}`);
-    assert.ok(!ordinary.stdout.includes("could not be confirmed"), ordinary.stdout);
-    assert.ok(ordinary.started && ordinary.downloaded && ordinary.deleted, ordinary.calls.join("\n---\n").slice(0, 2000));
-    const collectWith = (/** @type {Setup} */ setup) => { const { argv, options } = prepare({ log: done, collect: true, ...setup }); return outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 })); };
-    // A start that completes between the watch's reads, with the log's "all done" kept from an
-    // earlier run: read as a state and then a job queue, it was inactive with nothing queued while
-    // the unit was active, and the round was collected and its droplet destroyed. Two snapshots
-    // around the log, each its state and job from one query, disagree, so the round is running.
-    const flips = join(root, "flips");
-    const torn = collectWith({ fake: { FAKE_FLIP: flips } });
-    assert.ok(!torn.deleted, "a watch whose reads tore deleted the droplet");
-    assert.ok(!torn.downloaded, "a watch whose reads tore downloaded results");
-    assert.equal(torn.status, 3, `${torn.stdout}${torn.stderr}`);
-    assert.match(torn.stdout, /round r1 is still running/);
-    // The unit starts after the watch saw it ended and before the droplet would be destroyed: the
-    // results come down, but a snapshot after the download no longer reads as the watch saw it, so
-    // the droplet is left (exit 3).
-    const lateStart = collectWith({ fake: { FAKE_FLIP: flips, FAKE_FLIP_AT: "3" } });
-    assert.ok(!lateStart.deleted, "a unit that started after the watch saw it end had its droplet deleted");
-    assert.equal(lateStart.status, 3, `${lateStart.stdout}${lateStart.stderr}`);
-    assert.match(lateStart.stdout, /downloading the results/);
-    assert.ok(lateStart.downloaded, lateStart.calls.join("\n---\n").slice(0, 2000));
-    assert.match(lateStart.stdout, /corten-bench-r1 on the droplet at 203\.0\.113\.9 could not be confirmed ended after the download/);
-    assert.match(lateStart.stdout, /delete it with doctl compute droplet delete 4242 --force/);
-    // The first custody check finds a start queued for the unit (its job waiting): a refusal, as
-    // the clear's is, so the droplet this launch created is not destroyed, nothing is cleared,
-    // started or downloaded, and the operator is told how to delete it.
-    const firstQueued = (() => {
-      const { argv, options } = prepare({ progress: unfinished(other), fake: { FAKE_JOBS: jobsFile }, fast: true, create: true });
-      writeFileSync(jobsFile, "4242 corten-bench-r1.service start waiting\n");
-      return outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
-    })();
-    assert.ok(firstQueued.calls.some((c) => c.startsWith("doctl compute droplet create")), "no droplet was created");
-    assert.ok(!firstQueued.deleted, "a first check that found a queued start deleted the droplet");
-    assert.ok(!firstQueued.downloaded, "a first check that found a queued start downloaded results");
-    assert.notEqual(firstQueued.status, 0, firstQueued.stdout);
-    assert.match(firstQueued.stderr, /a job for it is queued after its stop \(job 4242\), so it may yet start/);
-    assert.equal(firstQueued.progress, unfinished(other));
-    notStarted(firstQueued, "start queued at the first check");
-    assert.match(firstQueued.stdout, refusal);
-    assert.match(firstQueued.stdout, /delete it with doctl compute droplet delete 4242 --force/);
-    assert.equal(target(), null);
-    // A launch that waits loses the droplet (no answer to the watch, though DigitalOcean answers,
-    // so it is power-cycled twice and taken as stuck) while its unit is active: the round may be
-    // running, so nothing is downloaded and the droplet is left, with how to delete it.
-    const lostWatch = launch({ progress: unfinished(other), extra: ["--stall", "0.00001"], fake: { FAKE_STARTED: startedFile, FAKE_DROP_WATCH: "1", FAKE_DOCTL_ACCOUNT: "1" }, create: true, detach: false, fast: true });
-    assert.ok(lostWatch.started, lostWatch.units.join("; "));
-    assert.equal(lostWatch.calls.filter((c) => c.startsWith("doctl compute droplet-action power-cycle")).length, 2, lostWatch.calls.join("\n---\n").slice(0, 2000));
-    assert.ok(!lostWatch.deleted, "a watch that lost the droplet deleted it while its unit was active");
-    assert.ok(!lostWatch.downloaded, "a watch that lost the droplet downloaded results from a running round");
-    assert.notEqual(lostWatch.status, 0, lostWatch.stdout);
-    assert.match(lostWatch.stdout, /the round could not go on \(the droplet at 203\.0\.113\.9 is stuck/);
-    assert.match(lostWatch.stdout, /corten-bench-r1 on the droplet at 203\.0\.113\.9 could not be confirmed ended/);
-    assert.match(lostWatch.stdout, /delete it with doctl compute droplet delete 4242 --force/);
-    // The control: the same, but the unit then reads ended: what the round has is downloaded and
-    // the droplet destroyed, as before.
-    const lostEnded = launch({ progress: unfinished(other), extra: ["--stall", "0.00001"], fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_DROP_WATCH: "1", FAKE_DOCTL_ACCOUNT: "1" }, create: true, detach: false, fast: true });
-    assert.notEqual(lostEnded.status, 0, lostEnded.stdout);
-    assert.match(lostEnded.stdout, /downloading what it has/, `${lostEnded.stdout}${lostEnded.stderr}`);
-    assert.ok(lostEnded.downloaded && lostEnded.deleted, lostEnded.calls.join("\n---\n").slice(0, 2000));
-    // The same, but a start of the unit runs during the download, after the snapshots that let it
-    // begin: the results come down, but the unit no longer reads ended after the download, so the
-    // droplet is left (the check after the download), with how to delete it.
-    const lostLate = launch({ progress: unfinished(other), extra: ["--stall", "0.00001"], fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_DROP_WATCH: "1", FAKE_DOCTL_ACCOUNT: "1", FAKE_START_IN_DOWNLOAD: join(root, "download-start") }, create: true, detach: false, fast: true });
-    assert.notEqual(lostLate.status, 0, lostLate.stdout);
-    assert.match(lostLate.stdout, /reads ended, so downloading what it has/, `${lostLate.stdout}${lostLate.stderr}`);
-    assert.ok(lostLate.downloaded, lostLate.calls.join("\n---\n").slice(0, 2000));
-    assert.ok(!lostLate.deleted, "a unit that started during the download after the watch gave up had its droplet deleted");
-    assert.match(lostLate.stdout, /corten-bench-r1 on the droplet at 203\.0\.113\.9 could not be confirmed ended after the download/);
-    assert.match(lostLate.stdout, /delete it with doctl compute droplet delete 4242 --force/);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    return result.stdout.trim();
+  };
+  const git = (/** @type {string[]} */ ...args) => run("git", ...args);
+  const source = "bench/fullstack/source.mjs";
+  for (const suite of ["fullstack", "live"]) {
+    const dir = join(root, "bench", suite);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "source.mjs"), "// source\n");
   }
+  git("init", "-q");
+  git("config", "core.ignoreCase", "true");
+  git("config", "status.showUntrackedFiles", "no");
+  git("add", ".");
+  git("-c", "user.name=Round fixture", "-c", "user.email=round@example.invalid",
+    "-c", "commit.gpgsign=false", "commit", "-qm", "source inputs");
+  const inputs = { ...env, GIT_ICASE_PATHSPECS: "1" };
+  const roundFiles = ["bench/fullstack/results-r1.progress", "bench/fullstack/results-.log",
+    "bench/fullstack/results-nested/output.log", "bench/fullstack/results-r1.log/other.txt",
+    "bench/live/results-l1.log", "bench/live/results-l1.progress"];
+  const otherFiles = ["bench/fullstack/results-r1.progress.bak", "bench/fullstack/results-r2.LOG",
+    "bench/live/Results-r3.progress", "bench/fullstack/fixtures/results-r1.log", "bench/live/source fixture.log"];
+  const put = (/** @type {string} */ path) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), "local output\n");
+  };
+  for (const path of roundFiles) put(path);
+  assert.equal(uploadedSourceDirty(root, inputs), false);
+  assert.equal(uploadedSourceDirty(root, { ...inputs, TAR_OPTIONS: "--no-wildcards" }), true);
+  for (const path of otherFiles) {
+    put(path);
+    assert.equal(uploadedSourceDirty(root, inputs), true, path);
+    rmSync(join(root, path));
+  }
+  for (const path of otherFiles) put(path);
+  const archive = "../upload.tar";
+  run("tar", "-cf", archive, ...roundOutputTarArgs, "--exclude=./.git", ".");
+  const members = run("tar", "-tf", archive).split(/\r?\n/).map(path => path.replace(/^\.\//, ""));
+  for (const path of roundFiles) assert.ok(!members.includes(path), path);
+  for (const path of otherFiles) assert.ok(members.includes(path), path);
+  for (const path of otherFiles) rmSync(join(root, path));
+  writeFileSync(join(root, source), "// changed source\n");
+  assert.equal(uploadedSourceDirty(root, inputs), true);
+  writeFileSync(join(root, source), "// source\n");
+  const staged = "bench/fullstack/results-staged.log";
+  const renamed = "bench/fullstack/results-staged.LOG";
+  put(staged);
+  git("add", "--", staged);
+  renameSync(join(root, staged), join(scratch, "rename"));
+  renameSync(join(scratch, "rename"), join(root, renamed));
+  assert.equal(uploadedSourceDirty(root, inputs), true, "a staged round file renamed on disk still counts");
 });
 
 test("a progress line is written whole before its step starts, or the step is not started and the cut line is read as an unfinished count step", async () => {
@@ -1433,18 +1086,6 @@ syncBuiltinESMExports();
     rmSync(root, { recursive: true, force: true });
   }
 });
-
-/** The relative module files `entry` imports, itself included, followed through every file they import. */
-function importClosure(/** @type {string} */ entry) {
-  const seen = new Set();
-  const visit = (/** @type {string} */ file) => {
-    if (seen.has(file)) return;
-    seen.add(file);
-    for (const [, spec] of readFileSync(file, "utf8").matchAll(/^\s*import\s+(?:[^"']*?\s+from\s+)?["'](\.{1,2}\/[^"']+)["']/gm)) visit(resolve(dirname(file), spec));
-  };
-  visit(entry);
-  return [...seen];
-}
 
 const stepEvent = (/** @type {string} */ line) => {
   const [, step = "", what] = line.split(" ");
@@ -1599,7 +1240,7 @@ test("an unattended run-all.mjs that starts again in the boot its count step sta
   const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
   try {
     const otherBoot = boot === "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" ? "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee" : "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-    for (const [name, at] of [["same", boot], ["legacy", ""], ["other", otherBoot], ["other-mismatched", otherBoot], ["cut", null]]) {
+    for (const [name, at] of [["same", boot], ["legacy", ""], ["other", otherBoot], ["other-mismatched", otherBoot], ["cut", null], ["peer", otherBoot]]) {
       const copy = join(root, name, "bench");
       for (const file of importClosure(join(import.meta.dirname, "run-all.mjs"))) {
         mkdirSync(dirname(join(copy, relative(bench, file))), { recursive: true });
@@ -1621,6 +1262,9 @@ test("an unattended run-all.mjs that starts again in the boot its count step sta
       const original = name === "other" ? ` ${id}` : name === "other-mismatched" ? ` ${"0".repeat(32)}` : "";
       writeFileSync(join(here, "results-r1.progress"), at === null ? "t boot\nt start co"
         : `t boot${original}\nt ${`start count ${at}`.trimEnd()}\n`);
+      const peer = join(here, "results-r2.progress"), current = join(here, "results-r1.progress");
+      const journal = readFileSync(current, "utf8"), stillCounting = `t boot\nt start count ${boot}\n`;
+      if (name === "peer") writeFileSync(peer, stillCounting);
       const scratch = join(root, name, "tmp");
       mkdirSync(scratch);
       const child = spawn(process.execPath, [join(here, "run-all.mjs"), "r1", "10", "count", "conform", "--unattended"], {
@@ -1630,6 +1274,16 @@ test("an unattended run-all.mjs that starts again in the boot its count step sta
       for (const stream of [child.stdout, child.stderr]) stream.on("data", (d) => (said += d));
       const exit = await new Promise((done) => child.on("close", done));
       const ran = existsSync(join(here, "ran.txt")) ? readFileSync(join(here, "ran.txt"), "utf8").split("\n").filter(Boolean) : [];
+      if (name === "peer") {
+        assert.equal(exit, 1, said);
+        assert.match(said, /round failed: results-r2\.progress:.*started again in the boot/);
+        assert.deepEqual(ran, []);
+        assert.equal(readFileSync(current, "utf8"), journal);
+        assert.equal(readFileSync(peer, "utf8"), stillCounting);
+        assert.ok(!existsSync(join(result, "skipped.txt")));
+        assert.equal(readCount(result)?.id, id);
+        continue;
+      }
       const lines = readFileSync(join(here, "results-r1.progress"), "utf8").split("\n").filter(Boolean);
       const progress = lines.map(stepEvent);
       const skipped = readFileSync(join(here, "results", "r1", "skipped.txt"), "utf8");
@@ -1655,6 +1309,167 @@ test("an unattended run-all.mjs that starts again in the boot its count step sta
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("unattended builds cannot continue on an exit alone after the worker accepted custody", { skip: process.platform !== "linux" && "an unattended round runs on Linux only" }, () => {
+  const bench = resolve(import.meta.dirname, "..");
+  const root = mkdtempSync(join(tmpdir(), "run-all-build-ack-"));
+  try {
+    const checkout = join(root, "checkout"), copy = join(checkout, "bench");
+    for (const file of importClosure(join(import.meta.dirname, "run-all.mjs"))) {
+      const destination = join(copy, relative(bench, file));
+      mkdirSync(dirname(destination), { recursive: true });
+      copyFileSync(file, destination);
+    }
+    const here = join(copy, "fullstack"), trace = join(root, "trace");
+    writeFileSync(join(root, "docker"), "#!/bin/sh\nprintf 'docker %s\\n' \"$*\" >> \"$TRACE\"\n", { mode: 0o700 });
+    writeFileSync(join(here, "summarize.mjs"), 'console.log("finished test summary")');
+    writeFileSync(join(here, "build.mjs"), `
+import { appendFileSync } from "node:fs";
+import { acceptBuild } from "./build-custody.mjs";
+const [, , round, app] = process.argv;
+const finish = acceptBuild(${JSON.stringify(checkout)}, round, app);
+appendFileSync(process.env.TRACE, "accepted " + app + "\\n");
+if (process.env.CONFIRM === "yes") finish();
+process.exit(1);
+`);
+    const run = (round, confirm) => spawnSync(process.execPath, [join(here, "run-all.mjs"), round, "10", "build", "build", "--unattended"], {
+      cwd: here, encoding: "utf8", timeout: 20_000,
+      env: { PATH: `${root}:${dirname(process.execPath)}`, TRACE: trace, HOME: root, TMPDIR: root, CONFIRM: confirm,
+        BENCH_APP_CPUS: "1", BENCH_APPS: "corten,gin", BENCH_API_CONTAINER: "fixture-api" },
+    });
+    const clean = run("r2", "yes");
+    assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+    assert.match(clean.stdout, /finished test summary/);
+    assert.equal(readFileSync(trace, "utf8").split("\n").filter(line => line.startsWith("accepted ")).length, 2);
+    writeFileSync(trace, "");
+    const child = run("r1", "no");
+    assert.equal(child.status, 1, child.stdout + child.stderr);
+    assert.match(child.stdout, /build custody was not confirmed by the worker/);
+    assert.doesNotMatch(child.stdout, /finished test summary/);
+    const calls = readFileSync(trace, "utf8").trim().split("\n");
+    assert.equal(calls.filter(line => line.startsWith("accepted ")).length, 1);
+    assert.match(calls.at(-1) ?? "", /^accepted /, "no Docker reset or new build after unconfirmed custody");
+    assert.match(readFileSync(join(here, "results-r1.progress"), "utf8"), / failed\n$/);
+    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    assert.match(readdirSync(`${checkout}.fullstack-custody-${boot}`).join("\n"), /^build-[a-f0-9-]{36}\.used$/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a pending rebuild note blocks checkout custody even without a direct build marker", () => {
+  const root = mkdtempSync(join(tmpdir(), "rebuild-pending-test-"));
+  try {
+    const note = join(root, ".docker-rebuild-other.pending.json");
+    mkdirSync(join(root, ".rebuild-save-leftover"));
+    assert.equal(hasPendingBuild(root), false, "a result staging directory is not a mutation receipt");
+    writeFileSync(note, "{");
+    assert.equal(hasPendingBuild(root), true, "even a torn note must prevent reset");
+    rmSync(note);
+    assert.equal(hasPendingBuild(root), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("an unattended build restart requires a changed boot and no unresolved build custody", { skip: process.platform !== "linux" && "an unattended round runs on Linux only" }, () => {
+  const bench = resolve(import.meta.dirname, "..");
+  const root = mkdtempSync(join(tmpdir(), "run-all-build-restart-"));
+  try {
+    const copy = join(root, "bench");
+    for (const file of importClosure(join(import.meta.dirname, "run-all.mjs"))) {
+      const destination = join(copy, relative(bench, file));
+      mkdirSync(dirname(destination), { recursive: true });
+      copyFileSync(file, destination);
+    }
+    const here = join(copy, "fullstack"), marker = join(root, "docker-calls");
+    writeFileSync(join(root, "docker"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DOCKER_CALLS\"\n", { mode: 0o700 });
+    writeFileSync(join(here, "summarize.mjs"), 'console.log("finished test summary")');
+    const rebuilt = join(root, "rebuilt");
+    writeFileSync(join(here, "build.mjs"), `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(rebuilt)}, "built again");`);
+    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    const other = boot === "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" ? "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee" : "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const progressFile = join(here, "results-r1.progress");
+    const pending = join(here, "results", "r1", PENDING_DIRECT_BUILD);
+    mkdirSync(dirname(pending), { recursive: true });
+    const builderNote = join(here, "results", ".docker-rebuild-r1.pending.json");
+    for (const [first, direct, rebuild] of [[boot, false, false], [other, true, false], [other, false, true], [other, false, false]]) {
+      if (direct) writeFileSync(pending, "");
+      if (rebuild) writeFileSync(builderNote, '{"schema":"docker-rebuild-pending/v1"}');
+      const original = direct ? "t boot\nt start bui" : `t boot\nt start build ${first}\nt build corten\n`;
+      writeFileSync(progressFile, original);
+      const run = () => spawnSync(process.execPath, [join(here, "run-all.mjs"), "r1", "10", "build", "build", "--unattended"], {
+        cwd: here, encoding: "utf8", timeout: 20_000,
+        env: { PATH: `${root}:${dirname(process.execPath)}`, DOCKER_CALLS: marker, HOME: root, TMPDIR: root,
+          BENCH_APP_CPUS: "1", BENCH_APPS: "corten", BENCH_API_CONTAINER: "fixture-api" },
+      });
+      if (direct) {
+        const held = takeBuildCustody(root);
+        try {
+          const contender = run();
+          assert.equal(contender.status, 1, contender.stdout + contender.stderr);
+          assert.match(contender.stdout, /another Fullstack process holds custody/);
+          assert.ok(!existsSync(marker), "a second unattended round cannot reset Docker");
+          assert.equal(readFileSync(progressFile, "utf8"), original);
+        } finally { rmdirSync(held); }
+      }
+      const child = run();
+      const progress = readFileSync(progressFile, "utf8");
+      assert.ok(!existsSync(rebuilt), "the previously started app was not built again");
+      if (direct) {
+        assert.equal(child.status, 1, child.stdout + child.stderr);
+        assert.match(child.stdout, /build container custody is unresolved/);
+        assert.equal(progress, original, "custody refusal must not repair or append to a torn journal");
+        assert.ok(!existsSync(marker), "a known reboot of a journaled build does not settle a direct build");
+        assert.equal(readFileSync(pending, "utf8"), "");
+        const clearGuard = `${noPendingDirectBuild(join(here, "results"))}\nprintf cleared`;
+        const attempt = spawnSync("bash", ["-c", clearGuard], { encoding: "utf8" });
+        assert.equal(attempt.status, 4, attempt.stderr);
+        assert.equal(attempt.stdout, "");
+        rmSync(pending);
+        const stillTorn = run();
+        assert.equal(stillTorn.status, 1, stillTorn.stdout + stillTorn.stderr);
+        assert.match(stillTorn.stdout, /line cut short/);
+        assert.equal(readFileSync(progressFile, "utf8"), original);
+        const otherRound = join(here, "results", ".other", PENDING_DIRECT_BUILD);
+        mkdirSync(dirname(otherRound));
+        symlinkSync(join(root, "not-created"), otherRound);
+        const dangling = spawnSync("bash", ["-c", clearGuard], { encoding: "utf8" });
+        assert.equal(dangling.status, 4, dangling.stderr);
+        rmSync(otherRound);
+        const redirectedRound = join(here, "results", "redirected");
+        symlinkSync(join(root, "not-created"), redirectedRound);
+        const redirected = spawnSync("bash", ["-c", clearGuard], { encoding: "utf8" });
+        assert.equal(redirected.status, 4, redirected.stderr);
+        assert.equal(redirected.stdout, "");
+        rmSync(redirectedRound);
+      } else if (rebuild) {
+        assert.equal(child.status, 1, child.stdout + child.stderr);
+        assert.match(child.stdout, /build container custody is unresolved/);
+        assert.equal(progress, original, "a different boot does not settle an unresolved builder");
+        assert.ok(!existsSync(marker), "no reset or other Docker command was reached");
+        const clearGuard = `${noPendingDirectBuild(join(here, "results"))}\nprintf cleared`;
+        const attempt = spawnSync("bash", ["-c", clearGuard], { encoding: "utf8" });
+        assert.equal(attempt.status, 4, attempt.stderr);
+        assert.equal(attempt.stdout, "");
+        assert.ok(existsSync(builderNote), "the relaunch guard did not clear the note");
+        rmSync(builderNote); // Fixture only: no Docker operation has occurred.
+      } else if (first === boot) {
+        assert.equal(child.status, 1, child.stdout + child.stderr);
+        assert.match(child.stdout, /stopped in its build step.*Docker build containers may still run/);
+        assert.ok(!existsSync(marker), "no Docker command was reached");
+        assert.match(progress, / failed\n$/);
+      } else {
+        assert.equal(child.status, 0, child.stdout + child.stderr);
+        assert.match(child.stdout, /finished test summary/);
+        assert.ok(existsSync(marker), "reset was reached after a known different boot");
+        assert.match(progress, / finished [a-f0-9]+\n$/);
+        assert.equal(progress.split("\n").filter((line) => line.endsWith(`start build ${boot}`)).length, 1);
+        const attempt = spawnSync("bash", ["-c", `${noPendingDirectBuild(join(here, "results"))}\nprintf cleared`], { encoding: "utf8" });
+        assert.equal(attempt.status, 0, attempt.stderr);
+        assert.equal(attempt.stdout, "cleared");
+      }
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 /** A child process as superviseCall reads it, with outputs that never close unless told to. */
@@ -1919,789 +1734,6 @@ test("BENCH_APPS keeps only the apps it names, in the catalog's order, and pageA
   assert.match(list("corten,nope").stderr, /names nope, which is not an app/);
 });
 
-test("count.mjs has perf watch the app's pinned cores on a bench host, and every core elsewhere", () => {
-  const cpus = (/** @type {Record<string, string>} */ env) => {
-    const r = spawnSync(process.execPath, ["--input-type=module", "-e", 'const a = await import("./apps.mjs"); console.log(JSON.stringify([a.countCpus, a.appCpus]))'], { cwd: import.meta.dirname, encoding: "utf8", env: { ...process.env, BENCH_APP_CPUS: "", ...env } });
-    assert.equal(r.status, 0, r.stderr);
-    return JSON.parse(r.stdout);
-  };
-  // The cores perf watches are the ones Docker pins the app to.
-  assert.deepEqual(cpus({ BENCH_APP_CPUS: "1" }), [["-C", "1"], ["--cpuset-cpus", "1"]]);
-  assert.deepEqual(cpus({ BENCH_APP_CPUS: "1-2" }), [["-C", "1-2"], ["--cpuset-cpus", "1-2"]]);
-  assert.deepEqual(cpus({})[0], ["-a"]);
-});
-
-test("count.mjs counts user and kernel instructions in two perf sessions, never in one (#2151)", () => {
-  // Each session starts with its events disabled and takes enable and disable on its control
-  // descriptor, acknowledging each, so a count knows perf counted over its whole load (#2183).
-  const control = ["--delay=-1", "--control=fd:3,4"];
-  assert.deepEqual(perfCountArgs(["-C", "1"], "app.scope", passEvents("main")), [
-    "stat", "-C", "1", "-A", "-x", ",", "--log-fd", "1", ...control, "-e",
-    "cycles:u,cycles:k,instructions:u,L1-icache-load-misses:u",
-    "-G", "app.scope,app.scope,app.scope,app.scope",
-  ]);
-  assert.deepEqual(perfCountArgs(["-C", "1"], "app.scope", passEvents("main", true)), [
-    "stat", "-C", "1", "-A", "-x", ",", "--log-fd", "1", ...control, "-e", "instructions:u", "-G", "app.scope",
-  ]);
-  assert.deepEqual(perfCountArgs(["-C", "1"], "app.scope", passEvents("kernel")), [
-    "stat", "-C", "1", "-A", "-x", ",", "--log-fd", "1", ...control, "-e", "instructions:k", "-G", "app.scope",
-  ]);
-  // The kernel pass already counts its one event: retrying it "with instructions only" is the same set.
-  assert.deepEqual(passEvents("kernel", true), ["instructions:k"]);
-  // Every set a count or its probe gives perf holds at most one of the two, and a list that holds both is refused.
-  for (const set of [passEvents("main"), passEvents("main", true), passEvents("kernel"), ...PROBE_SETS]) {
-    assert.ok(!(set.includes("instructions:u") && set.includes("instructions:k")), set.join(","));
-  }
-  assert.deepEqual(PROBE_SETS, [["instructions:u"], ["instructions:k"], passEvents("main")]);
-  for (const both of [["instructions:u", "instructions:k"], ["instructions:k", "cycles:u", "instructions:u"]]) {
-    assert.throws(() => perfCountArgs(["-C", "1"], "app.scope", both), /instructions:u and instructions:k in one session/);
-    assert.throws(() => perfProbeArgs(["-C", "1"], both), /instructions:u and instructions:k in one session/);
-  }
-  // The list is checked as perf reads it once joined: an entry that holds a comma is two events.
-  for (const joined of [["instructions:u,instructions:k"], ["cycles:u,cycles:k", "instructions:u,instructions:k"], ["instructions:k, instructions:u"]]) {
-    assert.throws(() => perfCountArgs(["-C", "1"], "app.scope", joined), /instructions:u and instructions:k in one session/, joined.join("|"));
-    assert.throws(() => perfProbeArgs(["-C", "1"], joined), /instructions:u and instructions:k in one session/, joined.join("|"));
-  }
-  // Anything but the three sets a count gives perf, exactly as it gives them, is refused.
-  for (const other of [["instructions:u "], [" instructions:k"], ["instructions:u", "cycles:k"], ["cycles:u,cycles:k,instructions:u,L1-icache-load-misses:u"], [...passEvents("main")].reverse(), [], ["instructions:u", "instructions:u"], "instructions:u", [1]]) {
-    assert.throws(() => perfCountArgs(["-C", "1"], "app.scope", /** @type {any} */ (other)), /not one of the event sets a count gives it|not a list of event names/, JSON.stringify(other));
-    assert.throws(() => perfProbeArgs(["-C", "1"], /** @type {any} */ (other)), /not one of the event sets a count gives it|not a list of event names/, JSON.stringify(other));
-  }
-  for (const set of PROBE_SETS) assert.doesNotThrow(() => perfProbeArgs(["-C", "1"], set));
-  assert.throws(() => passEvents("both"), /unknown perf pass/);
-  // The probe asks for a row a CPU (-A) as the count does, so it sees each row named as the count will (#2232).
-  assert.deepEqual(perfProbeArgs(["-C", "1"], ["instructions:k"]), ["stat", "-C", "1", "-A", "-x", ",", "--log-fd", "1", "-e", "instructions:k", "--", "sleep", "1"]);
-});
-
-test("perf's CPUs are every CPU or a CPU list, so nothing else (another -e) reaches its arguments in a count or a probe", () => {
-  // The positive forms: every CPU, one CPU, a range, a list of both.
-  for (const cpus of [["-a"], ["-C", "1"], ["-C", "1-2"], ["-C", "0,2-3,7"]]) {
-    assert.deepEqual(perfCountArgs(cpus, "app.scope", passEvents("kernel")).slice(1, 1 + cpus.length), cpus);
-    assert.deepEqual(perfProbeArgs(cpus, ["instructions:k"]).slice(1, 1 + cpus.length), cpus);
-  }
-  // A CPU argument that carries another event, or anything but those forms, is refused before perf runs.
-  for (const cpus of [
-    ["-C", "1", "-e", "instructions:u"], ["-a", "-e", "instructions:u"], ["-e", "instructions:u"], ["-C", "1 -e instructions:u"],
-    ["-C", "1,-e"], ["-C", "-e"], ["-C", ""], ["-C"], [], ["-C", "1", "-C", "2"], ["--cpu=1"], "-a", ["-C", 1], ["-a", "-a"],
-  ]) {
-    assert.throws(() => perfCountArgs(/** @type {any} */ (cpus), "app.scope", passEvents("kernel")), /not -a or -C with a CPU list/, JSON.stringify(cpus));
-    assert.throws(() => perfProbeArgs(/** @type {any} */ (cpus), ["instructions:k"]), /not -a or -C with a CPU list/, JSON.stringify(cpus));
-  }
-});
-
-// Constructed count rows, with the default cache name captured on perf 6.8.12 with -A (#2232).
-const mainText = (cacheEvent = "L1-icache-load-misses [cpu]") => [
-  "# started on bench host",
-  "CPU1,12345,,instructions:u,app.scope,60000,100.00,",
-  "CPU1,5678,,cycles:u,app.scope,60000,100.00,",
-  "CPU1,0,,cycles:k,app.scope,60000,100.00,",
-  `CPU1,87,,${cacheEvent},app.scope,60000,100.00,`,
-].join("\n");
-const userInstructions = "CPU1,12345,,instructions:u,app.scope,60000,100.00,";
-const kernelInstructions = "CPU1,1234,,instructions:k,app.scope,60000,100.00,";
-const pass = (text, requests = 10, failed = 0) => ({ counts: parsePerCpuCounts(text, [1]), requests, failed });
-/** measurePerfCounts over perf rows of CPU 1, the CPU these counts give perf. */
-const measure = (/** @type {any} */ collect, /** @type {any} */ warn, /** @type {any} */ expected = {}) => measurePerfCounts(collect, warn, { cpus: [1], ...expected });
-
-test("count.mjs reads each count over its own pass's load", () => {
-  // The two aliases captured on perf 6.8.12, with and without -A, and the name as asked (constructed).
-  for (const cacheEvent of ["L1-icache-load-misses [cpu]", "L1-icache-load-misses", "L1-icache-load-misses:u"]) {
-    assert.deepEqual(countRow(pass(mainText(cacheEvent)), pass(kernelInstructions)), {
-      requests: 10, failed: 0, kernelPass: { requests: 10, failed: 0 }, userPerRequest: 1235, kernelPerRequest: 123,
-      userCyclesPerRequest: 568, kernelCyclesPerRequest: 0, userL1iMissesPerRequest: 9,
-      perfRunningPct: { "instructions:u": 100, "instructions:k": 100, "cycles:u": 100, "cycles:k": 100, "L1-icache-load-misses:u": 100 },
-      perfDiagnostics: {},
-    });
-  }
-  // Kernel instructions are divided by the kernel pass's requests, the rest by the main pass's.
-  const row = countRow(pass(mainText(), 10, 1), pass(kernelInstructions, 2, 0));
-  assert.deepEqual([row.requests, row.failed, row.kernelPass, row.userPerRequest, row.kernelPerRequest], [10, 1, { requests: 2, failed: 0 }, 1235, 617]);
-});
-
-test("a count's events are summed over each CPU perf was given, and kept only when every one of them counted with full coverage", () => {
-  // perf 6.1's rows a CPU (`-A -x , -G`), as it printed them for a cgroup that ran on CPU 0 alone:
-  // CPU 1's counter never ran, and perf still prints 100.00 for it, as its own total read 100% too.
-  const real = [
-    "CPU0,2166251060,,instructions:u,pt,900798000,100.00,,",
-    "CPU1,<not counted>,,instructions:u,pt,0,100.00,,",
-  ].join("\n");
-  // Perf given CPU 0 alone: its one row, counted.
-  assert.deepEqual(parsePerCpuCounts(real.split("\n")[0], [0]).get("instructions:u"), { count: 2166251060, runningPct: 100, error: null });
-  assert.deepEqual(parsePerCpuCounts(real, [0, 1]).get("instructions:u"), { count: null, runningPct: 100, error: "CPU 1: <not counted>" });
-  // Each CPU's count is summed; the percentage is the lowest CPU's.
-  const two = (/** @type {string} */ second) => `CPU0,100,,instructions:k,app.scope,5000,100.00,,\n${second}`;
-  assert.deepEqual(parsePerCpuCounts(two("CPU1,23,,instructions:k,app.scope,7000,100.00,,"), [0, 1]).get("instructions:k"), { count: 123, runningPct: 100, error: null });
-  assert.deepEqual(parsePerCpuCounts(two("CPU1,23,,instructions:k,app.scope,7000,40.00,,"), [0, 1]).get("instructions:k"), { count: 123, runningPct: 40, error: null });
-  for (const [text, cpus, error] of [
-    // A CPU with a count and no running time, one with no row, one perf was not given, one twice.
-    [two("CPU1,0,,instructions:k,app.scope,0,100.00,,"), [0, 1], "CPU 1: no running time, so perf is not shown to have counted there"],
-    [two(""), [0, 1], "no row for CPU 1"],
-    [two("CPU2,23,,instructions:k,app.scope,7000,100.00,,"), [0, 1], "a row for CPU 2, which perf was not given"],
-    [two("CPU0,23,,instructions:k,app.scope,7000,100.00,,"), [0], "two rows for CPU 0"],
-    // Counts whose sum is not exact.
-    [two(`CPU1,${2 ** 53},,instructions:k,app.scope,7000,100.00,,`), [0, 1], "its CPUs' counts sum past 2^53 - 1"],
-    // A percentage past 100, which the lowest of the CPUs' would otherwise read as 100, on either CPU.
-    [two("CPU1,23,,instructions:k,app.scope,7000,101.00,,"), [0, 1], "CPU 1: running percentage 101.00 is outside 0 to 100"],
-    [`CPU0,100,,instructions:k,app.scope,5000,100.01,,\nCPU1,23,,instructions:k,app.scope,7000,100.00,,`, [0, 1], "CPU 0: running percentage 100.01 is outside 0 to 100"],
-    [two(`CPU1,23,,instructions:k,app.scope,7000,${"9".repeat(400)},,`), [0, 1], `CPU 1: running percentage ${"9".repeat(400)} is outside 0 to 100`],
-    // Read from its digits, not its conversion: a hair above 100, or below it, converts to exactly 100.
-    [two("CPU1,23,,instructions:k,app.scope,7000,100.000000000000001,,"), [0, 1], "CPU 1: running percentage 100.000000000000001 is outside 0 to 100"],
-    [two("CPU1,23,,instructions:k,app.scope,7000,0100.0000000000000001,,"), [0, 1], "CPU 1: running percentage 0100.0000000000000001 is outside 0 to 100"],
-    [two("CPU1,23,,instructions:k,app.scope,7000,99.99999999999999999,,"), [0, 1], "CPU 1: running percentage 99.99999999999999999 is below 100 but converts to 100"],
-  ]) assert.equal(parsePerCpuCounts(/** @type {string} */ (text), /** @type {number[]} */ (cpus)).get("instructions:k")?.error, error, String(text));
-  // The controls: exactly 100 however it is written, and a percentage below 100 kept as such.
-  for (const text of ["100", "100.00", "0100.000", "100.000000000000000000"]) assert.deepEqual(parsePerCpuCounts(two(`CPU1,23,,instructions:k,app.scope,7000,${text},,`), [0, 1]).get("instructions:k"), { count: 123, runningPct: 100, error: null }, text);
-  assert.deepEqual(parsePerCpuCounts(two("CPU1,23,,instructions:k,app.scope,7000,99.99,,"), [0, 1]).get("instructions:k"), { count: 123, runningPct: 99.99, error: null });
-  // A total (no CPU column) is not a count's row at all.
-  assert.equal(parsePerCpuCounts("123,,instructions:k,app.scope,7000,100.00,,", [1]).get("instructions:k"), undefined);
-  // The row a count keeps from such a CPU is none: the counter is unusable and named.
-  const row = countRow({ counts: parsePerCpuCounts(real.replaceAll("instructions:u", "instructions:k").replaceAll(",pt,", ",app.scope,"), [0, 1]), requests: 10, failed: 0 }, { counts: parsePerCpuCounts(real.replaceAll("instructions:u", "instructions:k"), [0, 1]), requests: 10, failed: 0 });
-  assert.equal(row.kernelPerRequest, null);
-  assert.equal(row.perfDiagnostics["instructions:k"], "CPU 1: <not counted>");
-});
-
-// perf 6.8.12's rows under the count's own arguments (`-A -x , --log-fd 1 --delay=-1
-// --control=fd:3,4 -e <set> -G <cgroup>` once an event, enabled and disabled on its control
-// descriptor), captured for a cgroup that ran a loop on CPU 1. In this capture perf 6.8.12 omits the
-// cache event's modifier and, with -A, adds its PMU's name in brackets (#2232).
-const capturedMain = [
-  "CPU1,3377767514,,cycles:u,system.slice/fix2232-load.scope,1003410720,100.00,,",
-  "CPU1,10411677,,cycles:k,system.slice/fix2232-load.scope,1003410720,100.00,,",
-  "CPU1,9950791311,,instructions:u,system.slice/fix2232-load.scope,1003410720,100.00,2.95,insn per cycle",
-  "CPU1,168544,,L1-icache-load-misses [cpu],system.slice/fix2232-load.scope,1003410720,100.00,,",
-].join("\n");
-const capturedKernel = "CPU1,5867300,,instructions:k,system.slice/fix2232-load.scope,1002123385,100.00,,";
-// The same, given CPUs 0 and 1: the cgroup never ran on CPU 0, so its counters never ran.
-const capturedTwoCpus = [
-  "CPU0,<not counted>,,cycles:u,system.slice/fix2232-load.scope,0,100.00,,",
-  "CPU1,3384523830,,cycles:u,system.slice/fix2232-load.scope,1005516174,100.00,,",
-  "CPU0,<not counted>,,cycles:k,system.slice/fix2232-load.scope,0,100.00,,",
-  "CPU1,10837258,,cycles:k,system.slice/fix2232-load.scope,1005516174,100.00,,",
-  "CPU0,<not counted>,,instructions:u,system.slice/fix2232-load.scope,0,100.00,,",
-  "CPU1,9939947865,,instructions:u,system.slice/fix2232-load.scope,1005516174,100.00,2.94,insn per cycle",
-  "CPU0,<not counted>,,L1-icache-load-misses [cpu],system.slice/fix2232-load.scope,0,100.00,,",
-  "CPU1,173282,,L1-icache-load-misses [cpu],system.slice/fix2232-load.scope,1005516174,100.00,,",
-].join("\n");
-
-test("a count reads perf's instruction-cache row by the name perf prints it with -A, and no other name (#2232)", async () => {
-  const l1i = "L1-icache-load-misses:u";
-  assert.deepEqual(parsePerCpuCounts(capturedMain, [1]).get(l1i), { count: 168544, runningPct: 100, error: null });
-  const row = countRow({ counts: parsePerCpuCounts(capturedMain, [1]), requests: 10, failed: 0 }, { counts: parsePerCpuCounts(capturedKernel, [1]), requests: 10, failed: 0 });
-  assert.deepEqual([row.userL1iMissesPerRequest, row.userPerRequest, row.kernelPerRequest, row.perfRunningPct[l1i], row.perfDiagnostics], [16854, 995079131, 586730, 100, {}]);
-  // Through both passes, as count.mjs reads them.
-  const measured = await measure((p) => ({ text: p === "main" ? capturedMain : capturedKernel, summary: countSummary(10) }), assert.fail);
-  assert.equal(measured.userL1iMissesPerRequest, 16854);
-  // None of these names is read as the event the kit asked for.
-  for (const other of [
-    "L1-icache-load-misses [cpu_core]", // constructed; v6.8 uses the slash form for hybrid PMUs
-    "cpu_core/L1-icache-load-misses/", // v6.8 source: "%s/%s/"
-    "cpu/L1-icache-load-misses/u", // captured on perf 6.8.12 when asked by this name
-    "L1-dcache-load-misses [cpu]", "L1-icache-loads [cpu]", // other events, using v6.8's bracket form
-  ]) {
-    const text = capturedMain.replace("L1-icache-load-misses [cpu]", other);
-    assert.equal(parsePerCpuCounts(text, [1]).get(l1i), undefined, other);
-    const kept = countRow({ counts: parsePerCpuCounts(text, [1]), requests: 10, failed: 0 }, { counts: parsePerCpuCounts(capturedKernel, [1]), requests: 10, failed: 0 });
-    assert.equal(kept.userL1iMissesPerRequest, null, other);
-    assert.equal(kept.perfDiagnostics[l1i], "no perf row", other);
-  }
-  // 7e5996294's guarantee holds for the row read so: a CPU it was given that did not count, a CPU
-  // with no row (CPU 0's dropped from the capture), a row with no running percentage (CPU 1's
-  // emptied), and a CPU given the event twice, bare and with its PMU's name.
-  assert.equal(parsePerCpuCounts(capturedTwoCpus, [0, 1]).get(l1i)?.error, "CPU 0: <not counted>");
-  const noRow = capturedTwoCpus.split("\n").filter((l) => !l.startsWith("CPU0,<not counted>,,L1-icache")).join("\n");
-  assert.equal(parsePerCpuCounts(noRow, [0, 1]).get(l1i)?.error, "no row for CPU 0");
-  const noPct = capturedMain.replace("L1-icache-load-misses [cpu],system.slice/fix2232-load.scope,1003410720,100.00", "L1-icache-load-misses [cpu],system.slice/fix2232-load.scope,1003410720,");
-  const unpct = countRow({ counts: parsePerCpuCounts(noPct, [1]), requests: 10, failed: 0 }, { counts: parsePerCpuCounts(capturedKernel, [1]), requests: 10, failed: 0 });
-  assert.equal(unpct.userL1iMissesPerRequest, null);
-  assert.equal(unpct.perfDiagnostics[l1i], "missing or invalid perf running percentage");
-  const twice = `${capturedMain}\nCPU1,168544,,L1-icache-load-misses,system.slice/fix2232-load.scope,1003410720,100.00,,`;
-  assert.equal(parsePerCpuCounts(twice, [1]).get(l1i)?.error, "two rows for CPU 1");
-});
-
-test("a count's CPUs are -C's list or every online CPU, and a count with none to read runs no load", async () => {
-  assert.deepEqual(selectedCpus(["-C", "1"], undefined), [1]);
-  assert.deepEqual(selectedCpus(["-C", "0,2-3,7"], undefined), [0, 2, 3, 7]);
-  assert.deepEqual(selectedCpus(["-a"], "0-3\n"), [0, 1, 2, 3]);
-  for (const [cpus, online] of [[["-a"], undefined], [["-a"], ""], [["-a"], "0-x"], [["-C", "3-1"], undefined], [["-C", "0-999999"], undefined], [["-C", "1", "-e", "x"], undefined]]) {
-    assert.throws(() => selectedCpus(cpus, online), /cannot tell which CPUs perf counts on|not -a or -C with a CPU list/, JSON.stringify([cpus, online]));
-  }
-  for (const expected of [undefined, {}, { cpus: [] }, { cpus: ["1"] }]) {
-    let ran = false;
-    await assert.rejects(measurePerfCounts(() => { ran = true; return {}; }, assert.fail, /** @type {any} */ (expected)), /not a list of CPU numbers/);
-    assert.equal(ran, false);
-  }
-});
-
-test("perf's acknowledgments are bound to its commands: one to each, in order, and no other", async () => {
-  // perf 6.1's "ack\n\0" for each command, however its bytes arrive.
-  const fine = acknowledgments(1000);
-  const enabled = fine.command();
-  fine.data("ac");
-  fine.data("k\n");
-  assert.equal(await enabled, "ack");
-  const disabled = fine.command();
-  fine.data("\0ack\n\0");
-  assert.equal(await disabled, "ack");
-  fine.end();
-  assert.equal(fine.error(), null);
-  // Two acknowledgments after enable and none after disable: a fault, whether they come together or apart.
-  for (const apart of [false, true]) {
-    const two = acknowledgments(50);
-    const first = two.command();
-    if (apart) { two.data("ack\n\0"); await new Promise((r) => setTimeout(r, 5)); two.data("ack\n\0"); } else two.data("ack\n\0ack\n\0");
-    assert.equal(await first, "ack");
-    assert.match(String(two.error()), /perf acknowledged 2 commands where it had been given 1/);
-    assert.equal(await two.command(), "fault");
-  }
-  // An acknowledgment before its command, or one too many after the last.
-  const early = acknowledgments(50);
-  early.data("ack\n\0");
-  assert.match(String(early.error()), /acknowledged 1 commands where it had been given 0/);
-  const late = acknowledgments(50);
-  const one = late.command();
-  late.data("ack\n\0");
-  assert.equal(await one, "ack");
-  late.data("ack\n\0");
-  late.end();
-  assert.match(String(late.error()), /acknowledged 2 commands where it had been given 1/);
-  // None within the bound, perf ending first, or anything else on the descriptor.
-  const silent = acknowledgments(30);
-  assert.equal(await silent.command(), "timeout");
-  const ended = acknowledgments(1000);
-  const waiting = ended.command();
-  ended.end();
-  assert.equal(await waiting, "closed");
-  assert.equal(ended.error(), null);
-  const other = acknowledgments(1000);
-  const asked = other.command();
-  other.data("nack\n");
-  assert.equal(await asked, "fault");
-  assert.match(String(other.error()), /perf wrote "nack" on its acknowledgment descriptor/);
-  const cut = acknowledgments(1000);
-  const cutAsked = cut.command();
-  cut.data("ac");
-  cut.end();
-  assert.equal(await cutAsked, "closed");
-  assert.match(String(cut.error()), /perf left "ac" on its acknowledgment descriptor/);
-  // Part of a line written before a command is given cannot answer it, however the rest arrives:
-  // "ack\n\0ac" during enable, then disable, then "k\n\0" is a fault, not an ack for both.
-  const split = acknowledgments(1000);
-  const splitEnable = split.command();
-  split.data("ack\n\0ac");
-  assert.equal(await splitEnable, "ack");
-  const splitDisable = split.command();
-  split.data("k\n\0");
-  assert.equal(await splitDisable, "fault");
-  assert.match(String(split.error()), /perf wrote "\\u0000ac" on its acknowledgment descriptor before command 2 was given/);
-  // The control: the NUL after an "ack\n", alone or split from it, is no fragment.
-  const nul = acknowledgments(1000);
-  const nulEnable = nul.command();
-  nul.data("ack\n");
-  assert.equal(await nulEnable, "ack");
-  nul.data("\0");
-  const nulDisable = nul.command();
-  nul.data("ack\n\0");
-  assert.equal(await nulDisable, "ack");
-  nul.end();
-  assert.equal(nul.error(), null);
-  // One command at a time.
-  const busy = acknowledgments(30);
-  const pending = busy.command();
-  assert.throws(() => busy.command(), /still waiting/);
-  await pending;
-});
-
-test("the summary says which load each key's kernel instructions are from: a second load, the same load, or both across its runs", () => {
-  const here = import.meta.dirname;
-  const round = `kernel-load-test-${process.pid}-${Date.now()}`;
-  const dir = join(here, "results", round);
-  mkdirSync(dir);
-  try {
-    const run = (/** @type {boolean} */ second) => ({ requests: 5000, failed: 0, ...(second ? { kernelPass: { requests: 5000, failed: 0 } } : {}), userPerRequest: 75000, kernelPerRequest: 26000 });
-    writeFileSync(join(dir, "instructions.json"), JSON.stringify({ "corten/page": [run(true), run(true), run(true)], "corten/json": [run(false), run(false), run(false)], "corten/page/api": [run(false), run(true), run(true)] }));
-    const result = spawnSync(process.execPath, [join(here, "summarize.mjs"), round], { encoding: "utf8", windowsHide: true, timeout: 15_000, env: { ...process.env, BENCH_TIER: "defaults", BENCH_APPS: "corten" } });
-    assert.equal(result.status, 0, result.stderr);
-    const summary = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
-    assert.deepEqual(Object.fromEntries(Object.entries(summary.instructions).map(([k, v]) => [k, /** @type {any} */ (v).kernelLoad])), { "corten/page": "second", "corten/json": "same", "corten/page/api": "mixed" });
-    const lines = result.stdout.split("\n");
-    assert.ok(lines.some((l) => l.startsWith("| corten/page |") && l.includes("kernel over a second load")), result.stdout);
-    assert.ok(lines.some((l) => l.startsWith("| corten/json |") && l.includes("kernel over the same load") && !l.includes("second")), result.stdout);
-    assert.ok(lines.some((l) => l.startsWith("| corten/page/api |") && l.includes("kernel over the same load in some runs, a second in others")), result.stdout);
-    assert.ok(!result.stdout.includes("kernel over its second"), result.stdout);
-  } finally {
-    assert.equal(dirname(dir), join(here, "results"));
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("count.mjs keeps instructions when optional perf events are unavailable", () => {
-  const main = pass([userInstructions, "CPU1,<not supported>,,cycles:u,app.scope,0,100.00,", "CPU1,<not counted>,,cycles:k,app.scope,0,100.00,"].join("\n"));
-  assert.deepEqual(JSON.parse(JSON.stringify(countRow(main, pass(kernelInstructions)))), {
-    requests: 10, failed: 0, kernelPass: { requests: 10, failed: 0 }, userPerRequest: 1235, kernelPerRequest: 123,
-    userCyclesPerRequest: null, kernelCyclesPerRequest: null, userL1iMissesPerRequest: null,
-    perfRunningPct: { "instructions:u": 100, "instructions:k": 100, "cycles:u": 100, "cycles:k": 100, "L1-icache-load-misses:u": null },
-    perfDiagnostics: {
-      "cycles:u": "CPU 1: <not supported>", "cycles:k": "CPU 1: <not counted>", "L1-icache-load-misses:u": "no perf row",
-    },
-  });
-});
-
-function countSummary(count, failed = 0, checksFailed = 0) {
-  return { metrics: {
-    http_reqs: { count },
-    http_req_failed: { passes: failed },
-    checks: { passes: count - checksFailed, fails: checksFailed },
-  } };
-}
-
-test("count.mjs runs the main pass, then the kernel pass, and reads a pass's own events only", async () => {
-  const calls = [];
-  const row = await measure((p, instructionsOnly) => {
-    calls.push([p, instructionsOnly]);
-    // A row of the other pass's event in a pass's output is not read from it.
-    return p === "main"
-      ? { text: `${mainText()}\nCPU1,999,,instructions:k,app.scope,60000,100.00,`, summary: countSummary(10) }
-      : { text: `${kernelInstructions}\nCPU1,1,,cycles:u,app.scope,60000,100.00,`, summary: countSummary(10) };
-  }, assert.fail);
-  assert.deepEqual(calls, [["main", false], ["kernel", false]]);
-  assert.equal(row.kernelPerRequest, 123);
-  assert.equal(row.userCyclesPerRequest, 568);
-});
-
-test("count.mjs records partial and missing optional coverage without reporting usable counts", async () => {
-  const row = await measure((p, instructionsOnly) => {
-    assert.equal(instructionsOnly, false);
-    return p === "kernel" ? { text: kernelInstructions, summary: countSummary(10) } : { text: [
-      userInstructions,
-      "CPU1,5678,,cycles:u,app.scope,60000,8.00,",
-      "CPU1,1200,,cycles:k,app.scope,60000,100.00,",
-      "CPU1,87,,L1-icache-load-misses [cpu],app.scope,60000,,",
-    ].join("\n"), summary: countSummary(10) };
-  }, assert.fail);
-  assert.equal(row.userCyclesPerRequest, null);
-  assert.equal(row.kernelCyclesPerRequest, 120);
-  assert.equal(row.userL1iMissesPerRequest, null);
-  assert.equal(row.perfRunningPct["cycles:u"], 8);
-  assert.equal(row.perfRunningPct["L1-icache-load-misses:u"], null);
-  assert.match(row.perfDiagnostics["cycles:u"], /8% of enabled time/);
-  assert.match(row.perfDiagnostics["L1-icache-load-misses:u"], /missing or invalid/);
-});
-
-test("count.mjs retries partial user instruction coverage without optional events, then rejects if still partial", async () => {
-  const partial = mainText().replace("60000,100.00", "60000,12.50");
-  const warnings = [];
-  const calls = [];
-  const collect = (p, instructionsOnly) => {
-    calls.push([p, instructionsOnly]);
-    if (p === "kernel") return { text: kernelInstructions, summary: countSummary(10) };
-    return { text: instructionsOnly ? userInstructions : partial, summary: countSummary(instructionsOnly ? 10 : 20) };
-  };
-  const row = await measure(collect, (message) => warnings.push(message));
-  assert.deepEqual(calls, [["main", false], ["main", true], ["kernel", false]]);
-  assert.equal(row.requests, 10);
-  assert.equal(row.failed, 0);
-  assert.equal(row.userPerRequest, 1235);
-  assert.equal(row.kernelPerRequest, 123);
-  assert.equal(row.perfRunningPct["instructions:u"], 100);
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /instructions:u: perf ran 12\.5% .*retrying with instructions only/);
-  const after = [];
-  await assert.rejects(
-    measure((p, instructionsOnly) => { after.push([p, instructionsOnly]); return { text: instructionsOnly ? partial.split("\n")[1] : partial, summary: countSummary(10) }; }, () => {}),
-    /instructions-only perf failed: instructions:u: perf ran 12\.5%/,
-  );
-  // A failed main pass leaves the kernel pass unrun.
-  assert.deepEqual(after, [["main", false], ["main", true]]);
-});
-
-test("count.mjs does not retry away failures in the first load", async () => {
-  const partial = mainText().replace("60000,100.00", "60000,12.50");
-  for (const [failed, checksFailed] of [[9, 9], [0, 2]]) {
-    const attempts = [];
-    await assert.rejects(measure((p, instructionsOnly) => {
-      attempts.push([p, instructionsOnly]);
-      return {
-        text: instructionsOnly ? userInstructions : partial,
-        summary: instructionsOnly ? countSummary(5000) : countSummary(5000, failed, checksFailed),
-      };
-    }, assert.fail), new RegExp(`first load had ${failed} HTTP request failures and ${checksFailed} failed status checks`));
-    assert.deepEqual(attempts, [["main", false]]);
-  }
-});
-
-test("count.mjs does not retry the kernel pass: an unusable kernel instructions count or failures in its load reject the count", async () => {
-  for (const [kernel, error] of [
-    [{ text: kernelInstructions.replace("60000,100.00", "60000,50.00"), summary: countSummary(10) }, /kernel instructions' perf failed: instructions:k: perf ran 50%/],
-    [{ text: "", error: "perf did not count the full load: no answer", summary: countSummary(10) }, /kernel instructions' perf failed: perf did not count the full load: no answer/],
-    // A load that ran is whole before its counts are read.
-    [{ text: kernelInstructions, summary: countSummary(0) }, /kernel instructions' load is not whole: 0 requests, not 10/],
-    [{ text: "", error: "perf did not count the full load: exit 1", summary: countSummary(10, 3, 0) }, /kernel instructions' load had 3 HTTP request failures and 0 failed status checks/],
-  ]) {
-    const attempts = [];
-    await assert.rejects(measure((p, instructionsOnly) => {
-      attempts.push([p, instructionsOnly]);
-      return p === "main" ? { text: mainText(), summary: countSummary(10) } : kernel;
-    }, assert.fail), error);
-    assert.deepEqual(attempts, [["main", false], ["kernel", false]]);
-  }
-});
-
-test("a count is returned only when both loads are whole: as many requests as the count makes, none failed in the kernel load, a status check a request, every total given", async () => {
-  const run = (/** @type {any} */ main, /** @type {any} */ kernel, expected = { requests: 10 }) => measure((p) => (p === "main" ? { text: mainText(), summary: main } : { text: kernelInstructions, summary: kernel }), assert.fail, expected);
-  // Both whole: the row.
-  assert.equal((await run(countSummary(10), countSummary(10))).kernelPerRequest, 123);
-  for (const [main, kernel, why] of [
-    // 4,999 requests in the kernel load, with or without failures, where the first load made 5,000.
-    [countSummary(5000), countSummary(4999), /kernel instructions' load is not whole: 4999 requests, not 5000/],
-    [countSummary(5000), countSummary(4999, 3, 3), /kernel instructions' load is not whole: 4999 requests, not 5000/],
-    // Failures in a whole kernel load: its count is not kept.
-    [countSummary(5000), countSummary(5000, 2, 0), /kernel instructions' load had 2 HTTP request failures and 0 failed status checks across 5000 requests, so its count is not kept/],
-    [countSummary(5000), countSummary(5000, 0, 1), /kernel instructions' load had 0 HTTP request failures and 1 failed status checks/],
-    // The first load short of the count's requests.
-    [countSummary(4999), countSummary(5000), /first load is not whole: 4999 requests, not 5000/],
-    // A total missing or not a whole number, or checks that do not add up to the requests.
-    [countSummary(5000), { metrics: { http_reqs: { count: 5000 }, checks: { passes: 5000, fails: 0 } } }, /kernel instructions' load is not whole: its k6 summary gives no failed/],
-    [{ metrics: { http_reqs: { count: 5000 }, http_req_failed: { passes: 0 }, checks: { fails: 0 } } }, countSummary(5000), /first load is not whole: its k6 summary gives no checksPassed/],
-    [countSummary(5000), { metrics: { http_reqs: { count: 5000 }, http_req_failed: { passes: "0" }, checks: { passes: 5000, fails: 0 } } }, /kernel instructions' load is not whole: its k6 summary gives no failed/],
-    [countSummary(5000), { metrics: { http_reqs: { count: 5000 }, http_req_failed: { passes: 0 }, checks: { passes: 4000, fails: 0 } } }, /kernel instructions' load is not whole: 4000 passed and 0 failed status checks across 5000 requests/],
-  ]) await assert.rejects(run(main, kernel, { requests: 5000 }), why);
-  // Without an expected count, the kernel load must still match the first load's requests.
-  await assert.rejects(run(countSummary(10), countSummary(9), {}), /kernel instructions' load is not whole: 9 requests, not 10/);
-});
-
-test("a first load whose status checks failed where its requests did not is not kept, since its row records only the requests", async () => {
-  const run = (/** @type {any} */ main) => measure((p) => (p === "main" ? { text: mainText(), summary: main } : { text: kernelInstructions, summary: countSummary(5000) }), assert.fail, { requests: 5000 });
-  for (const [failed, checksFailed] of [[0, 1], [0, 5000], [2, 3]]) {
-    await assert.rejects(run(countSummary(5000, failed, checksFailed)), new RegExp(`^Error: the first load had ${checksFailed} failed status checks where ${failed} of its 5000 requests failed, so its count is not kept$`), `${failed}/${checksFailed}`);
-  }
-  // The controls: no failure, and failures each of which is a failed request, are recorded in the row as before.
-  assert.equal((await run(countSummary(5000))).failed, 0);
-  assert.equal((await run(countSummary(5000, 2, 2))).failed, 2);
-});
-
-test("a first load that ran is whole before it is repeated: a counter error does not buy a load short of its requests a repeat", async () => {
-  // 4,999 requests, no failures, and user instructions crowded out: refused, not repeated.
-  const partial = mainText().replace("60000,100.00", "60000,12.50");
-  const attempts = [];
-  await assert.rejects(measure((p, instructionsOnly) => {
-    attempts.push([p, instructionsOnly]);
-    if (p === "kernel") return { text: kernelInstructions, summary: countSummary(5000) };
-    return instructionsOnly ? { text: userInstructions, summary: countSummary(5000) } : { text: partial, summary: countSummary(4999) };
-  }, () => {}, { requests: 5000 }), /first load is not whole: 4999 requests, not 5000/);
-  assert.deepEqual(attempts, [["main", false]]);
-  // A repeat that ran is whole too.
-  const repeated = [];
-  await assert.rejects(measure((p, instructionsOnly) => {
-    repeated.push([p, instructionsOnly]);
-    return { text: instructionsOnly ? userInstructions : partial, summary: countSummary(instructionsOnly ? 4999 : 5000) };
-  }, () => {}, { requests: 5000 }), /first load's repeat is not whole: 4999 requests, not 5000/);
-  assert.deepEqual(repeated, [["main", false], ["main", true]]);
-  // The control: a whole first load with the same counter error is repeated and kept.
-  const kept = [];
-  const row = await measure((p, instructionsOnly) => {
-    kept.push([p, instructionsOnly]);
-    if (p === "kernel") return { text: kernelInstructions, summary: countSummary(5000) };
-    return { text: instructionsOnly ? userInstructions : partial, summary: countSummary(5000) };
-  }, () => {}, { requests: 5000 });
-  assert.deepEqual(kept, [["main", false], ["main", true], ["kernel", false]]);
-  assert.equal(row.requests, 5000);
-});
-
-test("a perf not seen to end stops the count at once: no retry, no next pass, and an UnconfirmedPerf the caller stops the host for", async () => {
-  const noAnswer = { text: "", error: "perf did not count the full load: no answer", unconfirmed: true, summary: countSummary(10) };
-  for (const [stuck, calls, retried] of [
-    [(p, i) => p === "main" && !i, [["main", false]], false],
-    // In the repeat of the first load, after a fault the retry is for.
-    [(p, i) => p === "main" && i, [["main", false], ["main", true]], true],
-    [(p) => p === "kernel", [["main", false], ["kernel", false]], false],
-  ]) {
-    const attempts = [];
-    const warnings = [];
-    await assert.rejects(measure((p, instructionsOnly) => {
-      attempts.push([p, instructionsOnly]);
-      if (stuck(p, instructionsOnly)) return noAnswer;
-      // The first try of the first load has unusable user instructions, so a repeat would follow.
-      if (p === "main" && !instructionsOnly && retried) return { text: mainText().replace("60000,100.00", "60000,12.50"), summary: countSummary(10) };
-      return p === "main" ? { text: instructionsOnly ? userInstructions : mainText(), summary: countSummary(10) } : { text: kernelInstructions, summary: countSummary(10) };
-    }, (m) => warnings.push(m)), (e) => e instanceof UnconfirmedPerf && /no answer; no further count runs on this host/.test(e.message));
-    assert.deepEqual(attempts, calls);
-  }
-  // A collect that throws it (count.mjs's, whose perf did not exit even when killed) stops the count the same way.
-  const thrown = [];
-  await assert.rejects(measure((p, i) => { thrown.push([p, i]); throw new UnconfirmedPerf("perf did not count the full load: no answer"); }, assert.fail), UnconfirmedPerf);
-  assert.deepEqual(thrown, [["main", false]]);
-});
-
-test("count.mjs falls back to user instructions when an optional event makes perf abort before any load ran", async () => {
-  for (const summary of [undefined, countSummary(0)]) {
-    const attempts = [];
-    const warnings = [];
-    const row = await measure((p, instructionsOnly) => {
-      attempts.push([p, instructionsOnly]);
-      if (p === "kernel") return { text: kernelInstructions, summary: countSummary(10) };
-      return instructionsOnly
-        ? { text: userInstructions, summary: countSummary(10) }
-        : { text: "", error: "event syntax error: L1-icache-load-misses:u", ranLoad: false, summary };
-    }, (message) => warnings.push(message));
-    assert.deepEqual(attempts, [["main", false], ["main", true], ["kernel", false]]);
-    assert.deepEqual(warnings, ["event syntax error: L1-icache-load-misses:u; retrying with instructions only"]);
-    assert.equal(row.userPerRequest, 1235);
-    assert.equal(row.kernelPerRequest, 123);
-    assert.equal(row.userCyclesPerRequest, null);
-    assert.equal(row.perfDiagnostics["cycles:u"], "no perf row");
-  }
-  // A collect that says no load ran with no error of its own still fails that attempt, and is repeated.
-  const attempts = [];
-  const row = await measure((p, instructionsOnly) => {
-    attempts.push([p, instructionsOnly]);
-    if (p === "kernel") return { text: kernelInstructions, summary: countSummary(10) };
-    return instructionsOnly ? { text: userInstructions, summary: countSummary(10) } : { text: mainText(), ranLoad: false };
-  }, () => {});
-  assert.deepEqual(attempts, [["main", false], ["main", true], ["kernel", false]]);
-  assert.equal(row.userPerRequest, 1235);
-});
-
-test("the probe refuses a set perf cannot count or does not answer for, and notes main's whole set the count falls back from", () => {
-  // Constructed rows a CPU (-A, no cgroup), with the cache name captured on perf 6.8.12.
-  const shown = (/** @type {string} */ e) => (e === "L1-icache-load-misses:u" ? "L1-icache-load-misses [cpu]" : e);
-  const counted = (names) => ({ status: 0, signal: null, stdout: names.map((e) => `CPU1,1000,,${shown(e)},1000000,100.00,,`).join("\n"), stderr: "" });
-  for (const names of PROBE_SETS) assert.deepEqual(probeVerdict(names, counted(names)), { refuse: null, note: null });
-  // A required event not counted (a counter the VM does not expose still exits 0), a nonzero exit, no answer.
-  assert.match(probeVerdict(["instructions:k"], { status: 0, stdout: "CPU1,<not supported>,,instructions:k,0,100.00,,", stderr: "" }).refuse, /gave no count for instructions:k/);
-  assert.match(probeVerdict(["instructions:u"], { status: 1, stdout: "", stderr: "perf_event_open failed" }).refuse, /exited 1: perf_event_open failed/);
-  assert.match(probeVerdict(["instructions:u"], { status: null, signal: "SIGKILL", stdout: "", stderr: "", error: "did not finish within 30 s" }).refuse, /did not finish within 30 s/);
-  // An optional event of main's whole set may be unusable, as in a count.
-  const main = passEvents("main");
-  assert.deepEqual(probeVerdict(main, { status: 0, stdout: "CPU1,1000,,instructions:u,1,100.00,,\nCPU1,<not supported>,,cycles:k,0,100.00,,", stderr: "" }), { refuse: null, note: null });
-  // main's whole set failing by itself is what the count repeats its first load for; one that
-  // did not answer within its bound is refused, as any set is.
-  const failed = probeVerdict(main, { status: 129, stdout: "", stderr: "event syntax error: 'L1-icache-load-misses:u'" });
-  assert.equal(failed.refuse, null);
-  assert.match(failed.note, /exited 129: event syntax error.*the count goes on with the events it reads, and repeats its first load with instructions:u alone where that is unusable/);
-  assert.match(probeVerdict(main, { status: null, stdout: "", stderr: "", error: "no answer: it did not finish within 30 s" }).refuse, /no answer/);
-});
-
-test("the probe reads each CPU's row by the names a count reads, notes for a round and refuses for count-pairs.mjs an event a count would not read (#2232)", () => {
-  // perf 6.8.12's probe output with -A on CPU 1, each set as count.mjs gives it (captured).
-  const captured = {
-    "instructions:u": "CPU1,9876399085,,instructions:u,1001211953,100.00,,",
-    "instructions:k": "CPU1,5921134,,instructions:k,1001364859,100.00,,",
-    [passEvents("main").join(",")]: [
-      "CPU1,3369019072,,cycles:u,1001547691,100.00,,",
-      "CPU1,10993968,,cycles:k,1001551530,100.00,,",
-      "CPU1,9924163428,,instructions:u,1001541331,100.00,2.95,insn per cycle",
-      "CPU1,189026,,L1-icache-load-misses [cpu],1001534115,100.00,,",
-    ].join("\n"),
-  };
-  const out = (/** @type {string} */ stdout) => ({ status: 0, signal: null, stdout, stderr: "" });
-  for (const every of [false, true]) {
-    for (const names of PROBE_SETS) assert.deepEqual(probeVerdict(names, out(`${captured[names.join(",")]}\n`), every), { refuse: null, note: null }, names.join(","));
-  }
-  // main's whole set with its cache row under a name a count does not read (another PMU's, as perf
-  // 6.8 to 6.12 print one, or perf 6.13's form, from their source; edited from the capture), or with
-  // its cache event <not supported> (edited from the capture): a round's count goes on, recording no
-  // L1i, so its probe notes it; count-pairs.mjs needs every event, so its probe refuses it.
-  const main = passEvents("main");
-  for (const [row, why] of [
-    ["L1-icache-load-misses [armv8_pmuv3_0]", `printed a row for "L1-icache-load-misses [armv8_pmuv3_0]", which a count does not read as an event of the set`],
-    ["cpu/L1-icache-load-misses/", `printed a row for "cpu/L1-icache-load-misses/", which a count does not read as an event of the set`],
-  ]) {
-    const text = captured[main.join(",")].replace("L1-icache-load-misses [cpu]", row);
-    assert.deepEqual(probeVerdict(main, out(text)), { refuse: null, note: `perf stat -e ${main.join(",")} ${why}; the count goes on with the events it reads, and repeats its first load with instructions:u alone where that is unusable` }, row);
-    assert.deepEqual(probeVerdict(main, out(text), true), { refuse: `perf stat -e ${main.join(",")} ${why}`, note: null }, row);
-  }
-  const unsupported = captured[main.join(",")].replace("CPU1,189026,,L1-icache-load-misses [cpu]", "CPU1,<not supported>,,L1-icache-load-misses [cpu]");
-  assert.deepEqual(probeVerdict(main, out(unsupported)), { refuse: null, note: null });
-  assert.deepEqual(probeVerdict(main, out(unsupported), true), { refuse: `perf stat -e ${main.join(",")} gave no count for L1-icache-load-misses:u: CPU 1: <not supported>`, note: null });
-  // No row at all for an event the set holds, under EVERY_EVENT: refused (CPU 1's cycles:k row dropped).
-  assert.match(String(probeVerdict(main, out(captured[main.join(",")].split("\n").filter((l) => !l.includes("cycles:k")).join("\n")), true).refuse), /gave no count for cycles:k: no row for it$/);
-  // In v6.8 source a hybrid PMU uses "%s/%s/": a required event under that name is refused too.
-  assert.match(String(probeVerdict(["instructions:u"], out("CPU1,9876399085,,cpu_core/instructions:u/,1001211953,100.00,,")).refuse), /printed a row for "cpu_core\/instructions:u\/"/);
-  // A required event that did not count on one of its CPUs gave no count, naming that CPU (CPU 1's
-  // row from the kernel set's probe, captured; CPU 0's edited, in the form of the <not counted>
-  // rows a captured count printed, less their cgroup).
-  assert.equal(probeVerdict(["instructions:k"], out("CPU0,<not counted>,,instructions:k,0,100.00,,\nCPU1,5921134,,instructions:k,1001364859,100.00,,")).refuse, "perf stat -e instructions:k gave no count for instructions:k: CPU 0: <not counted>");
-  // perf's totals with no CPU column (main's whole set probed without -A, captured) are no rows a
-  // count reads: instructions:u has none, a note for a round; under EVERY_EVENT the set's first
-  // event, cycles:u, already has none and refuses it.
-  const totals = [
-    "3371703422,,cycles:u,1001713984,100.00,,",
-    "11014109,,cycles:k,1001713188,100.00,,",
-    "9875347976,,instructions:u,1001701573,100.00,2.93,insn per cycle",
-    "175727,,L1-icache-load-misses,1001692230,100.00,,",
-  ].join("\n");
-  assert.match(String(probeVerdict(main, out(totals)).note), /gave no count for instructions:u: no row for it/);
-  assert.match(String(probeVerdict(main, out(totals), true).refuse), /gave no count for cycles:u: no row for it$/);
-  // A row with no event name is skipped, as a count skips it (perf writes a second metric of an event so in CSV; constructed).
-  assert.deepEqual(probeVerdict(["instructions:u"], out(`${captured["instructions:u"]}\nCPU1,,,,,,0.50,frontend cycles idle`), true), { refuse: null, note: null });
-  // The probe reads names and counts only: not one row a CPU, nor running times, which the count checks (parsePerCpuCounts).
-});
-
-test("a bounded run kills a command past its bound and gives up one that does not exit, instead of waiting it out", async () => {
-  const node = (code, options) => runBounded(process.execPath, ["-e", code], options);
-  const ok = await node("process.stdout.write('1000,,instructions:u,1,100.00,,')");
-  assert.deepEqual([ok.status, ok.answered, ok.cleanup, ok.error, ok.stdout], [0, true, "confirmed", undefined, "1000,,instructions:u,1,100.00,,"]);
-  const slow = await node("setTimeout(() => {}, 60000)", { timeoutMs: 200, graceMs: 5000 });
-  assert.equal(slow.answered, true);
-  assert.equal(slow.cleanup, "confirmed");
-  assert.match(slow.error, /did not finish within 0\.2 s/);
-  // A process that a kill does not end (here: one whose kill is never delivered) is given up after
-  // the grace, with no answer, and the run settles.
-  const started = Date.now();
-  const signalled = [];
-  const stuck = await runBounded("stuck", [], { timeoutMs: 100, graceMs: 100, group: true, signalGroup: (pid, signal) => signalled.push([pid, signal]), start: () => {
-    const child = /** @type {any} */ (new EventEmitter());
-    Object.assign(child, { pid: 4242, kill: () => true, unref: () => {}, stdout: null, stderr: null });
-    return child;
-  } });
-  assert.equal(stuck.answered, false);
-  assert.equal(stuck.cleanup, "unconfirmed");
-  assert.match(stuck.error, /no answer: it did not finish within 0\.1 s and had not exited 0\.1 s after it was killed/);
-  // Its group was killed while its leader was not reaped.
-  assert.deepEqual(signalled, [[4242, "SIGKILL"]]);
-  assert.ok(Date.now() - started < 5000);
-  // Unconfirmed cleanup refuses the probe, main's whole set included.
-  assert.match(probeVerdict(passEvents("main"), stuck).refuse, /no answer/);
-  const missing = await runBounded("no-such-perf-command-i2151", []);
-  assert.ok(missing.error, "a command that cannot start is an error, not a count");
-  assert.equal(missing.cleanup, "confirmed");
-});
-
-test("a bounded run never signals a group whose leader was reaped, and gives up output a process it started holds open as cleanup unconfirmed", async () => {
-  // The leader exits (reaped) at once while something it started holds its output: no group signal
-  // at the bound, nor ever, and the run settles a grace after the exit, cleanup unconfirmed.
-  const signalled = [];
-  const started = Date.now();
-  const held = await runBounded("leader", [], { timeoutMs: 150, graceMs: 300, group: true, signalGroup: (pid, signal) => signalled.push([pid, signal]), start: () => {
-    const child = /** @type {any} */ (new EventEmitter());
-    Object.assign(child, { pid: 4343, kill: () => assert.fail("no kill after the leader exited"), unref: () => {}, stdout: null, stderr: null });
-    setTimeout(() => child.emit("exit", 0, null), 10);
-    return child;
-  } });
-  assert.deepEqual(signalled, []);
-  assert.deepEqual([held.status, held.answered, held.cleanup], [0, true, "unconfirmed"]);
-  assert.match(held.error, /cleanup unconfirmed: its output stayed open 0\.3 s after it exited 0, so a process it started may still run/);
-  assert.ok(Date.now() - started < 2000);
-  assert.match(probeVerdict(["instructions:u"], held).refuse, /cleanup unconfirmed/);
-  // A real exit's code, read once the leader is reaped, also stops the bound's signal (exitCode set, no exit event yet).
-  const quiet = [];
-  await runBounded("reaped", [], { timeoutMs: 50, graceMs: 50, group: true, signalGroup: (pid, signal) => quiet.push([pid, signal]), start: () => {
-    const child = /** @type {any} */ (new EventEmitter());
-    Object.assign(child, { pid: 4444, exitCode: 0, signalCode: null, kill: () => assert.fail("no kill"), unref: () => {}, stdout: null, stderr: null });
-    return child;
-  } });
-  assert.deepEqual(quiet, []);
-});
-
-/**
- * Whether process `pid` is gone: no such process, or one that has exited but that its parent has
- * not reaped yet (a zombie, as in a container whose init does not reap) or is reaping now. Linux's
- * /proc says which, and elsewhere ps's process state. On Linux that is the state of the process's
- * main thread, so a process whose main thread exited while others run reads as gone; the processes
- * this is asked about are single-threaded children or Node processes, which keep theirs. The
- * process can be reaped between the signal check and the read, so a stat file that is no longer
- * there (ENOENT, or ESRCH from a read of one just gone), and a ps that finds no such process, read
- * as gone; any other failure is thrown.
- * @param {number} pid
- * @param {{ signal?: (pid: number, signal: 0) => unknown, read?: (path: string) => string, ps?: (pid: number) => { status: number | null, stdout?: string | null, stderr?: string | null, error?: Error }, platform?: string }} [steps]
- */
-function processGone(pid, {
-  signal = (p, s) => process.kill(p, s),
-  read = (path) => readFileSync(path, "utf8"),
-  ps = (p) => spawnSync("ps", ["-o", "stat=", "-p", String(p)], { encoding: "utf8" }),
-  platform = process.platform,
-} = {}) {
-  try { signal(pid, 0); } catch (error) {
-    if (error?.code === "ESRCH") return true;
-    throw error;
-  }
-  if (platform === "linux") {
-    let stat;
-    try { stat = read(`/proc/${pid}/stat`); } catch (error) {
-      if (error?.code === "ENOENT" || error?.code === "ESRCH") return true;
-      throw error;
-    }
-    // The state follows the command name's closing parenthesis; the name may hold ") Z" itself.
-    // Z is a zombie; X (x on old kernels) is one its parent is reaping, before its PID goes.
-    return "ZXx".includes(stat[stat.lastIndexOf(")") + 2]);
-  }
-  const answer = ps(pid);
-  if (answer.error) throw answer.error;
-  const state = (answer.stdout ?? "").trim();
-  // ps exits 1 and prints nothing when it finds no such process.
-  if (answer.status === 1 && state === "" && (answer.stderr ?? "").trim() === "") return true;
-  assert.equal(answer.status, 0, `ps -p ${pid} failed: ${answer.stderr ?? ""}`);
-  return /^Z/.test(state);
-}
-
-test("a process reaped between the signal check and the stat read reads as gone, and a live one does not", () => {
-  const failure = (code) => Object.assign(new Error(code), { code });
-  const alive = () => true;
-  const vanished = (code) => () => { throw failure(code); };
-  // The race: the signal finds the zombie, its parent reaps it, then the read finds no stat file.
-  assert.equal(processGone(4242, { signal: alive, read: vanished("ENOENT"), platform: "linux" }), true);
-  assert.equal(processGone(4242, { signal: alive, read: vanished("ESRCH"), platform: "linux" }), true);
-  // Any other read failure is not evidence the process is gone.
-  assert.throws(() => processGone(4242, { signal: alive, read: vanished("EACCES"), platform: "linux" }), /EACCES/);
-  // A zombie is gone; a running or sleeping process is not.
-  assert.equal(processGone(4242, { signal: alive, read: () => "4242 (node) Z 1 4242 4242 0 -1", platform: "linux" }), true);
-  // One its parent is reaping, between the zombie and the PID going, is gone too.
-  for (const state of ["X", "x"])
-    assert.equal(processGone(4242, { signal: alive, read: () => `4242 (sleep) ${state} 1 7 1 0 -1`, platform: "linux" }), true, state);
-  for (const state of ["R", "S", "D"])
-    assert.equal(processGone(4242, { signal: alive, read: () => `4242 (a (b) Z) ${state} 1 4242 4242 0 -1`, platform: "linux" }), false, state);
-  // No such process at the signal check is gone before any read.
-  assert.equal(processGone(4242, { signal: vanished("ESRCH"), read: () => assert.fail("no read"), platform: "linux" }), true);
-  // A process the test may not signal still exists: that is an error, not gone.
-  assert.throws(() => processGone(4242, { signal: vanished("EPERM"), read: () => assert.fail("no read"), platform: "linux" }), /EPERM/);
-  // Elsewhere: ps finding no such process is gone, a zombie is gone, a running process is not, and
-  // a ps that fails some other way is an error.
-  assert.equal(processGone(4242, { signal: alive, ps: () => ({ status: 1, stdout: "", stderr: "" }), platform: "darwin" }), true);
-  assert.equal(processGone(4242, { signal: alive, ps: () => ({ status: 0, stdout: "Z+\n" }), platform: "darwin" }), true);
-  assert.equal(processGone(4242, { signal: alive, ps: () => ({ status: 0, stdout: "Ss\n" }), platform: "darwin" }), false);
-  assert.throws(() => processGone(4242, { signal: alive, ps: () => ({ status: 1, stdout: "", stderr: "ps: illegal option\n" }), platform: "darwin" }), /illegal option/);
-  assert.throws(() => processGone(4242, { signal: alive, ps: () => ({ status: null, error: failure("ENOENT") }), platform: "darwin" }), /ENOENT/);
-});
-
-test("a running process, read through the real /proc or ps, is not gone", { skip: process.platform === "win32" && "reads /proc or ps" }, () => {
-  assert.equal(processGone(process.pid), false);
-});
-
-test("on POSIX a bounded run kills the probe's whole group at its bound, and does not wait out a descendant that holds its output after the leader exits", { skip: process.platform === "win32" && "process groups are POSIX" }, async () => {
-  // A leader and the child it started, both in its group, both sleeping past the bound: both are killed.
-  const killed = await runBounded(process.execPath, ["-e", "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: ['ignore', 'inherit', 'inherit'] }); console.log(c.pid); setTimeout(() => {}, 60000);"], { timeoutMs: 1000, graceMs: 3000 });
-  assert.equal(killed.cleanup, "confirmed", killed.error);
-  assert.equal(killed.signal, "SIGKILL");
-  const descendant = Number(killed.stdout.trim());
-  assert.ok(descendant > 0, killed.stdout);
-  // Gone, or a zombie its new parent has not reaped yet. The run settles when the last copy of its
-  // output closes, which a dying process does before it becomes a zombie, so the child is given 2 s
-  // to get there: far less than the minute it would sleep if the group kill had missed it.
-  // The first reading of it gone stands: a number reused after that is another process.
-  const until = performance.now() + 2000;
-  let gone = processGone(descendant);
-  while (!gone && performance.now() < until) {
-    await new Promise((done) => setTimeout(done, 10));
-    gone = processGone(descendant);
-  }
-  assert.ok(gone, `the leader's child ${descendant} still runs 2 s after the run settled`);
-  // A leader that exits 0 at once while a self-bounded child holds its stdout: given up a grace after
-  // the exit, not when the child ends, and the group is not signalled after the leader was reaped.
-  const started = Date.now();
-  const left = await runBounded(process.execPath, ["-e", "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 4000)'], { stdio: ['ignore', 'inherit', 'inherit'] }).unref(); process.exit(0);"], { timeoutMs: 500, graceMs: 1000 });
-  assert.deepEqual([left.status, left.answered, left.cleanup], [0, true, "unconfirmed"]);
-  assert.match(left.error, /cleanup unconfirmed/);
-  assert.ok(Date.now() - started < 3500, `settled after ${Date.now() - started} ms`);
-});
-test("the counter rejects an unknown target before starting the benchmark", () => {
-  const result = spawnSync(process.execPath, ["count.mjs", "target-test", "1", "corten", "page,typo"], {
-    cwd: import.meta.dirname, encoding: "utf8",
-  });
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /unknown target "typo"; expected page or json/);
-  assert.equal(result.stdout, "");
-});
-
 test("an app that serves only the JSON is in the JSON phases, cold start and count, not the pages", () => {
   const all = calls("r13", "10", ["corten"], ["http://localhost:18410"], ["aspnet-aot"]);
   const named = (/** @type {string} */ script, /** @type {string=} */ target) => all.filter(([, , s, ...rest]) => s === script && (!target || rest.at(-2) === target)).map((c) => c.join(" "));
@@ -2736,7 +1768,8 @@ test("quote makes one shell word of any text", { skip: spawnSync("bash", ["-c", 
 test("the unit starts again at boot only when asked, and refuses what systemd would read itself", () => {
   const options = { description: "corten benchmark round r10", script: "/bench/round-r10.sh", log: "/bench/r10.log", hours: 11 };
   const atBoot = unit({ ...options, atBoot: true });
-  assert.match(atBoot, /^ExecStart=\/bin\/bash \/bench\/round-r10\.sh$/m);
+  assert.match(atBoot, /^Type=notify\nNotifyAccess=all\nTimeoutStartSec=60s$/m);
+  assert.match(atBoot, /^ExecStart=\/usr\/bin\/flock -nxF -E 4 \/var\/lib\/corten-bench \/bin\/bash \/var\/lib\/corten-bench\/start-round\.sh \/bench\/round-r10\.sh$/m);
   assert.match(atBoot, /^StandardOutput=append:\/bench\/r10\.log$/m);
   assert.match(atBoot, /^WantedBy=multi-user\.target$/m);
   assert.match(atBoot, /^RuntimeMaxSec=39600$/m);
@@ -2802,13 +1835,99 @@ test("an app whose config is fixed at build runs its own image in the matched ti
 
 test("run-all.mjs runs from one step through another, and the browser suite stops before the builds", () => {
   assert.deepEqual(stepsUntil(browserSuite.from, browserSuite.until).steps, ["browser"]);
-  const droplet = readFileSync(new URL("./droplet.mjs", import.meta.url), "utf8");
-  assert.match(droplet, /browser: `[^`]*node run-all\.mjs \$\{round\} 10 \$\{browserSuite\.from\} \$\{browserSuite\.until\};/);
+  assert.match(standaloneBrowserCommand("/bench", "r1"), /node run-all\.mjs 'r1' 10 browser browser && /);
   assert.deepEqual(stepsUntil("browser", "browser"), { steps: ["browser"], error: null });
   assert.deepEqual(stepsUntil("cold-start", steps.at(-1) ?? "").steps, steps);
   assert.deepEqual(stepsUntil("count", "conform").steps, ["count", "conform"]);
   assert.match(stepsUntil("build", "browser").error ?? "", /until \(browser\) comes before from \(build\)/);
   assert.match(stepsUntil("browser", "nope").error ?? "", /must each be one of/);
+});
+
+test("standalone Browser stops at a refused first phase and takes fresh build custody for its second phase", {
+  skip: process.platform !== "linux" && "the standalone droplet uses Linux boot custody",
+}, () => {
+  const checkout = mkdtempSync(join(tmpdir(), "standalone-browser-custody-"));
+  const lock = takeBuildCustody(checkout);
+  const root = join(checkout, "bench/fullstack");
+  const marker = join(root, "results/prior", PENDING_DIRECT_BUILD);
+  const trace = join(checkout, "calls");
+  try {
+    rmdirSync(lock);
+    for (const dir of [dirname(marker), join(checkout, "bench/browser")]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    writeFileSync(join(checkout, "cargo"), "#!/bin/bash\nexit 99\n", { mode: 0o700 });
+    writeFileSync(join(checkout, "first-phase.mjs"), `
+      const { runSteps } = await import(${JSON.stringify(new URL("./round.mjs", import.meta.url).href)});
+      try {
+        await runSteps(["browser"], [["browser", 1, "browser.mjs"]], {
+          call: async (_, [file]) => file === "browser.mjs"
+            ? { code: +process.env.FIRST_EXIT || null, stopped: process.env.FIRST_STOP || null }
+            : { code: 0, stopped: null },
+          progress: () => {}, skip: () => {}, reset: () => {}, build: async () => {},
+          open: async () => null, close: () => {}, strictBrowser: true, linux: true,
+          clock: () => 0, summary: ["summarize.mjs"], done: () => {},
+        });
+      } catch (e) {
+        console.error(e.message);
+        process.exitCode = 1;
+      }
+    `);
+    writeFileSync(join(checkout, "node"), `#!/bin/bash
+if [ "$PWD" = "$FIXTURE_ROOT" ]; then
+  printf 'first: %s\\n' "$*" >>"$FIXTURE_TRACE"
+  if [ -n "$FIRST_EXIT$FIRST_STOP" ]; then exec "$REAL_NODE" "$HOME/first-phase.mjs"; fi
+  if [ -n "$TAKE_AFTER_FIRST" ]; then mkdir -- "$FIXTURE_LOCK"; fi
+  if [ -n "$MARK_AFTER_FIRST" ]; then printf pending >"$FIXTURE_MARKER"; fi
+else
+  [ -d "$FIXTURE_LOCK" ] || exit 91
+  printf 'second: %s\\n' "$*" >>"$FIXTURE_TRACE"
+fi
+`, { mode: 0o700 });
+    const run = (/** @type {Record<string,string>} */ extras) => {
+      writeFileSync(trace, "");
+      return spawnSync("/bin/bash", ["-c", standaloneBrowserCommand(checkout, "r7")], {
+        cwd: root, env: { HOME: checkout, PATH: `${checkout}:/usr/bin:/bin`, FIXTURE_ROOT: root, FIXTURE_LOCK: lock,
+          FIXTURE_MARKER: marker, FIXTURE_TRACE: trace, REAL_NODE: process.execPath, ...extras }, encoding: "utf8", timeout: 5_000,
+      });
+    };
+    const first = "first: run-all.mjs r7 10 browser browser\n";
+    const failed = run({ FIRST_EXIT: "23" });
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.match(failed.stderr, /browser.mjs exited with 23/);
+    assert.equal(readFileSync(trace, "utf8"), first);
+    const stopped = run({ FIRST_STOP: "fixture browser deadline" });
+    assert.equal(stopped.status, 1, stopped.stderr);
+    assert.match(stopped.stderr, /fixture browser deadline/);
+    assert.equal(readFileSync(trace, "utf8"), first);
+    const busy = run({ TAKE_AFTER_FIRST: "1" });
+    assert.equal(busy.status, 4, busy.stderr);
+    assert.match(busy.stderr, /another Fullstack process holds custody/);
+    assert.equal(readFileSync(trace, "utf8"), first);
+    assert.ok(existsSync(lock), "do not release the other runner's lock");
+    rmdirSync(lock);
+    const unresolved = run({ MARK_AFTER_FIRST: "1" });
+    assert.equal(unresolved.status, 4, unresolved.stderr);
+    assert.match(unresolved.stderr, /build container custody is unresolved/);
+    assert.equal(readFileSync(trace, "utf8"), first);
+    assert.equal(readFileSync(marker, "utf8"), "pending");
+    assert.equal(existsSync(lock), false, "release only custody taken by this phase");
+    rmSync(marker);
+    const positive = run({});
+    assert.equal(positive.status, 0, positive.stderr);
+    assert.equal(readFileSync(trace, "utf8"), first + "second: run-all.mjs r7\n");
+    assert.equal(existsSync(lock), false);
+    mkdirSync(join(checkout, ".cargo"));
+    mkdirSync(join(checkout, "rust-bin"));
+    renameSync(join(checkout, "cargo"), join(checkout, "rust-bin/cargo"));
+    writeFileSync(join(checkout, ".cargo/env"), 'export PATH="$HOME/rust-bin:/usr/bin:/bin:$PATH"\n');
+    const fromRustup = run({ PATH: checkout });
+    assert.equal(fromRustup.status, 0, fromRustup.stderr);
+    assert.equal(readFileSync(trace, "utf8"), first + "second: run-all.mjs r7\n");
+  } finally {
+    if (existsSync(lock)) rmdirSync(lock);
+    rmSync(checkout, { recursive: true, force: true });
+  }
 });
 
 test("a round that serves items refuses a missing, empty or itemless fixture, and the live suite needs none", () => {

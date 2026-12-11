@@ -92,18 +92,7 @@ export async function run(args) {
     const usage = JSON.parse(await docker(["exec", cpuName, "node", "/bench/catalog/cgroup.mjs", ...ids]));
     return Object.fromEntries(names.map((n, i) => [n, usage[ids[i]]]));
   };
-  let receipts = [], verifiedFunctionalFailure = false;
-  const qualify = (expected) => {
-    const found = receipts.filter((r) => r.identity?.app === expected.app && r.identity?.key === expected.key);
-    assert.equal(found.length, 1, "exactly one independently audited native receipt required");
-    const receipt = found[0], files = {};
-    for (const f of receipt.sourceFiles ?? []) {
-      assert.ok(/^(bench|crates)\//.test(f.path), "audit source must stay in bench/crates");
-      files[f.path] = artifacts.readContained(repo, f.path).toString("utf8");
-    }
-    c.verifyNativeReceipt(receipt, expected, files, { timed: true });
-    return { receipt, files };
-  };
+  let verifiedFunctionalFailure = false;
   const argsFor = (name, profile, imageId) => c.appArgs({ name, profile, imageId, network, upstream: `http://${upstreams[profile.payload].name}:8080`, fixtures: fixtureDirs[profile.payload], cpus });
 
   async function cold(name, profile, image, expected, path) {
@@ -137,14 +126,14 @@ export async function run(args) {
     const names = [name, ...(profile.source === "api" ? [up] : [])], roles = ["app", ...(profile.source === "api" ? ["upstream"] : [])];
     const statsPath = join(folder, path, `${stage}-stats.log`), context = c.runtimeContext(summary, profile);
     return phaseCapture.withPhaseCleanup(async () => {
-      await own(["create", "--network", network, ...cpus.load.args, "--memory", "2g", "--sysctl", "net.ipv4.ip_local_port_range=1024 65535", "--sysctl", "net.ipv4.tcp_tw_reuse=1", ...mount,
+      await own(["create", "--network", network, ...cpus.load.args, "--memory", "2g", ...c.clientSocketArgs, ...mount,
         "-e", `BASE=http://${name}:8080`, "-e", `PAYLOAD=${profile.payload}`, "-e", `DURATION=${config.seconds}s`, "-e", `MODE=${config.mode}`,
         "-e", `RATE=${config.rate}`, "-e", `VUS=${config.vus}`,
         ...(config.minIterationDuration === undefined ? [] : ["-e", `K6_MIN_ITERATION_DURATION=${config.minIterationDuration}`]),
         ...(config.mode === "fixed" ? ["-e", "JSON_PROTOTYPE_OUTPUT=/tmp"] : []),
         summary.tools.k6.imageId, ...c.timedLoadCommand(config)], k6);
       return phaseCapture.capturePhase({ folder, path, stage, config, expected, options, tools: summary.tools, context, priorTailUnobserved,
-        native: loadArtifact(summary.apps[expected.app].checks[profile.key].native), io: {
+        io: {
           write, reads: () => upstreamSnapshot(profile.payload),
           execute: (opts) => docker(["start", "-a", k6], opts),
           copy: (source, target) => docker(["cp", `${k6}:${source}`, target]),
@@ -171,12 +160,6 @@ export async function run(args) {
   try {
     save(); summary.commit = await command("git", ["rev-parse", "HEAD"]); summary.dirty = Boolean(await command("git", ["status", "--porcelain"]));
     assert.ok(options.checkOnly || !summary.dirty, "JSON timing requires a clean committed checkout");
-    if (options.receipts) {
-      const bundle = JSON.parse(readFileSync(resolve(repo, options.receipts), "utf8"));
-      assert.ok(c.auditBundleSchemas.includes(bundle.schema)); assert.ok(Array.isArray(bundle.receipts)); receipts = bundle.receipts;
-      assert.equal(new Set(receipts.map((r) => `${r.identity?.app}:${r.identity?.key}`)).size, receipts.length, "duplicate native audit receipts");
-      assert.ok(receipts.every((r) => group.apps.includes(r.identity?.app) && group.cases.some((p) => p.key === r.identity?.key)), "unexpected native receipt member/case");
-    }
     for (const [payload, p] of Object.entries(c.payloads)) {
       const records = JSON.parse(readFileSync(join(repo, p.fixture), "utf8")); assert.deepEqual(records, p.records(), "stale canonical payload fixture");
       summary.fixtures[payload] = write(`${payload}-fixture.json`, records); fixtureDirs[payload] = dirname(join(repo, p.fixture));
@@ -213,7 +196,7 @@ export async function run(args) {
         c.verifyImage(summary.apps[app].images[payload], summary.commit, app, payload); save();
       },
       async check(app, profile) {
-        const entry = summary.apps[app], expected = c.identity(summary, app, profile), checked = entry.checks[profile.key] = { identity: expected, nativeSerializationVerified: false, nativeSourceVerified: false };
+        const entry = summary.apps[app], expected = c.identity(summary, app, profile), checked = entry.checks[profile.key] = { identity: expected };
         const path = `${app}/${profile.key}`, out = join(folder, path), name = `${runId}-app`; mkdirSync(out, { recursive: true });
         try {
           c.verifyImage(entry.images[profile.payload], summary.commit, app, profile.payload);
@@ -245,7 +228,6 @@ export async function run(args) {
             checked.functional = JSON.parse(readFileSync(spec.resultPath, "utf8"));
             evidence.verifyFunctional(checked.functional, loadArtifact(checked.raw).events, profile, c.payloads[profile.payload].records());
           }
-          checked.native = write(`${path}/native-audit.json`, qualify(expected)); checked.nativeSerializationVerified = true; checked.nativeSourceVerified = true;
           return !checkerFailure;
         } finally {
           try { writeFileSync(join(out, "app.log"), await docker(["logs", name])); } catch {}

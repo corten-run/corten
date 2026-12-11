@@ -1499,7 +1499,7 @@ function replaceKeeping(root, fresh, sent, took, focus = true, within) {
     const file = f instanceof HTMLInputElement && field.type === "file";
     const to = now !== undefined && (now !== (sent?.has(f) ? sent.get(f) : stateOf(f, true)) || (file && !took)) && counterpart(root, fresh, f, true, ids);
     if (!to || localNameOf(to) !== localNameOf(f)) continue;
-    typedFields.add(to);
+    markTyped(to);
     // An input, as `f` is: the names are the same.
     if (file) files.push([/** @type {HTMLInputElement} */ (to), field.files]);
     else if (f instanceof HTMLSelectElement) {
@@ -1632,7 +1632,7 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
     const key = navigation?.currentEntry?.key;
     if (key && drawnFor && (drawnFor !== key || traverse)) remember(drawnFor, main);
     if (key) drawnFor = key;
-    typedFields.clear();
+    typedFields = typedRefs = undefined;
     // Back or forward to an entry: what the user typed there and had not sent, put in before the
     // page joins, so a component that reads its fields as it connects reads them.
     const typed = traverse ? typedIn.get(key ?? "") : undefined;
@@ -1680,14 +1680,72 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
   return true;
 }
 
+/** A nav link the runtime keeps `aria-current` on (`Req::nav`). */
+const NAV = "a[href][data-nav]";
+// A value selector can read the wrong attribute when two namespaces use the same local name.
+const MARKED_NAV = `${NAV}[aria-current]`;
+const ARIA_CURRENT = "aria-current";
+const PAGE_MARK = ' aria-current="page"';
+const HTML_NS = "http://www.w3.org/1999/xhtml";
+// The serializer can omit descendants of these elements, even when a patch inserted them.
+const OMITTED_CHILDREN = "template,area,base,basefont,bgsound,br,col,embed,frame,hr,img,input,keygen,link,meta,param,source,track,wbr";
+
+/** @param {string | null} ns */
+const navNamespace = (ns) => ns === HTML_NS || ns === "http://www.w3.org/2000/svg";
+
+/** @param {Element} link */
+const navPageMark = (link) => navNamespace(link.namespaceURI) &&
+  elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT) === "page";
+
 /**
  * An element's markup as the server drew it, comparable between this document and a page parsed
  * with DOMParser: a `<noscript>`'s content and a nonce are dropped, as one or the other hides them,
- * and `aria-current="page"`, which the runtime moves to the page's link after each navigation
+ * and an enrolled link's `aria-current="page"`, which the runtime moves after each navigation
  * (`markCurrent`).
  * @param {Element} el
  */
-const markupOf = (el) => comparable(outerOf(el));
+const markupOf = (el) => comparable(withoutNavMark(el));
+/** @type {Document | undefined} */
+let comparisonDocument;
+/**
+ * Ignore a page mark only on a link the runtime ranks. Bind the decision to actual attributes and
+ * the anchor's namespace, not to what its serialized label or another attribute happens to say.
+ * When every occurrence in the serialization belongs to an enrolled link, remove them together.
+ * Otherwise use an inert copy rather than removing and restoring attributes on the page.
+ * @param {Element} el
+ */
+function withoutNavMark(el) {
+  const html = outerOf(el);
+  const first = html.indexOf(PAGE_MARK);
+  if (first < 0 || !html.includes(' data-nav="')) return html;
+  if (html.indexOf(PAGE_MARK, first + PAGE_MARK.length) === -1) {
+    const link = queryOne(el, MARKED_NAV) ?? (matchesOf(el, MARKED_NAV) ? el : null);
+    if (!link) return html;
+    // A serialized enrolled link accounts for the only occurrence; no second serialization needed.
+    if (navPageMark(link) && (link === el || !closestOf(link, OMITTED_CHILDREN))) {
+      return html.slice(0, first) + html.slice(first + PAGE_MARK.length);
+    }
+  }
+  // Each serialized enrolled link contributes one occurrence. More occurrences than links
+  // mean there is a mark or text to keep, and the string alone cannot say which.
+  const advance = (/** @type {number} */ at) => html.indexOf(PAGE_MARK, at + PAGE_MARK.length);
+  let next = matchesOf(el, MARKED_NAV) && navPageMark(el) ? advance(first) : first;
+  for (const link of queryAll(el, MARKED_NAV)) {
+    if (!navPageMark(link)) continue;
+    if (next < 0 || closestOf(link, OMITTED_CHILDREN)) return withoutAmbiguousNavMark(el);
+    next = advance(next);
+  }
+  return next < 0 ? html.replaceAll(PAGE_MARK, "") : next === first ? html : withoutAmbiguousNavMark(el);
+}
+
+/** @param {Element} el */
+function withoutAmbiguousNavMark(el) {
+  // A form named "implementation" can shadow the live document's getter.
+  const copy = (comparisonDocument ??= Reflect.get(Document.prototype, "implementation", document).createHTMLDocument()).importNode(el, true);
+  if (matchesOf(copy, MARKED_NAV) && navPageMark(copy)) elementOwn.removeAttributeNS.call(copy, null, ARIA_CURRENT);
+  for (const link of queryAll(copy, MARKED_NAV)) if (navPageMark(link)) elementOwn.removeAttributeNS.call(link, null, ARIA_CURRENT);
+  return outerOf(copy);
+}
 /**
  * Each pattern runs only on markup that holds its start: a load compares the head's tags, which
  * hold none, and a pattern's first use costs more than the rest of the load's comparison.
@@ -1696,7 +1754,6 @@ const markupOf = (el) => comparable(outerOf(el));
 const comparable = (html) => {
   if (/<noscript/i.test(html)) html = html.replace(/<noscript\b([^>]*)>[\s\S]*?<\/noscript>/gi, "<noscript$1></noscript>");
   if (html.includes(' nonce="')) html = html.replace(/ nonce="[^"]*"/g, "");
-  if (html.includes("<a")) html = html.replace(/<a\b[^>]*>/g, (tag) => (tag.includes(" data-nav") ? tag.replace(' aria-current="page"', "") : tag));
   return html;
 };
 
@@ -1786,9 +1843,9 @@ function drawnAs(was) {
   return was.startsWith("\0") ? null : was;
 }
 for (let el = document.querySelector("main"); el && el !== document.body; el = parentElementOf(el)) {
-  // As sent, made comparable only if a write's page is compared with it, so a load pays for the copy alone.
+  // Take the server's markup before ranking changes it; the other comparisons are deferred to a write.
   const parent = parentElementOf(el);
-  for (const beside of parent ? Array.from(childrenOf(parent)) : []) if (beside !== el) drawn.set(beside, outerOf(beside));
+  for (const beside of parent ? Array.from(childrenOf(parent)) : []) if (beside !== el) drawn.set(beside, withoutNavMark(beside));
 }
 for (const part of Array.from(document.querySelectorAll("[data-corten-page]"))) partSent.set(part, markupOf(part)), notePart(part);
 
@@ -1857,8 +1914,8 @@ function layoutChanges(doc, notice, covers) {
       if (el === here) continue;
       if (!their || localNameOf(el) !== localNameOf(their)) return null;
       const was = drawn.get(el);
-      const as = was === undefined ? "" : drawnAs(was);
-      if (as === null || comparable(as) !== markupOf(their) || shows(their, said)) changed.push([el, their, was]);
+      const before = was === undefined ? "" : typeof was !== "string" ? markupOf(was.copy) : was.startsWith("\0") ? null : comparable(was);
+      if (before === null || before !== markupOf(their) || shows(their, said)) changed.push([el, their, was]);
     }
     here = up;
     there = upThere;
@@ -1962,7 +2019,7 @@ function drawLayout(old, fresh, before, said, inside = false) {
       return;
     }
     const fresh = /** @type {Element} */ (there);
-    const same = was instanceof Element && localNameOf(was) === localNameOf(n) && comparable(outerOf(was)) === markupOf(fresh);
+    const same = was instanceof Element && localNameOf(was) === localNameOf(n) && markupOf(was) === markupOf(fresh);
     if (!same || shows(fresh, said)) drawLayout(n, fresh, was instanceof Element ? was : null, said, true);
   });
 }
@@ -2183,9 +2240,6 @@ function preload(content) {
   }
 }
 
-/** A nav link the runtime keeps `aria-current` on (`Req::nav`). */
-const NAV = "a[href][data-nav]";
-
 /**
  * True when `el` is or holds a nav link. Called through the prototype: a form's field named
  * `matches` would hide the form's own.
@@ -2222,8 +2276,8 @@ function markCurrent(kept = []) {
   for (const link of Array.from(document.querySelectorAll(NAV))) {
     // An anchor adopted from another document can keep its original realm's prototype.
     const ns = link.namespaceURI;
-    const html = ns === "http://www.w3.org/1999/xhtml";
-    if (!html && ns !== "http://www.w3.org/2000/svg") continue;
+    if (!navNamespace(ns)) continue;
+    const html = ns === HTML_NS;
     const named = link.getAttribute("data-nav-group");
     const group = named ?? link;
     let depth = -1;
@@ -2240,12 +2294,13 @@ function markCurrent(kept = []) {
   /** Each link to bring into view, and the rows to leave as they are for it. @type {[Element, Element[]][]} */
   const made = [];
   for (const [link, group, depth] of links) {
+    const current = elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT);
     if (depth >= 0 && depth === deepest.get(group)) {
-      if (link.getAttribute("aria-current") !== "page") {
-        link.setAttribute("aria-current", "page");
+      if (current !== "page") {
+        elementOwn.setAttributeNS.call(link, null, ARIA_CURRENT, "page");
         made.push([link, []]);
       } else if (!seenNav.has(link)) made.push([link, kept]);
-    } else if (link.hasAttribute("aria-current")) link.removeAttribute("aria-current");
+    } else if (current !== null) elementOwn.removeAttributeNS.call(link, null, ARIA_CURRENT);
     seenNav.add(link);
   }
   // In the next frame, once the page is laid out.
@@ -2484,9 +2539,11 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   prefetched.delete(key);
   const fresh = hit && performance.now() - hit.at < PREFETCH_FRESH_MS;
   // A redirected visit has its answer already, so a prefetch of the same page goes unused.
-  if (!fresh || redirected) discard(hit);
   // A visit left before its prefetched answer is used stops that request too.
-  else signal.addEventListener("abort", () => discard(hit), { once: true });
+  const stopPrefetch = fresh && !redirected ? () => discard(hit) : undefined;
+  if (stopPrefetch && !signal.aborted) signal.addEventListener("abort", stopPrefetch, { once: true });
+  else discard(hit);
+  signal.throwIfAborted();
   // Marked busy as this visit's (past a form control named setAttribute): a newer visit's mark
   // is not cleared when this one ends. A form's navigation marks the form and the button that
   // sent it, one outside it (`form=`) too.
@@ -2494,8 +2551,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   const form = source instanceof HTMLButtonElement || source instanceof HTMLInputElement ? source.form : null;
   const busy = again ? [] : [document.querySelector("main"), form ?? source, form && source];
   for (const el of busy) if (el) busyBy.set(el, mine), formCall(el, "setAttribute", "aria-busy", "true");
-  // Cleared when the visit ends, or at once when it is abandoned: a prefetched answer it awaits
-  // is not cancelled with it.
+  // Cleared when the visit ends, or at once when it is abandoned.
   const idle = () => {
     for (const el of busy) if (el && busyBy.get(el) === mine) formCall(el, "removeAttribute", "aria-busy");
   };
@@ -2589,6 +2645,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
       : await swapPage(html, signal, stay, notice, null, undefined, undefined, drew);
     if (swappedIn && !again) announce(notice);
   } finally {
+    if (stopPrefetch) signal.removeEventListener("abort", stopPrefetch);
     signal.removeEventListener("abort", idle);
     idle();
     if (fetching === going) fetching = null;
@@ -2997,8 +3054,10 @@ function interceptVisit(event, run, after, options, early = true) {
   // The commit's handler runs once the address is the page's; an abandoned navigation never gets
   // there, so its abort lets the visit stop waiting.
   const ready = new Promise((resolve) => {
-    committed = () => resolve(undefined);
-    event.signal.addEventListener("abort", committed, { once: true });
+    committed = () => {
+      event.signal.removeEventListener("abort", committed);
+      resolve(undefined);
+    };
   });
   /** @type {Promise<void>} */
   let visiting = Promise.resolve();
@@ -3023,17 +3082,27 @@ function interceptVisit(event, run, after, options, early = true) {
           await ready;
           return took;
         };
-        visiting = run({ commit, history: event.navigationType === "replace" ? "replace" : "push" });
+        try {
+          visiting = run({ commit, history: event.navigationType === "replace" ? "replace" : "push" });
+        } catch (error) {
+          committed();
+          throw error;
+        }
         // A visit that ends before its answer (a full load) lets the navigation end too. One left
         // for another (back, or a second link) ends quietly: the browser does not handle a
         // precommit handler's failure once its navigation is aborted, and would log it.
-        visiting.then(answered, (error) => (event.signal.aborted ? answered(undefined) : failed(error)));
+        visiting.then(answered, (error) => {
+          committed();
+          return event.signal.aborted ? answered(undefined) : failed(error);
+        });
       }),
     handler: () => {
       committed();
       return visiting.then(after);
     },
   });
+  if (event.signal.aborted) committed();
+  else event.signal.addEventListener("abort", committed, { once: true });
 }
 
 /**
@@ -3074,15 +3143,33 @@ navigation?.addEventListener("currententrychange", () => {
 });
 
 /**
- * The fields an `input` or `change` was seen on (the user's, or one a script dispatched) since
- * `<main>` was drawn, and those the runtime gave the user's state back to: the only ones
- * `remember` reads, so leaving a page of many fields costs nothing for those left as drawn. A
- * value a script sets fires neither unless the script dispatches them.
- * @type {Set<Element>}
+ * Fields edited since this draw, including those the runtime gave the user's state back to.
+ * A script's assignment only counts if it dispatches `input` or `change`. Keep identity without
+ * keeping fields alive. A short index skips a DOM query for sparse edits; on overflow (or
+ * without WeakRef), history capture walks the current controls instead.
+ * @type {WeakSet<Element> | undefined}
  */
-const typedFields = new Set();
-for (const type of ["input", "change"])
-  document.addEventListener(type, (event) => event.target instanceof Element && typedFields.add(event.target), { capture: true, passive: true });
+let typedFields;
+/** @type {WeakRef<Element>[] | undefined} */
+let typedRefs;
+
+/** @param {Element} field */
+function markTyped(field) {
+  if (!navigation) return;
+  if (!typedFields) {
+    typedFields = new WeakSet();
+    if (typeof WeakRef === "function") typedRefs = [];
+  }
+  if (typedRefs) {
+    if (typedFields.has(field)) return;
+    if (typedRefs.length < 64) typedRefs.push(new WeakRef(field));
+    else typedRefs = undefined;
+  }
+  typedFields.add(field);
+}
+
+if (navigation) for (const type of ["input", "change"])
+  document.addEventListener(type, (event) => event.target instanceof Element && markTyped(event.target), { capture: true, passive: true });
 
 /**
  * A field whose state the browser does not keep for its history entry: a password, a file, one with
@@ -3113,11 +3200,12 @@ const fieldDrawn = (f) => {
  * @param {string} key @param {Element} main
  */
 function remember(key, main) {
+  const candidates = typedRefs?.map((ref) => ref.deref()) ?? (typedFields ? queryAll(main, "input, textarea, select") : []);
   /** @type {[Element, string, string, string][]} */
   const fields = [];
-  for (const f of typedFields) {
+  for (const f of candidates) {
     // Through matchesOf: `f` is any target of an input or change event, a form among them.
-    if (!matchesOf(f, "input, textarea, select") || !main.contains(f) || unkept(f)) continue;
+    if (!f || (!typedRefs && !typedFields?.has(f)) || !matchesOf(f, "input, textarea, select") || !main.contains(f) || unkept(f)) continue;
     const now = stateOf(f);
     const name = f.getAttribute("name");
     const at = f.id ? `#${CSS.escape(f.id)}` : name ? named(f, name) : "";
@@ -3155,7 +3243,7 @@ function putTyped(content, typed) {
     if (f instanceof HTMLSelectElement) Array.from(f.options, (o, i) => (o.selected = state[i] === "1"));
     else if (/^(checkbox|radio)$/.test(/** @type {HTMLInputElement} */ (f).type)) /** @type {HTMLInputElement} */ (f).checked = state === "true";
     else /** @type {HTMLInputElement} */ (f).value = state;
-    typedFields.add(f);
+    markTyped(f);
   }
 }
 

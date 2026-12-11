@@ -1,0 +1,1 @@
+- Starting an independent benchmark group checks settled retirement records instead of reopening unrelated benchmark archives. Reports still verify the original evidence. [Independent groups](https://github.com/corten-run/corten/blob/14397b31eb9ee5dc4aa4845ba46c93837e6a69a8/bench/workloads/CLOUD.md#independent-group-continuation).

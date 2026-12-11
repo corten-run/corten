@@ -780,7 +780,7 @@ impl<A: Send + 'static> Tools<A> {
             // A notification (`notifications/initialized`) or a response: nothing to answer.
             return answer(StatusCode::ACCEPTED.into_response());
         };
-        if message.get("jsonrpc") != Some(&json!("2.0")) || method.is_empty() {
+        if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || method.is_empty() {
             return rpc_error(id, StatusCode::OK, -32600, "invalid request".into());
         }
         let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -1076,6 +1076,7 @@ fn json_response(body: String) -> Response {
 mod tests {
     use super::*;
     use crate::body::Body;
+    use crate::tests::{log_to, Lines};
     use crate::{router::Table, Router};
     use http::Request;
     use http_body_util::BodyExt;
@@ -1303,6 +1304,23 @@ mod tests {
         assert_eq!(malformed(batch, &[]).await, (StatusCode::OK, error.clone()));
         assert_eq!(malformed(batch, &["2025-06-18"]).await, (StatusCode::OK, error.clone()));
         assert_eq!(malformed(batch, &["nonsense"]).await, (StatusCode::BAD_REQUEST, error));
+    }
+
+    #[tokio::test]
+    async fn a_request_requires_the_exact_jsonrpc_version_string() {
+        let error = json!({ "jsonrpc": "2.0", "id": 7, "error": { "code": -32600, "message": "invalid request" } });
+        for body in [
+            r#"{"id":7,"method":"tools/list"}"#,
+            r#"{"jsonrpc":null,"id":7,"method":"tools/list"}"#,
+            r#"{"jsonrpc":2.0,"id":7,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.1","id":7,"method":"tools/list"}"#,
+        ] {
+            assert_eq!(malformed(body, &[]).await, (StatusCode::OK, error.clone()), "{body}");
+        }
+        let (status, body) = rpc(json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" }), false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["id"], 7);
+        assert!(body["result"]["tools"].is_array());
     }
 
     #[tokio::test]
@@ -1740,21 +1758,8 @@ mod tests {
 
     /// `answer`'s result, with what the app logged on this thread while it ran.
     async fn logging<T>(answer: impl Future<Output = T>) -> (T, String) {
-        #[derive(Clone, Default)]
-        struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Lines {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let lines = Lines::default();
-        let writer = lines.clone();
-        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-        let guard = tracing::subscriber::set_default(subscriber);
+        let lines = Lines(std::sync::Arc::default());
+        let guard = log_to(&lines);
         let out = answer.await;
         drop(guard);
         let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
@@ -2241,28 +2246,16 @@ mod tests {
                 self.1.as_deref().map(|source| source as _)
             }
         }
-        #[derive(Clone)]
-        struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Lines {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
         let failure = || {
             let reset = Failed("client error (SendRequest)", Some(Box::new(Failed("connection reset", None))));
             ToolError::internal(Failed("error sending request", Some(Box::new(reset))))
         };
         let tools = Tools::new("test", "1.0");
         let lines = Lines(std::sync::Arc::default());
-        let writer = lines.clone();
-        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-        let (result, refused) = tracing::subscriber::with_default(subscriber, || {
+        let (result, refused) = {
+            let _logging = log_to(&lines);
             (tools.failed("stock.set", failure()), tools.refused(json!(1), failure(), &HeaderMap::new()))
-        });
+        };
         assert!(result.contains(r#""text":"internal error""#), "{result}");
         assert!(!result.contains("connection reset"), "the agent is not told the cause: {result}");
         assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);

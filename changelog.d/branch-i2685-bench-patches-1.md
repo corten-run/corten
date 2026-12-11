@@ -1,0 +1,1 @@
+- Future Django, Laravel, and Nuxt benchmark builds use available security patches without changing saved results. See [#2685 The Django and Laravel benchmark apps build on Django 6.1.3 and FrankenPHP 1.14.0 after their security releases 6.1.4 and 1.14.1, and Nuxt's lock keeps node-forge, terser and tar past published advisories](https://github.com/corten-run/corten/issues/2685).
