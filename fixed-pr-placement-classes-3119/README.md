@@ -1,0 +1,10 @@
+# Fixed-class placement calibration
+
+This archive covers the 46 archived pilot controls and 24 complete archived gates used to choose and check the initial fixed classes. It contains existing measurements, not fresh runs. The cohort replay is in-sample; it is not a live resolution rate, a bound on host differences, or a sequential stopping rule.
+
+Run `node replay.mjs <placement kit directory>` with the kit from `013ca5c9ab8a3931fae97d44b91c6d45041a264b`. The script uses that kit's placement ranks, pilot eligibility and seeded normal and smoothed failure models. Pick the largest first-passing K in each eligible R = 4 cohort, then check that exact K on every pilot in the cohort, advancing only if it does not pass. The limit is 10,000 failed draws of 200,000 at seed 1983, with +2% read in both directions. Both sides' modeled A/A upper bounds must be strictly below the margin. The script also recomputes prefix summaries using the original recorded order and the archived turn time apportioned evenly to placements. The pilot prefixes budget two comparisons at the pilot's measured mean turn time.
+
+- `pilots.json`: the row number, assigned workload class, R, original eligibility and retained models for eligible pilots, measured total turn seconds, and the placements. A placement is `[index, execution sequence, median, swapped median]`; both medians are fractional changes in total cycles per request. Preserve index order for resampling and execution order for the eligibility screens and prefixes. The cohort assignment treats `delay` and `pipeline` separately; the small Brotli responses form `brotli` while their control is `ordinary`. Other workloads are `ordinary`.
+- `gates.json`: the row number, measured total turn seconds, and paired placement medians in execution order. Each triple is `[A/A median, swapped A/A median, change median]`, all fractional changes in total cycles per request. Retain the actual swapped median; it is not the reciprocal of the recorded median.
+
+Row numbers are local to this archive. No machine identifiers or raw logs are needed for this replay.
