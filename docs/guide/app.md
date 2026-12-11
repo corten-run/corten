@@ -400,7 +400,8 @@ limits and [host checks](#host-names) apply. The details are:
    neither a length nor chunks) looks complete. A proxy may tell the app its client left by
    closing its upstream connection cleanly, which looks the same
    ([Deploying](deploy.md#cortens-own-connection)). A started [live feed subscription](live-data.md#rows-feeds)
-   is cut once EOF is known, its producer is waiting, and the server has flushed its output.
+   returned as a `FeedResponse` is cut once EOF is known, its producer is waiting, and the
+   server has flushed its output.
    It need not wait for the next event or keep-alive. A client that still wants events must
    leave its sending side open. Other responses, including live fragments, ordinary relayed
    event streams and a feed's finite resync reply, keep the ordinary half-close rule.
