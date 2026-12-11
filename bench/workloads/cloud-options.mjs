@@ -4,16 +4,18 @@ import { isAbsolute, resolve } from "node:path";
 import { preloginUserData, roundName, savedLoadLayout, savedPlacement, savedRuntimeObservations, selection, stagedFleet, terminalUnit, validateState } from "./cloud-contract.mjs";
 
 const browserKeepalive = "browser-5s";
+const monitorKeepalive = "monitor-120s";
 export function bootstrapSshKeepalive(fleet) {
   if (!stagedFleet(fleet) || !fleet.single || fleet.single.offlineHandoff) return;
-  if (fleet.single.group === "fullstack-browser" || fleet.single.group === "json-api") return browserKeepalive;
+  if (fleet.single.group === "fullstack-browser" || fleet.single.group === "json-api") return monitorKeepalive;
 }
 const keepaliveSuffix = "+ssh-keepalive";
 const browserKeepaliveSuffix = "+ssh-keepalive5";
+const monitorKeepaliveSuffix = "+ssh-keepalive120";
 const modeSuffix = (mode) => typeof mode === "string"
-  && [keepaliveSuffix, browserKeepaliveSuffix].find((suffix) => mode.endsWith(suffix));
+  && [keepaliveSuffix, browserKeepaliveSuffix, monitorKeepaliveSuffix].find((suffix) => mode.endsWith(suffix));
 export function bootstrapProviderMode(mode, fleet) {
-  return bootstrapSshKeepalive(fleet) ? mode + browserKeepaliveSuffix : mode;
+  return bootstrapSshKeepalive(fleet) ? mode + monitorKeepaliveSuffix : mode;
 }
 export function providerBaseMode(mode) {
   const suffix = modeSuffix(mode);
@@ -24,7 +26,7 @@ export function providerBaseMode(mode) {
 }
 // On the supported Ubuntu image the early cloud-init service precedes sshd.
 // The root-session gate still determines whether provisioning can proceed.
-const keepaliveBootData = (interval) => preloginUserData + `    ssh_keepalive() (
+const keepaliveBootData = (interval, count) => preloginUserData + `    ssh_keepalive() (
       for ssh_unit in ssh.service ssh.socket; do
         ssh_state=$(timeout -k 2s 5s systemctl show --property=ActiveState --value "$ssh_unit") || exit 1
         test "$ssh_state" = inactive || exit 1
@@ -37,7 +39,7 @@ const keepaliveBootData = (interval) => preloginUserData + `    ssh_keepalive() 
       ssh_stage=$(mktemp -- "$ssh_dir/.corten-benchmark-keepalive.XXXXXXXX") || exit 1
       ssh_probe=
       trap 'rm -f -- "$ssh_stage"; test -z "$ssh_probe" || rm -f -- "$ssh_probe"' EXIT
-      printf '%s\\n' 'ClientAliveInterval ${interval}' 'ClientAliveCountMax 2' > "$ssh_stage" || exit 1
+      printf '%s\\n' 'ClientAliveInterval ${interval}' 'ClientAliveCountMax ${count}' > "$ssh_stage" || exit 1
       test ! -L "$ssh_dropin" || exit 1
       ssh_publish=1
       if test -e "$ssh_dropin"; then
@@ -74,18 +76,21 @@ const keepaliveBootData = (interval) => preloginUserData + `    ssh_keepalive() 
       ' "$@" > "$ssh_probe" || exit 1
       ssh_config=$(timeout -k 2s 5s /usr/sbin/sshd -G -f "$ssh_probe") || exit 1
       printf '%s\\n' "$ssh_config" | grep -Fxq 'clientaliveinterval ${interval}' || exit 1
-      printf '%s\\n' "$ssh_config" | grep -Fxq 'clientalivecountmax 2' || exit 1
+      printf '%s\\n' "$ssh_config" | grep -Fxq 'clientalivecountmax ${count}' || exit 1
       test "$ssh_publish" = 0 || ln -T -- "$ssh_stage" "$ssh_dropin"
     )
     if ! ssh_keepalive; then printf '%s\\n' 'Optional benchmark SSH keepalive was not confirmed' >&2; fi
 `;
-const keepaliveUserData = keepaliveBootData(10), browserKeepaliveUserData = keepaliveBootData(5);
-export const preloginUserDataFor = (policy) => policy === browserKeepalive ? browserKeepaliveUserData
+const keepaliveUserData = keepaliveBootData(10, 2), browserKeepaliveUserData = keepaliveBootData(5, 2);
+const monitorKeepaliveUserData = keepaliveBootData(5, 24);
+export const preloginUserDataFor = (policy) => policy === monitorKeepalive ? monitorKeepaliveUserData
+  : policy === browserKeepalive ? browserKeepaliveUserData
   : policy === true ? keepaliveUserData : preloginUserData;
 export function providerUserData(mode) {
   if (mode === "legacy") return;
   const suffix = modeSuffix(mode);
-  return preloginUserDataFor(suffix === browserKeepaliveSuffix ? browserKeepalive : suffix === keepaliveSuffix);
+  return preloginUserDataFor(suffix === monitorKeepaliveSuffix ? monitorKeepalive
+    : suffix === browserKeepaliveSuffix ? browserKeepalive : suffix === keepaliveSuffix);
 }
 
 // A disposition of one fenced DELETE, not a diagnostic or permission to retry.
@@ -391,8 +396,8 @@ export function controllerState(s, round, options) {
   validateState(s, round, options);
   if (Object.hasOwn(s, "sshKeepalive")) {
     const policy = bootstrapSshKeepalive(s.fleet);
-    // Existing Browser and JSON hosts retain the original 10-second create payload.
-    assert.ok(policy && (s.sshKeepalive === true || s.sshKeepalive === policy) && s.quietBootstrap === "prelogin" && s.control?.monitor,
+    // Previously created hosts retain either original short-keepalive payload.
+    assert.ok(policy && [true, browserKeepalive, policy].includes(s.sshKeepalive) && s.quietBootstrap === "prelogin" && s.control?.monitor,
       "SSH keepalive requires monitored prelogin custody");
   }
   const allowed = ["schema", "round", "commit", "token", "name", "tag", "unit", "host", "selection", "createdAt", "status", "id", "ip",

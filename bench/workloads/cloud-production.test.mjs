@@ -8,7 +8,7 @@ import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { accountId, archive, commit, context, harness, metadata, syntheticDelivery, syntheticProviderRequest } from "./cloud-fixtures.mjs";
+import { accountId, archive, commit, context, expireMonitorClose, harness, metadata, syntheticDelivery, syntheticProviderRequest } from "./cloud-fixtures.mjs";
 import { controllerPaths, nativePaths, parseProductionArgs, productionMain, productionPlan } from "./cloud-production.mjs";
 import { benchPackagePaths, publicError } from "./droplet.mjs";
 import { captureValidation, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
@@ -18,7 +18,7 @@ import { groupNames } from "./registry.mjs";
 import { bootstrapReadScript, remoteFiles, sourceUrl } from "./cloud-remote.mjs";
 import { preloginUserDataFor, providerFailure, unitQuery } from "./cloud-options.mjs";
 import { registration as streamRegistration } from "./test-fixtures/control-stream-fixture.mjs";
-import { controlRegistration, controlRequest, guardianSha256, guardianSource } from "./cloud-control-runtime.mjs";
+import { controlRegistration, controlRequest, guardianSha256, guardianSource, leaseMsFor } from "./cloud-control-runtime.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { digest, extractArchive } from "./cloud-local.mjs";
 import { idleArchiveScript } from "./cloud-sealed-collection.mjs";
@@ -101,8 +101,7 @@ function productionHarness(t, flags = {}) {
 async function verifiedDeletionRetry(t, flags = { active: true, reportStatus: "verified" }) {
   const p = productionHarness(t, flags), { h } = p;
   await h.launch().launch();
-  const closePath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closePath));
-  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closePath, JSON.stringify(closed));
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
   Object.assign(flags, { active: false, expired: true, deleteLost: true });
   h.setArchive(archive([...metadata().filter(e => e.name !== "exit-code"), { name: "exit-code", body: "0\n" }, { name: "campaign/" }]));
   await assert.rejects(h.task().collect(), /acknowledgement lost/);
@@ -251,8 +250,7 @@ test("approved sealed collection uses the measured replay and does not create or
   const flags = { active: true, reportStatus: "verified" };
   const p = productionHarness(t, flags), { h } = p;
   await h.launch().launch();
-  const closePath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closePath));
-  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closePath, JSON.stringify(closed));
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
   Object.assign(flags, { active: false, expired: true });
   h.setArchive(archive([...metadata().filter(e => e.name !== "exit-code"), { name: "exit-code", body: "0\n" }, { name: "campaign/" }]));
   await assert.rejects(h.task({ inspect: async () => { throw new Error("unavailable"); } }).collect(),
@@ -460,6 +458,7 @@ test("approved sealed collection uses the measured replay and does not create or
 
 for (const mode of ["verified", "blocked replay", "unconfirmed deletion", "late artifact", "late seal change"]) test(`approved r207 sealed first download: ${mode}`, async (t) => {
   const round = "r207", group = "json-api", measured = "82de81f1adf547935ee591205ea4530386e55ea9";
+  const historicalGuardian = "3f2ca5e5e0d5905054fa0ac70471c94cfc82f46eb25a41fef3d5540944252471";
   const flags = { round, fleetGroup: join(`${group}--${round}`, group), wrongHead: true, remoteHead: "b".repeat(40), reportStatus: "verified" };
   const p = productionHarness(t, flags), { h } = p;
   const measuredRoot = join(h.temp, "measured"); mkdirSync(measuredRoot);
@@ -471,31 +470,34 @@ for (const mode of ["verified", "blocked replay", "unconfirmed deletion", "late 
   mkdirSync(h.base, { recursive: true }); h.seed();
   writeFileSync(join(dirname(h.base), `fleet-${round}.json`), JSON.stringify(fleet));
   const state = { ...h.saved(), ...reservation({ round, commit: measured, token, group, fleet }, at), provider, status: "running" };
-  const apparatus = { ...streamRegistration, binding: { round, commit: measured, token, helperSha256: guardianSha256 },
+  const apparatus = { ...streamRegistration, binding: { round, commit: measured, token, helperSha256: historicalGuardian },
     host: { ...streamRegistration.host, hostname: state.name } };
   const campaign = `${round}-${token}`, sealSha256 = digest("synthetic r207 seal"), registrationSha256 = digest(JSON.stringify(apparatus));
   const terminal = { id: apparatus.id, binding: apparatus.binding, nativeTerminal: true, localClosed: true, remoteDrained: false, campaign, sealSha256 };
-  const terminalPath = join(h.local, "monitor-terminal.json"), closedAtMs = Date.now() - 31000;
+  const terminalPath = join(h.local, "monitor-terminal.json"), embargo = 2 * leaseMsFor(apparatus.binding.helperSha256);
+  const closedAtMs = Date.now() - embargo - 1000;
   writeFileSync(join(h.local, "monitor-registration.json"), JSON.stringify(apparatus));
   writeFileSync(terminalPath, JSON.stringify(terminal));
   writeFileSync(join(h.local, "monitor-local-closed.json"), JSON.stringify({ id: apparatus.id, binding: apparatus.binding,
-    code: 0, signal: null, remoteDrained: false, closedAtMs, recoverAfterMs: closedAtMs + 30000 }));
+    code: 0, signal: null, remoteDrained: false, closedAtMs, recoverAfterMs: closedAtMs + embargo }));
   const key = "synthetic pinned SSH host key\n";
   writeFileSync(join(h.local, "known_hosts"), key); state.launchHostKeySha256 = digest(key);
   const ledger = [];
-  state.control = { schema: "benchmark-control-ledger/v1", helperSha256: guardianSha256, ledger, sealed: [],
+  state.control = { schema: "benchmark-control-ledger/v1", helperSha256: historicalGuardian, ledger, sealed: [],
     monitor: { schema: "benchmark-supervised-control/v1", phase: "closed", id: apparatus.id, registrationSha256 } };
+  const request = (script, epoch, timeout = 60000, seal) =>
+    controlRequest(state, "ssh", [script], timeout, epoch, seal, historicalGuardian);
   const files = remoteFiles(state);
   for (const name of ["job.sh", "pack.sh", state.unit]) {
     writeFileSync(join(h.local, name), files[name]);
     const script = `printf '%s  %s\\n' '${digest(files[name])}' '/bench/${name}' | sha256sum --check --status`;
-    ledger.push({ request: controlRequest(state, "ssh", [script], 60000, "bootstrap"), localTerminal: true, code: 0 });
+    ledger.push({ request: request(script, "bootstrap"), localTerminal: true, code: 0 });
   }
-  const start = controlRequest(state, "ssh", [`systemctl start ${state.unit}`], 60000, "bootstrap");
+  const start = request(`systemctl start ${state.unit}`, "bootstrap");
   ledger.push({ request: start, localTerminal: true, code: 0 });
-  ledger.push({ request: controlRequest(state, "ssh", [":"], 60000, "bootstrap", ledger.map(({ request }) => request.invocation)), localTerminal: true, code: 0 });
+  ledger.push({ request: request(":", "bootstrap", 60000, ledger.map(({ request }) => request.invocation)), localTerminal: true, code: 0 });
   state.control.sealed.push("bootstrap");
-  ledger.push({ request: controlRequest(state, "ssh", [":"], 60000, "collection"), localTerminal: true, code: 0 });
+  ledger.push({ request: request(":", "collection"), localTerminal: true, code: 0 });
   const saved = JSON.stringify(state);
   writeFileSync(h.statePath, saved);
   h.hosts([{ ...h.host(), name: state.name, tags: [...h.host().tags.slice(0, -1), state.tag],
@@ -513,7 +515,7 @@ for (const mode of ["verified", "blocked replay", "unconfirmed deletion", "late 
   assert.equal(recovery.measuredCommit, measured); assert.equal(recovery.sealSha256, sealSha256);
   assert.equal(recovery.firstDownload, true); assert.equal(recovery.archiveSha256, undefined);
   assert.ok(p.calls.some(([bin, argv]) => bin === "git" && argv[0] === "diff" && argv[4] === measured
-    && ["cloud-contract", "cloud-remote", "cloud-control-runtime"].every(file => argv.includes(`bench/workloads/${file}.mjs`))));
+    && ["cloud-contract", "cloud-remote", "cloud-sealed-collection"].every(file => argv.includes(`bench/workloads/${file}.mjs`))));
   const approved = [...args, "--approve-reviewed-merged-ready", approvalSha256];
   flags.measuredHead = "c".repeat(40);
   await assert.rejects(preview(), /original measured checkout/);
@@ -524,7 +526,8 @@ for (const mode of ["verified", "blocked replay", "unconfirmed deletion", "late 
   h.change(s => { s.deletionIntentAt = at; });
   await assert.rejects(preview());
   writeFileSync(h.statePath, saved);
-  h.change(s => { s.control.ledger.push({ request: controlRequest(s, "ssh", [":"], 900000, "collection"), localTerminal: false }); });
+  h.change(s => { s.control.ledger.push({
+    request: controlRequest(s, "ssh", [":"], 900000, "collection", undefined, historicalGuardian), localTerminal: false }); });
   await assert.rejects(preview(), /sealed recovery requires a saved terminal archive/);
   writeFileSync(h.statePath, saved);
   writeFileSync(join(h.local, "known_hosts"), "different synthetic host key\n");
@@ -640,11 +643,11 @@ test("pinned pending archive read survives approval, dispatch and a lost DELETE 
   const campaign = `${round}-${token}`, sealSha256 = digest("synthetic terminal seal"), registrationSha256 = digest(JSON.stringify(apparatus));
   state.validation = { status: "verified", campaign, collectionIntegrity: "manifest-verified" };
   const terminal = { id: apparatus.id, binding: apparatus.binding, nativeTerminal: true, localClosed: true, remoteDrained: false, campaign, sealSha256 };
-  const closedAtMs = Date.now() - 31000;
+  const embargo = 2 * leaseMsFor(apparatus.binding.helperSha256), closedAtMs = Date.now() - embargo - 1000;
   writeFileSync(join(h.local, "monitor-registration.json"), JSON.stringify(apparatus));
   writeFileSync(join(h.local, "monitor-terminal.json"), JSON.stringify(terminal));
   writeFileSync(join(h.local, "monitor-local-closed.json"), JSON.stringify({ id: apparatus.id, binding: apparatus.binding,
-    code: 0, signal: null, remoteDrained: false, closedAtMs, recoverAfterMs: closedAtMs + 30000 }));
+    code: 0, signal: null, remoteDrained: false, closedAtMs, recoverAfterMs: closedAtMs + embargo }));
   const key = "synthetic pinned SSH host key\n";
   writeFileSync(join(h.local, "known_hosts"), key); state.launchHostKeySha256 = digest(key);
   const archivePath = join(h.local, "results.tgz"), bytes = archive([...metadata().filter(e => e.name !== "exit-code"),
@@ -2114,8 +2117,9 @@ for (const file of ["results.tgz", "failed-setup-host.json"]) {
 }
 
 test("an approved single-group POST uses the exact SSH policy already saved in the launch state", async (t) => {
-  for (const [group, policy, interval] of [["json-api", "browser-5s", 5], ["fullstack-browser", "browser-5s", 5], ["catalog-page", undefined]]) {
+  for (const [group, policy] of [["json-api", "monitor-120s"], ["fullstack-browser", "monitor-120s"], ["catalog-page", undefined]]) {
     const g = groupProduction(t, {}, group), { h, deps } = g.p, fake = deps.providerRequest, posts = [];
+    deps.compiler = () => true;
     deps.providerRequest = async (request) => {
       if (request.method !== "POST") return fake(request);
       posts.push({ path: request.path, body: request.body, state: h.saved() });
@@ -2128,9 +2132,10 @@ test("an approved single-group POST uses the exact SSH policy already saved in t
     assert.equal(path, "/v2/droplets");
     assert.equal(state.group, group);
     assert.equal(state.status, "creating");
-    assert.equal(state.sshKeepalive, policy, group);
+    assert.equal(state.control.helperSha256, guardianSha256);
+    if (policy) assert.match(body.user_data, /'ClientAliveInterval 5' 'ClientAliveCountMax 24'/);
     assert.equal(body.user_data, policy ? preloginUserDataFor(policy) : preloginUserData, group);
-    if (policy) assert.ok(body.user_data.includes(`'ClientAliveInterval ${interval}' 'ClientAliveCountMax 2'`));
+    assert.equal(state.sshKeepalive, policy, group);
   }
 });
 
