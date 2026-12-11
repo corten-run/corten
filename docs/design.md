@@ -9166,7 +9166,9 @@ rules something out.
     rebuilt carries a signal the stages do not hold (the middleware's, or the one made for it,
     `signal::Detached`), which the end of the chain already read for a key; it now also gives the
     stages that signal's caller and locale marks as the route's answer comes back, in the poll in
-    custody (`Signal::carry`), and a caller, address, zone or connection value read with no
+    custody (`Signal::carry`; a middleware that gives every request one signal it keeps would
+    carry one request's marks into later answers, which only makes them private), and a caller,
+    address, zone or connection value read with no
     signal marks the made one if the request has it. So the request as the handler was given it,
     moved to a task, marks the answer from there however a middleware rebuilt it. What stays
     unseen has no link to the route, and is described here rather than refused: a bare render (`to_html()`) in a moved task, whose

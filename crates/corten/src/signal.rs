@@ -852,8 +852,6 @@ impl Signal {
     /// Notes this signal's marks on the thread ([`SEEN`]): for a request a middleware rebuilt,
     /// whose signal (its own, or the one made for it) the route's work marked wherever it ran, read
     /// in a poll in custody (`middleware::handle`), which gives them to the stages' signal (#3106).
-    #[cold]
-    #[inline(never)]
     pub(crate) fn carry(&self) {
         let seen = self.marks();
         if seen != 0 {
