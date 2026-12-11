@@ -926,6 +926,110 @@ async fn a_streamed_download_is_pulled_as_the_client_reads_and_dropped_when_it_l
     server.await.unwrap().unwrap();
 }
 
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn compression_ownership_keeps_app_transfer_coding_decodable_on_http1() {
+    use std::io::{Read as _, Write as _};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const PLAIN: [u8; 4096] = [b'a'; 4096];
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+    encoder.write_all(&PLAIN).unwrap();
+    let gzipped = crate::http::Bytes::from(encoder.finish().unwrap());
+    assert!(gzipped.len() as u64 >= crate::compress::MIN_SIZE);
+    let gzip = gzipped.clone();
+    let routes = Table::new()
+        .route(
+            "/",
+            get(move || {
+                let gzip = gzip.clone();
+                async move {
+                    Response::builder()
+                        .header("content-type", "text/plain")
+                        .header("transfer-encoding", "gzip, chunked")
+                        .body(Body::from(gzip))
+                        .unwrap()
+                }
+            }),
+        )
+        // Bare `chunked` only frames the bytes, so a content coding may go inside it.
+        .route(
+            "/chunked",
+            get(|| async {
+                Response::builder()
+                    .header("content-type", "text/plain")
+                    .header("transfer-encoding", "chunked")
+                    .body(Body::from(&PLAIN[..]))
+                    .unwrap()
+            }),
+        );
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let app = App::new(Routes::from(routes));
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    // Each path, what the request accepts, the transfer coding sent and the content coding.
+    let cases = [
+        ("/", "identity", "gzip, chunked", None),
+        ("/", "br", "gzip, chunked", None),
+        ("/chunked", "identity", "chunked", None),
+        ("/chunked", "gzip", "chunked", Some("gzip")),
+    ];
+    for (path, accept, transfer, content) in cases {
+        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        socket
+            .write_all(
+                format!(
+                    "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close, TE\r\nTE: gzip\r\nAccept-Encoding: {accept}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut wire = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
+        let end = wire.windows(4).position(|part| part == b"\r\n\r\n").expect("complete response head");
+        let head = std::str::from_utf8(&wire[..end]).unwrap().to_ascii_lowercase();
+        let case = format!("{path}, {accept}");
+        assert!(
+            head.starts_with("http/1.1 200 ") && head.contains(&format!("transfer-encoding: {transfer}\r\n")),
+            "{case}: {head}"
+        );
+        match content {
+            Some(coding) => assert!(head.contains(&format!("content-encoding: {coding}")), "{case}: {head}"),
+            None => assert!(!head.contains("content-encoding:"), "{case}: {head}"),
+        }
+        let mut wire = &wire[end + 4..];
+        let mut bytes = Vec::new();
+        loop {
+            let end = wire.windows(2).position(|part| part == b"\r\n").unwrap();
+            let size = usize::from_str_radix(std::str::from_utf8(&wire[..end]).unwrap(), 16).unwrap();
+            wire = &wire[end + 2..];
+            bytes.extend_from_slice(&wire[..size]);
+            assert_eq!(&wire[size..size + 2], b"\r\n");
+            wire = &wire[size + 2..];
+            if size == 0 {
+                break;
+            }
+        }
+        assert!(wire.is_empty(), "{case}");
+        if path == "/" {
+            assert_eq!(bytes, gzipped, "{case}");
+        }
+        if path == "/" || content.is_some() {
+            let mut decoded = Vec::new();
+            flate2::read::GzDecoder::new(bytes.as_slice()).read_to_end(&mut decoded).unwrap();
+            assert_eq!(decoded, PLAIN, "{case}");
+        } else {
+            assert_eq!(bytes, PLAIN, "{case}");
+        }
+    }
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+}
+
 /// A relayed answer goes through the whole app uncompressed, a page-sized body and an event stream
 /// alike, so a long model stream holds no compression context (#205).
 #[cfg(feature = "compress")]
