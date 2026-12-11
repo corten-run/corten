@@ -309,6 +309,7 @@ production marketplace app:
 | Need | Owner | Why |
 |---|---|---|
 | Pages, patches, handlers, feeds across instances, CSP and CSRF, assets, head tags, PWA, catalog, sitemap, health, shutdown, agent tools | Framework | Built and tested earlier. |
+| Standalone HTTP/1 serving | Framework: `Server` ([serving guide](guide/app.md#serve-without-an-app)) | `Server` drives a tower service with the same HTTP framing, listener limits and graceful drain that `App` uses, without protocol handoff. Host allowlists, origin checks and response policy are `App` defaults or the standalone service's responsibility, not transport policy. |
 | Layout data on client navigation | Framework: page key (from the `Caller` a handler read), `data-nav`, `data-nav-group` and `data-nav-also` | Client navigation swaps only `<main>`, so only the framework can know the layout went stale. It reloads when the caller or deploy changes and keeps `aria-current` right. |
 | Layout data on a full load | Framework: `LayoutRead`, `App::layout_read`, `later::<T>()` | Markup renders synchronously inside the handler, so otherwise every handler that draws the layout awaits and passes the value ([design Choice 20](design.md#choice-layout-reads)). The framework starts the read beside the handler and draws it into the finished page. |
 | Which nav items show for which roles | App | Roles and permissions are the app's model; the layout component decides. |

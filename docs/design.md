@@ -1726,7 +1726,12 @@ rules something out.
     a request's route does not have; it stays only at the edges: `App::layer` takes a tower
     layer ([Limit 12](#limit-fixed-stages)), `corten::Router` is a `Service` (its `poll_ready`
     always ready) so an app's own loop or tower's tools can serve it, and the connection loop
-    calls it so. No stage, route or handler is one. At that edge the router gives a `HEAD` the
+    calls it so. `Server` opens the other side of that seam: it serves an infallible tower
+    `Service` over Corten's HTTP/1 connection, without a router or policy. `App` still passes
+    its always-ready, policy-aware router to the same listener and connection code, without
+    the standalone service's transport-only check. These are not competing HTTP implementations
+    or ways to write handlers. The connection contract is [Choice 78](#choice-own-http1).
+    No stage, route or handler is a `Service`. At that edge the router gives a `HEAD` the
     length its `GET`'s body has, where its `GET` says one (none for a `1xx`, a `204` or a
     `304`, nor for an answer that says `Transfer-Encoding`), and drops the body. It leaves
     every other answer's `Content-Length` to the server. Corten's HTTP/1 encoder writes it from
@@ -2206,13 +2211,17 @@ rules something out.
     reasoned (the examples and starter do not install a tower layer, but the Chase Sets pilot
     starts a tracing span in one, names it in matched-route middleware and records the final
     status in the layer; separately, [card-market's tests](../examples/card-market/src/app.rs)
-    drive the router as a service);
-    value (fast and proven fast, Value 1; small surface, deliberate dependencies, Value 6; correctness before speed,
+    drive the router as a service; a standalone server needs no new request or service trait,
+    and App's router need not repeat the transport-only target check);
+    value (fast and proven fast, Value 1; one way to serve HTTP and match typed routes, Value 5;
+    small surface, deliberate dependencies, Value 6; correctness before speed,
     which is why the dispatch suite comes first and an opt-in protocol must not silently
     weaken a security bound even though the no-proxy live app already fails).
 
     Revisit when: ordinary middleware can cover the whole-request uses above or a breaking
-    change in tower's traits would reach apps (revisit the tower edge); a router of Corten's
+    change in tower's traits would reach apps (revisit the tower edge); a single connection
+    entry point is needed independently of listener ownership, or the standalone target check
+    can replace App's check with identical refusals and no extra work; a router of Corten's
     cannot pass the dispatch suite without changing a case
     (other than the deliberate `501` and empty-segment changes migration step 1 records), or
     counts more than axum's on any request measured in step 2 (that step then waits, and this
@@ -2250,7 +2259,9 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-10, the code and tests at `1660a54193` in the final head of
+    Last checked: 2026-12-10, standalone loopback tests (including `BoxCloneService`), and
+    App's release parser, concrete router call and shared shutdown wait, at `08409a5f7`;
+    2026-12-10, the code and tests at `1660a54193` in the final head of
     [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049/commits):
     a scoped middleware runs on the native router and sees real headers, and the stored,
     fallible and dev-mode answers do not take the plan;
@@ -2572,7 +2583,8 @@ rules something out.
 
 28. <a id="choice-fixed-stages"></a>**A request goes through fixed stages in one order, and the app's own steps are one
     `Middleware` tuple at one place in it; a route may say it goes through none.** The stages are
-    `corten::middleware`'s; the app's steps are resolved at compile time. The page tag stage
+    `corten::middleware`'s; the app's steps are resolved at compile time. Standalone `Server`
+    does not select or order stages for `App` routes ([Choice 25](#choice-axum-router)). The page tag stage
     can skip the hash for a `GET`, but not for an otherwise taggable `HEAD`: without its
     validator, a cache could freshen an older page of the same length ([Limit 21](#limit-etag)).
     The matched GET or HEAD method can bind its buffered `Json<T>` handler and stages into one
@@ -2601,8 +2613,9 @@ rules something out.
     value would be a field in every variant, a breaking change, while the type alone only ever takes
     a CDN's lifetime off an answer, never gives one to it, round 16), an MCP endpoint's own JSON-RPC
     errors and the results it makes in a tool's place,
-    the empty answer sent in place of a body that failed as it was read to tag or compress it
-    (`cache::unread`, which also settles it `no-store`, round 15, and marks it a `NoStore` answer,
+    the empty answer sent in place of a body that failed as it was read to make its tag
+    (`cache::unread`, which also drops the answer's transfer coding and settles it `no-store`,
+    round 15, and marks it a `NoStore` answer,
     so an app that relays it inline and rewrites its header still sends it `private, no-store`,
     round 16), and what an error page's own extractor answers in its place) carries a private mark in its
     extensions (`cache::Unshared`), put there by the code that made it, and the cache rule decides
@@ -4087,15 +4100,16 @@ rules something out.
     ranges to seek, so a file sent only whole makes a player download what it skips, and Safari on
     iOS plays media only from a server that answers ranges. A `GET` of a versioned URL, this
     version's or an old one's, for a file sent unencoded answers one range as a `206` with its
-    `Content-Range`, a range the file cannot hold as a bare `416`, and `If-Range` keeps the range only for
-    the tag of the bytes sent, compared byte for byte. First `If-Match` must hold (RFC 9110): an exact
+    `Content-Range`, a range the file cannot hold as a bare `416` (without the discarded body's
+    transfer coding), and `If-Range` keeps the range only for the tag of the bytes sent, compared
+    byte for byte. First `If-Match` must hold (RFC 9110): an exact
     strong tag of the selected encoding in the list or `*` for an existing file. Otherwise a bare
-    `412` carries the selected tag and `private, no-store` without sending those bytes or running
-    the error page. The fixed favicon and a whole file compressed as it is sent have weak tags,
-    so only `*` can satisfy their `If-Match`. Adding a range cannot make a failed precondition
-    pass; an unencoded range keeps the unencoded file's strong tag. A stored Brotli or gzip tag
-    hashes the encoded bytes, since an encoder update can change
-    them without changing the URL. Automatic compression keeps the same weak validator on a
+    `412` carries the selected tag and `private, no-store`, drops the discarded body's transfer
+    coding, and skips the error page. The fixed favicon and a whole file compressed as it is sent
+    have weak tags, so only `*` can satisfy their `If-Match`. Adding a range cannot make a failed
+    precondition pass; an unencoded range keeps the unencoded file's strong tag. A stored Brotli
+    or gzip tag hashes the encoded bytes, since an encoder update can change them without
+    changing the URL. Automatic compression keeps the same weak validator on a
     static `304` as on the whole `200`. Middleware that changes a validator based on the status
     owns keeping its whole and revalidation answers consistent.
     When the handler already knows the coding, it can settle a conditional before response
@@ -4106,12 +4120,15 @@ rules something out.
     its clip: every deploy renames every file, so refusing those ranges would stop the clip for
     every Safari visitor until the page is reloaded, even when its bytes did not change. Sent whole
     instead: several ranges or another unit (RFC 9110 lets a server ignore `Range`); a compressed
-    body, whose offsets are not the file's; and the favicon, whose URL outlives every deploy under
-    a weak tag. The cost, which this Choice brings: a server cannot tell an older version's URL
-    from a newer one's, so while a fleet runs two versions, or when a deploy lands between two
-    ranges of one playback, a file whose bytes changed can be answered from either version at
-    either URL. A client that sends the old tag in `If-Range` then gets the whole file; in `If-Match`,
-    it gets a `412`. Without a version check a client may join ranges of two versions and play neither.
+    body, whose offsets are not the file's; a body middleware has transfer-coded (any coding but a
+    bare `chunked`, which only frames it) before Corten settles a deferred range, since the range
+    names representation bytes, not wire bytes; and the
+    favicon, whose URL outlives every deploy under a weak tag. The cost, which this Choice brings:
+    a server cannot tell an older version's URL from a newer one's, so while a fleet runs two
+    versions, or when a deploy lands between two ranges of one playback, a file whose bytes changed
+    can be answered from either version at either URL. A client that sends the old tag in `If-Range`
+    then gets the whole file; in `If-Match`, it gets a `412`. Without a version check a client may
+    join ranges of two versions and play neither.
     Sending other versions' URLs whole prevented
     that, and was traded for Safari playing them; a file whose bytes did not change has the same
     tag and bytes in both. No answer advertises ranges: the header is optional and browsers send
@@ -4155,7 +4172,8 @@ rules something out.
     2026-11-10, card-market's smoke in Playwright 1.64.1 against a build of `4ec25ef4`, on Linux
     with Chromium, Firefox and WebKit each playing and seeking the clip, and on Windows with
     Chromium and Firefox; 2026-11-10, the count on `97a63a92` and `92d38464`; 2026-11-10, the
-    count on `84719c0f` and `a7b1c808`.
+    count on `84719c0f` and `a7b1c808`; 2026-12-11, on `d82effdf87`, the HTTP/1 wire test for
+    deferred ranges and refusals with an app-supplied transfer coding.
 
 38. <a id="choice-json-derives"></a>**A type's JSON role is the derive that names its direction,
     `ToJson` to write and `FromJson` to read, not a data-role attribute.** Each derive is already
@@ -10676,8 +10694,10 @@ rules something out.
     tighten the spread in four paired observations. This does not establish the hosted cause or
     a tolerance for all turnover cases. When either side of this row spans more than the same
     budget, report both sets of windows and leave the comparison inconclusive, not a pass or
-    a cost attributed to the change. The measured way still applies; revisit this refusal when
-    the probe can show it counts repeatable work through the reset.
+    a cost attributed to the change. The local v4 check below shows repeatable counted work
+    through the reset on one build. Keep the within-build refusal: that check does not bound
+    spread on hosted runners or on either build in a future comparison. The budget and the
+    measured way are unchanged.
     The budget is not well over
     what two builds can differ by. The kit's page
     records builds of one commit 32 to 37 instructions apart on seven cases, from the name of
@@ -11284,7 +11304,18 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-10, the upload-reset check above using probe `4986f1b30` and Valgrind
+    Last checked: 2026-12-11, the local Linux `parked-upload-reset/v4` check at `65d78f74`.
+    Three instruction windows measured 44,648.692 / 44,665.910 / 44,649.012 instructions per
+    counted connection. One allocation window measured 37,000 allocations and 35,000 frees
+    per 1,000 counted connections. All four windows verified all 240 warm and 1,000 counted
+    connections. The [hosted check at `5c18f043e`](https://github.com/corten-run/corten/actions/runs/48806237123/job/150092267278)
+    refused both readings: Valgrind printed 133143986186 for `setsockopt` descriptor `10`.
+    Its low 32 bits are `10`. The kernel does not use the upper bits for an `int` argument.
+    The witness now compares the 32-bit slots at their ABI width, without truncating pointers
+    or `size_t` lengths. The local figures are a same-build check, not a
+    paired cost comparison. It does not replace the within-build inconclusive rule above or
+    change the +0.5% budget;
+    2026-12-10, the earlier upload-reset check using probe `4986f1b30` and Valgrind
     3.26.0. Three local windows on one build spanned 568 total instructions a request. In a
     separate four-pair comparison, the ordinary windows spanned about 20 and those waiting
     for server-side close about 74. That does not resolve what varied on the hosted runner;
@@ -12021,9 +12052,9 @@ rules something out.
     `aff499aa7`, and tokio 1.54.1 read for a timer's shutdown error; 2026-12-03, tokio 1.47.0,
     the crate's new minimum, read for the wheel's lock, `Sleep::reset` and `Handle::id`.
 
-78. <a id="choice-own-http1"></a>**Corten's own HTTP/1.1 connection serves every app connection.
-    It reads requests and their bodies, including on a kept HTTP/1.0 connection, and commits
-    HTTP/1.1 protocol switches and explicitly registered `CONNECT` tunnels.**
+78. <a id="choice-own-http1"></a>**Corten's own HTTP/1.1 connection serves both `App` and
+    standalone `Server` services. It reads requests and their bodies, including on a kept
+    HTTP/1.0 connection, and commits HTTP/1.1 switches and explicitly enabled `CONNECT` tunnels.**
     `App::own_http1` and the hyper serving path are removed. Hyper and its Tokio adapter remain
     dev-dependencies for the differential gate. Comparisons below are historical measurements
     or tests of the reference, not runtime choices. The alternate writer for a planned JSON
@@ -12080,19 +12111,50 @@ rules something out.
     own the implementation bounds; fixed tests hold the buffer and connection-future sizes,
     batching and fairness, read and discard limits, response framing and switch boundaries.
     Corten batches ready answers but drains and flushes before it waits; hyper's `pipeline_flush`
-    instead makes delivery depend on unread input. Corten reads bodies on demand rather than
-    keeping an unsolicited piece per connection. The request head limit also bounds request
-    trailers; only the test reference gives that limit to hyper.
+    instead makes delivery depend on unread input. After dispatch, Corten reads bodies on demand
+    rather than keeping an unsolicited piece per connection. The request head limit also bounds
+    request trailers; only the test reference gives that limit to hyper.
+
+    A standalone service gets the same HTTP framing and `Host` and request-target checks, not
+    App's host allowlist, same-origin check, response policy or deadline. App still checks target
+    and host together, so its refusals keep their existing response policy and wire form.
+    Only a complete head that passes the transport checks asks the standalone connection's
+    service for a tower `poll_ready` permit. Idle sockets reserve none, and transport refusals
+    do not need one. While readiness is pending, the connection can flush a finished reply.
+    Before dispatch it may read into an empty inbox to notice a FIN or failed read. That can
+    bring a piece of an unfinished body, bounded by one read: the connection does not consume
+    those bytes or read past them before dispatch. This accepts a bounded read before there is a
+    body reader, not body prefetch for an admitted handler. A clean FIN does not cancel the held
+    head. As on an App path that is not reading, a reset need not be observed behind buffered
+    input or after a known FIN; without the idle clock or a failed write, the held head then
+    waits for readiness or shutdown. The keep-alive idle clock runs from acceptance or the
+    preceding reply's flush, so a head on a long-idle connection gets only the remaining time
+    to wait for readiness. Expiry without a complete head closes without a reply.
+
+    Both App and standalone poll the connection before checking the stop watch, which they poll
+    at first and when its own waker fires. A head that arrives on the same wake as shutdown can
+    therefore be read and answered. A complete head dispatches if its service is ready on that
+    poll, even when shutdown has been observed or the idle clock has just expired. If readiness is
+    still pending at either boundary, the server sends an empty `503` with
+    `Cache-Control: private, no-store` and closes without dispatching. Shutdown grace covers work
+    already started, not another admission wait. Admission refusals and transport refusals of a
+    complete head stop the idle clock so blocked delivery and the final drain still work
+    (RFC 9112 section 9.6); the send and drain limits still apply. A parser-level refusal does not
+    disarm the watch, as on App. For an admission refusal the standalone service clone drops
+    before flushing or draining, so it cannot retain a Tower permit
+    during close. The socket keeps its connection permit until it closes.
 
     Corten drops response trailers and does not send `Trailer`. It writes standard status
     reason phrases rather than app-supplied ones. Apps that used the former fallback to send
     trailers or custom reason phrases can put that metadata or text in a header or body instead.
 
-    Corten's `OwnAnswer` wraps the router's future in `watch::Answer`. That future and the
+    Corten wraps the service's future in `watch::Answer`. That future and the
     test-only `ReferenceAnswer` use `watch::said_as_http11` to normalize version markers HTTP/1
     cannot carry. Corten never switches on a raw `101`: to `CONNECT` it sends `501`, to
     HTTP/1.0 or an HTTP/1.1 switch offer without the helper's marker it sends an empty `500`,
-    and with no HTTP/1.1 offer it sends just the head and closes.
+    and with no HTTP/1.1 offer App sends just the head and closes. Standalone `Server` ignores
+    upgrade offers without making switch state and always replaces a service's `101` with an
+    empty `500` and a closing connection.
 
     Batching stays the default. Apps that relied on the fallback's ordering can use
     [`App::strict_pipelining(true)`](guide/app.md#cortens-own-connection): the next handler waits
@@ -12103,9 +12165,10 @@ rules something out.
 
     **CONNECT.** Authority form has no path. The [app-wide opt-in](guide/app.md#connect-tunnels)
     runs after the usual checks and app middleware, not through a path or prefix's policy. It
-    always uses document mode, even when middleware rewrites the method. The app authorizes
-    the caller and exact destination itself. Without an opt-in, a well-formed authority-form
-    request gets `501`. On the wire, a CONNECT target must be a host and port alone
+    always uses document mode, even when middleware rewrites the method. The app must
+    authorize the caller and exact destination. Standalone `Server` refuses CONNECT without
+    handing over a socket.
+    On the wire, a CONNECT target must be a host and port alone
     (RFC 9110 9.3.6 and RFC 9112 3.2.3). A path, absolute URL or `*` gets `400` at
     the host and target check, before a route handler runs. Incorrect syntax or nonempty
     framing never reaches the tunnel handler.
@@ -12347,7 +12410,9 @@ rules something out.
     `84157f40c` against `14397b31e` and of `41a8bd30e` against `9c117adaa`, as reported above);
     measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
-    summarized below); platform (RFC 9110 and RFC 9112 for the tunnel boundary and differences
+    summarized below); reasoned (readiness gates dispatch, not a connection's sending and
+    header watch; the public-server regressions cover both waits);
+    platform (RFC 9110 and RFC 9112 for the tunnel boundary and differences
     from hyper, and RFC 9931 for closing refused CONNECT); reasoned (the release waiver rests
     on native behavior and differential checks rather than first publishing the default);
     value (proven user performance, correctness and deliberate dependencies, with the direct
@@ -12371,8 +12436,10 @@ rules something out.
     takes the gate's second or third class off its list; `httparse` in hyper's
     tree and Corten's part versions; hyper changes HTTP/1.0 persistence or close-delimited
     answers, or offers a constructor for `Upgraded`;
-    HTTP/2 changes which transport supplies switched streams; reading a body ahead of the app
-    is proposed, which reopens what a connection holds for a body no handler reads; a current
+    HTTP/2 changes which transport supplies switched streams; body prefetch for an admitted
+    handler is proposed, the one-read admission probe needs to read past buffered input, or a
+    reset hidden by that buffer holds a connection often enough to change the admission bound;
+    any of these reopens what a connection holds for a body no handler reads; a current
     native build's peak memory or new-client latency under a repeatable flood worsens beyond
     run-to-run variation against a checked native baseline; a change to how many pieces of a
     body that has arrived one poll gives the app (`PIECES`), which takes the tiny-chunk flood's
@@ -12411,7 +12478,12 @@ rules something out.
     request-cost counts above; 2026-12-11, the head-limit class's first-write and replay control at
     `c100de80c8`; 2026-12-11, `32609f0864`: the all-features Linux loopback test with
     `Body::wrap_feed` and an identity-encoded `Relay` saw the subscriber count drop from one to
-    zero within 5 s of TCP FIN. 2026-12-10, `59235c3ee` (feed-only EOF exception): the loopback test
+    zero within 5 s of TCP FIN; 2026-12-10, standalone checks at `08409a5f7` for held bodies, half-close
+    and reset, buffered delivery, readiness at shutdown and expiry, a second head under the
+    remaining idle time, and complete transport refusals and admission `503` replies before
+    drain. At `33d05f398`, shared permits, transport refusals, and blocked writes at the send
+    timeout, with independent uncommitted negative controls at `60b8b5b66`;
+    2026-12-10, `59235c3ee` (feed-only EOF exception): the loopback test
     observes both identity and gzip feeds lose their subscriber after TCP FIN within the
     5 s test bound, before any keep-alive. Chromium, Firefox and WebKit closed a native
     EventSource against a quiet Watchlist feed and its reader count went from one to zero.
@@ -12462,8 +12534,8 @@ rules something out.
     account distinguishes those controls from the in-process tests and gives the exact cases.
 
 79. <a id="choice-per-core"></a>**An app may serve connections on single-threaded event loops;
-    the caller's runtime stays the default.** On Linux `App::per_core()` starts one loop per
-    available CPU. Each worker registers descriptors for the original listening sockets with
+    the caller's runtime stays the default.** On Linux `App::per_core()` and `Server::per_core()`
+    use the same pool, one loop per available CPU. Each worker registers descriptors for the original listening sockets with
     its own reactor; the reactor that accepts a TCP stream owns it. This needs neither a port shared with other
     processes nor a listener per worker from an app that serves HTTPS. The connection permit
     is acquired before accept and can be used on any address. There is one router, kept-answer
@@ -12479,15 +12551,14 @@ rules something out.
 
     Workers are shared by servers and last for the process, so a blocked handler can delay
     other servers' accepts and cleanup on its worker. On shutdown or cancellation of its
-    future, `serve` stops listening on the TCP sockets it opened itself. When accepts are
-    serialized, the worker and the caller share ownership of the original descriptor so
-    the caller can still stop the socket without waiting for a blocked worker. For a listener
-    an app passed in, Corten closes only its own descriptors: stopping the socket itself would
-    also disable independently held copies, such as a supervisor's or a replacement server's.
-    To stop supplied sockets too would require documenting exclusive ownership and ruling out
-    those shared-listener deployments. During shutdown the caller allows the accept loops the
-    longer of the server's grace and longest deadline, plus 100 ms
-    to collect the workers' close counts without extending connection deadlines. A slow or
+    future, `serve` stops listening on the TCP sockets it opened itself; `Server::serve_tcp`
+    does the same for TCP sockets passed with exclusive ownership. When accepts are serialized,
+    the worker and the caller share ownership of the original descriptor so the caller can
+    still stop the socket without waiting for a blocked worker. On `serve_on` and the wrapped
+    entries, Corten drops only its own descriptors; a supervisor or replacement server may
+    keep using its copy. During shutdown the caller allows the accept loops the greater of
+    App's grace and longest request deadline, or just the standalone server's grace, plus
+    100 ms to collect the workers' close counts without extending connection deadlines. A slow or
     blocked worker may not report its count before that limit; the warning says the count may
     be incomplete. The timer normally runs independently of the caller and workers. If its
     thread cannot start, each worker runs a timer for the same absolute deadline. Any worker
@@ -12552,12 +12623,14 @@ rules something out.
     idle slots, and many requests behind a few connections do not use all workers); value
     (leave the default safe for apps that do not choose those costs).
 
-    Revisit when: a stable shared Tokio runtime removes the contended timer cost, or a real
-    deployment measures a better default including a small proxy connection pool, blocking
+    Revisit when: a standalone service needs per-worker construction instead of clones, a
+    stable shared Tokio runtime removes the contended timer cost, or a real deployment
+    measures a better default including a small proxy connection pool, blocking
     work and upstream pool limits. Revisit serialized accepts if turnover, rather than active
     requests, limits throughput with this setting.
 
-    Last checked: 2026-12-06, the shared and separate app modes on the same prototype
+    Last checked: 2026-12-10, a standalone boxed service and wrapped connection metadata
+    on Linux workers at `33d05f398`; 2026-12-06, the shared and separate app modes on the same prototype
     binary at `abfc550a31`, the staged handlers on `79cb210472` and `4e3d0d8d00`, and the
     real entry on `79cb210472` and `2836c2a678` (three interleaved runs per mode including
     ntex, every response body checked). Each stack comparison sampled the 16 serving workers
@@ -12949,8 +13022,10 @@ by design; where it is known, a limit says what would lift it or why it is so.
     has) or 404 (the API's JSON under an
     API's prefix), a failure elsewhere is sent as its handler made it (plain text, not Problem
     Details), and a panic is logged and answered 500 (plain, or the API's JSON under its prefix).
+    This limit is on routes served by `App`.
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
-    relays only over HTTP/1.1 served by `corten::serve`; HTTP/2's extended `CONNECT` is not supported. On
+    relays only over HTTP/1.1 served by an `App`; standalone `Server` refuses protocol switches,
+    and HTTP/2's extended `CONNECT` is not supported. On
     Corten's connection a helper's work starts only for the final 101 the connection sends after
     middleware. It must carry this request's `Switch` and the helper's selection; a `Switch`
     dropped, replaced or lost to an error or a panic starts nothing. An invalid helper 101 gives
@@ -13043,7 +13118,22 @@ by design; where it is known, a limit says what would lift it or why it is so.
     With `compress`, only explicitly named codings Corten can send count.
     Without it, any named non-identity coding with a positive weight counts, as does a positive
     `*` (it allows unlisted codings, RFC 9110 section 12.5.3). An absent or empty
-    `Accept-Encoding` does not count in either build. An otherwise taggable `HEAD` gets a weak
+    `Accept-Encoding` does not count in either build. A body of exact size the app did not hand
+    over whole (its own `Body::new`, a request body sent back) is read for a tag only for a
+    request whose `If-None-Match` names one (or is `*`). This conditional read holds the whole body
+    in memory with no size limit
+    ([#3120 Bound the memory a conditional request makes Corten read from an exact-size body it does not hold](https://github.com/corten-run/corten/issues/3120)).
+    On a successful read, the answer waits until the body ends (its trailers too), loses its
+    trailer frames and `Trailer` header, and is sent uncompressed as read, as it is without the
+    condition. The read has no deadline of its own (a body that never ends holds its head back
+    until the client leaves). A body that fails while read gives an empty `private, no-store`
+    answer instead. An accepted coding, an unconditional `HEAD`, or an `If-None-Match` that names
+    no tag (empty, commas alone, a list that does not parse) leaves it untagged and unread, so its
+    head is not held back and the body keeps its trailer frames for whatever relays it (Corten's
+    HTTP/1 connection does not send an answer's trailers). An event stream of that kind is not
+    compressed either
+    ([#2560 Compression waits for an exact-sized streaming response before returning its headers](https://github.com/corten-run/corten/issues/2560)).
+    An otherwise taggable `HEAD` whose body Corten holds gets a weak
     `ETag` in both builds even without an accepted coding or `If-None-Match`. The tag cannot match
     a stored untagged `GET`, so the cache should consider that copy stale even if the new answer
     has the same `Content-Length` ([RFC 9111 section 4.3.5](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.3.5)).
