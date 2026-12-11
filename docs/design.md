@@ -12452,8 +12452,8 @@ rules something out.
     | 2 s | 0.78, 0.76, 0.77 s; 0.81, none cut off | 0.79, 0.79, 0.79 s; 0.84, none cut off | 0.55, 0.54, 0.38 s; 0.74, none cut off |
 
     Under the 10-second cutoff, with gathering, the probes in the flood's first 10 seconds waited
-    0.26 to 0.75 seconds and those from 13 seconds on 0.001 to 0.09, as the flood against it
-    slackened sooner (the bound's build also waited less from 17 seconds on). Under the 2-second cutoff the flood against the bound's build
+    0.26 to 0.75 seconds and those from 13 seconds on 0.001 to 0.09; the bound's build also
+    waited less from 17 seconds on. Under the 2-second cutoff the flood against the bound's build
     and gathering ended sooner, so their runs gave 6 to 12 probes to the median, against 14 for
     v0.3.2. Gathering up to 256 bytes (`b55b982b7e`) waited less at the median (0.11, 0.02 and
     0.05 seconds under the 10-second cutoff) but its slowest probe took 1.03, 1.08 and 1.23
