@@ -13083,7 +13083,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     conditional tag read are not proof either: coding just those would make a tag miss select a
     different representation from an unconditional request.
 
-    In the 4,096-byte cacheable custom-body control, an unconditional gzip-accepting GET and
+    In `an_unheld_exact_body_is_read_for_a_tag_only_when_the_request_names_one` at `7205a01c34`,
+    the 4,096-byte cacheable custom-body control's unconditional gzip-accepting GET and
     HEAD returned without a generated tag, even with the producer pending (500 ms virtual
     deadline). A nonmatching tag on the ready GET returned all 4,096 bytes, a generated tag and
     no trailers; asking again with that tag returned a bodyless 304. Keep the unconditional
@@ -13092,15 +13093,18 @@ by design; where it is known, a limit says what would lift it or why it is so.
     generated-tag stage leaves that validator alone.
 
     An app declaration cannot insert a content coding inside an already-applied transfer coding.
-    The client removes the transfer coding first. Nor can a saved coded copy prove which
+    The client removes the transfer coding first. Decoding and reapplying a known transfer coding
+    would require a decoder and another encoder for an app-owned transform, and still could not
+    handle unknown transfer codings. Nor can a saved coded copy prove which
     representation a middleware used to produce the current wire body: slicing either the wire
     bytes or the original asset would guess at range offsets and the validator
     ([Choice 37](#choice-asset-ranges)). Keep the whole response; bare chunked framing alone is
     not a transformation. In the two 4 KiB wire fixtures from
     [#2562 Compress only bytes Corten can safely transform](https://github.com/corten-run/corten/pull/2562),
-    the custom and gzip-transfer-coded replies measured 4,765 and 4,831 bytes respectively
+    rerun at `7205a01c34`, the custom and gzip-transfer-coded replies measured 4,765 and 4,831 bytes respectively
     (one complete HTTP/1 answer each, Date and ETag masked, both decoded payloads checked).
     The earlier smaller replies withheld the head or put the codings in the wrong order.
+
     An otherwise taggable `HEAD` whose body Corten holds gets a weak
     `ETag` in both builds even without an accepted coding or `If-None-Match`. The tag cannot match
     a stored untagged `GET`, so the cache should consider that copy stale even if the new answer
