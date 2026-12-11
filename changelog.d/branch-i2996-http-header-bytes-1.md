@@ -1,1 +1,1 @@
-- Keep UTF-8 cookie paths and redirects to a `Uri` with UTF-8 path or query text working with `http` 1.6.0. [#2996 With http 1.6.0, a cookie path with non-ASCII text panics when its Set-Cookie header is built, and three library tests fail](https://github.com/corten-run/corten/issues/2996)
+- Keep redirects to a `Uri` with UTF-8 path or query text working with `http` 1.6.0. [#2996 With http 1.6.0, a cookie path with non-ASCII text panics when its Set-Cookie header is built, and three library tests fail](https://github.com/corten-run/corten/issues/2996)
