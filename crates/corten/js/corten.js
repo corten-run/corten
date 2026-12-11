@@ -906,6 +906,15 @@ export function subscribe(url, handlers, { signal } = {}) {
     wait(next, Math.max(1, (failures += 1) >> 1));
   }
 
+  /** Resnapshot after a reset or gap, keeping credit for quiet live time. @param {number} age */
+  function resync(age) {
+    if (age >= 1000) {
+      failures = 0;
+      quick = true;
+    }
+    return sync();
+  }
+
   /** @param {boolean} [shown] the status already says `syncing` */
   async function sync(shown = false) {
     source?.close();
@@ -967,12 +976,8 @@ export function subscribe(url, handlers, { signal } = {}) {
     es.addEventListener("sync", () => {
       const age = opened === undefined ? 0 : performance.now() - opened;
       if (!fresh || age > 900) {
-        if (age >= 1000) {
-          failures = 0;
-          quick = true;
-        }
         refused = 0;
-        return void sync();
+        return void resync(age);
       }
       es.close();
       source = null;
@@ -993,7 +998,7 @@ export function subscribe(url, handlers, { signal } = {}) {
         return void wait(() => sync(true), (rejected += 1));
       }
       if (batch.seq <= seq) return;
-      if (batch.seq !== seq + 1) return void sync();
+      if (batch.seq !== seq + 1) return void resync(receivedAt - (opened ?? receivedAt));
       seq = batch.seq;
       quick = true;
       failures = 0;

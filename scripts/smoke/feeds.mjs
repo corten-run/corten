@@ -272,7 +272,7 @@ async function recoveryCases(page, errors, located, feeds) {
   // opened the server sends `sync`. A server of the smoke's own holds the stream (a route cannot
   // answer in two parts); later streams are held open with nothing on them.
   const resetName = "a sync on a stream open longer than its first moments loads the snapshot at once";
-  const steadyName = "an empty stream that stays live earns another spread retry, even through a reset";
+  const steadyName = "a quiet stream that stays live earns another spread retry across a reset, a gap or a drop";
   if (engine === "webkit") {
     skip(resetName, "a routed request is cross-origin there");
     skip(steadyName, "a routed request is cross-origin there");
@@ -290,8 +290,8 @@ async function recoveryCases(page, errors, located, feeds) {
       res.write("retry: 1000\n\n");
       if (req.url === "/steady") {
         ++steadyOpens;
-        if (steadyOpens === 1 || steadyOpens === 3) res.end();
-        else if (steadyOpens === 2 || steadyOpens === 4) steadyStream = res;
+        if (steadyOpens <= 5 && steadyOpens % 2) res.end();
+        else if (steadyOpens <= 6) steadyStream = res;
         return;
       }
       if (++streamsOpened === 1)
@@ -311,7 +311,7 @@ async function recoveryCases(page, errors, located, feeds) {
       const resetGap = feed.snapshots.length === 2 && syncsSent.length ? feed.snapshots[1] - syncsSent[0] : NaN;
       check(resetName, feed.snapshots.length === 2 && resetGap < 500, `${feed.snapshots.length} snapshots, the second ${resetGap} ms after the sync was sent`);
 
-      const steady = await feedTimes("steady", () => "", { forward: `http://127.0.0.1:${resetPort}/steady`, stopOnLive: 5, randomDraws: [0.25, 0.75] });
+      const steady = await feedTimes("steady", () => "", { forward: `http://127.0.0.1:${resetPort}/steady`, stopOnLive: 7, randomDraws: [0.25, 0.75, 0.5, 0.4] });
       const settle = async (/** @type {number} */ n, /** @type {string} */ body) => {
         if (!(await feedLive("steady", n))) return false;
         // Wait from the browser's open, not from the server sending headers.
@@ -320,12 +320,14 @@ async function recoveryCases(page, errors, located, feeds) {
         return true;
       };
       const steadyLive = await settle(2, 'event: sync\ndata: {"reason":"cursor-expired"}\n\n') &&
-        await settle(4, "") && await feedLive("steady", 5);
+        await settle(4, 'event: patch\nid: a-3\ndata: {"seq":3,"changes":[]}\n\n') &&
+        await settle(6, "") && await feedLive("steady", 7);
       await stopFeed("steady");
       const trace = await retryTrace("steady");
-      check(steadyName, steadyLive && steady.snapshots.length === 2 && steadyOpens === 5 &&
-        trace.asked[0] === 35 && trace.asked[2] === 65 && quick(trace.asked[3]) &&
-        [0, 2, 3].every((i) => trace.sources[i + 1]?.by === trace.sources[i]?.next) &&
+      const drops = [0, 2, 4, 5];
+      check(steadyName, steadyLive && steady.snapshots.length === 3 && steadyOpens === 7 &&
+        drops.map((i) => trace.asked[i]).join() === "35,65,50,44" &&
+        drops.every((i) => trace.sources[i + 1]?.by === trace.sources[i]?.next) &&
         (await feedPatches("steady")).length === 0,
       `${steadyOpens} streams, ${steady.snapshots.length} snapshots, retry timers ${trace.asked.join(", ")} ms`);
     }, () => cleanUp(
