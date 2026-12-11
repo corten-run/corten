@@ -1542,7 +1542,9 @@ async fn marks_an_error_page_made_through_a_replaced_signal_reach_the_answer() {
     /// Replaces or takes the error page's signal and reads who is asking, as its path says.
     struct Reads {
         key: bool,
-        moved: bool,
+        /// The request again with another signal made here, for a `Req` the page moves to a task:
+        /// not the signal the page is drawn with, whose own `Vary` would name the language.
+        moved: Option<http::request::Parts>,
     }
 
     impl<S: Send + Sync> FromRequestParts<S> for Reads {
@@ -1559,23 +1561,27 @@ async fn marks_an_error_page_made_through_a_replaced_signal_reach_the_answer() {
             if path.contains("-caller-") {
                 let _ = <Caller<Viewer> as FromRequestParts<S>>::from_request_parts(parts, state).await;
             }
-            Ok(Reads { key: path.contains("-key-"), moved: path.contains("-moved-") })
+            let moved = path.contains("-moved-").then(|| {
+                let mut moved = parts.clone();
+                moved.extensions.insert(crate::Signal::default());
+                moved
+            });
+            Ok(Reads { key: path.contains("-key-"), moved })
         }
     }
 
     async fn shared_error_page(_: Failure, reads: Reads, req: Req) -> HtmlResult {
-        // Its `Req`, made with the replaced signal, moved to a task that negotiates the locale.
-        let req = if reads.moved {
+        // A `Req` made in a task of the request with a signal made in the error page's poll,
+        // which negotiates the locale there.
+        if let Some(mut moved) = reads.moved {
             tokio::spawn(async move {
-                let t: WordsMsg = req.t();
+                let Ok(other) = <Req as FromRequestParts<()>>::from_request_parts(&mut moved, &()).await;
+                let t: WordsMsg = other.t();
                 let _ = t.item_listings().to_string();
-                req
             })
             .await
-            .unwrap()
-        } else {
-            req
-        };
+            .unwrap();
+        }
         let drawn = if reads.key {
             req.rendered(crate::SubmitKey::field(KeyedWrite::FIELDS.submit)).into_string()
         } else {
