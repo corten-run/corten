@@ -107,7 +107,7 @@ impl Body {
         if let Some(own) = (&mut body as &mut dyn std::any::Any).downcast_mut::<Option<Body>>() {
             return own.take().expect("taken once");
         }
-        Body(Some(Box::pin(Boxing::<_, false> { body: body.expect("taken once") })))
+        Body(Some(Box::pin(Boxing { body: body.expect("taken once"), _kind: () })))
     }
 
     /// Wrap a feed producer without losing its subscription identity. A replacement body
@@ -122,7 +122,7 @@ impl Body {
         let live = feed.is_subscription();
         let body = wrap(feed);
         if live {
-            Body(Some(Box::pin(Boxing::<_, true> { body })))
+            Body(Some(Box::pin(Boxing { body, _kind: LiveFeed })))
         } else {
             Self::new(body)
         }
@@ -336,13 +336,14 @@ impl http_body::Body for Body {
 
 pin_project_lite::pin_project! {
     /// A body of another type, its error boxed.
-    struct Boxing<B, const LIVE: bool = false> {
+    struct Boxing<B, Kind> {
         #[pin]
         body: B,
+        _kind: Kind,
     }
 }
 
-impl<B, const LIVE: bool> http_body::Body for Boxing<B, LIVE>
+impl<B, Kind> http_body::Body for Boxing<B, Kind>
 where
     B: http_body::Body<Data = Bytes>,
     B::Error: Into<BoxError>,
@@ -364,14 +365,24 @@ where
     }
 }
 
-impl<B, const LIVE: bool> Piece for Boxing<B, LIVE>
+impl<B> Piece for Boxing<B, ()>
 where
     B: http_body::Body<Data = Bytes> + Send + 'static,
     B::Error: Into<BoxError>,
 {
-    #[cfg(feature = "feed")]
+}
+
+#[cfg(feature = "feed")]
+struct LiveFeed;
+
+#[cfg(feature = "feed")]
+impl<B> Piece for Boxing<B, LiveFeed>
+where
+    B: http_body::Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<BoxError>,
+{
     fn is_live_feed(&self) -> bool {
-        LIVE
+        true
     }
 }
 
