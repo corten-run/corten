@@ -482,15 +482,17 @@ API request. Failed API phases retain the same observed bounds
 (`successful requests <= reads <= total requests`). These are aggregate counts,
 not a proof of per-request retry behavior.
 
-Corten's native Catalog and Marketplace record routes use one direct HTTP/1.1 GET
+The Corten, axum + Maud and ntex native Catalog and Marketplace record routes send at most one direct HTTP/1.1 GET
 and drive its connection in the request future. The existing ten-second deadline
 covers connecting and reading. A 404 denotes a missing record only after its HTTP
 body is complete; other unsuccessful statuses likewise consume and discard their
 bodies. Only a completed HTTP exchange can return its connection to the source's idle pool
-(up to 256 connections, checked for expiry after four seconds at checkout). A failed,
+(up to 1,000 connections per source, checked for expiry after four seconds at checkout). A failed,
 cancelled or timed-out exchange drops its socket without waiting for a background task.
 A send that loses a race with a peer close is not retried. This does not prove the peer finished its own work. Page and
-form reads keep their existing pooled clients.
+form reads keep their existing pooled clients. Gin still opens a fresh connection for each native
+JSON read to avoid replay by its Go transport. Its HTTP-source cost therefore includes
+connection setup that these Rust adapters now amortize; fixture-source measurements do not.
 
 Express's native Catalog and Marketplace record routes discard an upstream 404's
 body without buffering it. Only a complete response denotes a missing record;

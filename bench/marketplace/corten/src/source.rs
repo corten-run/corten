@@ -1,12 +1,9 @@
 use crate::model::Record;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-/// How long a connection to the upstream may sit idle in the page and alert pool before a
-/// request opens a new one instead. The marketplace fixture (`bench/marketplace/upstream.mjs`,
-/// on Node 26) answers with `Keep-Alive: timeout=5` and closes a connection idle for its 5 s keep-alive timeout plus
-/// Node's 1 s buffer. A request written to a pooled connection as the fixture closes it fails in
-/// the send (reqwest keeps an idle connection for 90 s unless told otherwise), so the pool drops a
-/// connection a second before the shortest time the fixture advertises.
+/// Stay below the fixture's advertised five-second keep-alive. Reqwest expires idle page
+/// connections on its timer; the native JSON pool checks at checkout and also prunes expired
+/// connections when returning a healthy one. Neither uses a four-second-old socket.
 pub const UPSTREAM_IDLE: Duration = Duration::from_secs(4);
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(10);
 

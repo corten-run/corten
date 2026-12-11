@@ -2562,7 +2562,8 @@ maintainer instead. r16's report, the first to read it, found no drift and no wa
    idle connections longer, the app does not reuse one idle for 4 s: reqwest (Corten, axum + Maud,
    topcoat, Leptos), Go's transport (Gin), httpx (FastAPI, whose default is the advertised 5 s),
    .NET's `SocketsHttpHandler` (both ASP.NET apps) and Finch (Phoenix, `conn_max_idle_time`)
-   close it; urllib3 under `requests` (Django, which otherwise keeps a connection until it sees
+   close it. The native record JSON pools in Corten, axum + Maud and ntex check the age at checkout
+   instead of scheduling an idle timer; urllib3 under `requests` (Django, which otherwise keeps a connection until it sees
    the close) and Drogon's clients skip it when they next take a connection from the pool. The JDK
    client (Spring) gets 1 s, since it drops an expired connection late (with 4 s set, it reused
    connections idle 4.8 to 5.3 s in four of five runs of the check). Node's `fetch` (the JavaScript apps) and Rails' `Net::HTTP` (2 s by

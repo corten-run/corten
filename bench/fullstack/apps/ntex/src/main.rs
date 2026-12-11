@@ -1,5 +1,6 @@
 mod catalog;
 mod marketplace;
+mod native_pool;
 mod source;
 
 use ntex::web::{self, App, HttpResponse, HttpServer, types::Path};

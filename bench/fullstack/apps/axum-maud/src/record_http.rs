@@ -1,14 +1,13 @@
+use crate::native_pool::Pool;
 use axum::{
     Json,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use http_body_util::{BodyExt, Empty};
-use hyper::{Request, body::Bytes, client::conn::http1};
-use hyper_util::rt::TokioIo;
+use http_body_util::Empty;
+use hyper::{Request, body::Bytes};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{error::Error, sync::Arc, time::Duration};
-use tokio::net::TcpStream;
 use url::Position;
 
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(10);
@@ -33,8 +32,8 @@ pub fn page_client() -> reqwest::Client {
         .expect("pooled record HTTP client")
 }
 
-pub async fn native_json<T: DeserializeOwned>(url: &reqwest::Url, name: &str) -> Result<Option<Arc<T>>, String> {
-    let (status, bytes) = native_get(url).await.map_err(|error| error.to_string())?;
+pub async fn native_json<T: DeserializeOwned>(pool: &Pool, url: &reqwest::Url, name: &str) -> Result<Option<Arc<T>>, String> {
+    let (status, bytes) = native_get(pool, url).await.map_err(|error| error.to_string())?;
     if status == StatusCode::NOT_FOUND {
         return Ok(None);
     }
@@ -46,41 +45,15 @@ pub async fn native_json<T: DeserializeOwned>(url: &reqwest::Url, name: &str) ->
 
 type Exchange = Result<(StatusCode, Bytes), Box<dyn Error + Send + Sync>>;
 
-async fn native_get(url: &reqwest::Url) -> Exchange {
-    tokio::time::timeout(UPSTREAM_TIMEOUT, exchange(url)).await?
-}
-
-async fn exchange(url: &reqwest::Url) -> Exchange {
+async fn native_get(pool: &Pool, url: &reqwest::Url) -> Exchange {
     if url.scheme() != "http" || !url.username().is_empty() || url.password().is_some() {
         return Err("native record source requires direct HTTP without credentials".into());
     }
-    let host = url.host_str().ok_or("native record source requires a host")?;
     let request = Request::get(&url[Position::BeforePath..Position::AfterQuery])
         .header(header::ACCEPT, "*/*")
         .header(header::HOST, &url[Position::BeforeHost..Position::AfterPort])
         .body(Empty::<Bytes>::new())?;
-    let socket = TcpStream::connect((host.trim_matches(['[', ']']), url.port().unwrap_or(80))).await?;
-    socket.set_nodelay(true)?;
-    let (mut sender, connection) = http1::handshake(TokioIo::new(socket)).await?;
-    let read = async {
-        let reply = sender.send_request(request).await?;
-        let status = reply.status();
-        let mut body = reply.into_body();
-        if status.is_success() {
-            Ok((status, body.collect().await?.to_bytes()))
-        } else {
-            while let Some(frame) = body.frame().await {
-                frame?;
-            }
-            Ok((status, Bytes::new()))
-        }
-    };
-    // Keep the HTTP driver in this future, so returning or being dropped also drops the socket.
-    tokio::pin!(read, connection);
-    tokio::select! {
-        response = &mut read => response,
-        result = &mut connection => { result?; read.await }
-    }
+    tokio::time::timeout(UPSTREAM_TIMEOUT, pool.exchange(url, request, UPSTREAM_IDLE)).await?
 }
 
 pub fn problem(status: StatusCode) -> Response {
@@ -110,7 +83,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let authority = listener.local_addr().unwrap();
         let url = format!("http://{authority}/catalog/records/probe?key=value").parse::<reqwest::Url>().unwrap();
-        let read = native_get(&url);
+        let pool = Pool::default();
+        let read = native_get(&pool, &url);
         let peer = async {
             let (socket, _) = listener.accept().await.unwrap();
             let mut socket = BufReader::new(socket);
