@@ -548,6 +548,7 @@ async fn deferred_asset_ranges_and_refusals_with_an_app_transfer_coding_on_http1
         .await
         .unwrap();
     let tag = identity.headers()[header::ETAG].to_str().unwrap().to_owned();
+    assert!(tag.starts_with('"') && tag.ends_with('"'), "expected a strong asset tag: {tag}");
     let plain = identity.into_body().collect().await.unwrap().to_bytes();
 
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
@@ -558,16 +559,17 @@ async fn deferred_asset_ranges_and_refusals_with_an_app_transfer_coding_on_http1
         let _ = stopped.await;
     }));
     let past_end = format!("bytes={}-", plain.len());
-    for (accept, transfer, if_match, range, status) in [
-        ("identity", "", tag.as_str(), "bytes=2-10", 206),
-        ("zstd", "TE: gzip\r\n", tag.as_str(), "bytes=2-10", 200),
-        ("identity", "", tag.as_str(), past_end.as_str(), 416),
-        ("zstd", "TE: gzip\r\n", tag.as_str(), past_end.as_str(), 200),
-        ("zstd", "TE: gzip\r\n", "\"different\"", "bytes=2-10", 412),
+    for (accept, transfer, condition, validator, range, status) in [
+        ("identity", "", "If-Match", tag.as_str(), "bytes=2-10", 206),
+        ("zstd", "TE: gzip\r\n", "If-Match", tag.as_str(), "bytes=2-10", 200),
+        ("zstd", "TE: gzip\r\n", "If-None-Match", tag.as_str(), "bytes=2-10", 304),
+        ("identity", "", "If-Match", tag.as_str(), past_end.as_str(), 416),
+        ("zstd", "TE: gzip\r\n", "If-Match", tag.as_str(), past_end.as_str(), 200),
+        ("zstd", "TE: gzip\r\n", "If-Match", "\"different\"", "bytes=2-10", 412),
     ] {
         let request = format!(
             "GET {CAPTIONS_URL} HTTP/1.1\r\nHost: {addr}\r\nConnection: close, TE\r\n{transfer}\
-             Accept-Encoding: {accept}\r\nIf-Match: {if_match}\r\nRange: {range}\r\n\r\n"
+             Accept-Encoding: {accept}\r\n{condition}: {validator}\r\nRange: {range}\r\n\r\n"
         );
         let wire = tokio::time::timeout(Duration::from_secs(5), async {
             let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -583,18 +585,22 @@ async fn deferred_asset_ranges_and_refusals_with_an_app_transfer_coding_on_http1
         let httparse::Status::Complete(end) = head.parse(&wire).unwrap() else { panic!("incomplete response head") };
         let value = |name| head.headers.iter().find(|field| field.name.eq_ignore_ascii_case(name)).map(|field| field.value);
         let mut body = &wire[end..];
-        assert_eq!(head.code, Some(status), "{request}\n{head:?}");
-        assert_eq!(value("etag"), (status != 416).then_some(tag.as_bytes()));
-        assert_eq!(value("vary"), Some(&b"accept-encoding"[..]));
+        assert_eq!(head.code, Some(status), "{request}\nwire: {}", wire.escape_ascii());
+        assert_eq!(value("etag"), (status != 416).then_some(tag.as_bytes()), "wire: {}", wire.escape_ascii());
+        assert_eq!(value("vary"), Some(&b"accept-encoding"[..]), "wire: {}", wire.escape_ascii());
         assert_eq!(value("accept-ranges"), None);
         assert_eq!(value("content-encoding"), None);
         if status != 200 {
-            assert_eq!(value("transfer-encoding"), None, "{head:?}; wire body: {body:?}");
+            assert_eq!(value("transfer-encoding"), None, "wire: {}", wire.escape_ascii());
             match status {
                 206 => {
                     assert_eq!(value("content-range"), Some(format!("bytes 2-10/{}", plain.len()).as_bytes()));
                     assert_eq!(value("content-length"), Some(&b"9"[..]));
                     assert_eq!(body, &plain[2..=10]);
+                }
+                304 => {
+                    assert_eq!(value("content-length"), None, "wire: {}", wire.escape_ascii());
+                    assert!(body.is_empty(), "wire: {}", wire.escape_ascii());
                 }
                 416 => {
                     assert_eq!(value("content-range"), Some(format!("bytes */{}", plain.len()).as_bytes()));
