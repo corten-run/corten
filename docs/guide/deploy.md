@@ -283,6 +283,10 @@ and sent `Vary: Accept`, nginx fetched JSON for the JSON request by default and 
 HTML with `Vary` ignored. The runtime loads a navigation answered with a document as a whole
 page, so it still works, more slowly; a data client gets HTML where it asked for JSON.
 
+When Corten's compression stage adds `accept-encoding` to a lone, non-sensitive lowercase
+`Vary: cookie` line, it sends `Vary: cookie, accept-encoding` instead of two lines. A shared cache
+must still vary the response on both request headers.
+
 The app keeps its own `Public` pages too, and its `Public` JSON, text and files of 1,024 bytes or more
 ([the pages the app keeps](app.md#the-pages-the-app-keeps)),
 so a cache in front may be sent one the app made earlier. Such an answer carries `Age`, and a cache

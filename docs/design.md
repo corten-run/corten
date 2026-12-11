@@ -9187,20 +9187,71 @@ rules something out.
     signal (in its `found` list, with a bit of `drawn` saying so, so the signal is no larger). The
     app reads the tied signals' marks onto the stages' (`Signal::gather`) once the route has
     answered, before it reads the stages' marks, so a mark the moved work made before the handler
-    returned reaches the answer, as one through the request's own signal does. What stays unseen
-    is a mark made off the poll through no such `Req`: a bare render (`to_html()`) in a moved task,
-    whose text is placed, as the handler's watch does not see it either (above); a `Req` made off
-    the poll from a request or parts the handler moved there with another signal; and a caller,
-    address, zone or connection value read off the poll from such parts. Each needs a handler that
-    moves the request itself and reads it again elsewhere; a `Req` or extractor taken by the handler
-    and moved, as the guide shows, is covered. Marks made after the answer was settled (a task not
+    returned reaches the answer, as one through the request's own signal does. A signal made in
+    a poll (`Signal::default()`: an extractor of the app's own that puts it in the request, a
+    handler that gives it to the whole request or its parts) is tied the same way when it is
+    made (`Signal::default` takes it as `Req`'s extractor takes its signal), so a request or
+    parts the handler gives it and moves to a task still mark the answer through a `Req` made, or
+    a caller read, there
+    ([#3106 Marks made in a task from a request or parts the handler moved there with another signal stay out of the answer's caching](https://github.com/corten-run/corten/issues/3106)).
+    Corten's own signals (a write's `finish`, an upgraded connection's work, the one made for a
+    rebuilt request, a task's) are made untied (`Signal::untied`), and the usual request makes
+    none in its polls, so it pays nothing for this; the `Signal` extractor's own, for a request
+    whose signal was taken away, is made with `Default` and tied. A signal made in a poll for work
+    that answers no request is tied as well, and its marks, if that work makes any before the
+    answer is settled, make the answer private: never the other way round. A request a middleware
+    rebuilt carries a signal the stages do not hold (the middleware's, or the one made for it,
+    `signal::Detached`), which the end of the chain already read for a key; it now also gives the
+    stages that signal's caller and locale marks as the route's answer comes back, in the poll in
+    custody (`Signal::carry`; a middleware that gives every request one signal it keeps would
+    carry one request's marks into later answers, which only makes them private), and a caller,
+    address, zone or connection value read with no
+    signal marks the made one if the request has it. So the request as the handler was given it,
+    moved to a task, marks the answer from there however a middleware rebuilt it. What stays
+    unseen has no link to the route, and is described here rather than refused: a bare render (`to_html()`) in a moved task, whose
+    text is placed, as the handler's watch does not see it either (above), since the text is a
+    `String`, which carries no mark, and the task's thread is not the route's poll (a `Rendered`
+    made there and placed, or `req.rendered` through a moved `Req`, carries it); and a `Req` made,
+    or a caller, address, zone or connection value read, in a moved task from a request or parts
+    with no signal, or with one made outside the route's polls (in that task, or before them).
+    Seeing those would take a link
+    Corten does not have: a second copy of the stages' signal in the request's extensions, under a
+    type of Corten's own an app cannot name (one allocation more on every staged request, and
+    still gone where the app rebuilds the extensions), or a count of such marks shared across
+    requests (which would make other requests' answers private, an app's tests' among them).
+    Neither can it be refused: a draw or a read in a task cannot tell whether what it makes will be
+    placed in a route's answer, and both are fine in work that answers no request. Each needs a
+    handler that moves the request itself and gives it no signal, or one made in the task; the guide
+    says to make the `Req` and read the caller in the handler and move those, and to render with
+    a moved `Req` (`req.rendered`) and place what it gives. Marks made after the answer was settled (a task not
     awaited, a body sent later) are not seen by any watch, here or on main. The thread's mark is left set where it
     was before or the poll made it, also when the poll unwinds, so a route polled inside another
     (a handler that answers a request of another app in process) marks the outer one too: an answer
-    made private that could have been shared, never the other way round. Only `Keyed` reads the
-    mark, and clears it first, so one that an app's middleware, an error page or another request
-    left on the thread counts for no route. An unstaged route has no stages and keeps its watch
-    alone (above).
+    made private that could have been shared, never the other way round. Only `Keyed` and the
+    error page's custody (below) read the mark, and clear it first, so one that an app's
+    middleware or another request left on the thread counts for no route. An unstaged route has
+    no stages and keeps its watch alone (above).
+
+    The app's error page (`ErrorPageFn`) runs after the route, outside `Keyed`, and its extractors
+    see the request again (`page::Asked`, with the request's signal), so one of the app's own
+    could replace or take that signal there, and a caller read then went unseen (a key drawn
+    there was already seen by the error page's own watch, which reads the thread's draw whatever
+    the signal). An error page in place of a handler's own failure goes out with the
+    `Cache-Control`, tag and date it writes, so such a page did reach a shared cache
+    (`tests::cache::marks_an_error_page_made_through_a_replaced_signal_reach_the_answer` fails at
+    `49712a33d` for a caller read through a replaced or removed signal, which went out
+    `public, max-age=60` with the CDN headers, and shows a page that reads nothing kept shared
+    there and here; its rows for a key pass at both; it also fails there for a locale negotiated
+    in a task through a signal made in the error page's poll, behind a route and behind a write
+    refused as cross-site, whose refusal reads the marks itself). Its work is polled in
+    custody of the request's signal too, by a future that wraps it in its box
+    (`signal::InCustody`, made in `page::error_page_fn` with the request's signal from its
+    extensions), which gathers the signals tied to it as it ends, before the app reads the marks
+    it settles the error page by. Holding the custody in `page::error_page`'s own poll instead
+    (around the submit-key watch it already makes) put the signal in that future, which a staged
+    request's future holds whether it fails or not, and cost every ordinary request 44 to 56
+    instructions (0.41% to 0.52%, counted as below); in the box only error pages pay, measured
+    below.
 
     The first fix for that issue (`9049646e4`, not merged) instead made private, with no tag, every
     answer of a staged route whose handler took an extractor of the app's own, drew or not, since
@@ -9249,6 +9300,30 @@ rules something out.
     settled. A request a middleware rebuilt without the stages' signal, to a handler that takes
     a `Req`, ties the signal made for it (`signal::Detached`) the same way; that case was not
     counted.
+
+    Tying a signal made in a poll and keeping the error page in custody (above, #3106) were
+    counted on 2026-12-11 with `crates/corten/tests/router_cost.rs`
+    (release, Rust 1.100.1) under callgrind and memcheck (Valgrind 3.26.0, an Ubuntu 26.04
+    container), as the difference between 1,200 and 200 requests divided by 1,000, in two rounds
+    in opposite orders, at main (`49712a33d`) and this change (`445befaa8`), instructions a
+    request: a staged `GET` whose handler answers text 10,815.1 and 10,815.0; a text answer under
+    an API 8,510.0 and 8,510.0;
+    a write to an app that keeps pages 11,265.9 and 11,265.9; a 404 drawn by the default error
+    page 17,063.7 and 17,238.8 (+175, +1.03%); and a 405 drawn by a rendered error page
+    (`rendered_method_refusal_cost`) 18,059.0 and 18,236.0 (+177, +0.98%). Each is the same
+    within 1.1 in the second round. Allocations a request are the same at both (17, 13, 19, 25
+    and 28 blocks); an error page takes 8 bytes more (8,358 against 8,350 for the 404, 9,114
+    against 9,106 for the 405), the request's signal held in its box. The error page's 175 are
+    the wrapper's: the signal found in the request's extensions and cloned, the larger box
+    filled, and the custody started and ended around each poll, with the tied signals gathered
+    as it ends. The staged future is the same size at both (2,472 bytes,
+    `router::tests::staged_page_future_sizes`). An earlier head that held the custody in
+    `page::error_page`'s own poll (`b58c0a4db`) counted 10,858.9 for the `GET` (+0.41%), 8,554.0
+    under an API (+0.52%), 11,321.9 for the write (+0.50%), 17,183.6 for the 404 and 18,167.1
+    for the 405, its staged future 2,744 bytes against 2,472, over that test's bound. None of
+    these requests passes a middleware, so carrying a rebuilt request's marks (`Signal::carry`,
+    a call and three atomic loads on a request a middleware rebuilt, whose answer is already
+    boxed) was not counted. These are instruction counts, not cycles.
 
     A keyed answer also loses a date it was given (`Last-Modified`), as it loses a tag: Corten
     answers no `If-Modified-Since` itself, but a `304` the app or a middleware gave to one would
@@ -9651,7 +9726,12 @@ rules something out.
     of counts above, and the same test's rows for a key in a placed fragment, a `Req` moved to a
     spawned or blocking task, reads of a caller, `ClientIp`, `ClientZone` and `ConnectionInfo`
     with the signal taken away, and a locale negotiated in a spawned task, which fail at
-    `98713f30c` and pass at `116063087`; 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    `98713f30c` and pass at `116063087`; 2026-12-11 for a request moved to a task and the error
+    page: the third set of counts above, the same test's rows for a request or parts moved to a
+    spawned or blocking task with a signal made in the poll, and for a rebuilt request's caller
+    and locale read in a task, and
+    `tests::cache::marks_an_error_page_made_through_a_replaced_signal_reach_the_answer`, which
+    fail at `49712a33d` and pass at `445befaa8`; 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
     `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
     before counting, then two opposite-order rounds of 1,000 requests per case and build. A
     rebuilt request to a handler with no arguments saved five allocations and about 958

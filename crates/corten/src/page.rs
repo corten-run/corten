@@ -1424,7 +1424,13 @@ where
     H: ErrorPageFn<T, S>,
     S: Clone + Send + Sync + 'static,
 {
-    Box::new(move |failure: Failure, parts: Parts| Box::pin(page.clone().answer(failure, parts, state.clone())))
+    Box::new(move |failure: Failure, parts: Parts| {
+        // Its extractors and handler run in custody of the request's signal, as a route's do, so
+        // a key drawn or a caller read through a signal one of them replaced or took away still
+        // reaches the answer's caching (#3106).
+        let stages = parts.extensions.get::<crate::Signal>().cloned();
+        Box::pin(crate::signal::InCustody::new(page.clone().answer(failure, parts, state.clone()), stages))
+    })
 }
 
 /// The app's error page for `failure`, sent with its status.
@@ -2148,7 +2154,7 @@ impl<St: Send + Sync> FromRequestParts<St> for Req {
 #[cold]
 #[inline(never)]
 fn detached(extensions: &Extensions) -> crate::Signal {
-    extensions.get::<crate::signal::Detached>().map_or_else(crate::Signal::default, |detached| detached.0.clone())
+    extensions.get::<crate::signal::Detached>().map_or_else(crate::Signal::untied, |detached| detached.0.clone())
 }
 
 impl Req {
