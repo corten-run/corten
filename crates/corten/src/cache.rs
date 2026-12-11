@@ -783,7 +783,9 @@ fn unread(mut parts: http::response::Parts) -> Response {
     ] {
         parts.headers.remove(name);
     }
-    let mut res = Response::from_parts(parts, Body::empty());
+    // Received, not held: an empty held body would still be coded where its type is (an event
+    // stream), and this answer replaces a body that was never the app's to hand over whole.
+    let mut res = Response::from_parts(parts, Body::received(bytes::Bytes::new()));
     drop_cdn_caching(res.headers_mut());
     Marks { unshared: true, no_store: true }.put(&mut res);
     res

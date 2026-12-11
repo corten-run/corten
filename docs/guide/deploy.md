@@ -742,8 +742,9 @@ the body can). That holds for an event stream of known length too. When Corten c
 event stream of no stated length, it compresses event by event and drops trailer frames. A request
 body the app sends back is not one it made whole, so it goes out uncompressed too. The one
 exception is a request whose `If-None-Match` names a tag (or is `*`): the ETag step then reads
-that body whole to compare tags, its head waits for the last byte with no deadline of its own,
-its trailer frames and `Trailer` header are dropped, and it is still sent uncompressed
+that body whole to compare tags, its head waits until the body ends (its trailers too) with no
+deadline of its own, its trailer frames and `Trailer` header are dropped, and it is still sent
+uncompressed
 ([design Limit 21](../design.md#limit-etag)). An empty `If-None-Match`, or one that names no
 tag, does not count. Use `Media::stream` or `Media::stream_sized` for a download Corten can
 compress chunk by chunk. If the app sets a `Transfer-Encoding` other than bare `chunked` itself,

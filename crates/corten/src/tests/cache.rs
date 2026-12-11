@@ -8604,6 +8604,33 @@ async fn an_unheld_empty_event_stream_stays_uncoded_after_a_tag_miss() {
     }
 }
 
+/// The empty answer sent in place of an event stream whose body failed as it was read for a tag
+/// is not coded either, whatever coding the request accepts: it was never the app's whole body.
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn the_empty_answer_for_a_failed_event_stream_tag_read_is_not_coded() {
+    let routes = Table::new().route(
+        "/",
+        get(|| async {
+            crate::response::Response::builder()
+                .header(header::CONTENT_TYPE, "text/event-stream")
+                .body(Body::new(CutOff))
+                .unwrap()
+        }),
+    );
+    let router = App::new(Routes::from(routes)).router();
+    let req = Request::get("/")
+        .header(header::ACCEPT_ENCODING, "gzip")
+        .header(header::IF_NONE_MATCH, "W/\"0000000000000000\"")
+        .body(Body::empty())
+        .unwrap();
+    let res = router.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "{:?}", res.headers());
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-store");
+    assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+}
+
 /// The empty answer sent in place of one whose body failed as it was read for a tag is not sent
 /// in that answer's transfer coding: over HTTP/1 it says no `Transfer-Encoding` and its empty body
 /// is all there is on the wire.

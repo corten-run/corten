@@ -12950,10 +12950,10 @@ by design; where it is known, a limit says what would lift it or why it is so.
     request whose `If-None-Match` names one (or is `*`). This conditional read holds the whole body
     in memory with no size limit
     ([#3120 Bound the memory a conditional request makes Corten read from an exact-size body it does not hold](https://github.com/corten-run/corten/issues/3120)).
-    The answer waits for the body's last byte, with no deadline of its own (a body that never ends
-    holds its head back until the client leaves), loses its trailer frames and `Trailer` header,
-    and is sent uncompressed as read, as it is without the condition. An accepted coding, a `HEAD`,
-    or an `If-None-Match` that names no tag
+    The answer waits until the body ends (its trailers too), with no deadline of its own (a body
+    that never ends holds its head back until the client leaves), loses its trailer frames and
+    `Trailer` header, and is sent uncompressed as read, as it is without the condition. An accepted
+    coding, a `HEAD`, or an `If-None-Match` that names no tag
     (empty, commas alone, a list that does not parse) leaves it untagged and unread, so its head
     is not held back and the body keeps its trailer frames for whatever relays it (Corten's
     HTTP/1 connection does not send an answer's trailers). An event stream of that kind is not
