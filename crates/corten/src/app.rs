@@ -2780,8 +2780,15 @@ impl OwnConnection {
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };
             let switched = 'own: {
-                let mut conn =
-                    std::pin::pin!(crate::h1::serve(io, data.service(connection), http, send_timeout, tunnels, &ending));
+                let mut conn = std::pin::pin!(crate::h1::serve_with(
+                    io,
+                    data.service(connection),
+                    http,
+                    send_timeout,
+                    tunnels,
+                    &ending,
+                    D::call_native,
+                ));
                 let closing = match until_stopped(conn.as_mut(), &mut stop).await {
                     Ok(handed) => break 'own handed,
                     Err(closing) => closing,
@@ -2860,16 +2867,13 @@ pub(crate) struct Connection {
 
 /// Selects the service once, after the step. Only the connection with metadata adds an extension.
 pub(crate) trait ConnectionData: Clone + Send + Sync + 'static {
-    type Service: tower_service::Service<
-            crate::h1::NativeRequest,
-            Response = http::Response<crate::watch::Answered>,
-            Error = Infallible,
-            Future = OwnAnswer,
-        > + Clone
+    type Service: tower_service::Service<Request, Response = http::Response<crate::watch::Answered>, Error = Infallible, Future = OwnAnswer>
+        + Clone
         + Send
         + 'static;
 
     fn service(self, connection: Connection) -> Self::Service;
+    fn call_native(service: &mut Self::Service, req: Request, coding_offer: bool) -> OwnAnswer;
     #[cfg(test)]
     fn reference_answer(service: Self::Service, req: hyper::Request<hyper::body::Incoming>, tunnels: bool)
         -> oracle::HyperAnswer;
@@ -2880,6 +2884,10 @@ impl ConnectionData for () {
 
     fn service(self, connection: Connection) -> Connection {
         connection
+    }
+
+    fn call_native(service: &mut Connection, req: Request, coding_offer: bool) -> OwnAnswer {
+        service.answer(req, coding_offer)
     }
 
     #[cfg(test)]
@@ -2897,6 +2905,11 @@ impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<
 
     fn service(self, connection: Connection) -> Informed<T> {
         Informed { connection, info: self }
+    }
+
+    fn call_native(service: &mut Informed<T>, mut req: Request, coding_offer: bool) -> OwnAnswer {
+        req.extensions_mut().insert(service.info.clone());
+        service.connection.answer(req, coding_offer)
     }
 
     #[cfg(test)]
@@ -2921,22 +2934,21 @@ pub(crate) struct Informed<T> {
 /// is written.
 pub(crate) type OwnAnswer = crate::watch::Answer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>;
 
-impl<T: Clone + Send + Sync + 'static> tower_service::Service<crate::h1::NativeRequest> for Informed<T> {
+impl<T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Informed<T> {
     type Response = http::Response<crate::watch::Answered>;
     type Error = Infallible;
     type Future = OwnAnswer;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
-        tower_service::Service::<crate::h1::NativeRequest>::poll_ready(&mut self.connection, cx)
+        tower_service::Service::<Request>::poll_ready(&mut self.connection, cx)
     }
 
-    fn call(&mut self, mut req: crate::h1::NativeRequest) -> Self::Future {
-        req.0.extensions_mut().insert(self.info.clone());
-        self.connection.call(req)
+    fn call(&mut self, req: Request) -> Self::Future {
+        crate::ConnectionInfo::<T>::call_native(self, req, false)
     }
 }
 
-impl tower_service::Service<crate::h1::NativeRequest> for Connection {
+impl tower_service::Service<Request> for Connection {
     type Response = http::Response<crate::watch::Answered>;
     type Error = std::convert::Infallible;
     type Future = OwnAnswer;
@@ -2945,7 +2957,13 @@ impl tower_service::Service<crate::h1::NativeRequest> for Connection {
         tower_service::Service::<Request>::poll_ready(&mut self.router, cx)
     }
 
-    fn call(&mut self, crate::h1::NativeRequest(mut req, coding_offer): crate::h1::NativeRequest) -> Self::Future {
+    fn call(&mut self, req: Request) -> Self::Future {
+        self.answer(req, false)
+    }
+}
+
+impl Connection {
+    fn answer(&mut self, mut req: Request, coding_offer: bool) -> OwnAnswer {
         // Only the wire reader knows when HTTP/1.1 arrived without a `Host` line.
         crate::security::mark_unnamed(&mut req);
         let watch = self.watch.as_ref().map(|watch| (watch.clone(), watch.busy()));
