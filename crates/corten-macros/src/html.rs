@@ -218,8 +218,8 @@ fn scope_var() -> TokenStream {
 fn uses_scope(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
         Node::Element { attrs, children, .. } => {
-            attrs.iter().any(|attr| matches!(attr, Attr::On(_, _, value) if passes_keyword(value.clone(), "scope"))) ||
-                uses_scope(children)
+            attrs.iter().any(|attr| matches!(attr, Attr::On(_, _, value) if passes_keyword(value.clone(), "scope")))
+                || uses_scope(children)
         }
         Node::Component { props, children, .. } => {
             props.iter().any(|p| p.takes_scope) || children.as_deref().is_some_and(uses_scope)
@@ -239,21 +239,20 @@ fn scope_capture(nodes: &[Node]) -> TokenStream {
 
 fn render_closure(nodes: &[Node], inside: bool, part: Option<&str>, body: TokenStream) -> TokenStream {
     let capture = scope_capture(nodes);
-    let params = format!(
-        "__OUT: &mut ::std::string::String{}",
-        part.map_or_else(String::new, |ty| format!(", __PART: {ty}"))
-    );
+    let params = format!("__OUT: &mut ::std::string::String{}", part.map_or_else(String::new, |ty| format!(", __PART: {ty}")));
     let traits = match part {
         None => ", ProofPatch as _, ProofOther as _, ProofId as _, ProofNotId as _",
         Some("::corten::view::Part") => "",
         Some(_) => ", ViaDocument as _, ViaPatch as _, ViaView as _",
     };
     let body = q(
-        &format!("{{
+        &format!(
+            "{{
             #[allow(unused_imports)]
             use ::corten::view::__private::{{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _{traits}}};
             __A0
-        }}"),
+        }}"
+        ),
         &[body],
     );
     if inside && !capture.is_empty() {
@@ -261,11 +260,13 @@ fn render_closure(nodes: &[Node], inside: bool, part: Option<&str>, body: TokenS
         // snapshot into the borrowing closure keeps it from borrowing a temporary local.
         let args = if part.is_some() { "__OUT, __PART" } else { "__OUT" };
         q(
-            &format!("{{
+            &format!(
+                "{{
                 let __corten_draw = |{params}, __A1: ::core::option::Option<&'static str>| __A0;
                 __A2
                 move |{params}| __corten_draw({args}, __A1)
-            }}"),
+            }}"
+            ),
             &[body, scope_var(), capture],
         )
     } else if inside {
@@ -1720,7 +1721,7 @@ impl Cursor {
                     let takes_scope = passes_keyword(expr.clone(), "scope");
                     let expr =
                         keywords(expr, &q("::corten::script::ev::Event", &[]), &q("::corten::script::el::HTMLElement", &[]));
-                    props.push(Prop { field: field.into(), value: q("&(__A0)", &[expr]), takes_scope });
+                    props.push(Prop { field: TokenTree::Ident(field).into(), value: q("&(__A0)", &[expr]), takes_scope });
                 }
                 Some(TokenTree::Ident(_)) if component => {
                     let Some(TokenTree::Ident(prop)) = self.next() else { unreachable!() };
@@ -1735,7 +1736,7 @@ impl Cursor {
                     } else {
                         q("true", &[])
                     };
-                    props.push(Prop { field: field.into(), value, takes_scope: false });
+                    props.push(Prop { field: TokenTree::Ident(field).into(), value, takes_scope: false });
                 }
                 Some(TokenTree::Ident(_)) => {
                     let name = self.attr_name()?;
@@ -2701,13 +2702,7 @@ impl Gen {
     }
 
     /// `Path { prop: value, .., children }`: a component built from its tag.
-    fn component(
-        &self,
-        path: &TokenStream,
-        props: &[Prop],
-        children: &Option<Vec<Node>>,
-        moving: bool,
-    ) -> TokenStream {
+    fn component(&self, path: &TokenStream, props: &[Prop], children: &Option<Vec<Node>>, moving: bool) -> TokenStream {
         let mut fields = TokenStream::new();
         for Prop { field, value, .. } in props {
             // Only a view's own closure has something to borrow from: the props of the one
