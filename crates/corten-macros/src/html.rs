@@ -3408,7 +3408,9 @@ fn preceding_cfg(mut before: &[TokenTree]) -> Vec<TokenStream> {
 fn arm_cfg(head: &TokenStream) -> Vec<TokenStream> {
     let tokens: Vec<_> = head.clone().into_iter().collect();
     let attrs = tokens
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .take_while(|pair| {
             is_punct(pair.first(), '#') && matches!(&pair[1], TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket)
         })
