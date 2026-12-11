@@ -1342,7 +1342,8 @@ take turns accepting instead. If workers run out of descriptors while accepting,
 one error a second per listening address. A connection's handshake, requests and the tasks its
 handlers spawn stay on its worker. For each server, a worker yields after at most eight
 consecutive accepts without waiting, giving connections already on the worker a chance to run.
-A handshake waiting for the client does not pause accepts. The OS schedules the threads; the option
+Waiting for the listener or for a connection permit starts a fresh batch. A handshake waiting
+for the client does not pause accepts. The OS schedules the threads; the option
 does not pin them to CPUs. Off Linux the setting does nothing. Without it, `serve` uses the
 runtime you called it on.
 
