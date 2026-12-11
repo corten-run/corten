@@ -9,7 +9,26 @@
     "exitCode": 1
   },
   "data": {
-    "status": "unreported",
+    "status": "scoped",
+    "verdict": {
+      "excluded": [
+        {
+          "app": "fastapi",
+          "outcome": "incomplete"
+        }
+      ],
+      "eligible": [
+        "corten",
+        "aspnet",
+        "express",
+        "spring",
+        "axum-maud",
+        "drogon",
+        "gin",
+        "aspnet-aot",
+        "ntex"
+      ]
+    },
     "tables": [
       {
         "scope": "",
@@ -1748,6 +1767,7 @@
           ]
         ]
       }
-    ]
+    ],
+    "reader": "68decebf5d2948c010cb3e47b130c805fc5ef7ee"
   }
 }

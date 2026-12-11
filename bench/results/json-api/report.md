@@ -8,9 +8,13 @@ Started (UTC): 2026-12-11T13:28:21Z
 
 Runner exit: 1
 
-Read the per-adapter gates and load outcomes below; this is not an overall pass verdict.
+The native report is not a complete baseline: shared checks passed, but some adapters are excluded.
 
-Native tables separate functional checks, source audit and verified timing. Missing or unverified results are not zeroes or baseline comparisons.
+Excluded: fastapi (incomplete). Comparison eligible: corten, aspnet, express, spring, axum-maud, drogon, gin, aspnet-aot, ntex.
+
+Read with the native reporter at `68decebf5d2948c010cb3e47b130c805fc5ef7ee`.
+
+Native tables separate functional checks and verified timing. Missing or unverified results are not zeroes or baseline comparisons.
 
 | App | Payload / source | Functional | Verified passes | req/s | req/CPU-s | Peak MiB | p95 ms | App CPU % | Upstream CPU % |
 |---|---|---|---|---|---|---|---|---|---|

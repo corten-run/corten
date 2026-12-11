@@ -197,7 +197,7 @@ its parameters and JSDoc from the call. The script stays plain JavaScript.
 ## Performance
 
 These [workload results](bench/results/README.md) measure `ac299f4fc886d8e12647da8fa54fef367fa46f9d`
-on c-8 hosts (c-32 for Catalog), except Marketplace, which measures `63aa9895c82bba0852ed1ec4913c195c30017e0b` on c-8.
+on c-8 hosts (c-32 for Catalog Page and JSON API), except Marketplace, which measures `63aa9895c82bba0852ed1ec4913c195c30017e0b` on c-8.
 
 At 64 users in [Catalog Page](bench/results/catalog-page/report.md), Corten led at 51,586 successful requests/s from memory and
 15,156 over HTTP, versus 42,663 and 13,677 for axum + Maud. FastAPI's in-memory failures at 256 users leave the baseline incomplete.
@@ -209,7 +209,7 @@ On HTTP-backed JSON, Corten recorded 0.00% failed but trailed Topcoat (2626.24 v
 
 In [JSON API](bench/results/json-api/report.md) on c-32 at 64 users, Corten led both in-memory cases: 51,459 req/s for catalog-v1 versus ntex's 48,832,
 and 41,091 for marketplace-v2 versus ntex's 33,430. With an HTTP upstream it trailed: catalog-v1 at 3,997 versus ASP.NET's 7,854,
-and marketplace-v2 at 3,557 versus ASP.NET's 5,062 (see #3130 above). FastAPI is excluded for client timeouts; the other nine apps are comparable.
+and marketplace-v2 at 3,557 versus ASP.NET's 5,062 ([#3130 Corten's JSON over an HTTP upstream costs twice the CPU of its pages and trails Topcoat, Leptos and ASP.NET by up to 45%](https://github.com/corten-run/corten/issues/3130)). FastAPI is excluded for client timeouts; the other nine apps are comparable.
 
 In [Hardening](bench/results/hardening/report.md), Corten qualified with 12/12 cells observed. The matrix observed 108/108 cells, with production gaps for Spring.
 In [Mixed Production](bench/results/mixed-production/report.md), Corten passed 50/53 functional checks versus 53/53 for ASP.NET and Express.

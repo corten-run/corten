@@ -10,6 +10,8 @@ Runner exit: 1
 
 The native report records failures. This is not a complete baseline.
 
+Read with the native reporter at `ac299f4fc886d8e12647da8fa54fef367fa46f9d`.
+
 Headline rates are median successful requests per second at 64 users [min, max], with measured/requested passes. The timed-outcome table keeps losses at other loads visible.
 
 | CPU role | Quota, cores | Logical CPU pinning |

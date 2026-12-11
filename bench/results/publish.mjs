@@ -65,7 +65,10 @@ function browser(summary) {
     return { app, captured, unsupported, failed, other: cells.length - captured - unsupported - failed,
       total: cells.length, passed: cells.length > 0 && cells.every((c) => c.outcome === "captured" && c.qualificationPassed),
       findings: cells.filter((c) => c.outcome !== "captured" || !c.qualificationPassed)
-        .map(({ case: key, outcome, reason }) => ({ key, outcome, finding: browserReasons[reason] ?? null })) };
+        .map(({ case: key, outcome, reason }) => {
+          requireThat(/^(?:fixture|api)-[a-z]{2}-[A-Z]{2}-(?:desktop|mobile)-(?:js|no-js)$/.test(key), "unrecognized Browser case name");
+          return { key, outcome, finding: browserReasons[reason] ?? null };
+        }) };
   });
   return { complete: summary.complete, qualificationPassed: summary.qualificationPassed,
     browserVersion: /^\d+(\.\d+)+$/.test(summary.browser.version) ? summary.browser.version : null, rows };
@@ -170,7 +173,11 @@ function showLive({ readyForLoad, rows }, group) {
 
 function hardening(s) {
   return { groupReady: s.groupReady, rows: s.nativeGroup.map(({ app, cells, observed, productionQualification, missingProductionFeatures }) =>
-    ({ app, cells, observed, productionQualification, missingProductionFeatures })) };
+    {
+      requireThat(Array.isArray(missingProductionFeatures) && missingProductionFeatures.every((f) => /^[a-z][A-Za-z0-9]{0,31}$/.test(f)),
+        "unrecognized Hardening feature name");
+      return { app, cells, observed, productionQualification, missingProductionFeatures };
+    }) };
 }
 
 const mixedFindings = {
@@ -294,12 +301,13 @@ const nativeVerdicts = {
   complete: "The native report marks this run complete.",
   failed: "The native report records failures. This is not a complete baseline.",
   incomplete: "The native report does not establish a complete baseline.",
+  scoped: "The native report is not a complete baseline: shared checks passed, but some adapters are excluded.",
   unreported: "Read the per-adapter gates and load outcomes below; this is not an overall pass verdict.",
 };
 
 function nativeTables(markdown) {
   const tables = [];
-  let scope = [], current = null, status = "unreported";
+  let scope = [], current = null, status = "unreported", verdict;
   for (const raw of markdown.split(/\r?\n/)) {
     const line = raw.trim();
     if (line.startsWith("|") && line.endsWith("|")) {
@@ -328,16 +336,27 @@ function nativeTables(markdown) {
       scope = scope.slice(0, level);
       if (scopeName.test(heading[2])) scope[level] = heading[2];
     }
-    if (/^\*\*COMPLETE\*\*/.test(line)) status = "complete";
+    const scoped = /^\*\*NOT A BASELINE: (.+); comparison eligible: (.+)\*\*$/.exec(line);
+    if (scoped) {
+      status = "scoped";
+      const excluded = scoped[1].split(", ").map((item) => /^([a-z][a-z0-9-]*) excluded \((failed|incomplete)\)$/.exec(item));
+      requireThat(excluded.every(Boolean), "unrecognized native exclusion");
+      verdict = { excluded: excluded.map(([, app, outcome]) => ({ app, outcome })),
+        eligible: scoped[2] === "none" ? [] : scoped[2].split(", ") };
+    } else if (/^\*\*COMPLETE\*\*/.test(line)) status = "complete";
     else if (/^\*\*(?:COMPLETE ATTEMPT|FAILED)/.test(line)) status = "failed";
     else if (/^\*\*(?:INCOMPLETE|PRELIMINARY|COMPLETE MIXED)/.test(line)) status = "incomplete";
   }
   requireThat(tables.length, "native report has no recognized comparison tables");
-  return { status, tables };
+  return { status, ...(verdict ? { verdict } : {}), tables };
 }
 
-function showNative({ status, tables }, group) {
+function showNative({ status, verdict, reader, tables }, group) {
   requireThat(Object.hasOwn(nativeVerdicts, status) && Array.isArray(tables) && tables.length, "invalid saved native tables");
+  requireThat(reader === undefined || /^[a-f0-9]{40}$/.test(reader), "invalid saved reporter commit");
+  requireThat((status === "scoped") === (verdict !== undefined) && (verdict === undefined
+    || Array.isArray(verdict.excluded) && verdict.excluded.every(({ app, outcome }) => adapterIds.has(app) && ["failed", "incomplete"].includes(outcome))
+    && Array.isArray(verdict.eligible) && verdict.eligible.every((app) => adapterIds.has(app))), "invalid saved native verdict");
   const validCell = (value) => typeof value === "string" && (isNativeCell(value)
     || (value.startsWith("Fail: ") && adapterIds.has(value.slice(6))));
   for (const { scope, columns, rows } of tables) {
@@ -390,10 +409,13 @@ function showNative({ status, tables }, group) {
   const methods = {
     "catalog-page": "Headline rates are median successful requests per second at 64 users [min, max], with measured/requested passes. The timed-outcome table keeps losses at other loads visible.",
     "localized-marketplace": "Rates are native medians [min–max]. Requests/s counts all requests, including failed requests; read it alongside Failed %. Stopped and failed profiles keep their observed outcomes. Admission describes feature parity, not timed success.",
-    "json-api": "Native tables separate functional checks, source audit and verified timing. Missing or unverified results are not zeroes or baseline comparisons.",
+    "json-api": "Native tables separate functional checks and verified timing. Missing or unverified results are not zeroes or baseline comparisons.",
   };
-  return [nativeVerdicts[status], methods[group], ...tables.map(({ scope, columns, rows }) =>
-    (scope ? "### " + scope + "\n\n" : "") + table(columns, rows))].join("\n\n");
+  const scopedLine = verdict && "Excluded: " + verdict.excluded.map(({ app, outcome }) => app + " (" + outcome + ")").join(", ")
+    + ". Comparison eligible: " + (verdict.eligible.join(", ") || "none") + ".";
+  const readerLine = reader && "Read with the native reporter at " + code(reader) + ".";
+  return [nativeVerdicts[status], scopedLine, readerLine, methods[group], ...tables.map(({ scope, columns, rows }) =>
+    (scope ? "### " + scope + "\n\n" : "") + table(columns, rows))].filter(Boolean).join("\n\n");
 }
 
 async function reportSource(group, path, meta, fromRemote, reporterRoot) {
@@ -409,11 +431,13 @@ async function reportSource(group, path, meta, fromRemote, reporterRoot) {
   requireThat(measured === meta.commit, "summary and runner commits differ");
   if (summarize[group]) return summarize[group](saved);
   const script = realpathSync(join(reporterRoot, "bench", native[group], "report.mjs"));
+  const reader = execFileSync("git", ["-C", reporterRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  requireThat(/^[a-f0-9]{40}$/.test(reader), "reporter checkout has no commit");
   if (group === "localized-marketplace") {
     requireThat(!saved.split && !saved.options.part, "expected one Marketplace host");
     const { report } = await import(pathToFileURL(script).href);
     for (const [app, row] of Object.entries(saved.apps)) row.label = publicWords.has(app) ? app : "not published";
-    return nativeTables(report(saved));
+    return { ...nativeTables(report(saved)), reader };
   }
   // Read the actual run through its native reporter, not a neighboring saved report.md.
   let markdown;
@@ -423,7 +447,7 @@ async function reportSource(group, path, meta, fromRemote, reporterRoot) {
   } catch {
     throw new Error("native reporter refused the run; use a compatible reporter checkout");
   }
-  return nativeTables(markdown);
+  return { ...nativeTables(markdown), reader };
 }
 
 async function publish(group, input, reporterRoot) {

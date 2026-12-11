@@ -10,6 +10,8 @@ Runner exit: 0
 
 Read the per-adapter gates and load outcomes below; this is not an overall pass verdict.
 
+Read with the native reporter at `63aa9895c82bba0852ed1ec4913c195c30017e0b`.
+
 Rates are native medians [min–max]. Requests/s counts all requests, including failed requests; read it alongside Failed %. Stopped and failed profiles keep their observed outcomes. Admission describes feature parity, not timed success.
 
 ### Feature Qualification
