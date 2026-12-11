@@ -1,4 +1,5 @@
 #!/bin/sh
+# run.sh --host-id: print the host record for a declaration without running a probe.
 # run.sh <work dir>: turns the part in <work dir>/plan/ (plan.mjs) on the binaries build.sh made,
 # with nothing else run or logged into on the host meanwhile. Start it detached, so a dropped
 # session does not stop it:
@@ -18,8 +19,9 @@
 #                same pad (q_i for head in balanced-phase mode)
 # In order:
 #   host         the plan's CPU model, when it names one, the CPU model of the A/A the K was
-#                checked from, when it was, and the plan's CPUs; then the plan's counters counted
-#                for a process attached to as a turn's server is, each above zero and at 100%
+#                checked from, when it was, and the plan's CPUs; record the machine and boot;
+#                then the plan's counters counted for a process attached to as a turn's server is,
+#                each above zero and at 100%
 #   record       what build.sh checked is copied into the results before any turn: the binaries'
 #                SHA-256s, each placement's layout check, each side's unpadded map and its record
 #                of sections aligned beyond 16 bytes, the second pads' lines when there are any,
@@ -43,6 +45,25 @@
 # placement is rerun, replaced or dropped for its result"). run.sh cannot see another work
 # directory or host, so that a plan's part has not been run elsewhere is the author's to keep.
 set -u
+cpu_model() { awk -F': *' '/^model name/ { print $2; exit }' /proc/cpuinfo; }
+record_host_id() {
+    machine=$(cat /etc/machine-id) && boot=$(cat /proc/sys/kernel/random/boot_id) || return 1
+    [ "${#machine}" -eq 32 ] && [ "$machine" != 00000000000000000000000000000000 ] && [ "${#boot}" -eq 36 ] || return 1
+    printf '%s\n' "$machine" | LC_ALL=C grep -Eq '^[0-9a-f]{32}$' || return 1
+    printf '%s\n' "$boot" | LC_ALL=C grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' || return 1
+    # Keep a placement-kit fingerprint rather than publishing the system's machine ID.
+    machine=$(printf 'corten-placement/v1\n%s\n' "$machine" | sha256sum) || return 1
+    printf '%s\n' "model $1" \
+        "microcode $(awk -F': *' '/^microcode/ { print $2; exit }' /proc/cpuinfo)" \
+        "kernel $(uname -r)" \
+        "os $([ -f /etc/os-release ] && . /etc/os-release && echo "$PRETTY_NAME")" \
+        "machine-id ${machine%% *}" "boot-id $boot"
+}
+if [ "$#" -eq 1 ] && [ "$1" = --host-id ]; then
+    record_host_id "$(cpu_model)" || { echo "run.sh: cannot record a valid machine and boot ID" >&2; exit 1; }
+    exit 0
+fi
+
 RES=
 finish() { # <exit code> <outcome: what>
     trap - EXIT INT TERM
@@ -54,7 +75,7 @@ trap 'st=$?; finish $st "unexpected-exit: run.sh stopped with status $st before 
 trap 'finish 130 "killed: run.sh got INT"' INT
 trap 'finish 143 "killed: run.sh got TERM"' TERM
 [ $# -eq 1 ] && [ -f "$1/plan/resolved.sh" ] || finish 2 "refused: usage: run.sh <work dir>   (after plan.mjs and build.sh)"
-unset PADS_HEAD PHASE_MODEL PHASE_SHA
+unset PADS_HEAD PHASE_MODEL PHASE_SHA SPLIT_HOSTS
 . "$1/plan/resolved.sh"
 K_LABEL="$K placements"
 [ -z "${PADS_HEAD:-}" ] || K_LABEL="$K balanced-phase blocks ($((4 * K)) placements per comparison)"
@@ -64,14 +85,19 @@ B=$WORK/bin; PL=$WORK/plan
 [ "$(sha256sum "$PL/plan.json" | cut -d' ' -f1)" = "$PLAN_SHA" ] || finish 1 "refused: plan/plan.json is not the plan plan.mjs resolved"
 [ "$(sha256sum "$PL/inputs.sha256" | cut -d' ' -f1)" = "$INPUTS_SHA" ] || finish 1 "refused: plan/inputs.sha256 is not the list plan.mjs wrote"
 command -v timeout >/dev/null || finish 1 "refused: no timeout command (coreutils) to bound a placement"
-model=$(awk -F': *' '/^model name/ { print $2; exit }' /proc/cpuinfo)
-[ -z "$CPU_MODEL" ] || case "$model" in *"$CPU_MODEL"*) ;; *) finish 1 "refused: this host's CPU is '$model', not the plan's '$CPU_MODEL'" ;; esac
+model=$(cpu_model)
+if [ "${SPLIT_HOSTS:-0}" = 1 ]; then
+    [ -n "$CPU_MODEL" ] && [ "$model" = "$CPU_MODEL" ] || finish 1 "refused: this host's CPU is '$model', not the split plan's exact CPU model '$CPU_MODEL'"
+else
+    [ -z "$CPU_MODEL" ] || case "$model" in *"$CPU_MODEL"*) ;; *) finish 1 "refused: this host's CPU is '$model', not the plan's '$CPU_MODEL'" ;; esac
+fi
 [ -z "$SIZED_MODEL" ] || [ "$model" = "$SIZED_MODEL" ] || finish 1 "refused: this host's CPU is '$model', and K was checked from an A/A read on '$SIZED_MODEL': an A/A sizes a run on its own setup"
 if [ "$DRY" = 0 ] && [ -n "${PADS_HEAD:-}" ]; then
     [ -n "${PHASE_SHA:-}" ] && [ "$(sha256sum "$PL/resolved.json" | cut -d' ' -f1)" = "$PHASE_SHA" ] || finish 1 "refused: no unchanged balanced-phase admission from plan.mjs"
     [ "$model" = "${PHASE_MODEL:-}" ] || finish 1 "refused: this host's CPU is '$model', not the qualifying ordinary pilot's '${PHASE_MODEL:-}'"
 fi
 for c in $CPU_SERVER $(echo "$CPU_LOAD" | tr ',' ' ') $CPU_DRIVER; do taskset -c "$c" true 2>/dev/null || finish 1 "refused: no CPU $c to pin to"; done
+host_id=$(record_host_id "$model") || finish 1 "refused: cannot record a valid machine and boot ID"
 RES=$WORK/results
 mkdir -p "$RES"
 [ ! -f "$HOME/.cargo/env" ] || . "$HOME/.cargo/env"
@@ -80,6 +106,8 @@ RUN_ID=sealed-v1-$(cat /proc/sys/kernel/random/uuid) || finish 1 "refused: canno
 [ "$DRY" = 0 ] || echo "DRY RUN: K=$K, R=$R, $TURN s turns; a test of the scripts, read for nothing" >"$RES/DRYRUN"
 cp -R "$PL" "$RES/plan"
 say() { echo "$*" | tee -a "$RES/progress.log"; }
+
+printf '%s\n' "$host_id" >"$RES/host-id.txt" || finish 1 "refused: cannot save results/host-id.txt"
 
 # The counters, counted for a process that is attached to as a turn's server is, all at 100%.
 pf=$RES/preflight; mkdir -p "$pf"
@@ -126,10 +154,6 @@ cargo_configs() { # the files cargo reads from the directories above the probe's
   echo "every turn on a fresh start; server CPU $CPU_SERVER, wrk CPUs $CPU_LOAD, driver and perf CPU $CPU_DRIVER; a placement's time limit $PLACEMENT_SECONDS s"
   echo "run $RUN_ID"
   [ "$DRY" = 0 ] || echo "DRY RUN: read for nothing"; } >"$RES/host.txt" 2>&1
-{ echo "model $model"
-  echo "microcode $(awk -F': *' '/^microcode/ { print $2; exit }' /proc/cpuinfo)"
-  echo "kernel $(uname -r)"
-  echo "os $([ -f /etc/os-release ] && . /etc/os-release && echo "$PRETTY_NAME")"; } >"$RES/host-id.txt"
 ( cd "$KIT" && find . -type f | LC_ALL=C sort | xargs sha256sum && sha256sum ../request-cost/requests.mjs ) >"$RES/kit-sha256.txt"
 cp "$PL/schedule.txt" "$RES/schedule.txt"
 export KIT START REQ_PATH STATUS EVENTS CPU_SERVER CPU_LOAD WRK_T WRK_C TURN EXPECT PORT_A PORT_B

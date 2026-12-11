@@ -2036,7 +2036,9 @@ exactly, are the whole list (a `Public` answer cannot set one either); any other
 ones a middleware wrote. An answer that draws a submit key loses a tag (`ETag`) too, not only
 the one Corten would make: one the app (`Public::header`), a middleware or a relayed upstream
 gave it names a body whose key the browser may already have sent, and a `304` to it would keep
-that body.
+that body. It loses its date (`Last-Modified`) for the same reason: Corten answers no
+`If-Modified-Since` itself, but a `304` the app or a middleware gives to one would keep the body
+too.
 
 Keeping a personal answer out of a shared cache by any other means is the deployment's: a name
 its CDN is configured to read (RFC 9213 allows any), a layer around the app (`App::layer`, which
@@ -2069,7 +2071,19 @@ a task it spawned, a blocking task or a thread of its own is not seen, nor is on
 body is sent after the handler returned (`Media::stream`, a relay's body, a live stream's
 fragments), nor one already in bytes the app relays or in a feed's rows. A render that marks the
 answer itself (a page's, a patch's, one made with `req.rendered`) does not rely on the watch and is
-seen on whatever thread it runs. So a `Public` handler
+seen on whatever thread it runs. On a staged route, whatever the answer's type, a key drawn while
+the route's extractors and handler run is also seen however it was drawn (a bare `to_html()` in
+text or `Json<T>` included), and so are a caller read and a locale negotiated from
+`Accept-Language`, even through a `Req` whose signal an extractor of the app's own replaced or
+took away, or one a handler made itself from the whole request: Corten notes each on the thread
+the route's work runs on and gives it to the request's own signal. A fragment rendered elsewhere
+(`Rendered`) that holds a key is seen where it is placed, and a caller, `ClientIp`, `ClientZone`
+or `ConnectionInfo` read after an extractor took the signal away still makes the answer private.
+A `Req` the handler takes, or makes itself while it runs, can be moved to a task it spawns and
+awaits, a blocking task or a thread of its own: what it marks there is seen too, whatever its
+signal. Not seen: a bare `to_html()` in such a task, a `Req` made inside one from a request or
+parts the handler moved there with another signal, and a caller read there from those parts;
+make the `Req` and read the caller in the handler and move those instead. So a `Public` handler
 draws its forms itself, an answer whose body may draw a key later is not `Public`, says
 `Cache-Control: private` itself and carries none of those headers ([live data](live-data.md)),
 and a per-visitor key never goes in a feed's rows, snapshot or replay.
@@ -2248,7 +2262,8 @@ only inputs that cannot tell who is asking. A page is kept when each of them is 
 own for a page (`Params`, `Form`, `State`, `Req`, `Signal`, `Method`, `Uri`), as Corten fills
 it, since all those read of a page's request is in the key below. An `Option` of one is not,
 nor a `Form` before the handler's last argument: Corten fills neither, so it would be the app's
-own. (`State` is not yet held to this: [#2031 An app can fill `State<T>` with an extractor of its own and read a header under a kept page](https://github.com/corten-run/corten/issues/2031).) An extractor of the app's own that is `Anonymous`
+own. For `State<T>`, the handler is eligible only when Corten fills it from the router's state
+through `FromRef`, not when an extractor of the app's own fills it. An extractor of the app's own that is `Anonymous`
 may read another header (a device, a country) and still not tell who asks, so a page whose
 handler takes one is made for every request, and an extractor has no way to say otherwise. A
 value the URL alone gives (a page number, a filter) is read with `Params` instead, as a query
@@ -4108,9 +4123,9 @@ goes out bare unless the page is personal.
 
 If Corten observes the error page draw a new submit key in one of its polls, the response follows
 the same [cache policy as other answers that draw a key](#caching): `private, no-cache` (or
-`private, no-store`), with no CDN caching headers or `ETag`. This applies even if the error page
+`private, no-store`), with no CDN caching headers, `ETag` or `Last-Modified`. This applies even if the error page
 discards the key or refuses and Corten sends plain text instead. When a refused write's
-error page draws a key on another thread with `req.rendered`, it also loses its `ETag`,
+error page draws a key on another thread with `req.rendered`, it also loses its `ETag` and `Last-Modified`,
 even if the page discards the rendered text.
 
 Subject to those cache rules, the page for a handler's own failure (its 404, its `Error`) keeps

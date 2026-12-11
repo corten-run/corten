@@ -608,15 +608,19 @@ pub(crate) fn drop_cdn_caching(headers: &mut HeaderMap) {
 }
 
 /// Removes from an answer that drew a form's new submit key what would let it be given again: the
-/// caching headers a CDN reads first ([`drop_cdn_caching`]) and a tag, whoever set it (the app, a
-/// middleware, an upstream it relays). Corten makes no tag for one ([`tag`]); one it was given
-/// names a body whose key a browser may already have sent, and a `304` to it would keep that body.
-/// One pass over the names finds both, as [`drop_cdn_caching`]'s does: the usual answer has none.
+/// caching headers a CDN reads first ([`drop_cdn_caching`]) and its validators, a tag or a date,
+/// whoever set them (the app, a middleware, an upstream it relays). Corten makes no tag for one
+/// ([`tag`]) and answers no `If-Modified-Since` itself; a validator it was given names a body whose
+/// key a browser may already have sent, and a `304` to the browser's `If-None-Match` or
+/// `If-Modified-Since` (one the app answers itself) would keep that body. One pass over the names
+/// finds them all, as [`drop_cdn_caching`]'s does: the usual answer has none.
 pub(crate) fn drop_keyed_reuse(headers: &mut HeaderMap) {
-    let (mut cdn, mut tag) = (false, false);
+    let (mut cdn, mut tag, mut dated) = (false, false, false);
     for name in headers.keys() {
         if *name == header::ETAG {
             tag = true;
+        } else if *name == header::LAST_MODIFIED {
+            dated = true;
         } else if CDN_CACHING.contains(&name.as_str()) {
             cdn = true;
         }
@@ -628,6 +632,9 @@ pub(crate) fn drop_keyed_reuse(headers: &mut HeaderMap) {
     }
     if tag {
         headers.remove(header::ETAG);
+    }
+    if dated {
+        headers.remove(header::LAST_MODIFIED);
     }
 }
 

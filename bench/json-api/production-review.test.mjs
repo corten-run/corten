@@ -85,31 +85,28 @@ test("review F1: a coherent timed target failure leaves only independently compl
   assert.equal(report.apps[failure.app][failure.key].timedOutcome, "failed");
   assert.match(report.status, new RegExp(`^COMPLETE ATTEMPT: timed target failure \\(${failure.app}\\); not a baseline; comparison eligible only for independently complete apps \\(${peers.join(", ")}\\)$`));
   assert.match(renderJson(report), new RegExp(`Comparison-eligible apps: ${peers.join(", ")}\\.`));
-  // Any failed source/native audit gate, even on a peer, qualifies no peer.
+  // A missing observed functional artifact for any peer makes the attempt incomplete.
   const checked = f.summary.apps[peers[0]].checks[group.cases[0].key];
-  checked.nativeSourceVerified = false;
-  const audit = inspectJson(f.summary, { load: f.load });
-  assert.equal(audit.attemptComplete, false); assert.deepEqual(audit.comparisonEligibleApps, []);
-  assert.ok(Object.values(audit.apps).every((rows) => Object.values(rows).every((r) => r.comparisonEligible === null && r.rps.unverifiedPartial)));
-  assert.equal(audit.status, "INCOMPLETE: not a baseline");
-  assert.ok(audit.outcomes.every((o) => o.outcome === "incomplete"));
-  assert.equal(audit.apps[failure.app][failure.key].timedOutcome, "incomplete");
-  assert.deepEqual(audit.apps[failure.app][failure.key].projection.byPhase.fixed.failedPasses, [1]);
+  delete checked.raw;
+  const missing = inspectJson(f.summary, { load: f.load });
+  assert.equal(missing.attemptComplete, false); assert.deepEqual(missing.comparisonEligibleApps, []);
+  assert.ok(Object.values(missing.apps).every((rows) => Object.values(rows).every((r) => r.comparisonEligible === null && r.rps.unverifiedPartial)));
+  assert.equal(missing.status, "INCOMPLETE: not a baseline");
+  assert.ok(missing.outcomes.every((o) => o.outcome === "incomplete"));
+  assert.equal(missing.apps[failure.app][failure.key].timedOutcome, "incomplete");
+  assert.deepEqual(missing.apps[failure.app][failure.key].projection.byPhase.fixed.failedPasses, [1]);
 });
 
 test("check-only replays all qualification attempts and no executed timing", async (t) => {
   const f = await productionFixture(scratch(t, "json-v2-prep-"), { cells: [] }), s = f.summary;
-  Object.assign(s.options, { checkOnly: true, build: true }); s.checksPassed = false;
-  for (const [app, entry] of Object.entries(s.apps)) for (const [key, checked] of Object.entries(entry.checks)) {
-    delete checked.native; checked.nativeSourceVerified = checked.nativeSerializationVerified = false;
-    s.failures.push({ app, key, stage: "JSON qualification", error: "exactly one independently audited native receipt required" });
+  Object.assign(s.options, { checkOnly: true, build: true }); s.checksPassed = true;
+  for (const entry of Object.values(s.apps)) for (const key of Object.keys(entry.checks))
     entry.projections[key] = timedCaseProjection([], 1);
-  }
   const inspect = () => inspectJson(s, { load: f.load }), prep = inspect();
   assert.equal(prep.functionalAttemptComplete, true); assert.equal(prep.baseline, false); assert.equal(prep.attemptComplete, false);
   assert.ok(Object.values(prep.apps).every((rows) => Object.values(rows).every((r) => r.functional && r.functionalComplete
-    && !r.nativeQualified && !r.passes && r.timedOutcome === "not-run-check-only")));
-  assert.ok(prep.warnings.every((w) => / native audit:|^suite outcome:/.test(w)), prep.warnings.join("\n"));
+    && !r.passes && r.timedOutcome === "not-run-check-only")));
+  assert.ok(prep.warnings.every((w) => /^suite outcome:/.test(w)), prep.warnings.join("\n"));
   const app = s.apps.corten, key = s.group.cases[0].key;
   app.runs[key].push({ pass: 1 }); app.checks[key].functional.jsonRecords = 0;
   const bad = inspect(); assert.equal(bad.functionalAttemptComplete, false);
@@ -117,15 +114,15 @@ test("check-only replays all qualification attempts and no executed timing", asy
   assert.equal(bad.apps.corten[key].functionalComplete, false);
 });
 
-test("load lifetime encloses measured nanoseconds, fixed events and active generator samples; upstream is continuous", async (t) => {
+test("load lifetime encloses measured nanoseconds and fixed events, and scopes generator stats; upstream is continuous", async (t) => {
   const group = descriptor(), app = group.apps[0], profile = group.cases.find((p) => p.source === "api"), key = profile.key;
   const f = await productionFixture(scratch(t, "json-v2-life-"), { cells: [`${app}/${key}`],
     failure: { app, key, pass: 1, phase: "fixed", responses: ["ok", "http429", "http503"] } });
-  const entry = f.summary.apps[app], run = entry.runs[key][0], native = f.load(entry.checks[key].native);
+  const entry = f.summary.apps[app], run = entry.runs[key][0];
   const args = [f.summary.options, f.summary.tools, runtimeContext(f.summary, profile)];
   const saved = run.phases.fixed, ref = saved.raw, raw = f.load(ref), stream = f.load.stream(raw.eventStream);
-  const replay = () => replayTimedRun(run, run.identity, args[0], f.load, args[1], args[2], native);
-  const derive = (r) => deriveProductionPhase(r, run.identity, "fixed", ...args, { stream, native });
+  const replay = () => replayTimedRun(run, run.identity, args[0], f.load, args[1], args[2]);
+  const derive = (r) => deriveProductionPhase(r, run.identity, "fixed", ...args, { stream });
   assert.equal(replay().phases.fixed.targetOutcome, "failed");
   for (const [role, field, keys] of [["load", "startedAt", ["before"]], ["load", "finishedAt", ["before"]],
     ["app", "finishedAt", ["before", "after"]], ["upstream", "finishedAt", ["before", "after"]]]) {
@@ -153,13 +150,22 @@ test("load lifetime encloses measured nanoseconds, fixed events and active gener
   life.startedAt = ns(11); life.finishedAt = ns(11 + duration); assert.throws(() => derive(r), /fixed event outside/);
   life.startedAt = ns(1); life.finishedAt = ns(1 + duration);
   assert.equal(derive(r).targetOutcome, null, "399% generator remains an apparatus limit");
-  r.samples.load[0].t = start; assert.throws(() => derive(r), /active load resource sample outside/);
+  r.samples.load[0].t = start;
+  assert.equal(derive(r).apparatus.load.samples, 1, "sample outside the exact load lifetime does not contribute");
+  assert.equal(derive(r).targetOutcome, null, "in-window busy generator still refuses the measurement");
+  r.samples.upstream = [{ ...r.samples.upstream[0], t: start }];
+  assert.throws(() => derive(r), /resource samples do not cover timed window/, "idle upstream samples do not establish coverage");
   for (const change of [(s) => { s.completed[200]--; s.completed[503] = 1; }, (s) => s.completed[200]--,
     (s) => s.aborted++, (s) => { s.status = 503; }, (s) => { delete s.completed; }]) {
     const bad = structuredClone(raw); change(bad.after.upstreamResponses); change(bad.settledResponses);
     const observation = derive(bad); assert.equal(observation.failed, 2); assert.equal(observation.targetOutcome, null);
     assert.match(observation.incompleteReasons.join(","), /upstream-not-observed/);
   }
+  const delayed = structuredClone(raw);
+  delayed.samples.upstream.push({ t: delayed.after.at, cpu: 100, mem: 8 });
+  const busy = derive(delayed);
+  assert.equal(busy.upstream.cpuMaxPct, derive(raw).upstream.cpuMaxPct, "a late row is not in the published window");
+  assert.ok(busy.incompleteReasons.includes("single-process-upstream-lacks-observed-headroom"));
   const partial = structuredClone(raw);
   partial.after.upstreamReads.synthetic--; partial.upstreamReads.after.synthetic--; partial.upstreamReads.settled.synthetic--;
   partial.after.upstreamResponses.completed[200]--; partial.settledResponses.completed[200]--;
@@ -193,9 +199,9 @@ test("review F3: an earlier faulted pass keeps its replayed normal99 phases and 
   const run = f.summary.apps[app].runs[key][0];
   assert.equal(run.complete, false); assert.match(run.failed, /^native command: docker start -a json-api-k6: timeout$/);
   assert.equal(run.phases.sat256.metrics, null);
-  const context = runtimeContext(f.summary, group.cases[1]), native = f.load(f.summary.apps[app].checks[key].native);
-  assert.throws(() => replayTimedRun(run, run.identity, f.summary.options, f.load, f.summary.tools, context, native), /incomplete/);
-  const prefix = replayTimedRun(run, run.identity, f.summary.options, f.load, f.summary.tools, context, native, { prefix: true });
+  const context = runtimeContext(f.summary, group.cases[1]);
+  assert.throws(() => replayTimedRun(run, run.identity, f.summary.options, f.load, f.summary.tools, context), /incomplete/);
+  const prefix = replayTimedRun(run, run.identity, f.summary.options, f.load, f.summary.tools, context, { prefix: true });
   assert.deepEqual(Object.keys(prefix.phases), ["fixed", "sat64"]); assert.equal(prefix.window, null);
   assert.equal(prefix.phases.fixed.loadOutcome, "failed");
 

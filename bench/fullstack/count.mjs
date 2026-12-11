@@ -240,7 +240,7 @@ async function counted(id, name, work, events) {
 // the step here with the reason (in main's whole set, a note: probeVerdict). With EVERY_EVENT=1
 // every event is required. Each set is written to count-kernel.txt before it runs, so
 // a host that stops as one runs leaves its name (#2151); a stopped host cannot refuse, and is the
-// watcher's to notice (droplet.mjs). r8's droplet locked up as counting started (#466); this probe
+// watcher's to notice (the former launcher). r8's droplet locked up as counting started (#466); this probe
 // has no `-G`, so it would not have caught that, but the round's log says how far counting got.
 const kernel = spawnSync("uname", ["-r"], { encoding: "utf8" }).stdout.trim();
 const cpu = existsSync("/proc/cpuinfo") ? /^model name\s*:\s*(.+)$/m.exec(readFileSync("/proc/cpuinfo", "utf8"))?.[1]?.trim() ?? "unknown" : "unknown";

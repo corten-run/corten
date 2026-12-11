@@ -8835,8 +8835,15 @@ rules something out.
     handler's last argument, the one place Corten reads it; and an `Option` of one, which
     Corten never fills, is not keyed
     ([#1803 A hand-written impl of a doc-hidden route trait can read a header under `Params`](https://github.com/corten-run/corten/issues/1803)).
-    `State` is not yet bound that way, since the rule does not see the router's state type
+    For `State<T>`, the type alone cannot decide: `Anonymous::KEYED` does not see the router's state.
+    So a handler is also asked which implementation fills each of its arguments
+    (`Handler::FILLED_BY_CORTEN`, from each extractor's `handler::Filled`, which an app cannot name),
+    a constant of the route the router's state type chooses when the route is built. Corten's own
+    implementation through `FromRef` can let the store keep the page; an app's own for the same
+    `State<T>` cannot, even one that returns a constant
     ([#2031 An app can fill `State<T>` with an extractor of its own and read a header under a kept page](https://github.com/corten-run/corten/issues/2031)).
+    This decides only whether the store may answer in the handler's place; what reaches a shared
+    cache is decided as for any route (below).
     A page whose handler takes another is made for every request. What those inputs read of the whole document's `GET` is the key:
     the `Host`, the path and the query, and the `Accept-Language` when the page's `Vary` names
     it (`App::messages`, or a locale negotiated from it, named in `Vary` once the handler's answer is finished and before it is kept, however late the read). The header is compared as it was
@@ -9066,7 +9073,8 @@ rules something out.
     reads', and one made with `req.rendered`, wherever that one is placed) also marks the
     request's signal (a bit beside the notice's, in
     the byte that held it); a key drawn any other way (a field's `to_html`) is seen only by a
-    watch around its handler, and one a live stream's fragment draws by neither (below). The
+    watch around its handler or, on a staged route, at the end of the stages' chain (below), and
+    one a live stream's fragment draws by neither (below). The
     stages read the signal
     before they settle the answer, so a middleware of the
     app's that makes a new response of the one it was given, with its body and headers and none
@@ -9104,7 +9112,109 @@ rules something out.
     `next`. That holds for an answer that comes back through the `next` of the request the
     stages gave: a middleware that asks another router for an answer on its own and makes a new
     response of that one without its extensions takes the mark away, and the guide says to keep
-    them. An earlier head (`cf2ea1a01`) set a flag of the thread's there instead, which each
+    them.
+
+    A route's own extractors and handler can do the same to the request they are given. An
+    extractor of the app's own receives its parts or the whole of it
+    ([Choice 21](#choice-own-extractors)) and can put another signal in its extensions or take the
+    stages' out, and a handler that takes the whole request can make a `Req` of it with another; a
+    render through such a `Req` into text or `Json<T>` then marks a signal nobody reads, and so do
+    a caller read and a locale negotiated through it
+    ([#2205 An extractor that replaces the request's submit-key signal after dispatch reads it lets a keyed text or Json answer stay shareable](https://github.com/corten-run/corten/issues/2205)).
+    No place in the request's extensions is out of an extractor's reach, so the stages' signal is
+    not only carried there: the end of the chain (`middleware::Keyed`), which holds it by
+    reference, keeps custody of each poll of the route's work (`signal::Custody`). Every mark that
+    decides how an answer is cached also notes a mark of the thread's: a form's new submit key
+    drawn (`SubmitField`'s render, with any request's signal or none, so a field's `to_html` in
+    text too, and a `Rendered` that holds one as it is placed, wherever it was rendered), a caller
+    read (`Signal::mark_personal`, `Signal::mark_caller`, and a read of `Caller`, `ClientIp`,
+    `ClientZone` or `ConnectionInfo` that finds no signal to mark at all) and a locale negotiated
+    from `Accept-Language` (`Signal::ask_language`). `Keyed` clears that mark before it
+    polls the route and gives the stages' signal what it finds after. A poll runs on one thread
+    from start to end, so it does not matter which signal a mark went to, nor which thread a
+    middleware polled `next` on: the mark is read on the thread the route's work ran on and given
+    to the signal there, unlike the earlier head below, which read a flag of the thread the stages
+    ran on. The route's extractors and its handler run inside these polls.
+
+    Work the handler moves elsewhere (a task it spawns and awaits, `spawn_blocking`, a thread of
+    its own) marks off the poll, where the thread's mark is not read. A `Req` that keeps the
+    request's signal marks it wherever it is used. One made in a poll with another signal (by an
+    extractor of the app's own that replaced or took the request's, or by a handler of the whole
+    request) is tied to the stages' signal: `Req`'s extractor compares its signal with the stages'
+    address, which `Custody` leaves on the thread for the poll (an address, never read through),
+    and one that differs is kept on the thread until the poll ends, when it is kept on the stages'
+    signal (in its `found` list, with a bit of `drawn` saying so, so the signal is no larger). The
+    app reads the tied signals' marks onto the stages' (`Signal::gather`) once the route has
+    answered, before it reads the stages' marks, so a mark the moved work made before the handler
+    returned reaches the answer, as one through the request's own signal does. What stays unseen
+    is a mark made off the poll through no such `Req`: a bare render (`to_html()`) in a moved task,
+    whose text is placed, as the handler's watch does not see it either (above); a `Req` made off
+    the poll from a request or parts the handler moved there with another signal; and a caller,
+    address, zone or connection value read off the poll from such parts. Each needs a handler that
+    moves the request itself and reads it again elsewhere; a `Req` or extractor taken by the handler
+    and moved, as the guide shows, is covered. Marks made after the answer was settled (a task not
+    awaited, a body sent later) are not seen by any watch, here or on main. The thread's mark is left set where it
+    was before or the poll made it, also when the poll unwinds, so a route polled inside another
+    (a handler that answers a request of another app in process) marks the outer one too: an answer
+    made private that could have been shared, never the other way round. Only `Keyed` reads the
+    mark, and clears it first, so one that an app's middleware, an error page or another request
+    left on the thread counts for no route. An unstaged route has no stages and keeps its watch
+    alone (above).
+
+    The first fix for that issue (`9049646e4`, not merged) instead made private, with no tag, every
+    answer of a staged route whose handler took an extractor of the app's own, drew or not, since
+    nothing could prove which request a nested extraction used. That left a handler's own `Req`
+    of the whole request uncovered, and cost every such route shared caching and `304`s, with one
+    allocation and 172 bytes more a request: a `Public` text through an app's own `State` that
+    returned a constant went 200/200/304 to 200/200/200 over a GET, a repeat and a revalidation,
+    and ran its handler three times where it ran once. The custody covers both paths and leaves
+    a route that draws nothing as it was. It does not make the kept store safe for an extractor of
+    the app's own (the #2031 case above): what one reads is not in a kept page's key, so that
+    stays decided by which implementation fills each argument (above).
+
+    Measured on 2026-12-11 under callgrind and DHAT (Valgrind 3.26.0, Rust 1.100.1, an Ubuntu
+    26.04 container), as the difference between 1,200 and 200 requests through the router in
+    process, one at a time, behind a middleware that marks every answer `public, max-age=60` with
+    a tag (a scratch loop, not committed), at main (`f0cbf9be6`), the first fix (`9049646e4`) and
+    this change (`29513b88f`), instructions a request: a handler taking a `Req` that answers text
+    15,120, 15,120 and 15,129 (+0.06%); one whose text holds a new submit key (`req.rendered`)
+    18,775, 18,775 and 18,814 (+0.21%); a handler that also takes an extractor of the app's own
+    and draws nothing 15,244, 16,550 (+8.6%, made private with no tag) and 15,254 (+0.07%, still
+    shared with its tag); and that one drawing a key 18,896, 19,133 (+1.25%) and 18,935 (+0.21%).
+    Each count is the same within 1.1 in a second round in the opposite order. Allocations a
+    request are the same at all three, but for the first fix's route that draws nothing, 19
+    blocks and 5,886 bytes where main and this change take 17 and 5,706. The 9 instructions more
+    on every staged request are the thread's mark cleared and read around each poll of the route;
+    the 39 on a keyed answer add the mark where the key is drawn and giving it to the stages'
+    signal, an answer that goes out private either way. No future is larger: the custody is a
+    local of `Keyed`'s poll. These are instruction counts, not cycles.
+
+    Tying a `Req`'s signal to the stages' and noting a read that finds no signal (above) came
+    after those counts, and were counted the same way with another scratch loop (so compare
+    within each set), on 2026-12-11 at main (`14397b31e`), the custody alone (`98713f30c`) and with
+    them (`116063087`), instructions a request: a handler taking a `Req` that answers text
+    12,703, 12,712 and 12,738 (+0.28% on main); its text holding a new submit key 16,007, 16,047
+    and 16,102 (+0.6%); a handler that also takes an extractor of the app's own and draws nothing
+    12,684, 12,693 and 12,719 (+0.28%), and drawing a key 16,091, 16,131 and 16,187 (+0.6%); and
+    one whose extractor of the app's own puts another signal in the request and draws nothing
+    13,327, 13,336 and 14,149 (+6.2%). Each is the same within 1.1 in a second round in the
+    opposite order. Allocations a request are the same at all three (16 blocks for the text),
+    but for the route whose extractor puts another signal in, which takes 23 blocks and 5,651
+    bytes where main takes 19 and 5,427: its `Req`'s signal is kept on the stages' signal (an
+    entry in its list and the list itself) for as long as that signal lives, until the response body
+    ends or longer while the app holds a clone of it. The 26 instructions more
+    on every staged request than the custody alone are the stages' address left on the thread
+    for each poll and compared by each `Req`, and the look for tied signals before the answer is
+    settled. A request a middleware rebuilt without the stages' signal, to a handler that takes
+    a `Req`, ties the signal made for it (`signal::Detached`) the same way; that case was not
+    counted.
+
+    A keyed answer also loses a date it was given (`Last-Modified`), as it loses a tag: Corten
+    answers no `If-Modified-Since` itself, but a `304` the app or a middleware gave to one would
+    keep a body whose key the browser may already have sent
+    (`tests::cache::marks_made_through_a_replaced_signal_reach_the_stages` fails on main for it).
+
+    An earlier head (`cf2ea1a01`) set a flag of the thread's there instead, which each
     poll of the stages' chain read and reset: a middleware that polled `next` on a scoped thread
     and rebuilt both sides sent a keyed `Public` answer as `public, max-age=60`
     (`tests::cache::an_answer_a_middleware_rebuilt_on_a_thread_of_its_own_keeps_its_submit_key_from_shared_caches`
@@ -9492,7 +9602,15 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    Last checked: 2026-12-11 for the route custody: the counts above, and
+    `tests::cache::marks_made_through_a_replaced_signal_reach_the_stages`, which fails at main
+    `142d89462` for every keyed path (`/rendered`, whose key marks the request's own signal, only
+    by the `Last-Modified` it keeps) and for the locale's `Vary`, keeping every quiet path shared,
+    and passes at `29513b88f`; 2026-12-11 for the tie and the reads with no signal: the second set
+    of counts above, and the same test's rows for a key in a placed fragment, a `Req` moved to a
+    spawned or blocking task, reads of a caller, `ClientIp`, `ClientZone` and `ConnectionInfo`
+    with the signal taken away, and a locale negotiated in a spawned task, which fail at
+    `98713f30c` and pass at `116063087`; 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
     `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
     before counting, then two opposite-order rounds of 1,000 requests per case and build. A
     rebuilt request to a handler with no arguments saved five allocations and about 958
@@ -9901,6 +10019,17 @@ rules something out.
     [release policy](../RELEASING.md#readiness-checkpoints) is separate; a trend row is not a
     pull-request placement verdict.
 
+    **Workloads on separate hosts.** The placements are sampled within a workload, not across a
+    pull request's list of workloads. A work directory holds one workload's part. Its K comes
+    from a pilot or an earlier eligible A/A on the same setup, and its change is read against its
+    own A/A. So [Pull requests, item 2](../CONTRIBUTING.md#workloads-on-separate-hosts) allows a
+    new plan to assign workloads to separate hosts of one CPU model before its first turn,
+    each comparison still paired within one system. A reading then says what the change does
+    to a workload on its named host. It does not attribute a difference between workloads to
+    their hosts, and the hosts together are not one representative machine. Not chosen:
+    dividing one workload's placements or pairs among hosts, which would read its change
+    across systems whose difference its A/A does not measure, or pooling bounds or spreads.
+
     **Recorded spreads.** The default band is -2.98% to +3.33% (both ends from `kept`).
     The first run's historical A/A was on main, not the change's base; its spreads remain
     recorded for these setups:
@@ -9977,7 +10106,27 @@ rules something out.
     a recorded spread still applies after a kernel or toolchain change on an otherwise
     matching setup, an assumption not verified by those runs; the default band and sizing
     models are useful across applicable runs; matched probes
-    and resolved catalog A/As stand in for what the image's change can resolve); value
+    and resolved catalog A/As stand in for what the image's change can resolve; on independently
+    qualified hosts of one setup, the host does not interact with the change enough to alter a
+    workload's verdict); measured (one run for
+    [#2002 Compare the header lines most requests carry before searching or parsing them](https://github.com/corten-run/corten/pull/2002),
+    [archived under `evidence/stage-header-checks-2002`](https://github.com/corten-run/corten/tree/evidence/stage-header-checks-2002/stage-header-checks-2002):
+    three workloads each ran on its own Xeon Platinum 8280, and all three A/As resolved at
+    K = 60. The run did not repeat any workload on a second host or compare the elapsed time
+    with a one-host run, and used no pilot-sized gates); measured (on one host for
+    [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049),
+    base `ba8aeb9643`, the [six pilot and five gate progress logs](https://github.com/corten-run/corten/tree/evidence/split-workloads-3049-timing-2/split-workloads-3049-timing)
+    give 6.67 hours of pilot turns and 6.23 hours of gate turns, 12.90 hours in all. The
+    `planned` pilot was ineligible. The original archives are retained privately; the
+    evidence README records their SHA-256s. The [log SHA-256 manifest](https://github.com/corten-run/corten/blob/evidence/split-workloads-3049-timing-2/split-workloads-3049-timing/SHA256SUMS)
+    has SHA-256 `ceffd735d10c51fab0f7fcfd7795d70474d22d372b0aeda001e1fd2821a9bb2a`.
+    A replay estimate from those measurements, with two workloads to each of three hosts, is
+    4.87 hours on the busiest host if `pipeline` shares with `planned`, the best pairing in
+    hindsight. Pairing `pipeline` with any other workload gives an estimated 5.65 to 5.85 hours.
+    Total turns are unchanged; no builds, host preparation or provisioning are in those figures,
+    and no split of that plan was run); reasoned (each workload's measurements
+    stay paired within one host, so splitting the schedule changes when a comparison is
+    read, not what it compares); value
     (Fast, and proven fast; Verified, not assumed, README Values).
 
     Revisit when: a balanced-phase pilot shows dependence, drift or no eligible size, a gated
@@ -10058,8 +10207,11 @@ rules something out.
     [design Choice 76](#choice-counted-or-measured) is reopened in a way that changes what this
     gate reads (the trend's first unread workload changed no pull request's reading); another
     ordinary pilot on the same workload and otherwise matching setup fails a run-order test,
-    so look for dependence that recurs before changing how a pilot sizes K; or the release
-    binary's own placement is asked to be checked.
+    so look for dependence that recurs before changing how a pilot sizes K; a separately declared
+    diagnostic repeats the same change, workload and placement schedule on matched hosts and
+    finds conflicting verdicts with both A/As resolved, or an audit finds that a reading was
+    accepted with a machine or boot ID that does not match its posted assignment; or the
+    release binary's own placement is asked to be checked.
 
     Last checked: 2026-11-22 for the source pads of each side of
     [#1955 Give a kept answer again with three fewer allocations](https://github.com/corten-run/corten/pull/1955)
@@ -10174,7 +10326,11 @@ rules something out.
     2026-12-03, the trend's second run at `d970c2478` (`evidence/trend-2026-12-03`), the
     `plain` pilot's report and refusal to size K, the two run-order tests in `pilot.mjs` at
     `380ead3e1`, and the `unstaged` gated report's K and A/A bounds. The rules for sizing and
-    reading are unchanged.
+    reading are unchanged;
+    2026-12-10, the three-host run's declared plan, start logs and gated reports under
+    `evidence/stage-header-checks-2002` (`2fb31fbaa`), and the six pilot and five gate progress
+    logs at `49f9e0748` (tag `evidence/split-workloads-3049-timing-2`, base `ba8aeb9643`). The
+    three-host timing for the latter is a replay, not a new run.
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at
@@ -10471,8 +10627,9 @@ rules something out.
 
     So [Pull requests](../CONTRIBUTING.md#pull-requests) (item 2) names three ways a change is
     decided and which one a change takes, counted, measured and the trend. They are not said
-    again here; these are the reasons. The counted way decides what a count can judge. The
-    measured way is the reading in cycles that
+    again here; these are the reasons. See also
+    [Workloads on separate hosts](../CONTRIBUTING.md#workloads-on-separate-hosts).
+    The counted way decides what a count can judge. The measured way is the reading in cycles that
     [design Choice 71](#choice-layout-floor) and
     [design Choice 72](#choice-placement-runs) give, unchanged in how it is made, and its list
     names the kinds of change that can cost cycles on the same instructions, with a count over
@@ -11997,6 +12154,17 @@ rules something out.
     replay; that is not a capture of what the original pipe accepted. The class predicates, exact
     replay requirements and feature-specific pins belong to the judge.
 
+    In the head-limit class, a 400 and a 431 must each close in the snapshot that holds its
+    refusal's end. The 400 supplies grammar evidence from its own accepted input. The 431
+    must have reached the head limit in its pipe when the first raw byte of its status line
+    was written, even if that byte shares a write with the previous reply or the rest of the
+    status arrives later. Input accepted after that byte cannot justify the refusal. A wide
+    replay must prove its own first write, and if any of its 431 was already sent on the
+    original pipe, that pipe must also prove its first write. The
+    `later_input_cannot_justify_the_start_of_a_431` control checks these cases, including a
+    cut after a Date-bearing reply
+    ([#2446 The differential gate's head-limit class lists a 431 sent before the limit was reached, and a refusal that does not close](https://github.com/corten-run/corten/issues/2446)).
+
     The HTTP/1.0 token difference is listed only on the final answer to a whole request that
     both pipes accepted, or to a final fixed-length upload cut after its complete head. Both
     connections must close before the probe, for a reason independent of the token: the request
@@ -12236,8 +12404,8 @@ rules something out.
     hyper's connection.
 
     Last checked: 2026-12-11, `84157f40c`: the tiny-chunk flood's new-client wait and the
-    request-cost counts above;
-    2026-12-10, `59235c3ee` (feed-only EOF exception): the loopback test
+    request-cost counts above; 2026-12-11, the head-limit class's first-write and replay control at
+    `c100de80c8`; 2026-12-10, `59235c3ee` (feed-only EOF exception): the loopback test
     observes both identity and gzip feeds lose their subscriber after TCP FIN within the
     5 s test bound, before any keep-alive. Chromium, Firefox and WebKit closed a native
     EventSource against a quiet Watchlist feed and its reader count went from one to zero.
