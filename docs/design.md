@@ -2744,8 +2744,8 @@ rules something out.
     Nor presets or flags that keep some stages and drop others, each another path to
     read and test. How a route might name the stages it goes without, as a subset of this
     one order, is designed ahead of its code in
-    [Router layers](router-layers.md); none of it is built, and this Choice
-    describes Corten until a pull request lands a step of it and rewrites this.
+    [Router layers](router-layers.md). Missing stage context now fails as described above;
+    naming a subset of the stages is not built.
     The lean catalog page met the old Revisit-when in letter: it needed the host
     check and the document's headers, but not a tag or a cache rule that looks for a caller's
     credentials. Nearly all the cost of the work it did not need was the tag. The tag is now
@@ -12943,8 +12943,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     no step for one route, whose needs are its handler's arguments and return type. A route
     takes every stage or, with `unstaged`, none. Planning a buffered JSON read changes where
     the fixed work runs, not what a route may omit. [Router layers](router-layers.md)
-    designs how a route might name the stages it goes without; none of it is built, and this
-    limit holds until a pull request lands a step of it. An unstaged route has
+    designs how a route might name the stages it goes without. Missing context now fails
+    ([Choice 28](#choice-fixed-stages)), but it does not change which stages a route takes.
+    An unstaged route has
     no same-origin check, deadline, middleware,
     error page, security headers but `nosniff` and `sandbox`, cache rule but `private` on a
     cookie, or allowed origins, which its handler gives itself if it needs them; the host check
