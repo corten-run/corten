@@ -681,7 +681,12 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
         return finish_unencoded(res, pending);
     }
     vary(res.headers_mut());
-    if crate::http::transfer_coded(res.headers()) {
+    // A body of stated size Corten does not hold (an app's own `Body::new`, or what the tag stage
+    // read from one) goes out as a buffered one does: uncoded, with its length and its trailer
+    // frames. An event stream of no stated size, or held bytes, is coded.
+    if crate::http::transfer_coded(res.headers())
+        || (http_body::Body::size_hint(res.body()).exact().is_some() && res.body().held().is_none())
+    {
         return finish_unencoded(res, pending);
     }
     let Some(coder) = coding.and_then(StreamCoder::new) else {
@@ -1372,6 +1377,16 @@ mod tests {
             (&["gzip", "chunked"][..], true),
             (&["chunked, br"][..], true),
             (&["x-custom"][..], true),
+            (&["CHUNKED", " , chunked"][..], false),
+            (&["chunked;"][..], true),
+            (&["\"chunked\""][..], true),
+            // A quote that never closes hides what it holds: the line counts as coded.
+            (&["gzip; note=\"unfinished, chunked"][..], true),
+            (&["chunked", "gzip; note=\"unfinished, chunked"][..], true),
+            (&["x; note=\"unfinished, chunked", "chunked"][..], true),
+            // A comma inside a closed quote is not a separator.
+            (&["x; note=\"a, chunked\", chunked"][..], true),
+            (&["chunked", "Chunked, x; note=\"a, b\""][..], true),
         ] {
             let mut headers = HeaderMap::new();
             for line in lines {

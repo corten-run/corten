@@ -2162,7 +2162,7 @@ file's 416, the 421 for another host, the 403 for a cross-site write, the 500 fo
 header is not one (`private, no-store` when the answer was `NoStore` or a `Cache::no_store()` part
 of the same tuple asks for it, whatever order the parts are in), a document with no `<Corten />` or a
 kept page that cannot be read, the empty answer sent in place of one whose body failed as Corten
-read it to tag it (`private, no-store`, without the answer's validators), and a debug
+read it to tag it (`private, no-store`, without the answer's validators or transfer coding), and a debug
 build's error about the app's code, which keeps a `NoStore` answer's `private, no-store` where it
 replaces one. A handler that passes such a failure on with `?`, or gives it another status, keeps
 the mark, as one does that met an extractor's rejection as a value (`Result<Json<T>, BodyRejection>`,
@@ -2479,7 +2479,8 @@ relayed page, an error, a write and an API's answer. A body of exact size the ap
 over whole (its own `Body::new`, or a request body it sends back) is tagged only for a request
 whose `If-None-Match` names a tag, `HEAD` included: Corten then reads it whole first, so that
 answer's head waits for the body's last byte, with no deadline of its own, and loses the body's
-trailers. Any other request gets it untagged and unread
+trailer frames. Any other request, an empty `If-None-Match` or one that names no tag included,
+gets it untagged and unread
 ([deploying](deploy.md#response-compression)). An answer compression sends as it is (a PNG, a
 PDF, `no-transform`) is tagged as well: its `304` saves no compression, but the whole body.
 A header of the app's own that only some answers at one URL carry (`Content-Disposition`, `Link`)

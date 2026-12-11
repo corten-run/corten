@@ -766,12 +766,21 @@ pub(crate) fn settle_refused(res: &mut Response) {
 /// handler's, and nothing it says is the answer's: marked [`Unshared`] and settled here, since no
 /// stage after this one settles it, `private, no-store` (an empty answer no cache may keep in place
 /// of the page), with none of the caching headers a CDN reads first, and without the answer's
-/// validators or length, which were about the body it does not have. Its status is the answer's.
+/// validators, length or transfer coding, which were about the body it does not have. Its status
+/// is the answer's.
 /// It is a [`crate::NoStore`] answer too ([`Marks`]), so an app that relays it inline and rewrites
 /// its `Cache-Control` still sends it `private, no-store`.
 #[cold]
 fn unread(mut parts: http::response::Parts) -> Response {
-    for name in [header::ETAG, header::LAST_MODIFIED, header::CONTENT_LENGTH, header::CONTENT_ENCODING, header::CONTENT_RANGE] {
+    // Nor the answer's transfer coding: the empty body is not sent in it.
+    for name in [
+        header::ETAG,
+        header::LAST_MODIFIED,
+        header::CONTENT_LENGTH,
+        header::CONTENT_ENCODING,
+        header::CONTENT_RANGE,
+        header::TRANSFER_ENCODING,
+    ] {
         parts.headers.remove(name);
     }
     let mut res = Response::from_parts(parts, Body::empty());
@@ -855,9 +864,10 @@ pub(crate) struct Unrepeatable;
 /// whole body, which costs the client far more to receive than the hash costs here.
 ///
 /// A body of exact size that Corten does not hold whole (an app's own `Body::new`, a received
-/// frame sent back) is read only for a request that names a tag (`has` is not empty). A `GET`
-/// that only accepts a coding, or a `HEAD`, leaves it untagged and unread, so its head is not held
-/// back for its last byte and its trailers are kept (#2560). A conditional request for it waits
+/// frame sent back) is read only for a request that names a tag (a line of `has` names one or is
+/// `*`, [`names_any`]). A `GET` that only accepts a coding, a `HEAD`, or an `If-None-Match` that
+/// names no tag (empty, commas alone, a list that does not parse) leaves it untagged and unread,
+/// so its head is not held back for its last byte and its trailers are kept (#2560). A conditional request for it waits
 /// for the whole body, with no deadline of its own: a body that never ends holds the head back
 /// until the client leaves. What it read is sent as read, without its trailers, and is not held
 /// for compression, so it goes out uncoded as it does to the request without the condition.
@@ -887,7 +897,7 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
     // An exact size is not necessarily one frame. Only a body held whole can be hashed in place.
     let (hashed, body, collected) = if let Some(bytes) = body.held() {
         (hash(&parts.extensions, bytes), if bytes.is_empty() { Body::empty() } else { body }, None)
-    } else if has.is_empty() {
+    } else if !has.iter().any(|line| names_any(line.as_bytes())) {
         return Response::from_parts(parts, body);
     } else {
         let Ok(bytes) = crate::body::to_bytes(body, usize::MAX).await else {
@@ -1032,17 +1042,24 @@ fn tagged(mut hasher: std::hash::DefaultHasher, headers: &HeaderMap, ready: bool
 /// Whether an `If-None-Match` line names `opaque` (a tag with its quotes, `W/` aside), compared
 /// weakly (RFC 9110 8.8.3.2), or is `*`. A line that does not parse names nothing.
 pub(crate) fn names(line: &[u8], opaque: &[u8]) -> bool {
-    line.trim_ascii() == b"*" || names_list::<false>(line, opaque).unwrap_or(false)
+    line.trim_ascii() == b"*" || names_list::<false>(line, |tag| tag == opaque).unwrap_or(false)
+}
+
+/// Whether an `If-None-Match` line could name any tag: it is `*`, or [`names`] would compare at
+/// least one tag in it. An empty line, commas alone or a list that does not parse where its
+/// first tag should be names none, so no body is read to make a tag for it.
+fn names_any(line: &[u8]) -> bool {
+    line.trim_ascii() == b"*" || names_list::<false>(line, |_| true).unwrap_or(false)
 }
 
 /// A list in `If-Match` names this representation only by a strong tag. A malformed list is
 /// distinct from a well-formed one naming another representation: another field line cannot
 /// rescue it. The caller handles `*`, which must be the whole field.
 pub(crate) fn names_strong(line: &[u8], etag: &[u8]) -> Option<bool> {
-    names_list::<true>(line, etag)
+    names_list::<true>(line, |tag| tag == etag)
 }
 
-fn names_list<const STRONG: bool>(line: &[u8], etag: &[u8]) -> Option<bool> {
+fn names_list<const STRONG: bool>(line: &[u8], is: impl Fn(&[u8]) -> bool) -> Option<bool> {
     let mut rest = line;
     let mut matched = false;
     loop {
@@ -1067,7 +1084,7 @@ fn names_list<const STRONG: bool>(line: &[u8], etag: &[u8]) -> Option<bool> {
         if STRONG && inner[..end].iter().any(|b| *b == b' ' || b.is_ascii_control()) {
             return None;
         }
-        if tag == etag {
+        if is(tag) {
             if !STRONG {
                 return Some(true);
             }

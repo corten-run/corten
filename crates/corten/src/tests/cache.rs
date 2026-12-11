@@ -8387,60 +8387,66 @@ async fn tag_agrees_for_held_bytes_and_several_frames_with_an_exact_size() {
     }
 }
 
+/// An app's own body of exact size that Corten does not hold whole: its data in one frame, then
+/// an `x-result: complete` trailer, or nothing ever when `pending`.
+struct Exact {
+    data: Option<bytes::Bytes>,
+    trailers: bool,
+    pending: bool,
+}
+
+impl Exact {
+    fn body(length: usize, pending: bool) -> Body {
+        Body::new(Exact { data: Some(bytes::Bytes::from(vec![b'x'; length])), trailers: true, pending })
+    }
+}
+
+impl http_body::Body for Exact {
+    type Data = bytes::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<bytes::Bytes>, std::convert::Infallible>>> {
+        if self.pending {
+            return std::task::Poll::Pending;
+        }
+        let frame = if let Some(bytes) = self.data.take() {
+            Some(http_body::Frame::data(bytes))
+        } else if std::mem::take(&mut self.trailers) {
+            let mut trailers = HeaderMap::new();
+            trailers.insert("x-result", HeaderValue::from_static("complete"));
+            Some(http_body::Frame::trailers(trailers))
+        } else {
+            None
+        };
+        std::task::Poll::Ready(frame.map(Ok))
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        http_body::SizeHint::with_exact(self.data.as_ref().map_or(0, |bytes| bytes.len() as u64))
+    }
+}
+
 /// An app's body of exact size that Corten does not hold whole is not read for a tag when the
-/// request only accepts a coding or is a `HEAD` (#2560): its head leaves before its body ends,
-/// with no tag and no coding, and its trailers reach the client, with the default `private`
-/// `Cache-Control` as with `no-store`. A request that names a tag has it read (its documented
-/// wait), is sent it tagged and uncoded, as read, without its trailers, and a `304` for its tag.
+/// request only accepts a coding, is a `HEAD`, or has an `If-None-Match` that names no tag
+/// (#2560): its head leaves before its body ends, with no tag and no coding, and its trailers
+/// reach the client, with the default `private` `Cache-Control` as with `no-store`. A request
+/// that names a tag has it read (its documented wait), is sent it tagged and uncoded, as read,
+/// without its trailers, and a `304` for its tag.
 #[tokio::test(start_paused = true)]
 async fn an_unheld_exact_body_is_read_for_a_tag_only_when_the_request_names_one() {
-    use bytes::Bytes;
-    use http_body::{Body as _, Frame, SizeHint};
-    use std::{
-        convert::Infallible,
-        pin::Pin,
-        task::{Context, Poll},
-    };
+    use http_body::Body as _;
 
     const LENGTH: usize = 4096;
-    struct Exact {
-        data: Option<Bytes>,
-        trailers: bool,
-        pending: bool,
-    }
-
-    impl http_body::Body for Exact {
-        type Data = Bytes;
-        type Error = Infallible;
-
-        fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-            if self.pending {
-                return Poll::Pending;
-            }
-            let frame = if let Some(bytes) = self.data.take() {
-                Some(Frame::data(bytes))
-            } else if std::mem::take(&mut self.trailers) {
-                let mut trailers = HeaderMap::new();
-                trailers.insert("x-result", HeaderValue::from_static("complete"));
-                Some(Frame::trailers(trailers))
-            } else {
-                None
-            };
-            Poll::Ready(frame.map(Ok))
-        }
-
-        fn size_hint(&self) -> SizeHint {
-            SizeHint::with_exact(self.data.as_ref().map_or(0, |bytes| bytes.len() as u64))
-        }
-    }
-
     let answer = |pending: bool, no_store: bool| {
         move || async move {
             let mut res = crate::response::Response::builder().header(header::CONTENT_TYPE, "text/plain; charset=utf-8");
             if no_store {
                 res = res.header(header::CACHE_CONTROL, "no-store");
             }
-            res.body(Body::new(Exact { data: Some(Bytes::from(vec![b'x'; LENGTH])), trailers: true, pending })).unwrap()
+            res.body(Exact::body(LENGTH, pending)).unwrap()
         }
     };
     let routes = Table::new()
@@ -8488,6 +8494,18 @@ async fn an_unheld_exact_body_is_read_for_a_tag_only_when_the_request_names_one(
             }
         }
     }
+    // An `If-None-Match` that names no tag matches nothing, so the body is not read for one.
+    for nothing in ["", ",", " , ,", "garbage", "garbage, W/\"0000000000000000\""] {
+        let case = format!("If-None-Match {nothing:?}");
+        let nothing = HeaderValue::from_static(nothing);
+        let Some(res) = ask("GET", "/pending", "gzip", Some(&nothing)).await else {
+            wrong.push(format!("{case}: the head waited for the body"));
+            continue;
+        };
+        if res.status() != StatusCode::OK || res.headers().contains_key(header::ETAG) {
+            wrong.push(format!("{case}: {}, {:?}", res.status(), res.headers().get(header::ETAG)));
+        }
+    }
     assert!(wrong.is_empty(), "{wrong:#?}");
     // A request that names a tag, even one that does not match, has the body read for its tag.
     let other = HeaderValue::from_static("W/\"0000000000000000\"");
@@ -8502,6 +8520,98 @@ async fn an_unheld_exact_body_is_read_for_a_tag_only_when_the_request_names_one(
     let res = ask("GET", "/ready", "gzip", Some(&tag)).await.expect("a ready body is read at once");
     assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(res.headers()[header::ETAG], tag);
+}
+
+/// An event stream of exact size that Corten does not hold whole (an app's own `Body::new`)
+/// goes out as such a body of another type does: uncoded, with its length and its trailers,
+/// whatever coding the request accepts, and uncoded as read after a tag that did not match. An
+/// event stream of no stated size is still coded one event at a time.
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn an_unheld_exact_event_stream_is_sent_uncoded() {
+    use http_body::Body as _;
+
+    const LENGTH: usize = 4096;
+    let events = |exact: bool| {
+        move || async move {
+            let body = if exact {
+                Exact::body(LENGTH, false)
+            } else {
+                let event = Ok::<_, std::io::Error>(bytes::Bytes::from(format!("data: {}\n\n", "x".repeat(LENGTH))));
+                Body::from_stream(futures_util::stream::iter([event]))
+            };
+            crate::response::Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap()
+        }
+    };
+    let routes = Table::new().route("/exact", get(events(true))).route("/stream", get(events(false)));
+    let router = App::new(Routes::from(routes)).router();
+    let ask = |uri: &'static str, tag: Option<&'static str>| {
+        let mut req = Request::get(uri).header(header::ACCEPT_ENCODING, "gzip");
+        if let Some(tag) = tag {
+            req = req.header(header::IF_NONE_MATCH, tag);
+        }
+        router.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+    let whole = vec![b'x'; LENGTH];
+    let res = ask("/exact", None).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "{:?}", res.headers());
+    assert_eq!(res.body().size_hint().exact(), Some(LENGTH as u64));
+    let (data, trailers, failed) = frames_of(res.into_body()).await;
+    assert!(!failed);
+    assert_eq!(data.concat(), whole);
+    assert_eq!(trailers.expect("the body keeps its trailers")["x-result"], "complete");
+    // The tag stage reads it for a tag the request names, which does not match.
+    let res = ask("/exact", Some("W/\"0000000000000000\"")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers().contains_key(header::ETAG), "{:?}", res.headers());
+    assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "{:?}", res.headers());
+    assert_eq!(res.body().size_hint().exact(), Some(LENGTH as u64));
+    let (data, _, failed) = frames_of(res.into_body()).await;
+    assert!(!failed);
+    assert_eq!(data.concat(), whole);
+    let res = ask("/stream", None).await.unwrap();
+    assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
+}
+
+/// The empty answer sent in place of one whose body failed as it was read for a tag is not sent
+/// in that answer's transfer coding: over HTTP/1 it says no `Transfer-Encoding` and its empty body
+/// is all there is on the wire.
+#[tokio::test]
+async fn the_empty_answer_for_a_failed_tag_read_drops_the_transfer_coding() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let routes = Table::new().route(
+        "/",
+        get(|| async {
+            crate::response::Response::builder()
+                .header(header::CONTENT_TYPE, "text/plain")
+                .header(header::TRANSFER_ENCODING, "gzip, chunked")
+                .body(Body::new(CutOff))
+                .unwrap()
+        }),
+    );
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, App::new(Routes::from(routes)), async {
+        let _ = stopped.await;
+    }));
+    let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let ask = format!(
+        "GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close, TE\r\nTE: gzip\r\nIf-None-Match: W/\"0000000000000000\"\r\n\r\n"
+    );
+    socket.write_all(ask.as_bytes()).await.unwrap();
+    let mut wire = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
+    let end = wire.windows(4).position(|part| part == b"\r\n\r\n").expect("complete response head");
+    let head = std::str::from_utf8(&wire[..end]).unwrap().to_ascii_lowercase();
+    assert!(head.starts_with("http/1.1 200 "), "{head}");
+    assert!(!head.contains("transfer-encoding:"), "{head}");
+    assert!(head.contains("cache-control: private, no-store\r\n"), "{head}");
+    assert_eq!(&wire[end + 4..], b"", "{head}");
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
 }
 
 #[cfg(feature = "compress")]

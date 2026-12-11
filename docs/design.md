@@ -2602,7 +2602,8 @@ rules something out.
     a CDN's lifetime off an answer, never gives one to it, round 16), an MCP endpoint's own JSON-RPC
     errors and the results it makes in a tool's place,
     the empty answer sent in place of a body that failed as it was read to make its tag
-    (`cache::unread`, which also settles it `no-store`, round 15, and marks it a `NoStore` answer,
+    (`cache::unread`, which also drops the answer's transfer coding and settles it `no-store`,
+    round 15, and marks it a `NoStore` answer,
     so an app that relays it inline and rewrites its header still sends it `private, no-store`,
     round 16), and what an error page's own extractor answers in its place) carries a private mark in its
     extensions (`cache::Unshared`), put there by the code that made it, and the cache rule decides
@@ -12945,11 +12946,14 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `*` (it allows unlisted codings, RFC 9110 section 12.5.3). An absent or empty
     `Accept-Encoding` does not count in either build. A body of exact size the app did not hand
     over whole (its own `Body::new`, a request body sent back) is read for a tag only for a
-    request whose `If-None-Match` names one: the answer to that request waits for the body's last
-    byte, with no deadline of its own (a body that never ends holds its head back until the
-    client leaves), loses its trailers, and is sent uncompressed as read, as it is without the
-    condition. An accepted coding or a `HEAD` alone leaves it untagged and unread, so its head is
-    not held back and its trailers are sent
+    request whose `If-None-Match` names one (or is `*`): the answer to that request waits for the
+    body's last byte, with no deadline of its own (a body that never ends holds its head back
+    until the client leaves), loses its trailer frames, and is sent uncompressed as read, as it is
+    without the condition. An accepted coding, a `HEAD`, or an `If-None-Match` that names no tag
+    (empty, commas alone, a list that does not parse) leaves it untagged and unread, so its head
+    is not held back and the body keeps its trailer frames for whatever relays it (Corten's
+    HTTP/1 connection does not send an answer's trailers). An event stream of that kind is not
+    compressed either
     ([#2560 Compression waits for an exact-sized streaming response before returning its headers](https://github.com/corten-run/corten/issues/2560)).
     An otherwise taggable `HEAD` whose body Corten holds gets a weak
     `ETag` in both builds even without an accepted coding or `If-None-Match`. The tag cannot match
