@@ -2917,7 +2917,6 @@ pub mod cookie {
     use http::header;
     use http::HeaderMap;
     use http::HeaderValue;
-    use std::fmt::Write as _;
 
     /// The value of cookie `name` in the request, if present.
     pub fn get<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -3130,11 +3129,11 @@ pub mod cookie {
             }
             let out = &mut self.pair_and_path;
             out.truncate(self.path_start);
+            out.reserve_exact(len);
             if encoded == 0 {
                 out.push_str(path);
                 return Ok(self);
             }
-            out.reserve(len);
             for b in path.bytes() {
                 if CLASS[usize::from(b)] == ENCODE {
                     out.push_str(percent_encoding::percent_encode_byte(b));
@@ -3146,19 +3145,20 @@ pub mod cookie {
         }
 
         pub fn header(&self) -> HeaderValue {
-            let mut out = String::with_capacity(self.pair_and_path.len() + "; SameSite=Strict; HttpOnly; Secure".len());
+            let http_only = if self.http_only { "; HttpOnly" } else { "" };
+            let secure = if self.secure { "; Secure" } else { "" };
+            let age = self.max_age.map(|seconds| seconds.to_string());
+            let len = self.pair_and_path.len() + "; SameSite=".len() + self.same_site.len() + http_only.len() + secure.len();
+            let mut out = String::with_capacity(len + age.as_ref().map_or(0, |s| "; Max-Age=".len() + s.len()));
             out.push_str(&self.pair_and_path);
             out.push_str("; SameSite=");
             out.push_str(self.same_site);
-            if let Some(age) = self.max_age {
-                write!(out, "; Max-Age={age}").expect("writing to a String");
+            if let Some(age) = age {
+                out.push_str("; Max-Age=");
+                out.push_str(&age);
             }
-            if self.http_only {
-                out.push_str("; HttpOnly");
-            }
-            if self.secure {
-                out.push_str("; Secure");
-            }
+            out.push_str(http_only);
+            out.push_str(secure);
             HeaderValue::try_from(out.into_bytes()).expect("checked in try_new and path")
         }
     }
