@@ -82,7 +82,7 @@ export const stepsUntil = (from, until) => {
 export const browserSuite = { from: "browser", until: "browser" };
 
 /**
- * Why a the former launcher suite cannot start with this fixtures/items.json, or null. The full-stack,
+ * Why a former launcher suite cannot start with this fixtures/items.json, or null. The full-stack,
  * browser and hardening rounds serve their items from it (the item API, harden's item server) and
  * git does not keep it, so a fresh checkout has none; the live suite has no items. A file that is
  * empty or not JSON with the items the rounds load (item_1) fails the same way. It refuses two
@@ -680,7 +680,7 @@ export const summarizeRoundLog = (/** @type {string} */ log) => {
  * unit that means the guard took the checkout gate and reported readiness. A start that returned
  * anything else may only have lost its reply from systemd
  * (over D-Bus) while its job goes on, and no later query of the manager can tie what it reads to
- * this start, so it prints nothing. the former launcher runs it under the flock its other steps use; output
+ * this start, so it prints nothing. The former launcher runs it under the flock its other steps use; output
  * without that line (startSettled) leaves whether the unit is starting unknown.
  * @param {string} lock
  * @param {string} token

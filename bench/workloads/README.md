@@ -120,8 +120,10 @@ application observations. `plan.mjs` reports the distinction for each group.
 ## Explicit execution
 
 Use the local runner named by `node bench/workloads/plan.mjs <group>`, or follow
-[the remote runner guide](../REMOTE.md). The plan lists the registry selection,
-not a launch approval or a validation result. For example, for local use:
+[the remote runner guide](../REMOTE.md). Use the plan's `execution.args` with the local runner to select the group. The
+plan does not approve a launch or validate results. The old fleet-only
+`--isolated` flag is not a standalone mode; neither local nor remote runs should
+pass it. For example, for local use:
 
 ```sh
 node bench/catalog/run.mjs c3 --group catalog-page --check-only

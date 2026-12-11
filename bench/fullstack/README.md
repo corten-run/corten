@@ -1379,11 +1379,9 @@ three runs:
 
 1. Machine: a DigitalOcean CPU-optimized droplet (`c-8`: 8 dedicated vCPUs, Intel Xeon Platinum
    8168 at 2.7 GHz in r12 to r16, 16 GB), Ubuntu 24.04, kernel 6.8, Docker 29.9, Node 24, created for the run
-   and destroyed after it (the former launcher). The round runs on the droplet by itself, as a systemd
-   unit (`corten-bench-<round>`), so it does not need the machine that started it:
-   the former launcher’s `--detach` invocation starts it and leaves, and the former launcher’s `<round> --collect` invocation later
-   downloads the results and destroys the droplet once the round has ended (or says where it is).
-   On the droplet, `run-all.mjs --unattended` gives each call a time limit (at least twice the
+   and destroyed after it. The historical rounds used a systemd unit. For current
+   remote group execution see [the remote runner guide](../REMOTE.md).
+   `run-all.mjs --unattended` gives each call a time limit (at least twice the
    longest it took in r14, conform's twice a local estimate; the builds' in item 10) and stops one that runs past it
    or prints nothing for an hour (SIGTERM to its process group, SIGKILL 30 s later, neither once
    its process has been reaped). A call ends when its process exits: output that something it
@@ -1410,169 +1408,11 @@ three runs:
    count step that had not ended. That is checked before a start writes anything, and the cut file
    is left as it is, so a start stopped part way through cannot hide it from the next.
    An unattended round checks the other rounds' journals before it writes anything or clears the
-   host. the former launcher does the same on a reused droplet (`--host`, with or without `--from`)
-   before it removes a progress file or all of `/bench`. It refuses (exit 4) unless systemd
-   confirms, each query succeeding, that its unit is
-   either unknown to it or was disabled and stopped (both succeeding), that it cannot start at
-   boot (`is-enabled` disabled, static or masked, and no wants or requires link to it left), that
-   it is inactive (or failed) with no job queued for it, both read from one `systemctl show` (its
-   state and its queued job in one reply: a start queued for a disabled unit leaves it inactive
-   with no control group until the job runs, and a state and a job queue read in two queries can
-   tear, a start that completes between them reading as inactive with nothing queued), and that
-   nothing is left anywhere in its control group (cgroup v2 `cgroup.events` reads `populated 0`,
-   which counts child groups too, or the group is absent). A second such snapshot, taken after
-   the control group, the boot's ID and all progress journals are read, must be the same as the first
-   (state, queued job, invocation and the time its state last changed); one that differs, as after
-   a start that completed meanwhile, refuses. Agreeing snapshots show the unit ended at both
-   moments, not that no run came and went between them: systemd unloads a stopped unit that is not
-   enabled, which then reads as one that never ran. The clear's second check re-reads every progress
-   journal (below). It proves that a missing journal directory is absent through a searchable path;
-   a hidden path or an unreadable directory refuses instead of standing for an empty inventory.
-   A unit not confirmed stopped so is refused, as the clear's refusal is below: the
-   launch downloads nothing and leaves the droplet, even one it created.
-   It refuses the launch if any journal shows a count or build step that started in this boot and did not
-   end, or if a journal is unreadable, ends in a cut line, or exceeds the bounded inventory read.
-   The final check compares a SHA-256 digest of the same inventory. The refusal preserves the
-   host and its journals. Such a round goes on from a new droplet, or, for a
-   count or build step that started in this boot, after a reboot. A pending direct or attended
-   build marker still needs reconciliation on the original Docker host. From that check until the round's unit
-   has acknowledged readiness, the launch holds `/var/lib/corten-bench/launch.lock` on the droplet, a
-   link `ln -sT` makes only when nothing is at that path, and which must then read as this
-   launch's: another launch for any round or suite refuses while it is held (or while anything
-   else is there). Every later step that changes the droplet, the unit's start included, first checks it
-   is still this launch's and runs one at a time with the others. The upload writes only to a private
-   staging directory beside the checkout. The install runs under build custody with a second
-   check that must read as the first did and only reads (it disables and stops nothing), so a unit
-   that started again since refuses. The final check and clear also take an exclusive lock on
-   the shared state directory `/var/lib/corten-bench`, outside the checkout. New standalone units
-   take that same lock before opening their script and hold it until exit: a round cannot start
-   between the last journal read and the clear, and a clear cannot run while a unit holds the lock.
-   Under that lock, a guard installed outside `/bench` from the controller's source checks for a
-   conflicting launch and rereads all progress journals before notifying systemd it is ready. An old
-   checkout resumed with `--from` cannot substitute its own guard. A refused guard starts no
-   workload and does not acknowledge readiness. Use a current controller for all launches on the
-   same host; older controllers do not share this launch reservation. A retained
-   `launch-<round>.lock` from an older controller refuses launch, collection and automatic restart. Verify
-   the old controller and benchmark unit are stopped before clearing that legacy reservation.
-   Reuse refuses a different installed or loaded standalone benchmark unit rather than assuming
-   it uses the new lock. Use a fresh droplet or independently retire that service before reusing
-   the checkout. The original unit can be relaunched after the existing stop and disable checks;
-   do not start legacy units or unattended commands manually during a managed launch.
-   A step refused that way, or because another launch holds or
-   took the lock, downloads nothing (it would land beside the other launch's results) and leaves
-   the droplet, even one this launch created, with how to delete it. So does a step that checks the
-   lock whose answer never came back on its last try (no answer within its time limit, or ssh's own
-   failure such as a dropped connection), or that got no turn at the droplet's flock within its
-   wait (`flock -E` gives that its own exit status, 75, which another launch's step holding the
-   flock causes): it may have refused there, or never checked, so it is taken as refused. A step
-   that ran and failed for another reason (a build that failed) is an ordinary failure, and a
-   droplet this launch created is destroyed. The
-   start is sent once, and counts as acknowledged
-   only when `systemctl start` succeeded: it can fail having lost systemd's reply while its job
-   goes on, and nothing read afterwards ties the unit's state to that start. An acknowledged start
-   whose unit is then not read as active (the round already ended, or that check or its connection
-   failed) can no longer start anything: the launch goes on to watch the round as a started one,
-   and downloads from or destroys the droplet only once the watch has seen the round end (with
-   `--detach`, it leaves it for `--collect`, which waits for the same). A launch that fails
-   releases the lock; one interrupted (Ctrl-C), or whose unit's start was sent but not acknowledged
-   (it failed, or the connection dropped, so whether the round is starting is not known; such a
-   start is not tried again), leaves the lock and the droplet, and says how to check the
-   round read-only (`systemctl status` and `systemctl list-jobs`) and remove the lock once no
-   launch is running (`rm` it on the droplet). Do not `--collect` such a round until its unit is
-   running, or no start job for it is queued and it is inactive or failed: `--collect` waits for
-   a queued job, but a start still waiting its turn at the droplet's flock is not yet queued and
-   reads as a stopped round, and `--collect` can then download partial results. The watch
-   (`--collect`, or a launch that waits) takes a round as ended, and downloads
-   from its droplet, only when two snapshots of its unit, each its state and queued job from one
-   query, one taken before the log is read and one after, agree and read inactive or failed with
-   no job queued. Before packaging anything, collection takes the same host reservation as launch
-   and rereads the unit. Another reservation, a different installed or loaded standalone unit,
-   or inability to confirm the checkout gate is free refuses collection. The reservation stays
-   held through the archive and each deletion attempt. A failed or unacknowledged DELETE leaves
-   the reservation for operator reconciliation rather than reopening the host for a new launch.
-   When collection takes custody, before normal publication, and before each DELETE, the
-   installed service must either be absent or use the generated start guard with a different
-   owner from the held reservation. This blocks a boot start between checks. An old direct-start
-   service or unproved systemd configuration can still yield diagnostic archives, but this
-   invocation neither publishes nor deletes, even if a later read finds a working guard.
-   Verify that exact host's custody and retire it separately.
-   Each downloaded archive must unpack with the round directory, even when only retaining
-   diagnostics. A failed archive or transfer leaves the host for a new collect; a malformed
-   Browser archive cannot authorize deletion after the other archive succeeds.
-   A unit still active, changing, or whose snapshot could not
-   be read is watched on (`--collect` leaves it, exit 3). If the watch gives up because a
-   Fullstack droplet stops answering, try a fresh `--collect`: an ended-unit read alone does not
-   authorize download or deletion. The other suites can still download after a lost watch
-   when the unit is confirmed ended before and after the download. The log's `all done`
-   only says whether a round that has ended finished or stopped short.
-   A `--from` start keeps the earlier log and appends and syncs a boundary under the launch lock
-   before enabling the unit, in case it first starts on reboot. The controller does not retry
-   that configuration step after a lost reply: another boundary could hide output already written
-   by the resumed unit. From before clearing the old progress until configuration and
-   enablement are confirmed, a failure leaves the droplet and launch lock in place.
-   Before recovery, check the unit's enablement, status and queued jobs, and don't collect
-   or remove the lock while preparation, configuration or startup may still be in flight.
-   If this attempt's boundary cannot be confirmed, keep the old log as diagnostic evidence
-   rather than collecting it as the resumed attempt's result, even if the unit reads inactive.
-   The watcher, including a later `--collect`, classifies only the log after the latest
-   boundary, or the whole log for older launchers without a boundary. It scans on the host
-   without keeping a whole line in memory and returns only a bounded preview and verdict,
-   so a long retained log does not fill the SSH output buffer. The watcher checks entire
-   lines for finish or failure, but selects other preview rows from their first 512
-   characters. The archive still carries the complete log, including older attempts.
-   When the Fullstack unit has ended but its complete log cannot be read, the watcher
-   exits 3 without downloading or destroying; a partial log cannot prove a finish.
-   If the copy fails, no archive is transferred. Publication and deletion require a regular
-   `run.log` in the transferred archive whose SHA-256 matches the bytes the watcher scanned.
-   A different or missing log leaves the host in place for a fresh collect.
-   Fullstack publication also requires a
-   complete progress finish naming the downloaded count receipt and a summary whose instruction
-   values match the admitted rows. A plain finish is not proof of an older count. The collector
-   keeps the original download under `bench/fullstack/diagnostics/`, including on refusal or
-   partial completion.
-   Inspect unverified downloads there rather than unpacking them over a replay directory.
-   A verified Fullstack archive publishes only into an absent round directory. It never overlays
-   an already-populated directory, including on same-name recollection. This requires local space
-   for the original archive plus the published result; it does not authorize host deletion.
-   Before deleting or retrying deletion, the Fullstack collector checks that the ended unit
-   snapshot and the last progress record still match the original observation, including for
-   legacy rounds without a count ID. Confirmed absence can match confirmed absence; an unreadable
-   progress file cannot. If either check fails, that collector leaves the host even if a later read
-   would match again.
-   Live, Browser, and Hardening also stage downloads under `bench/fullstack/diagnostics/`,
-   and publish only into absent destinations after confirming the same ended unit and reservation.
-   Each Browser half must already have a round directory when packaged. Before publishing
-   either half, the collector checks both staged archives for nonempty regular producer files:
-   Fullstack's `browser.json`, and Browser's `ops.json`, `ssr.json`, `dashboard.json`, and
-   `summary.json`. A directory left by an older collector with only `run.log` and `host.txt`
-   is not a result. Incomplete pairs remain diagnostic only and cannot authorize host deletion.
-   This checks that the expected files are present, not that their measurements qualify. The two directory
-   moves are not atomic as a pair. If a move fails, the host and both archives are kept, and an
-   already-moved directory can remain visible. Reconcile the two destinations against the retained
-   archives before publishing again. A later collect never overlays that directory or fills in
-   only the missing half; it keeps fresh diagnostic archives if either destination is occupied.
-   New Browser and Hardening downloads put their Fullstack-side files in
-   `bench/fullstack/results/.suites/<suite>/<round>/` (`browser` or `harden`), not in a managed
-   Fullstack round. Read older downloads where they were saved; no migration is required.
-   Browser's separate `bench/browser/results/<round>/` path and direct local runs are unchanged.
-   The upload leaves out the working tree's own
-   `results-<round>.progress` and `results-<round>.log` files, and the former launcher refuses an
-   archive that holds one, as the clear comes before the upload is unpacked. Each launch builds,
-   checks and sends its own temporary archive, even if another host launches from the same tree.
-   The launcher removes its archive after the transfer or on failure or Ctrl-C.
-   When the provider does not return a usable create acknowledgement, the launcher keeps the
-   run's unique tag and prints the read-only list command for reconciliation. An empty, ambiguous,
-   or unreadable list does not settle the original create.
-   Without custom `TAR_OPTIONS`, the launcher uses those case-sensitive exclusions for untracked
-   files when checking image provenance. Tracked changes, staged changes and untracked files with
-   a different case still count.
-   If the watch stops receiving answers, the launcher, `--attach`, and `--collect` give up after
-   the `--stall` interval (15 minutes by default). None reboots the host: a lost reply does not
-   prove it hung or that this controller still holds it. After an ordinary pre-start failure,
-   deleting a created host still requires the original launch reservation and an ended unit at
-   each attempt, plus the same boot fence. A host without a readable Fullstack checkout does not
-   prove progress absence and is retained rather than automatically deleted. An unacknowledged
-   deletion leaves the reservation and reports failure.
+   host. A pending direct or attended build marker still needs reconciliation on
+   the original Docker host. Historical launcher diagnostics were stored in
+   `bench/fullstack/diagnostics/`. Its Browser and Hardening downloads used
+   `bench/fullstack/results/.suites/<suite>/<round>/` for the Fullstack half.
+   Read those files where they were saved; no migration is needed.
    If the unit restarts, the step it was in is skipped
    (in the build step, only the app that was building; the full comparison only: `--suite live`
    and `--suite browser` start no further), named in `run.log` and in `summary.json`
@@ -1766,7 +1606,7 @@ three runs:
    continues after a confirmed refusal. The probe checks names and counts only;
    one row a CPU and the running times are the count's checks. Each set is written
    to `count-kernel.txt` before it runs, so a host that stops during one leaves its name. A host
-   that stops cannot refuse: the former launcher notices one that does not answer (`--stall`). A count's
+   that stops cannot record a refusal. A count's
    `perf` that does not exit within 30 s of being asked to stop, nor 5 s after it is killed, fails
    the count as no answer. A `perf`, probe or count, whose end is not seen may still count or be
    stuck in the kernel, so the count is not retried and no further load runs: `count.mjs` exits 4,
@@ -1778,9 +1618,7 @@ three runs:
    before anything else it does for that invocation, so a 4 is kept whatever fails after it, and
    past a 4 or a signal it asks Docker only to remove its lock, killed after 10 s and not waited
    for past then, so a Docker client stuck in the kernel does not hold up the halt; run again, it
-   reads that halt from its ledger and refuses before it asks Docker anything. the former launcher turns off the droplet's automatic
-   package updates before provisioning, so a reboot comes back on the kernel `perf` was installed
-   for.
+   reads that halt from its ledger and refuses before it asks Docker anything.
 6. Browser (`browser.mjs`): every app running at once on the app core, items from the item API,
    one app measured at a time; Playwright
    Chromium, cache disabled, 10 runs per app and profile, each cold load starting on a page
@@ -2033,10 +1871,9 @@ partly measures what Corten does that the others do not: the feature matrix show
 without its security headers, host list, same-origin write check or deadline. The matched tier
 runs apps that add a production profile, each with its framework's own documented middleware, so
 its tables compare the same work. It has rounds of its own, named `m<n>` and run on their own
-cadence: the former launcher’s `<m-round> --tier matched` invocation (`BENCH_TIER=matched` on the droplet; an `m<n>`
-round is the matched tier's without the flag, so `--collect` and `--attach` need none) runs its
-apps, each started with `PROFILE=matched` and `MAX_CONNECTIONS`, in every step that starts one
-(cold start included). `run-all.mjs`, `summarize.mjs` and the former launcher refuse a matched round
+cadence: set `BENCH_TIER=matched` when starting the standalone round. Each app
+starts with `PROFILE=matched` and `MAX_CONNECTIONS` in every step that starts one
+(cold start included). `run-all.mjs` and `summarize.mjs` refuse a matched round
 not named `m<n>`; every step that writes into a round (`cold-start.mjs`, `run-ssr.mjs`,
 `count.mjs`, `conform.mjs`, `bytes.mjs`), run by hand as well, refuses the matched tier's
 numbers in an `r<n>` round and the defaults' in an `m<n>` one; and `trend.mjs`, which reads

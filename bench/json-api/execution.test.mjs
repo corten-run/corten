@@ -1,10 +1,10 @@
 // Synthetic Docker observations only. No saved command is executed by these tests.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import test from "node:test";
-import { descriptor, imageCommandEvidence, loadConfig, participantReceipt, runtimeContext, runtimeReceipt, sha256, verifyImage } from "./contract.mjs";
+import { descriptor, imageCommandEvidence, loadConfig, participantReceipt, runtimeContext, runtimeReceipt, verifyImage } from "./contract.mjs";
 import { inspectJson } from "./report.mjs";
 import { result, runtimeInfo } from "./test-fixtures.mjs";
 import { gateFunctionalFixture, productionFixture } from "./production-fixtures.mjs";

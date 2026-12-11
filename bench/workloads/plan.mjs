@@ -56,7 +56,7 @@ export function plan(name, evidence) {
     ...(evidence === undefined ? {} : { coverageSource: "supplied-ledger-not-replayed" }),
     deploymentIntent: deploymentPlan(name),
     execution: {
-      runner: runnerFor(name).entry, group: name,
+      runner: runnerFor(name).entry, args: runnerFor(name).selection, group: name,
       remote: { runner: "bench/remote.mjs", guide: "bench/REMOTE.md" },
       ...(name === "catalog-page" ? { descriptor: groupDescriptor(name), phases }
         : name === "json-api" ? { descriptor: jsonDescriptor(), phases }

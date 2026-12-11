@@ -62,6 +62,36 @@ test("Evidence scopes the full diff on pull requests and main without fail-open 
   }
 });
 
+test("evidence suites cover recorded failures and portable browser proof seams", () => {
+  const scripts = packageJSON.scripts;
+  const contracts = scripts["check:groups:evidence:contracts"];
+  const browser = scripts["check:groups:evidence:browser"];
+  for (const path of ["bench/catalog/record-attempt.test.mjs", "bench/json-api/*.test.mjs"]) assert.ok(contracts.includes(path));
+  for (const leaf of ["evidence", "source", "responses", "execution", "lifetimes"]) assert.ok(contracts.includes(`bench/fullstack-browser/native-${leaf}.test.mjs`));
+  for (const seam of ["runner", "qualification", "transports", "binding-dispatch", "binding-effects", "binding-window", "browser", "capture", "resources", "row7", "ledger", "lifecycle", "lifecycle-proof", "verify"]) assert.ok(browser.includes(`bench/fullstack-browser/${seam}.test.mjs`));
+  assert.ok(browser.includes('--test-skip-pattern="^retained real w28 "'));
+  assert.ok(browser.includes(" && node --test "));
+});
+
+test("the native Linux kernel controls run in a required host job", () => {
+  const job = workflow.jobs.kernel;
+  assert.equal(job["runs-on"], "ubuntu-24.04");
+  assert.equal(job.needs, "scope");
+  assert.equal(job.if, "needs.scope.outputs.kernel == 'true'");
+  assert.equal(job["continue-on-error"], undefined);
+  const driver = job.steps.find((step) => step.run?.includes("scripts/benchmark-kernel-ci.sh"));
+  const json = job.steps.find((step) => step.run?.includes("bench/json-api/load-resource-probe.mjs"));
+  for (const step of [driver, json]) {
+    assert.ok(step);
+    assert.equal(step.if, undefined);
+    assert.equal(step["continue-on-error"], undefined);
+  }
+  assert.equal(driver.run, 'sudo /bin/bash scripts/benchmark-kernel-ci.sh "$(command -v node)" "$PWD"');
+  const script = readFileSync(new URL("scripts/benchmark-kernel-ci.sh", root), "utf8");
+  assert.ok(script.includes('scripts/benchmark-mixed-mount-smoke.mjs'));
+  assert.ok(!script.includes("--privileged"));
+});
+
 const resourceProbeMocks = String.raw`
   _owned=$(printf '%064d' 1)
   _foreign=$(printf '%064d' 2)

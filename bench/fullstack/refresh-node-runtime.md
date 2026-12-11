@@ -96,7 +96,7 @@ only; no arm64 image was built. These are build and correctness checks, not timi
    1 skipped; 134) and `check:client-heavy` (117). The skips are opt-in Linux or Docker
    tests. The first `evidence:core` run failed 31 tests because a diagnostic report
    file had been left in the checkout; with the checkout clean it passed.
-   `check:marketplace` passed 267 and failed 1: its `droplet.test.mjs` systemd unit
+   `check:marketplace` passed 267 and failed 1: its former droplet launcher's systemd unit
    check, which spawns `systemd-analyze`, absent from the container; neither that test
    nor its contract changes here.
 6. `native-controls.test.mjs` failed both tests in that container. Its Docker ledger test
@@ -201,7 +201,7 @@ Both are resolved by the Debian 13 refresh above:
 | `the former Fullstack cloud launcher` | `node:24-bookworm-slim` for the browser item API | Cloud owner | `node:26.13.1-trixie-slim` by digest, 2026-11-24 |
 | `bench/fullstack/apps/django/qualify-production.mjs` | `node:24-bookworm-slim` for upstream (already `node:26.13.1-bookworm-slim` by digest; this entry was stale) | Server owner | `node:26.13.1-trixie-slim` by digest, 2026-11-24 |
 
-The search also covered `bench/workloads/cloud-*.mjs`, the former launcher and
+The search also covered the removed cloud controller, the former launcher and
 the former isolated controller tree; no additional literal Node image pins were found there at the base.
 Those paths and all other server/.NET/Rust application subtrees remain untouched.
 Historical result files are not refresh targets. The descriptive Node 24 references

@@ -4,7 +4,6 @@ import { closeSync, constants, fstatSync, openSync } from "node:fs";
 
 export { browserDockerGateEnv } from "./docker-gate-channel.mjs";
 
-const containerId = /^[a-f0-9]{64}$/;
 
 export { containerState } from "../workloads/native-host.mjs";
 

@@ -17,6 +17,7 @@ test("planning discovers current official options, but never fabricates ready ev
     assert.deepEqual(p.deploymentIntent, deploymentPlan(name));
     assert.equal(p.deploymentIntent.execution, "plan-only; not execution authorization or certification");
     assert.equal(p.execution.runner, runnerFor(name).entry);
+    assert.deepEqual(p.execution.args, runnerFor(name).selection);
     assert.ok(readFileSync(new URL(`../../${p.execution.runner}`, import.meta.url), "utf8").length > 0);
     assert.deepEqual(p.execution.remote, { runner: "bench/remote.mjs", guide: "bench/REMOTE.md" });
     if (name === "catalog-page") assert.deepEqual(p.execution.descriptor, groupDescriptor(name));

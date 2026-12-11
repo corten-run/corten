@@ -260,7 +260,7 @@ test("the standalone paired counter does not select unrelated Catalog parity bui
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/native-trace-cost.mjs"]), { apps: allApps, json: true });
 });
 
-test("standalone Fullstack build and droplet tooling keep Corten parity and the evidence gates", () => {
+test("standalone Fullstack build tooling keep Corten parity and the evidence gates", () => {
   const paths = ["bench/fullstack/build.mjs"];
   const expected = { apps: ["corten"], json: true };
   for (const path of paths) {
@@ -1266,8 +1266,7 @@ test("native kernel controls run for fixture and tooling inputs, not portable so
   const watchlist = "scripts/smoke/page-writes.mjs";
   assert.equal(selectEvidence([watchlist]), true);
   assert.equal(selectKernel([watchlist]), false);
-  for (const path of ["scripts/benchmark-kernel-ci.sh",
-    "scripts/benchmark-kernel-ci.sh", "scripts/ci-docker-hub-mirror.sh", "scripts/ci-docker-hub-mirror.mjs",
+  for (const path of ["scripts/benchmark-kernel-ci.sh", "scripts/ci-docker-hub-mirror.sh", "scripts/ci-docker-hub-mirror.mjs",
     "scripts/benchmark-scope.mjs", "scripts/smoke-other/new-helper.mjs",
     ".github/workflows/benchmark-evidence.yml", "package-lock.json"]) {
     assert.equal(selectKernel([path]), true, path);
@@ -1296,21 +1295,12 @@ function kernelEntries(read = path => readFileSync(new URL(path, root), "utf8"))
   assert.ok(shells.length, "no kernel shell entries");
   const script = [commands, ...shells.map(path =>
     read(path).replaceAll("$here/", path.slice(0, path.lastIndexOf("/") + 1)))].join("\n");
-  // Read Node arguments and inline imports, including the generated unit's test path.
+  // Read Node arguments and inline imports.
   const paths = [...script.matchAll(/(?:^|[\s"'`])(?:\$checkout\/|\.\/)?([\w/.$\-{}]+\.mjs)(?=[\s"'`;&|()<>]|$)/g)]
     .map(([, path]) => path);
   assert.ok(paths.length > 0, "no kernel Node entries");
-  const entries = paths.flatMap(path => {
-    if (!path.includes("$")) return path;
-    const suites = /^\s*for suite in ([\w -]+); do$/m.exec(script);
-    const branch = /const file = suite === '([\w-]+)' \? '[^']+\.mjs'/.exec(script);
-    assert.ok(suites && branch && path.includes("${suite}"), "trace new kernel unit path: " + path);
-    const values = suites[1].split(/\s+/);
-    assert.ok(values.length > 1 && values.includes(branch[1]), "trace new kernel suite branches");
-    return values.filter(suite => suite !== branch[1]).map(suite => path.replaceAll("${suite}", suite));
-  });
-
-  return { shells, modules: [...new Set(entries)] };
+  for (const path of paths) assert.ok(!path.includes("$"), "trace new kernel module path: " + path);
+  return { shells, modules: [...new Set(paths)] };
 }
 
 test("the native input guard sees a module before a shell command terminator", () => {

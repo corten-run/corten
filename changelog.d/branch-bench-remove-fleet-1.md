@@ -1,1 +1,1 @@
-- Run benchmark groups remotely with `bench/remote.mjs` or locally with each group’s runner. The old fleet and droplet launchers are removed. [Remote runner](https://github.com/corten-run/corten/pull/3073)
+- Run benchmark groups remotely with `bench/remote.mjs` or locally with each group’s runner. The old fleet and droplet launchers are removed. [#3073 Run a benchmark group on a throwaway droplet with its own runner](https://github.com/corten-run/corten/pull/3073)
