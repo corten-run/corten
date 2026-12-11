@@ -62,8 +62,8 @@ jobs:
       # Ubuntu's to update, and a toolchain install that tries to update it fails.
       - name: The build's and the deploy's tools
         run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          apt-get -o Acquire::Retries=3 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             build-essential ca-certificates curl git openssh-client rustup
       # The job that holds the deploy key runs its actions at the commits read, not at tags that
       # can move.
@@ -93,7 +93,9 @@ jobs:
           site="https://$SITE_DOMAIN"
           # A machine that stops answering is given up on within 20 seconds, so the step goes on
           # to put the release before back over a new connection.
-          options="-i $HOME/.ssh/site -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3"
+          # In the container HOME is not the user's home in /etc/passwd, which is where OpenSSH
+          # looks for ~/.ssh: the known host key is named, and no other key is accepted.
+          options="-i $HOME/.ssh/site -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3"
           ssh="ssh $options deploy@$SITE_HOST"
           # deploy/release.sh runs on the machine, sent with each deploy.
           machine() { $ssh sh -s -- "$@" < examples/corten-site/deploy/release.sh; }
