@@ -60,10 +60,6 @@ cd my-app
 corten dev    # serves http://localhost:3000 and reloads on save
 ```
 
-Node.js is there for one step: `corten check` runs TypeScript's `tsc` over the JSDoc in your
-scripts, so a wrong type in one fails the check. Nothing bundles or transpiles them, and
-`corten dev`, the build and the deployed app run without Node.js.
-
 `cargo binstall` checks the prebuilt binary's download only by HTTPS; to check it against its
 build first, download it as in
 [Verify a prebuilt binary](docs/guide/getting-started.md#verify-a-prebuilt-binary), using GitHub
@@ -435,10 +431,6 @@ convenience, and a nicer API that slows every page loses. Every pull request is 
 these values, in this order, before it merges ([CONTRIBUTING.md](CONTRIBUTING.md#review)).
 
 ## Contributing
-
-Tried Corten and something got in the way, or have a question? Say so in
-[Discussions](https://github.com/corten-run/corten/discussions): what stopped you is what we most
-want to hear.
 
 Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the layout, the
 checks and how a change is reviewed; report security issues as [SECURITY.md](SECURITY.md)

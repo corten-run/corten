@@ -17,9 +17,11 @@ runner exited nonzero. The command updates that group's report, measured commit,
 regeneration inputs, and this index. It never runs a benchmark or talks to the benchmark host.
 Use the measured revision's native report tool if its inputs are incompatible with this checkout.
 
-Catalog and Marketplace use their native Markdown renderers. JSON API uses the native report
-already written by its runner from the complete files. Those three keep the native Markdown as
-their regeneration input; the others keep the selected counts, status, and measurements.
+Catalog, Marketplace and JSON API use their native report tools on the downloaded inputs.
+The publication keeps structured tables, not source traces or free-form error output.
+The native tools calculate those table values at import; to apply a new calculation,
+republish from the downloaded run. Other groups keep just the counts, status and measurements
+used by the publication script.
 Regenerate any checked-in report without the download:
 
     node bench/results/publish.mjs <group>
@@ -40,3 +42,5 @@ raw archives, credentials, host identifiers, or captured pages.
 | client-heavy | Mounting and updating interactive browser screens | `628589f58692` | 2026-12-11 | [Report](client-heavy/report.md) |
 | live-delivery | Delivery and slow-reader behavior with bounded browser fan-out | `7a048b8688db` | 2026-12-11 | [Report](live-delivery/report.md) |
 | recoverable-live | Reconnect, replay, and snapshot recovery plus bounded fan-out | `7a048b8688db` | 2026-12-11 | [Report](recoverable-live/report.md) |
+
+<!-- End group index -->
