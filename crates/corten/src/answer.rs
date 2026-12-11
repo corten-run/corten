@@ -88,6 +88,21 @@ pub enum Format {
 )]
 pub trait Answer: IntoResponse + Sized {
     /// An unwrapped, buffered answer with a fixed type and no response fields of its own.
+    ///
+    /// ```compile_fail,E0603
+    /// use corten::{Answer, answer::{AnyAnswer, AnyInputs, Format, NotAFeed}, http::{IntoResponse, Response}};
+    /// struct Mine;
+    /// impl IntoResponse for Mine {
+    ///     fn into_response(self) -> Response { "ordinary".into_response() }
+    /// }
+    /// impl Answer for Mine {
+    ///     const READ: corten::answer::sealed::Read = <String as Answer>::READ;
+    ///     const FORMAT: Format = Format::Html;
+    ///     type Inputs = AnyInputs;
+    ///     type Rows = NotAFeed;
+    ///     type Kind = AnyAnswer;
+    /// }
+    /// ```
     #[doc(hidden)]
     const READ: sealed::Read = sealed::Read::Ordinary;
     /// How the route's failures are answered.

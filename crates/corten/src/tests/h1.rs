@@ -135,7 +135,7 @@ async fn planned_text_and_bytes_match_staged_wire_answers() {
                     .route::<PlannedEmpty>(crate::route::get(|| async { "" }))
                     .route::<PlannedWithBody>(crate::route::get(|_: String| async { "body reader" }));
                 #[cfg(feature = "json")]
-                let api = api.errors(|status, _| status.as_u16().to_string());
+                let api = if inherit { api.errors(|status, _| status.as_u16().to_string()) } else { api };
                 api
             })
         };

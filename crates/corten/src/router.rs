@@ -53,7 +53,7 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
     }
 
     /// Bind the concrete handler future to this scope's stages before type erasure.
-    fn bind_read(self: Arc<Self>, _: &Arc<crate::app::PlannedRead>) -> Option<Route> {
+    fn bind_read(self: Arc<Self>, _: &crate::app::ReadPlans) -> Option<Route> {
         None
     }
 
@@ -106,19 +106,16 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
         Box::pin(self.handler.clone().call(req, self.state.clone()))
     }
 
-    fn bind_read(self: Arc<Self>, plan: &Arc<crate::app::PlannedRead>) -> Option<Route> {
-        let fields = plan.fields(H::READ)?.clone();
-        let bound = Arc::new((self.clone(), plan.clone(), fields));
+    fn bind_read(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
+        let plan = plans.for_answer(H::READ)?;
+        let bound = Arc::new((self.clone(), plan.clone()));
         Some(Arc::new(ReadMethod {
             plan: plan.clone(),
             ordinary: self,
             planned: move |req| {
                 let bound = bound.clone();
                 Box::pin(async move {
-                    bound
-                        .1
-                        .run(req, &bound.2, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields))
-                        .await
+                    bound.1.run(req, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
                 }) as Answering
             },
         }))
@@ -968,10 +965,10 @@ struct Entry {
 struct Reads(Arc<dyn Stages>);
 
 impl Reads {
-    fn bind(slots: &mut [Option<Route>; 9], stages: Arc<dyn Stages>, plan: &Arc<crate::app::PlannedRead>) -> Arc<dyn Stages> {
+    fn bind(slots: &mut [Option<Route>; 9], stages: Arc<dyn Stages>, plans: &crate::app::ReadPlans) -> Arc<dyn Stages> {
         let mut any = false;
         for route in slots[..=HEAD].iter_mut().flatten() {
-            if let Some(planned) = route.clone().bind_read(plan) {
+            if let Some(planned) = route.clone().bind_read(plans) {
                 *route = planned;
                 any = true;
             }
@@ -1053,7 +1050,7 @@ impl Router {
         table: Table,
         connect: Option<(Route, Arc<dyn Stages>)>,
         stages: Option<Arc<dyn Stages>>,
-        at: impl Fn(&str) -> Option<(Arc<dyn Stages>, Option<Arc<crate::app::PlannedRead>>)>,
+        at: impl Fn(&str) -> Option<(Arc<dyn Stages>, Option<crate::app::ReadPlans>)>,
     ) -> Self {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());

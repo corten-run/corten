@@ -3257,11 +3257,44 @@ impl ReadFields {
     }
 }
 
-pub(crate) struct PlannedRead {
+/// The read plans offered to the methods in one scope, used only at startup.
+#[derive(Clone)]
+pub(crate) struct ReadPlans {
     #[cfg(feature = "json")]
-    json: ReadFields,
-    text: ReadFields,
-    bytes: ReadFields,
+    json: Arc<PlannedRead>,
+    text: Arc<PlannedRead>,
+    bytes: Arc<PlannedRead>,
+}
+
+impl ReadPlans {
+    fn for_scope<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>) -> Option<Self> {
+        let mount = scope.mount.as_ref()?;
+        if layer.shared.dev || !mount.origins().is_empty() || S::has_middleware(&layer.steps.scope(scope)) {
+            return None;
+        }
+        let plan = |content_type| PlannedRead::new(layer, scope, content_type);
+        Some(Self {
+            #[cfg(feature = "json")]
+            json: plan(crate::api::JSON)?,
+            text: plan(crate::response::TEXT)?,
+            bytes: plan(crate::response::OCTETS)?,
+        })
+    }
+
+    pub(crate) fn for_answer(&self, kind: crate::answer::sealed::Read) -> Option<&Arc<PlannedRead>> {
+        use crate::answer::sealed::Read;
+        match kind {
+            Read::Ordinary => None,
+            #[cfg(feature = "json")]
+            Read::Json => Some(&self.json),
+            Read::Text => Some(&self.text),
+            Read::Bytes => Some(&self.bytes),
+        }
+    }
+}
+
+pub(crate) struct PlannedRead {
+    fields: ReadFields,
     host: crate::security::HostCheck,
     bounds: bool,
     scope: Arc<Scope>,
@@ -3269,15 +3302,8 @@ pub(crate) struct PlannedRead {
 }
 
 impl PlannedRead {
-    fn for_scope<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>) -> Option<Arc<Self>> {
-        let mount = scope.mount.as_ref()?;
-        if layer.shared.dev || !mount.origins().is_empty() || S::has_middleware(&layer.steps.scope(scope)) {
-            return None;
-        }
-        #[cfg(feature = "json")]
-        let json = ReadFields::new(&scope.lines, crate::api::JSON)?;
-        let text = ReadFields::new(&scope.lines, crate::response::TEXT)?;
-        let bytes = ReadFields::new(&scope.lines, crate::response::OCTETS)?;
+    fn new<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>, content_type: &'static str) -> Option<Arc<Self>> {
+        let fields = ReadFields::new(&scope.lines, content_type)?;
         let failure = {
             let (layer, scope) = (layer.clone(), scope.clone());
             Box::new(move |res| {
@@ -3293,27 +3319,7 @@ impl PlannedRead {
                 }) as crate::router::Answering
             })
         };
-        Some(Arc::new(Self {
-            #[cfg(feature = "json")]
-            json,
-            text,
-            bytes,
-            host: layer.policy.host_check(),
-            bounds: layer.bounds,
-            scope: scope.clone(),
-            failure,
-        }))
-    }
-
-    pub(crate) fn fields(&self, kind: crate::answer::sealed::Read) -> Option<&ReadFields> {
-        use crate::answer::sealed::Read;
-        match kind {
-            Read::Ordinary => None,
-            #[cfg(feature = "json")]
-            Read::Json => Some(&self.json),
-            Read::Text => Some(&self.text),
-            Read::Bytes => Some(&self.bytes),
-        }
+        Some(Arc::new(Self { fields, host: layer.policy.host_check(), bounds: layer.bounds, scope: scope.clone(), failure }))
     }
 
     pub(crate) fn accepts(&self, req: &Request) -> bool {
@@ -3329,7 +3335,6 @@ impl PlannedRead {
     pub(crate) async fn run<F: Future<Output = Response>>(
         &self,
         mut req: Request,
-        fields: &ReadFields,
         handler: impl FnOnce(Request, ReadOutput) -> F,
     ) -> Response {
         let deadline = self.scope.deadline;
@@ -3340,7 +3345,7 @@ impl PlannedRead {
         // The same deadline still polls the handler, which is dropped on cancellation.
         // A URL-only reader needs none of the admitted fields. Give their storage back to the
         // connection in the reply instead of allocating and later clearing another map.
-        let output = ReadOutput::prepare(&mut req, fields.clone());
+        let output = ReadOutput::prepare(&mut req, self.fields.clone());
         let mut held = Some(req);
         let res =
             page::run(Inbound(&mut held), |req| page::within(move || handler(req.take(), output), deadline), deadline, None)
@@ -3433,14 +3438,14 @@ fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direc
     let each: Vec<_> = [&scopes.own, &scopes.app]
         .into_iter()
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
-        .map(|scope| (scope, at(Some(scope)), direct.then(|| PlannedRead::for_scope(&layer, scope)).flatten()))
+        .map(|scope| (scope, at(Some(scope)), direct.then(|| ReadPlans::for_scope(&layer, scope)).flatten()))
         .collect();
     // The tunnel endpoint has no path. Fix its scope at registration, not for every empty path.
     let connect = connect.map(|route| (route, at(Some(&scopes.app))));
     Router::new(table, connect, Some(at(None)), |path| {
         let scope = scopes.of_route(path)?;
         let (_, stages, plan) = each.iter().find(|(each, _, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
-        let plan = plan.as_ref().filter(|p| p.scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));
+        let plan = plan.as_ref().filter(|_| scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));
         Some((stages.clone(), plan.cloned()))
     })
 }
