@@ -24,7 +24,9 @@ export function checkCell(plan, capture, records, request) {
   const isolated = { ...capture, results: capture.results.map((row) => row.request.id === request.id || row.request.index < request.index
     && row.request.source === request.source && row.request.client === request.client && row.state !== null ? row : unsent(row.request, "unsupported")) };
   const checked = oracle(plan, isolated, records);
-  return { passed: checked.valid && capture.results[request.index].outcome === expectedOutcome(request), error: checked.error };
+  const actual = capture.results[request.index].outcome, expected = expectedOutcome(request);
+  return { passed: checked.valid && actual === expected,
+    error: checked.error ?? (actual === expected ? null : `expected ${expected}, got ${actual}`) };
 }
 
 export function upstreamEvidence(observation, request) {
@@ -124,12 +126,19 @@ export function combine(plan, app, sources) {
   return capture;
 }
 
-// A caller cannot measure a subset or convert oracle rejection into permission to time it.
-export async function afterFunctionalGate({ apps, inventory, plan, captures, records }, measure) {
-  if (apps.length !== inventory.length || inventory.some((app) => !apps.includes(app))) throw new Error("timing blocked: incomplete inventory");
-  for (const app of inventory) {
-    const checked = oracle(plan, captures[app], records);
-    if (!checked.valid || !checked.result.functionalPassed) throw new Error("timing blocked: native functional evidence failed");
-  }
-  return measure();
+export function functionalFindings(plan, cells) {
+  const byId = new Map(cells.map((cell) => [cell.requestId, cell]));
+  return plan.requests.flatMap(({ id, index, variant }) => {
+    const cell = byId.get(id);
+    if (!cell || cell.passed) return [];
+    const reasons = [...new Set([cell.error, ...(cell.gaps ?? cell.reasons ?? [])].filter(Boolean))];
+    return [{ index, requestId: id, variant, reason: reasons.join("; ") || `native request ${cell.outcome}` }];
+  });
+}
+
+export function timingExclusion(entry) {
+  if (!entry.image) return "native image unavailable";
+  if (entry.cells.some((cell) => cell.status >= 100 && cell.status <= 599)) return null;
+  return Object.values(entry.sources).some((source) => source.container)
+    ? "no functional requests answered" : "native app did not start";
 }

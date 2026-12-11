@@ -59,10 +59,9 @@ export async function run(args) {
   finally { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
   const inventory = registry.selectedApps("mixed-production");
   const { createPlan } = mixed;
-  const { afterFunctionalGate, combine, emptyCapture, oracle, sha256, sleep } = capturesAPI;
+  const { combine, emptyCapture, functionalFindings, oracle, sha256, sleep, timingExclusion } = capturesAPI;
   options.apps ??= [...inventory];
   assert.ok(options.apps.every((app) => inventory.includes(app)), "app outside selected mixed-production inventory");
-  assert.ok(!options.measure || options.apps.length === inventory.length && inventory.every((app) => options.apps.includes(app)), "measurement requires the full retained inventory");
   const here = dirname(fileURLToPath(import.meta.url)), repo = resolve(here, "../..");
   const images = options.images ? JSON.parse(readFileSync(resolve(options.images), "utf8")) : {};
   const readbacks = options.readbacks ? JSON.parse(readFileSync(resolve(options.readbacks), "utf8")) : {};
@@ -79,7 +78,7 @@ export async function run(args) {
     contractSha256: registry.contractSha256("mixed-production"), retainedFamilies: registry.retainedFamilies, round: options.round, runId, options,
     startedAt: new Date().toISOString(), complete: false, functionalPassed: false, readyForLoad: false, timing: null, timingBlocked: true,
     scope: options.measure
-      ? "Native full-inventory functional/production gates followed by real calibrated equal-plan windows when eligible; no saturation/capacity or concurrent-workstation comparison claim."
+      ? "Native functional captures followed by equal-plan windows for answering adapters; no saturation/capacity or concurrent-workstation comparison claim."
       : "Native deterministic functional captures only; no production qualification, load, CPU, browser readiness or performance baseline claim.",
     host: { hostname: hostname(), platform: platform(), release: release(), node: process.version }, provenance: {}, tools: {}, failures: [], cleanupFailures: [],
     apps: Object.fromEntries(inventory.map((app) => [app, { selected: options.apps.includes(app), sources: {}, cells: plan.requests.map((request) => ({ requestId: request.id,
@@ -244,7 +243,7 @@ export async function run(args) {
             const path = join(raw, `${request.id}.json`);
             if (!existsSync(path)) continue;
             const saved = JSON.parse(readFileSync(path, "utf8")); capture.results[request.index] = saved.row;
-            Object.assign(entry.cells.find((c) => c.requestId === request.id), { outcome: saved.row.outcome, status: saved.row.status, passed: false,
+            Object.assign(entry.cells.find((c) => c.requestId === request.id), { outcome: saved.row.outcome, status: saved.row.status, passed: false, error: saved.check?.error ?? null,
               gaps: [...saved.evidence.gaps, "source-capture-incomplete"] });
           }
           parts[app].push({ capture, source });
@@ -259,35 +258,38 @@ export async function run(args) {
         }
       }
     }
-    const captures = {};
     for (const app of inventory) {
-      const capture = combine(plan, app, parts[app]); captures[app] = capture;
-      const checked = oracle(plan, capture, records); summary.apps[app].oracle = checked;
+      const capture = combine(plan, app, parts[app]);
+      summary.apps[app].oracle = oracle(plan, capture, records);
       writeFileSync(join(folder, `${app}-capture.json`), JSON.stringify(capture, null, 2));
     }
-    try {
-      await afterFunctionalGate({ apps: options.apps, inventory, plan, captures, records }, async () => {
-        assert.ok(inventory.every((app) => ["fixture", "api"].every((source) => {
-          const container = summary.apps[app].sources[source]?.container;
-          return container?.running && container.exitCode === 0 && !container.oomKilled && container.restartCount === 0;
-        })), "native functional participant health failed");
-        summary.functionalPassed = true;
-        if (!options.measure) {
-          summary.timingBlockReason = "functional-only run: request --measure for real production qualification/calibration/windows";
-          return;
-        }
-        const { measureNativeGroup } = await import("./measure.mjs");
-        summary.timing = await measureNativeGroup({ summary, options, folder, repo, nativeBuildRoot: buildRoot, runId, network, nodeImage, browserImage, plan, records, token, readbacks,
-          docker, io, own, remove, inspect, ready, save, captures });
-        summary.readyForLoad = summary.timing.qualified && summary.timing.calibrated;
-        summary.timingBlocked = summary.timing.timingBlocked;
-        summary.timingBlockReason = summary.timing.complete ? null : "native production qualification, calibration or steady window failed; retain all cells";
-      });
-    } catch {
-      summary.timingBlockReason = summary.functionalPassed ? "native measurement setup/execution failed" : "complete selected inventory must pass the existing mixed oracle on real native captures";
-      if (summary.functionalPassed && options.measure) fail(null, null, "native-measurement-setup-or-execution-failed");
-    }
+    summary.functionalFindings = Object.fromEntries(options.apps.map((app) => [app, functionalFindings(plan, summary.apps[app].cells)])
+      .filter(([, cells]) => cells.length));
     summary.complete = inventory.every((app) => summary.apps[app].sources.fixture?.complete && summary.apps[app].sources.api?.complete);
+    summary.functionalPassed = summary.complete && inventory.every((app) => {
+      const { oracle, sources } = summary.apps[app];
+      return oracle.valid && oracle.result.functionalPassed && Object.values(sources).every(({ container }) =>
+        container?.running && container.exitCode === 0 && !container.oomKilled && container.restartCount === 0);
+    });
+    if (!options.measure) {
+      summary.timingBlockReason = "functional-only run: request --measure for production observations";
+    } else {
+      const timingApps = inventory.filter((app) => options.apps.includes(app) && !timingExclusion(summary.apps[app]));
+      summary.timingExcluded = Object.fromEntries(options.apps.filter((app) => !timingApps.includes(app))
+        .map((app) => [app, timingExclusion(summary.apps[app])]));
+      if (!timingApps.length) summary.timingBlockReason = "no selected adapter built, started and answered";
+      else try {
+        const { measureNativeGroup } = await import("./measure.mjs");
+        summary.timing = await measureNativeGroup({ summary, options, timingApps, folder, repo, nativeBuildRoot: buildRoot, runId, network, nodeImage, browserImage, plan, records, token, readbacks,
+          docker, io, own, remove, inspect, ready, save });
+        summary.readyForLoad = summary.timing.calibratedApps.length > 0;
+        summary.timingBlocked = summary.timing.timedApps.length === 0;
+        summary.timingBlockReason = summary.timingBlocked ? "no adapter completed its steady windows" : null;
+      } catch {
+        summary.timingBlockReason = "native measurement setup/execution failed";
+        fail(null, null, "native-measurement-setup-or-execution-failed");
+      }
+    }
   } catch { fail(null, null, "suite-setup-or-execution-failed"); }
   finally {
     for (const name of execution.pendingNames()) try { await remove(name); } catch { summary.cleanupFailures.push({ name }); }
@@ -308,12 +310,34 @@ export async function run(args) {
     }
     io.dispose();
   }
-  console.log(`saved ${folder}; functionalPassed=${summary.functionalPassed}; timingBlocked=${summary.timingBlocked}`);
+  console.log(`saved ${folder}; ${formatResult(summary)}`);
   if (summary.timing?.connectionFloodResistance) console.log(summary.timing.connectionFloodResistance);
   return summary;
 }
 
+export function runExitCode(summary) {
+  if (!summary.options.measure) return Number(!summary.functionalPassed || !!summary.failures.length || !!summary.cleanupFailures.length);
+  const timed = summary.timing?.timedApps ?? [];
+  return Number(!timed.length || !summary.options.apps.every((app) => timed.includes(app)));
+}
+
+export function formatResult(summary) {
+  const timed = summary.timing?.timedApps ?? [];
+  const adapters = summary.options.apps.map((app) => {
+    const findings = (summary.functionalFindings?.[app] ?? []).map(({ index, requestId, variant, reason }) =>
+      `[${index}] ${requestId} (${variant ?? "default"}: ${reason})`);
+    if (!summary.options.measure) return findings.length ? `${app}: ${findings.join(", ")}` : null;
+    const excluded = summary.timingExcluded?.[app];
+    const status = timed.includes(app) ? "timed" : excluded ? `excluded (${excluded})` : "timing incomplete";
+    return `${app}: ${[status, ...findings].join(", ")}`;
+  }).filter(Boolean);
+  const failures = [...summary.failures, ...(summary.timing?.failures ?? [])].map(({ app, source, stage, cause }) =>
+    [app, source, stage, cause].filter(Boolean).join("/"));
+  return `functionalPassed=${summary.functionalPassed}; timingBlocked=${summary.timingBlocked}`
+    + `; adapters=${adapters.join(" | ") || "none"}; runner failures=${failures.join(", ") || "none"}; cleanup failures=${summary.cleanupFailures.length}`;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { const result = await run(process.argv.slice(2)); if (!result.functionalPassed || result.options.measure && result.timingBlocked || result.failures.length || result.cleanupFailures.length) process.exitCode = 1; }
+  try { const result = await run(process.argv.slice(2)); process.exitCode = runExitCode(result); }
   catch { console.error("mixed native runner: invalid configuration or unavailable local output"); process.exitCode = 1; }
 }

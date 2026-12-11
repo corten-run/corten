@@ -32,9 +32,11 @@ It prints one JSON `mixed-native-saved-verification/v1` verdict to stdout: `veri
 There is no write, fix, collect, execute, publish or ranking option. The API returns
 the same object, including `issues` (`kind`, `code`, `at`), every candidate's raw
 functional cells/outcomes/reasons and replayed oracle, and any replayed measurement
-cells/aggregates. `comparisonEligible` is always false for partial or blocked proof
-or historical qualification; only the current qualification profile can admit a
-current comparison.
+cells/aggregates. For new measured runs the verifier also reports `timingExcluded`
+with the excluded adapters and their failure reasons, and `measurement.timedApps`
+with the fully timed adapters. Incomplete or blocked proof and historical qualification
+cannot authorize comparison. Functional findings do not prevent diagnostic timing, and diagnostic timings
+do not establish parity or enter the comparable results.
 Diagnostics do not include arbitrary saved values or exception messages. Invalid
 round/commit arguments are not copied into the verdict; both identities remain null
 until their bounded syntax has been validated.
@@ -45,7 +47,7 @@ archives and image build labels. It replays the unchanged mixed oracle from each
 individual request artifact, compares source/merged captures and cells, and
 rederives saved calibration/steady metrics with `deriveWindow`. Resource streams and
 their original Docker rows/boundaries, participant identities, final sealed ledgers,
-pass counts and complete-group aggregates are checked rather than accepting summary
+pass counts and complete-adapter aggregates are checked rather than accepting summary
 `passed`/`eligible` flags. Unexecuted/failed cells remain visible and cannot rank.
 Every local executable dependency imported for replay, including transitive catalog
 statistics, fixtures, registry and conformance helpers, is checked against the requested
@@ -117,10 +119,11 @@ A fully recorded rejecting gate may have `verdict: "verified"`, issue kind
 `target-failed`, and the appropriate `recorded-failed` / `gated-not-run` dispositions.
 Only downstream stages that the replayed rejecting gate forbids are gated not-run.
 Missing raw observations, interrupted captures and failed apparatus
-are not waived. `functionalPassed` and `comparisonEligible` remain false for a
-functional rejection; no failed or partial attempt can rank. A successful comparison
-still requires every original functional, qualification, calibration, resource,
-ledger and repeated-window gate, plus disjoint CPU placement. See
+are not waived. `functionalPassed` still means the original full inventory passed.
+A comparison requires at least two timed adapters, all admitted adapters to finish
+their measurement, and every original qualification, calibration, resource, ledger
+and repeated-window check for those adapters, plus disjoint CPU placement. No failed
+or unproved adapter is ranked. See
 [producer evidence](PRODUCER-EVIDENCE.md) for the trust boundary and focused checks.
 
 Present qualification slots must be either an artifact-backed outcome or the known
@@ -189,8 +192,8 @@ node bench/mixed-production/run.mjs w2
 # Build an immutable local native-port commit, without editing any application checkout.
 node bench/mixed-production/run.mjs w4 --apps fastapi,django,spring --build --build-ref e8c23cf
 
-# Full inventory only: native functional parity, production qualification, calibration,
-# then three real equal-mix steady windows per source/candidate. No cloud action.
+# Check the selected inventory, then time each adapter that answered.
+# Each timed adapter runs three equal-mix steady windows per source. No cloud action.
 node bench/mixed-production/run.mjs w5 --build --measure --profile matched --passes 3 --duration 120 --warmup 15 --calibration 30
 
 # Bounded diagnostic, not a deadline qualification or a throughput measurement.
@@ -322,6 +325,9 @@ Results are atomically reserved under `results/<round>/`, never overwritten:
 - `summary.json`: `mixed-native-run/v1`, complete inventory, every request cell, native image
   IDs/build provenance, host/tool settings, shared-contract/harness hashes, oracle verdicts,
   source container states, readiness probe status/body hashes, failures and cleanup outcomes.
+  `functionalFindings` gives each failed cell's zero-based plan index, request ID, variant
+  and reason. With `--measure`, `timingExcluded` names adapters that did not build, start
+  or answer any functional request; `timing.timedApps` names those that finished timing.
 - `plan.json`, `marketplace.json`: complete unchanged effective plan and numeric input fixture.
 - `<app>/<source>/request_<n>.json`: durable primary-start marker, then actual normalized row,
   decoded native body hash/size, status/encoding/allowlisted headers, redacted native DOM,
@@ -349,33 +355,41 @@ ambiguous ownership leaves a cleanup failure alongside the original setup failur
 
 `validateResults` runs on the real merged capture. Isolated cell checks use only that cell and
 real preceding state transitions, with other cells explicitly unsupported, to expose independent
-read results even when a different write lacks state evidence. `afterFunctionalGate` blocks
-any measurement callback unless every selected registry candidate passes the complete oracle.
+read results even when a different write lacks state evidence. A valid capture with the
+wrong outcome now says what was expected and observed (for example, `expected deadline,
+got completed`). Functional operation clocks are diagnostic wall times only.
+
 Without `--measure`, the CLI leaves `readyForLoad: false`, `timingBlocked: true` and
-`timing: null`: functional parity alone cannot authorize measurement. With `--measure`, the
-additional observed gates and real windows below decide those fields, not a positive receipt
-or image declaration. Functional operation clocks are diagnostic wall times only.
-Exit status is nonzero for failed native
-parity, infrastructure failures or cleanup failures. `complete` means all source capture loops
-finished, not that the apps passed.
+`timing: null`, and exits nonzero on native parity, runner or cleanup failure. With
+`--measure`, functional findings appear alongside each adapter's timing status. Exit is
+zero only if every selected adapter was timed, regardless of their functional findings.
+`complete` at the top level means all original inventory capture loops finished,
+not that the apps passed.
 
 ## Actual Mixed Load
 
-The load implementation is separate from the functional-only runner foundation. `--measure`
-requires fresh automatic builds, clean committed source/harness state, the entire retained
-inventory, and at least two clients. `--profile defaults|matched` explicitly selects the native
+`--measure` requires fresh automatic builds, clean committed source/harness state, and
+at least two clients. It times every selected adapter that built, started and returned at least
+one HTTP response in the functional capture. The default selection is the full inventory.
+`--profile defaults|matched` explicitly selects the native
 configuration variant: its Docker build argument, actual `PROFILE` environment, image ID and
 runtime budgets are recorded. Matched uses the existing native production connection budget,
 not a replacement server. Neither variant is assumed feature-qualified; failed defaults are
 not relabeled as a passing variant. There is no external positive qualification input.
 
-Every candidate/source first runs the shared `bench/marketplace/qualify.mjs` precheck on
+Every admitted adapter/source first runs the shared `bench/marketplace/qualify.mjs` precheck on
 its real image/configuration. The `marketplace-production/v2` profile uses sequential,
 completed HTTP requests for methods, errors, compression, security headers, CSRF/origin,
 liveness, and API-source upstream error handling and recovery. It does not test request
 size limits, held connections, or the upstream deadline. Original probes are validated
 in memory. Saved capability cells and native probe/body hashes omit cookies and hidden
-secrets. Every candidate/source must pass; no successful subset is measured.
+secrets. Qualification and calibration results are retained and affect comparison
+eligibility, but do not stop steady timing. Warmup and steady cycles keep their
+unchanged oracle results and actual upstream observations. A failed oracle or upstream
+reconciliation leaves diagnostic metrics, not comparable metrics, when the window
+otherwise has valid timing evidence. Missing or invalid timing, resource, or participant
+evidence is not converted into a measurement. A shared apparatus or cleanup failure
+can still prevent further work.
 
 Connection-flood resistance: not measured.
 
@@ -448,8 +462,9 @@ publish comparative throughput claims from a concurrently loaded workstation.
 clock, source/image/runtime identities, cgroup counters, Docker samples and failure cells.
 Schemas are `mixed-native-measurement/v1`, `mixed-native-window/v1`,
 `mixed-native-window-receipt/v1` and `mixed-native-metrics/v1`. Aggregates are measured pass
-medians/ranges, not oracle rates. Native failed cells keep timing blocked; the implementation
-does not set readiness merely because the functional oracle accepted a capture.
+medians/ranges, not oracle rates. `readyForLoad` means at least one adapter
+qualified and calibrated for both sources. `timingBlocked` means no adapter finished
+every steady pass. A row with only a subset of its windows is not a timed adapter.
 
 ## Native Ports Needed
 

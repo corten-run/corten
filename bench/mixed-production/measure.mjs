@@ -6,7 +6,7 @@ import { cpuSettings } from "../catalog/contract.mjs";
 import { sampleStats } from "./stats.mjs";
 import { boundedFeatureProfile, boundedQualificationSettings } from "../marketplace/feature-contract.mjs";
 import { spread } from "../fullstack/passes.mjs";
-import { afterFunctionalGate, sha256, sleep } from "./capture.mjs";
+import { sha256, sleep } from "./capture.mjs";
 import { calibrationPolicy, deriveWindow, observedCpuCeiling } from "./metrics.mjs";
 import { resourceBoundary, resourceCoveragePolicy, mergeResourceSamples } from "./resources.mjs";
 import { reconcileLedger, upstreamManifest, upstreamPhase } from "./upstream-ledger.mjs";
@@ -24,12 +24,11 @@ export function savedRelative(root, path) {
 
 export async function measureNativeGroup(context) {
   const { summary, options, folder, repo, nativeBuildRoot, runId, network, nodeImage, browserImage, plan, records, token, readbacks,
-    docker, io, own, remove, inspect, ready, save, captures } = context;
-  // Recheck the entire unchanged native oracle at the measurement boundary.
-  await afterFunctionalGate({ apps: options.apps, inventory: summary.inventory, plan, captures, records }, async () => {});
+    docker, io, own, remove, inspect, ready, save, timingApps } = context;
+  assert.ok(timingApps.length, "no selected adapter answered its functional capture");
   assert.equal(summary.cleanupFailures.length, 0, "unclean native participants block measurement");
   assert.ok(!summary.provenance.nativeSource.dirty && !await io.command("git", ["status", "--porcelain"]), "measurement needs clean committed native/harness sources");
-  for (const app of summary.inventory) {
+  for (const app of timingApps) {
     const { buildInputs, contextArchiveSha256, image } = summary.apps[app];
     assert.deepEqual(sourceSnapshot(nativeBuildRoot, buildInputs.map((f) => f.path)).sourceFiles, buildInputs, "native source changed after build");
     assert.match(contextArchiveSha256, /^[a-f0-9]{64}$/, "immutable Docker build context required");
@@ -43,7 +42,7 @@ export async function measureNativeGroup(context) {
   const result = summary.timing = { schema: "mixed-native-measurement/v1", complete: false, qualified: false, calibrated: false,
     timingBlocked: true, comparisonEligible: false, nativeProfile: options.profile, qualificationProfile: boundedFeatureProfile, planSha256: plan.sha256,
     connectionFloodResistance: qualificationScope,
-    cpus, calibrationPolicy, resourceCoveragePolicy, interpretation: "Equal-plan closed-loop achieved load, not saturation/capacity; comparisons require explicit disjoint CPU placement and complete repeated native windows.",
+    cpus, calibrationPolicy, resourceCoveragePolicy, calibratedApps: [], timedApps: [], interpretation: "Equal-plan closed-loop achieved load, not saturation/capacity; comparisons require explicit disjoint CPU placement and complete repeated native windows.",
     cells: Object.fromEntries(summary.inventory.map((app) => [app, Object.fromEntries(["fixture", "api"].map((source) => [source, {
       qualification: null, calibration: null, passes: Array.from({ length: options.passes }, (_, i) => ({ pass: i + 1, outcome: "not-run", metrics: null })),
     }]))])), failures: [] };
@@ -121,7 +120,7 @@ export async function measureNativeGroup(context) {
       await own(appArgs(name, source, up, imageId), name); await ready(name, "/marketplace/en-US/item_1", probes, "app", startupWire);
       const startupObservation = await control(`http://127.0.0.1:${port}`, token, "startup");
       const seconds = stage === "calibration" ? options.calibration : options.duration;
-      const settings = { plan, records, app, source, base: "http://127.0.0.1:8080", upstream: `http://${up}:8080`, readbackPath: readbacks[app] ?? "/api/alerts",
+      const settings = { plan, records, app, source, observeFindings: true, base: "http://127.0.0.1:8080", upstream: `http://${up}:8080`, readbackPath: readbacks[app] ?? "/api/alerts",
         seconds, warmup: options.warmup, tailSeconds: options.tailSeconds, maxCycles: options.maxCycles, folder: outputPath(dir), settings: options, startupObservation };
       record(join(dir, "settings.json"), settings);
       await own(["run", "-d", "--network", `container:${name}`, ...cpus.load.args, "--memory", "2g", "--shm-size", "512m", ...mount,
@@ -181,7 +180,7 @@ export async function measureNativeGroup(context) {
         requestArtifacts, warmupCaptures: warmups.map((_, i) => { const path = join(dir, `warmup_${i}`, "capture.json"); return { path: savedRelative(folder, path), sha256: sha256(readFileSync(path)) }; }),
         cycleCaptures: window.cycles.map((cycle) => { const path = join(dir, `cycle_${cycle.cycle}`, "capture.json"); return { path: savedRelative(folder, path), sha256: sha256(readFileSync(path)) }; }) };
       const artifact = record(join(dir, "receipt.json"), raw);
-      const metrics = deriveWindow({ ...raw, captures, warmups, plan, records, quotas: Object.fromEntries(Object.entries(cpus).map(([role, value]) => [role === "api" ? "upstream" : role, observedCpuCeiling(value)])), stage });
+      const metrics = deriveWindow({ ...raw, captures, warmups, plan, records, observeFindings: true, quotas: Object.fromEntries(Object.entries(cpus).map(([role, value]) => [role === "api" ? "upstream" : role, observedCpuCeiling(value)])), stage });
       return { outcome: metrics.eligible ? "measured" : "calibration-or-window-rejected", artifact, metrics, stats };
     } catch (error) {
       record(join(dir, "failure.json"), { schema: "mixed-native-stage-failure/v1", app, source, stage, pass, readiness: probes,
@@ -193,26 +192,27 @@ export async function measureNativeGroup(context) {
     }
   }
   try {
-    for (const app of summary.inventory) for (const source of ["fixture", "api"]) {
+    for (const app of timingApps) for (const source of ["fixture", "api"]) {
       const cell = result.cells[app][source];
       try { cell.qualification = await runQualification(app, source); } catch { cell.qualification = { eligible: false, failure: "native-qualification-execution-failed" }; failure(app, source, "qualification"); }
       save();
     }
-    result.qualified = Object.values(result.cells).every((sources) => Object.values(sources).every((c) => c.qualification?.eligible));
-    if (!result.qualified) return result;
+    const qualifiedApps = timingApps.filter((app) => Object.values(result.cells[app]).every((c) => c.qualification?.eligible));
+    result.qualified = qualifiedApps.length === timingApps.length;
     await own(["run", "-d", "--network", "none", "--cpus", "1", "--memory", "128m", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:ro", ...mount,
       nodeImage.Id, "node", "-e", "setInterval(() => {}, 1000)"], cpuReader);
     // own resolves only after the original create acknowledgement and inspection.
     cpuReaderCreated = true;
-    for (const app of summary.inventory) for (const source of ["fixture", "api"]) {
+    for (const app of timingApps) for (const source of ["fixture", "api"]) {
       try { result.cells[app][source].calibration = await runWindow(app, source, "calibration", 0); }
       catch { result.cells[app][source].calibration = { outcome: "failed", metrics: null }; failure(app, source, "calibration"); }
       save();
     }
-    result.calibrated = Object.values(result.cells).every((sources) => Object.values(sources).every((c) => c.calibration?.metrics?.eligible));
-    if (!result.calibrated) return result;
+    const calibratedApps = qualifiedApps.filter((app) => Object.values(result.cells[app]).every((c) => c.calibration?.metrics?.eligible));
+    result.calibratedApps = calibratedApps;
+    result.calibrated = calibratedApps.length === timingApps.length;
     for (let pass = 1; pass <= options.passes; pass++) {
-      const offset = Math.floor((pass - 1) * summary.inventory.length / options.passes), order = summary.inventory.slice(offset).concat(summary.inventory.slice(0, offset));
+      const offset = Math.floor((pass - 1) * timingApps.length / options.passes), order = timingApps.slice(offset).concat(timingApps.slice(0, offset));
       for (const source of ["fixture", "api"]) for (const app of order) {
         const slot = result.cells[app][source].passes[pass - 1];
         try { Object.assign(slot, await runWindow(app, source, "steady", pass)); }
@@ -220,10 +220,14 @@ export async function measureNativeGroup(context) {
         save();
       }
     }
-    result.complete = Object.values(result.cells).every((sources) => Object.values(sources).every((c) => c.passes.every((p) => p.outcome === "measured")));
-    result.timingBlocked = !result.complete;
-    result.comparisonEligible = result.complete && options.passes >= 3 && Object.values(cpus).every((role) => role.cpuset !== null);
-    if (result.complete) for (const sources of Object.values(result.cells)) for (const c of Object.values(sources)) c.aggregate = {
+    result.timedApps = timingApps.filter((app) => Object.values(result.cells[app]).every((c) => c.passes.every((p) => p.metrics !== null)));
+    result.complete = result.timedApps.length === timingApps.length;
+    result.timingBlocked = result.timedApps.length === 0;
+    result.comparisonEligible = result.complete && result.calibrated && result.timedApps.length >= 2 && options.passes >= 3
+      && Object.values(cpus).every((role) => role.cpuset !== null)
+      && result.timedApps.every((app) => summary.apps[app].oracle?.result?.functionalPassed
+        && Object.values(result.cells[app]).every((c) => c.passes.every((p) => p.metrics.eligible)));
+    for (const app of result.timedApps) for (const c of Object.values(result.cells[app])) c.aggregate = {
       achievedOperationsPerSecond: spread(c.passes.map((p) => p.metrics.achievedPrimaryOperationsPerSecond)),
       primaryHttpP99Ms: spread(c.passes.map((p) => p.metrics.primaryHttpLatency.p99Ms)),
       cpuUsecPerOperation: spread(c.passes.map((p) => p.metrics.resources.app.cpuUsecPerPrimaryOperation)),

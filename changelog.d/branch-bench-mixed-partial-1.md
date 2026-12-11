@@ -1,0 +1,1 @@
+- Time every Mixed Production adapter that answers and report functional findings beside its timing, without treating those findings as parity ([Mixed Production guide](https://github.com/corten-run/corten/blob/main/bench/mixed-production/README.md#actual-mixed-load)).
