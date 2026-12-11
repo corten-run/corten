@@ -349,6 +349,11 @@ impl<T: ToJson> IntoResponse for Json<T> {
         crate::answer::sealed::MayShare::NO
     }
 
+    fn __json_read(self, fields: crate::app::JsonOutput) -> Response {
+        debug_assert!(T::__KEPT.0);
+        fields.finish(to_vec(&self.0).into())
+    }
+
     fn into_response(self) -> Response {
         let mut res = self.0.__into_response().0;
         // Room for the headers `App` adds too, so the map is allocated once.

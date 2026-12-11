@@ -1326,6 +1326,17 @@ CSP allows it by its SHA-256 hash, computed once at startup. A nonce is made onl
 handler that takes a `Caller`, so static files, the runtime, the health checks and public pages
 never touch the session store.
 
+A JSON API handler returning `Json<T>` and taking only `Params` or no arguments needs no
+extra configuration. For an HTTP/1.1 `GET` or `HEAD` with exactly one field, `Host`, Corten's own server can run
+that handler and its stages in one future and write the scope's fixed response fields together.
+The host check, the scope's deadline, and the private JSON failure responses still apply.
+Dev mode, stored `Json<Raw>` responses, a route that can match more than one API scope, and
+requests offering compression use the ordinary stages. So do apps with outer layers or an
+access log and scopes with middleware or CORS (allowed origins): those readers must see real
+headers. `App::router()` always exposes the ordinary service. Tests through `App::test()`
+exercise those same ordinary stages, not the native plan; use a running server to test the
+planned wire response.
+
 Measured with callgrind (instructions per request, release build, in-process `oneshot`; `bare
 axum` is the same handler with no layers). "Three layers" and "one middleware" are one run each;
 the last two columns are the median of 5 runs before and 4 after (range in parentheses), since
@@ -3582,8 +3593,18 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    `HttpOnly; Secure; SameSite=Lax; Path=/` the default, and an answer that sets a cookie is never
    stored by a shared cache. A JSON sign-in sets it the same way, `Json(session).with_cookie(..)`.
    Never append a `Set-Cookie` header by hand.
-   `SetCookie::path` requires a leading `/` and rejects semicolons and ASCII control bytes where
-   you set it. Non-ASCII paths are sent as UTF-8 bytes.
+   `SetCookie::path` takes the path as your links write it, such as a typed route's `href()`: a
+   browser matches the cookie's path against the request path byte for byte, and asks for the
+   path its link wrote. Bytes a browser encodes in a path (non-ASCII, a space and a few
+   punctuation marks) are encoded the same way, so `path("/café")` is `Path=/caf%C3%A9`; the
+   rest, `%` included, are sent as given. A route's `href()` escapes more than a browser does
+   (`'`, `@` in a parameter), so pass the href, not the text it was made from, and leave off any
+   query or fragment. A path no request can match is refused: no leading `/`, a semicolon, a `?`
+   or `#`, a `|` (browsers disagree on it), an ASCII control byte, a backslash, a `.` or `..`
+   segment, an escaped letter, digit or `-._~`, or more than 1,024 bytes once encoded. Like
+   `new`, `path` panics on one, which suits a literal; for a path that holds text a request sent
+   (a route whose parameter came from the URL), `SetCookie::try_path` returns an
+   `InvalidCookiePath` the handler answers instead.
    A return address the sign-in page was given (`?next=/account/cart`) is text from outside:
    `corten::Local::parse(&next)` keeps it only when it is a path on this site (not `//host`,
    `/\host`, a `..` segment or a full URL, so the redirect cannot lead elsewhere; nor a

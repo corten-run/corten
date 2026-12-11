@@ -30,9 +30,23 @@ impl RequestIdentity {
     const UNPROVEN: Self = Self(false);
 }
 
+/// Private-module proof; an app cannot classify its extractor as a built-in URL reader.
+#[doc(hidden)]
+pub struct UrlOnly(pub(crate) bool);
+
 /// A value read from a request's head (its method, URL and headers, and what the stages put in
 /// its extensions), which a handler takes as an argument. A refusal is `Rejection`, answered as
-/// it is.
+/// it is. A custom reader can observe the caller and cannot opt into Corten's URL-only plan:
+///
+/// ```compile_fail,E0326
+/// use corten::extract::FromRequestParts;
+/// struct Reader;
+/// impl FromRequestParts<()> for Reader {
+///     type Rejection = std::convert::Infallible;
+///     const URL_ONLY: bool = true;
+///     async fn from_request_parts(_: &mut corten::http::request::Parts, _: &()) -> Result<Self, Self::Rejection> { Ok(Reader) }
+/// }
+/// ```
 #[diagnostic::on_unimplemented(
     message = "a request cannot fill `{Self}`",
     note = "a handler's arguments are Corten's extractors (Req, Params, Form, Caller, ..), State<T> of the routes' state, or an extractor of the app's own that implements corten::extract::FromRequestParts; axum's extractors are not read by Corten's router"
@@ -62,6 +76,10 @@ pub trait FromRequestParts<S>: Sized {
 
     /// What answers the request when the value cannot be read.
     type Rejection: IntoResponse;
+
+    /// Only Corten's URL readers set this. Other extractors may observe the signal or the caller.
+    #[doc(hidden)]
+    const URL_ONLY: crate::handler::UrlOnly = UrlOnly(false);
 
     /// Reads the value from the request's head.
     fn from_request_parts(parts: &mut Parts, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send;
@@ -104,6 +122,9 @@ pub trait FromRequest<S, M = private::ViaRequest>: Sized {
     /// What answers the request when the value cannot be read.
     type Rejection: IntoResponse;
 
+    #[doc(hidden)]
+    const URL_ONLY: UrlOnly = UrlOnly(false);
+
     /// Reads the value from the request.
     fn from_request(req: Request, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send;
 }
@@ -111,6 +132,7 @@ pub trait FromRequest<S, M = private::ViaRequest>: Sized {
 impl<S: Send + Sync, T: FromRequestParts<S>> FromRequest<S, private::ViaParts> for T {
     const __IDENTITY: RequestIdentity = <T as FromRequestParts<S>>::__IDENTITY;
     type Rejection = <T as FromRequestParts<S>>::Rejection;
+    const URL_ONLY: UrlOnly = T::URL_ONLY;
 
     fn from_request(req: Request, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
         let (mut parts, _) = req.into_parts();
@@ -290,6 +312,12 @@ impl<S> std::ops::DerefMut for State<S> {
 /// impl from another's. Public in a private module: functions an app calls name it as a bound,
 /// and an app cannot name or implement it.
 pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
+    /// The value before conversion; internal handlers wrapping an HTTP response use `Response`.
+    type Output: IntoResponse;
+
+    const URL_ONLY: bool = false;
+    const JSON_READ: bool = false;
+
     /// The typed route's answer is a patch in action mode.
     const ACTION_PATCHES: bool = false;
 
@@ -313,6 +341,11 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
         None
     }
 
+    /// Called only for a startup-proved JSON route with URL-only arguments.
+    fn read(self, req: Request, state: S, _: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
+        self.call(req, state)
+    }
+
     /// The answer to `req`.
     fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static;
 }
@@ -324,8 +357,16 @@ where
     S: Send + Sync + 'static,
     Res: IntoResponse,
 {
+    type Output = Res;
+
     const DISCARDS_BARE_REQUEST: bool = true;
     const PRESERVES_IDENTITY: bool = true;
+    const URL_ONLY: bool = true;
+
+    #[allow(clippy::manual_async_fn)]
+    fn read(self, _: Request, _: S, fields: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
+        async move { self().await.__json_read(fields) }
+    }
 
     // Not an `async fn`: it would hold the request and the state in the future for nothing.
     #[allow(clippy::manual_async_fn)]
@@ -336,6 +377,23 @@ where
 }
 
 macro_rules! handlers {
+    (@read $handler:ident, $req:ident, $state:ident, [$($ty:ident),*], $last:ident, $finish:ident($($arg:ident)?)) => {{
+        let (mut parts, body) = $req.into_parts();
+        async move {
+            $(
+                let $ty = match $ty::from_request_parts(&mut parts, &$state).await {
+                    Ok(value) => value,
+                    Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+                };
+            )*
+            let req = Request::from_parts(parts, body);
+            let $last = match $last::from_request(req, &$state).await {
+                Ok(value) => value,
+                Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+            };
+            $handler($($ty,)* $last,).await.$finish($($arg)?)
+        }
+    }};
     ([$($ty:ident),*], $last:ident) => {
         #[allow(non_snake_case, unused_mut)]
         impl<F, Fut, S, Res, M, $($ty,)* $last> Handler<(M, $($ty,)* $last,), S> for F
@@ -348,26 +406,20 @@ macro_rules! handlers {
             $( $ty: FromRequestParts<S> + Send + 'static, )*
             $last: FromRequest<S, M> + Send + 'static,
         {
+            type Output = Res;
+
             const PRESERVES_IDENTITY: bool =
                 <$last as FromRequest<S, M>>::__IDENTITY.0
                     $(&& <$ty as FromRequestParts<S>>::__IDENTITY.0)*;
 
+            const URL_ONLY: bool = $($ty::URL_ONLY.0 &&)* $last::URL_ONLY.0;
+
             fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
-                let (mut parts, body) = req.into_parts();
-                async move {
-                    $(
-                        let $ty = match $ty::from_request_parts(&mut parts, &state).await {
-                            Ok(value) => value,
-                            Err(rejection) => return crate::cache::unshared(rejection.into_response()),
-                        };
-                    )*
-                    let req = Request::from_parts(parts, body);
-                    let $last = match $last::from_request(req, &state).await {
-                        Ok(value) => value,
-                        Err(rejection) => return crate::cache::unshared(rejection.into_response()),
-                    };
-                    self($($ty,)* $last,).await.into_response()
-                }
+                handlers!(@read self, req, state, [$($ty),*], $last, into_response())
+            }
+
+            fn read(self, req: Request, state: S, fields: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
+                handlers!(@read self, req, state, [$($ty),*], $last, __json_read(fields))
             }
         }
     };

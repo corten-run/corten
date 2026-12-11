@@ -1294,6 +1294,8 @@ pub use corten_macros::routes;
 pub(crate) struct NoStoreHandler<H>(pub(crate) H);
 
 impl<H: crate::handler::Handler<T, S>, T, S> crate::handler::Handler<T, S> for NoStoreHandler<H> {
+    type Output = crate::response::Response;
+
     const PRESERVES_IDENTITY: bool = H::PRESERVES_IDENTITY;
 
     #[inline]
@@ -3892,6 +3894,7 @@ where
 {
     const __IDENTITY: crate::handler::RequestIdentity = crate::handler::RequestIdentity::PRESERVED;
     type Rejection = ParamsRejection;
+    const URL_ONLY: crate::handler::UrlOnly = crate::handler::UrlOnly(true);
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, ParamsRejection> {
         let path = <R::Path as __private::ReadPath>::read(parts).await?;
@@ -4714,6 +4717,8 @@ fn unshared(headers: &mut http::HeaderMap, no_store: bool) {
 pub(crate) struct Watched<H>(pub(crate) H);
 
 impl<H: crate::handler::Handler<T, S>, T, S> crate::handler::Handler<T, S> for Watched<H> {
+    type Output = crate::response::Response;
+
     const PRESERVES_IDENTITY: bool = H::PRESERVES_IDENTITY;
 
     #[inline]
@@ -5564,13 +5569,29 @@ pub mod __private {
 
     /// A handler a route names: an async function whose arguments a request fills (extractors,
     /// `Req`, `State<..>` of the routes module's state) and whose result is a response.
+    /// A wrapper's declared answer must be the concrete handler future's output, before
+    /// conversion to an HTTP response. Even two types that both send text are not interchangeable:
+    ///
+    /// ```compile_fail,E0271
+    /// use corten::{answer::Signature, route::__private::RouteHandler};
+    /// use std::future::{ready, Ready};
+    /// struct Text;
+    /// impl Signature<((),)> for Text {
+    ///     type Args = ();
+    ///     type Out = String;
+    /// }
+    /// impl RouteHandler<((),), ()> for Text {
+    ///     type Handler = fn() -> Ready<&'static str>;
+    ///     fn into_handler(self) -> Self::Handler { || ready("hello") }
+    /// }
+    /// ```
     #[diagnostic::on_unimplemented(
         message = "`{Self}` cannot serve this route",
         label = "not a handler for these routes",
         note = "a handler is an async fn whose arguments are extractors (Req, Params, Form, ..), with a State<T> only for the module's #[corten::routes(state = T)], and whose result is a response"
     )]
-    pub trait RouteHandler<T, S> {
-        type Handler: Handler<T, S>;
+    pub trait RouteHandler<T, S>: crate::answer::Signature<T> {
+        type Handler: Handler<T, S, Output = Self::Out>;
         fn into_handler(self) -> Self::Handler;
     }
 

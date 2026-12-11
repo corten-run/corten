@@ -4509,6 +4509,8 @@ struct Named {
 }
 
 impl crate::handler::Handler<(), ()> for Named {
+    type Output = crate::response::Response;
+
     const PRESERVES_IDENTITY: bool = true;
 
     fn keeps(&self) -> Option<crate::kept::Shape> {
