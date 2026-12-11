@@ -4779,6 +4779,53 @@ async fn an_idle_feed_releases_its_subscriber_on_fin() {
     served.stop().await;
 }
 
+/// Dropping the upload exposes FIN on the second read-side look in the same poll.
+/// No timer, next event, or extra wake is needed after the response has flushed.
+#[cfg(feature = "feed")]
+#[tokio::test(start_paused = true)]
+async fn an_idle_feed_sees_fin_exposed_when_its_upload_ends() {
+    use futures_util::{stream, Stream};
+
+    let feed = subscription_feed();
+    let (io, mut client) = PipelineIo::with_capacity(1024, usize::MAX);
+    client.write_all(format!("POST / HTTP/1.1\r\n{HOST}Content-Length: 1\r\n\r\n").as_bytes()).await.unwrap();
+    let release = Arc::new(AtomicBool::new(false));
+    let service = Does({
+        let (feed, release) = (feed.clone(), release.clone());
+        move |request: Request<Body>| {
+            let release = release.clone();
+            let mut upload = Some(request.into_body());
+            feed.live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0)))).into_http().map(|feed| {
+                Body::wrap_feed(feed, |feed| {
+                    let mut data = Body::new(feed).into_data_stream();
+                    Body::from_stream(stream::poll_fn(move |cx| {
+                        if release.load(SeqCst) {
+                            drop(upload.take());
+                        }
+                        std::pin::Pin::new(&mut data).poll_next(cx)
+                    }))
+                })
+            })
+        }
+    });
+    let ending = AtomicBool::new(false);
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    let mut first = [0; 1024];
+    let read = client.read(&mut first).await.unwrap();
+    assert!(find(&first[..read], b"retry: 1000\n\n").is_some());
+    assert_eq!(feed.subscribers(), 1);
+
+    client.write_all(b"x").await.unwrap();
+    client.shutdown().await.unwrap();
+    release.store(true, SeqCst);
+    assert!(
+        matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)),
+        "FIN exposed by the upload ends the idle feed in this poll"
+    );
+    assert_eq!(feed.subscribers(), 0);
+}
+
 /// A generic stream keeps the ordinary half-close rule even when it uses SSE framing.
 #[tokio::test(start_paused = true)]
 async fn a_finite_event_stream_delivers_its_tail_after_fin() {
