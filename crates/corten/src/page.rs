@@ -1333,7 +1333,7 @@ fn default_error_document(req: &Req, failure: Failure) -> impl crate::view::Docu
 
 /// An error page with its arguments and state erased: the page's answer for a failed request,
 /// from the failure and the request as [`Asked`] kept it ([`error_page`] finishes it).
-pub(crate) type ErrorPage = dyn Fn(Failure, Parts) -> Pin<Box<dyn Future<Output = Response> + Send>> + Send + Sync;
+pub(crate) type ErrorPage = dyn Fn(Failure, Asked) -> Pin<Box<dyn Future<Output = Response> + Send>> + Send + Sync;
 
 /// The app's error page, as [`crate::App::error_page`] takes it: an async function of the
 /// [`Failure`] and then extractors, as a handler's arguments are (`Req`, the caller who is
@@ -1417,11 +1417,12 @@ where
     H: ErrorPageFn<T, S>,
     S: Clone + Send + Sync + 'static,
 {
-    Box::new(move |failure: Failure, parts: Parts| {
+    Box::new(move |failure, asked| {
         // Its extractors and handler run in custody of the request's signal, as a route's do, so
         // a key drawn or a caller read through a signal one of them replaced or took away still
         // reaches the answer's caching (#3106).
-        let stages = parts.extensions.get::<crate::Signal>().cloned();
+        let stages = asked.signal.clone();
+        let parts = asked.parts(failure.request_at_fault());
         Box::pin(crate::signal::InCustody::new(page.clone().answer(failure, parts, state.clone()), stages))
     })
 }
@@ -1429,17 +1430,11 @@ where
 /// The app's error page for `failure`, sent with its status.
 pub(crate) async fn error_page(shared: &Shared, asked: Asked, failure: Failure) -> Response {
     let status = failure.status();
-    let waits = failure.request_at_fault();
-    let mut parts = asked.parts();
     // In a debug build, what the failure says is kept for the plain text below: an unlisted
     // component in the layout fails the page and its error page alike.
     let detail = if cfg!(debug_assertions) { failure.detail().map(str::to_owned) } else { None };
-    // Started before the page is called, so they run beside its own reads.
-    if let Some(here) = parts.extensions.get::<crate::layout::StartHere>().cloned() {
-        here.at_error_page(&mut parts, waits);
-    }
     // The replacement page runs outside the route handler's submit-key watch.
-    let mut render = (shared.error_page)(failure, parts);
+    let mut render = (shared.error_page)(failure, asked);
     let mut watch = crate::form::KeyWatch::default();
     let (mut res, drew_key) =
         std::future::poll_fn(move |cx| watch.poll(Pin::new(&mut render), cx).map(|res| (res, watch.drew()))).await;
@@ -1558,7 +1553,7 @@ impl Asked {
     }
 
     /// The request again, for the error page's extractors.
-    pub(crate) fn parts(self) -> Parts {
+    fn parts(self, waits: bool) -> Parts {
         let Asked {
             uri,
             mode,
@@ -1601,6 +1596,9 @@ impl Asked {
         signal.mark_error_page();
         parts.extensions.insert(signal);
         if let Some(here) = here {
+            // Start layout reads before the page's own extractors, with StartHere left out
+            // of the head the reads see (as in Here::start_with).
+            here.at_error_page(&mut parts, waits);
             parts.extensions.insert(here);
         }
         parts
