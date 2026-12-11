@@ -45,6 +45,10 @@ Mixed and both Live groups get `--measure`, and Live Delivery uses the
 `native-feed` profile so the Corten port is included. Client Heavy uses the
 `client-heavy-comparison-v1` profile.
 
+Mixed pins the app to CPU 1, the upstream to CPUs 2–3, and the load generator
+to CPUs 4–7. Use a host with at least eight vCPUs. Marketplace runs as one
+complete group; the remote launcher does not take `--part`.
+
 SSH is polled every 30 seconds; a disconnection during polling does not stop
 the job. The host packs its results into one archive, which is copied back and
 unpacked under `bench/results-remote/` with `run.log` and `remote.json`.

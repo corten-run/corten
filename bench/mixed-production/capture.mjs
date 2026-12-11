@@ -19,12 +19,14 @@ const oracleFor = (validate) => (plan, capture, records) => {
 export const oracle = oracleFor(validateResults);
 export const prepareOracle = (plan, records) => oracleFor(prepareResultsValidator(plan, records));
 
-export function checkCell(plan, capture, records, request) {
+export function checkCell(plan, capture, records, request, reportOutcomeMismatch = true) {
   // Validate this cell with its real preceding state transitions, not fabricated success rows.
   const isolated = { ...capture, results: capture.results.map((row) => row.request.id === request.id || row.request.index < request.index
     && row.request.source === request.source && row.request.client === request.client && row.state !== null ? row : unsent(row.request, "unsupported")) };
   const checked = oracle(plan, isolated, records);
-  return { passed: checked.valid && capture.results[request.index].outcome === expectedOutcome(request), error: checked.error };
+  const actual = capture.results[request.index].outcome, expected = expectedOutcome(request);
+  const mismatch = reportOutcomeMismatch && actual !== expected ? `expected ${expected}, got ${actual}` : null;
+  return { passed: checked.valid && actual === expected, error: [checked.error, mismatch].filter(Boolean).join("; ") || null };
 }
 
 export function upstreamEvidence(observation, request) {
@@ -53,7 +55,7 @@ export function responseOutcome(request, response) {
 
 /** Execute in plan order. This is stricter than per-source/client ordering and makes injector
  * attribution unambiguous. Transport owns cookies/CSRF, never this module or the oracle. */
-export async function captureSource({ plan, records, app, source, transport, injector, settings, save }) {
+export async function captureSource({ plan, records, app, source, transport, injector, settings, save, reportOutcomeMismatch = true }) {
   const capture = emptyCapture(plan, app), cells = [];
   for (const request of plan.requests.filter((r) => r.source === source)) {
     const evidence = { requestId: request.id, source, stages: [], gaps: [], clock: "driver monotonic wall time, not CPU or load latency" };
@@ -110,7 +112,7 @@ export async function captureSource({ plan, records, app, source, transport, inj
       if (started && row.outcome === "not-run") row = { ...row, outcome: "network-error", error: "network-error" };
     }
     capture.results[request.index] = row;
-    const check = checkCell(plan, capture, records, request);
+    const check = checkCell(plan, capture, records, request, reportOutcomeMismatch);
     cells.push({ requestId: request.id, category: request.category, locale: request.locale, variant: request.variant,
       outcome: row.outcome, status: row.status, passed: check.passed, error: check.error, gaps: evidence.gaps });
     await save(request, { row, evidence, check }, "finished");
@@ -124,12 +126,27 @@ export function combine(plan, app, sources) {
   return capture;
 }
 
-// A caller cannot measure a subset or convert oracle rejection into permission to time it.
-export async function afterFunctionalGate({ apps, inventory, plan, captures, records }, measure) {
-  if (apps.length !== inventory.length || inventory.some((app) => !apps.includes(app))) throw new Error("timing blocked: incomplete inventory");
-  for (const app of inventory) {
-    const checked = oracle(plan, captures[app], records);
-    if (!checked.valid || !checked.result.functionalPassed) throw new Error("timing blocked: native functional evidence failed");
-  }
-  return measure();
+export function functionalFindings(plan, cells) {
+  const byId = new Map(cells.map((cell) => [cell.requestId, cell]));
+  return plan.requests.flatMap(({ id, index, variant }) => {
+    const cell = byId.get(id);
+    if (!cell || cell.passed) return [];
+    const reasons = [...new Set([cell.error, ...(cell.gaps ?? cell.reasons ?? [])].filter(Boolean))];
+    return [{ index, requestId: id, variant, reason: reasons.join("; ") || `native request ${cell.outcome}` }];
+  });
+}
+
+export function answeredFunctionalRequest(saved, request) {
+  if (saved?.row?.request?.id !== request.id || saved.evidence?.requestId !== request.id || saved.evidence.source !== request.source
+    || !Array.isArray(saved.evidence.stages)) return false;
+  return saved.evidence.stages.some(({ stage, status, elapsedMs }) =>
+    ["form-discovery", "primary", "native-redirect", "state-before", "state-after", "state-readback"].includes(stage)
+    && Number.isInteger(status) && status >= 100 && status <= 599 && Number.isFinite(elapsedMs) && elapsedMs >= 0);
+}
+
+export function timingExclusion(entry, answered) {
+  if (!entry.image) return "native image unavailable";
+  if (answered) return null;
+  return Object.values(entry.sources).some((source) => source.container)
+    ? "no functional requests answered" : "native app did not start";
 }

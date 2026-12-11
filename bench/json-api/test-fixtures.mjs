@@ -1,5 +1,5 @@
 // Synthetic test evidence only. Never imported by the runner or report.
-import { aggregate, cpuSettings, descriptor, deriveLoad, identity, imageLabels, k6Image, loadConfig, nodeImage, parseArgs, participantReceipt, payloads, phases, receiptSchema, route, runtimeContext, runtimeReceipt, schema, sha256, timingPlan, timedLoadCommand } from "./contract.mjs";
+import { aggregate, cpuSettings, descriptor, deriveLoad, identity, imageLabels, k6Image, loadConfig, nodeImage, parseArgs, participantReceipt, payloads, phases, route, runtimeContext, runtimeReceipt, schema, sha256, timingPlan, timedLoadCommand } from "./contract.mjs";
 import { jsonCheckSchema } from "../workloads/json-check.mjs";
 import { k6Provenance } from "../load-tool.mjs";
 import { recordAttemptSchema } from "../catalog/record-attempt.mjs";
@@ -86,12 +86,9 @@ export function result(args = [], { artifacts = new Map(), commit = "a".repeat(4
       execution: { Entrypoint: null, Cmd: ["/synthetic/app", app, payload] }, labels: imageLabels(s.commit, false, app, payload) };
     for (const profile of group.cases) {
       const prefix = app === "corten" ? `bench/${payloads[profile.payload].path}/corten` : `bench/fullstack/apps/${app}`;
-      const expected = identity(s, app, profile), context = runtimeContext(s, profile), files = { [`${prefix}/source.test`]: "synthetic audited test source" };
-      const receipt = { schema: receiptSchema, identity: expected, auditor: "test-only independent auditor", auditedAt: s.startedAt, findings: [],
-        verified: { typedCompleteRecord: true, nativeSerialization: true, noOutputCache: true, noJsonPassthrough: true,
-          fixtureParsedAtStartup: true, requestTimeFetchParse: true, upstreamErrors: true }, sourceFiles: Object.entries(files).map(([path, body]) => ({ path, sha256: sha256(body) })) };
+      const expected = identity(s, app, profile), context = runtimeContext(s, profile);
       entry.checks[profile.key] = { identity: expected, functional: functional(profile, records[profile.payload]),
-        raw: put({ identity: expected, runtime: runtime(expected, context), participants: participants(expected, context, ["upstream"]), events: raw[profile.key] }), native: put({ receipt, files }), nativeSerializationVerified: true, nativeSourceVerified: true };
+        raw: put({ identity: expected, runtime: runtime(expected, context), participants: participants(expected, context, ["upstream"]), events: raw[profile.key] }) };
       const runExpected = { ...expected, pass: 1 }, cold = { path: route(profile), first200At: "2026-11-12T10:00:00.200Z", containerStartedAt: "2026-11-12T10:00:00.000Z",
         first200MsFromContainerStart: 200, attempts: 2, bytes: 1000, successfulRequestMs: 2, type: "application/json", status: 200, measuredBeforeReadinessOrWarmup: true };
       const run = { pass: 1, identity: runExpected, complete: true, cold: { result: cold, raw: put({ identity: runExpected, runtime: runtime(runExpected, context),
@@ -118,7 +115,7 @@ export function result(args = [], { artifacts = new Map(), commit = "a".repeat(4
 }
 
 // Deliberately synthetic negative raw capture for verifier mutation tests.
-// It is not a native measurement or an independent source audit.
+// It is not a native measurement.
 export function failedResult(app = descriptor().apps[0], profile = descriptor().cases[0], { artifacts } = {}) {
   return gateFunctional(result([], { artifacts }), app, profile);
 }
