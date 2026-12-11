@@ -81,6 +81,252 @@ async fn read(client: &mut TcpStream, wait: Duration) -> (String, bool) {
     (String::from_utf8_lossy(&got).into_owned(), closed)
 }
 
+/// A planned HEAD carries the GET's length but no body, even in the middle of a pipeline.
+/// The next GET must retain its own framing and no recycled request fields.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_pipeline_matches_the_ordinary_writer() {
+    let app = || {
+        App::new(Routes::new())
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+    };
+    let planned = Served::start(app(), true).await;
+    let eager =
+        Served::start(app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })), true)
+            .await;
+    let request = concat!(
+        "GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        "HEAD /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        "GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        "GET /api/slow HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    );
+    use crate::h1::head::PLANNED_WRITES;
+    let before = PLANNED_WRITES.get();
+    let got = planned.closed(request).await;
+    assert_eq!(PLANNED_WRITES.get() - before, 3);
+    let expected = eager.closed(request).await;
+    assert_eq!(PLANNED_WRITES.get() - before, 3, "the layer saw ordinary headers on all four");
+    assert_eq!(statuses(&got), [200; 4]);
+    assert_eq!(got.matches("content-length: 2\r\n").count(), 4);
+    assert_eq!(got.matches("\r\n\r\n42").count(), 3);
+    assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()));
+    planned.stop().await;
+    eager.stop().await;
+}
+
+/// A response that no longer fits the compiled writer still sends the same policy fields
+/// and framing as an eager response. Exercise the fallback even in a release test build.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_writer_falls_back_on_changed_response_parts() {
+    use crate::h1::head::{self, Asked, Known, Output, PLANNED_WRITES};
+    use ::http::{HeaderValue, Version};
+    let app = || {
+        App::new(Routes::new())
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+    };
+    let (native, eager) = (app().build_router(true), app().router());
+    for (status, version, asked11, is_head, extra) in [
+        (StatusCode::CREATED, Version::HTTP_11, true, false, false),
+        (StatusCode::OK, Version::HTTP_10, true, false, false),
+        (StatusCode::OK, Version::HTTP_11, false, false, false),
+        (StatusCode::OK, Version::HTTP_11, true, true, false),
+        (StatusCode::OK, Version::HTTP_11, true, false, true),
+    ] {
+        let request = || {
+            Request::builder()
+                .method(if is_head { "HEAD" } else { "GET" })
+                .uri("/api/slow")
+                .header("host", "localhost")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (mut actual, body) = native.clone().oneshot(request()).await.unwrap().into_parts();
+        let (mut expected, _) = eager.clone().oneshot(request()).await.unwrap().into_parts();
+        let fields = body.json_fields().expect("fixture used the planned handler");
+        for parts in [&mut actual, &mut expected] {
+            parts.status = status;
+            parts.version = version;
+            if is_head {
+                parts.headers.remove(header::CONTENT_LENGTH);
+            }
+            if extra {
+                parts.headers.insert("x-added", HeaderValue::from_static("kept"));
+            }
+        }
+        let asked = Asked { head: is_head, http11: asked11, keep_alive: true };
+        let (mut got, mut want) = (Vec::new(), Vec::new());
+        let before = PLANNED_WRITES.get();
+        let wrote = Output { out: &mut got, parts: &mut actual, asked }.json(fields, if is_head { 0 } else { 2 }).unwrap();
+        let known = if is_head { Known::Nothing } else { Known::Exactly(2) };
+        assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked).unwrap());
+        assert_eq!(PLANNED_WRITES.get(), before);
+        assert_eq!(undated(&got), undated(&want));
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_head_uses_only_an_isolated_numeric_length_and_never_sends_body_bytes() {
+    use crate::h1::head::{self, Asked, Coding, Known, Output, PLANNED_WRITES};
+    let app = || {
+        App::new(Routes::new())
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+    };
+    let (native, eager) = (app().build_router(true), app().router());
+    for (length, extra, planned) in [("2", false, true), ("invalid", false, false), ("2", true, false)] {
+        let req = || Request::builder().method("HEAD").uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
+        let (mut actual, body) = native.clone().oneshot(req()).await.unwrap().into_parts();
+        let (mut expected, _) = eager.clone().oneshot(req()).await.unwrap().into_parts();
+        for parts in [&mut actual, &mut expected] {
+            parts.headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static(length));
+            if extra {
+                parts.headers.insert("x-added", ::http::HeaderValue::from_static("present"));
+            }
+        }
+        let asked = Asked { head: true, http11: true, keep_alive: true };
+        let (mut got, mut want) = (Vec::new(), Vec::new());
+        let before = PLANNED_WRITES.get();
+        // Supply a positive body length deliberately: only the header can describe those bytes.
+        let wrote = Output { out: &mut got, parts: &mut actual, asked }.json(body.json_fields().unwrap(), 2).ok();
+        let ordinary =
+            head::write(&mut want, expected.status, expected.version, &mut expected.headers, Known::Exactly(2), asked).ok();
+        assert_eq!(wrote, ordinary);
+        if planned {
+            assert_eq!(wrote, Some((Coding::Length(0), false)));
+        }
+        assert_eq!(PLANNED_WRITES.get() - before, usize::from(planned));
+        assert_eq!(undated(&got), undated(&want));
+    }
+}
+
+/// Compare complete replies through native connections on both sides. Half-close the client
+/// instead of adding a Connection header: admission must see exactly the fields under test.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_wire_heads_match_the_layered_service() {
+    use crate::h1::head::PLANNED_WRITES;
+    let app = || {
+        App::new(Routes::new())
+            .dev(false)
+            .policy(crate::security::Policy::new().host("localhost"))
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+    };
+    let native = Served::start(app(), true).await;
+    let eager =
+        Served::start(app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })), true)
+            .await;
+    let many = format!("Host: localhost\r\n{}", (0..64).map(|i| format!("X-Test-{i}: v\r\n")).collect::<String>());
+    let host = "Host: localhost\r\n";
+    let get = "GET /api/slow HTTP/1.1";
+    for (label, line, fields, body, planned) in [
+        ("admitted GET", get, host, "", 1),
+        ("admitted HEAD", "HEAD /api/slow HTTP/1.1", host, "", 1),
+        ("older version", "GET /api/slow HTTP/1.0", host, "", 0),
+        ("no Host", get, "", "", 0),
+        ("duplicate Host", get, "Host: localhost\r\nHost: localhost\r\n", "", 0),
+        ("malformed Host", get, "Host: localhost:wrong\r\n", "", 0),
+        ("disallowed Host", get, "Host: elsewhere.test\r\n", "", 0),
+        ("absolute target", "GET http://localhost/api/slow HTTP/1.1", host, "", 1),
+        ("authority target", "CONNECT localhost:443 HTTP/1.1", host, "", 0),
+        ("different method", "POST /api/slow HTTP/1.1", host, "", 0),
+        ("length", get, "Host: localhost\r\nContent-Length: 0\r\n", "", 0),
+        ("equal lengths", get, "Host: localhost\r\nContent-Length: 0\r\nContent-Length: 0\r\n", "", 0),
+        ("chunked", get, "Host: localhost\r\nTransfer-Encoding: chunked\r\n", "0\r\n\r\n", 0),
+        ("expect", get, "Host: localhost\r\nExpect: 100-continue\r\n", "", 0),
+        ("upgrade", get, "Host: localhost\r\nConnection: upgrade\r\nUpgrade: example\r\n", "", 0),
+        ("many fields", get, &many, "", 0),
+    ] {
+        let request = format!("{line}\r\n{fields}\r\n{body}");
+        let mut replies = Vec::new();
+        for (server, count) in [(&native, planned), (&eager, 0)] {
+            let before = PLANNED_WRITES.get();
+            let mut client = TcpStream::connect(server.addr).await.unwrap();
+            client.write_all(request.as_bytes()).await.unwrap();
+            client.shutdown().await.unwrap();
+            let (reply, closed) = read(&mut client, SOON).await;
+            assert!(closed && !statuses(&reply).is_empty(), "{label}: {reply:?}");
+            assert_eq!(PLANNED_WRITES.get() - before, count, "{label}");
+            replies.push(undated(reply.as_bytes()));
+        }
+        assert_eq!(replies[0], replies[1], "{label}");
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_failure_bytes_match_the_layered_service() {
+    use super::api::planned_read_app;
+    use crate::h1::head::PLANNED_WRITES;
+    let native = Served::start(planned_read_app(), true).await;
+    let eager = Served::start(
+        planned_read_app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    for (id, status) in [("7", 200), ("0", 503), ("1", 500), ("x", 400)] {
+        // Close on the second request, leaving the first eligible even when the handler waits.
+        let req = format!("GET /api/read/{id} HTTP/1.1\r\nHost: localhost\r\n\r\nGET /api/read/7 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        let before = PLANNED_WRITES.get();
+        let got = native.closed(&req).await;
+        let expected = eager.closed(&req).await;
+        assert_eq!(statuses(&got), [status, 200], "{id}");
+        assert_eq!(PLANNED_WRITES.get() - before, usize::from(status == 200));
+        assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()), "{id}");
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_writes_connection_close_when_draining() {
+    use crate::h1::head::PLANNED_WRITES;
+    let mut replies = Vec::new();
+    for planned in [true, false] {
+        let (entered, mut running) = tokio::sync::mpsc::channel(1);
+        let release = Arc::new(tokio::sync::Notify::new());
+        let wait = release.clone();
+        let app = App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
+            api.route::<ApiSlow>(crate::route::get(move || {
+                let (entered, wait) = (entered.clone(), wait.clone());
+                async move {
+                    entered.send(tokio::task::id()).await.unwrap();
+                    wait.notified().await;
+                    crate::Json(42_i64)
+                }
+            }))
+        });
+        let served = if planned {
+            Served::start(app, true).await
+        } else {
+            Served::start(app.layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })), true)
+                .await
+        };
+        let before = PLANNED_WRITES.get();
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        client.write_all(b"GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        let task = tokio::time::timeout(SOON, running.recv()).await.unwrap().unwrap();
+        let (began, draining) = tokio::sync::oneshot::channel();
+        crate::app::DRAIN_WAITERS.lock().unwrap().push((task, began));
+        served.stop.send(()).unwrap();
+        tokio::time::timeout(SOON, draining).await.unwrap().unwrap();
+        release.notify_one();
+        let (reply, closed) = read(&mut client, SOON).await;
+        assert!(closed && statuses(&reply) == [200] && reply.ends_with("42"));
+        assert!(reply.contains("\r\nconnection: close\r\n"));
+        assert_eq!(PLANNED_WRITES.get() - before, usize::from(planned));
+        replies.push(undated(reply.as_bytes()));
+        tokio::time::timeout(SOON, served.server).await.unwrap().unwrap().unwrap();
+    }
+    assert_eq!(replies[0], replies[1]);
+}
+
 /// One answer that says its length, as `client` receives it.
 async fn one(client: &mut TcpStream) -> String {
     several(client, 1).await
