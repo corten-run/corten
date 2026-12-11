@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
-import { Answers, casesFor, prefill, recorded } from "./requests.mjs";
+import { Answers, casesFor, FILE_TAG, prefill, recorded } from "./requests.mjs";
 
 const cases = casesFor(false);
 
@@ -14,6 +14,8 @@ const V032 = "124aafa8c937672c9bdc8f856751e51b8bb8a7ec";
 // First commit with the encoded answer, also on the topic branch before the merge.
 const COOKIE_PATH_ENCODING = "3821852f148ef42e227ea80e438f13a457247938";
 const RAW_COOKIE_PATH = "a=1; Path=/caf\u00e9; SameSite=Lax; HttpOnly; Secure";
+const FILE_MATCH = "1683d7a4ada668264d2e90693a5f42d2d7d8bf93";
+const FILE_REVALIDATE = "db2ee2c88b061a643b5a87ab2d4444242dad486c";
 const wireChanges = {
   "prefill-f32": "f87898e654d979a219a98a7892468c02b29a5826",
   "prefill-f64": "36ff37162a58ec612c5213527c94d47ec57ad6ac",
@@ -21,10 +23,26 @@ const wireChanges = {
   "connect-tunnel": "72b3003c35ac7788829633fc53b16482d49d26ab",
   "connect-portless": "72b3003c35ac7788829633fc53b16482d49d26ab",
   "cookie-path": COOKIE_PATH_ENCODING,
+  "static-match-range": FILE_MATCH,
+  "static-stale-range": FILE_MATCH,
+  "static-match-range-pass": FILE_MATCH,
+  "static-match-unsatisfiable": FILE_MATCH,
+  "static-304-zstd": FILE_REVALIDATE,
+  "static-304-zstd-pass": FILE_REVALIDATE,
 };
 const OLD_404 = { status: 404, type: "application/problem+json", body: '{"title":"Not Found","status":404}' };
 const change = (number, title) => ({ title, url: `https://github.com/corten-run/corten/pull/${number}` });
 const targets = change(2635, "Refuse what HTTP/1.1 forbids in targets, CONNECT, chunk lines and empty lines");
+const fileMatch = change(2752, "Honor If-Match before sending a static file or range");
+const fileRevalidate = change(2786, "Keep the selected static validator on a 304");
+const lateRange = {
+  expected: {}, base: "206 with Content-Range in the file headers", candidate: "206 with Content-Range after finalization",
+  reason: "The matching precondition and range now settle on the selected response; field order differs.", source: fileMatch,
+};
+const codedRevalidation = {
+  expected: { fileTag: FILE_TAG }, base: "304 with the strong file tag", candidate: "304 with the weak file tag",
+  reason: "The 304 now keeps the validator of the selected dynamic-zstd representation.", source: fileRevalidate,
+};
 const prior = new Map([
   ["prefill-f32", {
     expected: { body: prefill(/<input type="number" name="gauge" value="335545\.09" min="0" max="1000000" step="0\.05">/) },
@@ -59,6 +77,19 @@ const prior = new Map([
     reason: "A browser matches the cookie's path against its encoded request path byte for byte.",
     source: change(3075, "Percent-encode a cookie path as a browser requests it"),
   }],
+  ["static-match-range", lateRange],
+  ["static-stale-range", {
+    expected: { status: 206, type: cases["static-range"].type, body: cases["static-range"].body },
+    base: "206 with the exact file slice", candidate: "empty 412 with the file tag and no-store",
+    reason: "A stale If-Match now refuses before the range can be sent.", source: fileMatch,
+  }],
+  ["static-match-range-pass", lateRange],
+  ["static-match-unsatisfiable", {
+    expected: {}, base: "empty 416 without Vary", candidate: "empty 416 with Vary: accept-encoding",
+    reason: "A matching precondition now reaches the deferred 416 with the selected response's Vary field.", source: fileMatch,
+  }],
+  ["static-304-zstd", codedRevalidation],
+  ["static-304-zstd-pass", codedRevalidation],
 ]);
 const nativeRemoval = change(2959, "Serve every HTTP/1 connection with Corten's own connection and drop hyper as a runtime dependency");
 const transport = new Map([
@@ -133,14 +164,15 @@ export function historicalExpected(name, native = false) {
   return { ...row, ...prior.get(name).expected };
 }
 
-export function releaseAnswer(identity, side, name, bytes, native = false) {
+export function releaseAnswer(identity, side, name, bytes, native = false, options) {
   const expected = identity.historical[side].includes(name) ? historicalExpected(name, native) : casesFor(native)[name];
-  return recorded(name, bytes, expected);
+  return recorded(name, bytes, expected, options);
 }
 
 const DOCUMENTS = new Set(["page", "page-public", "page-browser", "page-browser-own", "prefill-f32-exact", ...Object.keys(prefillChanges)]);
 const POLICY = new Set(["text", "text-browser", "media", "media-stream", "json", "rebuilt-json", "screen-json",
-  "close", "close-own", "switch", "switch-own", ...DOCUMENTS]);
+  "close", "close-own", "switch", "switch-own", ...DOCUMENTS,
+  ...Object.keys(cases).filter((name) => name.startsWith("static-"))]);
 
 function parts(bytes) {
   const end = bytes.indexOf("\r\n\r\n");
@@ -152,6 +184,37 @@ function once(text, exact, replacement) {
   const at = text.indexOf(exact);
   assert.ok(at !== -1 && text.indexOf(exact, at + exact.length) === -1, "missing or duplicate response field");
   return text.slice(0, at) + replacement + text.slice(at + exact.length);
+}
+
+// The two case oracles already proved the status, framing, tag, file bytes and range.
+// Ignore only the fields changed or moved by the named static-file change.
+function staticRemainder(name, bytes, old) {
+  const [head, body] = parts(bytes);
+  const [status, ...fields] = head.split("\r\n");
+  let kept = "\r\n" + fields.join("\r\n") + "\r\n";
+  const omit = (field) => { kept = once(kept, `\r\n${field}\r\n`, "\r\n"); };
+  if (name === "static-stale-range") {
+    assert.equal(status, old ? "HTTP/1.1 206 Partial Content" : "HTTP/1.1 412 Precondition Failed");
+    omit(`content-length: ${body.length}`);
+    omit(`cache-control: ${old ? "no-cache" : "private, no-store"}`);
+    omit("cross-origin-opener-policy: same-origin");
+    if (old) {
+      omit("content-type: text/vtt; charset=utf-8");
+      omit("content-range: bytes 157-1180/3520");
+    }
+  } else if (name === "static-match-unsatisfiable") {
+    if (!old) omit("vary: accept-encoding");
+    assert.ok(!/^vary:/im.test(kept), "unexpected Vary field");
+    // The deferred refusal reconstructs the header map; compare all remaining fields.
+    kept = kept.split("\r\n").sort().join("\r\n");
+  } else if (name.startsWith("static-304-zstd")) {
+    omit(`etag: ${old ? "" : "W/"}${FILE_TAG}`);
+    if (name.endsWith("-pass")) omit("cross-origin-opener-policy: same-origin");
+  } else {
+    omit("content-range: bytes 157-1180/3520");
+  }
+  // Only stale If-Match changes status (206 to 412).
+  return name === "static-stale-range" ? kept : status + kept;
 }
 
 /** Compare the unaffected bytes after both side-specific response oracles have passed. */
@@ -178,6 +241,11 @@ export function verifyDeclaredDifference(name, base, head, markers) {
           "\r\n" + body.latin1Slice();
       };
       assert.equal(normalize(base, RAW_COOKIE_PATH), normalize(head, cases[name].setCookie));
+    } else if (name.startsWith("static-") && prior.has(name)) {
+      const check = (left, right) => !left.equals(right) && staticRemainder(name, left, true) === staticRemainder(name, right, false);
+      if (check(base, head)) return;
+      const [a, b] = markers();
+      assert.ok(check(normalizedReleaseAnswer(name, base, a), normalizedReleaseAnswer(name, head, b)));
     } else if (transport.has(name)) {
       const afterPost = cases[name].afterPost;
       const [oldStatus, newStatus] = name === "empty-leading-lines" ? ["200 OK", "400 Bad Request"]
