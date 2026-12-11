@@ -3367,8 +3367,9 @@ rules something out.
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
 
     Revisit when: a planned handler can fail on its own (every non-200 is now treated as
-    Corten's own failure), another reader enters the fixed JSON response path, its scope's
-    lines change, or a different answer class wins a byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
+    Corten's own failure), another reader enters the fixed response path, its scope's
+    lines change, or a different answer class wins a byte-identical comparison; an app needs
+    a step at a stage the tuple's place cannot reach and a tower
     layer around the app cannot serve it; or a route needs some stages and not others, and a flag
     for a group it can do without saves cycles a request under load beyond the spread of
     alternated rounds, after taking out the work the request or the route's declaration already
@@ -3436,7 +3437,10 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-11, reopened after finding at `142d894628` that the one pass kept
+    Last checked: 2026-12-11, planned text and byte reads at `b65843a63a`: native wire parity
+    with the ordinary stages, including both kinds of HEAD and the scope and error variants.
+    Request Cost reads the instruction and allocation comparison;
+    2026-12-11, reopened after finding at `142d894628` that the one pass kept
     `Personal` on a bare `Unshared` answer after a caller read and the full stages did not.
     Both already sent it private. Keep the pass for its measured saving on short answers:
     the full stages now keep the same mark and the parity test compares it, not just the
