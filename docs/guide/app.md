@@ -399,10 +399,10 @@ limits and [host checks](#host-names) apply. The details are:
    and to it a cut answer that its close ends (HTTP/1.0 without a length, or a stream with
    neither a length nor chunks) looks complete. A proxy may tell the app its client left by
    closing its upstream connection cleanly, which looks the same
-   ([Deploying](deploy.md#cortens-own-connection)). An open-ended `200 text/event-stream` response
-   already begun is cut if the server sees EOF and the response would wait, rather than holding
-   the subscription until its next event or keep-alive. This includes feeds, live fragments, and
-   relayed event streams without a length. Other responses keep the ordinary half-close rule.
+   ([Deploying](deploy.md#cortens-own-connection)). A started [live feed subscription](live-data.md#rows-feeds)
+   is cut once EOF is known, its producer is waiting, and the server has flushed its output.
+   It need not wait for the next event or keep-alive. Other responses, including live fragments,
+   relayed event streams and a feed's finite resync reply, keep the ordinary half-close rule.
    Keep a handler deadline and bound any stream that must end when EOF is not visible.
 
    If an upload its handler gave up on does not end in Corten's reuse check (item 5), no

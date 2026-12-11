@@ -102,8 +102,8 @@
 //! remembered, complete requests are answered in order under the usual connection-ending
 //! rules, and a quiet wait after EOF or the abandoned-upload discard limit is bounded by the
 //! send timeout, or by [`QUIET`] where it is `None`. A handler the bound ends is answered 503;
-//! an answer already begun is cut. An open-ended event stream that would wait after its answer
-//! has begun is cut on EOF without waiting for the next event. A read error ends the connection:
+//! an answer already begun is cut. A started live feed subscription is cut on EOF when its
+//! producer waits and its output has flushed. A read error ends the connection:
 //! any active body read is failed first, and the app's reader polled once to see it, and nothing
 //! it answers then is written; the answers already made go out where the transport takes them
 //! without waiting.
@@ -530,6 +530,9 @@ struct Conn<I> {
     unflushed: bool,
     /// The last send waited for the IO to take more ([`Conn::poll_send`]).
     stalled: bool,
+    /// This answer is an open-ended feed subscription that can end while idle after EOF.
+    #[cfg(feature = "feed")]
+    live_subscription: bool,
     /// A read found a clean end. Bytes already read remain available to the parser.
     eof: bool,
     /// A read failed: the connection's end ([`Conn::fail_read`]). An active body reader is given
@@ -694,6 +697,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             tail: [0; 3],
             unflushed: false,
             stalled: false,
+            #[cfg(feature = "feed")]
+            live_subscription: false,
             eof: false,
             read_failed: false,
             discard_left: PASSED,
@@ -1443,10 +1448,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         // Everything written so far goes out: the answers before this one, the pieces of a
         // stream.
-        self.send_while_waiting(cx)
+        self.send_while_waiting::<true>(cx)
     }
 
-    fn send_while_waiting(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+    fn send_while_waiting<const BODY: bool>(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
         let flushed = match self.poll_send(cx) {
             Poll::Ready(result) => {
                 result?;
@@ -1454,6 +1459,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             }
             Poll::Pending => false,
         };
+        // A feed's producer is pending here, not just its writer. Keep it alive until all
+        // produced bytes have flushed, and do not arm a quiet timer just to cut it now.
+        #[cfg(feature = "feed")]
+        if BODY && flushed && self.eof && self.live_subscription && self.gone > self.begun {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
         self.bound_wait(cx, flushed)
     }
 
@@ -1606,7 +1617,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         // While the handler waits, everything written so far goes out: the answers before this
         // one.
-        if let Err(error) = self.send_while_waiting(cx) {
+        if let Err(error) = self.send_while_waiting::<false>(cx) {
             return Poll::Ready(Err(self.gave_up(error, asked)));
         }
         Poll::Pending
@@ -1651,7 +1662,14 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
         let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
-            .map(|(coding, last, events)| (coding, TUNNEL || last, events));
+            .map(|(coding, last)| (coding, TUNNEL || last));
+        #[cfg(feature = "feed")]
+        {
+            self.live_subscription = known == Known::Unknown
+                && matches!(written, Ok((Coding::Chunked | Coding::Close, _)))
+                && parts.status == StatusCode::OK
+                && parts.extensions.get::<corten_feed::LiveSubscription>().is_some();
+        }
         if written.is_ok() {
             // The next request's headers are built in this map: none of this answer's may remain.
             debug_assert!(parts.headers.is_empty());
@@ -2098,7 +2116,7 @@ pub(crate) fn has_clock() -> bool {
     clock
 }
 
-type Written = (Answered, Option<(Coding, bool, bool)>);
+type Written = (Answered, Option<(Coding, bool)>);
 
 pin_project_lite::pin_project! {
     /// The closing drain, prepared by [`Conn::start_drain`]. It discards input behind the last
@@ -2250,7 +2268,7 @@ where
                         break 'closed conn.end_with(if conn.quiet_ran_out() { End::Cut } else { End::Failed }).await;
                     }
                 };
-                let Some((mut coding, mut last, events)) = written else {
+                let Some((mut coding, mut last)) = written else {
                     break 'closed conn.close().await;
                 };
                 if last && conn.switch.is_some() {
@@ -2267,12 +2285,6 @@ where
                     let mut ahead = None;
                     let wrote = poll_fn(|cx| {
                         let wrote = conn.poll_body(cx, &mut body, &mut coding, &mut ahead);
-                        // A browser or proxy can end an EventSource with only a FIN. Unlike a
-                        // finite reply, a waiting stream can keep its subscription indefinitely.
-                        // EOF may have arrived during this poll, so check before parking again.
-                        if wrote.is_pending() && events && conn.eof && conn.gone > conn.begun {
-                            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
-                        }
                         conn.waited |= wrote.is_pending();
                         wrote
                     });

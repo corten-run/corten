@@ -512,6 +512,9 @@ impl<T: Row> Feed<T> {
             chunk
         });
         let mut res = Response::new(FeedBody(Kind::Live(Box::pin(chunks))));
+        if !done {
+            res.extensions_mut().insert(LiveSubscription(()));
+        }
         let headers = res.headers_mut();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
@@ -521,6 +524,11 @@ impl<T: Row> Feed<T> {
         FeedResponse::new(res)
     }
 }
+
+/// Response extension for a live feed that subscribes, rather than sending a finite resync.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct LiveSubscription(());
 
 /// A feed's snapshot ([`Feed::snapshot`]) or live stream ([`Feed::live`]) of `T` rows: a
 /// response a route names by its type, so a handler that returns one says it serves a feed and

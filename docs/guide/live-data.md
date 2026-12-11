@@ -10,9 +10,7 @@ For server-rendered parts that change (a status line, a notification count), str
 `corten::live(stream)` turns a stream of rendered HTML into server-sent events, and
 `<corten-live src>` swaps each fragment into the page by `id`, like a form's patch. No script of
 your own; the stream closes when the element leaves the page. When the stream ends the element
-stays as it is instead of reconnecting. A browser or proxy that closes cleanly releases a waiting
-event stream as soon as the server sees EOF ([connection behavior](app.md#cortens-own-connection)).
-A server shutting down ends its streams first, and those
+stays as it is instead of reconnecting. A server shutting down ends its streams first, and those
 browsers reconnect. A part that is only slow to read, and does not change once drawn, needs no
 stream: the page's own handler answers it ([A slow part](#a-slow-part)).
 
@@ -375,7 +373,10 @@ a `<corten-live>` stream (above).
 
 For scripts that keep state (a table of live prices, a grid), a `corten::feed::Feed<Row>`
 (feature `feed`) holds keyed rows and serves a snapshot plus ordered patches; an `on:connect`
-handler calls `subscribe(feed, { snapshot, patch, status }, { signal })`.
+handler calls `subscribe(feed, { snapshot, patch, status }, { signal })`. When the browser or
+proxy closes its sending side, HTTP/1 releases a started subscription once it sees EOF, the
+producer is waiting, and the output has flushed. Finite replies and other event streams do not
+use this shortcut ([connection behavior](app.md#cortens-own-connection)).
 
 A row derives `Row` beside `Clone` and `Serialize`, and marks the field that keys it, the id its
 upserts and removes name: a `String` or another type that derefs to `str` (`Box<str>`, `&'static

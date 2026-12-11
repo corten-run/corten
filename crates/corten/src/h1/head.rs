@@ -622,7 +622,7 @@ fn significant(value: &[u8]) -> &[u8] {
 }
 
 /// Writes the head of an answer to `out`, emptying `headers`, and returns how its body is
-/// written, whether the connection closes after it, and whether it carries open-ended events.
+/// written and whether the connection closes after it.
 ///
 /// Every byte written is the status's own text, a constant here, or the bytes of a `HeaderName`
 /// or a `HeaderValue`, neither of which can hold a CR or an LF: what a handler puts in an answer
@@ -634,7 +634,7 @@ pub(crate) fn write(
     headers: &mut HeaderMap,
     body: Known,
     asked: Asked,
-) -> Result<(Coding, bool, bool), Unsendable> {
+) -> Result<(Coding, bool), Unsendable> {
     let start = out.len();
     let sent = final_status(status, asked.http11);
     let mut keep_alive = asked.keep_alive;
@@ -844,6 +844,7 @@ pub(crate) fn write(
     if joined.is_some() {
         end_joined!();
     }
+    headers.clear();
     if !wrote_len {
         coding = match body {
             Known::Unknown if chunks => {
@@ -870,15 +871,6 @@ pub(crate) fn write(
     if !can_chunk(status, asked) {
         coding = Coding::Length(0);
     }
-    // A finite stream can have a Content-Length even if its body does not know its own size.
-    let events = !matches!(coding, Coding::Length(_))
-        && body == Known::Unknown
-        && status == StatusCode::OK
-        && headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| crate::api::media_type(value).eq_ignore_ascii_case("text/event-stream"));
-    headers.clear();
     if wrote_date {
         out.extend_from_slice(b"\r\n");
     } else {
@@ -886,7 +878,7 @@ pub(crate) fn write(
         date(out);
         out.extend_from_slice(b"\r\n\r\n");
     }
-    Ok((coding, last, events))
+    Ok((coding, last))
 }
 
 /// Whether an answer may have a body (hyper's `can_chunked`). The connection replaces a
