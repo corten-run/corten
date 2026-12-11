@@ -9,7 +9,7 @@ import { verifyContainerCommands, requireCommandAcknowledgement } from "./lifecy
 import { qualificationSettings, featureProfile } from "../marketplace/feature-contract.mjs";
 import { edgeOffset, nginxConf } from "../fullstack/edge.mjs";
 import { nativeBuildArchiveArgs } from "../mixed-production/build-context.mjs";
-import { cpuSetWithin, hardeningCpuGate, hardeningGateMs, hardeningRoleCpu } from "../workloads/isolated/native-roles.mjs";
+import { cpuSetWithin, hardeningCpuGate, hardeningGateMs, hardeningRoleCpu } from "../workloads/native-cpus.mjs";
 
 export const edgePublicOrigin = "https://localhost:8080";
 export const proxyConfig = () => nginxConf([["target", { port: 8080 - edgeOffset, publicAuthority: new URL(edgePublicOrigin).host }]], 1);

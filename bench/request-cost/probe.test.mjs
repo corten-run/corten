@@ -5,13 +5,15 @@ import { once } from "node:events";
 import net from "node:net";
 import { zstdCompressSync } from "node:zlib";
 import test from "node:test";
-import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, appendFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Connection, checkFileRepresentation, connect, send, sendEach } from "./probe.mjs";
 import { checkDiscardReads, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains } from "./closing-drain.mjs";
-import { checkBodyResets } from "./body-reset.mjs";
+import { checkBodyResets, checkBodyResetTrace } from "./body-reset.mjs";
+import { resetDumpStart, warmDumpStart, warmDumpEnd } from "./socket-events.mjs";
+import { WARM } from "./figures.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { abandonedUpload, cases, CONTINUE, postReadBounds, resetUpload } from "./requests.mjs";
@@ -93,32 +95,171 @@ test("a count uses calls to the production offer, not the adapter or a name pref
   assert.equal(offerCalls(other + hit.replace("cfn=", "fn=")), 0);
 });
 
-test("an incomplete body reset is proved by a same-socket read error after the interim and prefix", async () => {
+test("an incomplete body reset is proved by a same-socket read error after the interim and prefix", async (t) => {
   const plan = { head: 37, first: 1, connections: 1 };
-  const continued = write(`[sync] --> Success(${CONTINUE.length})`);
+  const ok = (nr, name, args, result = "Success(0x0)") =>
+    `SYSCALL[7,1](${nr}) sys_${name} ( ${args} ) [sync] --> ${result}`;
+  const clock = ok(228, "clock_gettime", "1, 0x123");
+  const clocks = (n) => Array(n).fill(clock);
+  const continued = ok(44, "sendto", "4, 0x123, 25, 16384, 0x0, 0", `Success(${CONTINUE.length})`);
+  const notify = ok(1, "write", "8, 0x123, 8", "Success(8)");
   const first = read("[sync] --> Success(1)");
   const reset = read("[sync] --> Failure(0x68)");
   const asyncReset = [read("--> [async] ..."), "SYSCALL[7,2](45) ... [async] --> Failure(0xb)", "SYSCALL[7,1](45) ... [async] --> Failure(0x68)"];
-  const prefix = [accept, data, continued, first];
-  const complete = [...prefix, ...asyncReset, close];
-  assert.deepEqual(await checkBodyResets(complete, plan), plan);
+  const poll = "SYSCALL[7,1](232) sys_epoll_wait ( 6, 0x111, 1024, -1 ) --> [async] ...";
+  const wake = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
+  const interrupted = wake.replace("Success(0x1)", "Failure(0x4)");
+  const repair = [interrupted, ...clocks(3), poll];
+  const turn = [poll, wake];
+  const next = [wake, ...clocks(2)];
+  const listenerEmpty = accept.replace("Success(0x4)", "Failure(0xb)");
+  const setup = [accept, ok(233, "epoll_ctl", "5, EPOLL_CTL_DEL, 4, 0x123"), ok(54, "setsockopt", "4, 6, 1, 0x123, 4"), listenerEmpty];
+  const waiting = [...setup, read("[sync] --> Failure(0xb)"), clock, ...turn, ...clocks(3), ...turn, ...clocks(2)];
+  const interim = [...waiting, data, clock, notify, continued];
+  const prefix = [...interim, ...clocks(2), ...turn, ...clocks(4), ...turn, ...clocks(2), first, ...clocks(2), ...turn, ...clocks(2)];
+  const finish = [ok(48, "shutdown", "4, 1", "Failure(0x6b)"), ok(233, "epoll_ctl", "5, EPOLL_CTL_MOD, 4, 0x0"), close, clock, poll];
+  const complete = [...prefix, ...asyncReset, ...finish];
+  const countedTrace = (lines, bounds = plan) => checkBodyResets([...lines, resetDumpStart], bounds);
+  const receipt = (bounds) => ({ ...bounds, sequence: "parked-upload-reset/v4" });
   const two = { ...plan, connections: 2 };
-  const other = [accept.replace("Success(0x4)", "Success(0x5)"), ...[data, continued, first, reset, close].map(line => line.replace("( 4", "( 5"))];
-  assert.deepEqual(await checkBodyResets([...prefix, ...other.slice(0, -1), reset, close, other.at(-1)], two), two);
-  for (const [lines, why] of [
-    [[...prefix, eof, close], /saw EOF instead of a reset/],
-    [[...prefix, read("[sync] --> Failure(0x6e)"), close], /did not read ECONNRESET/],
-    [[...prefix, read("[sync] --> Failure(0x68)", 5), close], /closed without reading the reset/],
-    [[...prefix, read("[sync] --> Failure(0x68)", 4, 4096, 2), close], /closed without reading the reset/],
-    [[...prefix.slice(0, -1), reset, close], /did not read ECONNRESET after the first upload byte/],
-    [[...prefix, write("[sync] --> Failure(0xb)"), reset, close], /attempted a write outside the interim/],
-    [[...prefix, reset, write(), close], /attempted a write after the reset/],
-    [[...prefix, reset, write("[sync] --> Failure(0x20)"), close], /attempted a write after the reset/],
-    [[...prefix, reset], /lacks a completed socket close/],
-  ]) {
-    assert.ok(why instanceof RegExp && Array.isArray(lines));
-    await assert.rejects(checkBodyResets(lines, plan), why);
-  }
+  const counted = { ...plan, connections: WARM + 1 };
+  const warm = Array.from({ length: WARM }, (_, i) => i ? [...next, ...complete] : complete).flat();
+  await t.test("accepts the hosted setsockopt descriptor with unrelated upper register bits", async () => {
+    const hosted = ok(54, "setsockopt", "133143986186, 6, 1, 0x1ffefeddb0, 4");
+    const lines = complete.map(line => line.startsWith("SYSCALL[7,1](54)") ? hosted : line
+      .replace("Success(0x4)", "Success(0xa)").replace("( 4", "( 10")
+      .replace("EPOLL_CTL_DEL, 4,", "EPOLL_CTL_DEL, 10,").replace("EPOLL_CTL_MOD, 4,", "EPOLL_CTL_MOD, 10,"));
+    assert.deepEqual(await countedTrace(lines), receipt(plan));
+    await assert.rejects(countedTrace(lines.with(2, hosted.replace("133143986186", "133143986187"))),
+      /expected setsockopt\("10".*133143986187/);
+  });
+  await t.test("normalizes only 32-bit arguments and still refuses descriptor aliases", async () => {
+    const rows = complete.map(line => line
+      .replace("( 3, 0x10, 0x20, 526336", "( 0xffffffff00000003, 0x10, 0x20, 0x100080800")
+      .replace("( 5, EPOLL_CTL_", "( 0x100000005, EPOLL_CTL_")
+      .replace(/EPOLL_CTL_(?:DEL|MOD), 4,/, args => args.replace(" 4,", " 0x100000004,"))
+      .replace("( 4, 6, 1, 0x123, 4", "( 0x100000004, 0x100000006, 0x100000001, 0x123, 0x100000004")
+      .replace("( 4, 0x123, 4096, 0,", "( 0x100000004, 0x123, 4096, 0x100000000,")
+      .replace("( 1, 0x123", "( 0x100000001, 0x123")
+      .replace("( 6, 0x111, 1024, -1", "( 0x100000006, 0x111, 4294968320, 18446744073709551615")
+      .replace("( 8, 0x123, 8", "( 0x100000008, 0x123, 8")
+      .replace("( 4, 0x123, 25, 16384, 0x0, 0", "( 0x100000004, 0x123, 25, 0x100004000, 0x0, 0x100000000")
+      .replace("( 4, 1 )", "( 0x100000004, 0x100000001 )").replace("( 4 )", "( 0x100000004 )"));
+    assert.deepEqual(await countedTrace(rows), receipt(plan));
+    for (const [from, to, why] of [
+      ["0x100000008, 0x123, 8", "0x100000004, 0x123, 8", /expected distinct descriptors/],
+      ["0x100004000, 0x0,", "0x100004000, 0x100000000,", /expected sendto/],
+      ["0x123, 25, 0x100004000", "0x123, 4294967321, 0x100004000", /expected sendto/],
+      ["0xffffffff00000003", "18446744073709551619", /expected accept4/],
+    ]) await assert.rejects(countedTrace(rows.map(line => line.replace(from, to))), why);
+  });
+  await t.test("a syscall argument refusal shows the expected fields and the observed arguments", async () => {
+    const withOption = (args) => countedTrace([...setup.slice(0, 2), ok(54, "setsockopt", args)]);
+    const expected = String.raw`body reset trace expected setsockopt("4", "6", "1", /^0x[\da-f]*[1-9a-f][\da-f]*$/, "4"), got setsockopt`;
+    for (const args of [["4", "6", "2", "0xabc", "4"], ["4", "6", "1", "0xabc", "4", "0"]]) {
+      await assert.rejects(withOption(args.join(", ")), { message: expected + "(" + args.map(x => JSON.stringify(x)).join(", ") + ")" });
+    }
+    const oversized = ["9".repeat(2048), ...Array(99).fill("0")];
+    await assert.rejects(withOption(oversized.join(", ")), error =>
+      error instanceof Error && error.message.startsWith(expected) && error.message.includes("...") &&
+      error.message.includes("92 more") && error.message.length <= 300);
+  });
+  await t.test("refuses every other serving-thread call between connections", async () => {
+    for (const [nr, name] of [[7, "poll"], [270, "pselect6"], [426, "io_uring_enter"], [777, "unknown_call"]]) {
+      await assert.rejects(countedTrace([...complete, ...next, ok(nr, name, "0"), ...complete], two), /body reset trace/);
+    }
+  });
+  await t.test("refuses duplicate and orphan wait completions", async () => {
+    for (const orphan of [wake, interrupted]) {
+      await assert.rejects(countedTrace([...complete, wake, orphan, ...clocks(2), ...complete], two), /unmatched syscall result/);
+    }
+  });
+  await t.test("cannot end the counted dump on an interrupted poll", async () => {
+    await assert.rejects(checkBodyResets([...complete, resetDumpStart, interrupted], plan), /body reset trace/);
+  });
+  await t.test("the warmup connection count does not authorize a dump interrupt", async () => {
+    for (const cuts of [[...repair], [...repair, warmDumpStart, warmDumpEnd], [warmDumpStart, warmDumpEnd, ...repair]]) {
+      await assert.rejects(countedTrace([...warm, ...cuts, ...next, ...complete], counted), /body reset trace/);
+    }
+  });
+  await t.test("refuses extra reactor turns before the counted dump", async () => {
+    const extraTurns = Array.from({ length: 100 }, () => turn).flat();
+    await assert.rejects(countedTrace([...complete, wake.replace("0x1", "0x2"), ...extraTurns]), /blocked final poll/);
+  });
+  await t.test("refuses an unverified serving-thread epoll_pwait2", async () => {
+    const pwait2 = poll.replace("(232) sys_epoll_wait", "(441) sys_epoll_pwait2").replace(", -1 )", ", 0x0, 0x0, 8 )");
+    const result = wake.replace("(232)", "(441)").replace("0x1", "0x2");
+    await assert.rejects(countedTrace([...waiting, pwait2, result, ...complete.slice(waiting.length)]), /unsupported syscall/);
+  });
+  await t.test("requires one same-listener EAGAIN after every successful accept", async () => {
+    const failedAccept = accept.replace("Success(0x4)", "Failure(0x4)");
+    for (const unexpected of [failedAccept, listenerEmpty]) {
+      await assert.rejects(countedTrace([...complete, ...next, unexpected, ...complete], two), /new accepted socket/);
+    }
+    for (const replacement of [[], [failedAccept], [listenerEmpty, listenerEmpty], [listenerEmpty.replace("( 3,", "( 7,")]]) {
+      await assert.rejects(countedTrace(complete.toSpliced(setup.length - 1, 1, ...replacement)), /body reset trace/);
+    }
+  });
+  assert.deepEqual(await countedTrace(complete), receipt(plan));
+  await assert.rejects(countedTrace([], { ...plan, connections: 0 }), /body reset trace/);
+  assert.deepEqual(await countedTrace(complete.toSpliced(setup.length, 0, clock.replace("( 1,", "( 6,"))), receipt(plan));
+  assert.deepEqual(await countedTrace([...complete, ...next, ...complete], two), receipt(two));
+  await assert.rejects(checkBodyResets(complete, plan), /body reset trace/);
+  await assert.rejects(countedTrace([...complete, ...repair]), /blocked final poll/);
+  await assert.rejects(checkBodyResets([...complete, resetDumpStart, wake], plan), /blocked final poll/);
+  await assert.rejects(checkBodyResets([...complete, resetDumpStart, ...repair, ...repair], plan), /blocked final poll/);
+  await t.test("replays both dump extents without consuming shutdown", async (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "body-reset-trace-"));
+    const path = join(directory, "syscalls");
+    t.after(() => rmSync(directory, { recursive: true }));
+    writeFileSync(path, warm.join("\n") + "\n");
+    const append = (lines) => { appendFileSync(path, [...lines, ""].join("\n")); return statSync(path).size; };
+    const cuts = { warmBefore: statSync(path).size, warmAfter: append(repair), before: append([...next, ...complete]), after: append(repair) };
+    const shutdown = append([wake, ...turn]);
+    assert.deepEqual(await checkBodyResetTrace(path, cuts, counted), receipt(counted));
+    for (const key of Object.keys(cuts)) {
+      await assert.rejects(checkBodyResetTrace(path, { ...cuts, [key]: cuts[key] - 1 }, counted), /partial line/);
+    }
+    await assert.rejects(checkBodyResetTrace(path, { ...cuts, after: shutdown }, counted), /blocked final poll/);
+  });
+  for (const [name, between] of [
+    ["two ready events", [wake.replace("0x1", "0x2"), ...clocks(2)]],
+    ["a zero-event wake and an extra poll", [wake.replace("0x1", "0x0"), ...turn]],
+    ["an accept before the wake", []],
+    ["an extra poll after a one-event wake", [...next, ...turn]],
+    ["an interrupted poll outside the warmup dump", [...repair, ...next]],
+  ]) await t.test(`refuses ${name} between connections`, async () => {
+    await assert.rejects(countedTrace([...complete, ...between, ...complete], two), /body reset trace/);
+  });
+  for (const lines of [
+    [accept, data, continued, first, reset, close], // old, unwitnessed sequence
+    complete.toSpliced(interim.length, 4), // shared ready turn before the first byte
+    complete.with(waiting.indexOf(wake), wake.replace("0x1", "0x2")),
+    complete.with(waiting.indexOf(poll), poll.replace(", -1", ", 0")),
+    ...[eof, read("[sync] --> Failure(0x6e)"), read("[sync] --> Failure(0x68)", 5),
+      read("[sync] --> Failure(0x68)", 4, 4096, 2)].map((line) => [...prefix, line, ...finish]),
+    [...interim, reset, close], [...prefix, write("[sync] --> Failure(0xb)"), reset, ...finish],
+    [...prefix, reset, write(), ...finish], [...prefix, reset, write("[sync] --> Failure(0x20)"), ...finish],
+    [...prefix, reset], [...prefix, reset, close], [...prefix, accept, reset, close], [...complete, wake, accept],
+    complete.with(interim.indexOf(notify), notify.replace("( 8,", "( 4,")),
+    complete.with(complete.indexOf(close), close.replace("Success", "Failure")),
+    [...setup, clock, ...complete.slice(setup.length)], // only the coarse clock is optional here
+    complete.toSpliced(waiting.indexOf(clock), 0, clock),
+    complete.toSpliced(prefix.length + 1, 0, clock), // an entry before the preceding call returned
+    complete.with(prefix.length + 2, asyncReset[2].replace("(45)", "(3)")),
+  ]) await assert.rejects(countedTrace(lines), /body reset trace/);
+
+  await t.test("the warmup dump may interrupt one poll but still needs a new poll and one-event result", async () => {
+    for (const during of [[], repair]) {
+      assert.deepEqual(await countedTrace([...warm, warmDumpStart, ...during, warmDumpEnd, ...next, ...complete], counted), receipt(counted));
+    }
+    for (const between of [
+      [warmDumpStart, interrupted, warmDumpEnd],
+      [warmDumpStart, ...repair, warmDumpEnd], // no one-event result before the next accept
+      [warmDumpStart, ...repair, ...repair, warmDumpEnd, ...next],
+      [warmDumpStart, ...repair, warmDumpEnd, wake.replace("0x1", "0x0"), ...turn],
+    ]) await assert.rejects(countedTrace([...warm, ...between, ...complete], counted), /body reset trace/);
+  });
 });
 
 test("a closing drain proves the direct kernel read after writing and shutting the same socket", async () => {

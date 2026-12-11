@@ -1296,6 +1296,8 @@ pub(crate) struct NoStoreHandler<H>(pub(crate) H);
 impl<H: crate::handler::Handler<T, S>, T, S> crate::handler::Handler<T, S> for NoStoreHandler<H> {
     type Output = crate::response::Response;
 
+    const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
+
     #[inline]
     fn call(
         self,
@@ -3890,6 +3892,7 @@ where
     R::Path: __private::ReadPath,
     R::Params: Send,
 {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = ParamsRejection;
     const URL_ONLY: crate::handler::UrlOnly = crate::handler::UrlOnly(true);
 
@@ -4716,6 +4719,8 @@ pub(crate) struct Watched<H>(pub(crate) H);
 impl<H: crate::handler::Handler<T, S>, T, S> crate::handler::Handler<T, S> for Watched<H> {
     type Output = crate::response::Response;
 
+    const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
+
     #[inline]
     fn call(
         self,
@@ -4761,7 +4766,7 @@ impl<F: std::future::Future<Output = crate::response::Response>> std::future::Fu
 fn drew_key(res: &mut crate::response::Response) {
     let headers = res.headers_mut();
     unshared(headers, false);
-    headers.remove(http::header::ETAG);
+    crate::cache::drop_keyed_reuse(headers);
     crate::cache::unrepeatable(res);
 }
 

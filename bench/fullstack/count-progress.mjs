@@ -1,5 +1,5 @@
 // Read a bounded inventory of standalone benchmark count journals. Installed outside /bench
-// by droplet.mjs so a resumed checkout cannot substitute its old count reader.
+// by the former launcher so a resumed checkout cannot substitute its old count reader.
 
 /** run-all.mjs's steps in order; the slow builds come last. */
 export const steps = ["cold-start", "fixture", "api", "count", "conform", "browser", "build"];

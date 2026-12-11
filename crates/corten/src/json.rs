@@ -1456,6 +1456,7 @@ pub mod __private {
 /// read: a 415 for another content type, a 400 for JSON that does not parse, and a 422 naming the
 /// field for JSON that does not fit `T` ([`BodyRejection`]).
 impl<T: FromJson, S: Send + Sync> FromRequest<S> for Json<T> {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = BodyRejection;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {

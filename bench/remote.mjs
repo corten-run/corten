@@ -68,6 +68,8 @@ export function options(argv) {
       if (o[key] !== undefined && !/^[a-z0-9][a-z0-9-]*$/.test(o[key])) throw new Error(`invalid --${key}`);
     if (extra.some((arg) => /^--(?:out|group|build-ref)(?:=|$)/.test(arg)))
       throw new Error("runner output, group and source are set by remote.mjs");
+    if (o.group === "localized-marketplace" && extra.some((arg) => /^--part(?:=|$)/.test(arg)))
+      throw new Error("remote Marketplace runs the complete group; --part is not supported");
     if (o.group === "client-heavy") {
       const i = extra.findIndex((arg) => /^--profile(?:=|$)/.test(arg));
       if (i !== -1) {
@@ -100,6 +102,8 @@ export function plan(o, commit, now = new Date(), suffix = randomBytes(4).toStri
     if (size === "c-32" || size === "c-16") env.splice(2, 1,
       `CATALOG_LOAD_LAYOUT=${size.replace("-", "")}-generator-v1`,
       `CATALOG_LOAD_CPUS=${size === "c-32" ? "4-27" : "4-15"}`);
+  } else if (o.group === "mixed-production") {
+    env = ["MIXED_PRODUCTION_APP_CPUS=1", "MIXED_PRODUCTION_API_CPUS=2-3", "MIXED_PRODUCTION_LOAD_CPUS=4-7"];
   }
   const run = [...(env.length ? ["env", ...env] : []), "node", `bench/${dir}/run.mjs`, round, ...flags,
     ...(!nested ? ["--out", result] : []), ...o.extra];
