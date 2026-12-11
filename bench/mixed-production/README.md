@@ -15,7 +15,7 @@ with easier requests.
 The bounded [execution-evidence extension](PRODUCER-EVIDENCE.md#execution-lifecycle)
 records and replays actual process limits and terminal OS cleanup observations.
 Its additive `proof` requires mounted input snapshots, native response/probe replay,
-independent audits and actual terminal OS observations. It is not a readiness flag.
+tracked build inputs and actual terminal OS observations. It is not a readiness flag.
 
 `verify.mjs` exports `async validateSaved({ folder, round, commit })`. `folder` is an
 existing local saved round, `round` is its explicit `wN` identity, and `commit` is the
@@ -42,8 +42,7 @@ until their bounded syntax has been validated.
 Verification binds the current complete registry inventory, fixture, effective plan,
 configuration, clean source/harness identity, every tracked build input, exact Git
 archives and image build labels. It replays the unchanged mixed oracle from each
-individual request artifact, compares source/merged captures and cells, verifies the
-existing independent native source-audit receipts when measurement is present, and
+individual request artifact, compares source/merged captures and cells, and
 rederives saved calibration/steady metrics with `deriveWindow`. Resource streams and
 their original Docker rows/boundaries, participant identities, final sealed ledgers,
 pass counts and complete-group aggregates are checked rather than accepting summary
@@ -58,7 +57,7 @@ refs are disabled, blob bytes are checked against their actual object IDs, lazy
 fetch is disabled, every transport protocol is denied and prompting is disabled.
 Inherited Git config/repository/trace environment overrides are discarded; missing
 local objects fail instead of fetching or modifying the object store. It never resolves
-the saved external `nativeAudits`, image/readback mapping paths, launches a browser,
+saved external image/readback mapping paths, launches a browser,
 executes saved settings, runs Docker or calls a network service. It rejects links
 (including linked ancestors and hard-linked files), path escapes/ambiguous Windows
 paths (including mixed-slash UNC/device forms before any filesystem access),
@@ -93,7 +92,7 @@ to downgrade contradictions to unsupported proof. Window HTTP response counts mu
 equal the actual positive-status stage receipts, including redirects and independent
 state reads. Host elapsed time, when retained, must be finite, nonnegative and cover
 the window; its absence is blocked proof. Functional-only runs remain non-performance evidence. A blocked
-verdict is not a native parity, CPU or source-audit success declaration.
+verdict is not a native parity, CPU or build-source success declaration.
 
 The additive extension retains exact lock-integrity-checked tool archives and their
 complete extracted file inventory, mounts them read-only beside the retained Git
@@ -105,7 +104,7 @@ a final host-input observation detects changes during collection.
 Actual DOM query results replay the unchanged native snapshot; exact public JSON
 response bytes replay record/state normalization. Native forms replay from the public
 form descriptor and discovery receipt; the reader refuses a saved transport.
-No expected markup or audit is generated. Qualification replays the filtered actual probe journal through the
+No expected markup is generated. Qualification replays the filtered actual probe journal through the
 contract for its recorded profile. Historical `marketplace-production/v1` evidence
 keeps its original meaning; the verifier still enforces the requested commit's
 harness identity and does not translate old receipts into current qualifications.
@@ -117,7 +116,7 @@ for extended measurement proof. Unknown credential/filter shapes remain blocked.
 A fully recorded rejecting gate may have `verdict: "verified"`, issue kind
 `target-failed`, and the appropriate `recorded-failed` / `gated-not-run` dispositions.
 Only downstream stages that the replayed rejecting gate forbids are gated not-run.
-Missing raw observations, independent audits, interrupted captures and failed apparatus
+Missing raw observations, interrupted captures and failed apparatus
 are not waived. `functionalPassed` and `comparisonEligible` remain false for a
 functional rejection; no failed or partial attempt can rank. A successful comparison
 still requires every original functional, qualification, calibration, resource,
@@ -175,7 +174,7 @@ The preliminary producer sidecars are not consumed or
 admitted by this v1 verifier; schema/acceptance extensions require separate review.
 Do not persist session cookies
 or CSRF values, manufacture missing observations, or relabel old v1 summaries as
-fully verified. The existing native source audits remain independently required.
+fully verified.
 
 Install the root tooling dependencies first (`npm ci`). Docker runs the browser in the pinned
 Playwright image from the root manifest. Tool images are resolved/pulled and their IDs saved.
@@ -275,8 +274,7 @@ No configuration declares that a store exists or that an adapter passes.
 
 Django validates complete marketplace records and their requested IDs at the source
 boundary: fixtures once at startup, API records on every fetch before JSON, page or
-write handling. This does not replace independent exact-source/image audit or
-functional qualification.
+write handling. This does not replace functional qualification.
 
 Every repetition uses the unchanged `bench/workloads/mixed.mjs` effective plan: 53 primary
 operations, both sources, three page locales, numeric JSON, listing sorts/prefix filtering,

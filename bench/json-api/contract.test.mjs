@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { definition, selectedApps } from "../workloads/registry.mjs";
-import { appArgs, buildPlan, cpuSettings, descriptor, loadConfig, parseArgs, route, runtimeContext, runtimeReceipt, scheduledProducerSchema, timedSchema, timingPlan, verifyNativeReceipt, verifyRuntime } from "./contract.mjs";
+import { appArgs, buildPlan, cpuSettings, descriptor, loadConfig, parseArgs, route, runtimeContext, runtimeReceipt, scheduledProducerSchema, timedSchema, timingPlan, verifyRuntime } from "./contract.mjs";
 import { result, runtimeInfo } from "./test-fixtures.mjs";
 import { executeMatrix } from "./matrix.mjs";
 import { producerProvenance, verifyProducer } from "./production.mjs";
@@ -25,7 +25,7 @@ test("explicit registry JSON selection includes ten native apps, four cases and 
   assert.equal(child.status, 1); assert.match(child.stderr, /explicit --group/);
 });
 
-test("observed runtime and audited native snapshots bind source, payload, image and CPU independently of functional checks", () => {
+test("observed runtime binds source, payload, image and CPU independently of functional checks", () => {
   const evidence = result(), profile = descriptor().cases[0], checked = evidence.summary.apps.corten.checks[profile.key], expected = checked.identity;
   const context = runtimeContext(evidence.summary, profile), info = runtimeInfo(expected, context);
   assert.equal(runtimeReceipt(info, expected, context).quota, 1);
@@ -33,13 +33,6 @@ test("observed runtime and audited native snapshots bind source, payload, image 
     (i) => { i.Config.Env[0] = "CATALOG_SOURCE=api"; }, (i) => { i.Image = "another image"; },
     (i) => { i.HostConfig.NanoCpus = 2e9; }, (i) => { i.HostConfig.Memory = 2 ** 31; },
   ]) { const bad = structuredClone(info); mutate(bad); assert.throws(() => runtimeReceipt(bad, expected, context)); }
-  const native = evidence.load(checked.native); assert.equal(verifyNativeReceipt(native.receipt, expected, native.files), true);
-  for (const mutate of [
-    (n) => { n.receipt.verified.noJsonPassthrough = false; }, (n) => { n.receipt.findings = ["not audited"]; },
-    (n) => { n.receipt.sourceFiles.push(n.receipt.sourceFiles[0]); },
-    (n) => { n.receipt.auditor = ""; }, (n) => { n.receipt.identity.app = "aspnet-aot"; },
-    (n) => { n.receipt.sourceFiles[0].path = "bench/../secret"; },
-  ]) { const bad = structuredClone(native); mutate(bad); assert.throws(() => verifyNativeReceipt(bad.receipt, expected, bad.files)); }
 });
 
 const upstreamSysctls = { "net.ipv4.ip_local_port_range": "1024 65535", "net.ipv4.tcp_tw_reuse": "1" };
@@ -207,4 +200,12 @@ test("fake native operations execute the full matrix, and any missing implementa
     if (fault === null) assert.ok(seen.findIndex(([op]) => op === "measure") > seen.findIndex(([op]) => op === "gate"));
     if (fault === "missing-aot") assert.equal(failures.length, 6);
   }
+});
+
+test("JSON API accepts a timed build and rejects the retired audit option", () => {
+  const args = ["j1", "--group", "json-api", "--build"];
+  const options = parseArgs(args);
+  assert.equal(options.build, true);
+  assert.equal(options.checkOnly, false);
+  assert.throws(() => parseArgs([...args, "--receipts", "old.json"]), /unknown option/i);
 });

@@ -99,13 +99,12 @@ for axum and +155 [−171, +395] for ntex. Those intervals span both directions.
 This pilot shows bytes saved and the connections actually replaced; it does
 not establish a CPU advantage, a saturation rate or a framework ranking.
 The [per-pass summary](transport-pilot-2026-11-27.json) retains both rates,
-image identities, failures, paired inputs and generator headroom. An official
-group round still requires the independent exact-image audits.
+image identities, failures, paired inputs and generator headroom.
 
 ```sh
 node --test bench/json-api/*.test.mjs
 node bench/json-api/run.mjs j1 --group json-api --build --check-only
-node bench/json-api/run.mjs j2 --group json-api --build --receipts /path/to/audited-receipts.json
+node bench/json-api/run.mjs j2 --group json-api --build
 # From a checkout of FULL_MEASURED_SHA; tool image references are checked against its pins:
 node bench/json-api/report.mjs bench/json-api/results/j2/summary.json --require-complete --commit FULL_MEASURED_SHA
 ```
@@ -118,7 +117,7 @@ result directories are never overwritten. There is no implicit group or `--apps`
 Ordinary ASP.NET and AOT always build/run independently. Corten uses its existing separate
 catalog and marketplace native binaries, never substitutes one payload for the other.
 
-## Two Independent Gates
+## Functional Gate
 
 `check.mjs` calls the shared `bench/workloads/json-check.mjs::checkJsonApp` with a required
 observer. It retains actual application/control responses in `responses.jsonl`, including
@@ -133,45 +132,28 @@ and captures its counters afterward. The complete sweep plus missing-record requ
 produce zero upstream reads. These extra raw controls are replayed by the report; a functional
 result copied from the shared checker without the zero-read observations cannot qualify.
 
-Functional JSON equality and whitespace are **not** proof of native serialization. A
-passthrough implementation could pass the HTTP checker. Separate native source verification
-stays unqualified without an independently audited receipt supplied by the operator. This
-runner does not create positive audit receipts, and none are shipped or claimed here.
-The runner's separate `nativeSourceVerified` and `nativeSerializationVerified` fields stay
-false until that receipt is verified; the functional result's two false flags are unchanged.
-The receipt's guarantees must be established by inspecting the native implementation and
-its build/source evidence, not by running the functional checker.
+Functional JSON equality and whitespace do not prove native serialization: a
+passthrough implementation could pass the HTTP checker. This benchmark measures
+observed behavior; it does not certify each adapter's implementation per commit.
 
-`--receipts` accepts `{ "schema": "json-api-native-audits/v1", "receipts": [...] }`.
-Each receipt has `schema: "json-api-native-audit/v1"`, the exact check `identity` recorded
-in the summary, a named `auditor`, ISO `auditedAt`, no unresolved `findings`, source files
-`[{ "path": "bench/...", "sha256": "..." }]`, and `verified` assertions:
-`typedCompleteRecord`, `nativeSerialization`, `noOutputCache`, `noJsonPassthrough`,
-`fixtureParsedAtStartup`, `requestTimeFetchParse`, `upstreamErrors`, all true.
-Receipt identities bind app, payload/source/target/case key, commit, immutable image ID,
-registry contract, CPU settings and framework-default profile. Source snapshots are retained
-with the receipt and checked by hash. Receipt identity and file integrity are mechanically
-verified, but the truth and independence of the human/source audit remain an operator trust
-boundary, not something an unsigned JSON receipt proves cryptographically.
-
-Missing images, routes, functional checks or native receipts leave their selected rows
-visible and incomplete. Every member/case is attempted. **No timing begins unless the entire
-40-cell matrix passes both gates.** In particular an AOT failure cannot be hidden by an
-ordinary ASP.NET result, and functional success alone never admits an app to load.
+Missing images, routes or functional checks keep the selected rows visible and
+incomplete. All cases are attempted. **Timing starts only when the full 40-cell
+functional matrix passes.** In particular an AOT failure cannot be hidden by an
+ordinary ASP.NET result.
 
 ## Measurement And Evidence
 
 Images use payload-specific `cb-json-api-<payload>-<app>` tags and immutable IDs, with exact
 app/payload/commit/cleanliness/contract/profile labels. Untagged historical images are not
 accepted as provenance. Timing requires a clean checkout; HEAD and cleanliness are captured
-again after cleanup, and a change fails the result. Payload fixtures, raw checks, native
-source snapshots, cold results, k6 summaries, CPU counters and utilization samples have
+again after cleanup, and a change fails the result. Payload fixtures, raw checks,
+cold results, k6 summaries, CPU counters and utilization samples have
 hash-bound portable artifact references. No extra request-time serialization/output cache
 is introduced by this runner.
 Runtime inspection captures the actual native image, container identity, source/fixture
 environment, empty default `PROFILE`, exact owned `API_BASE`, read-only fixture bind source,
 network/name/owner and app CPU/memory limits. Expected runtime context comes from the recorded
-absolute host checkout and unique run ID, separately from the native source-audit identity.
+absolute host checkout and unique run ID.
 Functional snapshots also require the observed upstream receipt; cold/load snapshots require
 the upstream and probe/load receipts. Those receipts bind actual Node/k6 images, distinct
 containers, exact commands, mounts, CPU/memory budgets, and the load generator's target,
@@ -180,8 +162,7 @@ allowed set; additional root/executable/source overlays or image volumes are not
 Missing or contradictory observations fail closed.
 
 Actual image inspections retain `Entrypoint` and `Cmd`, without image environment values.
-Docker may omit either optional field; projections record that absence as explicit `null`,
-including in the independent audit subject. A missing `Config`, malformed command, or empty
+Docker may omit either optional field; projections record that absence as explicit `null`. A missing `Config`, malformed command, or empty
 effective executable still fails. Container observations normalize the same optional absence
 only to `null`, never to a required nonempty command or entrypoint from the image or runner.
 Every app receipt must use that image's unmodified default execution; upstream, probe and
@@ -189,9 +170,8 @@ load receipts must use their complete fixed native commands and inspected tool e
 All roles retain and replay the container's actual `Config.Entrypoint`, `Config.Cmd`, `Path`
 and `Args`. A same-image replacement command or executable is invalid apparatus, not a
 complete observed framework failure. Historical captures without these fields remain incomplete.
-The isolated audit handoff independently inspects each app's two payload images and both Node/k6 tool images;
-timing execution metadata must also equal those accepted image observations, not just a
-consistently rewritten runtime snapshot. No default command is invented by the runner.
+Timing execution metadata must match the observed immutable app and tool images.
+No default command is invented by the runner.
 Both tools are prepared before checks, including check-only and negative attempts. The
 pinned k6 executable runs only its version command during preparation, never load before
 the full functional/source gate. Missing tool provenance or execution observations block
@@ -377,7 +357,7 @@ they do not establish machine admission or saturation. Existing raw artifacts mi
 clocks, zero-read counters or participating runtime observations remain incomplete reports.
 
 `json-api-results/v1` and `json-api-group/v1` record the exact registry contract and full
-matrix. The read-only report replays raw functional observations, verifies native receipts,
+matrix. The read-only report replays raw functional and runtime observations,
 recomputes cold/phase metrics from raw artifacts, rejects duplicate/wrong identities and
 passes, and rederives every saved fixed/sat64/sat256 aggregate including `passes` and `asked`.
 Missing/corrupt/extra evidence cannot establish a complete baseline. Partial reports retain
@@ -400,13 +380,11 @@ one more control reading. Its per-record starts must match the sweep counter, an
 the response-finish observer must show one completed 200 for every start and no
 aborts. A missing witness, non-200 answer, or unhealthy upstream setting leaves
 the observed app responses on disk but cannot establish a target failure.
-Every app's four cells are attempted and all native source audits remain required, even for a negative
-cell. Any such negative gates timing globally (`timingDisposition: "gated-functional"`),
+Every app's four cells are attempted even after a negative cell. Any such negative gates timing globally (`timingDisposition: "gated-functional"`),
 with empty runs/aggregates and retained owned-container/network cleanup inventory.
 `inspectJson` returns `attemptComplete`, per-app `outcomes` and `comparisonEligibleApps`
 separately from `baseline`. A complete functional negative attempt has `baseline: false`, no eligible
-comparisons and process exit one. Check-only preparation remains unqualified pending the
-independent exact-image audit, whether its observed functional outcome passed or failed.
+comparisons and process exit one. Check-only runs remain functional evidence, not timed baselines.
 
 This implementation has unit/fake-operation and HTTP test coverage, not a measured full-group
 native baseline. It makes no independent-review, serialization-audit, deployment-parity,
@@ -467,7 +445,7 @@ coherent normal 99), but its row, app and attempt stay incomplete, never failed 
 comparable. An incomplete attempt has no comparison eligibility. In a complete timed
 attempt, a supported coherent target failure blames only its app: that app's rows stay
 `comparisonEligible: null`, and `comparisonEligibleApps` lists only apps whose every row
-independently completed. Any warning (harness, provenance, source/native audit, headroom,
+independently completed. Any warning (harness, provenance, source identity, headroom,
 continuity or cleanup) leaves all public v2 app verdicts incomplete and no app comparable;
 independently replayed per-phase counts remain visible. Such an attempt is not a baseline,
 and `--require-complete` still fails it, as it does a functional negative.
@@ -489,15 +467,10 @@ the instrumented load's added I/O; synthetic fixtures do not establish native he
 Counter windows conservatively include observation overhead; these limits do not prove
 CPU saturation or a machine-admission/peak-memory guarantee.
 
-Success keeps exact zero fixture / one API upstream read per request. Failed API read
-bounds (`successful requests <= reads <= total requests`) require a new independent
-`json-api-native-audit/v2` receipt: the existing source guarantees plus
-`atMostOneUpstreamFetch`, `noTransportRetries`, `noBackgroundUpstream` and
-`responseAfterUpstreamCompletion`, all true. `transportSourceFiles` names a nonempty,
-duplicate-free subset of hash-bound `sourceFiles` inspected for the actual transport,
-including retry behavior. The bundle may use `json-api-native-audits/v2`. No positive
-audit is generated here. V1 audits still admit successful phases but cannot establish
-failed-API bounds. Audit truth/independence remains the operator's source-review boundary.
+Successful phases require zero upstream reads for fixtures or exactly one read per
+API request. Failed API phases retain the same observed bounds
+(`successful requests <= reads <= total requests`). These are aggregate counts,
+not a proof of per-request retry behavior.
 
 Corten's native Catalog and Marketplace record routes use one direct HTTP/1.1 GET
 and drive its connection in the request future. The existing ten-second deadline
@@ -523,10 +496,10 @@ proxy selection and disable redirects. FastAPI checks that a refused connection
 is attempted once, with or without a configured proxy. The FastAPI and Drogon
 fault controls also check that the upstream observes one GET when it closes
 before sending headers; a second attempt would get a response.
-Before independently approving Drogon v2 receipts, run
+To check Drogon's exact transport behavior, run
 `node bench/fullstack/apps/drogon/tests/json-http.mjs IMAGE` on the candidate
 production build and check both API payloads. Catalog parity does not run
-that control. It supplements, not replaces, the source and image audit.
+that control.
 
 For v2 the runner preloads a JSON-only observer in the two upstream Node processes.
 The original control body reports request starts and configured status. On the same
@@ -534,9 +507,8 @@ control GET the observer returns actual record responses finished by HTTP status
 aborted responses; control and health requests are not counted. A successful control
 reset begins a new counter epoch. Before, after and settled phase observations must
 show only completed 200s, one per cumulative read, with no abort or pending read.
-A v2 transport audit permits checking zero-or-one fetch bounds, not blaming the app
-when an individual failed request may never have reached the upstream. Without a
-completed 200 for every API request, the failed load remains observed but unattributed.
+Without a completed 200 for every API request, the failed load remains observed
+but unattributed.
 Server-side finish is not a claim that the client received every byte.
 
 Read counters must join cold → warmup → all phases → teardown, across the actual ordered
@@ -624,8 +596,7 @@ Every replay returns `json-api-fixed-prototype/v1`, `status: "unqualified"`,
 `scheduling.endpointEligible: null`. A coherent load exit99 preserves classified counts,
 not app-failure attribution. The production v1 reader stays zero-error strict; this
 prototype cannot opt into it or establish a baseline. Production v2 uses the separate
-joins above. Native headroom qualification and independent exact-source audits are not
-established by this experiment or its synthetic tests.
+joins above. This experiment and its synthetic tests do not establish native headroom.
 
 Replay requires the recorded executable's absolute path, SHA-256 and pinned version,
 the exact experiment source inventory/hashes and argv matching its fixed configuration,

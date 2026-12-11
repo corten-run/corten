@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { appUpstreamSocketPolicy, loadConfig, scheduledProducerSchema, sha256, timedReceiptSchema, upstreamReadDelta, verifyNativeReceipt, verifyParticipants, verifyRuntime } from "./contract.mjs";
+import { appUpstreamSocketPolicy, loadConfig, scheduledProducerSchema, sha256, upstreamReadDelta, verifyParticipants, verifyRuntime } from "./contract.mjs";
 import { deriveTimedObservation } from "./timed-outcomes.mjs";
 import { streamLimits, timestampNs } from "./fixed-stream.mjs";
 import { replayScheduledLoadResources } from "./load-resource-proof.mjs";
@@ -90,7 +90,7 @@ export function successfulUpstream(snapshot, requests) {
   return snapshot?.status === 200 && snapshot.aborted === 0 && isDeepStrictEqual(snapshot.completed, started ? { 200: started } : {});
 }
 
-export function deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, native, priorTailUnobserved = false } = {}) {
+export function deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, priorTailUnobserved = false } = {}) {
   same(raw.captureErrors, [], "timed capture recorded apparatus errors");
   assert.equal(raw.priorTailUnobserved, priorTailUnobserved, "prior server-tail observation differs");
   const observed = deriveTimedObservation(raw, phase, options, { stream, source: expected.source });
@@ -160,8 +160,6 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
   if (expected.source === "api" && stats.upstream.cpuMaxPct >= 80) reasons.push("single-process-upstream-lacks-observed-headroom");
   if (expected.source === "api" && (raw.counters.upstream.after - raw.counters.upstream.before) / (raw.clock.k6DurationMs * 10) >= 80)
     reasons.push("counted-single-process-upstream-lacks-observed-headroom");
-  const { pass: _pass, ...auditIdentity } = expected;
-  verifyNativeReceipt(native?.receipt, auditIdentity, native?.files, { timed: true });
   const reads = upstreamReadDelta(raw.upstreamReads);
   if (!successfulUpstream(raw.before.upstreamResponses, raw.upstreamReads.before)
     || !successfulUpstream(raw.after.upstreamResponses, raw.upstreamReads.after)
@@ -169,9 +167,9 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
     reasons.push("upstream-not-observed-completing-every-read-with-200");
   if (expected.source === "fixture") assert.equal(reads, 0, "fixture timing upstream reads must be zero");
   else if (!observed.failed) assert.equal(reads, observed.requests, "successful API requests require exactly one upstream read");
-  else if (native.receipt.schema !== timedReceiptSchema) reasons.push("API-failure-needs-independent-transport-single-fetch-no-retry-source-audit");
   else {
-    assert.ok(reads >= observed.counts.ok && reads <= observed.requests, "failed API reads outside audited zero-or-one fetch bounds");
+    // Count observed upstream reads without claiming a per-request retry proof.
+    assert.ok(reads >= observed.counts.ok && reads <= observed.requests, "failed API reads outside observed request bounds");
     if (reads !== observed.requests) reasons.push("failed-API-request-without-observed-upstream-completion");
   }
   // A client timeout does not observe server handler completion. Subsequent phases

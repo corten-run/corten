@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, relative } from "node:path";
 import { performance } from "node:perf_hooks";
 import { cpuSettings } from "../catalog/contract.mjs";
 import { sampleStats } from "./stats.mjs";
@@ -10,7 +10,7 @@ import { afterFunctionalGate, sha256, sleep } from "./capture.mjs";
 import { calibrationPolicy, deriveWindow, observedCpuCeiling } from "./metrics.mjs";
 import { resourceBoundary, resourceCoveragePolicy, mergeResourceSamples } from "./resources.mjs";
 import { reconcileLedger, upstreamManifest, upstreamPhase } from "./upstream-ledger.mjs";
-import { sourceAuditIdentity, sourceSnapshot, verifySourceAudit } from "./source-audit.mjs";
+import { nativeDeployment, sourceSnapshot, verifyImageDeployment } from "./source-audit.mjs";
 import { cpuBoundary, participantEvidence } from "./producer-evidence.mjs";
 import { producerEvidenceFiles, qualificationScope } from "./qualification-evidence.mjs";
 import { createAttachedParticipant } from "./execution-evidence.mjs";
@@ -29,6 +29,15 @@ export async function measureNativeGroup(context) {
   await afterFunctionalGate({ apps: options.apps, inventory: summary.inventory, plan, captures, records }, async () => {});
   assert.equal(summary.cleanupFailures.length, 0, "unclean native participants block measurement");
   assert.ok(!summary.provenance.nativeSource.dirty && !await io.command("git", ["status", "--porcelain"]), "measurement needs clean committed native/harness sources");
+  for (const app of summary.inventory) {
+    const { buildInputs, contextArchiveSha256, image } = summary.apps[app];
+    assert.deepEqual(sourceSnapshot(nativeBuildRoot, buildInputs.map((f) => f.path)).sourceFiles, buildInputs, "native source changed after build");
+    assert.match(contextArchiveSha256, /^[a-f0-9]{64}$/, "immutable Docker build context required");
+    assert.match(image.id, /^sha256:[a-f0-9]{64}$/, "immutable native image required");
+    assert.deepEqual([image.buildCommit, image.buildDirty, image.profile, image.contextArchiveSha256],
+      [summary.provenance.nativeSource.commit, "false", options.profile, contextArchiveSha256], "image differs from the clean native build");
+    verifyImageDeployment(image, nativeDeployment(options, app));
+  }
   const cpus = cpuSettings(Object.fromEntries(["APP", "LOAD", "API"].map((role) => [`CATALOG_${role}_CPUS`, process.env[`MIXED_PRODUCTION_${role}_CPUS`]])));
   const root = join(folder, "measurement"); mkdirSync(root);
   const result = summary.timing = { schema: "mixed-native-measurement/v1", complete: false, qualified: false, calibrated: false,
@@ -37,7 +46,7 @@ export async function measureNativeGroup(context) {
     cpus, calibrationPolicy, resourceCoveragePolicy, interpretation: "Equal-plan closed-loop achieved load, not saturation/capacity; comparisons require explicit disjoint CPU placement and complete repeated native windows.",
     cells: Object.fromEntries(summary.inventory.map((app) => [app, Object.fromEntries(["fixture", "api"].map((source) => [source, {
       qualification: null, calibration: null, passes: Array.from({ length: options.passes }, (_, i) => ({ pass: i + 1, outcome: "not-run", metrics: null })),
-    }]))])), sourceAudits: {}, failures: [] };
+    }]))])), failures: [] };
   summary.provenance.measurementHarnessFiles = Object.fromEntries(["measure.mjs", "metrics.mjs", "load-capture.mjs", "load-worker.mjs", "load-upstream.mjs", "upstream-ledger.mjs", "resources.mjs", "source-audit.mjs", "qualify-worker.mjs"].map((f) => [f, sha256(readFileSync(join(repo, "bench/mixed-production", f)))]));
   const mount = executionMountArgs(nativeBuildRoot, folder);
   const outputPath = (path) => `/out/${savedRelative(folder, path)}`;
@@ -48,32 +57,6 @@ export async function measureNativeGroup(context) {
     commit: summary.provenance.commit,
     files: Object.fromEntries(producerEvidenceFiles(boundedFeatureProfile).map((file) =>
       [file, sha256(readFileSync(join(repo, file)))])) });
-  let receipts = [], invalidBundle = false;
-  if (options.nativeAudits) try {
-    const bundle = JSON.parse(readFileSync(resolve(repo, options.nativeAudits), "utf8"));
-    assert.equal(bundle.schema, "mixed-native-source-audits/v1"); assert.ok(Array.isArray(bundle.receipts));
-    assert.ok(bundle.receipts.every((r) => summary.inventory.includes(r.identity?.app)), "unexpected native audit candidate");
-    receipts = bundle.receipts;
-  } catch { invalidBundle = true; }
-  for (const app of summary.inventory) {
-    const cell = result.sourceAudits[app] = { eligible: false, failure: null };
-    try {
-      assert.ok(!invalidBundle, "invalid independent source audit bundle");
-      const entry = summary.apps[app], expected = sourceAuditIdentity(summary, app);
-      const snapshot = sourceSnapshot(nativeBuildRoot, entry.buildInputs.map((f) => f.path));
-      assert.deepEqual(snapshot.sourceFiles, entry.buildInputs, "native source changed after build");
-      const found = receipts.filter((r) => r.identity?.app === app);
-      assert.equal(found.length, 1, "exactly one independent native source audit required");
-      const verified = verifySourceAudit(found[0], expected, snapshot, entry.image);
-      cell.artifact = record(join(root, `${app}-source-audit.json`), { ...verified, receipt: found[0] });
-      cell.eligible = true;
-    } catch {
-      cell.failure = "missing-or-invalid-independent-native-source-audit";
-      for (const source of ["fixture", "api"]) result.failures.push({ app, source, stage: "native-source-audit" });
-    }
-  }
-  save();
-  if (!Object.values(result.sourceAudits).every((c) => c.eligible)) return result;
   const cleanup = async (names) => {
     let failed = false;
     for (const name of names) try { await remove(name); }

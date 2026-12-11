@@ -34,9 +34,9 @@ test('marked scheduled production replay requires app sysctls in cold and each t
   const commit = execFileSync('git', ['--no-replace-objects', 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000 }).trim();
   const f = await productionFixture(folder, { scheduled: true, commit });
   assert.deepEqual(f.summary.failures, []);
-  const entry = f.summary.apps[app], run = entry.runs[profile.key][0], native = f.load(entry.checks[profile.key].native);
+  const entry = f.summary.apps[app], run = entry.runs[profile.key][0];
   const context = runtimeContext(f.summary, profile);
-  const replay = (pass) => replayTimedRun(pass, run.identity, f.summary.options, f.load, f.summary.tools, context, native);
+  const replay = (pass) => replayTimedRun(pass, run.identity, f.summary.options, f.load, f.summary.tools, context);
   const expected = { 'net.ipv4.ip_local_port_range': '1024 65535', 'net.ipv4.tcp_tw_reuse': '1' };
   const receipts = [[['cold'], f.load(run.cold.raw).runtime]];
   for (const [stage, saved] of [['warmup', run.warmup], ...Object.entries(run.phases)]) {
@@ -90,9 +90,9 @@ test('production full official matrix retains normal99, continues and independen
   assert.match(renderJson(report), /Timed Outcomes/);
 
   const entry = f.summary.apps[failure.app], run = entry.runs[failure.key][1], saved = run.phases.fixed;
-  const raw = f.load(saved.raw), profile = group.cases[1], native = f.load(entry.checks[failure.key].native);
+  const raw = f.load(saved.raw), profile = group.cases[1];
   const context = runtimeContext(f.summary, profile), stream = f.load.stream(raw.eventStream);
-  const derive = (r, n = native, st = stream) => deriveProductionPhase(r, run.identity, 'fixed', f.summary.options, f.summary.tools, context, { native: n, stream: st });
+  const derive = (r, st = stream) => deriveProductionPhase(r, run.identity, 'fixed', f.summary.options, f.summary.tools, context, { stream: st });
   for (const [name, mutate] of [
     ['bad99 mismatch', r => r.command.exit.code = 0], ['I/O fault', r => r.command.ioErrors.push('disk write')],
     ['abnormal', r => r.command.exit.signal = 'SIGTERM'], ['expired', r => r.command.exit.expired = true],
@@ -131,7 +131,7 @@ test('production full official matrix retains normal99, continues and independen
         before: participant, after: participant, usageUsec: sequence * 100000, memoryCurrent: 9 * 2 ** 20, inactiveFile: 2 ** 20 };
     }) };
   const deriveScheduled = (r) => deriveProductionPhase(r, run.identity, 'fixed', f.summary.options, f.summary.tools,
-    { ...context, producerSchema: scheduledProducerSchema }, { native, stream });
+    { ...context, producerSchema: scheduledProducerSchema }, { stream });
   const updated = deriveScheduled(scheduled), legacy = derive(raw);
   assert.equal(updated.failed, legacy.failed);
   assert.equal(updated.cpuUsec, legacy.cpuUsec);
@@ -149,16 +149,20 @@ test('production full official matrix retains normal99, continues and independen
   const busy = structuredClone(scheduled);
   busy.loadResources.rows[1].usageUsec = busy.loadResources.rows[2].usageUsec = 3_200_000;
   assert.ok(deriveScheduled(busy).incompleteReasons.includes('load-generator-with-added-stock-output-lacks-observed-headroom'));
-  const historicalAudit = structuredClone(native); historicalAudit.receipt.schema = 'json-api-native-audit/v1';
-  for (const key of ['atMostOneUpstreamFetch', 'noTransportRetries', 'noBackgroundUpstream', 'responseAfterUpstreamCompletion']) delete historicalAudit.receipt.verified[key];
-  delete historicalAudit.receipt.transportSourceFiles;
-  assert.equal(derive(raw, historicalAudit).targetOutcome, null);
-  const unaudited = structuredClone(native); unaudited.receipt.verified.noTransportRetries = false;
-  assert.throws(() => derive(raw, unaudited), /source guarantees/);
+  const incomplete = structuredClone(raw);
+  const readKey = 'synthetic';
+  --incomplete.upstreamReads.after[readKey];
+  --incomplete.after.upstreamReads[readKey];
+  --incomplete.upstreamReads.settled[readKey];
+  --incomplete.after.upstreamResponses.completed[200];
+  --incomplete.settledResponses.completed[200];
+  const missingRead = derive(incomplete);
+  assert.equal(missingRead.targetOutcome, null);
+  assert.ok(missingRead.incompleteReasons.includes('failed-API-request-without-observed-upstream-completion'));
 
   // An actual disk writer/reader also replays the full stream, not a saved reduction.
   const put = writer(folder), disk = reader(folder), diskRef = put('phase.json', raw);
-  assert.equal(derive(disk(diskRef), native, disk.stream(raw.eventStream)).failed, 2);
+  assert.equal(derive(disk(diskRef), disk.stream(raw.eventStream)).failed, 2);
   assert.throws(() => disk.stream({ path: raw.eventStream.path }), /reference/);
   assert.throws(() => disk.stream({ ...raw.eventStream, path: '../outside' }), /unsafe/);
   assert.throws(() => disk.stream({ ...raw.eventStream, receipt: { ...raw.events, events: raw.events.events + 1 } }), /receipt differs/);
@@ -170,7 +174,7 @@ test('production full official matrix retains normal99, continues and independen
   dropped.events = dropStream.receipt;
   const reads = { ...dropped.upstreamReads.before, synthetic: (dropped.upstreamReads.before.synthetic ?? 0) + 2 };
   dropped.upstreamReads.after = dropped.after.upstreamReads = dropped.upstreamReads.settled = reads;
-  const unattributed = derive(dropped, native, dropStream);
+  const unattributed = derive(dropped, dropStream);
   assert.equal(unattributed.observationComplete, false); assert.equal(unattributed.targetOutcome, null);
   assert.match(unattributed.incompleteReasons.join(','), /monotonic-last-offer/);
   stage('drop-control-done');
@@ -185,14 +189,14 @@ test('production full official matrix retains normal99, continues and independen
   assert.throws(() => verifyAggregates(entry.aggregates[failure.key], entry.runs[failure.key], 3), /aggregate differs/);
   entry.aggregates[failure.key].fixed.passes--;
   const tailRef = run.tail, tail = f.load(tailRef); tail.after = { extra: 1 }; run.tail = f.put(tail);
-  assert.throws(() => replayTimedRun(run, run.identity, f.summary.options, f.load, f.summary.tools, context, native), /teardown/); run.tail = tailRef;
+  assert.throws(() => replayTimedRun(run, run.identity, f.summary.options, f.load, f.summary.tools, context), /teardown/); run.tail = tailRef;
   const rawRef = saved.raw, truncated = structuredClone(raw); delete truncated.files.clock;
   saved.raw = f.put(truncated);
-  assert.throws(() => replayTimedRun(run, run.identity, f.summary.options, f.load, f.summary.tools, context, native), /auxiliary byte references/);
+  assert.throws(() => replayTimedRun(run, run.identity, f.summary.options, f.load, f.summary.tools, context), /auxiliary byte references/);
   saved.raw = rawRef;
   const stderrPath = join(folder, raw.files.stderr.path), stderr = readFileSync(stderrPath);
   writeFileSync(stderrPath, 'unretained stderr fault');
-  assert.throws(() => replayTimedRun(run, run.identity, f.summary.options, f.load, f.summary.tools, context, native), /raw byte length differs/);
+  assert.throws(() => replayTimedRun(run, run.identity, f.summary.options, f.load, f.summary.tools, context), /raw byte length differs/);
   writeFileSync(stderrPath, stderr);
   assert.throws(() => deriveLoad(raw, run.identity, 'fixed', f.summary.options, f.summary.tools, context), /container identity/);
   // Identically serialized fixture bodies have independent artifact paths/mutations.
@@ -233,8 +237,8 @@ test('paced API warmup replays only with matching raw config and inspected conta
   assert.equal(f.captured.length, 8);
   for (const profile of profiles) {
     const entry = f.summary.apps[app], run = entry.runs[profile.key][0];
-    const raw = f.load(run.warmup.raw), context = runtimeContext(f.summary, profile), native = f.load(entry.checks[profile.key].native);
-    const replay = r => deriveProductionPhase(r, run.identity, 'warmup', f.summary.options, f.summary.tools, context, { native });
+    const raw = f.load(run.warmup.raw), context = runtimeContext(f.summary, profile);
+    const replay = r => deriveProductionPhase(r, run.identity, 'warmup', f.summary.options, f.summary.tools, context);
     assert.deepEqual(replay(raw), run.warmup.metrics);
     const pace = profile.source === 'api' ? '214ms' : undefined;
     assert.equal(raw.config.minIterationDuration, pace);

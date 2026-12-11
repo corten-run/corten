@@ -20,6 +20,7 @@ const clientSocketSysctls = Object.freeze({
 export const clientSocketArgs = Object.freeze(Object.entries(clientSocketSysctls).flatMap(([key, value]) => ["--sysctl", `${key}=${value}`]));
 export const apiWarmupMinIterationMs = 214;
 export const scheduledProducerMarker = "bench/json-api/load-resource-capture.mjs";
+// Legacy controller handoff exports; the local runner and report do not use them.
 export const timedReceiptSchema = "json-api-native-audit/v2";
 export const auditBundleSchemas = Object.freeze(["json-api-native-audits/v1", "json-api-native-audits/v2"]);
 export const receiptSchema = "json-api-native-audit/v1";
@@ -44,7 +45,7 @@ export function descriptor(savedHash) {
 export function parseArgs(args) {
   const [round, ...rest] = args;
   assert.match(round ?? "", /^j[1-9]\d*$/, "JSON rounds must be jN, without padding");
-  const options = { round, group: null, apps: descriptor().apps, build: false, checkOnly: false, receipts: null,
+  const options = { round, group: null, apps: descriptor().apps, build: false, checkOnly: false,
     passes: 3, duration: 60, warmup: 30, rate: 150, startupTimeout: 120 };
   const numeric = { "--passes": ["passes", 1, 5], "--duration": ["duration", 1, 300], "--warmup": ["warmup", 1, 120],
     "--rate": ["rate", 1, 10000], "--startup-timeout": ["startupTimeout", 1, 300] };
@@ -55,7 +56,6 @@ export function parseArgs(args) {
     else if (flag === "--check-only") options.checkOnly = true;
     else if (flag === "--pace-api-warmup") options.paceApiWarmup = true;
     else if (flag === "--group") { options.group = rest[++i]; assert.equal(options.group, "json-api", "only --group json-api is supported"); }
-    else if (flag === "--receipts") { options.receipts = rest[++i]; assert.ok(options.receipts && !options.receipts.startsWith("--"), "--receipts needs an audited receipt bundle path"); }
     else if (numeric[flag]) {
       const [key, min, max] = numeric[flag], value = rest[++i], n = Number(value);
       assert.ok(/^\d+$/.test(value ?? "") && Number.isSafeInteger(n) && n >= min && n <= max, `${flag} must be ${min}..${max}`);

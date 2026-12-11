@@ -9,7 +9,7 @@ import { commands } from "../json-api/process.mjs";
 import { slowMs } from "../fullstack/mixed.mjs";
 import { maxConnections } from "../fullstack/conformance.mjs";
 import { records as fixtureRecords, writeFixture } from "../marketplace/fixtures.mjs";
-import { buildInputPaths, sourceSnapshot, sourceAuditIdentity, verifySourceAudit, nativeDeployment, validateDeploymentOption, verifyDeploymentCommand, verifyImageDeployment } from "./source-audit.mjs";
+import { buildInputPaths, sourceSnapshot, nativeDeployment, validateDeploymentOption, verifyDeploymentCommand, verifyImageDeployment } from "./source-audit.mjs";
 import { extractNativeSource, nativeBuildContext } from "./build-context.mjs";
 import { createAttachedParticipant, createExecutionEvidence, executionContext, participantSetupCause } from "./execution-evidence.mjs";
 import { withImmutableGit } from "./immutable-git.mjs";
@@ -17,7 +17,7 @@ import { executionMountArgs, prepareExecutionInputs, finalizeExecutionInputs } f
 import { checkNativeEvidenceStorage, packTimingEvidence } from "./producer-evidence.mjs";
 
 export function parseArgs(args) {
-  const options = { round: args[0], apps: null, images: null, readbacks: null, nativeAudits: null, build: false, buildRef: null, seed: 42, clients: 2, repetitions: 1,
+  const options = { round: args[0], apps: null, images: null, readbacks: null, build: false, buildRef: null, seed: 42, clients: 2, repetitions: 1,
     measure: false, profile: "defaults", passes: 3, duration: 120, warmup: 15, calibration: 30, tailSeconds: 120, maxCycles: 64,
     requestTimeoutMs: 60000, completeDelayMs: 100, slowDelayMs: slowMs, cancelAfterMs: 50, cleanupMs: 500, startupTimeoutMs: 120000 };
   assert.match(options.round ?? "", /^w[1-9]\d*$/, "use a fresh local development identity wN");
@@ -30,8 +30,8 @@ export function parseArgs(args) {
     assert.ok(args[i] && !args[i].startsWith("--"), "option value required");
     if (flag === "--django-deployment") { options.djangoDeployment = args[i++]; continue; }
     if (flag === "--spring-deployment") { options.springDeployment = args[i++]; continue; }
-    const key = flag === "--build-ref" ? "buildRef" : flag === "--native-audits" ? "nativeAudits" : names[flag.slice(2)] ?? flag.slice(2); assert.ok(key !== "round" && Object.hasOwn(options, key), "unknown option");
-    options[key] = ["apps", "images", "readbacks", "nativeAudits", "buildRef", "profile"].includes(key) ? args[i++] : Number(args[i++]);
+    const key = flag === "--build-ref" ? "buildRef" : names[flag.slice(2)] ?? flag.slice(2); assert.ok(key !== "round" && Object.hasOwn(options, key), "unknown option");
+    options[key] = ["apps", "images", "readbacks", "buildRef", "profile"].includes(key) ? args[i++] : Number(args[i++]);
   }
   if (options.apps) { options.apps = options.apps.split(","); assert.equal(new Set(options.apps).size, options.apps.length, "duplicate app"); }
   for (const key of ["seed", "clients", "repetitions", ...Object.values(names)]) assert.ok(Number.isSafeInteger(options[key]) && options[key] >= (key === "seed" ? 0 : 1), "positive integer settings required");
@@ -85,7 +85,6 @@ export async function run(args) {
     apps: Object.fromEntries(inventory.map((app) => [app, { selected: options.apps.includes(app), sources: {}, cells: plan.requests.map((request) => ({ requestId: request.id,
       category: request.category, source: request.source, locale: request.locale, variant: request.variant, outcome: "not-run", status: 0, passed: false,
       error: null, gaps: [options.apps.includes(app) ? "execution-not-reached" : "development-subset-not-selected"] })) }])) };
-  summary.sourceAudits = {};
   const save = () => { writeFileSync(join(folder, "summary.json.tmp"), JSON.stringify(summary, null, 2)); renameSync(join(folder, "summary.json.tmp"), join(folder, "summary.json")); };
   const execution = createExecutionEvidence({ folder, summary, docker });
   writeFileSync(join(folder, "plan.json"), JSON.stringify(plan, null, 2));
@@ -195,20 +194,7 @@ export async function run(args) {
           contextArchiveSha256: image.Config.Labels?.["run.corten.mixed-production.context"] ?? null,
           profile: image.Config.Labels?.["run.corten.marketplace.profile"] ?? null,
           ...(deployment && { nativeDeployment: deployment.deployment, buildProfile: deployment.buildProfile }) };
-        writeFileSync(join(folder, `${app}-source-audit-request.json`), JSON.stringify({ schema: "mixed-native-source-audit-request/v1",
-          identity: sourceAuditIdentity(summary, app), sourceFiles: entry.buildInputs }, null, 2));
       } catch { fail(app, null, "native-image-unavailable"); entry.cells.forEach((cell) => cell.gaps = ["native-image-unavailable"]); continue; }
-      try {
-        assert.ok(options.nativeAudits, "independent native audit bundle required");
-        const bundle = JSON.parse(readFileSync(resolve(repo, options.nativeAudits), "utf8"));
-        assert.equal(bundle.schema, "mixed-native-source-audits/v1"); assert.ok(Array.isArray(bundle.receipts));
-        assert.ok(bundle.receipts.every((r) => inventory.includes(r.identity?.app)));
-        const receipts = bundle.receipts.filter((r) => r.identity?.app === app); assert.equal(receipts.length, 1);
-        const receipt = receipts[0], verified = verifySourceAudit(receipt, sourceAuditIdentity(summary, app), sourceSnapshot(buildRoot, entry.buildInputs.map((f) => f.path)), entry.image);
-        const path = `source-audits/${app}.json`; mkdirSync(join(folder, "source-audits"), { recursive: true });
-        const body = JSON.stringify({ ...verified, receipt }); writeFileSync(join(folder, path), body);
-        summary.sourceAudits[app] = { eligible: true, artifact: { path, sha256: sha256(body) }, failure: null };
-      } catch { summary.sourceAudits[app] = { eligible: false, failure: "missing-or-invalid-independent-native-source-audit" }; }
       for (const source of ["fixture", "api"]) {
         if (io.interrupted) throw new Error("run interrupted");
         const appName = `${runId}-${app}-${source}`, upstreamName = `${appName}-upstream`, workerName = `${appName}-capture`;
