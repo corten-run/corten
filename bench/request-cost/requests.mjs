@@ -496,6 +496,10 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
 
 /** Splits a connection's answers at their Content-Length or the end of a 204 head. */
 export class Answers {
+  #bodyless304;
+  // Other consumers (including placement) have their own rules for admitting a 304.
+  constructor({ bodyless304 = false } = {}) { this.#bodyless304 = bodyless304; }
+
   #unread = Buffer.alloc(0);
 
   /** Whether the connection has read bytes that do not yet make a whole answer. */
@@ -509,7 +513,7 @@ export class Answers {
       const end = this.#unread.indexOf("\r\n\r\n");
       if (end < 0) return whole;
       const head = this.#unread.latin1Slice(0, end);
-      if (/^HTTP\/1\.[01] (204|304) /.test(head)) {
+      if (/^HTTP\/1\.[01] 204 /.test(head) || (this.#bodyless304 && /^HTTP\/1\.[01] 304 /.test(head))) {
         if (!hasValidFields(head)) throw new Error("invalid response header field name");
         if (hasFraming(head))
           throw new Error(`a ${head.slice(9, 12)} cannot frame HTTP content`);
@@ -539,7 +543,7 @@ export function recorded(name, bytes, expected = cases[name]) {
   }
   const interim = expected?.discardUpload ? Buffer.from(CONTINUE) : undefined;
   if (interim && !bytes.subarray(0, interim.length).equals(interim)) return { bytes, why: "not one exact 100 Continue before the final answer" };
-  const reader = new Answers();
+  const reader = new Answers({ bodyless304: expected?.status === 304 });
   const frames = reader.push(interim ? bytes.subarray(interim.length) : bytes);
   const count = expected?.stalledOffer ? OFFER_REPLIES : expected?.afterPost ? 2 : 1;
   if (frames.length !== count || reader.pending) {

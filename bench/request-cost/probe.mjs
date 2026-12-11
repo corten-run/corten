@@ -196,7 +196,7 @@ export async function start(binary, configuration, { cpu, port, hosts, own, stri
 
 /** One connection to the probe: requests written, answers read one at a time. */
 export class Connection {
-  #answers = new Answers();
+  #answers = new Answers({ bodyless304: true });
   /** @type {Buffer[]} */
   #whole = [];
   /** @type {(() => void) | null} */
