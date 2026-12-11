@@ -3712,9 +3712,9 @@ impl ScopeNames {
                 }
             }
         }
-        names.owner_glob |= imports.iter().any(|(path, local)| {
-            local.is_none() && matches!(path.as_slice(), [module] if names.owner_modules.contains(module))
-        });
+        names.owner_glob |= imports
+            .iter()
+            .any(|(path, local)| local.is_none() && matches!(path.as_slice(), [module] if names.owner_modules.contains(module)));
         names
     }
 }

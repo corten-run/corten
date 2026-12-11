@@ -170,6 +170,8 @@ fn conditional_markup_needs_a_scope_only_when_compiled() {
 
 #[component]
 fn ScopeAfterDisabledIfArm() -> impl Render {
+    // Rustfmt wraps the `if` in a block, which would not exercise the comma-less `if` arm.
+    #[rustfmt::skip]
     let button = match false {
         #[cfg(any())]
         true => if true { Html::empty() } else { Html::empty() }
