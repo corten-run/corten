@@ -9106,10 +9106,12 @@ rules something out.
     store cannot answer in place of such an extractor. The existing no-reuse policy handles the
     mark, without changing the signal an extractor reads or the cancellation it carries. App code
     that renders on a separately constructed request outside extraction is still responsible for
-    that render. Unstaged routes keep their existing policy.
+    that render. Unstaged routes keep their existing policy. A JSON route whose read is planned at
+    startup takes only URL-only arguments, which no app extractor can claim, so a planned read never
+    runs one.
 
     What conservatively treating a harmless extractor this way costs, measured on the merge of
-    `main` at `803ec8ea0` against that commit: in a Linux release build, in-process requests
+    `main` at `9c117adaa` against that commit: in a Linux release build, in-process requests
     (request construction, the router and reading the body, every allocation and reallocation
     counted) for plain text, `Public` text with the store off, and text through Corten's own
     extractor with middleware adding shared-cache headers and an `ETag` took 20, 24 and 21
@@ -9519,9 +9521,9 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-12-10 for extractor store admission with
+    Last checked: 2026-12-11 for extractor store admission with
     `only_framework_state_extraction_can_enable_the_kept_store`, the allocation and HTTP/1.1 counts
-    above at `803ec8ea0` with Rust 1.100.1 (Chromium 159.0.8154.6 on 2026-11-28); 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    above at `9c117adaa` with Rust 1.100.1 (Chromium 159.0.8154.6 on 2026-11-28); 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
     `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
     before counting, then two opposite-order rounds of 1,000 requests per case and build. A
     rebuilt request to a handler with no arguments saved five allocations and about 958
