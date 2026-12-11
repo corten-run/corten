@@ -97,7 +97,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `static-match-range`, `static-stale-range` | Same as `static-range` | The same range with a matching or stale strong If-Match | 206 with the same slice, or empty 412 with no-store; the file's strong tag is checked, not masked |
 | `static-match-range-pass` | Same file with pass-through App middleware | Same as `static-match-range`, through final representation selection | The same 206, fields and bytes |
 | `static-match-unsatisfiable` | `static` | Matching strong If-Match with `bytes=4096-` | Empty 416, `Content-Range: bytes */3520`, no tag |
-| `static-304-identity`, `static-304-zstd`, and each with `-pass` | `static` and `static-pass` | If-None-Match for the identity file or its dynamically coded representation with a zstd-only offer | Before capture, check the whole 200 including decoded bytes and selected encoding; then require a bodyless 304, respectively strong or weak file tag, Vary: accept-encoding |
+| `static-304-identity`, `static-304-zstd`, and each with `-pass` | `static` and `static-pass` | If-None-Match for the identity file or its dynamically coded representation with a zstd-only offer | Before capture, check the whole 200 including decoded bytes and selected encoding; then require a bodyless 304, respectively strong or weak file tag, Date and Vary: accept-encoding |
 | `screen-json` | `screen` | `GET /listing` with `Accept: application/json`, to a typed route using `Req::screen` | 200, one `Content-Type: application/json`, exactly `{"title":"Listing","data":{"name":"Ashen"}}` |
 | `get-browser`, `text-browser`, `page-browser` | as above | The same with the seven header lines a browser sends with a navigation | The same; the page compressed with zstd |
 | `get-any`, `unstaged-any` | `api`, `HOSTS=*` | As `get` and `unstaged` | `3` |
@@ -382,7 +382,7 @@ The last three are the idle readings with `App::own_http1` on. Each is decided a
 reading with the switch on, not against the one with it off.
 
 1. `--answers` clears past captures and refusals for the selected cases, then writes each
-   answer as sent, with its `Date` and `ETag` values replaced, or the probe's refusal.
+   answer as sent, with `Date` masked and `ETag` masked except for static files, or the probe's refusal.
    It captures every kept case first. Each capture has a 10-second deadline shared by probe startup,
    reading the three answers and clean EOF, and probe shutdown; an expired deadline kills the probe.
    A failed capture leaves no file for that case; the kit continues to the remaining captures
@@ -558,7 +558,7 @@ for source-history differences. For each declared difference the report lists th
 and both answer digests instead of comparing counts. The remaining bytes must still
 agree after removing only the declared change and any verified build markers. An
 unexplained difference fails. Other cases must give the same complete answer with
-`Date` and `ETag` masked. To normalize a build-identity difference, the reader
+`Date` masked and `ETag` masked except for static files. To normalize a build-identity difference, the reader
 checks each probe's shell key and versioned runtime URLs against its own page,
 and the import-map hash in its CSP against that page's actual map. It reports
 those differences only when every other header and body byte matches, with the
@@ -984,6 +984,15 @@ no `Content-Length`, although [RFC 9110 §8.6](https://www.rfc-editor.org/rfc/rf
 permits it when it equals the size of the corresponding 200 content.
 Static ETags are retained; only other cases' ETags and the Date are masked. Static
 answers must not advertise `Accept-Ranges` ([Choice 37](../../docs/design.md#choice-asset-ranges)).
+The static 206 and 304 must both retain `Vary: accept-encoding`, and the 304 must
+send one nonempty `Date` before masking it. Both identity 304s settle in the
+asset handler: the pass-through App marks an identity offer before middleware
+and the middleware keeps that mark. The zstd case without middleware also
+settles in the asset handler, which selects the weak tag for the unchanged
+offer. Only `static-304-zstd-pass` defers revalidation until after middleware,
+when compression finalization selects the coding and keeps its weak tag.
+Only these four revalidation cases use header-only 304 framing. The kept count
+checks for unread response bytes after the window, through socket close.
 The post-body pair instead has two length-framed answers in
 order, each checked against its request. An abandoned-upload capture keeps the exact interim
 100 before its length-framed 503; neither frame may be missing. A switch capture contains the 101 head and exactly

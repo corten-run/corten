@@ -7,7 +7,7 @@ import test from "node:test";
 import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Connection, send, sendEach } from "./probe.mjs";
+import { Connection, connect, send, sendEach } from "./probe.mjs";
 import { checkDiscardReads, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains } from "./closing-drain.mjs";
 import { checkBodyResets } from "./body-reset.mjs";
@@ -15,6 +15,7 @@ import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { abandonedUpload, cases, CONTINUE, postReadBounds, resetUpload } from "./requests.mjs";
 import { checkPostReads, checkRefusalClose, checkSplitReads, followReads, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { answer } from "./test-answer.mjs";
 
 test("the abandoned-upload fixture never finishes its HTTP body and straddles the discard cap by one byte", () => {
   const atCap = abandonedUpload(8123, true);
@@ -608,6 +609,37 @@ test("send writes every request, one after each answer, and gives the first answ
   assert.equal(total(reads), 12);
   assert.equal(Math.max(...reads), 1);
   assert.equal(String(first), "HTTP/1.1 200 OK\r\ncontent-length: 1\r\ndate: -\r\n\r\n3");
+});
+
+test("an ordinary kept count refuses an unsolicited 304 in the same read as the expected 200", async () => {
+  // Deliver one exact data event, independent of how loopback might split a TCP write.
+  const socket = new net.Socket();
+  const connection = new Connection(socket, 8123);
+  const response = send(connection, "get", 1);
+  socket.emit("data", Buffer.from(ok("3") + "HTTP/1.1 304 Not Modified\r\n\r\n"));
+  try {
+    await assert.rejects(response, /an answer without Content-Length/);
+  } finally {
+    socket.destroy();
+  }
+});
+
+test("only the revalidation cases read header-only 304s and a kept count refuses leftover bytes", async () => {
+  for (const name of Object.keys(cases).filter((name) => cases[name].status === 304)) {
+    const reply = answer(name).latin1Slice();
+    for (const extra of ["", reply, "HTTP/1.1 "]) {
+      const server = await standIn(() => reply + extra);
+      const connection = await connect(name, server.port);
+      try {
+        assert.equal((await send(connection, name, 1)).latin1Slice(), reply);
+        if (extra) await assert.rejects(connection.finishAnswers(), /bytes after the last answer/, name);
+        else await connection.finishAnswers();
+      } finally {
+        connection.socket.destroy();
+        await server.close();
+      }
+    }
+  }
 });
 
 test("turnover sends one request per socket and receives the bytes through server EOF", async (t) => {

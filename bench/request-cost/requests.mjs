@@ -438,8 +438,12 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     if (range ? !one("content-range:", range) : fieldValues(head, "content-range:").length) return "wrong Content-Range";
     const cache = status === 412 ? "private, no-store" : status === 416 ? "private, no-cache" : "no-cache";
     if (!one("cache-control:", cache)) return "wrong file cache policy";
-    if (status === 304 && (!one("vary:", "accept-encoding", true) || hasFraming(head) || answer.length !== end + 4))
-      return "not the file's bodyless revalidation";
+    if ((status === 206 || status === 304) && !one("vary:", "accept-encoding", true)) return "wrong file Vary";
+    if (status === 304) {
+      const dates = fieldValues(head, "date:");
+      if (dates.length !== 1 || !dates[0]) return "expected a single nonempty Date on a static 304";
+      if (hasFraming(head) || answer.length !== end + 4) return "not the file's bodyless revalidation";
+    }
   }
   const closes = () => fieldValues(head, "connection:").some((value) =>
     value.split(",").some((token) => token.trim().toLowerCase() === "close"));

@@ -165,7 +165,7 @@ function once(text, exact, replacement) {
 // Ignore only the fields changed or moved by the named static-file change.
 function staticRemainder(name, bytes, old) {
   const [head, body] = parts(bytes);
-  const [, ...fields] = head.split("\r\n");
+  const [status, ...fields] = head.split("\r\n");
   let kept = "\r\n" + fields.join("\r\n") + "\r\n";
   const omit = (field) => { kept = once(kept, `\r\n${field}\r\n`, "\r\n"); };
   if (name === "static-stale-range") {
@@ -187,7 +187,8 @@ function staticRemainder(name, bytes, old) {
   } else {
     omit("content-range: bytes 157-1180/3520");
   }
-  return kept;
+  // Only stale If-Match changes status (206 to 412).
+  return name === "static-stale-range" ? kept : status + kept;
 }
 
 /** Compare the unaffected bytes after both side-specific response oracles have passed. */

@@ -242,7 +242,7 @@ async function capture(directory, name) {
           if (wrong) throw new Error(`screen-json document control: ${wrong}`);
         }
         bytes = await send(connection, name, 3, 1, undefined, expected);
-        await connection.finishCapture();
+        await connection.finishAnswers();
       } finally {
         connection.socket.destroy();
       }

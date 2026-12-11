@@ -196,7 +196,7 @@ export async function start(binary, configuration, { cpu, port, hosts, own, stri
 
 /** One connection to the probe: requests written, answers read one at a time. */
 export class Connection {
-  #answers = new Answers({ bodyless304: true });
+  #answers;
   /** @type {Buffer[]} */
   #whole = [];
   /** @type {(() => void) | null} */
@@ -208,8 +208,9 @@ export class Connection {
   /** How long `answer` waits with nothing read, in milliseconds: as long as Corten waits for a request. */
   patience = 30_000;
 
-  /** @param {net.Socket} socket @param {number} port @param {AbortSignal} [deadline] */
-  constructor(socket, port, deadline) {
+  /** @param {net.Socket} socket @param {number} port @param {AbortSignal} [deadline] @param {boolean} [bodyless304] */
+  constructor(socket, port, deadline, bodyless304 = false) {
+    this.#answers = new Answers({ bodyless304 });
     this.socket = socket;
     this.port = port;
     this.deadline = deadline;
@@ -233,11 +234,11 @@ export class Connection {
     });
   }
 
-  /** @param {number} port @param {string} [from] the client's own address, another of 127.0.0.0/8 @param {AbortSignal} [deadline] */
-  static async open(port, from, deadline) {
+  /** @param {number} port @param {string} [from] the client's own address, another of 127.0.0.0/8 @param {AbortSignal} [deadline] @param {boolean} [bodyless304] */
+  static async open(port, from, deadline, bodyless304 = false) {
     const socket = net.connect({ host: "127.0.0.1", port, localAddress: from, noDelay: true, signal: deadline });
     await once(socket, "connect");
-    return new Connection(socket, port, deadline);
+    return new Connection(socket, port, deadline, bodyless304);
   }
 
   /** @param {Buffer} bytes */
@@ -286,8 +287,8 @@ export class Connection {
     this.socket.resetAndDestroy();
   }
 
-  /** For an untimed capture, require the replies already taken to account for every byte. */
-  async finishCapture() {
+  /** Close after a capture or count, requiring the replies already taken to account for every byte. */
+  async finishAnswers() {
     await this.close();
     if (this.#failed) throw this.#failed;
     if (this.#whole.length || this.#answers.pending) throw new Error("bytes after the last answer");
@@ -297,7 +298,7 @@ export class Connection {
 /** Opens a connection and checks the case's uncounted first request, if any.
  * @param {string} name @param {number} port @param {string} [from] @param {AbortSignal} [deadline] */
 export async function connect(name, port, from, deadline) {
-  const connection = await Connection.open(port, from, deadline);
+  const connection = await Connection.open(port, from, deadline, cases[name]?.status === 304);
   const before = cases[name]?.before;
   try {
     if (before) await send(connection, before, 1);
@@ -519,7 +520,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     dump(2);
     seconds = (performance.now() - began) / 1000;
-    await connection?.close();
+    await connection?.finishAnswers();
   } finally {
     reads?.close();
     await probe.stop();

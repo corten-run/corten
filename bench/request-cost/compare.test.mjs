@@ -16,7 +16,7 @@ import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readin
 import { WARM, median } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import * as release from "./release.mjs";
-import { differences, historicalPlan, releaseAnswer } from "./release-differences.mjs";
+import { differences, historicalPlan, releaseAnswer, verifyDeclaredDifference } from "./release-differences.mjs";
 import { cases, casesFor, postReadBounds } from "./requests.mjs";
 import { assembleShards, buildSeconds, compilerVersion, restoreProbes, sealShard } from "./shards.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
@@ -427,6 +427,18 @@ test("the release plan selects exact answers without changing the ordinary oracl
     assert.notEqual(releaseAnswer(patch, "head", name, answer(name)).why, null);
     assert.notEqual(releaseAnswer(RELEASE, "base", name, answer(name)).why, null);
     assert.notEqual(releaseAnswer(patch, "head", name, Buffer.concat([old, Buffer.from("x")])).why, null);
+  }
+});
+
+test("a declared static field move does not allow a changed reason phrase", () => {
+  for (const name of ["static-match-range", "static-match-range-pass"]) {
+    const current = answer(name);
+    const old = legacy(name);
+    const markers = () => [{}, {}];
+    const otherReason = (bytes) => Buffer.from(bytes.toString("latin1").replace("206 Partial Content", "206 Other Reason"), "latin1");
+    assert.doesNotThrow(() => verifyDeclaredDifference(name, old, current, markers));
+    assert.throws(() => verifyDeclaredDifference(name, current, otherReason(current), markers), /outside the declared wire change/);
+    assert.throws(() => verifyDeclaredDifference(name, old, otherReason(current), markers), /outside the declared wire change/);
   }
 });
 

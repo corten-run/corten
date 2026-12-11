@@ -301,6 +301,18 @@ test("OPTIONS captures reject old answers and bytes after the final 204 without 
   assert.equal(unexpected("get", readFileSync(join(directory, "get.http"))), null);
 });
 
+test("a kept count prints no figure if the server sends extra bytes after the client's FIN", { skip }, async () => {
+  const args = ["--cases", "options-star", "--reps", "1", "--json"];
+  const sound = await running("count.mjs", args, { STAND_IN_OPTIONS: "valid" });
+  assert.equal(sound.status, 0, sound.stderr);
+  assert.equal(JSON.parse(sound.stdout).case, "options-star");
+
+  const extra = await running("count.mjs", args, { STAND_IN_OPTIONS: "trailing" });
+  assert.equal(extra.status, 1, extra.stderr);
+  assert.equal(extra.stdout, "");
+  assert.match(extra.stderr, /bytes after the last answer/);
+});
+
 test("an OPTIONS capture that stalls after the client's FIN expires without skipping a kept case", { skip }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

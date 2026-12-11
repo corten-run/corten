@@ -36,6 +36,22 @@ test("saved static file replies bind the full tag, selected range, bytes and bod
   }
 });
 
+test("a static 304 requires exactly one nonempty Date before masking", async () => {
+  const { answer: fixture } = await import("./test-answer.mjs");
+  const name = "static-304-identity";
+  const wire = fixture(name).latin1Slice();
+  for (const date of ["", "date: \r\n", "date: -\r\ndate: -\r\n"]) {
+    const bytes = Buffer.from(wire.replace("date: -\r\n", date), "latin1");
+    assert.match(recorded(name, bytes).why, /Date/);
+  }
+});
+
+test("a static 206 retains Vary before masking", async () => {
+  const { answer: fixture } = await import("./test-answer.mjs");
+  const missingVary = Buffer.from(fixture("static-range").latin1Slice().replace("vary: accept-encoding\r\n", ""), "latin1");
+  assert.match(recorded("static-range", missingVary).why, /Vary/);
+});
+
 test("the static range occurs at exactly one offset in the fixture", () => {
   const file = String(cases["static-get"].body);
   const slice = String(cases["static-range"].body);

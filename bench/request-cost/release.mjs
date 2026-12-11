@@ -152,7 +152,7 @@ async function captureChanges(identity, side, binary, cpu, directory, collection
             first ??= clean;
             assert.ok(first.equals(clean), `${side} ${name}: answer not repeatable`);
           }
-          await connection.finishCapture();
+          await connection.finishAnswers();
         } finally {
           connection.socket.destroy();
         }

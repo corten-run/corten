@@ -30,7 +30,7 @@ export function answer(name, native = false) {
   const opener = "cross-origin-opener-policy: same-origin\r\n";
   if (status === 304) return Buffer.from(`HTTP/1.1 304 Not Modified\r\netag: ${name.includes("zstd") ? "W/" : ""}"0f7aa279888e1555"\r\nvary: accept-encoding\r\ncache-control: no-cache\r\n${opener}date: -\r\n\r\n`);
   if (status === 416) return Buffer.from("HTTP/1.1 416 Range Not Satisfiable\r\ncontent-length: 0\r\ncontent-range: bytes */3520\r\nvary: accept-encoding\r\ncache-control: private, no-cache\r\ndate: -\r\n\r\n");
-  const asset = name.startsWith("static-") ? `etag: "0f7aa279888e1555"\r\ncache-control: ${status === 412 ? "private, no-store" : "no-cache"}\r\n${status === 206 ? "content-range: bytes 157-1180/3520\r\n" : ""}${opener}` : "";
+  const asset = name.startsWith("static-") ? `etag: "0f7aa279888e1555"\r\ncache-control: ${status === 412 ? "private, no-store" : "no-cache"}\r\n${status === 206 ? "content-range: bytes 157-1180/3520\r\n" : ""}vary: accept-encoding\r\n${opener}` : "";
   const fields = asset + (setCookie === undefined ? "" : `set-cookie: ${setCookie}\r\n`) +
     (location === undefined ? "" : `location: ${location}\r\n`);
   const reason = status === 206 ? "206 Partial Content" : status === 412 ? "412 Precondition Failed" : status === 301 ? "301 Moved Permanently" : status === 400 ? "400 Bad Request" : status === 431 ? "431 Request Header Fields Too Large"
