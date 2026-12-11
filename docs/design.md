@@ -12545,7 +12545,12 @@ rules something out.
     next for the pending accept in this mode, stopping accepts on that server. Even with TCP
     descriptors on every worker, an idle accept can reserve the server's last connection permit.
     If that worker blocks, the other workers cannot accept even when no connection is open.
-    No request hands its connection to another worker.
+    No request hands its connection to another worker. For each server, a worker yields after at
+    most eight accepts even if the socket is still readable, and reserves one of 64 worker-local
+    slots before it reserves a server-wide connection permit or takes its turn to accept. A slot
+    lives through the wrapping step (including a TLS handshake), not the connection's HTTP work.
+    Other workers can keep accepting if a worker has no slots left. Waiting does not extend the
+    head timeout on sockets already accepted or change the global connection limit.
 
     Workers are shared by servers and last for the process, so a blocked handler can delay
     other servers' accepts and cleanup on its worker. On shutdown or cancellation of its
@@ -12625,7 +12630,8 @@ rules something out.
     stable shared Tokio runtime removes the contended timer cost, or a real deployment
     measures a better default including a small proxy connection pool, blocking
     work and upstream pool limits. Revisit serialized accepts if turnover, rather than active
-    requests, limits throughput with this setting.
+    requests, limits throughput with this setting. Revisit the batch and handshake bounds if
+    an arrival ramp backs up at the listener or steady requests still stall during a burst.
 
     Last checked: 2026-12-10, a standalone boxed service and wrapped connection metadata
     on Linux workers at `33d05f398`; 2026-12-06, the shared and separate app modes on the same prototype

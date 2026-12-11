@@ -2476,7 +2476,7 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
     let wrap = Arc::new(wrap);
     let servers = listeners
         .into_iter()
-        .map(|listener| serve_listener(listener, wrap.clone(), service.clone(), held.clone(), watch.clone()));
+        .map(|listener| serve_listener(listener, wrap.clone(), service.clone(), held.clone(), watch.clone(), false));
     let stopping = async {
         stop.await;
         let _ = stopped.send(Some(Closing { began: tokio::time::Instant::now(), drain }));
@@ -2560,7 +2560,7 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
     let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned };
     for (listener, worker) in ready.into_iter().zip(workers) {
         let (wrap, service, held, watch) = (wrap.clone(), service.clone(), held.clone(), watch.clone());
-        loops.spawn_on(async move { serve_listener(listener, wrap, service, held, watch).await }, worker);
+        loops.spawn_on(async move { serve_listener(listener, wrap, service, held, watch, true).await }, worker);
     }
     let stopping = async {
         stop.await;
@@ -3019,6 +3019,12 @@ impl std::task::Wake for Heard {
     }
 }
 
+// Limit both immediately ready accepts in one listener poll and the number of connection
+// tasks still in their wrapping step. A slow wrapper should not make us reserve a global
+// connection permit or hold the shared accept lock while waiting for local capacity.
+const ACCEPTS_PER_TURN: usize = 8;
+pub(crate) const WORKER_HANDSHAKES: usize = 64;
+
 /// Accepts connections on `listener` and serves each until `stop` holds a [`Closing`]; then
 /// stops accepting, lets each connection finish the request it is in (an idle one closes) until
 /// the time it gives that connection, closes those still open then, and returns once all have
@@ -3032,6 +3038,7 @@ async fn serve_listener<L, W, F, Io, E, D, S>(
     service: S,
     held: Held,
     mut stop: tokio::sync::watch::Receiver<Option<Closing>>,
+    per_core: bool,
 ) -> usize
 where
     L: Listener,
@@ -3046,7 +3053,25 @@ where
     // Each connection holds a sender; the listener is done when every one has dropped. One
     // closed because shutdown's drain ran out sends first, to be counted.
     let (alive, mut closed) = tokio::sync::mpsc::channel::<()>(1);
+    let handshakes = per_core.then(|| Arc::new(tokio::sync::Semaphore::new(WORKER_HANDSHAKES)));
+    let mut accepts = 0;
     loop {
+        let handshake = match &handshakes {
+            None => None,
+            Some(slots) => {
+                if accepts == ACCEPTS_PER_TURN {
+                    tokio::task::yield_now().await;
+                    accepts = 0;
+                }
+                let permit = tokio::select! {
+                    biased;
+                    _ = stop.wait_for(Option::is_some) => break,
+                    permit = slots.clone().acquire_owned() => permit.expect("the semaphore is never closed"),
+                };
+                accepts += 1;
+                Some(permit)
+            }
+        };
         let permit = match &held.open {
             None => None,
             Some(open) => tokio::select! {
@@ -3073,11 +3098,26 @@ where
         #[cfg(test)]
         if held.reference {
             let connection = Connection { service: service.clone(), peer, watch: watch.clone(), bound: bound.clone() };
-            oracle::spawn(wrap, io, connection, held.http.head, held.tunnels, watch, bound, permit, alive, stop);
+            oracle::spawn(wrap, io, connection, held.http.head, held.tunnels, watch, bound, permit, handshake, alive, stop);
             continue;
         }
         let task = OwnConnection { http: held.http, watch, bound, permit, alive, stop, tunnels: held.tunnels };
-        task.spawn(wrap, io, service.clone(), peer);
+        let service = service.clone();
+        // Keep the slot through the wrapping step, not through the established connection.
+        // The caller-runtime task does not carry a slot in its future.
+        if let Some(handshake) = handshake {
+            task.spawn(
+                async move {
+                    let result = wrap(io).await.ok();
+                    drop(handshake);
+                    result
+                },
+                service,
+                peer,
+            );
+        } else {
+            task.spawn(async move { wrap(io).await.ok() }, service, peer);
+        }
     }
     drop(listener);
     drop(alive);
@@ -3104,19 +3144,17 @@ struct OwnConnection {
 
 impl OwnConnection {
     // The task belongs to the accepted stream, not the listener. Both accept loops use the
-    // same task and poll function; the wrapping step is constructed inside the task.
+    // same poll function; the wrapping step is constructed inside the task.
     #[inline(always)] // Move the step into the task without copying it across a call boundary.
-    fn spawn<W, Raw, F, Io, E, D, S>(self, wrap: Arc<W>, io: Raw, service: S, peer: Peer)
+    fn spawn<F, Io, D, S>(self, step: F, service: S, peer: Peer)
     where
-        Raw: Send + 'static,
-        W: Fn(Raw) -> F + Send + Sync + 'static,
-        F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+        F: Future<Output = Option<(Io, D)>> + Send + 'static,
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
         S: TransportService,
         Connection<S>: NativeService,
     {
-        tokio::spawn(crate::deadline::Keeps::new(self.serve(async move { wrap(io).await.ok() }, service, peer)));
+        tokio::spawn(crate::deadline::Keeps::new(self.serve(step, service, peer)));
     }
 
     /// One connection, from its step (`step`: the IO it gives, or `None` when it fails) to its

@@ -1340,7 +1340,11 @@ from the same TCP listening sockets: even one HTTPS listener can use all of them
 socket, a custom listener or a TCP descriptor that cannot be duplicated or registered, workers
 take turns accepting instead. If workers run out of descriptors while accepting, each can log
 one error a second per listening address. A connection's handshake, requests and the tasks its
-handlers spawn stay on its worker. The OS schedules the threads; the option
+handlers spawn stay on its worker. For each server, a worker yields after at most eight accepts
+and stops accepting while 64 connections on that worker are still starting or handshaking.
+Established connections do not take those slots. New arrivals wait in the listener's backlog
+when no worker can accept them. A stalled handshake still uses the server's head timeout, so
+keep that timeout enabled to free its slot. The OS schedules the threads; the option
 does not pin them to CPUs. Off Linux the setting does nothing. Without it, `serve` uses the
 runtime you called it on.
 
