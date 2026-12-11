@@ -440,6 +440,20 @@ try {
     style.headers.get("content-encoding") === "br" && /-br"$/.test(style.headers.get("etag") ?? ""),
     `${style.headers.get("content-encoding")} ${style.headers.get("etag")}`,
   );
+  const zstdStyle = await fetch(styleUrl, { headers: { "accept-encoding": "zstd" } });
+  const styleTag = zstdStyle.headers.get("etag") ?? "";
+  const styleAgain = await fetch(styleUrl, { headers: { "accept-encoding": "zstd", "if-none-match": styleTag } });
+  check(
+    "a 304 for a dynamically compressed asset keeps the 200's weak ETag",
+    zstdStyle.status === 200 &&
+      zstdStyle.headers.get("content-encoding") === "zstd" &&
+      styleTag.startsWith('W/"') &&
+      (await zstdStyle.text()) === (await style.text()) &&
+      styleAgain.status === 304 &&
+      styleAgain.headers.get("etag") === styleTag &&
+      (await styleAgain.arrayBuffer()).byteLength === 0,
+    `${zstdStyle.status} ${styleTag}, then ${styleAgain.status} ${styleAgain.headers.get("etag")}`,
+  );
   const iconUrl = await page.evaluate(() => /** @type {HTMLLinkElement} */ (document.querySelector('link[rel="icon"]')).href);
   const icon = await fetch(iconUrl);
   check("the favicon is a versioned SVG asset", icon.ok && /\/assets\//.test(iconUrl) && icon.headers.get("content-type") === "image/svg+xml", `${icon.status} ${iconUrl}`);
@@ -936,8 +950,7 @@ try {
 
   // Requests a client sends in one write, one with a body among them, are each answered, in
   // order, with the bytes each gets alone on a connection of its own (all but `Date` and
-  // `Connection`). With `OWN_HTTP1` set the server's own connection reads and answers them all,
-  // the one with the body too (`App::own_http1`); without it hyper does.
+  // `Connection`). Corten's connection reads and answers them all, the one with the body too.
   const { hostname, port, host } = new URL(base);
   const raw = (/** @type {string} */ text) =>
     /** @type {Promise<string>} */ (

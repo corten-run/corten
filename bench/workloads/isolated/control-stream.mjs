@@ -9,7 +9,9 @@ import { verifyNativePartition } from "./native-roles.mjs";
 
 export { nativeControlPartition } from "./native-roles.mjs";
 
-export const streamLimits = Object.freeze({ leaseMs: 15000, challengeMs: 1000, maximumMs: 48 * 60 * 60 * 1000,
+// The lease tolerates a transient SSH path stall (r209 to r211 saw 15 to 44+ s) while the guest keeps
+// sampling; it bounds only how long a guest outlives a lost controller.
+export const streamLimits = Object.freeze({ leaseMs: 120000, legacyLeaseMs: 15000, challengeMs: 1000, maximumMs: 48 * 60 * 60 * 1000,
   frameBytes: 65536, journalBytes: 64 * 1024 * 1024, auditBytes: 256 * 1024 * 1024, auditFileBytes: 128 * 1024 * 1024,
   auditFiles: 8192, auditChunkBytes: 32768, deliveryBytes: 16 * 1024 * 1024,
   frames: 100000, sampleGapMs: 2000 });

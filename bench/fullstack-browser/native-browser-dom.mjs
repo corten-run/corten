@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { snapshotPage } from "../marketplace/check.mjs";
 import { definition } from "../workloads/registry.mjs";
+import { evidenceEpochMs } from "./contract.mjs";
 import { encoded, exact, sha256 } from "./native-evidence.mjs";
 import { jsonByteLength } from "./json-records.mjs";
 
@@ -159,11 +160,11 @@ function recordBrowserDOM(identity, makeSnapshot, missing, publicURL, phrases) {
       if (key === "href" && value === "/?marketplace-cleanup=1" && el instanceof HTMLAnchorElement
         && el.closest("header") && new URL(value, document.baseURI).href === location.origin + value) continue;
       if (!livewireScriptSeen && key === "src" && el instanceof HTMLScriptElement && !el.hasAttribute("type") && el.hasAttribute("data-csrf")) {
-        // Livewire v4.4.11 dist/manifest.json pins the version marker; its production
+        // The Laravel build pins its patched Livewire bundle and public asset marker. Its
         // script, module and update URLs share one installation-specific prefix.
         const prefix = el.getAttribute("data-module-url"), origin = location.origin;
         if (prefix?.startsWith(origin) && /^\/livewire-[a-f0-9]{8}$/.test(prefix.slice(origin.length))
-          && value === `${prefix}/livewire.min.js?id=5b639a71` && el.getAttribute("data-update-uri") === `${prefix}/update`) {
+          && value === `${prefix}/livewire.min.js?id=7724a616` && el.getAttribute("data-update-uri") === `${prefix}/update`) {
           privateValue(el.getAttribute("data-csrf"));
           livewireScriptSeen = true;
           continue;
@@ -291,17 +292,17 @@ async function readNativeBoundary(page, identity, collect, observer, startedAt) 
   const limit = 15000, readUntil = startedAt + limit, detachments = new WeakMap();
   const within = async (operation, until) => {
     let timer;
-    try { return await Promise.race([operation, new Promise((_, reject) => { timer = setTimeout(() => reject(Error("native-dom-snapshot-failed")), Math.max(0, until - Date.now())); })]); }
+    try { return await Promise.race([operation, new Promise((_, reject) => { timer = setTimeout(() => reject(Error("native-dom-snapshot-failed")), Math.max(0, until - evidenceEpochMs())); })]); }
     finally { clearTimeout(timer); }
   };
-  const budget = (operation) => { assert.ok(Date.now() < readUntil); return within(operation(), readUntil); };
+  const budget = (operation) => { assert.ok(evidenceEpochMs() < readUntil); return within(operation(), readUntil); };
   const detach = (active, until) => {
     // Invoke even when no wait remains; keep the actual acknowledgement consumed.
     if (!detachments.has(active)) detachments.set(active, Promise.resolve().then(() => active.detach()));
     return within(detachments.get(active), until);
   };
-  const disposalUntil = () => Date.now() < teardownUntil ? teardownUntil : Date.now() + limit;
-  const check = () => { assert.equal(changed, false); assert.ok(Date.now() - startedAt <= 15000); };
+  const disposalUntil = () => evidenceEpochMs() < teardownUntil ? teardownUntil : evidenceEpochMs() + limit;
+  const check = () => { assert.equal(changed, false); assert.ok(evidenceEpochMs() - startedAt <= 15000); };
   const measure = (raw) => {
     // This transient size check is never written to evidence or diagnostics.
     assert.ok((bytes += jsonByteLength(raw, 32 * 1024 ** 2 - bytes)) <= 32 * 1024 ** 2);
@@ -320,7 +321,7 @@ async function readNativeBoundary(page, identity, collect, observer, startedAt) 
     return records;
   };
   const clearOwned = async (active, until) => {
-    const send = (method, params = {}) => { assert.ok(Date.now() < until); return within(active.send(method, params), until); };
+    const send = (method, params = {}) => { assert.ok(evidenceEpochMs() < until); return within(active.send(method, params), until); };
     const { frameTree } = measure(await send("Page.getFrameTree"));
     assert.deepEqual([frameTree.frame.id, frameTree.frame.loaderId], [ownedDocument.frameId, ownedDocument.loaderId]);
     const { root } = measure(await send("DOM.getDocument", { depth: 0, pierce: false }));
@@ -406,7 +407,7 @@ async function readNativeBoundary(page, identity, collect, observer, startedAt) 
     candidate = { ...read.result.value, boundaryObservation: read.result.value.failure === null ? boundaryObservation : null };
   } catch { candidate = failed(); }
   finally {
-    closing = true; teardownUntil = Math.max(readUntil, Date.now()) + limit;
+    closing = true; teardownUntil = Math.max(readUntil, evidenceEpochMs()) + limit;
     if (!session && opening) {
       try { await within(opening, teardownUntil); } catch { candidate = failed(); }
     }
@@ -504,7 +505,7 @@ function replayNativeBoundary(boundary, observer) {
 /** No caller-selected code: this function composes only installed fixed sources. */
 export async function collectBrowserDOM(page, identity) {
   exact(identity, ["context", "case", "action", "scope", "originatingResponse"]); identityFields(identity);
-  const observer = randomUUID(), startedAt = Date.now();
+  const observer = randomUUID(), startedAt = evidenceEpochMs();
   // Reject secret/unknown current URL without returning that URL in a receipt.
   const url = publicBrowserURL(page.url(), page.url(), true);
   const collect = new Function("identity", `if(this !== document || globalThis !== globalThis.top) throw Error("native-dom-snapshot-failed");
@@ -514,7 +515,7 @@ export async function collectBrowserDOM(page, identity) {
     ${publicBrowserURL.toString()},${JSON.stringify(errorTexts)});`);
   const transcript = await readNativeBoundary(page, { ...identity, url }, collect, observer, startedAt);
   const observation = { schema: "native-browser-dom-observation/v1", observer, ...identity,
-    readInterval: { startedAt, finishedAt: Date.now() }, url, snapshotSha256, ...transcript };
+    readInterval: { startedAt, finishedAt: evidenceEpochMs() }, url, snapshotSha256, ...transcript };
   assert.ok(jsonByteLength(observation, 32 * 1024 ** 2 - 1) + 1 <= 32 * 1024 ** 2, "DOM JSON exceeds bounds");
   expectedShape({ observer, ...identity, readInterval: observation.readInterval, url });
   return observation;

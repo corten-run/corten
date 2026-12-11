@@ -35,11 +35,221 @@ function response(page, url, status, navigation = false) {
 }
 function observer(page, overrides = {}) {
   const saved = [], summaries = [];
+  const now = overrides.now ?? (() => 0);
   const diagnostics = observeHydration(page, { app: 'leptos', source: 'fixture', profile: 'defaults',
-    artifactPath: 'ignored.json', now: () => 0, wall: () => 1_700_000_000_000,
+    artifactPath: 'ignored.json', now, wall: () => 1_700_000_000_000,
+    hostClock: () => 1_700_000_000_000 + now(), clockNamespace: async () => 'time:[12]',
     write: async (_path, text) => saved.push(text), log: summary => summaries.push(summary), ...overrides });
   return { diagnostics, saved, summaries };
 }
+const hostSnapshot = fields => JSON.stringify({ timeNamespace: 'time:[12]', ...fields });
+
+test('host network witness stays on the failed request window and does not echo input', async () => {
+  const page = new FakePage(), epoch = 1_700_000_000_000;
+  let elapsed = 0;
+  const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
+    hostNetworkEvents: async () => hostSnapshot({ startedAt: epoch - 5000, publishedAt: epoch + 31_000,
+      received: 6, dropped: 3, overflow: true, interface: 'host-network-canary', events: [
+        [epoch - 3000, 'route'], [epoch - 1060, 'link'], [epoch + 25, 'address'], [epoch + 400, 'route'],
+        [epoch + 700, 'link'], [epoch + 30_500, 'address'],
+      ] }) });
+  await diagnostics.goto(async () => {
+    elapsed = 54;
+    page.emit('requestfailed', { url: () => 'https://fixture.invalid/canary.js', resourceType: () => 'script',
+      failure: () => ({ errorText: 'net::ERR_NETWORK_CHANGED' }) });
+  });
+  elapsed = 30_000;
+  await assert.rejects(diagnostics.wait(), error => error === page.error);
+  assert.deepEqual(JSON.parse(saved[0]).hostNetwork, {
+    history: 'best-effort', timestampSource: 'listener-receive', fromMs: -1946, untilMs: 554,
+    listenerStartedMs: -5000, snapshotPublishedMs: 31_000,
+    dropped: 3, overflow: true, events: [{ ms: -1060, kind: 'link' }, { ms: 25, kind: 'address' }, { ms: 400, kind: 'route' }],
+  });
+  assert.doesNotMatch(saved[0], /canary/);
+});
+
+test('host network witness does not change successful or unrelated readiness checks', async () => {
+  for (const pass of [true, false]) {
+    const page = new FakePage();
+    if (pass) page.hydrated = 0;
+    let reads = 0;
+    const { diagnostics, saved } = observer(page, { hostNetworkEvents: async () => { reads++; return ''; } });
+    if (pass) await diagnostics.wait();
+    else {
+      await assert.rejects(diagnostics.wait(), error => error === page.error);
+      assert.equal('hostNetwork' in JSON.parse(saved[0]), false);
+    }
+    assert.equal(reads, 0);
+  }
+});
+
+test('a wall-clock step before navigation cannot move an old host read into the failure window', async () => {
+  const epoch = 1_700_000_000_000;
+  const page = new FakePage(), failure = new Error('page.goto: net::ERR_NETWORK_CHANGED');
+  let elapsed = 0, wallStep = 0;
+  const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed + wallStep,
+    hostNetworkEvents: async () => hostSnapshot({ startedAt: epoch - 5000, publishedAt: epoch + 4100, received: 2,
+      dropped: 0, overflow: false, events: [[epoch + 10, 'route'], [epoch + 3950, 'link']] }) });
+  elapsed = 4000;
+  wallStep = -3000;
+  await assert.rejects(diagnostics.goto(() => { elapsed += 30; throw failure; }), error => error === failure);
+  assert.deepEqual(JSON.parse(saved[0]).hostNetwork.events, [{ ms: -50, kind: 'link' }]);
+});
+
+test('host clock namespaces must match and their identity never leaves the private input', async () => {
+  const epoch = 1_700_000_000_000;
+  for (const namespace of ['time:[12]', 'time:[44]', undefined]) {
+    const page = new FakePage(), failure = new Error('page.goto: net::ERR_NETWORK_CHANGED');
+    const { diagnostics, saved } = observer(page, {
+      hostNetworkEvents: async () => hostSnapshot({ timeNamespace: namespace, startedAt: epoch - 100,
+        publishedAt: epoch + 10, received: 1, dropped: 0, overflow: false, events: [[epoch - 5, 'route']] }),
+    });
+    await assert.rejects(diagnostics.goto(() => { throw failure; }), error => error === failure);
+    const { hostNetwork } = JSON.parse(saved[0]);
+    if (namespace === 'time:[12]') assert.deepEqual(hostNetwork.events, [{ ms: -5, kind: 'route' }]);
+    else assert.deepEqual(hostNetwork, { unavailable: true });
+    assert.doesNotMatch(saved[0], /timeNamespace|time:\[/);
+  }
+});
+
+test('unavailable or malformed host network input does not mask the original goto failure', async () => {
+  const epoch = 1_700_000_000_000;
+  for (const text of [undefined, 'x'.repeat(8193), hostSnapshot({
+    startedAt: epoch, publishedAt: epoch, received: 1, dropped: 0, overflow: false, events: [[epoch, 'private-kind-CANARY']],
+  })]) {
+    const page = new FakePage();
+    const failure = new Error('page.goto: net::ERR_NETWORK_CHANGED at https://fixture.invalid/CANARY');
+    const { diagnostics, saved } = observer(page, { hostNetworkEvents: async () => text });
+    await assert.rejects(diagnostics.goto(() => { throw failure; }), error => error === failure);
+    assert.deepEqual(JSON.parse(saved[0]).hostNetwork, { unavailable: true });
+    assert.doesNotMatch(saved[0], /CANARY/);
+  }
+});
+
+test('fast goto failure can use a later snapshot without extending the failure cutoff', async () => {
+  const page = new FakePage(), epoch = 1_700_000_000_000;
+  let elapsed = 0, reads = 0;
+  const failure = new Error('page.goto: net::ERR_NETWORK_CHANGED at https://fixture.invalid');
+  const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
+    hostNetworkEvents: async () => reads++ === 0
+      ? hostSnapshot({ startedAt: epoch, publishedAt: epoch, received: 0, dropped: 0, overflow: false, events: [] })
+      : hostSnapshot({ startedAt: epoch, publishedAt: epoch + 120, received: 2, dropped: 0, overflow: false,
+        events: [[epoch + 20, 'link'], [epoch + 31, 'route']] }) });
+  await assert.rejects(diagnostics.goto(() => { elapsed = 30; throw failure; }), error => error === failure);
+  assert.equal(reads, 2);
+  const { hostNetwork } = JSON.parse(saved[0]);
+  assert.equal(hostNetwork.untilMs, 30);
+  assert.equal(hostNetwork.snapshotPublishedMs, 120);
+  assert.equal(Object.hasOwn(hostNetwork, 'observedThroughMs'), false);
+  assert.deepEqual(hostNetwork.events, [{ ms: 20, kind: 'link' }]);
+});
+
+test('a snapshot at the inclusive cutoff can precede a notification in that same millisecond', async () => {
+  const page = new FakePage(), epoch = 1_700_000_000_000;
+  let elapsed = 0, reads = 0;
+  const failure = new Error('page.goto: net::ERR_NETWORK_CHANGED at https://fixture.invalid');
+  const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
+    hostNetworkEvents: async () => reads++ === 0
+      ? hostSnapshot({ startedAt: epoch, publishedAt: epoch + 30, received: 0, dropped: 0, overflow: false, events: [] })
+      : hostSnapshot({ startedAt: epoch, publishedAt: epoch + 31, received: 2, dropped: 0, overflow: false,
+        events: [[epoch + 30, 'link'], [epoch + 31, 'route']] }) });
+  await assert.rejects(diagnostics.goto(() => { elapsed = 30; throw failure; }), error => error === failure);
+  assert.equal(reads, 2);
+  const { hostNetwork } = JSON.parse(saved[0]);
+  assert.equal(hostNetwork.untilMs, 30);
+  assert.equal(hostNetwork.snapshotPublishedMs, 31);
+  assert.deepEqual(hostNetwork.events, [{ ms: 30, kind: 'link' }]);
+  assert.equal(Object.hasOwn(hostNetwork, 'publishedAt'), false);
+});
+
+test('a stalled network snapshot retry keeps the last partial receipt', async () => {
+  const page = new FakePage(), epoch = 1_700_000_000_000;
+  let elapsed = 0, reads = 0, cancelled = false;
+  const failure = new Error('page.goto: net::ERR_NETWORK_CHANGED at https://fixture.invalid');
+  const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
+    hostNetworkEvents: async signal => {
+      if (reads++ === 0) return hostSnapshot({ startedAt: epoch, publishedAt: epoch + 20, received: 1,
+        dropped: 0, overflow: false, events: [[epoch + 10, 'link']] });
+      return new Promise(resolve => signal.addEventListener('abort', () => { cancelled = true; resolve(); }, { once: true }));
+    } });
+  await assert.rejects(diagnostics.goto(() => { elapsed = 30; throw failure; }), error => error === failure);
+  assert.equal(reads, 2);
+  assert.equal(cancelled, true);
+  const { hostNetwork } = JSON.parse(saved[0]);
+  assert.equal(hostNetwork.snapshotPublishedMs, 20);
+  assert.deepEqual(hostNetwork.events, [{ ms: 10, kind: 'link' }]);
+});
+
+test('network snapshot retry keeps an eligible read that the listener ring evicted', async () => {
+  const page = new FakePage(), epoch = 1_700_000_000_000;
+  let elapsed = 0, reads = 0;
+  const failure = new Error('page.goto: net::ERR_NETWORK_CHANGED');
+  const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
+    hostNetworkEvents: async () => reads++ === 0
+      ? hostSnapshot({ startedAt: epoch, publishedAt: epoch + 20, received: 2, dropped: 0, overflow: false,
+        events: [[epoch + 10, 'link'], [epoch + 10, 'link']] })
+      : hostSnapshot({ startedAt: epoch, publishedAt: epoch + 150, received: 129, dropped: 1, overflow: false,
+        events: [[epoch + 10, 'link'], [epoch + 10, 'link'], [epoch + 30, 'address'],
+          ...Array.from({ length: 125 }, (_, i) => [epoch + 31 + Math.floor(i / 2), 'route'])] }) });
+  await assert.rejects(diagnostics.goto(() => { elapsed = 30; throw failure; }), error => error === failure);
+  assert.equal(reads, 2);
+  const { hostNetwork } = JSON.parse(saved[0]);
+  assert.deepEqual(hostNetwork.events, [{ ms: 10, kind: 'link' }, { ms: 10, kind: 'link' },
+    { ms: 10, kind: 'link' }, { ms: 30, kind: 'address' }]);
+  assert.equal(hostNetwork.dropped, 1);
+  assert.equal(Object.hasOwn(hostNetwork, 'received'), false);
+});
+
+test('the merged network receipt uses the same event cap without double counting ring evictions', async () => {
+  const page = new FakePage(), epoch = 1_700_000_000_000;
+  let elapsed = 0, reads = 0;
+  const failure = new Error('page.goto: net::ERR_NETWORK_CHANGED');
+  const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
+    hostNetworkEvents: async () => reads++ === 0
+      ? hostSnapshot({ startedAt: epoch, publishedAt: epoch + 20, received: 128, dropped: 0, overflow: false,
+        events: Array.from({ length: 128 }, () => [epoch + 10, 'link']) })
+      : hostSnapshot({ startedAt: epoch, publishedAt: epoch + 31, received: 255, dropped: 127, overflow: false,
+        events: [[epoch + 10, 'link'], ...Array.from({ length: 127 }, () => [epoch + 30, 'address'])] }) });
+  await assert.rejects(diagnostics.goto(() => { elapsed = 30; throw failure; }), error => error === failure);
+  const { hostNetwork } = JSON.parse(saved[0]);
+  assert.equal(reads, 2);
+  assert.deepEqual(hostNetwork.events, [{ ms: 10, kind: 'link' },
+    ...Array.from({ length: 127 }, () => ({ ms: 30, kind: 'address' }))]);
+  assert.equal(hostNetwork.dropped, 127);
+});
+
+test('a full event journal retains the first network-change anchor until reset', async () => {
+  for (const reset of [false, true]) {
+    const page = new FakePage(), epoch = 1_700_000_000_000;
+    let elapsed = 0, reads = 0, errorReads = 0, urlReads = 0;
+    const { diagnostics, saved } = observer(page, { now: () => elapsed, wall: () => epoch + elapsed,
+      hostNetworkEvents: async () => {
+        reads++;
+        return hostSnapshot({ startedAt: epoch, publishedAt: epoch + 1000, received: 0, dropped: 0, overflow: false, events: [] });
+      } });
+    await diagnostics.goto(() => {
+      for (let i = 0; i < diagnosticLimits.events; i++) page.emit('console', { type: () => 'info' });
+      for (const ms of [54, 80]) {
+        elapsed = ms;
+        page.emit('requestfailed', { failure: () => { errorReads++; return { errorText: 'net::ERR_NETWORK_CHANGED' }; },
+          url: () => { urlReads++; return 'https://fixture.invalid/CANARY'; } });
+      }
+    });
+    if (reset) diagnostics.reset();
+    elapsed = 1000;
+    await assert.rejects(diagnostics.wait(), error => error === page.error);
+    const detail = JSON.parse(saved[0]);
+    assert.equal(errorReads, 1);
+    assert.equal(urlReads, 0);
+    assert.equal(reads, reset ? 0 : 1);
+    if (reset) assert.equal('hostNetwork' in detail, false);
+    else {
+      assert.equal(detail.events.length, diagnosticLimits.events);
+      assert.equal(detail.dropped, 2);
+      assert.equal(detail.hostNetwork.fromMs, 54 - 2000);
+    }
+  }
+});
 
 for (const [kind, canary] of [['console', 'html-canary'], ['pageerror', 'error-canary'], ['response', 'short-canary']]) {
   test(`review regression: ${kind} must not retain private HTML or short path content`, async () => {

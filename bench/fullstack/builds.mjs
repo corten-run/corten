@@ -155,7 +155,7 @@ export const recipes = {
     ra: { at: 'name="title" value=(&item.|title)>', expect: "title" },
   },
   "axum-maud": {
-    tools: "rust:1.100.0-trixie@sha256:e19840879045c951c905d0eaa9887f3439c62000e429963371b376bac8d38c31",
+    tools: "rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2",
     context: "",
     workdir: "/src",
     env: { CARGO_HOME: "/var/cache/cargo" },
@@ -213,7 +213,7 @@ export const recipes = {
   astro: node("src/pages/items/[id].astro"),
   nuxt: node("app/pages/items/[id].vue"),
   aspnet: {
-    tools: "mcr.microsoft.com/dotnet/sdk:11.0.100",
+    tools: "mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d",
     context: "",
     workdir: "/src",
     add: htmx("wwwroot/htmx.min.js"),
@@ -222,7 +222,7 @@ export const recipes = {
     edit: "Pages/Item.cshtml",
   },
   spring: {
-    tools: "maven:3.10-eclipse-temurin-27@sha256:a83dca2f65c72ace081f55a63231adbd6d88741caa4fdc68f7d5c9e450d1070c",
+    tools: "maven:3.10-eclipse-temurin-27@sha256:6cf6dbf7adbc1b36134edad7a1f0f0b3c1b2426f0ad9d1816e8aced6cee814c8",
     context: "",
     workdir: "/src",
     add: htmx("src/main/resources/static/htmx.min.js"),
@@ -231,7 +231,7 @@ export const recipes = {
     edit: "src/main/resources/templates/item.html",
   },
   django: {
-    tools: "python:3.15.2-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928",
+    tools: "python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e",
     context: "",
     workdir: "/app",
     env: { PYTHONDONTWRITEBYTECODE: "1", PYTHONUNBUFFERED: "1", DJANGO_SETTINGS_MODULE: "itempage.settings" },
@@ -250,7 +250,7 @@ export const recipes = {
     edit: "views/item.ejs",
   },
   fastapi: {
-    tools: "python:3.15.2-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928",
+    tools: "python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e",
     context: "",
     workdir: "/app",
     env: { PYTHONDONTWRITEBYTECODE: "1", PYTHONUNBUFFERED: "1" },
@@ -272,7 +272,11 @@ export const recipes = {
     stage: "bench/fullstack/apps/laravel",
     context: "",
     workdir: "/app",
-    deps: "composer install --no-dev --no-interaction --no-scripts --no-autoloader --prefer-dist -q",
+    deps: [
+      "composer install --no-dev --no-interaction --no-scripts --no-autoloader --prefer-dist -q",
+      "printf '%s %s\\n' 4c27d2845fa8819b3473eedb7334af4bf38ad114e02adbe5aad8bfe83042d0cd vendor/livewire/livewire/dist/livewire.min.js | sha256sum -c -",
+      "cp /opt/livewire-assets/livewire.min.js /opt/livewire-assets/livewire.min.js.map /opt/livewire-assets/manifest.json vendor/livewire/livewire/dist/",
+    ].join(" && "),
     build: [
       "cp .env.example .env && composer dump-autoload --optimize --no-dev -q",
       "php artisan key:generate --force -q && php artisan package:discover -q",
@@ -349,20 +353,23 @@ export const sourceDockerfile = (/** @type {string} */ name) => {
  * @param {string} command
  */
 export const stepScript = (command) => [
-  "rm -f /tmp/anon-peak",
+  'scratch=$(mktemp -d "${TMPDIR:-/tmp}/corten-build-step.XXXXXXXXXX") || exit 1',
+  "sampler=",
+  'stop() { if [[ -n $sampler ]]; then kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null || :; sampler=; fi; }',
+  "trap 'stop; rm -f -- \"$scratch/step.log\" \"$scratch/anon-peak\"; rmdir -- \"$scratch\"' EXIT",
   "get() { local k v; [[ -r $1 ]] || { echo 0; return; }; while read -r k v; do if [[ $k == \"$2\" ]]; then echo \"$v\"; return; fi; done < \"$1\"; echo 0; }",
   "usec() { get /sys/fs/cgroup/cpu.stat usage_usec; }",
   "anon() { local k v; while read -r k v; do if [[ $k == anon ]]; then a=$v; return; fi; done < /sys/fs/cgroup/memory.stat; }",
-  "sample() { local m=0 a=0 t; exec {t}<> <(:); trap 'echo \"$m\" > /tmp/anon-peak; exit 0' TERM; while :; do anon; (( a > m )) && m=$a; read -r -t 0.2 -u \"$t\" _; done; }",
+  "sample() { local m=0 a=0 t; exec {t}<> <(:); trap 'echo \"$m\" > \"$scratch/anon-peak\"; exit 0' TERM; while :; do anon; (( a > m )) && m=$a; read -r -t 0.2 -u \"$t\" _; done; }",
   "sample & sampler=$!",
   "c=$(usec); s=$(date +%s%N)",
-  `if ! (${command}) > /tmp/step.log 2>&1; then kill $sampler 2>/dev/null; tail -n 80 /tmp/step.log; echo "BENCH oomKills $(get /sys/fs/cgroup/memory.events oom_kill)"; echo 'BENCH failed'; exit 1; fi`,
+  `if ! (${command}) > "$scratch/step.log" 2>&1; then stop; tail -n 80 "$scratch/step.log"; echo "BENCH oomKills $(get /sys/fs/cgroup/memory.events oom_kill)"; echo 'BENCH failed'; exit 1; fi`,
   "e=$(date +%s%N)",
-  "kill $sampler 2>/dev/null; wait $sampler 2>/dev/null",
-  "cat /tmp/step.log",
+  "stop",
+  'cat "$scratch/step.log"',
   "echo \"BENCH ms $(( (e - s) / 1000000 ))\"",
   "echo \"BENCH cpuUsec $(( $(usec) - c ))\"",
-  "echo \"BENCH anonPeakBytes $(cat /tmp/anon-peak 2>/dev/null || echo 0)\"",
+  "echo \"BENCH anonPeakBytes $(cat \"$scratch/anon-peak\" 2>/dev/null || echo 0)\"",
 ].join("\n");
 
 /**
@@ -386,6 +393,63 @@ export function readStep(output) {
 
 /** How many processes a failed step's container lost to its memory cap (0 when none, or not said). */
 export const oomKills = (/** @type {string} */ output) => Number(/^BENCH oomKills (\d+)\s*$/m.exec(output)?.[1] ?? 0);
+
+const isBuildImageId = (/** @type {unknown} */ id) => typeof id === "string" && /^sha256:[a-f0-9]{64}$/.test(id);
+
+/** The Docker image store's inspect or commit must return exactly one full local image ID. */
+export function buildImageId(/** @type {string} */ stdout) {
+  const id = stdout.trim();
+  if (!isBuildImageId(id)) throw new Error("Docker did not return a full build image ID");
+  return id;
+}
+
+/** Check the links declared by the marked format; unmarked historical rows have no image claim. */
+export function verifySavedBuildImages(/** @type {any} */ rows) {
+  const invalid = () => { throw new Error("The saved build image receipts are invalid"); };
+  const step = (/** @type {any} */ receipt, /** @type {string | undefined} */ from, hasOutput) => {
+    if (!receipt || !isBuildImageId(receipt.inputImageId) || (from !== undefined && receipt.inputImageId !== from) ||
+        (hasOutput ? !isBuildImageId(receipt.outputImageId) : Object.hasOwn(receipt, "outputImageId"))) invalid();
+    return receipt.outputImageId;
+  };
+  for (const [name, row] of /** @type {[string, any][]} */ (Object.entries(rows ?? {}))) {
+    if (!Object.hasOwn(row?.inputs ?? {}, "stepImages")) continue;
+    const runs = row.inputs.runs;
+    if (row.inputs.stepImages !== "docker-image-id/v1" || !Object.hasOwn(recipes, name) ||
+        typeof row.complete !== "boolean" || !Number.isSafeInteger(runs) || runs < 1) invalid();
+    const recipe = recipes[name];
+    const list = (/** @type {any} */ series, /** @type {string | undefined} */ from, full = false) => {
+      if (from === undefined || !Array.isArray(series?.runs) || !series.runs.length ||
+          series.runs.length > runs || (full && series.runs.length !== runs)) invalid();
+      for (const receipt of series.runs) step(receipt, from, false);
+    };
+    const child = (/** @type {any} */ receipt, /** @type {string | undefined} */ from, hasOutput) => {
+      if (from === undefined) invalid();
+      return step(receipt, from, hasOutput);
+    };
+    const deps = row.deps === undefined ? undefined : step(row.deps, undefined, true);
+    if (row.complete && deps === undefined) invalid();
+    if (row.complete && recipe.build === undefined && (row.build !== null || row.rebuild !== null)) invalid();
+    const built = row.build == null ? undefined : child(row.build, deps, true);
+    if (row.rebuild != null || (row.complete && recipe.build !== undefined)) list(row.rebuild, built, row.complete);
+    if (row.complete && recipe.dev && !row.dev?.rebuild) invalid();
+    const dev = row.dev === undefined ? undefined : child(row.dev?.clean, deps, true);
+    if (row.dev?.rebuild !== undefined) list(row.dev.rebuild, dev, row.complete);
+    for (const entry of Object.values(row.edits ?? {})) list(entry, dev);
+    for (const receipt of Object.values(row.scale ?? {})) child(receipt, deps, false);
+    for (const [group, key] of [[row.check, "again"], [row.test, "rebuild"]]) {
+      if (group !== undefined) {
+        const out = child(group?.clean, deps, true);
+        if (group[key] !== undefined) list(group[key], out);
+      }
+    }
+    if (row.mold !== undefined) {
+      const prepared = child(row.mold?.setup, deps, true);
+      list(row.mold?.rebuild, child(row.mold?.clean, prepared, true));
+    }
+    if (row.rustcStep !== undefined) child(row.rustcStep, built, false);
+  }
+  return rows;
+}
 
 /**
  * The units of cargo's `--timings` report (target/cargo-timings/cargo-timing.html), which holds

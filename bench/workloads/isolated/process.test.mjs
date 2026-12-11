@@ -15,7 +15,7 @@ const plan = (...args) => ({ executable: "node", argv: ["bench/workloads/dispatc
 const sealTask = "browser-01234567-abc", sealImages = ["sha256:" + "a".repeat(64)], sealContainers = ["b".repeat(64)];
 const sealRequest = { type: "browser-executable-seal", task: sealTask, images: sealImages, containers: sealContainers };
 
-test("the Browser supervisor relays one fresh slot for the bound gate, never after cancellation", async (t) => {
+test("the Browser supervisor relays one stopped-container observation for the bound gate, never after cancellation", async (t) => {
   const abort = new AbortController(), ready = Promise.withResolvers(), acks = [];
   const child = fakeChild(ready.resolve), send = child.send;
   child.send = (message, sent) => {
@@ -27,30 +27,61 @@ test("the Browser supervisor relays one fresh slot for the bound gate, never aft
     log() {}, signal: abort.signal, onBrowserExecutableSeal() {} });
   try {
     await ready.promise;
-    const request = (id) => child.emit("message", { type: "browser-teardown-slot", id });
-    publishBrowserTeardownSample(gate, 100);
+    const container = sealContainers[0], target = { task: sealTask, container, stop: false };
+    const request = (id, exact = container, stop = false) => child.emit("message", { type: "browser-teardown-slot", id, task: sealTask, container: exact, stop });
+    const admit = (seen) => { assert.deepEqual(seen, target); return true; };
+    publishBrowserTeardownSample(gate, admit);
+    request(0, "a-short-id");
+    publishBrowserTeardownSample(gate, admit);
     request(1);
-    publishBrowserTeardownSample("1:3", 200);
+    publishBrowserTeardownSample("1:3", admit);
+    publishBrowserTeardownSample(gate, () => false);
     assert.deepEqual(acks, []);
-    publishBrowserTeardownSample(gate, 300);
-    publishBrowserTeardownSample(gate, 400);
+    publishBrowserTeardownSample(gate, admit);
+    publishBrowserTeardownSample(gate, admit);
+    request(4, container, true);
+    const deadline = browserMonotonicMs() + 500;
+    publishBrowserTeardownSample(gate, (seen) => { assert.deepEqual(seen, { ...target, stop: true }); return deadline; });
     request(2); abort.abort();
-    publishBrowserTeardownSample(gate, 500);
+    publishBrowserTeardownSample(gate, admit);
     request(3);
-    assert.deepEqual(acks, [{ type: "browser-teardown-slot-ack", id: 1, deadline: 300 }, { type: "browser-teardown-slot-ack", id: 3 }]);
+    assert.deepEqual(acks, [{ type: "browser-teardown-slot-ack", id: 1, ok: true },
+      { type: "browser-teardown-slot-ack", id: 4, ok: true, deadline }, { type: "browser-teardown-slot-ack", id: 3 }]);
   } finally { child.close(0); await running; }
 });
 
-test("the Browser runner rejects an expired slot and ignores unrelated replies", async () => {
-  const channel = new EventEmitter(), now = browserMonotonicMs();
+test("the Browser runner rejects a refusal and ignores unrelated replies", async () => {
+  const channel = new EventEmitter();
   channel.connected = true;
   channel.send = ({ id }, sent) => {
     sent(null);
-    channel.emit("message", { type: "browser-teardown-slot-ack", id: id + 1, deadline: now + 800 });
-    channel.emit("message", { type: "browser-teardown-slot-ack", id, deadline: now });
+    channel.emit("message", { type: "browser-teardown-slot-ack", id: id + 1, ok: true });
+    channel.emit("message", { type: "browser-teardown-slot-ack", id });
   };
-  await assert.rejects(requestBrowserTeardownSlot(channel), { message: browserTeardownRefusal });
+  await assert.rejects(requestBrowserTeardownSlot(sealTask, sealContainers[0], { channel }), { message: browserTeardownRefusal });
   assert.equal(channel.listenerCount("message"), 0);
+});
+
+test("the Browser teardown wait uses the remaining caller budget and sends nothing once expired", async (t) => {
+  const channel = new EventEmitter(), sends = [];
+  channel.connected = true;
+  channel.send = (message, sent) => { sends.push(message); sent(null); };
+  t.mock.method(process.hrtime, "bigint", () => 1000000000n);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const request = (deadline) => requestBrowserTeardownSlot(sealTask, sealContainers[0], { channel, deadline });
+  const refused = assert.rejects(request(1030), { message: browserTeardownRefusal });
+  t.mock.timers.tick(29);
+  assert.equal(channel.listenerCount("message"), 1);
+  t.mock.timers.tick(1);
+  // Assert synchronously before awaiting so the regression cannot hang.
+  const listeners = channel.listenerCount("message");
+  if (listeners) channel.emit("disconnect");
+  await refused;
+  assert.equal(listeners, 0);
+  const expired = assert.rejects(request(1000), { message: browserTeardownRefusal });
+  channel.emit("disconnect");
+  await expired;
+  assert.equal(sends.length, 1);
 });
 
 for (const mode of ["on time", "timeout", "late completion"]) test(`Browser supervisor checkpoint: ${mode} with separate startup and checkpoint bounds`, { timeout: 3000 }, async (t) => {

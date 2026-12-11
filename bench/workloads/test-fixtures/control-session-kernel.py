@@ -1,4 +1,5 @@
 """In-memory kernel/systemd/SFTP loopback. Never executes a host command or proc probe."""
+import builtins
 import contextlib
 import copy
 import errno
@@ -7,6 +8,8 @@ import hashlib
 import io
 import json
 import pathlib
+import shlex
+import stat
 import sys
 import threading
 import time
@@ -48,9 +51,11 @@ if "drainSource" in argument:
     # The failed-setup query runs the separate drain source after the guardian, in its namespace.
     exec(compile(argument["drainSource"], "<reviewed-setup-drain>", "exec"), scope)
 mode = argument["mode"]
-token = argument["token"] if interactive else "0123456789abcdef"
-commit = "a" * 40
-boot = {"hostname": "synthetic-host", "bootId": "01234567-89ab-cdef-0123-456789abcdef"}
+reservation = argument.get("reservation", {}) if mode == "normal" else {}
+token = argument["token"] if interactive else reservation.get("token", "0123456789abcdef")
+commit = reservation.get("commit", "a" * 40)
+benchmark_round = reservation.get("round", "r21")
+boot = reservation.get("host", {"hostname": "synthetic-host", "bootId": "01234567-89ab-cdef-0123-456789abcdef"})
 
 if mode == "process-exit-during-read":
     # Script the kernel reads, not the production process parser.
@@ -422,7 +427,72 @@ if mode == "exit-between-reads":
     scope["scope_read"] = captured_scope
 command = lambda args: b"\0".join(arg.encode() for arg in args) + b"\0"
 frames = io.StringIO()
-binding = {"round": "r21", "commit": commit, "token": token, "helperSha256": hashlib.sha256(source.encode()).hexdigest()}
+binding = {"round": benchmark_round, "commit": commit, "token": token, "helperSha256": hashlib.sha256(source.encode()).hexdigest()}
+
+def marker_reader(step):
+    # Run the actual heredoc, with the prior guardian's in-memory files and no host syscalls.
+    header, script = step["markerReader"].split("\n", 1)
+    argv = shlex.split(header)
+    assert argv[:4] == ["/usr/bin/timeout", "25", "/usr/bin/python3", "-"]
+    assert argv[-1] == "<<CORTEN_MARKER_RECOVERY" and script.endswith("\nCORTEN_MARKER_RECOVERY")
+    invocation = next(value for value in invocations if value["id"] == argv[5])
+    assert argv[4] == invocation["token"]
+    program = compile(script.removesuffix("\nCORTEN_MARKER_RECOVERY"), "<generated-marker-reader>", "exec")
+    files = data.copy()
+    fault = step.get("markerFault")
+    if fault == "missing-receipt":
+        del files[str(root / ("receipt-" + invocation["id"] + ".json"))]
+    if fault == "admission-present":
+        files[str(root / "admission-fixture.json")] = b"{}"
+    if step["marker"] is not None:
+        files["/bench/bootstrap-ready.json"] = step["marker"].encode()
+    class MarkerPath(Path):
+        def __truediv__(self, part):
+            return MarkerPath(self.value + "/" + str(part))
+        def is_dir(self):
+            return self.value in folders
+        def iterdir(self):
+            if fault == "admission-unreadable" and self == root:
+                raise PermissionError(self.value)
+            return iter(MarkerPath(p) for p in files if p.rsplit("/", 1)[0] == self.value)
+        def read_text(self):
+            assert self.value == "/proc/sys/kernel/random/boot_id"
+            return boot["bootId"] + "\n"
+    def open_file(path, flags):
+        assert flags == fake_os.O_RDONLY | fake_os.O_NOFOLLOW | fake_os.O_NONBLOCK
+        if str(path) not in files:
+            raise FileNotFoundError(str(path))
+        return str(path)
+    def file_info(fd):
+        return types.SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_nlink=1, st_size=len(files[fd]))
+    def fdopen(fd, mode):
+        assert mode == "rb"
+        opened = io.BytesIO(files[fd])
+        opened.fileno = lambda: fd
+        return opened
+    def show_unit(args, timeout):
+        assert args[:3] == ["systemctl", "show", argv[6]] and timeout == 5
+        return b"Job=\n" if args[3:] == ["--all", "--property=Job"] else step["unit"].encode()
+    fake_os = types.SimpleNamespace(O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2, open=open_file, fstat=file_info, fdopen=fdopen,
+        uname=lambda: types.SimpleNamespace(nodename=boot["hostname"]),
+        path=types.SimpleNamespace(lexists=lambda p: str(p) in files or str(p) in folders or str(p) in symlinks))
+    modules = {
+        "sys": types.SimpleNamespace(argv=argv[3:-1]),
+        "pathlib": types.SimpleNamespace(Path=MarkerPath),
+        "os": fake_os,
+        "subprocess": types.SimpleNamespace(check_output=show_unit),
+    }
+    def fixture_import(name, *args, **kwargs):
+        assert name in modules or name in ("json", "stat"), name
+        return modules[name] if name in modules else __import__(name, *args, **kwargs)
+    output = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(output):
+            exec(program, {"__builtins__": {**vars(builtins), "__import__": fixture_import}})
+    except (AssertionError, OSError):
+        return {"status": 1, "stdout": output.getvalue()}
+    return {"status": 0, "stdout": output.getvalue()}
+
 
 with patch.object(scope["pathlib"], "Path", Path), patch.object(scope["subprocess"], "Popen", Child), \
         patch.object(scope["subprocess"], "run", run), patch.object(scope["os"], "getpid", lambda: getattr(local, "pid", current["guardian"])), \
@@ -431,6 +501,9 @@ with patch.object(scope["pathlib"], "Path", Path), patch.object(scope["subproces
         if interactive:
             assert sequence < 64 and len(item) <= 1024 * 1024
             step = json.loads(item)
+            if "markerReader" in step:
+                print(json.dumps(marker_reader(step)), flush=True)
+                continue
             channel = step["request"]["invocation"]["channel"]
         else:
             channel = item
@@ -438,7 +511,7 @@ with patch.object(scope["pathlib"], "Path", Path), patch.object(scope["subproces
         payload = b"set -euo pipefail\n:\n" if channel == "ssh" else b"synthetic-sftp-protocol"
         if not interactive and mode.startswith("setup-") and sequence == 2:
             payload = argument["queryPayload"].encode()
-        invocation = {"schema": "benchmark-control-invocation/v1", "round": "r21", "commit": commit, "token": token,
+        invocation = {"schema": "benchmark-control-invocation/v1", "round": benchmark_round, "commit": commit, "token": token,
                       "id": identifier, "channel": channel, "purpose": "bootstrap", "requestSha256": hashlib.sha256(payload).hexdigest(), "deadlineMs": 1000}
         request = {"invocation": invocation, "helperSha256": binding["helperSha256"], "epoch": "bootstrap", "sequence": sequence}
         if not interactive and mode.startswith("setup-") and sequence < 2:
@@ -535,6 +608,8 @@ with patch.object(scope["pathlib"], "Path", Path), patch.object(scope["subproces
         if interactive:
             assert not errors, errors
             response = {"proof": current["proof"]} if current["query"] else {}
+            if step.get("captureReceipt"):
+                response["receipt"] = json.loads(data[str(root / ("receipt-" + identifier + ".json"))])
             if current["pack"]:
                 response["custody"] = {p.rsplit("/", 1)[-1]: v.hex() for p, v in data.items() if p.startswith("/bench/control/")}
             print(json.dumps(response), flush=True)

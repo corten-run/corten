@@ -17,6 +17,7 @@ import { cases } from "./requests.mjs";
 
 const kept = Object.keys(cases).filter((name) => !cases[name]?.turnover).join(",");
 const turnover = Object.keys(cases).filter((name) => cases[name]?.turnover).join(",");
+const RELEASE_ID = "11111111-1111-4111-8111-111111111111";
 
 const kit = dirname(fileURLToPath(import.meta.url));
 const linux = process.platform === "linux" && spawnSync("bash", ["-c", "git --version"]).status === 0;
@@ -37,13 +38,53 @@ const standIns = {
     'echo "#!/bin/sh" > "$2/bin/$1"',
     'if [ "$1" = "${STAND_IN_DIFFERS:-}" ]; then echo "# different probe" >> "$2/bin/$1"; fi',
     'chmod +x "$2/bin/$1"',
-    'if [ "$1" = "${STAND_IN_WITHOUT:-}" ]; then echo without; else echo with; fi > "$2/bin/$1.own-http1"',
+    'if [ "$1" = "${STAND_IN_WITHOUT:-}" ]; then echo without; elif [ "$1" = "${STAND_IN_NATIVE:-}" ]; then echo native; else echo with; fi > "$2/bin/$1.own-http1"',
     'echo "built $2/bin/$1"',
   ],
   // node compare.mjs --readings: the two required runs or the separate idle diagnostic.
   "compare.mjs": [
     `if (process.argv.includes("--allocator")) console.log(${JSON.stringify(allocatorPlan.map(({ file, script, options }) => [file, script, ...options].join(" ")).join("\n"))});`,
+    'else if (process.argv.at(-1) === "turnover") console.log("count-switch.json count.mjs --json --cases switch");',
     'else console.log("count-get.json count.mjs --json --cases get\\nidle-silent-1.json idle.mjs --json --silent");',
+  ],
+  "release.mjs": [
+    'import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";',
+    'import { join } from "node:path";',
+    'const [mode, root, side, group, id] = process.argv.slice(2);',
+    'if (mode !== "pair") readFileSync(join(root, "release-pair.json"));',
+    'if (mode === "pair") console.log(JSON.stringify({ tag: root, base: process.env.STAND_IN_TAG, head: side }));',
+    'else if (mode === "changed") console.log(process.env.STAND_IN_HISTORICAL ? "" : "prefill-f32");',
+    'else if (mode === "matching-historical") console.log(process.env.STAND_IN_HISTORICAL ?? "");',
+    'else if (mode === "plan") {',
+    '  console.log("count-get.json count.mjs --json --cases get");',
+    '  if (process.env.STAND_IN_HISTORICAL) console.log("count-prefill-f32.json count.mjs --json --cases prefill-f32");',
+    '  const turn = process.env.STAND_IN_TURNOVER;',
+    '  if (turn) console.log(`count-${turn}.json count.mjs --json --cases ${turn}`);',
+    '}',
+    'else if (mode === "begin") {',
+    '  writeFileSync(join(root, "release-readings"), "started\\n", { flag: "wx" });',
+    '  writeFileSync(join(root, "release-answers"), "started\\n", { flag: "wx" });',
+    `  console.log("${RELEASE_ID}");`,
+    '  for (const bind of ["base", "head"]) {',
+    '    const files = ["commit", "sha256", "own-http1"].map(file => readFileSync(join(root, bind, file), "utf8").trim());',
+    '    console.log(bind, ...files, files[2] === "native" ? "1" : "0");',
+    '  }',
+    '}',
+    'else if (mode === "capture") {',
+    `  if (process.argv[8] !== "${RELEASE_ID}") process.exit(2);`,
+    '  const at = join(root, side, "answers");',
+    '  mkdirSync(at, { recursive: true });',
+    '  if (!process.env.STAND_IN_HISTORICAL) writeFileSync(join(at, "prefill-f32.http"), side);',
+    '  appendFileSync(join(root, "release-answers"), `${side} historical\\n`);',
+    '} else if (mode === "record-answers") {',
+    '  const file = `${group === "kept" ? "get" : process.env.STAND_IN_TURNOVER}.http`;',
+    '  readFileSync(join(root, side, "answers", file));',
+    `  if (id !== "${RELEASE_ID}") process.exit(2);`,
+    '  if (!readFileSync(0, "utf8").split("\\n").includes(`${id} ${file} an-answer-digest`)) process.exit(2);',
+    '  appendFileSync(join(root, "release-answers"), `${side} ${group}\\n`);',
+    '  appendFileSync(process.env.STAND_IN_CALLS, `record ${side} ${group}\\n`);',
+    `} else if (mode === "seal" && side === "${RELEASE_ID}") writeFileSync(join(root, "release-complete"), "finished");`,
+    'else process.exit(2);',
   ],
   // node count.mjs <probe> --cpu <cpu> <options>: notes the call, as `<commit> <options>`, and
   // does what STAND_IN_DOES says of that call's first time, second time and so on: refuses as the
@@ -54,16 +95,37 @@ const standIns = {
     'import { basename, join } from "node:path";',
     "const [probe, , , ...options] = process.argv.slice(2);",
     'const call = `${basename(probe)} ${options.join(" ")}`;',
+    'if (process.env.STAND_IN_CHECK_MODES) {',
+    '  const native = process.env.REQUEST_COST_NATIVE;',
+    '  const wanted = basename(probe) === process.env.STAND_IN_NATIVE ? "1" : "0";',
+    '  if (native !== wanted) throw new Error(`expected mode ${wanted}, got ${native}`);',
+    '}',
     "const calls = process.env.STAND_IN_CALLS;",
     'const before = existsSync(calls) ? readFileSync(calls, "utf8").split("\\n").filter((line) => line === call).length : 0;',
     "appendFileSync(calls, `${call}\\n`);",
     'const does = JSON.parse(process.env.STAND_IN_DOES ?? "{}")[call]?.[before];',
     'if (options[0] === "--answers") {',
     "  mkdirSync(options[1], { recursive: true });",
-    '  for (const name of (options[3] ?? "get").split(",")) writeFileSync(join(options[1], `${name}.http`), "an answer");',
+    '  for (const name of (options[3] ?? "get").split(",")) {',
+    '    writeFileSync(join(options[1], `${name}.http`), "an answer");',
+    '    if (options.includes("--answer-digests")) console.log(`${options[options.indexOf("--answer-digests") + 1]} ${name}.http an-answer-digest`);',
+    '  }',
+    '  if (does === "fails after answers") process.exit(1);',
     '  if (process.env.STAND_IN_CUTOFF && (!options[3] || options[3].includes("switch"))) writeFileSync(process.env.STAND_IN_CUTOFF, "spent");',
+    '} else if (process.env.STAND_IN_HEAD_SELECTOR) {',
+    '  const selector = process.env.STAND_IN_HEAD_SELECTOR;',
+    '  const head = process.env.STAND_IN_HEAD_COMMIT;',
+    '  writeFileSync(selector, `${before === 0 && basename(probe) !== head ? basename(probe) : head}\\n`);',
+    '  console.log(JSON.stringify({ call }));',
+    '} else if (process.env.STAND_IN_CHANGE_FILE) {',
+    '  appendFileSync(process.env.STAND_IN_CHANGE_FILE, "changed\\n");',
+    '  console.log(JSON.stringify({ call }));',
     '} else if (does === "refuses") {',
     '  console.error("valgrind: a line that is not the reason\\nError: not a count: the stand-in refuses\\n    at a line of a stack");',
+    "  process.exit(1);",
+    '} else if (does === "prints then fails") {',
+    '  console.log(JSON.stringify({ call }));',
+    '  console.error("Error: failure after output");',
     "  process.exit(1);",
     '} else if (does === "exits 124") {',
     "  process.exit(124);",
@@ -97,7 +159,10 @@ function fixture(t, { merged = true, escapedPath = false, realPlan = false } = {
   const [copy, checkout, builds, calls] = ["kit", "checkout", escapedPath ? "builds\\with a backslash" : "builds", "calls"].map((name) => join(at, name));
   mkdirSync(copy);
   mkdirSync(checkout);
-  for (const file of ["job.sh", "requests.mjs"]) copyFileSync(join(kit, file), join(copy, file));
+  copyFileSync(join(kit, "job.sh"), join(copy, "job.sh"));
+  // Exercise the real case list without keeping a second list of its module dependencies.
+  const requests = new URL("./requests.mjs", import.meta.url).href;
+  writeFileSync(join(copy, "requests.mjs"), `export { cases } from ${JSON.stringify(requests)};\n`);
   for (const [name, lines] of Object.entries(standIns)) writeFileSync(join(copy, name), `${name.endsWith(".sh") ? "#!/bin/sh\n" : ""}${lines.join("\n")}\n`);
   copyFileSync(join(copy, "count.mjs"), join(copy, "idle.mjs"));
   if (realPlan) {
@@ -130,16 +195,219 @@ fi
     git("merge", "-q", "--no-ff", "--no-edit", "change");
   }
   const job = (/** @type {Record<string, string>} */ asked, /** @type {string[]} */ ...args) =>
-    spawnSync("bash", ["-c", 'export STAND_IN_JOB_PID=$$; exec bash "$@"', "job fixture", join(copy, "job.sh"), ...args], { cwd: checkout, env: { ...env, STAND_IN_CALLS: calls, ...(realPlan && { PATH: `${copy}:${env.PATH}`, STAND_IN_CUTOFF: `${calls}.cutoff` }), ...asked }, encoding: "utf8" });
+    spawnSync("bash", ["-c", 'if [ -n "$STAND_IN_WRITER_LOCK" ]; then exec 9<"$STAND_IN_WRITER_LOCK"; flock -n 9 || exit 3; fi; export STAND_IN_JOB_PID=$$; exec bash "$@"',
+      "job fixture", join(copy, "job.sh"), ...args], { cwd: checkout, env: { ...env, STAND_IN_CALLS: calls, ...(realPlan && { PATH: `${copy}:${env.PATH}`, STAND_IN_CUTOFF: `${calls}.cutoff` }), ...asked }, encoding: "utf8" });
+  const releaseDuringMergeBase = (/** @type {string} */ tag) => spawnSync("bash", ["-c", `
+export SCRIPT="$1" DIRECTORY="$2" STAND_IN_TAG="$3" CANDIDATE="$4"
+git() {
+  if [ "$1" = merge-base ]; then
+    bash "$SCRIPT" build-release "$DIRECTORY" v0.3.1 "$CANDIDATE" >&2 || return 1
+  fi
+  command git "$@"
+}
+export -f git
+exec bash "$SCRIPT" build "$DIRECTORY"
+`, "merge-base interleaving", join(copy, "job.sh"), builds, tag, head], { cwd: checkout, env, encoding: "utf8" });
+  const ordinaryAfterReleaseMkdir = (/** @type {string} */ tag) => spawnSync("bash", ["-c", `
+export SCRIPT="$1" DIRECTORY="$2" STAND_IN_TAG="$3"
+mkdir() {
+  command mkdir "$@" || return
+  if [ "$#" = 2 ] && [ "$1" = -- ] && [ "$2" = "$DIRECTORY" ]; then
+    bash "$SCRIPT" build "$DIRECTORY" >&2 || return
+  fi
+}
+export -f mkdir
+exec bash "$SCRIPT" build-release "$DIRECTORY" v0.3.1 "$4"
+`, "release mkdir interleaving", join(copy, "job.sh"), builds, tag, head], { cwd: checkout, env, encoding: "utf8" });
   /** The calls of the stand-in for count.mjs and idle.mjs, in order. */
   const called = () => (existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : []);
   const left = (/** @type {string} */ file) => (existsSync(join(builds, file)) ? readFileSync(join(builds, file), "utf8") : null);
   const compared = (description = "Request path: counted") => compare(join(builds, "base"), join(builds, "head"), { description });
-  return { builds, base, head, job, called, left, compared };
+  return { builds, base, head, job, called, left, compared, releaseDuringMergeBase, ordinaryAfterReleaseMkdir };
 }
 
 /** An hour from now, and `seconds` from now, in seconds since the epoch. */
 const later = (seconds = 3600) => String(Math.floor(Date.now() / 1000) + seconds);
+
+test("the release collector uses each probe's mode and the ordinary collector refuses the mixed pair", { skip }, async (t) => {
+  for (const releasing of [false, true]) await t.test(releasing ? "release" : "ordinary", (t) => {
+    const { builds, base, head, job, called, left } = fixture(t);
+    const env = { STAND_IN_TAG: base, STAND_IN_WITHOUT: base, STAND_IN_NATIVE: head, STAND_IN_CHECK_MODES: "1", STOP_AT: later() };
+    const built = releasing ? job(env, "build-release", builds, "v0.3.1", head) : job(env, "build", builds);
+    assert.equal(built.status, 0, built.stderr);
+    const read = job(env, releasing ? "read-release" : "read", builds, "3");
+    if (releasing) {
+      assert.equal(read.status, 0, read.stderr);
+      assert.match(read.stdout, /tag on hyper.*candidate on Corten's native/);
+      assert.equal(left("release-complete"), "finished");
+    } else {
+      assert.equal(read.status, 1);
+      assert.match(read.stderr, /both probes must support the native connection/);
+      assert.deepEqual(called(), []);
+    }
+  });
+});
+
+test("a release excludes changed captures from ordinary collection and seals only a completed pair", { skip }, (t) => {
+  const { builds, base, head, job, called, left } = fixture(t);
+  const built = job({ STAND_IN_TAG: base }, "build-release", builds, "v0.3.1", head);
+  assert.equal(built.status, 0, built.stderr);
+  assert.deepEqual(JSON.parse(left("release-pair.json") ?? "null"), { tag: "v0.3.1", base, head });
+  const success = job({ STOP_AT: later() }, "read-release", builds, "3");
+  assert.equal(success.status, 0, success.stderr);
+  assert.equal(left("release-complete"), "finished");
+  assert.equal(left("base/answers/prefill-f32.http"), "base");
+  assert.equal(left("head/answers/prefill-f32.http"), "head");
+  const row = (side) => `${RELEASE_ID} ${side} count-get.json ${createHash("sha256").update(left(`${side}/count-get.json`) ?? "").digest("hex")}\n`;
+  assert.equal(left("release-readings"), `started\n${row("base")}${row("head")}`);
+  assert.equal(left("release-answers"), "started\nbase historical\nhead historical\nbase kept\nhead kept\n");
+  assert.equal(left("release-reading.tmp"), null);
+  assert.ok(called().filter((call) => call.includes(" --answers ")).every((call) => !call.split(/[ ,]/).includes("prefill-f32")));
+  const count = head + " --json --cases get";
+  const failure = job({
+    STOP_AT: later(),
+    STAND_IN_DOES: JSON.stringify({ [count]: [null, "prints then fails", "prints then fails"] }),
+  }, "read-release", builds, "3");
+  assert.equal(failure.status, 1, failure.stderr);
+  assert.equal(left("head/count-get.json"), null);
+  assert.equal(left("head/count-get.json.refused"), "Error: failure after output\n".repeat(2));
+  assert.equal(left("release-complete"), null);
+  assert.equal(left("release-readings"), `started\n${row("base")}`);
+  assert.equal(left("release-reading.tmp"), null);
+});
+
+test("a matching historical case is captured and counted in each release side's mode", { skip }, async (t) => {
+  for (const mixed of [false, true]) await t.test(mixed ? "mixed" : "historical", (t) => {
+    const { builds, base, head, job, called, left } = fixture(t);
+    const env = { STAND_IN_TAG: base, STAND_IN_HISTORICAL: "prefill-f32", STAND_IN_CHECK_MODES: "1",
+      ...(mixed && { STAND_IN_WITHOUT: base, STAND_IN_NATIVE: head }) };
+    assert.equal(job(env, "build-release", builds, "v0.3.1", head).status, 0);
+    const read = job({ ...env, STOP_AT: later() }, "read-release", builds, "3");
+    assert.equal(read.status, 0, read.stderr);
+    assert.equal(left("release-complete"), "finished");
+    for (const [side, commit] of [["base", base], ["head", head]]) {
+      assert.equal(left(`${side}/answers/prefill-f32.http`), "an answer");
+      assert.ok(called().some((call) => call.startsWith(`${commit} --answers `) && call.endsWith("--historical-v031 prefill-f32")));
+      assert.ok(called().includes(`${commit} --json --cases prefill-f32 --historical-v031 prefill-f32`));
+    }
+  });
+});
+
+test("release answer receipts follow completed capture groups and precede their figures", { skip }, (t) => {
+  const { builds, base, head, job, called, left } = fixture(t);
+  assert.equal(job({ STAND_IN_TAG: base }, "build-release", builds, "v0.3.1", head).status, 0);
+  const turn = turnover.split(",")[0];
+  const read = job({ STOP_AT: later(), STAND_IN_TURNOVER: turn }, "read-release", builds, "3");
+  assert.equal(read.status, 0, read.stderr);
+  assert.equal(left("release-answers"), "started\nbase historical\nhead historical\nbase kept\nhead kept\nbase turnover\nhead turnover\n");
+  const calls = called();
+  for (const [phase, group, row] of [["kept", kept.split(",").filter((name) => name !== "prefill-f32").join(","), "get"],
+    ["turnover", turnover, turn]]) {
+    for (const [side, commit] of [["base", base], ["head", head]]) {
+      const capture = calls.indexOf(`${commit} --answers ${join(builds, side, "answers")} --cases ${group} --answer-digests ${RELEASE_ID}`);
+      assert.ok(capture >= 0);
+      assert.equal(calls[capture + 1], `record ${side} ${phase}`);
+      assert.ok(calls.indexOf(`${commit} --json --cases ${row}`) > capture + 1);
+    }
+  }
+  const failedCapture = calls.find((call) => call.startsWith(head + " --answers ") && call.endsWith(` --cases ${turnover} --answer-digests ${RELEASE_ID}`));
+  assert.ok(failedCapture);
+  const failed = job({
+    STOP_AT: later(), STAND_IN_TURNOVER: turn,
+    STAND_IN_DOES: JSON.stringify({ [failedCapture]: [null, "fails after answers"] }),
+  }, "read-release", builds, "3");
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.equal(left(`head/answers/${turn}.http`), "an answer");
+  assert.equal(left("release-answers"), "started\nbase historical\nhead historical\nbase kept\nhead kept\nbase turnover\n");
+  assert.equal(left("release-complete"), null);
+});
+
+test("a competing release writer and an ordinary read cannot erase release evidence", { skip }, (t) => {
+  const { builds, base, head, job, called, left } = fixture(t);
+  assert.equal(job({ STAND_IN_TAG: base }, "build-release", builds, "v0.3.1", head).status, 0);
+  assert.equal(job({ STOP_AT: later() }, "read-release", builds, "3").status, 0);
+  const before = called();
+  const journal = left("release-readings");
+  const locked = job({ STOP_AT: later(), STAND_IN_WRITER_LOCK: builds }, "read-release", builds, "3");
+  assert.equal(locked.status, 1, locked.stderr);
+  assert.match(locked.stderr, /another Request Cost writer holds this directory/);
+  const lockedBuild = job({ STAND_IN_WRITER_LOCK: builds }, "build", builds);
+  assert.equal(lockedBuild.status, 1, lockedBuild.stderr);
+  assert.match(lockedBuild.stderr, /another Request Cost writer holds this directory/);
+  const ordinary = job({ STOP_AT: later() }, "read", builds, "3");
+  assert.equal(ordinary.status, 1, ordinary.stderr);
+  assert.match(ordinary.stderr, /use the release commands with a release directory/);
+  assert.equal(left("release-complete"), "finished");
+  assert.equal(left("release-readings"), journal);
+  assert.deepEqual(called(), before);
+});
+
+test("an ordinary build cannot claim a fresh path reserved during merge-base resolution", { skip }, (t) => {
+  const { builds, head, left, releaseDuringMergeBase } = fixture(t);
+  assert.ok(!existsSync(builds));
+  const tag = "a".repeat(40);
+  const ordinary = releaseDuringMergeBase(tag);
+  assert.deepEqual(JSON.parse(left("release-pair.json") ?? "null"), { tag: "v0.3.1", base: tag, head });
+  assert.equal(ordinary.status, 1, ordinary.stderr);
+  assert.match(ordinary.stderr, /use the release commands with a release directory/);
+  assert.equal(left("base/commit"), `${tag}\n`);
+  assert.equal(left("seconds")?.trim().split("\n").length, 2);
+});
+
+test("a release build cannot claim a path used by an ordinary build before it locked it", { skip }, (t) => {
+  const { builds, base, head, left, ordinaryAfterReleaseMkdir } = fixture(t);
+  assert.ok(!existsSync(builds));
+  const tag = "a".repeat(40);
+  const release = ordinaryAfterReleaseMkdir(tag);
+  assert.equal(release.status, 1, release.stderr);
+  assert.match(release.stderr, /release build directory is no longer empty/);
+  assert.equal(left("release-pair.json"), null);
+  assert.equal(left("base/commit"), `${base}\n`);
+  assert.equal(left("head/commit"), `${head}\n`);
+  assert.equal(readdirSync(join(builds, "bin")).length, 4);
+  assert.equal(left("seconds")?.trim().split("\n").length, 2);
+});
+
+test("a mistaken release read does not mark an ordinary directory", { skip }, (t) => {
+  const { builds, job, left } = fixture(t);
+  const build = job({}, "build", builds);
+  assert.equal(build.status, 0, build.stderr);
+  const refused = job({ STOP_AT: later() }, "read-release", builds, "3");
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /read-release requires a release build directory/);
+  assert.equal(left("release-writer.lock"), null);
+  const ordinary = job({ STOP_AT: later() }, "read", builds, "3");
+  assert.equal(ordinary.status, 0, ordinary.stderr);
+});
+
+test("release readings keep the originally bound probe across a temporary selector change", { skip }, (t) => {
+  const { builds, base, head, job, left } = fixture(t);
+  assert.equal(job({ STAND_IN_TAG: base }, "build-release", builds, "v0.3.1", head).status, 0);
+  const read = job({
+    STOP_AT: later(),
+    STAND_IN_HEAD_SELECTOR: join(builds, "head", "commit"),
+    STAND_IN_HEAD_COMMIT: head,
+  }, "read-release", builds, "3");
+  assert.equal(read.status, 0, read.stderr);
+  assert.equal(left("head/commit"), `${head}\n`);
+  assert.deepEqual(JSON.parse(left("head/count-get.json") ?? "null"), { call: `${head} --json --cases get` });
+});
+
+test("release readings refuse a changed probe or switch record before launching it", { skip }, async (t) => {
+  for (const suffix of ["", ".own-http1"]) await t.test(suffix || "executable", (t) => {
+    const { builds, base, head, job, called, left } = fixture(t);
+    assert.equal(job({ STAND_IN_TAG: base }, "build-release", builds, "v0.3.1", head).status, 0);
+    const read = job({
+      STOP_AT: later(), STAND_IN_CHANGE_FILE: join(builds, "bin", head + suffix),
+    }, "read-release", builds, "3");
+    assert.equal(read.status, 1);
+    assert.match(read.stderr, /The head probe no longer matches release collection/);
+    assert.ok(called().includes(`${base} --json --cases get`));
+    assert.ok(!called().includes(`${head} --json --cases get`));
+    assert.equal(left("head/count-get.json"), null);
+    assert.equal(left("release-complete"), null);
+  });
+});
 
 test("hosted identical probes capture one set of observations without copying it", { skip }, (t) => {
   const { builds, head, job, called, left } = fixture(t);
@@ -162,6 +430,37 @@ test("hosted distinct probes still capture two sets and clear the prior marker",
   assert.equal(read.status, 0, read.stderr);
   assert.equal(left("collection"), `pair ${left("base/sha256")?.trim()} ${left("head/sha256")}`);
   assert.deepEqual(called().filter((call) => call.endsWith("--json --cases get")), [`${base} --json --cases get`, `${head} --json --cases get`]);
+});
+
+test("each hosted part captures only its cases and keeps distinct probe readings paired", { skip }, (t) => {
+  for (const part of ["kept", "turnover"]) {
+    const { builds, base, head, job, called, left } = fixture(t);
+    assert.equal(job({ STAND_IN_DIFFERS: head }, "build", builds).status, 0);
+    const run = job({ STOP_AT: later() }, "read", builds, "3", "--reuse-identical", "--part", part);
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(left("collection") ?? "", /^pair /);
+    const group = part === "kept" ? kept : turnover;
+    const name = part === "kept" ? "get" : "switch";
+    assert.deepEqual(called(), [
+      `${base} --answers ${join(builds, "base", "answers")} --cases ${group}`,
+      `${head} --answers ${join(builds, "head", "answers")} --cases ${group}`,
+      `${base} --json --cases ${name}`,
+      `${head} --json --cases ${name}`,
+      ...(part === "kept" ? [`${base} --json --silent`, `${head} --json --silent`] : []),
+    ]);
+    for (const side of ["base", "head"]) {
+      assert.notEqual(left(`${side}/count-${name}.json`), null);
+      assert.equal(left(`${side}/count-${part === "kept" ? "switch" : "get"}.json`), null);
+    }
+  }
+});
+
+test("a mistyped part refuses before capturing any answers", { skip }, (t) => {
+  const { builds, job, called } = fixture(t);
+  assert.equal(job({}, "build", builds).status, 0);
+  const run = job({ STOP_AT: later() }, "read", builds, "3", "--reuse-identical", "--part", "both");
+  assert.equal(run.status, 2, run.stderr);
+  assert.deepEqual(called(), []);
 });
 
 test("rebuilding removes the hosted collection receipt before it can describe new build hashes", { skip }, (t) => {

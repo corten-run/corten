@@ -364,7 +364,7 @@ impl<F: Future<Output = Response>> Future for Keyed<'_, F> {
                 keyed(this.ends.signal);
             }
             if let Some(slot) = this.ends.asset {
-                // Remember the check before middleware can rebuild any part of the answer.
+                // Remember the check before middleware can wrap or replace the body.
                 if let Some(pending) = res.body_mut().take_asset_match() {
                     let _ = slot.set(pending);
                 }

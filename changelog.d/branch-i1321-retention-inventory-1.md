@@ -1,0 +1,1 @@
+- The benchmark planner and coverage guide now list the Client Heavy repeat-mount diagnostic separately from group results. [#1321 Benchmark groups: retain cold, efficiency, build, instruction and browser evidence by capability](https://github.com/corten-run/corten/issues/1321)
