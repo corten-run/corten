@@ -12399,7 +12399,7 @@ rules something out.
     has been run. Its native capture runs that Node client in the app container's network
     namespace against `127.0.0.1:8080` (`bench/mixed-production/run.mjs`), the direct case, with
     no relay between them. `a4208dd1d7`'s library code is that of the commits after it, which
-    change only tests and documents.
+    change only tests, documents and a debug-build assertion.
     These are behavior checks, not cost readings;
     2026-12-11, the head-limit class's first-write and replay control at
     `c100de80c8`; 2026-12-10, `59235c3ee` (feed-only EOF exception): the loopback test
