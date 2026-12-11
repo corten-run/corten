@@ -48,7 +48,7 @@ pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
 pub(crate) trait Endpoint: Send + Sync + 'static {
     fn call(&self, req: Request) -> Answering;
 
-    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, route: &Route, _: bool) -> Answering {
+    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, route: &Route) -> Answering {
         stages.clone().run(req, route)
     }
 
@@ -910,10 +910,6 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
 pub(crate) trait Stages: Send + Sync + 'static {
     /// The request through the stages, `route` last.
     fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering;
-
-    fn run_native(self: Arc<Self>, req: Request, route: &Route, _: bool) -> Answering {
-        self.run(req, route)
-    }
 }
 
 /// The finished app: its routes, Corten's own, the stages around them and the app's
@@ -989,11 +985,7 @@ impl Reads {
 
 impl Stages for Reads {
     fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering {
-        route.planned_or(req, &self.0, route, false)
-    }
-
-    fn run_native(self: Arc<Self>, req: Request, route: &Route, coding_offer: bool) -> Answering {
-        route.planned_or(req, &self.0, route, coding_offer)
+        route.planned_or(req, &self.0, route)
     }
 }
 
@@ -1011,8 +1003,8 @@ impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMetho
     // Keep request eligibility and construction of the planned future out of ordinary dispatch.
     // This method may be hot on a JSON API, so it is not marked cold.
     #[inline(never)]
-    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, _: &Route, coding_offer: bool) -> Answering {
-        if !coding_offer && self.plan.accepts(&req) {
+    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, _: &Route) -> Answering {
+        if self.plan.accepts(&req) {
             (self.planned)(req)
         } else {
             stages.clone().run(req, &self.ordinary)
@@ -1154,13 +1146,8 @@ impl Router {
 
     #[inline]
     fn answer(&self, req: Request) -> RouterFuture {
-        self.native_answer(req, false)
-    }
-
-    #[inline]
-    pub(crate) fn native_answer(&self, req: Request, coding_offer: bool) -> RouterFuture {
         match &self.inner {
-            Inner::Routes(dispatch) => dispatch.answer(req, self.edge, coding_offer),
+            Inner::Routes(dispatch) => dispatch.answer(req, self.edge),
             Inner::Layered(outer) => {
                 let fix = self.edge.then(|| Fix::of(req.method(), true));
                 RouterFuture { answering: outer.call(req), fix }
@@ -1179,7 +1166,7 @@ impl From<Table> for Router {
 
 impl Dispatch {
     #[inline]
-    fn answer(&self, mut req: Request, edge: bool, coding_offer: bool) -> RouterFuture {
+    fn answer(&self, mut req: Request, edge: bool) -> RouterFuture {
         let fix = Fix::of(req.method(), edge);
         let path = req.uri().path();
         let routed = match self.paths.at(path) {
@@ -1201,7 +1188,7 @@ impl Dispatch {
         };
         req.extensions_mut().insert(matched);
         let answering = match stages {
-            Some(stages) => stages.clone().run_native(req, route, coding_offer),
+            Some(stages) => stages.clone().run(req, route),
             None => route.call(req),
         };
         RouterFuture { answering, fix: Some(fix) }

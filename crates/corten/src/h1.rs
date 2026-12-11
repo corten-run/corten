@@ -506,22 +506,6 @@ impl Drop for Out {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn serve<'a, I, S>(
-    io: I,
-    service: S,
-    http: crate::app::OwnHttp1,
-    send_timeout: Option<Duration>,
-    tunnels: bool,
-    closing: &'a AtomicBool,
-) -> impl Future<Output = Option<(I, Bytes, Offered)>> + 'a
-where
-    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + 'a,
-{
-    serve_with(io, service, http, send_timeout, tunnels, closing, |service, req, _| service.call(req))
-}
-
 /// One connection's buffers and IO.
 struct Conn<I> {
     io: I,
@@ -760,7 +744,6 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn parse<S: tower_service::Service<http::Request<Body>>>(
         &mut self,
         service: &mut S,
-        call: &impl Fn(&mut S, http::Request<Body>, bool) -> S::Future,
     ) -> Result<Option<(Asked, S::Future)>, Refusal> {
         let mut bytes = self.inbox.data();
         if bytes.is_empty() {
@@ -831,13 +814,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let mut body = None;
         let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)?;
         head.offer(&mut self.switch, self.tunnels);
-        let Head { parts, keep_alive, coding_offer, .. } = head;
+        let Head { parts, keep_alive, .. } = head;
         self.http11 = http11;
         let asked = Asked { head: parts.method == Method::HEAD, http11, keep_alive };
         let answering = if let Some(said) = body {
-            call(service, self.request(parts, said, bytes.len()), coding_offer)
+            service.call(self.request(parts, said, bytes.len()))
         } else {
-            call(service, http::Request::from_parts(parts, Body::empty()), coding_offer)
+            service.call(http::Request::from_parts(parts, Body::empty()))
         };
         Ok(Some((asked, answering)))
     }
@@ -2266,14 +2249,13 @@ fn drain_turn<I: AsyncRead + Unpin>(io: &mut I, cx: &mut Context<'_>, left: &mut
 /// only until its handler is called, or an answer only until its head is written, is in a block
 /// that ends before the next wait. The closing drain is the future's last wait, at its top level,
 /// so its timer has room no other wait uses ([`Drain`]).
-pub(crate) fn serve_with<'a, I, S>(
+pub(crate) fn serve<'a, I, S>(
     io: I,
     mut service: S,
     http: crate::app::OwnHttp1,
     send_timeout: Option<Duration>,
     tunnels: bool,
     closing: &'a AtomicBool,
-    call: impl Fn(&mut S, http::Request<Body>, bool) -> S::Future + 'a,
 ) -> impl Future<Output = Option<(I, Bytes, Offered)>> + 'a
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -2295,7 +2277,7 @@ where
                     return None;
                 }
                 let (asked, answering) = loop {
-                    match conn.parse(&mut service, &call) {
+                    match conn.parse(&mut service) {
                         Ok(Some(started)) => break started,
                         Ok(None) => {}
                         Err(refusal) => {

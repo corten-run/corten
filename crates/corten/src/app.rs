@@ -2780,15 +2780,8 @@ impl OwnConnection {
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };
             let switched = 'own: {
-                let mut conn = std::pin::pin!(crate::h1::serve_with(
-                    io,
-                    data.service(connection),
-                    http,
-                    send_timeout,
-                    tunnels,
-                    &ending,
-                    D::call_native,
-                ));
+                let mut conn =
+                    std::pin::pin!(crate::h1::serve(io, data.service(connection), http, send_timeout, tunnels, &ending));
                 let closing = match until_stopped(conn.as_mut(), &mut stop).await {
                     Ok(handed) => break 'own handed,
                     Err(closing) => closing,
@@ -2873,7 +2866,6 @@ pub(crate) trait ConnectionData: Clone + Send + Sync + 'static {
         + 'static;
 
     fn service(self, connection: Connection) -> Self::Service;
-    fn call_native(service: &mut Self::Service, req: Request, coding_offer: bool) -> OwnAnswer;
     #[cfg(test)]
     fn reference_answer(service: Self::Service, req: hyper::Request<hyper::body::Incoming>, tunnels: bool)
         -> oracle::HyperAnswer;
@@ -2884,10 +2876,6 @@ impl ConnectionData for () {
 
     fn service(self, connection: Connection) -> Connection {
         connection
-    }
-
-    fn call_native(service: &mut Connection, req: Request, coding_offer: bool) -> OwnAnswer {
-        service.answer(req, coding_offer)
     }
 
     #[cfg(test)]
@@ -2905,11 +2893,6 @@ impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<
 
     fn service(self, connection: Connection) -> Informed<T> {
         Informed { connection, info: self }
-    }
-
-    fn call_native(service: &mut Informed<T>, mut req: Request, coding_offer: bool) -> OwnAnswer {
-        req.extensions_mut().insert(service.info.clone());
-        service.connection.answer(req, coding_offer)
     }
 
     #[cfg(test)]
@@ -2943,8 +2926,9 @@ impl<T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Infor
         tower_service::Service::<Request>::poll_ready(&mut self.connection, cx)
     }
 
-    fn call(&mut self, req: Request) -> Self::Future {
-        crate::ConnectionInfo::<T>::call_native(self, req, false)
+    fn call(&mut self, mut req: Request) -> Self::Future {
+        req.extensions_mut().insert(self.info.clone());
+        self.connection.call(req)
     }
 }
 
@@ -2957,13 +2941,7 @@ impl tower_service::Service<Request> for Connection {
         tower_service::Service::<Request>::poll_ready(&mut self.router, cx)
     }
 
-    fn call(&mut self, req: Request) -> Self::Future {
-        self.answer(req, false)
-    }
-}
-
-impl Connection {
-    fn answer(&mut self, mut req: Request, coding_offer: bool) -> OwnAnswer {
+    fn call(&mut self, mut req: Request) -> Self::Future {
         // Only the wire reader knows when HTTP/1.1 arrived without a `Host` line.
         crate::security::mark_unnamed(&mut req);
         let watch = self.watch.as_ref().map(|watch| (watch.clone(), watch.busy()));
@@ -2972,7 +2950,7 @@ impl Connection {
         if let Some(bound) = &self.bound {
             bound.arrived();
         }
-        let call = self.router.native_answer(req, coding_offer);
+        let call = tower_service::Service::<Request>::call(&mut self.router, req);
         let inner = crate::client::WithPeer::new(self.peer, self.bound.clone(), call);
         crate::watch::Answer { inner, watch, connect }
     }
@@ -3313,6 +3291,7 @@ impl JsonRead {
         Some(Arc::new(Self { fields, host: layer.policy.host_check(), bounds: layer.bounds, scope: scope.clone(), failure }))
     }
 
+    #[inline]
     pub(crate) fn accepts(&self, req: &Request) -> bool {
         if !matches!(*req.method(), http::Method::GET | http::Method::HEAD) || req.version() != http::Version::HTTP_11 {
             return false;
@@ -3330,27 +3309,29 @@ impl JsonRead {
         // the write's Fetch Metadata check here. Neither the URL-only handler nor a
         // middleware can see these fields. The native parser handles persistence and
         // framing before dispatch; admit only the plain keep-alive token.
-        // HeaderName is already lowercase. Match names by length and bytes and only
-        // inspect a value where it matters. Iteration checks repeated lines as well.
-        headers.iter().all(|(name, value)| match name.as_str().as_bytes() {
-            b"accept-encoding" => crate::h1::head::identity_encoding(value),
-            b"accept" => value.as_bytes() == b"*/*" || value.as_bytes().eq_ignore_ascii_case(b"application/json"),
-            b"connection" => value.as_bytes().eq_ignore_ascii_case(b"keep-alive"),
-            b"host"
-            | b"user-agent"
-            | b"accept-language"
-            | b"cache-control"
-            | b"pragma"
-            | b"referer"
-            | b"priority"
-            | b"sec-fetch-dest"
-            | b"sec-fetch-mode"
-            | b"sec-fetch-site"
-            | b"sec-fetch-user"
-            | b"sec-ch-ua"
-            | b"sec-ch-ua-mobile"
-            | b"sec-ch-ua-platform" => true,
-            _ => false,
+        // HeaderName classifies standard names already and lowercases the rest.
+        // Inspect a value only where it matters, including on repeated lines.
+        headers.iter().all(|(name, value)| match *name {
+            header::ACCEPT_ENCODING => value.as_bytes() == b"identity" || value.as_bytes().eq_ignore_ascii_case(b"identity"),
+            header::ACCEPT => value.as_bytes() == b"*/*" || value.as_bytes().eq_ignore_ascii_case(b"application/json"),
+            header::CONNECTION => value.as_bytes() == b"keep-alive" || value.as_bytes().eq_ignore_ascii_case(b"keep-alive"),
+            header::HOST
+            | header::USER_AGENT
+            | header::ACCEPT_LANGUAGE
+            | header::CACHE_CONTROL
+            | header::PRAGMA
+            | header::REFERER => true,
+            _ => matches!(
+                name.as_str().as_bytes(),
+                b"priority"
+                    | b"sec-fetch-dest"
+                    | b"sec-fetch-mode"
+                    | b"sec-fetch-site"
+                    | b"sec-fetch-user"
+                    | b"sec-ch-ua"
+                    | b"sec-ch-ua-mobile"
+                    | b"sec-ch-ua-platform"
+            ),
         })
     }
 
