@@ -645,6 +645,11 @@ the interim send, the failed write-side shutdown after reset, epoll removal and 
 One coarse-clock read can occur between the listener's would-block and the first socket
 read. Only the decoded `epoll_wait` form with a nonzero wait is supported; another
 reactor call, an unknown trace form, or an unmatched completion refuses the count.
+In the [hosted Request Cost run](https://github.com/corten-run/corten/actions/runs/48806237123/job/150092267278),
+Valgrind printed the `setsockopt` descriptor `10` as 133143986186 because it printed the full
+register. The witness compares only the low 32 bits of 32-bit syscall arguments, as the kernel
+does. It checks descriptor identity after that conversion and does not truncate pointers or
+`size_t` lengths.
 This is guest syscall evidence, not a trace of arbitrary userspace work, other threads,
 startup before the first accept, or shutdown after the final cut. Earlier receipts
 require their original kit.

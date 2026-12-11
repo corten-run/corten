@@ -11129,7 +11129,11 @@ rules something out.
     Three instruction windows measured 44,648.692 / 44,665.910 / 44,649.012 instructions per
     counted connection. One allocation window measured 37,000 allocations and 35,000 frees
     per 1,000 counted connections. All four windows verified all 240 warm and 1,000 counted
-    connections. Hosted exact-head readings are pending. This is a same-build check, not a
+    connections. The [hosted check at `5c18f043e`](https://github.com/corten-run/corten/actions/runs/48806237123/job/150092267278)
+    refused both readings: Valgrind printed 133143986186 for `setsockopt` descriptor `10`.
+    Its low 32 bits are `10`. The kernel does not use the upper bits for an `int` argument.
+    The witness now compares the 32-bit slots at their ABI width, without truncating pointers
+    or `size_t` lengths. The local figures are a same-build check, not a
     paired cost comparison. It does not replace the within-build inconclusive rule above or
     change the +0.5% budget;
     2026-12-10, the earlier upload-reset check using probe `4986f1b30` and Valgrind

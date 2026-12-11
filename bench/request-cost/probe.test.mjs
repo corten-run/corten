@@ -124,6 +124,35 @@ test("an incomplete body reset is proved by a same-socket read error after the i
   const two = { ...plan, connections: 2 };
   const counted = { ...plan, connections: WARM + 1 };
   const warm = Array.from({ length: WARM }, (_, i) => i ? [...next, ...complete] : complete).flat();
+  await t.test("accepts the hosted setsockopt descriptor with unrelated upper register bits", async () => {
+    const hosted = ok(54, "setsockopt", "133143986186, 6, 1, 0x1ffefeddb0, 4");
+    const lines = complete.map(line => line.startsWith("SYSCALL[7,1](54)") ? hosted : line
+      .replace("Success(0x4)", "Success(0xa)").replace("( 4", "( 10")
+      .replace("EPOLL_CTL_DEL, 4,", "EPOLL_CTL_DEL, 10,").replace("EPOLL_CTL_MOD, 4,", "EPOLL_CTL_MOD, 10,"));
+    assert.deepEqual(await countedTrace(lines), receipt(plan));
+    await assert.rejects(countedTrace(lines.with(2, hosted.replace("133143986186", "133143986187"))),
+      /expected setsockopt\("10".*133143986187/);
+  });
+  await t.test("normalizes only 32-bit arguments and still refuses descriptor aliases", async () => {
+    const rows = complete.map(line => line
+      .replace("( 3, 0x10, 0x20, 526336", "( 0xffffffff00000003, 0x10, 0x20, 0x100080800")
+      .replace("( 5, EPOLL_CTL_", "( 0x100000005, EPOLL_CTL_")
+      .replace(/EPOLL_CTL_(?:DEL|MOD), 4,/, args => args.replace(" 4,", " 0x100000004,"))
+      .replace("( 4, 6, 1, 0x123, 4", "( 0x100000004, 0x100000006, 0x100000001, 0x123, 0x100000004")
+      .replace("( 4, 0x123, 4096, 0,", "( 0x100000004, 0x123, 4096, 0x100000000,")
+      .replace("( 1, 0x123", "( 0x100000001, 0x123")
+      .replace("( 6, 0x111, 1024, -1", "( 0x100000006, 0x111, 4294968320, 18446744073709551615")
+      .replace("( 8, 0x123, 8", "( 0x100000008, 0x123, 8")
+      .replace("( 4, 0x123, 25, 16384, 0x0, 0", "( 0x100000004, 0x123, 25, 0x100004000, 0x0, 0x100000000")
+      .replace("( 4, 1 )", "( 0x100000004, 0x100000001 )").replace("( 4 )", "( 0x100000004 )"));
+    assert.deepEqual(await countedTrace(rows), receipt(plan));
+    for (const [from, to, why] of [
+      ["0x100000008, 0x123, 8", "0x100000004, 0x123, 8", /expected distinct descriptors/],
+      ["0x100004000, 0x0,", "0x100004000, 0x100000000,", /expected sendto/],
+      ["0x123, 25, 0x100004000", "0x123, 4294967321, 0x100004000", /expected sendto/],
+      ["0xffffffff00000003", "18446744073709551619", /expected accept4/],
+    ]) await assert.rejects(countedTrace(rows.map(line => line.replace(from, to))), why);
+  });
   await t.test("a syscall argument refusal shows the expected fields and the observed arguments", async () => {
     const withOption = (args) => countedTrace([...setup.slice(0, 2), ok(54, "setsockopt", args)]);
     const expected = String.raw`body reset trace expected setsockopt("4", "6", "1", /^0x[\da-f]*[1-9a-f][\da-f]*$/, "4"), got setsockopt`;

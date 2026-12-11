@@ -7,6 +7,26 @@ import { resetDumpStart, resetRecords, warmDumpStart, warmDumpEnd } from "./sock
 
 const sequence = "parked-upload-reset/v4";
 
+// Linux x86-64 syscall argument slots: i = int, u = unsigned int, - = unchanged.
+// e is an int that Valgrind decodes to a label; match the existing labels exactly.
+/** @type {Record<string, string>} */
+const argTypes = {
+  accept4: "i--i", epoll_ctl: "iei-", setsockopt: "iii-i",
+  recvfrom: "i--u--", sendto: "i--u-i", shutdown: "ii", close: "u", write: "u--",
+  epoll_wait: "i-ii", clock_gettime: "i-",
+};
+
+/** @param {string} arg @param {string} kind */
+function abiArg(arg, kind) {
+  if (kind === "-" || (kind === "e" && /^(?:EPOLL_CTL_DEL|EPOLL_CTL_MOD)$/.test(arg))) return arg;
+  // Valgrind can print a full register, not just the bits the kernel consumes.
+  if (!/^(?:-?\d{1,20}|0x[\da-f]{1,16})$/.test(arg)) return "";
+  const word = BigInt(arg);
+  if (word < -(1n << 63n) || word >= (1n << 64n)) return "";
+  const low = word & 0xffffffffn;
+  return String(kind === "u" ? low : BigInt.asIntN(32, low));
+}
+
 /** @param {number} port */
 export function resetPlan(port) {
   const { head, first } = resetUpload(port);
@@ -35,11 +55,13 @@ async function* resetSteps(lines, { head, first, connections }) {
   const refuse = (wanted, got) => { throw new Error(`body reset trace expected ${wanted}, got ${got}`); };
   /** @param {string} name @param {(RegExp|string)[]} fields @param {import("./socket-events.mjs").ResetRecord} row */
   function match(name, fields, row) {
-    const args = row.args ?? [];
+    const raw = row.args ?? [];
     if (row.name !== name) refuse(name, row.name);
+    const types = argTypes[name];
+    const args = raw.length === types.length ? raw.map((arg, i) => abiArg(arg, types[i])) : [];
     if (fields.length !== args.length || !fields.every((field, i) =>
       typeof field === "string" ? field === args[i] : field.test(args[i]))) {
-      refuse(name + describeArgs(fields), name + describeArgs(args));
+      refuse(name + describeArgs(fields), name + describeArgs(raw));
     }
     return args;
   }
