@@ -9264,12 +9264,13 @@ rules something out.
     a `Req`, ties the signal made for it (`signal::Detached`) the same way; that case was not
     counted.
 
-    Tying a signal made in a poll, carrying a rebuilt request's marks and keeping the error page
-    in custody (above, #3106) were counted on 2026-12-11 with `crates/corten/tests/router_cost.rs`
+    Tying a signal made in a poll and keeping the error page in custody (above, #3106) were
+    counted on 2026-12-11 with `crates/corten/tests/router_cost.rs`
     (release, Rust 1.100.1) under callgrind and memcheck (Valgrind 3.26.0, an Ubuntu 26.04
     container), as the difference between 1,200 and 200 requests divided by 1,000, in two rounds
     in opposite orders, at main (`49712a33d`) and this change (`445befaa8`), instructions a
-    request: a staged page 10,815.1 and 10,815.0; a text answer under an API 8,510.0 and 8,510.0;
+    request: a staged `GET` whose handler answers text 10,815.1 and 10,815.0; a text answer under
+    an API 8,510.0 and 8,510.0;
     a write to an app that keeps pages 11,265.9 and 11,265.9; a 404 drawn by the default error
     page 17,063.7 and 17,238.8 (+175, +1.03%); and a 405 drawn by a rendered error page
     (`rendered_method_refusal_cost`) 18,059.0 and 18,236.0 (+177, +0.98%). Each is the same
@@ -9280,10 +9281,12 @@ rules something out.
     filled, and the custody started and ended around each poll, with the tied signals gathered
     as it ends. The staged future is the same size at both (2,472 bytes,
     `router::tests::staged_page_future_sizes`). An earlier head that held the custody in
-    `page::error_page`'s own poll (`b58c0a4db`) counted 10,858.9 for the page (+0.41%), 8,554.0
+    `page::error_page`'s own poll (`b58c0a4db`) counted 10,858.9 for the `GET` (+0.41%), 8,554.0
     under an API (+0.52%), 11,321.9 for the write (+0.50%), 17,183.6 for the 404 and 18,167.1
-    for the 405, its staged future 2,744 bytes against 2,472, over that test's bound. These are
-    instruction counts, not cycles.
+    for the 405, its staged future 2,744 bytes against 2,472, over that test's bound. None of
+    these requests passes a middleware, so carrying a rebuilt request's marks (`Signal::carry`,
+    a call and three atomic loads on a request a middleware rebuilt, whose answer is already
+    boxed) was not counted. These are instruction counts, not cycles.
 
     A keyed answer also loses a date it was given (`Last-Modified`), as it loses a tag: Corten
     answers no `If-Modified-Since` itself, but a `304` the app or a middleware gave to one would
