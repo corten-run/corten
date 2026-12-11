@@ -7,7 +7,7 @@ import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 export const buildWorkerFiles = ["scripts/fixture-git.mjs", ...[
   "build-worker", "build-source", "build-custody", "builds", "apps", "conformance",
   "inventory", "edge", "round", "count-perf", "count-progress",
-  "docker-rebuild", "rust-analyzer", "build-diagnostic",
+  "docker-rebuild", "docker-rebuild-builder", "rust-analyzer", "build-diagnostic",
 ].map((module) => `bench/fullstack/${module}.mjs`)];
 
 function git(/** @type {string} */ checkout, /** @type {string[]} */ args, { timeout = 15_000, env = fixtureGitEnv() } = {}) {

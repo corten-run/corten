@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { allApps as apps } from "./apps.mjs";
-import { standaloneBrowserCommand, takeBuildCustody } from "./build-custody.mjs";
+import { hasPendingBuild, standaloneBrowserCommand, takeBuildCustody } from "./build-custody.mjs";
 import { admitCount, beginCount, checkCountCollection, countFinish, countIdentity, readCount } from "./count-admission.mjs";
 import "./round-count-checks.mjs";
 import { maxPasses } from "./passes.mjs";
@@ -1358,7 +1358,20 @@ process.exit(1);
   }
 });
 
-test("an unattended build restart requires a changed boot and no unresolved direct build", { skip: process.platform !== "linux" && "an unattended round runs on Linux only" }, () => {
+test("a pending rebuild note blocks checkout custody even without a direct build marker", () => {
+  const root = mkdtempSync(join(tmpdir(), "rebuild-pending-test-"));
+  try {
+    const note = join(root, ".docker-rebuild-other.pending.json");
+    mkdirSync(join(root, ".rebuild-save-leftover"));
+    assert.equal(hasPendingBuild(root), false, "a result staging directory is not a mutation receipt");
+    writeFileSync(note, "{");
+    assert.equal(hasPendingBuild(root), true, "even a torn note must prevent reset");
+    rmSync(note);
+    assert.equal(hasPendingBuild(root), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("an unattended build restart requires a changed boot and no unresolved build custody", { skip: process.platform !== "linux" && "an unattended round runs on Linux only" }, () => {
   const bench = resolve(import.meta.dirname, "..");
   const root = mkdtempSync(join(tmpdir(), "run-all-build-restart-"));
   try {
@@ -1378,8 +1391,10 @@ test("an unattended build restart requires a changed boot and no unresolved dire
     const progressFile = join(here, "results-r1.progress");
     const pending = join(here, "results", "r1", PENDING_DIRECT_BUILD);
     mkdirSync(dirname(pending), { recursive: true });
-    for (const [first, direct] of [[boot, false], [other, true], [other, false]]) {
+    const builderNote = join(here, "results", ".docker-rebuild-r1.pending.json");
+    for (const [first, direct, rebuild] of [[boot, false, false], [other, true, false], [other, false, true], [other, false, false]]) {
       if (direct) writeFileSync(pending, "");
+      if (rebuild) writeFileSync(builderNote, '{"schema":"docker-rebuild-pending/v1"}');
       const original = direct ? "t boot\nt start bui" : `t boot\nt start build ${first}\nt build corten\n`;
       writeFileSync(progressFile, original);
       const run = () => spawnSync(process.execPath, [join(here, "run-all.mjs"), "r1", "10", "build", "build", "--unattended"], {
@@ -1427,6 +1442,17 @@ test("an unattended build restart requires a changed boot and no unresolved dire
         assert.equal(redirected.status, 4, redirected.stderr);
         assert.equal(redirected.stdout, "");
         rmSync(redirectedRound);
+      } else if (rebuild) {
+        assert.equal(child.status, 1, child.stdout + child.stderr);
+        assert.match(child.stdout, /build container custody is unresolved/);
+        assert.equal(progress, original, "a different boot does not settle an unresolved builder");
+        assert.ok(!existsSync(marker), "no reset or other Docker command was reached");
+        const clearGuard = `${noPendingDirectBuild(join(here, "results"))}\nprintf cleared`;
+        const attempt = spawnSync("bash", ["-c", clearGuard], { encoding: "utf8" });
+        assert.equal(attempt.status, 4, attempt.stderr);
+        assert.equal(attempt.stdout, "");
+        assert.ok(existsSync(builderNote), "the relaunch guard did not clear the note");
+        rmSync(builderNote); // Fixture only: no Docker operation has occurred.
       } else if (first === boot) {
         assert.equal(child.status, 1, child.stdout + child.stderr);
         assert.match(child.stdout, /stopped in its build step.*Docker build containers may still run/);

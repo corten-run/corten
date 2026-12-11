@@ -632,10 +632,11 @@ function checkSpringProofStep(/** @type {{ run: string }} */ step) {
 }
 
 /** Whether docker-rebuild.mjs measures images in one buildx call, bounded by builds.mjs's rebuildTimeoutMs. */
-function rebuildCallUses(/** @type {string} */ source) {
+function rebuildCallUses(/** @type {string} */ source, /** @type {string} */ launcher) {
   const calls = source.split('must(["buildx", "build",');
-  return calls.length === 2 && (source.match(/"build"/g) ?? []).length === 1 &&
-    source.includes('const r = run("docker", args, timeout);') && source.includes('spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout, killSignal: "SIGKILL" });') &&
+  return calls.length === 2 && (source.match(/\[\s*"buildx"\s*,\s*"build"/g) ?? []).length === 1 &&
+    source.includes('runRebuildCommand("docker", args, timeout, env);') &&
+    launcher.includes('spawnSync(command, args, { env, encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout, killSignal: "SIGKILL" });') &&
     /^[^;]*?, \.\.\.extra, context\], rebuildTimeoutMs\);/.test(calls[1]);
 }
 
@@ -853,12 +854,16 @@ test("Spring bounds each Maven run inside the image build or step that contains 
   // The Docker rebuild benchmark stops each measured build at rebuildTimeoutMs (20 minutes); the
   // image's Maven runs take at most 18m20s of it, which leaves a nominal 1m40s for the rest.
   const rebuild = readFileSync(join(repo, "bench/fullstack/docker-rebuild.mjs"), "utf8");
-  assert.ok(rebuildCallUses(rebuild), "docker-rebuild.mjs: its one measured build is not bounded by rebuildTimeoutMs");
+  const rebuildLauncher = readFileSync(join(repo, "bench/fullstack/docker-rebuild-builder.mjs"), "utf8");
+  assert.ok(rebuildCallUses(rebuild, rebuildLauncher), "docker-rebuild.mjs: its one measured build is not bounded by rebuildTimeoutMs");
   assert.ok(image < rebuildTimeoutMs / 1000, "Spring's bounded Maven runs outlast the Docker rebuild benchmark's build deadline");
   for (const to of ["...extra, context], 20 * minute);", "...extra, context], rebuildTimeoutMs / 4);"]) {
-    assert.ok(!rebuildCallUses(rebuild.replace("...extra, context], rebuildTimeoutMs);", to)), `accepted ${to}`);
+    assert.ok(!rebuildCallUses(rebuild.replace("...extra, context], rebuildTimeoutMs);", to), rebuildLauncher), `accepted ${to}`);
   }
-  assert.ok(!rebuildCallUses(rebuild.replace('const r = run("docker", args, timeout);', 'const r = run("docker", args, Math.min(timeout, 15 * minute));')), "accepted a clamped launcher timeout");
+  assert.ok(!rebuildCallUses(rebuild.replace('runRebuildCommand("docker", args, timeout, env);',
+    'runRebuildCommand("docker", args, Math.min(timeout, 15 * minute), env);'), rebuildLauncher), "accepted a clamped launcher timeout");
+  assert.ok(!rebuildCallUses(rebuild, rebuildLauncher.replace('timeout, killSignal:', 'timeout: Math.min(timeout, 900_000), killSignal:')),
+    "accepted a clamped subprocess timeout");
   // An unattended round's build call for Spring (round.mjs, 90 minutes) covers one 20-minute measured
   // build when Spring opts into the rebuild; the call's other builds share that limit with it.
   const round = calls("r1", "1", ["spring"], ["http://spring"]);
