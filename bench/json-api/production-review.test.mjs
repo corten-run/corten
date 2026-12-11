@@ -161,6 +161,11 @@ test("load lifetime encloses measured nanoseconds and fixed events, and scopes g
     const observation = derive(bad); assert.equal(observation.failed, 2); assert.equal(observation.targetOutcome, null);
     assert.match(observation.incompleteReasons.join(","), /upstream-not-observed/);
   }
+  const delayed = structuredClone(raw);
+  delayed.samples.upstream.push({ t: delayed.after.at, cpu: 100, mem: 8 });
+  const busy = derive(delayed);
+  assert.equal(busy.upstream.cpuMaxPct, derive(raw).upstream.cpuMaxPct, "a late row is not in the published window");
+  assert.ok(busy.incompleteReasons.includes("single-process-upstream-lacks-observed-headroom"));
   const partial = structuredClone(raw);
   partial.after.upstreamReads.synthetic--; partial.upstreamReads.after.synthetic--; partial.upstreamReads.settled.synthetic--;
   partial.after.upstreamResponses.completed[200]--; partial.settledResponses.completed[200]--;

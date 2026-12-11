@@ -145,7 +145,11 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
   // The single-threaded upstream must have headroom below one core, not its two-core quota.
   if (scheduled ? !stats.load.loadHasHeadroom : stats.load.cpuMaxPct >= expected.cpus.load.quota * 80)
     reasons.push("load-generator-with-added-stock-output-lacks-observed-headroom");
-  if (expected.source === "api" && stats.upstream.cpuMaxPct >= 80) reasons.push("single-process-upstream-lacks-observed-headroom");
+  // A row received while stopping the sampler may describe CPU used before
+  // k6 exited. It can veto headroom, but cannot supply in-window coverage.
+  if (expected.source === "api" && (stats.upstream.cpuMaxPct >= 80 || raw.samples.upstream.some((s) =>
+    s.t > finish && s.t <= raw.after.at && Number.isFinite(s.cpu) && s.cpu >= 80 && Number.isFinite(s.mem) && s.mem > 0)))
+    reasons.push("single-process-upstream-lacks-observed-headroom");
   if (expected.source === "api" && (raw.counters.upstream.after - raw.counters.upstream.before) / (raw.clock.k6DurationMs * 10) >= 80)
     reasons.push("counted-single-process-upstream-lacks-observed-headroom");
   const reads = upstreamReadDelta(raw.upstreamReads);
