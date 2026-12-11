@@ -98,9 +98,6 @@ pub fn expand(input: TokenStream) -> TokenStream {
 
 fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> TokenStream {
     let (inside, input) = inside_marker(input);
-    // A view written as another view's prop renders inside it, so it borrows what it uses (see
-    // `borrowing`); any other owns it, since it may be returned.
-    let capture = if inside { "" } else { "move " };
     let (scope, input) = scope_marker(input);
     match Cursor::new(input).nodes(None, false).and_then(|mut nodes| {
         if let Some(scope) = &scope {
@@ -120,20 +117,16 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             }
             let mut gen = Gen::default();
             gen.doc_nodes(&nodes);
+            let draw = render_closure(&nodes, inside, Some("::corten::view::Part"), gen.finish());
             q(
-                &"::corten::view::DocHtml::new({
+                "::corten::view::DocHtml::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
                     &SIZE
                 }, {
                     const SHELL: u64 = ::corten::view::__private::shell_id(file!(), line!(), column!());
                     SHELL
-                }, __CAPTURE__|__OUT: &mut ::std::string::String, __PART: ::corten::view::Part| {
-                    #[allow(unused_imports)]
-                    use ::corten::view::__private::{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _};
-                    __A0
-                })"
-                .replace("__CAPTURE__", capture),
-                &[gen.finish()],
+                }, __A0)",
+                &[draw],
             )
         }
         // One component: the component itself, its props evaluated where the markup is, so a
@@ -148,8 +141,9 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                     #[allow(unused_imports)]
                     use ::corten::view::__private::{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _};
                     __A0
+                    __A1
                 }",
-                &[built],
+                &[scope_capture(&nodes), built],
             )
         }
         // `let`s, then one component: a view that owns what the `let`s make (a title it formats,
@@ -161,16 +155,13 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             let Node::Component { path, props, children } = component else { unreachable!() };
             let built = gen.component(path, props, children, false);
             gen.code(q("(&&&::corten::view::__private::OneOf(&__A0)).__one(__OUT, __PART)", &[built]));
+            let draw = render_closure(&nodes, inside, Some("::std::option::Option<::corten::view::Part>"), gen.finish());
             q(
-                &"::corten::view::__private::One::new({
+                "::corten::view::__private::One::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
                     &SIZE
-                }, __CAPTURE__|__OUT: &mut ::std::string::String, __PART: ::std::option::Option<::corten::view::Part>| {
-                    #[allow(unused_imports)]
-                    use ::corten::view::__private::{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _, ViaDocument as _, ViaPatch as _, ViaView as _};
-                    __A0
-                })".replace("__CAPTURE__", capture),
-                &[gen.finish()],
+                }, __A0)",
+                &[draw],
             )
         }
         Ok(nodes) => {
@@ -205,19 +196,82 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 body.extend(q("::corten::view::__private::TextOrElementWithoutId", &[]));
                 body
             };
+            let draw = render_closure(&nodes, inside, None, body);
             q(
-                &"::corten::view::Html::new({
+                "::corten::view::Html::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
                     &SIZE
-                }, __CAPTURE__|__OUT: &mut ::std::string::String| {
-                    #[allow(unused_imports)]
-                    use ::corten::view::__private::{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _, ProofPatch as _, ProofOther as _, ProofId as _, ProofNotId as _};
-                    __A0
-                })".replace("__CAPTURE__", capture),
-                &[body],
+                }, __A0)",
+                &[draw],
             )
         }
         Err((span, message)) => compile_error(span, &message),
+    }
+}
+
+fn scope_var() -> TokenStream {
+    TokenTree::Ident(Ident::new("__corten_markup_owner", Span::mixed_site())).into()
+}
+
+/// Only markup that passes `scope` takes a snapshot. Nested component children use the same
+/// snapshot as their surrounding markup; a separately written `html!` takes its own.
+fn uses_scope(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Element { attrs, children, .. } => {
+            attrs.iter().any(|attr| matches!(attr, Attr::On(_, _, value) if passes_keyword(value.clone(), "scope"))) ||
+                uses_scope(children)
+        }
+        Node::Component { props, children, .. } => {
+            props.iter().any(|p| p.takes_scope) || children.as_deref().is_some_and(uses_scope)
+        }
+        Node::Block { bodies, .. } => bodies.iter().any(|body| uses_scope(body)),
+        _ => false,
+    })
+}
+
+fn scope_capture(nodes: &[Node]) -> TokenStream {
+    if uses_scope(nodes) {
+        q("let __A0 = ::corten::script::__private::current_scope();", &[scope_var()])
+    } else {
+        TokenStream::new()
+    }
+}
+
+fn render_closure(nodes: &[Node], inside: bool, part: Option<&str>, body: TokenStream) -> TokenStream {
+    let capture = scope_capture(nodes);
+    let params = format!(
+        "__OUT: &mut ::std::string::String{}",
+        part.map_or_else(String::new, |ty| format!(", __PART: {ty}"))
+    );
+    let traits = match part {
+        None => ", ProofPatch as _, ProofOther as _, ProofId as _, ProofNotId as _",
+        Some("::corten::view::Part") => "",
+        Some(_) => ", ViaDocument as _, ViaPatch as _, ViaView as _",
+    };
+    let body = q(
+        &format!("{{
+            #[allow(unused_imports)]
+            use ::corten::view::__private::{{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _{traits}}};
+            __A0
+        }}"),
+        &[body],
+    );
+    if inside && !capture.is_empty() {
+        // A lent view still borrows the app's values, but owns the scope snapshot. Passing the
+        // snapshot into the borrowing closure keeps it from borrowing a temporary local.
+        let args = if part.is_some() { "__OUT, __PART" } else { "__OUT" };
+        q(
+            &format!("{{
+                let __corten_draw = |{params}, __A1: ::core::option::Option<&'static str>| __A0;
+                __A2
+                move |{params}| __corten_draw({args}, __A1)
+            }}"),
+            &[body, scope_var(), capture],
+        )
+    } else if inside {
+        q(&format!("|{params}| __A0"), &[body])
+    } else {
+        q(&format!("{{ __A1 move |{params}| __A0 }}"), &[body, capture])
     }
 }
 
@@ -746,8 +800,8 @@ fn count_uses(nodes: &[Node], names: &[&str], uses: &mut [usize]) {
                 count_uses(children, names, uses);
             }
             Node::Component { props, children, .. } => {
-                for (_, value) in props {
-                    count(value, names, uses);
+                for prop in props {
+                    count(&prop.value, names, uses);
                 }
                 if let Some(children) = children {
                     count_uses(children, names, uses);
@@ -767,6 +821,12 @@ fn count_uses(nodes: &[Node], names: &[&str], uses: &mut [usize]) {
     }
 }
 
+struct Prop {
+    field: TokenStream,
+    value: TokenStream,
+    takes_scope: bool,
+}
+
 enum Node {
     Element {
         name: String,
@@ -775,7 +835,7 @@ enum Node {
     },
     Component {
         path: TokenStream,
-        props: Vec<(TokenStream, TokenStream)>,
+        props: Vec<Prop>,
         children: Option<Vec<Node>>,
     },
     Text(String),
@@ -1657,9 +1717,10 @@ impl Cursor {
                     self.next();
                     let (_, expr) = self.value(true)?;
                     let field = Ident::new(&format!("on_{event}"), event.span());
+                    let takes_scope = passes_keyword(expr.clone(), "scope");
                     let expr =
                         keywords(expr, &q("::corten::script::ev::Event", &[]), &q("::corten::script::el::HTMLElement", &[]));
-                    props.push((stream([TokenTree::Ident(field)]), q("&(__A0)", &[expr])));
+                    props.push(Prop { field: field.into(), value: q("&(__A0)", &[expr]), takes_scope });
                 }
                 Some(TokenTree::Ident(_)) if component => {
                     let Some(TokenTree::Ident(prop)) = self.next() else { unreachable!() };
@@ -1674,7 +1735,7 @@ impl Cursor {
                     } else {
                         q("true", &[])
                     };
-                    props.push((stream([TokenTree::Ident(field)]), value));
+                    props.push(Prop { field: field.into(), value, takes_scope: false });
                 }
                 Some(TokenTree::Ident(_)) => {
                     let name = self.attr_name()?;
@@ -2643,12 +2704,12 @@ impl Gen {
     fn component(
         &self,
         path: &TokenStream,
-        props: &[(TokenStream, TokenStream)],
+        props: &[Prop],
         children: &Option<Vec<Node>>,
         moving: bool,
     ) -> TokenStream {
         let mut fields = TokenStream::new();
-        for (field, value) in props {
+        for Prop { field, value, .. } in props {
             // Only a view's own closure has something to borrow from: the props of the one
             // component a view is (`moving`) are evaluated where the view is written.
             let value = if moving { value.clone() } else { borrowing(value) };
@@ -2656,11 +2717,20 @@ impl Gen {
         }
         if let Some(children) = children {
             let body = stream([self.body_in(children, false, true)]);
-            let capture = if moving { "move " } else { "" };
-            fields.extend(q(
-                &format!("children: ::corten::view::Html::child({capture}|__OUT: &mut ::std::string::String| __A0),"),
-                &[body],
-            ));
+            let draw = if !moving && uses_scope(children) {
+                q(
+                    "{
+                        let __corten_draw = |__OUT: &mut ::std::string::String, __A1: ::core::option::Option<&'static str>| __A0;
+                        let __corten_child_owner = __A1;
+                        move |__OUT: &mut ::std::string::String| __corten_draw(__OUT, __corten_child_owner)
+                    }",
+                    &[body, scope_var()],
+                )
+            } else {
+                let capture = if moving { "move " } else { "" };
+                q(&format!("{capture}|__OUT: &mut ::std::string::String| __A0"), &[body])
+            };
+            fields.extend(q("children: ::corten::view::Html::child(__A0),", &[draw]));
         }
         let literal = stream([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
         let mut out = path.clone();
@@ -3346,7 +3416,7 @@ fn keywords(tokens: TokenStream, event_ty: &TokenStream, target_ty: &TokenStream
                     "event" => q("::corten::script::__private::EventKw::<__A0>::NEW", std::slice::from_ref(event_ty)),
                     "target" => q("::corten::script::__private::TargetKw::<__A0>::NEW", std::slice::from_ref(target_ty)),
                     "signal" => q("::corten::script::__private::SignalKw", &[]),
-                    _ => q("::corten::script::__private::ScopeKw", &[]),
+                    _ => q("::corten::script::__private::ScopeKw::new(__A0)", &[scope_var()]),
                 };
                 // Errors about the keyword point at it.
                 out.extend(replaced.into_iter().map(|mut t| {
