@@ -12086,14 +12086,13 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-10 for the event-stream EOF exception. The focused HTTP/1.1 test
-    drops a waiting SSE body after FIN and keeps an ordinary stream and a length-framed
-    SSE response under the same FIN. Before the fix a clean close of an idle benchmark feed
-    held its reader for 30.009 s on local TCP. With the fix, all eight Corten-only native
-    Recoverable Live and Live Delivery journeys observed zero readers 0.6–1.3 ms after
-    detach; the six 1/2/4-client measurement receipts replayed. This checks stream release,
-    not comparative cost or whole-group qualification.
-
+    Last checked: 2026-12-10, `0c2be19f68` (the event-stream EOF exception): the focused
+    HTTP/1.1 test drops a waiting SSE body after FIN and keeps an ordinary stream and a
+    length-framed SSE response under the same FIN. Before the fix a clean close of an idle
+    benchmark feed held its reader for 30.009 s on local TCP. With the fix, all eight Corten-only
+    native Recoverable Live and Live Delivery journeys observed zero readers 0.6–1.3 ms after
+    detach, and the six 1/2/4-client measurement receipts replayed. This checks stream release,
+    not comparative cost or whole-group qualification;
     2026-12-09, `468ae42586351e24a2502bf42b3f7510053813e6`: the
     [hosted release check](https://github.com/corten-run/corten/actions/runs/48308596493/job/148319427749)
     ran the CONNECT admission tests and both canonical HTTP/1.1 comparisons. Each feature set
