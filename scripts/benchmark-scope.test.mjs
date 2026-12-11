@@ -2770,6 +2770,8 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   assert.equal(upload(read).with.name, `request-cost-evidence-${attempt}-` + "${{ matrix.part }}");
   assert.deepEqual(download(verdict).map(step => step.with.name),
     [build, `request-cost-evidence-${attempt}-kept`, `request-cost-evidence-${attempt}-turnover`]);
+  const verdictDownloads = ["download-build", "download-kept", "download-turnover"];
+  assert.deepEqual(download(verdict).map(step => step.id), verdictDownloads);
   assert.ok([...download(read), ...download(verdict)].every(step =>
     step.uses === "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
     && !("run-id" in step.with) && !("merge-multiple" in step.with)));
@@ -2793,6 +2795,7 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   assert.deepEqual(complete.env, {
     PREREQUISITES_RESULT: "${{ steps.prerequisites.outcome }}",
     PLAN_RUN: "${{ needs.prepare.outputs.run }}", COMPARE_RESULT: "${{ steps.compare.outcome }}",
+    DOWNLOAD_FAILED: "${{ " + verdictDownloads.map(id => `steps.${id}.outcome == 'failure'`).join(" || ") + " }}",
   });
   const cancelled = verdict.steps.at(-1);
   assert.equal(cancelled.if, "${{ cancelled() }}");
@@ -2818,9 +2821,11 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
       assert.equal(run.status, status, `${prep}:${plan}:${result}`);
       assert.equal(readFileSync(summary, "utf8").startsWith("Not counted"), status === 0 && plan === "false");
     }
-    for (const [prep, plan, compare, status] of [
+    for (const [prep, plan, compare, status, downloadFailed = false] of [
       ["success", "false", "skipped", 0], ["success", "true", "success", 0],
-      ["success", "true", "skipped", 1], ["success", "true", "cancelled", 1],
+      ["success", "true", "skipped", 1], // Checkout or setup failed; downloads were skipped.
+      ["success", "true", "skipped", 1, true], // A download failed.
+      ["success", "true", "cancelled", 1],
       ["success", "true", "failure", 1], ["failure", "false", "skipped", 1],
       ["skipped", "false", "skipped", 1], ["skipped", "true", "skipped", 1],
       ["cancelled", "true", "skipped", 1], ["", "true", "success", 1],
@@ -2828,11 +2833,10 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
       const run = spawnSync("bash", ["-eu", "-c", complete.run], {
         encoding: "utf8", timeout: 5_000,
         env: { ...process.env, PREREQUISITES_RESULT: prep, PLAN_RUN: plan, COMPARE_RESULT: compare,
-          GITHUB_RUN_ID: "12345" },
+          DOWNLOAD_FAILED: String(downloadFailed), GITHUB_RUN_ID: "12345" },
       });
-      assert.equal(run.status, status, `${prep}:${plan}:${compare}`);
-      assert.equal(run.stdout.includes("gh run rerun 12345 (not --failed or --job)"),
-        prep === "success" && plan === "true" && compare === "skipped");
+      assert.equal(run.status, status, `${prep}:${plan}:${compare}:${downloadFailed}`);
+      assert.equal(run.stdout.includes("gh run rerun 12345 (not --failed or --job)"), downloadFailed);
     }
     assert.equal(spawnSync("bash", ["-eu", "-c", cancelled.run], { encoding: "utf8", timeout: 5_000 }).status, 1);
   }
