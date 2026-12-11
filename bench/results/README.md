@@ -24,6 +24,13 @@ The publication keeps structured tables, not source traces or free-form error ou
 The native tools calculate those table values at import; to apply a new calculation,
 republish from the downloaded run. Other groups keep just the counts, status and measurements
 used by the publication script.
+
+Mixed Production reports functional findings alongside timing. A recorded steady window can
+have a rate without passing the timing checks, so the table shows recorded and accepted
+counts separately. For the 2026-12-11 Mixed run, the launcher stopped and the run metadata
+was recorded manually; the native summary identifies the measured commit and supplies the
+functional and timing outcomes.
+
 Regenerate any checked-in report without the download:
 
     node bench/results/publish.mjs <group>
@@ -39,7 +46,7 @@ raw archives, credentials, host identifiers, or captured pages.
 | localized-marketplace | Localized HTML and neutral JSON under production load | `8c28806a331a` | 2026-12-11 | [Report](localized-marketplace/report.md) |
 | hardening | Bounded HTTP resilience, directly and through a deployed edge | `8c28806a331a` | 2026-12-11 | [Report](hardening/report.md) |
 | json-api | JSON API throughput, request latency, and server cost | Pending | — | [Pending](json-api/report.md) |
-| mixed-production | Mixed production journeys and steady operation rates | Pending | — | [Pending](mixed-production/report.md) |
+| mixed-production | Mixed production journeys and steady operation rates | `bff389aac85b` | 2026-12-11 | [Report](mixed-production/report.md) |
 | fullstack-browser | Native Marketplace journeys across browser profiles | `8c28806a331a` | 2026-12-11 | [Report](fullstack-browser/report.md) |
 | client-heavy | Mounting and updating interactive browser screens | `628589f58692` | 2026-12-11 | [Report](client-heavy/report.md) |
 | live-delivery | Delivery and slow-reader behavior with bounded browser fan-out | `7a048b8688db` | 2026-12-11 | [Report](live-delivery/report.md) |

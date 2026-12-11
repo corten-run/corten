@@ -27,13 +27,14 @@ const id = (value) => typeof value === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.
 const requireThat = (ok, label) => { if (!ok) throw new Error(label); };
 const maybe = (dir, name) => existsSync(join(dir, name)) ? read(dir, name) : null;
 const count = (list, predicate) => list.filter(predicate).length;
-const number = (n, divisor = 1) => Number.isFinite(n) ? (n / divisor).toFixed(1) : "—";
-const range = (values) => {
+const number = (n, divisor = 1, digits = 1) => Number.isFinite(n) ? (n / divisor).toFixed(digits) : "—";
+const range = (values, digits = 1) => {
+  const format = (value) => number(value, 1, digits);
   if (!values.length || !values.every(Number.isFinite)) return "—";
-  if (values.length === 1) return number(values[0]);
+  if (values.length === 1) return format(values[0]);
   const sorted = [...values].sort((a, b) => a - b), middle = Math.floor(sorted.length / 2);
   const median = sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
-  return number(median) + " [" + number(sorted[0]) + "–" + number(sorted.at(-1)) + "]";
+  return format(median) + " [" + format(sorted[0]) + "–" + format(sorted.at(-1)) + "]";
 };
 const table = (columns, rows) => [
   "| " + columns.join(" | ") + " |",
@@ -169,17 +170,65 @@ function hardening(s) {
     ({ app, cells, observed, productionQualification, missingProductionFeatures })) };
 }
 
+const mixedFindings = {
+  cancel: ["mixed contract: upstream work leaked or unaccounted", "Cancellation: upstream work leaked or was unaccounted for"],
+  deadline: ["expected deadline, got completed", "Expected a deadline response, got completion"],
+};
+
 function mixed(s) {
+  requireThat(s.schema === "mixed-native-run/v1" && s.group === "mixed-production", "expected a Mixed Production summary");
   requireThat(Number.isSafeInteger(s.options?.passes) && s.options.passes > 0, "missing Mixed planned pass count");
   return { functionalPassed: s.functionalPassed, planned: s.options.passes, comparisonEligible: s.timing?.comparisonEligible === true,
+    unpinned: Object.values(s.timing?.cpus ?? {}).some(({ cpuset }) => cpuset === null),
     rows: Object.entries(s.apps).filter(([, entry]) => entry.selected).map(([app, entry]) => ({
-      app, passed: count(entry.cells, (c) => c.passed), total: entry.cells.length,
+      app, passed: count(entry.cells, (c) => c.passed === true), total: entry.cells.length,
+      findings: Object.fromEntries(Object.entries(mixedFindings).map(([kind, [label]]) => [kind, (s.functionalFindings?.[app] ?? [])
+        .filter(({ index, variant, reason }) => Number.isSafeInteger(index) && index >= 0 && variant === kind && reason === label)
+        .map(({ index }) => index)])),
       timing: ["fixture", "api"].map((source) => {
-        const passes = s.timing?.cells[app]?.[source]?.passes ?? [];
-        return { rates: passes.filter((p) => p.outcome === "measured")
-          .map((p) => p.metrics.achievedPrimaryOperationsPerSecond) };
+        const cell = s.timing?.cells[app]?.[source];
+        const recorded = (cell?.passes ?? []).filter((p) =>
+          (p.outcome === "measured" || p.outcome === "calibration-or-window-rejected")
+          && Number.isFinite(p.metrics?.achievedPrimaryOperationsPerSecond));
+        return { rates: recorded.map((p) => p.metrics.achievedPrimaryOperationsPerSecond),
+          accepted: count(recorded, (p) => p.outcome === "measured"), calibrationFailed: cell?.calibration?.outcome === "failed" };
       }),
     })) };
+}
+
+function showMixed(s, _group, { commit }) {
+  const natural = (n) => Number.isSafeInteger(n) && n >= 0;
+  requireThat(natural(s.planned) && s.planned > 0, "invalid Mixed pass count");
+  const fullyRecorded = count(s.rows, ({ timing }) => timing.every(({ rates }) => rates.length === s.planned));
+  const showTiming = ({ rates, accepted, calibrationFailed }) => {
+    requireThat(Array.isArray(rates) && rates.length <= s.planned && rates.every((rate) => Number.isFinite(rate) && rate >= 0)
+      && natural(accepted) && accepted <= rates.length && typeof calibrationFailed === "boolean", "invalid Mixed timing");
+    return range(rates, 3) + " (" + rates.length + "/" + s.planned + " recorded; " + accepted + " accepted)"
+      + (calibrationFailed ? "; calibration failed" : "");
+  };
+  return (s.functionalPassed ? "The run passed the functional gate." : "The run did not pass the functional gate.")
+    + " " + fullyRecorded + "/" + s.rows.length + " adapters recorded every steady window for both sources."
+    + (s.comparisonEligible ? "" : " The run was not eligible for a throughput comparison.")
+    + (s.unpinned ? " CPU quotas were used without explicit CPU pinning." : "")
+    + "\n\nRates are attempted primary operations per second over elapsed time including drain, shown as median [min–max]"
+    + " across all recorded steady windows, including rejected windows. Only windows marked measured by the runner count as accepted."
+    + " Rates are diagnostic, not successful throughput or capacity. A dash means no rate was recorded.\n\n"
+    + table(["Adapter", "Functional checks", "Functional findings", "Fixture ops/s", "HTTP-upstream ops/s"],
+      s.rows.map(({ app, passed, total, findings, timing }) => {
+        const indices = Object.keys(mixedFindings).flatMap((kind) => findings[kind]);
+        requireThat(adapterIds.has(app) && natural(passed) && natural(total) && passed <= total && timing.length === 2
+          && Object.keys(mixedFindings).every((kind) => Array.isArray(findings[kind])) && indices.every(natural)
+          && new Set(indices).size === indices.length && indices.length <= total - passed, "invalid Mixed adapter result");
+        const shown = Object.entries(mixedFindings).filter(([kind]) => findings[kind].length)
+          .map(([kind, [, label]]) => label + " (cells " + findings[kind].join(", ") + ")");
+        const other = total - passed - indices.length;
+        if (other > 0) shown.push(other + " other failed or incomplete checks");
+        return [app, (passed === total && total ? "Pass: " : "Fail/incomplete: ") + passed + "/" + total,
+          shown.join("; ") || "—", ...timing.map(showTiming)];
+      }))
+    + (commit === "bff389aac85b7802a32d9fd033828418a448715d"
+      ? "\n\nCorten's cancellation finding: [#3085 Corten keeps a cancelled request's upstream call running after the client's FIN, where ASP.NET and Express cancel it](https://github.com/corten-run/corten/issues/3085)."
+      : "");
 }
 
 const summarize = {
@@ -193,12 +242,7 @@ const render = {
     + " These are bounded functional observations, not throughput or a stress ranking.\n\n"
     + table(["Adapter", "Observed cells", "Production result", "Missing production features"],
       s.rows.map((r) => [r.app, r.observed + "/" + r.cells, r.productionQualification, r.missingProductionFeatures.join(", ") || "—"])),
-  "mixed-production": (s) => (s.functionalPassed ? "The run passed the functional gate." : "The run did not pass the functional gate.")
-    + (s.comparisonEligible ? "" : " It did not establish a steady-window comparison.")
-    + " Rates are primary operations per second (median [min–max], with measured/planned pass counts).\n\n"
-    + table(["Adapter", "Functional checks", "Fixture ops/s", "HTTP-upstream ops/s"],
-      s.rows.map((r) => [r.app, (r.passed === r.total && r.total ? "Pass: " : "Fail/incomplete: ") + r.passed + "/" + r.total,
-        ...r.timing.map(({ rates }) => range(rates) + " (" + rates.length + "/" + s.planned + ")")])),
+  "mixed-production": showMixed,
 };
 
 // Native reporters calculate the numbers. Keep only their public table fields,
@@ -373,7 +417,7 @@ async function publish(group, input, reporterRoot) {
   requireThat(!fromRemote || path.startsWith(results + sep), "summary must be inside the downloaded results");
   const source = await reportSource(group, path, meta, fromRemote, reporterRoot);
   const data = JSON.stringify({ schema: "benchmark-publication/v1", run: meta, data: source }, null, 2) + "\n";
-  const body = native[group] ? showNative(source, group) : render[group](source, group);
+  const body = native[group] ? showNative(source, group) : render[group](source, group, meta);
   const report = finish(header(meta) + body);
   requireThat(Buffer.byteLength(data) <= 256 * 1024 && Buffer.byteLength(report) <= 256 * 1024, "compact publication exceeds the per-file benchmark size limit");
   const index = nextIndex(meta);

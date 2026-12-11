@@ -210,6 +210,12 @@ JSON case was the exception: Corten recorded 572 total requests/s with 19.28% fa
 versus Topcoat at 5,132 total requests/s and a reported 0.00% failed. The runner's pass
 does not mean every timed request passed.
 
+In [Mixed Production](bench/results/mixed-production/report.md), Corten passed 50 of 53
+functional checks; its three cancellation failures left upstream work unaccounted for.
+ASP.NET and Express passed all 53. Corten recorded a median of 7.865 attempted operations/s
+with fixture data and 1.331 with an HTTP upstream, but none of its steady windows was
+accepted. All nine adapters recorded timing; the run did not qualify for a throughput ranking.
+
 In [Client Heavy](bench/results/client-heavy/report.md), Corten had the lowest median time
 to create 1,000 rows (59.2 ms), but React mounted sooner (39.7 ms versus 50.6 ms). These
 are three diagnostic samples per adapter, not a ranking. In the four-client

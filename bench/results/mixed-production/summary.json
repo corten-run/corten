@@ -1,0 +1,300 @@
+{
+  "schema": "benchmark-publication/v1",
+  "run": {
+    "group": "mixed-production",
+    "commit": "bff389aac85b7802a32d9fd033828418a448715d",
+    "size": "c-8",
+    "region": "sfo2",
+    "startedAt": "2026-12-11T05:36:09Z",
+    "exitCode": 0
+  },
+  "data": {
+    "functionalPassed": false,
+    "planned": 3,
+    "comparisonEligible": false,
+    "unpinned": true,
+    "rows": [
+      {
+        "app": "corten",
+        "passed": 50,
+        "total": 53,
+        "findings": {
+          "cancel": [
+            1,
+            4,
+            40
+          ],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "rates": [
+              7.960009946343921,
+              7.865331865379333,
+              7.815934431113323
+            ],
+            "accepted": 0,
+            "calibrationFailed": false
+          },
+          {
+            "rates": [
+              1.3302120484423279,
+              1.3322204850402302,
+              1.3314106970606832
+            ],
+            "accepted": 0,
+            "calibrationFailed": false
+          }
+        ]
+      },
+      {
+        "app": "aspnet",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "rates": [
+              7.977675841833553,
+              7.846587387894242,
+              7.846768839056856
+            ],
+            "accepted": 0,
+            "calibrationFailed": false
+          },
+          {
+            "rates": [
+              1.3575783655757185,
+              1.3575210720797874,
+              1.3562737794902517
+            ],
+            "accepted": 3,
+            "calibrationFailed": false
+          }
+        ]
+      },
+      {
+        "app": "spring",
+        "passed": 47,
+        "total": 53,
+        "findings": {
+          "cancel": [
+            1,
+            4,
+            40
+          ],
+          "deadline": [
+            10,
+            15,
+            35
+          ]
+        },
+        "timing": [
+          {
+            "rates": [
+              7.755715713389889,
+              7.487013247612878,
+              7.478581810060827
+            ],
+            "accepted": 3,
+            "calibrationFailed": false
+          },
+          {
+            "rates": [
+              0.36907315229939436,
+              0.3688615401207645,
+              0.3688248532884757
+            ],
+            "accepted": 0,
+            "calibrationFailed": false
+          }
+        ]
+      },
+      {
+        "app": "django",
+        "passed": 50,
+        "total": 53,
+        "findings": {
+          "cancel": [
+            1,
+            4,
+            40
+          ],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "rates": [
+              7.471892534760285,
+              7.206794609657367,
+              7.311285486014005
+            ],
+            "accepted": 3,
+            "calibrationFailed": false
+          },
+          {
+            "rates": [
+              0.9581398680267248,
+              0.9587864865441249,
+              0.9583023888385528
+            ],
+            "accepted": 0,
+            "calibrationFailed": false
+          }
+        ]
+      },
+      {
+        "app": "express",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "rates": [
+              7.9783048133112935,
+              7.975368070901435,
+              7.950177684892309
+            ],
+            "accepted": 0,
+            "calibrationFailed": false
+          },
+          {
+            "rates": [
+              1.3556399099232406,
+              1.3569221463249934,
+              1.3564475125935982
+            ],
+            "accepted": 3,
+            "calibrationFailed": false
+          }
+        ]
+      },
+      {
+        "app": "fastapi",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "rates": [
+              7.6591186955819275,
+              7.53997937757801,
+              7.537686570948265
+            ],
+            "accepted": 3,
+            "calibrationFailed": false
+          },
+          {
+            "rates": [
+              1.3452157994742173,
+              1.3512556020312612,
+              1.3463261122255095
+            ],
+            "accepted": 3,
+            "calibrationFailed": false
+          }
+        ]
+      },
+      {
+        "app": "topcoat",
+        "passed": 50,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": [
+            10,
+            15,
+            35
+          ]
+        },
+        "timing": [
+          {
+            "rates": [
+              8.017560468840525,
+              7.90825302305676,
+              7.894401025973555
+            ],
+            "accepted": 0,
+            "calibrationFailed": false
+          },
+          {
+            "rates": [
+              0.37276203439860234,
+              0.37272381121391224,
+              0.37264663190050895
+            ],
+            "accepted": 0,
+            "calibrationFailed": true
+          }
+        ]
+      },
+      {
+        "app": "gin",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "rates": [
+              8.135369474897717,
+              7.914501866007142,
+              7.973118864789635
+            ],
+            "accepted": 0,
+            "calibrationFailed": false
+          },
+          {
+            "rates": [
+              1.3606345925375793,
+              1.3591700928458297,
+              1.3601594961805858
+            ],
+            "accepted": 3,
+            "calibrationFailed": false
+          }
+        ]
+      },
+      {
+        "app": "drogon",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "rates": [
+              8.050238016642954,
+              7.936620467228988,
+              7.914962141664041
+            ],
+            "accepted": 0,
+            "calibrationFailed": false
+          },
+          {
+            "rates": [
+              1.357048713287113,
+              1.3558256738809789,
+              1.3590776529376647
+            ],
+            "accepted": 3,
+            "calibrationFailed": false
+          }
+        ]
+      }
+    ]
+  }
+}
