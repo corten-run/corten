@@ -8,6 +8,7 @@ use serde::Serialize;
 use source::Source;
 use std::sync::{Arc, OnceLock};
 
+// Workers share these process-wide source pools, including in the single-CPU benchmark.
 static CATALOG: OnceLock<Source<catalog::Record>> = OnceLock::new();
 static MARKET: OnceLock<Source<marketplace::Record>> = OnceLock::new();
 

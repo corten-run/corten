@@ -112,3 +112,7 @@ async fn read(sender: &mut http1::SendRequest<Body>, request: Request<Body>) -> 
         Ok((status, Bytes::new()))
     }
 }
+
+#[cfg(test)]
+#[path = "native_pool_tests.rs"]
+mod pool_tests;

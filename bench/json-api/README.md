@@ -493,6 +493,7 @@ A send that loses a race with a peer close is not retried. This does not prove t
 form reads keep their existing pooled clients. Gin still opens a fresh connection for each native
 JSON read to avoid replay by its Go transport. Its HTTP-source cost therefore includes
 connection setup that these Rust adapters now amortize; fixture-source measurements do not.
+Remove this caveat once [#3140 Pool Gin's native JSON record client without replaying a fetch, as the other adapters now do](https://github.com/corten-run/corten/issues/3140) lands.
 
 Express's native Catalog and Marketplace record routes discard an upstream 404's
 body without buffering it. Only a complete response denotes a missing record;

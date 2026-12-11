@@ -12,15 +12,9 @@ use url::Position;
 
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long a connection to an upstream may sit idle in the pool before a request opens a new one
-/// instead (this client and the item API's, `items.rs`). The catalog and marketplace fixtures
-/// (`bench/catalog/upstream.mjs`, `bench/marketplace/upstream.mjs`) and the item API
-/// (`bench/fullstack/item-api/server.mjs`), all Node HTTP servers, answer with
-/// `Keep-Alive: timeout=5` and close a connection idle for their 5 s keep-alive timeout plus
-/// Node's 1 s buffer. A request written to a
-/// pooled connection as the fixture closes it fails in the send (reqwest keeps an idle connection
-/// for 90 s unless told otherwise), so the pool drops a connection a second before the shortest
-/// time the fixtures advertise.
+/// Stay below the Node fixtures' five-second advertised keep-alive. The reqwest page and item
+/// clients expire idle sockets on a timer; the native JSON pool skips them at checkout and
+/// prunes expired entries when returning a healthy connection. Neither reuses one idle four seconds.
 pub const UPSTREAM_IDLE: Duration = Duration::from_secs(4);
 
 pub fn page_client() -> reqwest::Client {
@@ -78,6 +72,40 @@ mod tests {
         io::{AsyncBufReadExt, BufReader},
         net::TcpListener,
     };
+
+    #[tokio::test]
+    async fn a_reused_connection_lost_after_the_get_is_not_replayed() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let peer = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut reader = BufReader::new(socket);
+            for id in ["warm", "lost"] {
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut head).unwrap(), 0);
+                }
+                assert!(head.starts_with(&format!("GET /marketplace/records/{id} HTTP/1.1\r\n")));
+                if id == "warm" {
+                    reader.get_mut().write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").unwrap();
+                }
+            }
+            // Drop the socket after consuming the second GET but before sending its headers.
+            listener
+        });
+        let pool = Pool::default();
+        let url = |id| format!("{base}/marketplace/records/{id}").parse().unwrap();
+        assert!(native_json::<serde_json::Value>(&pool, &url("warm"), "marketplace").await.unwrap().is_none());
+        assert!(native_json::<serde_json::Value>(&pool, &url("lost"), "marketplace").await.is_err());
+        let listener = peer.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
 
     async fn check_timeout_closes_socket(prefix: &[u8]) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
