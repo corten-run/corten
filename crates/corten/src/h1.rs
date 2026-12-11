@@ -506,6 +506,26 @@ impl Drop for Out {
     }
 }
 
+/// The native app receives the parser's coding-offer veto outside the request's headers and extensions.
+pub(crate) struct NativeRequest(pub(crate) http::Request<Body>, pub(crate) bool);
+
+pub(crate) trait FromHead {
+    fn from_head(request: http::Request<Body>, coding_offer: bool) -> Self;
+}
+
+impl FromHead for NativeRequest {
+    fn from_head(request: http::Request<Body>, coding_offer: bool) -> Self {
+        Self(request, coding_offer)
+    }
+}
+
+#[cfg(test)]
+impl FromHead for http::Request<Body> {
+    fn from_head(request: Self, _: bool) -> Self {
+        request
+    }
+}
+
 /// One connection's buffers and IO.
 struct Conn<I> {
     io: I,
@@ -741,7 +761,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// Dispatches a complete head in place. Only the handler's future and the facts needed to
     /// write its answer leave here, not another copy of the request's parts.
     #[inline(never)]
-    fn parse<S: tower_service::Service<http::Request<Body>>>(
+    fn parse<R: FromHead, S: tower_service::Service<R>>(
         &mut self,
         service: &mut S,
     ) -> Result<Option<(Asked, S::Future)>, Refusal> {
@@ -814,14 +834,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let mut body = None;
         let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)?;
         head.offer(&mut self.switch, self.tunnels);
-        let Head { parts, keep_alive, .. } = head;
+        let Head { parts, keep_alive, coding_offer, .. } = head;
         self.http11 = http11;
         let asked = Asked { head: parts.method == Method::HEAD, http11, keep_alive };
-        let answering = if let Some(said) = body {
-            service.call(self.request(parts, said, bytes.len()))
+        let request = if let Some(said) = body {
+            self.request(parts, said, bytes.len())
         } else {
-            service.call(http::Request::from_parts(parts, Body::empty()))
+            http::Request::from_parts(parts, Body::empty())
         };
+        let answering = service.call(R::from_head(request, coding_offer));
         Ok(Some((asked, answering)))
     }
 
@@ -2249,7 +2270,7 @@ fn drain_turn<I: AsyncRead + Unpin>(io: &mut I, cx: &mut Context<'_>, left: &mut
 /// only until its handler is called, or an answer only until its head is written, is in a block
 /// that ends before the next wait. The closing drain is the future's last wait, at its top level,
 /// so its timer has room no other wait uses ([`Drain`]).
-pub(crate) fn serve<'a, I, S>(
+pub(crate) fn serve<'a, I, S, R>(
     io: I,
     mut service: S,
     http: crate::app::OwnHttp1,
@@ -2259,7 +2280,8 @@ pub(crate) fn serve<'a, I, S>(
 ) -> impl Future<Output = Option<(I, Bytes, Offered)>> + 'a
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + 'a,
+    R: FromHead,
+    S: tower_service::Service<R, Response = http::Response<Answered>, Error = Infallible> + 'a,
 {
     let mut conn = Conn::new(io, http.head, send_timeout, http.clock);
     conn.tunnels = tunnels;

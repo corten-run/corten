@@ -163,6 +163,8 @@ pub(crate) struct Head {
     pub parts: http::request::Parts,
     /// The connection may go on to another request after this one.
     pub keep_alive: bool,
+    /// Any encoding line other than `identity` keeps a planned read on the ordinary stages.
+    pub coding_offer: bool,
     /// A possible protocol switch, and whether the client still expects 100 Continue.
     offer: Option<bool>,
 }
@@ -354,6 +356,7 @@ pub(crate) fn build(
     }
     let mut keep_alive = http11;
     let mut closes = false;
+    let mut coding_offer = false;
     let mut may_switch = method == Method::CONNECT;
     // The body's framing, as hyper's `Server::parse` finds it, in its order and with its names:
     // the length the lines so far give, whether any line was a `Transfer-Encoding`, and whether
@@ -407,6 +410,7 @@ pub(crate) fn build(
             }
             header::UPGRADE => may_switch = true,
             header::EXPECT => expects = value.as_bytes().eq_ignore_ascii_case(b"100-continue"),
+            header::ACCEPT_ENCODING => coding_offer |= !identity_encoding(&value),
             _ => {}
         }
         headers.append(name, value);
@@ -433,7 +437,11 @@ pub(crate) fn build(
         Version::HTTP_10
     };
     parts.headers = headers;
-    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None) })
+    Ok(Head { parts, keep_alive, coding_offer, offer: may_switch.then_some(expects && framing != Framing::None) })
+}
+
+pub(crate) fn identity_encoding(value: &HeaderValue) -> bool {
+    value.as_bytes().eq_ignore_ascii_case(b"identity")
 }
 
 #[cold]

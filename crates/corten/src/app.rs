@@ -2860,8 +2860,12 @@ pub(crate) struct Connection {
 
 /// Selects the service once, after the step. Only the connection with metadata adds an extension.
 pub(crate) trait ConnectionData: Clone + Send + Sync + 'static {
-    type Service: tower_service::Service<Request, Response = http::Response<crate::watch::Answered>, Error = Infallible, Future = OwnAnswer>
-        + Clone
+    type Service: tower_service::Service<
+            crate::h1::NativeRequest,
+            Response = http::Response<crate::watch::Answered>,
+            Error = Infallible,
+            Future = OwnAnswer,
+        > + Clone
         + Send
         + 'static;
 
@@ -2917,22 +2921,22 @@ pub(crate) struct Informed<T> {
 /// is written.
 pub(crate) type OwnAnswer = crate::watch::Answer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>;
 
-impl<T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Informed<T> {
+impl<T: Clone + Send + Sync + 'static> tower_service::Service<crate::h1::NativeRequest> for Informed<T> {
     type Response = http::Response<crate::watch::Answered>;
     type Error = Infallible;
     type Future = OwnAnswer;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
-        tower_service::Service::<Request>::poll_ready(&mut self.connection, cx)
+        tower_service::Service::<crate::h1::NativeRequest>::poll_ready(&mut self.connection, cx)
     }
 
-    fn call(&mut self, mut req: Request) -> Self::Future {
-        req.extensions_mut().insert(self.info.clone());
+    fn call(&mut self, mut req: crate::h1::NativeRequest) -> Self::Future {
+        req.0.extensions_mut().insert(self.info.clone());
         self.connection.call(req)
     }
 }
 
-impl tower_service::Service<Request> for Connection {
+impl tower_service::Service<crate::h1::NativeRequest> for Connection {
     type Response = http::Response<crate::watch::Answered>;
     type Error = std::convert::Infallible;
     type Future = OwnAnswer;
@@ -2941,7 +2945,7 @@ impl tower_service::Service<Request> for Connection {
         tower_service::Service::<Request>::poll_ready(&mut self.router, cx)
     }
 
-    fn call(&mut self, mut req: Request) -> Self::Future {
+    fn call(&mut self, crate::h1::NativeRequest(mut req, coding_offer): crate::h1::NativeRequest) -> Self::Future {
         // Only the wire reader knows when HTTP/1.1 arrived without a `Host` line.
         crate::security::mark_unnamed(&mut req);
         let watch = self.watch.as_ref().map(|watch| (watch.clone(), watch.busy()));
@@ -2950,7 +2954,7 @@ impl tower_service::Service<Request> for Connection {
         if let Some(bound) = &self.bound {
             bound.arrived();
         }
-        let call = tower_service::Service::<Request>::call(&mut self.router, req);
+        let call = self.router.native_answer(req, coding_offer);
         let inner = crate::client::WithPeer::new(self.peer, self.bound.clone(), call);
         crate::watch::Answer { inner, watch, connect }
     }
@@ -3311,7 +3315,7 @@ impl JsonRead {
         // HeaderName is already lowercase. Match names by length and bytes and only
         // inspect a value where it matters. Iteration checks repeated lines as well.
         headers.iter().all(|(name, value)| match name.as_str().as_bytes() {
-            b"accept-encoding" => value.as_bytes().eq_ignore_ascii_case(b"identity"),
+            b"accept-encoding" => crate::h1::head::identity_encoding(value),
             b"accept" => value.as_bytes() == b"*/*" || value.as_bytes().eq_ignore_ascii_case(b"application/json"),
             b"connection" => value.as_bytes().eq_ignore_ascii_case(b"keep-alive"),
             b"host"
