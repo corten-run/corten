@@ -1278,16 +1278,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 // The piece handed over with the request (no `cx`) is of one chunk, as the one
                 // hyper reads ahead that it stands for; a piece the app asks for gathers.
                 let mut gathered = 0;
-                let step = if cx.is_some() {
-                    reading.decoder.gather(&mut self.inbox, &mut gathered)
-                } else {
-                    reading.decoder.step(&mut self.inbox)
-                };
-                match step {
+                match reading.decoder.gather(&mut self.inbox, cx.is_some().then_some(&mut gathered)) {
                     Step::Piece(piece) => {
                         // A piece of gathered chunks is a poll's worth of them: it fills the count.
-                        self.given += if gathered == 0 { 1 } else { PIECES };
-                        reading.gathered = reading.gathered.saturating_add(gathered);
+                        if gathered == 0 {
+                            self.given += 1;
+                        } else {
+                            self.given += PIECES;
+                            reading.gathered = reading.gathered.saturating_add(gathered);
+                        }
                         let whole = reading.decoder.given();
                         reading.cut = reading.decoder.partway() && self.inbox.filled;
                         let filled = self.given >= PIECES && !reading.decoder.ends_next(self.inbox.data());

@@ -362,24 +362,21 @@ impl Decoder {
     }
 
     /// The next of the body in what `inbox` holds: at most one piece, of one chunk at the most.
+    #[inline]
     pub(crate) fn step(&mut self, inbox: &mut Inbox) -> Step {
-        self.next(inbox, None)
+        self.gather(inbox, None)
     }
 
-    /// As [`Decoder::step`], but a piece that ends where its chunk does takes in the chunks
-    /// behind it that `inbox` already holds whole, within [`GATHER`] bytes ([`gathered`]), and
-    /// `gathered` is raised by how many it took in. A body that has had a byte of a chunk
-    /// extension, or a zero before a size, gathers nothing from then on, as such chunks are
-    /// never gathered and looking for them would cost each chunk of it. Their bytes are moved down over the framing
-    /// between them in the read's own buffer, so the piece still shares that buffer and nothing is
-    /// allocated. Behind the last chunk gathered the decoder is where it is behind any chunk, so
-    /// whatever follows is found right or wrong by the next step, as it would have been.
-    pub(crate) fn gather(&mut self, inbox: &mut Inbox, gathered: &mut u32) -> Step {
-        self.next(inbox, Some(gathered))
-    }
-
-    #[inline(always)]
-    fn next(&mut self, inbox: &mut Inbox, gathered: Option<&mut u32>) -> Step {
+    /// As [`Decoder::step`], but given a count (`gathered`), a piece that ends where its chunk
+    /// does takes in the chunks behind it that `inbox` already holds whole, within [`GATHER`]
+    /// bytes ([`gathered`]), and the count is raised by how many it took in. A body that has had a
+    /// byte of a chunk extension, or a zero before a size, gathers nothing from then on, as such
+    /// chunks are never gathered and looking for them would cost each chunk of it. Their bytes
+    /// are moved down over the framing between them in the read's own buffer, so the piece still
+    /// shares that buffer and nothing is allocated. Behind the last chunk gathered the decoder is
+    /// where it is behind any chunk, so whatever follows is found right or wrong by the next step,
+    /// as it would have been.
+    pub(crate) fn gather(&mut self, inbox: &mut Inbox, gathered: Option<&mut u32>) -> Step {
         match self {
             Decoder::Length(0) => Step::End(None),
             Decoder::Length(left) => {
@@ -1353,7 +1350,7 @@ mod tests {
             let mut inbox = Inbox::holding(&[std::mem::take(&mut left).as_slice(), &sent[from..to]].concat());
             from = to;
             loop {
-                let step = if gathering { decoder.gather(&mut inbox, &mut gathered) } else { decoder.step(&mut inbox) };
+                let step = decoder.gather(&mut inbox, gathering.then_some(&mut gathered));
                 let ended = match step {
                     Step::Piece(piece) => {
                         sizes.push(piece.len());
