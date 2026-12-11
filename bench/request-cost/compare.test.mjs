@@ -337,7 +337,8 @@ test("an ordinary pair selects the cookie answer on each side of the encoding co
   assert.equal(hasHistoricalCookiePath(prior), true);
   assert.equal(hasHistoricalCookiePath(topic), false);
   assert.equal(hasHistoricalCookiePath(merge), false);
-  assert.throws(() => hasHistoricalCookiePath("0".repeat(40)), /cannot establish cookie-path source history/);
+  assert.throws(() => hasHistoricalCookiePath("0".repeat(40)), /needs a commit object/);
+  assert.throws(() => hasHistoricalCookiePath(git("rev-parse", prior + "^{tree}")), /needs a commit object/);
   const save = (dir, bytes) => {
     const file = join(dir, "answers", "cookie-path.http");
     writeFileSync(file, bytes);

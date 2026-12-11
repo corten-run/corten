@@ -95,6 +95,8 @@ export function hasHistoricalCookiePath(commit) {
   const repo = ["--no-replace-objects", "-C", fileURLToPath(new URL(".", import.meta.url))];
   assert.equal(execFileSync("git", [...repo, "rev-parse", "--is-shallow-repository"], { encoding: "utf8" }).trim(),
     "false", "cookie-path answer selection requires complete source history");
+  const peeled = spawnSync("git", [...repo, "rev-parse", "--verify", "--quiet", `${commit}^{commit}`], { encoding: "utf8" });
+  assert.ok(peeled.status === 0 && peeled.stdout.trim() === commit, "cookie-path answer selection needs a commit object, not a tag or tree");
   const result = spawnSync("git", [...repo, "merge-base", "--is-ancestor", COOKIE_PATH_ENCODING, commit]);
   assert.ok(result.status === 0 || result.status === 1, "cannot establish cookie-path source history");
   return result.status === 1;
