@@ -4758,10 +4758,9 @@ async fn an_idle_feed_releases_its_subscriber_on_fin() {
         tokio::time::timeout(SOON, client.read(&mut [0; 1])).await
     }
     .await;
-    let remaining = feed.subscribers();
-    served.stop().await;
     assert_eq!(result.expect("idle feed closed before its keep-alive").unwrap(), 0);
-    assert_eq!(remaining, 0);
+    assert_eq!(feed.subscribers(), 0);
+    served.stop().await;
 }
 
 /// A generic stream keeps the ordinary half-close rule even when it uses SSE framing.
