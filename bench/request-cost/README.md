@@ -628,9 +628,11 @@ ready turn and waits again. It holds the body byte through the same two waits af
 interim write. After the byte is read, the next blocking poll releases the reset.
 Each intervening poll must return one ready event. Between connections, the trace must
 show a close, a blocking poll and its one-event result before the next accept, without
-an extra poll. The final close must reach a blocking poll, but it has no next accept
-and does not need a poll result. The completed serving-thread trace must prove this
-sequence for every warm and counted connection; older receipts need their original kit.
+an extra poll. At the warmup/count cut only, the Callgrind dump may interrupt that poll
+once with `EINTR`; the replacement blocking poll still needs a one-event result. The
+final close must reach a blocking poll, but it has no next accept and does not need a
+poll result. The completed serving-thread trace must prove this sequence for every
+warm and counted connection; older receipts need their original kit.
 The count includes these turns: do not compare it to a pre-change count as a server cost.
 Corten reports a read failure to the pending body reader. The
 trace must end with that socket closed. An answer-only capture holds just the interim

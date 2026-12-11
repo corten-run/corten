@@ -1,5 +1,7 @@
 import { openSync, closeSync, readSync } from "node:fs";
+import { constants } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
+import { WARM } from "./figures.mjs";
 import { CONTINUE, resetUpload } from "./requests.mjs";
 import { socketEvents } from "./socket-events.mjs";
 
@@ -21,6 +23,7 @@ async function* resetSteps(lines, { head, first, connections }) {
     "park", "wake", "park:byte", "wake", "byte", "park:reset", "wake", "reset", "close"];
   let accepted = 0, step = 0, socket = -1;
   let boundary = "accept";
+  let dumpInterrupted = false;
   for await (const { event, fd, size, limit } of socketEvents(lines, { overlapping: true, reactor: true })) {
     if (event === "accept") {
       if (socket !== -1 || accepted >= connections) throw new Error("body reset trace overlaps or exceeds the planned accepts");
@@ -39,6 +42,13 @@ async function* resetSteps(lines, { head, first, connections }) {
         yield "closed"; // Let the driver connect while this poll is still blocked.
       } else if (boundary === "wake" && event === "wake" && size === 1) {
         boundary = "accept";
+      } else if (boundary === "wake" && accepted === WARM && event === "pollError" &&
+        size === constants.errno.EINTR && !dumpInterrupted) {
+        // Callgrind's first dump can interrupt the wait at the warmup/count cut.
+        dumpInterrupted = true;
+        boundary = "dump-park";
+      } else if (boundary === "dump-park" && event === "poll" && size !== 0) {
+        boundary = "wake";
       } else {
         throw new Error(`body reset trace expected inter-connection ${boundary}, got ${event} (${size}) after connection ${accepted}`);
       }

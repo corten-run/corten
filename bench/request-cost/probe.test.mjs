@@ -12,6 +12,7 @@ import { Connection, checkFileRepresentation, connect, send, sendEach } from "./
 import { checkDiscardReads, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains } from "./closing-drain.mjs";
 import { checkBodyResets } from "./body-reset.mjs";
+import { WARM } from "./figures.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { abandonedUpload, cases, CONTINUE, postReadBounds, resetUpload } from "./requests.mjs";
@@ -110,11 +111,13 @@ test("an incomplete body reset is proved by a same-socket read error after the i
   assert.deepEqual(await checkBodyResets([...complete, wake, ...turn], plan), { ...plan, sequence: "parked-upload-reset/v2" });
   const two = { ...plan, connections: 2 };
   assert.deepEqual(await checkBodyResets([...complete, wake, ...complete], two), { ...two, sequence: "parked-upload-reset/v2" });
+  const interrupted = wake.replace("Success(0x1)", "Failure(0x4)");
   for (const [name, between] of [
     ["two ready events", [wake.replace("0x1", "0x2")]],
     ["a zero-event wake and an extra poll", [wake.replace("0x1", "0x0"), ...turn]],
     ["an accept before the wake", []],
     ["an extra poll after a one-event wake", [wake, ...turn]],
+    ["an interrupted poll outside the warmup dump", [interrupted, ...turn]],
   ]) await t.test(`refuses ${name} between connections`, async () => {
     await assert.rejects(checkBodyResets([...complete, ...between, ...complete], two), /body reset trace/);
   });
@@ -130,6 +133,19 @@ test("an incomplete body reset is proved by a same-socket read error after the i
     [...prefix, reset, write(), close], [...prefix, reset, write("[sync] --> Failure(0x20)"), close],
     [...prefix, reset], [...prefix, reset, close], [...prefix, accept, reset, close], [...complete, wake, accept],
   ]) await assert.rejects(checkBodyResets(lines, plan), /body reset trace/);
+
+  await t.test("the warmup dump may interrupt one poll but still needs a new poll and one-event result", async () => {
+    const counted = { ...plan, connections: WARM + 1 };
+    const warm = Array.from({ length: WARM }, (_, i) => i === 0 ? complete : [wake, ...complete]).flat();
+    assert.deepEqual(await checkBodyResets([...warm, interrupted, ...turn, ...complete], counted),
+      { ...counted, sequence: "parked-upload-reset/v2" });
+    for (const between of [
+      [interrupted],
+      [interrupted, poll],
+      [interrupted, poll, interrupted, ...turn],
+      [interrupted, poll, wake.replace("0x1", "0x0"), ...turn],
+    ]) await assert.rejects(checkBodyResets([...warm, ...between, ...complete], counted), /body reset trace/);
+  });
 });
 
 test("a closing drain proves the direct kernel read after writing and shutting the same socket", async () => {
