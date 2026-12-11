@@ -170,8 +170,17 @@ bursts of 2,000 slow readers of those pages uncompressed, where it held 14 and 1
 cache (and 34 to 35 and 399 to 426 on glibc's allocator). So count 3 to 5 MiB a CPU for it in the
 container's memory when responses run to hundreds of KB. jemalloc's own rule, up to 20 buffers of
 each size a thread, allows 57 MiB a thread at the most; no run here came near that and none was
-built to reach it. An image of the app's own adds
-the same three lines, before any `USER` line; removing them runs the app on glibc's allocator:
+built to reach it.
+
+When Corten compresses a whole response body of at most 16 KiB (its size before encoding) with
+Brotli for the request at hand (a dynamic answer, or a held value or file whose stored encodings
+are not ready yet; bodies under the 1 KiB compression minimum are sent as they are), it keeps
+scratch on the thread that did the work regardless of the allocator. Budget about 177 KiB per thread
+that serves those bodies, not per open connection (180,727 requested bytes at `a59d0b1656`,
+not resident memory). A new encoder starts every response; the thread releases its scratch
+when it exits. Larger bodies still use the allocator as before.
+
+An image of the app's own adds the same three lines, before any `USER` line; removing them runs the app on glibc's allocator:
 
 ```dockerfile
 RUN apt-get update && apt-get install -y --no-install-recommends libjemalloc2 && rm -rf /var/lib/apt/lists/*
@@ -376,7 +385,7 @@ limits and [host checks](#host-names) apply. The details are:
    fails when its next transport read notices expiry. The connection closes as after a clean
    FIN, waiting for the transport's shutdown under `send_timeout`. With `send_timeout(None)`
    that wait has no timeout: plain TCP shuts down without waiting, but TLS can wait to send
-   `close_notify` and still holds its place under `max_connections`. A clean FIN does not cancel
+   `close_notify` and still holds its place under `max_connections`. For an ordinary response, a clean FIN does not cancel
    waiting work. Once the server has read it and flushed its output, `send_timeout` (60 s by
    default) bounds a wait in which nothing is written, even with `deadline(None)`. With
    `send_timeout(None)`, the 60 s bound is only for this quiet wait. On a runtime with no clock (built
@@ -390,11 +399,15 @@ limits and [host checks](#host-names) apply. The details are:
    HTTP/1.1 (an HTTP/1.0 request, whose connection closes by default, gets `HTTP/1.0 503` with
    no connection field); an answer already started is cut. The client may still be reading,
    and to it a cut answer that its close ends (HTTP/1.0 without a length, or a stream with
-   neither a length nor chunks) looks complete. A proxy tells the app
-   its client left by closing its upstream connection cleanly, which looks the same
-   ([Deploying](deploy.md#cortens-own-connection)): keep a handler deadline, and bound any
-   stream that must end. Corten's own live streams and feeds write a keep-alive every
-   15 seconds, so they find a departed viewer by those writes 15 to 30 seconds later.
+   neither a length nor chunks) looks complete. A proxy may tell the app its client left by
+   closing its upstream connection cleanly, which looks the same
+   ([Deploying](deploy.md#cortens-own-connection)). A started [live feed subscription](live-data.md#rows-feeds)
+   returned as a `FeedResponse` is cut once EOF is known, its producer is waiting, and the
+   server has flushed its output.
+   It need not wait for the next event or keep-alive. A client that still wants events must
+   leave its sending side open. Other responses, including live fragments, ordinary relayed
+   event streams and a feed's finite resync reply, keep the ordinary half-close rule.
+   Keep a handler deadline and bound any stream that must end when EOF is not visible.
 
    If an upload its handler gave up on does not end in Corten's reuse check (item 5), no
    more of it is parsed. While the answer waits, Corten can read and discard up to 24 KiB
@@ -1378,6 +1391,17 @@ CSP allows it by its SHA-256 hash, computed once at startup. A nonce is made onl
 handler that takes a `Caller`, so static files, the runtime, the health checks and public pages
 never touch the session store.
 
+A JSON API handler returning `Json<T>` and taking only `Params` or no arguments needs no
+extra configuration. For an HTTP/1.1 `GET` or `HEAD` with exactly one field, `Host`, Corten's own server can run
+that handler and its stages in one future and write the scope's fixed response fields together.
+The host check, the scope's deadline, and the private JSON failure responses still apply.
+Dev mode, stored `Json<Raw>` responses, a route that can match more than one API scope, and
+requests offering compression use the ordinary stages. So do apps with outer layers or an
+access log and scopes with middleware or CORS (allowed origins): those readers must see real
+headers. `App::router()` always exposes the ordinary service. Tests through `App::test()`
+exercise those same ordinary stages, not the native plan; use a running server to test the
+planned wire response.
+
 Measured with callgrind (instructions per request, release build, in-process `oneshot`; `bare
 axum` is the same handler with no layers). "Three layers" and "one middleware" are one run each;
 the last two columns are the median of 5 runs before and 4 after (range in parentheses), since
@@ -2049,8 +2073,12 @@ is a tool's answer from an MCP endpoint whose `Tools::auth` found its caller (wi
 answer carries that with it: another app
 of Corten's whose staged middleware asks it for an answer inline and relays it (as it is, or
 changed in place, its cookie taken off included) sends it the same way, though that app's own
-request read no caller, while an answer that middleware makes in its place, or a relayed answer
-nothing made personal, keeps what it writes. An answer relayed over HTTP carries only its
+request read no caller. For consistency, Corten also keeps the in-process mark on an already
+unshareable failure when its request was marked personal, and on an early HTML refusal when
+rendering the error page marked it personal (for example, by reading a `Caller`, the visitor's
+date zone, or `ConnectionInfo`). This changes neither HTTP cache headers nor sharing. An
+answer that middleware makes in place of a relayed answer, or one that nothing
+made personal, keeps what it writes. An answer relayed over HTTP carries only its
 headers. A `no-store` on it goes out
 `private, no-store`: some CDNs ignore a bare `no-store`, and none keeps a `private` answer. A
 `NoStore` answer, a `Public` one the third row sends as the browser's alone, a refused write's
@@ -2064,7 +2092,9 @@ exactly, are the whole list (a `Public` answer cannot set one either); any other
 ones a middleware wrote. An answer that draws a submit key loses a tag (`ETag`) too, not only
 the one Corten would make: one the app (`Public::header`), a middleware or a relayed upstream
 gave it names a body whose key the browser may already have sent, and a `304` to it would keep
-that body.
+that body. It loses its date (`Last-Modified`) for the same reason: Corten answers no
+`If-Modified-Since` itself, but a `304` the app or a middleware gives to one would keep the body
+too.
 
 Keeping a personal answer out of a shared cache by any other means is the deployment's: a name
 its CDN is configured to read (RFC 9213 allows any), a layer around the app (`App::layer`, which
@@ -2097,7 +2127,19 @@ a task it spawned, a blocking task or a thread of its own is not seen, nor is on
 body is sent after the handler returned (`Media::stream`, a relay's body, a live stream's
 fragments), nor one already in bytes the app relays or in a feed's rows. A render that marks the
 answer itself (a page's, a patch's, one made with `req.rendered`) does not rely on the watch and is
-seen on whatever thread it runs. So a `Public` handler
+seen on whatever thread it runs. On a staged route, whatever the answer's type, a key drawn while
+the route's extractors and handler run is also seen however it was drawn (a bare `to_html()` in
+text or `Json<T>` included), and so are a caller read and a locale negotiated from
+`Accept-Language`, even through a `Req` whose signal an extractor of the app's own replaced or
+took away, or one a handler made itself from the whole request: Corten notes each on the thread
+the route's work runs on and gives it to the request's own signal. A fragment rendered elsewhere
+(`Rendered`) that holds a key is seen where it is placed, and a caller, `ClientIp`, `ClientZone`
+or `ConnectionInfo` read after an extractor took the signal away still makes the answer private.
+A `Req` the handler takes, or makes itself while it runs, can be moved to a task it spawns and
+awaits, a blocking task or a thread of its own: what it marks there is seen too, whatever its
+signal. Not seen: a bare `to_html()` in such a task, a `Req` made inside one from a request or
+parts the handler moved there with another signal, and a caller read there from those parts;
+make the `Req` and read the caller in the handler and move those instead. So a `Public` handler
 draws its forms itself, an answer whose body may draw a key later is not `Public`, says
 `Cache-Control: private` itself and carries none of those headers ([live data](live-data.md)),
 and a per-visitor key never goes in a feed's rows, snapshot or replay.
@@ -2276,7 +2318,8 @@ only inputs that cannot tell who is asking. A page is kept when each of them is 
 own for a page (`Params`, `Form`, `State`, `Req`, `Signal`, `Method`, `Uri`), as Corten fills
 it, since all those read of a page's request is in the key below. An `Option` of one is not,
 nor a `Form` before the handler's last argument: Corten fills neither, so it would be the app's
-own. (`State` is not yet held to this: [#2031 An app can fill `State<T>` with an extractor of its own and read a header under a kept page](https://github.com/corten-run/corten/issues/2031).) An extractor of the app's own that is `Anonymous`
+own. For `State<T>`, the handler is eligible only when Corten fills it from the router's state
+through `FromRef`, not when an extractor of the app's own fills it. An extractor of the app's own that is `Anonymous`
 may read another header (a device, a country) and still not tell who asks, so a page whose
 handler takes one is made for every request, and an extractor has no way to say otherwise. A
 value the URL alone gives (a page number, a filter) is read with `Params` instead, as a query
@@ -3619,8 +3662,18 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    `HttpOnly; Secure; SameSite=Lax; Path=/` the default, and an answer that sets a cookie is never
    stored by a shared cache. A JSON sign-in sets it the same way, `Json(session).with_cookie(..)`.
    Never append a `Set-Cookie` header by hand.
-   `SetCookie::path` requires a leading `/` and rejects semicolons and ASCII control bytes where
-   you set it. Non-ASCII paths are sent as UTF-8 bytes.
+   `SetCookie::path` takes the path as your links write it, such as a typed route's `href()`: a
+   browser matches the cookie's path against the request path byte for byte, and asks for the
+   path its link wrote. Bytes a browser encodes in a path (non-ASCII, a space and a few
+   punctuation marks) are encoded the same way, so `path("/café")` is `Path=/caf%C3%A9`; the
+   rest, `%` included, are sent as given. A route's `href()` escapes more than a browser does
+   (`'`, `@` in a parameter), so pass the href, not the text it was made from, and leave off any
+   query or fragment. A path no request can match is refused: no leading `/`, a semicolon, a `?`
+   or `#`, a `|` (browsers disagree on it), an ASCII control byte, a backslash, a `.` or `..`
+   segment, an escaped letter, digit or `-._~`, or more than 1,024 bytes once encoded. Like
+   `new`, `path` panics on one, which suits a literal; for a path that holds text a request sent
+   (a route whose parameter came from the URL), `SetCookie::try_path` returns an
+   `InvalidCookiePath` the handler answers instead.
    A return address the sign-in page was given (`?next=/account/cart`) is text from outside:
    `corten::Local::parse(&next)` keeps it only when it is a path on this site (not `//host`,
    `/\host`, a `..` segment or a full URL, so the redirect cannot lead elsewhere; nor a
@@ -4126,9 +4179,9 @@ goes out bare unless the page is personal.
 
 If Corten observes the error page draw a new submit key in one of its polls, the response follows
 the same [cache policy as other answers that draw a key](#caching): `private, no-cache` (or
-`private, no-store`), with no CDN caching headers or `ETag`. This applies even if the error page
+`private, no-store`), with no CDN caching headers, `ETag` or `Last-Modified`. This applies even if the error page
 discards the key or refuses and Corten sends plain text instead. When a refused write's
-error page draws a key on another thread with `req.rendered`, it also loses its `ETag`,
+error page draws a key on another thread with `req.rendered`, it also loses its `ETag` and `Last-Modified`,
 even if the page discards the rendered text.
 
 Subject to those cache rules, the page for a handler's own failure (its 404, its `Error`) keeps

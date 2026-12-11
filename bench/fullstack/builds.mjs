@@ -272,7 +272,11 @@ export const recipes = {
     stage: "bench/fullstack/apps/laravel",
     context: "",
     workdir: "/app",
-    deps: "composer install --no-dev --no-interaction --no-scripts --no-autoloader --prefer-dist -q",
+    deps: [
+      "composer install --no-dev --no-interaction --no-scripts --no-autoloader --prefer-dist -q",
+      "printf '%s %s\\n' 4c27d2845fa8819b3473eedb7334af4bf38ad114e02adbe5aad8bfe83042d0cd vendor/livewire/livewire/dist/livewire.min.js | sha256sum -c -",
+      "cp /opt/livewire-assets/livewire.min.js /opt/livewire-assets/livewire.min.js.map /opt/livewire-assets/manifest.json vendor/livewire/livewire/dist/",
+    ].join(" && "),
     build: [
       "cp .env.example .env && composer dump-autoload --optimize --no-dev -q",
       "php artisan key:generate --force -q && php artisan package:discover -q",

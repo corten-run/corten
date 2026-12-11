@@ -2076,6 +2076,7 @@ impl PartialEq for Notice {
 }
 
 impl<St: Send + Sync> FromRequestParts<St> for Req {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &St) -> std::result::Result<Self, Self::Rejection> {
@@ -2091,6 +2092,9 @@ impl<St: Send + Sync> FromRequestParts<St> for Req {
         // page's GET.
         let mut req =
             Req::new(&parts.headers, &parts.extensions, &parts.uri, shared, &parts.method, parts.method != http::Method::HEAD);
+        // In a staged route's poll, one with another signal than the stages' is tied to theirs, so
+        // work the handler moves it to still marks the answer (#2205).
+        crate::signal::taken(&req.signal);
         // Middleware or a raw route can draw a page from the head it took, including after a
         // typed route answered a forwarded request. The typed endpoint handles its own head.
         if req.fills && req.write && req.signal.accepts_early_heads() && !crate::layout::LateWrite::reached(&parts.extensions) {
@@ -4160,7 +4164,7 @@ async fn errors_rendered<S: crate::app::Steps>(
     let dispatch = |pending| within_deadline(pending, next, deadline);
     if json {
         let shape = api.and_then(|mount| mount.errors.as_ref());
-        return crate::api::json_failure(run(pending, dispatch, deadline, signal).await, shared.dev, shape).await;
+        return crate::api::json_failure(run(pending, dispatch, deadline, Some(signal)).await, shared.dev, shape).await;
     }
     if shared.layout_reads.is_empty() || mode.swaps() {
         return page_or_error(shared, pending, dispatch, deadline, signal, page).await;
@@ -4216,7 +4220,7 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     // answers it as the whole document at the address it asked; its method, for what it is told.
     #[cfg(debug_assertions)]
     let plain = (page.accepts_html && !page.mode.1 && top_level(req.headers())).then(|| req.method().clone());
-    let res = run(pending, dispatch, deadline, signal).await;
+    let res = run(pending, dispatch, deadline, Some(signal)).await;
     #[cfg(debug_assertions)]
     let res = refresh_header_is_an_error(res, shared.dev);
     #[cfg(debug_assertions)]
@@ -4458,11 +4462,11 @@ fn sign_in_loops(path: &str, to: &HeaderValue) -> Option<String> {
 
 /// The handler's response, its deadline failure or, if it panics, a 500 whose message only
 /// `corten dev` shows.
-async fn run<'r, F: Future<Output = Result<Response, Late>>>(
+pub(crate) async fn run<'r, F: Future<Output = Result<Response, Late>>>(
     mut pending: Inbound<'r>,
     dispatch: impl FnOnce(Inbound<'r>) -> F,
     deadline: Option<std::time::Duration>,
-    signal: &crate::Signal,
+    signal: Option<&crate::Signal>,
 ) -> Response {
     use std::{panic::AssertUnwindSafe, pin::pin, task::Poll};
     // For the log only: a method and a URI clone without allocating.
@@ -4502,9 +4506,12 @@ async fn run<'r, F: Future<Output = Result<Response, Late>>>(
 fn deadline_failure(
     Late(waited): Late,
     deadline: Option<std::time::Duration>,
-    signal: &crate::Signal,
+    signal: Option<&crate::Signal>,
     (method, uri): (&http::Method, &Uri),
 ) -> Response {
+    if let Some(signal) = signal {
+        signal.abort(crate::Abort::Deadline);
+    }
     match waited {
         // The handler was waiting for the client to send the rest of the body: the request had
         // not arrived whole in time, which is the client's 408 (a stalled upload with the
@@ -4512,13 +4519,11 @@ fn deadline_failure(
         // warned of, as the 503 is: a large upload still being sent says the deadline is short.
         Waited::Body => {
             let limit = deadline.expect("timed out");
-            signal.abort(crate::Abort::Deadline);
             tracing::warn!("corten: {method} {} passed its {limit:?} deadline waiting for the request's body", uri.path());
             Error::corten("the request's body did not arrive in time").with_status(StatusCode::REQUEST_TIMEOUT).into_response()
         }
         // A body over its limit, read past so the client reads the 413: still the 413.
         Waited::PastLimit(over) => {
-            signal.abort(crate::Abort::Deadline);
             // Corten's own errors ([`Error::corten`]).
             match over {
                 Over::Body(limit) => Error::from(crate::extract::BodyError::TooLarge { limit }),
@@ -4528,7 +4533,6 @@ fn deadline_failure(
         }
         Waited::Nothing => {
             let limit = deadline.expect("timed out");
-            signal.abort(crate::Abort::Deadline);
             tracing::warn!("corten: {method} {} passed its {limit:?} deadline", uri.path());
             let mut res = crate::cache::unshared(StatusCode::SERVICE_UNAVAILABLE.into_response());
             res.extensions_mut().insert(Cause::TimedOut);
@@ -4544,29 +4548,42 @@ fn deadline_failure(
 /// connection keeps one ([`crate::deadline`]). With a deadline, each poll starts with no wait for
 /// the body marked, so the mark read when the timer fires is that poll's; without one the dispatch
 /// is polled as it is.
+macro_rules! until_deadline {
+    ($dispatch:expr, $deadline:expr) => {{
+        use std::{pin::pin, task::Poll};
+        let mut fut = pin!($dispatch);
+        let mut timer = pin!(crate::deadline::Timer::Unset);
+        std::future::poll_fn(|cx| {
+            let Some(limit) = $deadline else { return fut.as_mut().poll(cx).map(Ok) };
+            // The mark at timeout belongs to this poll. A ready answer never registers a timer.
+            crate::extract::forget_wait();
+            if let Poll::Ready(out) = fut.as_mut().poll(cx) {
+                return Poll::Ready(Ok(out));
+            }
+            waited_until(timer.as_mut(), limit, cx)
+        })
+        .await
+    }};
+}
+
 async fn within_deadline<S: crate::app::Steps>(
     pending: Inbound<'_>,
     next: Next<'_, S>,
     deadline: Option<std::time::Duration>,
 ) -> Result<Response, Late> {
-    use std::{pin::pin, task::Poll};
-    let mut fut = pin!(next.run(pending.take()));
-    let mut timer = pin!(crate::deadline::Timer::Unset);
-    std::future::poll_fn(|cx| {
-        let Some(limit) = deadline else { return fut.as_mut().poll(cx).map(Ok) };
-        // The mark at timeout belongs to this poll. A ready answer never registers a timer.
-        crate::extract::forget_wait();
-        if let Poll::Ready(out) = fut.as_mut().poll(cx) {
-            return Poll::Ready(Ok(out));
-        }
-        waited_until(timer.as_mut(), limit, cx)
-    })
-    .await
+    until_deadline!(next.run(pending.take()), deadline)
+}
+
+pub(crate) async fn within<F: Future<Output = Response>>(
+    dispatch: impl FnOnce() -> F,
+    deadline: Option<std::time::Duration>,
+) -> Result<Response, Late> {
+    until_deadline!(dispatch(), deadline)
 }
 
 /// The deadline expired, and what the future's last poll waited for of the request body
 /// ([`crate::extract::Arriving`]).
-struct Late(Waited);
+pub(crate) struct Late(Waited);
 
 /// Like `within_deadline`, with one more possible stage: filling a page that no typed route has filled.
 async fn within_late<S: crate::app::Steps>(

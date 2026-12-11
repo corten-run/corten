@@ -496,6 +496,7 @@ pub trait __FileInputs {
 pub struct Form<T>(pub T);
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Form<T> {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = FormRejection;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, FormRejection> {
@@ -2715,6 +2716,7 @@ impl Render for SubmitField {
             return;
         };
         DREW_KEY.set(true);
+        crate::signal::saw_key();
         out.push_str(r#"" data-submit value=""#);
         out.push_str(std::str::from_utf8(key).expect("hex is ASCII"));
         out.push_str(r#"">"#);

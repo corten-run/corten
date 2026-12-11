@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { cpuRanges } from "../isolated/native-roles.mjs";
+import { cpuRanges } from "../native-cpus.mjs";
 
 const cpuRoot = "/sys/devices/system/cpu";
 const roleWidths = { housekeeping: 2, upstream: 2, generator: 20, application: 8 };

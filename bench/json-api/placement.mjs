@@ -1,18 +1,25 @@
-// Opt-in generator placements for the JSON API group (issue 2057). An independent json-api fleet
-// saved with it passes JSON_API_LOAD_LAYOUT to run.mjs, which records it; report.mjs replays
-// it. Without the selector every reader and writer keeps the default placement and bytes.
+// Opt-in generator placements selected by JSON_API_LOAD_LAYOUT and recorded for replay.
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { jsonFleetPlacement, jsonFleetPlacementFor } from "../workloads/cloud-contract.mjs";
-import { verifyNativePartition } from "../workloads/isolated/native-roles.mjs";
+import { verifyNativePartition } from "../workloads/native-cpus.mjs";
 import { cpuSettings } from "./contract.mjs";
 
+const jsonPlacement = (logicalCpus, loadQuota, loadPins) => Object.freeze({
+  host: Object.freeze({ size: `c-${logicalCpus}` }),
+  loadLayout: `json-c${logicalCpus}-generator-v1`,
+  logicalCpus, loadQuota,
+  cpuEnv: Object.freeze({ JSON_API_APP_CPUS: "1", JSON_API_API_CPUS: "2-3", JSON_API_LOAD_CPUS: loadPins }),
+});
+const defaultWidePlacement = jsonPlacement(16, 12, "4-15");
+const jsonPlacements = [defaultWidePlacement, jsonPlacement(32, 20, "4-23")];
+const placementFor = (loadLayout) => jsonPlacements.find((placement) => placement.loadLayout === loadLayout);
+
 export const layoutKey = "JSON_API_LOAD_LAYOUT";
-const definition = (layout) => jsonFleetPlacementFor("json-api", layout);
+const definition = (layout) => placementFor(layout);
 export const placementEnv = ({ cpuEnv, loadLayout }) => ({ ...cpuEnv, [layoutKey]: loadLayout });
-export const c16Layout = jsonFleetPlacement.loadLayout;
-export const c16Env = Object.freeze(placementEnv(jsonFleetPlacement));
-export const c16Host = Object.freeze({ size: jsonFleetPlacement.host.size, logicalCpus: jsonFleetPlacement.logicalCpus });
+export const c16Layout = defaultWidePlacement.loadLayout;
+export const c16Env = Object.freeze(placementEnv(defaultWidePlacement));
+export const c16Host = Object.freeze({ size: defaultWidePlacement.host.size, logicalCpus: defaultWidePlacement.logicalCpus });
 const roles = ["app", "api", "load"];
 // Two generator-side participants, recorded beside the layout. The untimed cold probe keeps
 // its default placement, CPUs 4-7 at quota 4, as catalog's c16-generator-v1 does. The load

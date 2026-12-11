@@ -93,6 +93,11 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` (buffered) or `st` (streamed) |
 | `json` | `answers` | `GET /json`: a `Json<i64>` answer | `application/json`, exactly `42` |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
+| `static-get`, `static-range` | `static`, real App embedded file, no encoding offer | GET a 3,520-byte VTT at an old version URL, whole or with `Range: bytes=157-1180` | 200 with the entire file or 206 with the exact slice and Content-Range |
+| `static-match-range`, `static-stale-range` | Same as `static-range` | The same range with a matching or stale strong If-Match | 206 with the same slice, or empty 412 with no-store; the file's strong tag is checked, not masked |
+| `static-match-range-pass` | Same file with pass-through App middleware | Same as `static-match-range`, through final representation selection | The same 206, fields and bytes |
+| `static-match-unsatisfiable` | `static` | Matching strong If-Match with `bytes=4096-` | Empty 416, `Content-Range: bytes */3520`, no tag |
+| `static-304-identity`, `static-304-zstd`, and each with `-pass` | `static` and `static-pass` | If-None-Match for the identity file or its dynamically coded representation with a zstd-only offer | Before capture, require the whole 200 with and without a stale validator, including decoded bytes and selected encoding; then require a bodyless 304 with a strong or weak file tag, respectively, an IMF-fixdate Date, and Vary: accept-encoding |
 | `screen-json` | `screen` | `GET /listing` with `Accept: application/json`, to a typed route using `Req::screen` | 200, one `Content-Type: application/json`, exactly `{"title":"Listing","data":{"name":"Ashen"}}` |
 | `get-browser`, `text-browser`, `page-browser` | as above | The same with the seven header lines a browser sends with a navigation | The same; the page compressed with zstd |
 | `get-any`, `unstaged-any` | `api`, `HOSTS=*` | As `get` and `unstaged` | `3` |
@@ -212,12 +217,16 @@ constructors. Each adds one answer capture, three depth-one instruction windows 
 window per build to the hosted job. Its depth-16 cases and idle workloads are unchanged. A manual
 `--depth 16` run without `--cases` includes all three.
 
-The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with a
-`Set-Cookie` containing a UTF-8 path; `redirect-target` returns a 301 with a typed URI containing
-UTF-8 in its path and query. Both require one matching header value, without percent encoding or
-replacement bytes, and one `Content-Length` with no `Transfer-Encoding`. Each adds one capture,
-three depth-one instruction windows and one allocation window per build to the hosted job, with no
-added idle or hosted depth-16 runs.
+The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with
+`Set-Cookie` containing the exact `Path=/caf%C3%A9` from `SetCookie::path("/café")`.
+`redirect-target` returns a 301 with a typed URI and keeps the raw UTF-8 in its `Location` path and
+query. Both require one exact header value and one `Content-Length` with no `Transfer-Encoding`.
+Paired pull request runs select the cookie answer from each measured commit's ancestry, so a
+pre-encoding build must still send the raw UTF-8 path. For a direct comparison of a pair saved by
+`job.sh`, give `compare.mjs` the `--source-commits` flag to use the saved commit records.
+Release comparisons record that exact wire difference instead of comparing its counts.
+Each case adds one capture, three depth-one instruction windows and one allocation window per
+build to the hosted job, with no added idle or hosted depth-16 runs.
 
 The screen has its own route tree. Before saving its JSON answer, `--answers` requests the
 same listing without an `Accept` line and requires the HTML document with its title and name.
@@ -377,7 +386,7 @@ The last three are the idle readings with `App::own_http1` on. Each is decided a
 reading with the switch on, not against the one with it off.
 
 1. `--answers` clears past captures and refusals for the selected cases, then writes each
-   answer as sent, with its `Date` and `ETag` values replaced, or the probe's refusal.
+   answer as sent, with `Date` masked and `ETag` masked except for static files, or the probe's refusal.
    It captures every kept case first. Each capture has a 10-second deadline shared by probe startup,
    reading the three answers and clean EOF, and probe shutdown; an expired deadline kills the probe.
    A failed capture leaves no file for that case; the kit continues to the remaining captures
@@ -536,7 +545,11 @@ tag without that change uses the same historical expectation as the tag. The sav
 pair binds those selections. If expectations match, the collector checks the answers
 and counts the case on both sides. The CONNECT refusal cases use a fresh connection
 for each request, including when both builds keep the historical answer. A failed
-answer check never selects a different expectation.
+answer check never selects a different expectation. The v0.3.1/v0.3.2 static-file
+answers differ when If-Match starts to refuse stale ranges, when matching ranges
+and the 416 are finalized later, and when dynamic-zstd 304s retain the selected
+weak tag. The release plan captures both answers for those cases and reports them
+as not compared; the ordinary PR oracle does not take this path.
 
 The collector also binds the connection mode for each side. A candidate that loses
 the tag's native support refuses the comparison. For a hyper-only tag and a
@@ -549,7 +562,7 @@ for source-history differences. For each declared difference the report lists th
 and both answer digests instead of comparing counts. The remaining bytes must still
 agree after removing only the declared change and any verified build markers. An
 unexplained difference fails. Other cases must give the same complete answer with
-`Date` and `ETag` masked. To normalize a build-identity difference, the reader
+`Date` masked and `ETag` masked except for static files. To normalize a build-identity difference, the reader
 checks each probe's shell key and versioned runtime URLs against its own page,
 and the import-map hash in its CSP against that page's actual map. It reports
 those differences only when every other header and body byte matches, with the
@@ -613,6 +626,12 @@ is still incomplete. Corten reports a read failure to the pending body reader. T
 trace must end with that socket closed. An answer-only capture holds just the interim
 reply; it does not prove what error the server read. The count includes connection
 turnover, not just error handling, and has no switch-off counterpart.
+For a paired counted comparison, the difference between the largest and smallest
+instruction counts on **either** build must fit the existing +0.5% budget against
+the base median. If it does not, the table keeps the observed counts and medians,
+but does not decide a difference for this row. An inconclusive row does not pass
+as counted; keep the counts and take the measured way. Do not retry windows to
+find a favorable spread. Wire, allocation, and release comparisons are unchanged.
 
 The stalled offer uses a probe-only `serve_wrapped` transport. It holds output until
 the first write has returned pending and the real socket has read the client's FIN.
@@ -957,12 +976,30 @@ has more bytes than that (65,536-byte pages), four pages are more than four byte
 (52), and `idleRise` refuses the reading; `compare.mjs` refuses six runs not all of one page size before
 asking `idleRise`. Either way the reading is not decided and cannot be counted. Allocation
 rows compare the allocator's exact calls over the same requests: 16,004 against 16,000 in
-1,000 requests is a rise even though both print as 16.00. Turnover allocation rows require
-the paced window described under [Allocations](#how-a-number-is-read). Both kinds of turnover
+1,000 requests is a rise even though both print as 16.00. Turnover and static-file allocation
+rows have no figure unless each allocator function's calls are a whole multiple of the
+requests counted, both on the serving thread and across all threads. Turnover allocation rows
+also require the paced window described under [Allocations](#how-a-number-is-read). Both kinds of turnover
 reading must carry the sweep proof.
 
 An ordinary answer capture contains one whole answer by its `Content-Length`, with nothing
-after it, and must match the case. The post-body pair instead has two length-framed answers in
+after it, and must match the case. Static 304 captures are header-only: the probe requires
+no `Content-Length`, although [RFC 9110 §8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6)
+permits it when it equals the size of the corresponding 200 content.
+Static ETags are retained; only other cases' ETags and the Date are masked. Static
+answers must not advertise `Accept-Ranges` ([Choice 37](../../docs/design.md#choice-asset-ranges)).
+The static 206 and 304 must both retain `Vary: accept-encoding`, and the 304 must
+send one IMF-fixdate `Date` before masking it to `-` for saved replay. The
+unconditional and stale-validator controls must both return the whole `200`
+with the same encoding offer as the matching request. Both identity 304s settle in the
+asset handler: the pass-through App marks an identity offer before middleware
+and the middleware keeps that mark. The zstd case without middleware also
+settles in the asset handler, which selects the weak tag for the unchanged
+offer. Only `static-304-zstd-pass` defers revalidation until after middleware,
+when compression finalization selects the coding and keeps its weak tag.
+Only these four revalidation cases use header-only 304 framing. The kept count
+checks for unread response bytes after the window, through socket close.
+The post-body pair instead has two length-framed answers in
 order, each checked against its request. An abandoned-upload capture keeps the exact interim
 100 before its length-framed 503; neither frame may be missing. A switch capture contains the 101 head and exactly
 the expected WebSocket close frame. There is no `Content-Length` or `Transfer-Encoding` on

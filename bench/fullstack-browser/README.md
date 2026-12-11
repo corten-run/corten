@@ -20,16 +20,13 @@ isolated performance measurements.
 The runner passes the installed Chromium executable explicitly to the headless launch and
 records that same executable. Playwright's default headless launch selects a different
 binary, Headless Shell, whose renderer does not match the recorded Chromium executable.
+On an uncovered-target refusal, the hosted Home fixture uses local row numbers to connect
+each target's events and inventories. It reports discovery order and the existing omnibox
+and opener observations, not target IDs or URLs. The refusal and replay rules are unchanged.
 
-The [isolated campaign](../workloads/isolated/CAMPAIGN.md) adds `--isolated`. Its
-delegated command cgroup places Chromium and the Node driver on logical CPUs 4-7;
-Docker places the application on CPU 1 and the numeric upstream on CPUs 2-3, retaining
-their one-CPU quotas and memory budgets. The supervised SSH apparatus uses CPU 0.
-The runner refuses to start outside the required command cgroup and checks each timed
-container's configured limits and effective cpuset before use. Saved campaign replay
-requires independent kernel observations of those roles as well as the Docker receipts.
-These are placement checks, not proof of an exclusive host, whole-stack parity or a
-publishable result. Row 7 remains provisional.
+For remote runs use [the remote runner](../REMOTE.md). Its normal Browser run
+uses the native runner without the historical controller’s delegated host observer.
+That does not confer an exclusive-host or publishable result. Row 7 remains provisional.
 
 The complete-group invocation needs no manually prepared targets or receipts:
 
@@ -445,6 +442,10 @@ The legacy validator has no positive qualification path. It does not repair a pr
 qualify a historical run or authorize load. Keep a saved folder immutable while replaying;
 identity/metadata checks detect changes but cannot lock out a hostile concurrent writer.
 
+When the Corten runtime digest changes, recheck the native History Entry listener site
+alongside the document and hover sites. The replay test reads that site from the shipped
+bundle; only a listener on the exact live entry at the pinned site is accepted.
+
 ### Native v2 Integration
 
 New runs retain the reviewed [v2 leaf evidence](NATIVE-V2.md) and use awaitable saved replay.
@@ -520,9 +521,12 @@ failure. Native v2 never falls back to body/error text or original secret-bearin
 page, form, request, status and retirement checks are unchanged. A command-prerequisite control
 is not production qualification.
 The typed DOM scan recognizes one canonical same-origin production script from the Laravel app's
-locked Livewire revision. The public version query must match the pinned
-[Livewire 4.4.11 asset manifest](https://github.com/livewire/livewire/blob/53f6c77b796cd7eb310300875afa877cfdf86bf5/dist/manifest.json),
-and the script, module and update URLs must use the same installation prefix. The typed transcript
+  locked [Livewire 4.4.11 source](https://github.com/livewire/livewire/tree/53f6c77b796cd7eb310300875afa877cfdf86bf5).
+  The Laravel image checks that release's original bundle before replacing it with the
+  hash-checked result of the [Livewire retirement patch](../fullstack/apps/laravel/livewire-retirement.patch)
+  and the [Alpine focus guard](../fullstack/apps/laravel/alpine-focus-retirement.patch) against its locked dependency.
+  The public version query uses the rebuilt script's digest prefix, and the script, module and
+  update URLs must use the same installation prefix. The typed transcript
 does not record these attributes; the script's credential field is checked for reflection, never
 retained. Other URLs still go through the existing guard. This is not script or endpoint
 attestation. The scan does not change navigation or network accounting; a new Livewire
@@ -763,6 +767,28 @@ Leptos cleanup also dispatches a prevented click and a popstate on Window and ch
 same detached root. Extra registrations, retained work, requests or errors from the probe,
 and unknown resources (including pending tasks) still refuse. This does not settle parser
 URL identity or change the full-document replacement checks.
+For Livewire, the retired alert form may still declare `wire:submit="save"`. The native runner
+and both readers require the original form in the original scope: its connected component must
+be registered before Home and absent both before and after the retired-page probe. For
+hydrated writes, an isolated observer must see exactly one trusted submit on the mounted
+form that declares `wire:submit="save"`. The same-document POST must start after the
+submit in that action, match the observed same-origin update URL digest, and call `save`
+on the bound component. A separate fetch with no trusted submit is not enough. No full
+URL, POST body or call arguments are retained by this check. The detached method, action
+and fields must still match the connected form.
+If the submit observer's removal cannot be confirmed, the failed action is retained and the
+application context closes before terminal observation.
+Chromium observes entry to any submit callback during the retired-page probes, including
+the prevented submit on the exact detached form via the document-start native dispatcher.
+The probe stops before invoking a callback, even through a closed shadow slot and when
+the listener ledger is empty. Unrelated debugger pauses refuse without claiming a callback.
+Saved evidence must record no submit callback, an unchanged detached root, and no resources,
+requests, or errors.
+The declaration does not account for document-wide listeners, subscriptions or timers.
+Both strict export and saved replay require the same proof tying those registrations to the live
+document through the script and call sites.
+Known one-shot progress timers may be present only during Home cleanup, and none may
+remain when the final sample is sealed.
 For an ordinary no-JS full-document journey, native CDP destruction and the replacement
 binding can prove retirement instead. The dead realm's DOM, counts and event probe stay null.
 The bounded window requires proved empty long-lived peer and worker populations, reconciled

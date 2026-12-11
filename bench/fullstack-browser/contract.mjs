@@ -94,7 +94,7 @@ export function publicInput(request, form = null) {
   if (request.method() !== "POST") return { input: null, components: [] };
   const type = request.headers()["content-type"] ?? "";
   const body = request.postData() ?? "";
-  let fields, components = [];
+  let fields, components = [], livewireSaveComponent;
   if (type.startsWith("application/x-www-form-urlencoded")) fields = new URLSearchParams(body);
   else if (type.startsWith("multipart/form-data")) {
     // Parsed with the platform multipart reader asynchronously by observe.mjs.
@@ -102,16 +102,21 @@ export function publicInput(request, form = null) {
   } else if (type.startsWith("application/json") && request.headers()["x-livewire"] !== undefined) {
     const value = JSON.parse(body);
     const rows = value.components ?? [];
-    components = rows.map((row) => JSON.parse(row.snapshot).memo.id);
-    const bound = form?.component ? rows.filter((row) => JSON.parse(row.snapshot).memo.id === form.component) : rows;
-    const updates = Object.assign({}, ...bound.map((row) => ({ ...JSON.parse(row.snapshot).data, ...row.updates })));
+    const snapshots = rows.map((row) => ({ row, snapshot: JSON.parse(row.snapshot) }));
+    components = snapshots.map(({ snapshot }) => snapshot.memo.id);
+    const bound = form?.component ? snapshots.filter(({ snapshot }) => snapshot.memo.id === form.component) : snapshots;
+    const calls = bound.length === 1 ? bound[0].row.calls : null;
+    livewireSaveComponent = form?.component && Array.isArray(calls) && calls.length === 1
+      && calls[0]?.method === "save" && Array.isArray(calls[0].params) && calls[0].params.length === 0 ? form.component : null;
+    const updates = Object.assign({}, ...bound.map(({ row, snapshot }) => ({ ...snapshot.data, ...row.updates })));
     fields = new URLSearchParams(["email", "target_price"].flatMap((name) => {
       const model = form ? form.models?.[name] : name;
       const value = model && updates[model];
       return typeof value === "string" || typeof value === "number" ? [[name, String(value)]] : [];
     }));
   }
-  return { input: fields ? { email: fields.get("email"), target_price: fields.get("target_price") } : null, components };
+  return { input: fields ? { email: fields.get("email"), target_price: fields.get("target_price") } : null, components,
+    ...(livewireSaveComponent === undefined ? {} : { livewireSaveComponent }) };
 }
 export function nativeFailures(app, profile, steps) {
   const failures = [];

@@ -119,9 +119,10 @@ export function svelteKitDataDestination(value) {
 }
 // The frozen replay source set excludes resources.mjs. Capture checks this
 // pin against the exact source it sends, and replay checks the saved receipt.
-export const leptosObserverSha256 = "5b81291f9eab9df5df0933b9c4c029c63acb5e0dadcab289559df037f4a472fc";
-export const hotwireObserverSha256 = "c2107337b0aee12fdd4f1ff3cc658c4207d82236fdfba1e43e91e650a9e65ec8";
-export const nuxtObserverSha256 = "420742460f36236cec54977b588aec0a5065d61698883631849dcb9c58a23ac3";
+export const leptosObserverSha256 = "c9680f4470b6e952124d9d31e46ead51c22859cd447a7be4ade32cd3d5c71f91";
+export const hotwireObserverSha256 = "5c195856230b21d75211565437e592e6863b1e3f3e1238f9a2bcb413799eb8b8";
+export const nuxtObserverSha256 = "7266c5b7d5813afe443cfae455f2324c62a6f2b2ac9510783868190f2410d59b";
+export const livewireObserverSha256 = "9425ef432a1402076bba1b37e8d4993b3483edb61e2fa2fda99fe16e253abeb6";
 const hotwireTurboSha256 = "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f";
 const hotwireStimulusSha256 = "65673dff8b9041eb1d415c9648f261b64e59031f8dab3fb9ed60b820a10058eb";
 export const hotwireModulePaths = Object.freeze({
@@ -644,15 +645,17 @@ export class PlatformLifecycle {
     return { scriptId: script.scriptId, context, uniqueId, urlSha256: urlHash(script.url), scriptSha256: script.hash };
   }
   async observeCortenRegistrations(source, mode) {
-    const nuxt = mode === "nuxt";
-    this.moduleRegistrationMode = mode === "sveltekit" || mode === "hotwire" || nuxt ? mode : null;
-    const registrationEvent = nuxt ? "nuxt-document-registration"
+    const nuxt = mode === "nuxt", livewire = mode === "livewire";
+    this.moduleRegistrationMode = mode === "sveltekit" || mode === "hotwire" || nuxt || livewire ? mode : null;
+    const registrationEvent = livewire ? "livewire-document-registration" : nuxt ? "nuxt-document-registration"
       : this.moduleRegistrationMode ? "sveltekit-document-registration" : "corten-resource-registration";
     this.cortenObserverHash = urlHash(source);
     if (this.moduleRegistrationMode === "hotwire" && this.cortenObserverHash !== hotwireObserverSha256)
       throw new Error("Hotwire document-start observer differs from its replay pin");
     if (nuxt && this.cortenObserverHash !== nuxtObserverSha256)
       throw new Error("Nuxt document-start observer differs from its replay pin");
+    if (livewire && this.cortenObserverHash !== livewireObserverSha256)
+      throw new Error("Livewire document-start observer differs from its replay pin");
     this.cortenRegistrations = new Map();
     this.cortenScripts = new Map();
     this.cdp.on("Runtime.executionContextsCleared", () => { this.cortenRegistrations.clear(); this.cortenScripts.clear(); });
@@ -664,23 +667,27 @@ export class PlatformLifecycle {
       if (!context?.live || !context.default || context.frame !== this.target.target) return;
       // Transient harness evaluations cannot be the observer or a native module caller.
       if ((this.moduleRegistrationMode || mode === "astro") && (script.hasSourceURL
-        || !(script.isModule && script.url || script.hash === this.cortenObserverHash))) return;
+        || !((livewire ? !script.isModule : script.isModule) && script.url || script.hash === this.cortenObserverHash))) return;
       if (!this.cortenScripts.has(id)) this.cortenScripts.set(id, new Map());
       const scripts = this.cortenScripts.get(id);
       if (scripts.size <= 128) scripts.set(script.scriptId, script);
     });
     this.cdp.on("Runtime.consoleAPICalled", ({ type, args, executionContextId, stackTrace }) => {
       const context = this.contexts.get(executionContextId);
-      if (type !== "debug" || args.length !== (nuxt ? 5 : 4) || args[0]?.value !== registrationEvent
+      if (type !== "debug" || args.length !== (livewire ? 6 : nuxt ? 5 : 4) || args[0]?.value !== registrationEvent
         || !context?.live || !context.default || context.frame !== this.target.target) return;
-      const [, registration, target, kind, detail] = args.map((arg) => arg.value);
+      const [, registration, target, kind, detail, observerIdentity] = args.map((arg) => arg.value);
       if (![registration, target].every((n) => Number.isSafeInteger(n) && n > 0)
         || !(["document", "window", "navigation", "document-element", "history-entry", "one-shot-clock"].includes(kind)
-          || nuxt && kind === "network-information")) return;
-      if (nuxt && (kind === "one-shot-clock" || typeof detail !== "string" || !/^[A-Za-z:-]{1,32}$/.test(detail))) return;
+          || nuxt && kind === "network-information" || livewire && kind === "header-link")) return;
+      if ((nuxt || livewire) && (typeof detail !== "string" || !/^[A-Za-z:-]{1,32}$/.test(detail))) return;
+      if (nuxt && kind === "one-shot-clock") return;
+      if (livewire && (kind === "one-shot-clock" ? detail !== "Timeout" || ![0, 150, 200].includes(observerIdentity)
+        : observerIdentity !== null && !(kind === "document" && Number.isSafeInteger(observerIdentity) && observerIdentity > 0))) return;
       if (!this.cortenRegistrations.has(executionContextId)) this.cortenRegistrations.set(executionContextId, []);
       const rows = this.cortenRegistrations.get(executionContextId);
-      if (rows.length <= 64) rows.push({ target: [registration, target, kind], ...(nuxt ? { detail, at: performance.now() } : {}), frames: stackTrace?.callFrames
+      if (rows.length <= (livewire ? 128 : 64)) rows.push({ target: [registration, target, kind], ...(nuxt || livewire ? { detail, at: performance.now() } : {}),
+        ...(livewire ? { observerIdentity } : {}), frames: stackTrace?.callFrames
         ?.slice(0, this.moduleRegistrationMode === "hotwire" ? 10 : 3)
         .map(({ scriptId, lineNumber, columnNumber }) => ({ scriptId, lineNumber, columnNumber })) ?? [] });
     });
@@ -703,11 +710,11 @@ export class PlatformLifecycle {
     const binding = this.realms.get(sample.realm);
     const traces = this.cortenRegistrations?.get(binding?.context);
     const active = sample.unattributedDetails;
-    if (!traces?.length || traces.length > 64 || !Array.isArray(active) || !active.length || active.length > 64
+    if (!traces?.length || traces.length > (this.moduleRegistrationMode === "livewire" ? 128 : 64) || !Array.isArray(active) || !active.length || active.length > 64
       || active.some((row) => !Array.isArray(row.documentTarget))) return null;
     if (this.moduleRegistrationMode === "nuxt") return this.nuxtDocumentResourceReceipt(sample, binding, traces);
     const wanted = active.map(({ documentTarget }) => traces.filter(({ target }) => target.every((v, i) => v === documentTarget[i])));
-    const hotwire = this.moduleRegistrationMode === "hotwire";
+    const hotwire = this.moduleRegistrationMode === "hotwire", livewire = this.moduleRegistrationMode === "livewire";
     // Hotwire wraps listener/observer registration once more, but not setTimeout.
     const depth = active.map(({ kind }) => hotwire ? (kind === "timers" ? 3 : 4) : 2);
     if (wanted.some((rows, i) => rows.length !== 1 || rows[0].frames.length <= depth[i])) return null;
@@ -721,7 +728,8 @@ export class PlatformLifecycle {
       if (!scripts || scripts.size > 128) return null;
       const runtimes = frames.map((calls, i) => scripts.get(calls[depth[i]].scriptId));
       const [runtime] = runtimes;
-      if (runtimes.some((script) => !script?.isModule || script.hasSourceURL || script.executionContextId !== binding.context || !script.url
+      if (runtimes.some((script) => !script || (livewire ? Boolean(script.isModule) : !script.isModule)
+        || script.hasSourceURL || script.executionContextId !== binding.context || !script.url
         || !this.moduleRegistrationMode && script !== runtime)
         || frames.some((calls, i) => calls.slice(0, depth[i]).some((call) => call.scriptId !== calls[0].scriptId)
           || scripts.get(calls[0].scriptId)?.executionContextId !== binding.context
@@ -734,9 +742,10 @@ export class PlatformLifecycle {
           return sites ? [[documentTarget[0], sites]] : [];
         }) : [];
         return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope,
-          ...(hotwire ? { observerSha256: this.cortenObserverHash } : {}),
+          ...(hotwire || livewire ? { observerSha256: this.cortenObserverHash } : {}),
           registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][depth[i]].lineNumber,
-            frames[i][depth[i]].columnNumber, urlHash(runtimes[i].url), runtimes[i].hash]), ...(startup.length ? { startup } : {}) };
+            frames[i][depth[i]].columnNumber, urlHash(runtimes[i].url), runtimes[i].hash,
+            ...(livewire ? [wanted[i][0].detail, wanted[i][0].observerIdentity, wanted[i][0].at] : [])]), ...(startup.length ? { startup } : {}) };
       }
       return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope, scriptSha256: runtime.hash,
         ...(this.contextConfiguration.astroHistory === true ? { scriptId: runtime.scriptId } : {}),

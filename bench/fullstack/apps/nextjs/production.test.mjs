@@ -5,98 +5,194 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { chromium } from "@playwright/test";
 import { collectBrowserDOM, replayBrowserDOM } from "../../../fullstack-browser/native-browser-dom.mjs";
 import { installResourceObserver } from "../../../fullstack-browser/resources.mjs";
 import { qualify } from "../../../marketplace/qualify.mjs";
+import { startOwner } from "./production-owner.mjs";
 
 const directory = fileURLToPath(new URL(".", import.meta.url));
 const fixture = fileURLToPath(new URL("../../../marketplace/fixtures/marketplace.json", import.meta.url));
-const upstreamScript = fileURLToPath(new URL("../../../marketplace/upstream.mjs", import.meta.url));
+const itemFixture = fileURLToPath(new URL("./production-item-fixture.json", import.meta.url));
 const profile = process.env.PROFILE === "matched" ? "matched" : "";
+const loopback = "127.0.0.1";
+const appBanner = `Next.js listening on ${loopback}:`;
+const upstreamBanner = `Marketplace fixture listening on ${loopback}:`;
+const banners = [appBanner, upstreamBanner];
+// Five port digits, a possible CR, and one extra character so truncation cannot validate a bad line.
+const bannerLimit = Math.max(...banners.map((banner) => banner.length)) + 7;
 
-async function freePort() {
-  const server = createServer();
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = server.address().port;
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
-
-function child(script, args = [], env = {}, processTree = false) {
-  const environment = { ...globalThis.process.env, ...env };
-  for (const [name, value] of Object.entries(environment)) if (value === undefined) delete environment[name];
-  const process = spawn(globalThis.process.execPath, [script, ...args], {
-    cwd: directory, env: environment, stdio: ["ignore", "pipe", "pipe"],
-    detached: processTree && globalThis.process.platform !== "win32", windowsHide: true,
-  });
-  let log = "";
-  for (const stream of [process.stdout, process.stderr]) stream.on("data", (part) => log = (log + part).slice(-16384));
-  const exit = once(process, "exit");
+function portAnnouncements() {
+  const seen = new Map();
+  let line = "";
   return {
-    process, log: () => log,
-    stop: async () => {
-      if (process.exitCode === null) {
-        if (processTree && globalThis.process.platform === "win32") {
-          const killer = spawn("taskkill.exe", ["/PID", String(process.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
-          await once(killer, "exit");
-        } else if (processTree) globalThis.process.kill(-process.pid, "SIGTERM");
-        else process.kill();
+    get: (banner) => seen.get(banner),
+    read(part) {
+      for (let start = 0; start < part.length;) {
+        const newline = part.indexOf("\n", start);
+        const end = newline < 0 ? part.length : newline;
+        // Keep only enough of a line to recognize or reject a banner, even without a newline.
+        line += part.slice(start, Math.min(end, start + bannerLimit - line.length));
+        if (newline < 0) break;
+        for (const banner of banners) {
+          if (!seen.has(banner) && line.startsWith(banner)) seen.set(banner, line.replace(/\r$/, ""));
+        }
+        line = "";
+        start = end + 1;
       }
-      let limit;
-      try {
-        await Promise.race([exit, new Promise((_resolve, reject) => {
-          limit = setTimeout(() => reject(new Error("owned child failed to exit")), 5000);
-        })]);
-      } finally { clearTimeout(limit); }
     },
   };
 }
 
-async function ready(base, process, path = "/health/live") {
-  for (let i = 0; i < 120; i++) {
-    assert.equal(process.process.exitCode, null, process.log());
+function child(script, args = [], env = {}, externalOwner = false) {
+  const environment = { ...globalThis.process.env, ...env };
+  for (const [name, value] of Object.entries(environment)) if (value === undefined) delete environment[name];
+  const process = spawn(globalThis.process.execPath, [script, ...args], {
+    cwd: directory, env: environment, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+  });
+  let log = "";
+  const announcements = portAnnouncements();
+  for (const stream of [process.stdout, process.stderr]) stream.on("data", (part) => log = (log + part).slice(-16384));
+  process.stdout.on("data", (part) => announcements.read(part.toString()));
+  process.on("error", (error) => { log = (log + error.message).slice(-16384); });
+  const closed = new Promise((resolve) => process.once("close", () => resolve(true)));
+  async function closeWithin(ms) {
+    let timer;
     try {
-      const response = await fetch(base + path, { signal: AbortSignal.timeout(1000) });
+      return await Promise.race([closed, new Promise((resolve) => { timer = setTimeout(resolve, ms, false); })]);
+    } finally { clearTimeout(timer); }
+  }
+  const alive = () => process.pid !== undefined && process.exitCode === null && process.signalCode === null;
+  function decodePort(line, banner) {
+    if (!line) return;
+    const text = line.slice(banner.length);
+    if (/^[1-9]\d{0,4}$/.test(text) && Number(text) <= 65535) return Number(text);
+  }
+  const deadline = performance.now() + 30_000;
+  return {
+    alive, log: () => log, deadline, settled: closeWithin,
+    announcedPort: (banner) => decodePort(announcements.get(banner), banner),
+    port: async (banner) => {
+      // Read the complete banner from this child's own stdout before making any HTTP request.
+      for (let left; (left = deadline - performance.now()) > 0;) {
+        if (!alive()) {
+          assert.ok(await closeWithin(Math.min(1000, left)), "exited child's output did not close before the startup deadline");
+          assert.ok(!announcements.get(banner), `child announced a port and then exited: ${log}`);
+          assert.fail(`child exited before binding: ${log}`);
+        }
+        const line = announcements.get(banner);
+        if (line) {
+          const port = decodePort(line, banner);
+          assert.ok(port, "child's listening banner must name a bound port");
+          return port;
+        }
+        await delay(Math.min(25, left));
+      }
+      assert.fail(`child did not publish its bound port: ${log}`);
+    },
+    stop: async (stopBy = performance.now() + 5000) => {
+      try {
+        // An external owner closes the server's lease first, without looking up its PID.
+        if (!externalOwner && alive()) process.kill("SIGTERM");
+        if (await closeWithin(Math.max(0, Math.min(1500, stopBy - performance.now())))) return;
+        if (alive()) process.kill("SIGKILL");
+        assert.ok(await closeWithin(Math.max(0, stopBy - performance.now())), "owned child's output did not settle during teardown");
+      } finally {
+        process.stdout.destroy();
+        process.stderr.destroy();
+        process.unref();
+      }
+    },
+  };
+}
+
+async function ready(base, process, path = "/health/live", readyMs = Infinity) {
+  const deadline = Math.min(process.deadline, performance.now() + readyMs);
+  for (let left; (left = deadline - performance.now()) > 0;) {
+    assert.ok(process.alive(), process.log());
+    try {
+      const response = await fetch(base + path, { signal: AbortSignal.timeout(Math.min(1000, Math.ceil(left))) });
       await response.text();
-      if (response.status === 200) return;
+      if (response.status === 200 && process.alive() && performance.now() < deadline) return;
     } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await delay(Math.max(0, Math.min(250, deadline - performance.now())));
   }
   assert.fail("server did not become live: " + process.log());
 }
 
-async function fixtureApp(profile, run, env = {}, npmStart = false) {
-  const port = await freePort(), base = `http://127.0.0.1:${port}`;
+async function boundApp(app, { path, upstreamPort, readyMs, onBound } = {}) {
+  const port = await app.port(appBanner);
+  assert.notEqual(port, upstreamPort, "app and upstream own different bound loopback ports");
+  onBound?.(port);
+  const base = `http://${loopback}:${port}`;
+  await ready(base, app, path, readyMs);
+  return { base, port };
+}
+
+async function verifyPortClosed(port, stopBy) {
+  for (let left; (left = stopBy - performance.now()) > 0;) {
+    const listening = await new Promise((resolve, reject) => {
+      const socket = connect({ host: loopback, port });
+      socket.once("connect", () => { socket.destroy(); resolve(true); });
+      socket.once("error", (error) => error.code === "ECONNREFUSED" ? resolve(false) : reject(error));
+      socket.setTimeout(Math.min(1000, Math.ceil(left)),
+        () => socket.destroy(new Error("cleanup connection check timed out")));
+    });
+    if (!listening) return;
+    await delay(Math.max(0, Math.min(25, stopBy - performance.now())));
+  }
+  assert.fail("npm start's announced port was not confirmed closed within the teardown deadline");
+}
+
+async function verifyAppClosed(app, port, stopBy, onClosed) {
+  // Teardown can use a valid banner even if the exited launcher refused readiness.
+  port ??= app?.announcedPort(appBanner);
+  if (port === undefined) return;
+  await verifyPortClosed(port, stopBy);
+  onClosed?.(port);
+}
+
+async function fixtureLifecycle(run, cleanup) {
+  const failures = [];
+  try { await run(); } catch (error) { failures.push(error); }
+  const stopBy = performance.now() + 5000;
+  for (const step of cleanup) {
+    try { await step(stopBy); } catch (error) { failures.push(error); }
+  }
+  if (failures.length > 1) {
+    throw new AggregateError(failures, "Next.js fixture had multiple failures", { cause: failures[0] });
+  }
+  if (failures.length) throw failures[0];
+}
+
+async function fixtureApp(profile, run, env = {}, npmStart = false,
+  { path = "/api/marketplace/item_1", readyMs, onClosed } = {}) {
   const entry = npmStart ? process.env.npm_execpath : "server.mjs";
   assert.ok(entry, "run the normal-start regression through npm run test:production");
-  const app = child(entry, npmStart ? ["start"] : [], {
-    NODE_ENV: undefined, NEXT_TELEMETRY_DISABLED: "1", PROFILE: profile,
-    PORT: String(port), HOSTNAME: "127.0.0.1", HOSTS: "localhost,127.0.0.1",
-    MARKETPLACE_SOURCE: "fixture", MARKETPLACE_FIXTURE_PATH: fixture,
-    ITEM_SOURCE: "fixture", FIXTURE_PATH: fileURLToPath(new URL("../../fixtures/items.json", import.meta.url)),
-    ...env,
-  }, npmStart);
-  try {
-    await ready(base, app, "/api/marketplace/item_1");
+  const owner = npmStart ? await startOwner() : undefined;
+  let app, port;
+  await fixtureLifecycle(async () => {
+    app = child(entry, npmStart ? ["start"] : [], {
+      NODE_ENV: undefined, NEXT_TELEMETRY_DISABLED: "1", PROFILE: profile,
+      PORT: "0", HOSTNAME: loopback, HOSTS: "localhost,127.0.0.1",
+      MARKETPLACE_SOURCE: "fixture", MARKETPLACE_FIXTURE_PATH: fixture,
+      ITEM_SOURCE: "fixture", FIXTURE_PATH: itemFixture,
+      ...env,
+      ...(owner ? { CORTEN_NEXT_FIXTURE_OWNER: owner.path, NODE_OPTIONS: [env.NODE_OPTIONS ?? process.env.NODE_OPTIONS,
+        `--import=${new URL("./production-owner.mjs", import.meta.url).href}`].filter(Boolean).join(" ") } : {}),
+    }, Boolean(owner));
+    const { base } = await boundApp(app, { path, readyMs, onBound: (bound) => { port = bound; } });
     await run(base);
-  } finally {
-    await app.stop();
-    if (npmStart) {
-      // Verify the outcome, not taskkill's racy per-process exit code: npm and its server are gone.
-      await new Promise((resolve, reject) => {
-        const socket = connect({ host: "127.0.0.1", port });
-        socket.on("connect", () => { socket.destroy(); reject(new Error("npm start server survived cleanup")); });
-        socket.on("error", (error) => error.code === "ECONNREFUSED" ? resolve() : reject(error));
-        socket.setTimeout(1000, () => socket.destroy(new Error("cleanup connection check timed out")));
-      });
-    }
-  }
+  }, [() => owner?.close(), (stopBy) => app?.stop(stopBy),
+    (stopBy) => npmStart && verifyAppClosed(app, port, stopBy, onClosed)]);
 }
 
 test("only the marked cleanup request returns the scriptless Home shelf", { timeout: 45000 }, async () => {
@@ -225,19 +321,52 @@ test(`built ${profile || "default"} artifact preserves native not-found prerende
   assert.match(wrong.stderr, /PROFILE must match the Next build profile/);
 });
 
+async function checkStartPages(base, { paths = ["/marketplace/en-US/item_1", "/", "/items/item_1"], timeout = 5000 } = {}) {
+  // Leave time for teardown even after a slow startup; the same signal bounds all response bodies.
+  const signal = AbortSignal.timeout(timeout);
+  for (const path of paths) {
+    const response = await fetch(base + path, { signal });
+    const html = await response.text();
+    assert.equal(response.status, 200, path);
+    assert.doesNotMatch(html, /dispatcher\.getOwner/);
+    assert.match(html, /<h1\b/);
+    if (path === "/") assert.match(html, /href="\/items\/item_1"><strong>Loopback test item<\/strong>/);
+    if (path === "/items/item_1") assert.match(html, /<h1[^>]*>Loopback test item<\/h1>/);
+  }
+}
+
 test(`npm start entry with NODE_ENV unset: ${profile || "defaults"}`, { timeout: 45000 }, async () => {
   // npm does not set NODE_ENV. Exercise its real lifecycle command, not just node server.mjs.
   const { scripts } = JSON.parse(await readFile(new URL("./package.json", import.meta.url), "utf8"));
   assert.equal(scripts.start, "node server.mjs");
-  await fixtureApp(profile, async (base) => {
-    for (const path of ["/marketplace/en-US/item_1", "/", "/items/item_1"]) {
-      const response = await fetch(base + path);
-      const html = await response.text();
-      assert.equal(response.status, 200, path);
-      assert.doesNotMatch(html, /dispatcher\.getOwner/);
-      assert.match(html, /<h1\b/);
+  await fixtureApp(profile, checkStartPages, {}, true);
+});
+
+test(`npm start entry with NODE_ENV unset: ${profile || "defaults"} cleans up after a stalled item response`,
+  { timeout: 45000 }, async () => {
+    const seen = [], closedPorts = [];
+    const upstream = createServer((req, res) => {
+      seen.push(req.url);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.write('{"catalog_item_id":');
+      // A setup or deadline regression must not leave the synthetic source open forever.
+      const release = setTimeout(() => res.end('"item_1","title":"Loopback test item"}'), 4500);
+      res.once("close", () => clearTimeout(release));
+    });
+    upstream.listen(0, loopback);
+    await once(upstream, "listening");
+    try {
+      await assert.rejects(fixtureApp(profile, (base) => checkStartPages(base, { paths: ["/items/item_1"], timeout: 2500 }),
+        { ITEM_SOURCE: "api", API_BASE: `http://${loopback}:${upstream.address().port}` }, true,
+        { onClosed: (port) => closedPorts.push(port) }), { name: "TimeoutError" });
+      assert.deepEqual(seen, ["/api/discovery/items/item_1"]);
+      assert.equal(closedPorts.length, 1, "teardown must confirm the ready app's port closed");
+    } finally {
+      const closed = once(upstream, "close");
+      upstream.close();
+      upstream.closeAllConnections();
+      await closed;
     }
-  }, {}, true);
 });
 
 test(`Chromium ${profile || "default"}: native 404 hydration and valid navigation`, { timeout: 60000 }, async () => {
@@ -348,18 +477,154 @@ test("Chromium records and replays the Marketplace 404 in both JavaScript modes"
   }, { NODE_ENV: "production" });
 });
 
+if (profile) test("native matched bounded production qualification: a failed bind cannot use the existing listener", { timeout: 45000 }, async () => {
+  let requests = 0;
+  const other = createServer((_req, res) => { requests++; res.end("other listener"); });
+  other.listen(0, loopback);
+  await once(other, "listening");
+  const { port } = other.address();
+  try {
+    await assert.rejects(fixtureApp(profile, () => assert.fail("occupied port became ready"), {
+      PORT: String(port), HOSTS: loopback,
+    }), /child exited before binding:[\s\S]*EADDRINUSE/);
+    assert.equal(requests, 0, "startup never probed the other listener");
+    const stillOwned = await fetch(`http://${loopback}:${port}`, { signal: AbortSignal.timeout(1000) });
+    assert.equal(await stillOwned.text(), "other listener");
+  } finally { await new Promise((resolve) => other.close(resolve)); }
+});
+
+if (profile) test("native matched bounded production qualification: port announcements require a complete line", () => {
+  const received = portAnnouncements();
+  received.read("noise".repeat(4100) + "\n" + appBanner.slice(0, 10));
+  received.read(appBanner.slice(10) + "3456\r");
+  assert.equal(received.get(appBanner), undefined);
+  received.read("\n" + appBanner + "1234\n");
+  assert.equal(received.get(appBanner), appBanner + "3456");
+  received.read(upstreamBanner + "65432" + " ".repeat(1000) + "\n");
+  assert.ok(received.get(upstreamBanner).length > upstreamBanner.length + 5, "an oversized line cannot turn into a valid banner");
+});
+
+if (profile) test("native matched bounded production qualification: a dead child cannot advertise readiness", { timeout: 10000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "nextjs-banner-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const receipt = join(directory, "port");
+  const app = child("-e", [`
+    const server = require("node:net").createServer();
+    server.listen(0, ${JSON.stringify(loopback)}, () => {
+      const port = String(server.address().port);
+      require("node:fs").writeFileSync(${JSON.stringify(receipt)}, port, { flag: "wx" });
+      process.stdout.write(${JSON.stringify(appBanner)} + port + "\\r\\n");
+      process.stdout.write("noise".repeat(4100) + "\\n", () => process.exit(1));
+    });
+  `]);
+  const confirmed = [];
+  await assert.rejects(fixtureLifecycle(async () => {
+    assert.ok(await app.settled(5000), "the stand-in did not exit");
+    assert.ok(!app.log().includes(appBanner), "the bounded log still includes the early banner");
+    await boundApp(app, { onBound: () => assert.fail("dead app became ready") });
+  }, [(stopBy) => app.stop(stopBy), (stopBy) => verifyAppClosed(app, undefined, stopBy, (port) => confirmed.push(port))]),
+  /child announced a port and then exited/);
+  assert.deepEqual(confirmed, [Number(await readFile(receipt, "utf8"))], "teardown verified the actual bound port");
+});
+
+if (profile) test("native matched bounded production qualification: teardown preserves the startup failure", async () => {
+  const primary = new Error("readiness refused");
+  const launcher = new Error("launcher did not settle");
+  const closure = new Error("port closure unconfirmed");
+  await assert.rejects(fixtureLifecycle(() => { throw primary; }, [
+    () => { throw launcher; },
+    () => { throw closure; },
+  ]), (error) => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.cause, primary);
+    assert.deepEqual(error.errors, [primary, launcher, closure]);
+    return true;
+  });
+});
+
+if (profile) test("native matched bounded production qualification: an orphan server without a port follows its original owner", { timeout: 15000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "nextjs-owner-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const receipt = join(directory, "exit");
+  const module = new URL("./production-owner.mjs", import.meta.url).href;
+  const leaf = `import { writeFileSync } from "node:fs";
+import { exitOnOwnerClose } from ${JSON.stringify(module)};
+process.on("exit", (code) => writeFileSync(${JSON.stringify(receipt)}, String(code), { flag: "wx" }));
+setTimeout(() => process.exit(91), 10000);
+await exitOnOwnerClose(process.env.CORTEN_NEXT_FIXTURE_OWNER);
+process.send("server waiting for owner");`;
+  const launch = `const leaf = require("node:child_process").spawn(process.execPath,
+    ["--input-type=module", "-e", ${JSON.stringify(leaf)}], { stdio: [0, 1, 2, "ipc"], detached: true, windowsHide: true });
+leaf.once("message", (message) => { console.log(message); leaf.disconnect(); leaf.unref(); });`;
+  const owner = await startOwner();
+  let app;
+  try {
+    app = child("-e", [launch], { CORTEN_NEXT_FIXTURE_OWNER: owner.path }, true);
+    const bound = performance.now() + 5000;
+    while ((app.alive() || !app.log().includes("server waiting for owner")) && performance.now() < bound) await delay(10);
+    assert.ok(!app.alive() && app.log().includes("server waiting for owner"), app.log());
+    await assert.rejects(readFile(receipt), { code: "ENOENT" });
+  } finally {
+    try { await owner.close(); }
+    finally { await app?.stop(); }
+  }
+  // Windows can close the parent's output on its exit. Use a receipt from the
+  // server's own exit, not that output or a recycled numeric PID.
+  const stopBy = performance.now() + 2000;
+  let status;
+  do {
+    try { status = await readFile(receipt, "utf8"); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+    if (status) break;
+    await delay(10);
+  } while (performance.now() < stopBy);
+  assert.equal(status, "0", "the server exited when its owner disconnected, not at its fallback deadline");
+});
+
+if (profile) test("native matched bounded production qualification: a stuck server before binding follows its owner", { timeout: 15000 }, async () => {
+  const owner = await startOwner();
+  const module = new URL("./production-owner.mjs", import.meta.url).href;
+  let app;
+  try {
+    app = child("--input-type=module", ["-e", `
+      import { writeSync } from "node:fs";
+      import { exitOnOwnerClose } from ${JSON.stringify(module)};
+      await exitOnOwnerClose(process.env.CORTEN_NEXT_FIXTURE_OWNER);
+      writeSync(1, "server stuck before binding\\n");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000);
+    `], { CORTEN_NEXT_FIXTURE_OWNER: owner.path });
+    const bound = performance.now() + 5000;
+    while (app.alive() && !app.log().includes("server stuck before binding") && performance.now() < bound) await delay(10);
+    assert.ok(app.alive() && app.log().includes("server stuck before binding"), app.log());
+  } finally {
+    try {
+      await owner.close();
+      if (app) assert.ok(await app.settled(1500), "stuck server survived owner disconnect");
+    } finally { await app?.stop(); }
+  }
+});
+
+if (profile) test("native matched bounded production qualification: npm start closes a bound but unready server", { timeout: 45000 }, async () => {
+  const closed = [];
+  await assert.rejects(fixtureApp(profile, () => assert.fail("missing item became ready"), {}, true, {
+    path: "/api/marketplace/no-such-item", readyMs: 700, onClosed: (port) => closed.push(port),
+  }), /server did not become live:.*Next.js listening on 127\.0\.0\.1:\d+/s);
+  assert.equal(closed.length, 1, "teardown did not confirm that the announced port had closed");
+});
+
 for (const source of profile ? ["fixture", "api"] : []) {
   test(`native matched bounded production qualification: ${source}`, { timeout: 150000 }, async () => {
-    const upstreamPort = await freePort(), port = await freePort();
-    const upstreamBase = `http://127.0.0.1:${upstreamPort}`, base = `http://127.0.0.1:${port}`;
-    const upstream = child(upstreamScript, [], { PORT: String(upstreamPort), MARKETPLACE_FIXTURE_PATH: fixture });
-    const app = child("server.mjs", [], {
-      NODE_ENV: undefined, NEXT_TELEMETRY_DISABLED: "1", PROFILE: "matched", HOSTNAME: "127.0.0.1",
-      PORT: String(port), HOSTS: "localhost,127.0.0.1", MAX_CONNECTIONS: "1000",
-      API_BASE: upstreamBase, MARKETPLACE_SOURCE: source, MARKETPLACE_FIXTURE_PATH: fixture,
-    });
+    const upstream = child("production-fixture-upstream.mjs", [], { MARKETPLACE_FIXTURE_PATH: fixture });
+    let app;
     try {
-      await ready(base, app);
+      const upstreamPort = await upstream.port(upstreamBanner);
+      const upstreamBase = `http://${loopback}:${upstreamPort}`;
+      app = child("server.mjs", [], {
+        NODE_ENV: undefined, NEXT_TELEMETRY_DISABLED: "1", PROFILE: "matched", HOSTNAME: loopback,
+        PORT: "0", HOSTS: "localhost,127.0.0.1", MAX_CONNECTIONS: "1000",
+        API_BASE: upstreamBase, MARKETPLACE_SOURCE: source, MARKETPLACE_FIXTURE_PATH: fixture,
+      });
+      const { base } = await boundApp(app, { upstreamPort });
       const result = await qualify({ base, source, upstream: upstreamBase });
       await mkdir(new URL("./work/", import.meta.url), { recursive: true });
       await writeFile(new URL(`./work/bounded-qualification-${source}.json`, import.meta.url), JSON.stringify(result, null, 2));
@@ -430,6 +695,6 @@ for (const source of profile ? ["fixture", "api"] : []) {
       assert.equal(live.status, 200);
       assert.equal(await live.text(), "ok");
       console.log(`${source}: bounded qualification passed. Connection-flood resistance: not measured.`);
-    } finally { await Promise.all([app.stop(), upstream.stop()]); }
+    } finally { await Promise.all([app?.stop(), upstream.stop()]); }
   });
 }

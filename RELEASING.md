@@ -101,8 +101,10 @@ publication.
 3. Run `node scripts/changelog.mjs release X.Y.Z YYYY-MM-DD` with the release version and date.
    It puts fragments starting with `**Breaking:**` first, then the rest, in filename order within
    each group. It moves any inline Unreleased entries after them without reordering and keeps the
-   pending-notes link under `## Unreleased`. It moves the previous release section unchanged to
+   pending-notes link under `## Unreleased`. It moves the previous release to
    `CHANGELOG.X.Y.Z.md` beside `CHANGELOG.md` and adds its link under `## Release archive`.
+   The archive preserves the release text and its line endings, but ends with one newline
+   instead of the blank lines that separated sections in the index.
    If archive creation succeeded but the index is unchanged after a failure, rerun the same
    command. It reuses byte-identical archives and refuses to overwrite a differing archive.
    Review the changelog diff and include the archive and fragment deletions in the preparation
@@ -161,8 +163,9 @@ branch for one patch, not a maintained release branch.
    newer minor shipped meanwhile, patch from its tag instead. Prepare one release at a time, so a
    patch and a minor are never tagged in parallel. Then [publish](#publish) that SHA.
 5. After the release, add its versioned section to `main` in a pull request, keeping only the
-   newest release in `CHANGELOG.md`. Move the older of the two sections unchanged into its
-   own `CHANGELOG.X.Y.Z.md` and link it under `## Release archive` in version order. Remove the
+   newest release in `CHANGELOG.md`. Move the older section into its own `CHANGELOG.X.Y.Z.md`,
+   following the archive rule in [Prepare the candidate](#prepare-the-candidate), and link it
+   under `## Release archive` in version order. Remove the
    fix's pending entry from `changelog.d/` (or from `## Unreleased` if it was an inline entry)
    so it is not released twice.
 

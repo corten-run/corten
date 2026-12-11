@@ -1,9 +1,9 @@
 // Standalone build and saved image receipt cases, registered by round.test.mjs.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { PENDING_DIRECT_BUILD } from "./round.mjs";
@@ -64,13 +64,24 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     // Load the real CLI with fake Docker: nothing can build or remove a real image.
     const fakeDocker = "data:text/javascript;base64," + Buffer.from(`
       import { createHash } from "node:crypto";
-      import { appendFileSync, existsSync, readFileSync } from "node:fs";
+      import { appendFileSync, existsSync, lstatSync, readFileSync } from "node:fs";
       import fs from "node:fs";
       import { syncBuiltinESMExports } from "node:module";
       import { basename, dirname, join } from "node:path";
       import { spawn, spawnSync } from "node:child_process";
       import { mock } from "node:test";
       const rmSync = fs.rmSync;
+      if (process.env.BUILD_REBUILD_MODE === "rebuild-torn-save") {
+        const write = fs.writeFileSync;
+        fs.writeFileSync = (path, data, options) => {
+          if (typeof path === "string" && basename(path) === "docker-rebuild.json") {
+            write(path, String(data).slice(0, 7), options);
+            process.exit(72);
+          }
+          return write(path, data, options);
+        };
+        syncBuiltinESMExports();
+      }
       if (process.env.BUILD_LOST_IMAGE) {
         fs.rmSync = (path, options) => {
           rmSync(path, options);
@@ -80,6 +91,11 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         };
         syncBuiltinESMExports();
       }
+      const originalEndpoint = "unix:///fixture-original.sock";
+      const otherEndpoint = "unix:///fixture-other.sock";
+      let builder, volume, container, builds = 0, currentEndpoint = originalEndpoint, replaced = false;
+      const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
+      const refuse = () => ({ status: 1, stdout: "", stderr: "fixture Docker rebuild failure" });
       mock.module("node:child_process", { exports: { spawn, spawnSync(command, args, options) {
         if (command === "git" && args[0] === "status" && process.env.BUILD_GIT_STATUS_FAIL) {
           return { status: null, error: new Error("private fixture Git failure"), stdout: "", stderr: "" };
@@ -104,25 +120,119 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         if (process.env.BUILD_LOST_IMAGE && args[0] === "build") {
           return { status: null, signal: "SIGTERM", stdout: "", stderr: "" };
         }
-        if (args[0] === "buildx") {
-          if (args[1] === "build" && process.env.BUILD_SWITCH_TO) {
-            const view = readFileSync(join(args.at(-1), "views/item.ejs"), "utf8");
-            appendFileSync(process.env.BUILD_TRACE, "diagnostic context from " + /fixture-context-[AB]/.exec(view)?.[0] + "\\n");
-          }
-          const id = args[1] === "create" ? args[args.indexOf("--name") + 1] : args.at(-1);
-          appendFileSync(process.env.BUILD_TRACE, args[1] + " " + id + "\\n");
-          const refused = args[1] === "build" || (args[1] === "rm" && process.env.BUILD_REBUILD_MODE === "rebuild-uncertain") ||
-            (args[1] === "create" && process.env.BUILD_REBUILD_MODE === "rebuild-unacknowledged");
-          return { status: refused ? 1 : 0, stdout: "", stderr: refused ? "fixture buildx failure" : "" };
+        if (args[0] === "buildx" && args[1] === "version") return ok("fixture buildx");
+        if (args[0] === "context" && args[1] === "inspect") return ok(
+          process.env.BUILD_REBUILD_MODE === "rebuild-remote" ? "ssh://fixture.invalid" : currentEndpoint);
+        if (args[0] === "info" && args.at(-1) === "{{.ID}}") {
+          return ok(!replaced && (options.env.DOCKER_HOST || currentEndpoint) === originalEndpoint ? "fixture-original" : "fixture-other");
         }
+        if (options?.env?.BUILDX_CONFIG && ["buildx", "container", "volume", "exec"].includes(args[0])) {
+          const config = options.env.BUILDX_CONFIG;
+          const mode = process.env.BUILD_REBUILD_MODE;
+          const command = args.slice(0, 2).join(" ");
+          if (!lstatSync(config).isDirectory()) throw new Error("missing private Buildx configuration");
+          if ((options.env.DOCKER_HOST || currentEndpoint) !== originalEndpoint || replaced) {
+            appendFileSync(process.env.BUILD_TRACE, "other daemon " + command + "\\n");
+            if (["container ls", "volume ls"].includes(command)) return ok();
+            throw new Error("operation on another daemon: " + command);
+          }
+          switch (command) {
+            case "buildx create": {
+              if (container || volume) throw new Error("previous builder resources were not removed");
+              const name = args[args.indexOf("--name") + 1];
+              const token = args.find(arg => arg.startsWith("env.CORTEN_REBUILD_OWNER="))?.split("=")[1];
+              if (name !== "bb-dr-" + token || builder?.config === config || args.includes("--bootstrap") ||
+                  args.at(-1) !== originalEndpoint || options.env.DOCKER_HOST !== originalEndpoint) {
+                throw new Error("expected a fresh private registration before bootstrap");
+              }
+              const node = "buildx_buildkit_" + name + "0";
+              const id = createHash("sha256").update(name).digest("hex");
+              builder = { name, node, id, config, token };
+              appendFileSync(process.env.BUILD_TRACE, "create " + name + " " + id + "\\n");
+              return mode === "rebuild-unacknowledged" ? refuse() : ok();
+            }
+            case "volume create": {
+              if (args.at(-1) !== builder.node + "_state" ||
+                  !args.includes("org.corten.rebuild.owner=" + builder.token)) throw new Error("expected the owned state volume");
+              volume = { Name: args.at(-1), Driver: "local", Scope: "local",
+                Labels: { "org.corten.rebuild.owner": builder.token }, CreatedAt: "fixture time" };
+              if (mode === "rebuild-interrupted") {
+                appendFileSync(process.env.BUILD_TRACE, "allocated " + volume.Name + "\\n");
+                process.exit(73);
+              }
+              return ok(volume.Name);
+            }
+            case "buildx inspect":
+              if (args.at(-1) !== builder.name || !volume || config !== builder.config || !args.includes("--bootstrap")) {
+                throw new Error("expected bootstrap of the exact registration with its volume");
+              }
+              container = { Id: builder.id, Name: "/" + builder.node, State: { Running: true, StartedAt: "2026-12-09T03:00:00.001Z" },
+                Config: { Env: ["CORTEN_REBUILD_OWNER=" + builder.token] },
+                Mounts: [{ Destination: "/var/lib/buildkit", Type: "volume", Name: volume.Name }] };
+              return ok();
+            case "container ls": return mode === "rebuild-list-refused" ? refuse() : ok(container?.Id);
+            case "volume ls": return ok(volume?.Name);
+            case "container inspect":
+              if (args.at(-1) !== container?.Id) throw new Error("expected inspection by exact container ID");
+              return ok(JSON.stringify(container));
+            case "volume inspect":
+              if (args.at(-1) !== volume?.Name) throw new Error("expected inspection of the exact state volume");
+              return ok(JSON.stringify(volume));
+            case "buildx build":
+              if (args[args.indexOf("--builder") + 1] !== builder.name || config !== builder.config) throw new Error("wrong build registration");
+              builds += 1;
+              if (process.env.BUILD_SWITCH_TO) {
+                const view = readFileSync(join(args.at(-1), "views/item.ejs"), "utf8");
+                appendFileSync(process.env.BUILD_TRACE, "diagnostic context from " + /fixture-context-[AB]/.exec(view)?.[0] + "\\n");
+              }
+              if (mode === "rebuild-client-timeout") return { ...ok("private-buildx-CANARY"),
+                error: Object.assign(new Error("private-buildx-CANARY"), { code: "ETIMEDOUT" }) };
+              if (mode === "rebuild-client-signal") return { ...ok("private-buildx-CANARY"), status: null, signal: "SIGKILL" };
+              if (mode === "rebuild-client-wrapper-1") return { ...refuse(), stderr: "private-buildx-CANARY", signal: null };
+              if (mode === "rebuild-client-wrapper-255") return { ...ok(), status: 255, signal: null };
+              if (mode === "rebuild-client-wrapper-143") return { ...ok(), status: 143, signal: null };
+              if (mode === "rebuild-context-switched") { currentEndpoint = otherEndpoint; return ok(); }
+              if (mode === "rebuild-daemon-replaced") return ok();
+              if (mode === "rebuild-later-failure") return builds < 3 ? ok("#1 [1/1] RUN fixture\\n") : refuse();
+              if (mode === "rebuild-restarted") {
+                container.State.StartedAt = "2026-12-09T03:00:00.002Z";
+                return ok("#1 [1/1] RUN fixture\\n");
+              }
+              if (mode === "rebuild-counter-regressed") return ok("#1 [1/1] RUN fixture\\n");
+              if (mode === "rebuild-complete") return ok("#1 [1/1] RUN fixture\\n");
+              if (mode === "rebuild-settled") return ok("#1 [1/1] COPY private-buildx-CANARY\\n");
+              if (["rebuild-uncertain", "switch-test", "rebuild-cpu-unreadable", "rebuild-cpu-refused"].includes(mode)) return ok();
+              throw new Error("unexpected measured Buildx call in " + mode);
+            case "container rm":
+              if (args.at(-1) !== container?.Id) throw new Error("expected removal by exact container ID");
+              appendFileSync(process.env.BUILD_TRACE, "rm " + container.Id + "\\n");
+              if (mode === "rebuild-uncertain") return refuse();
+              container = undefined;
+              return ok();
+            case "volume rm":
+              if (container || args.at(-1) !== volume?.Name || args.includes("--force")) throw new Error("unsafe state volume removal");
+              appendFileSync(process.env.BUILD_TRACE, "removed volume " + volume.Name + "\\n");
+              volume = undefined;
+              return ok();
+            default:
+              if (args[0] === "exec" && args[1] === container?.Id) {
+                if (mode === "rebuild-daemon-replaced" && builds) replaced = true;
+                if (mode === "rebuild-restarted") return ok(builds ? "usage_usec 100\\n" : "usage_usec 1\\n");
+                if (mode === "rebuild-counter-regressed") return ok(builds ? "usage_usec 1\\n" : "usage_usec 100\\n");
+                if (mode === "rebuild-cpu-unreadable") return ok("private-buildx-CANARY\\n");
+                if (mode === "rebuild-cpu-refused") return { ...refuse(), stdout: "private-buildx-CANARY", stderr: "private-buildx-CANARY" };
+                return ok("usage_usec 1\\n");
+              }
+              throw new Error("unexpected private Docker command " + command);
+          }
+        }
+        if (args[0] === "buildx") throw new Error("unexpected non-private Buildx command");
         if (args[0] === "run") return { status: 0, stdout: "a".repeat(64) + "\\n", stderr: "" };
         if (args[0] === "rm" && process.env.BUILD_RA_REMOVE_FAIL) {
           appendFileSync(process.env.BUILD_TRACE, "remove " + args.at(-1) + "\\n");
           return { status: 1, stdout: "", stderr: "fixture container removal failure" };
         }
-        if (args[0] === "exec") return args[1].startsWith("buildx_buildkit_")
-          ? { status: 0, stdout: "usage_usec 1\\n", stderr: "" }
-          : { status: 1, stdout: "", stderr: "fixture rust-analyzer setup failure" };
+        if (args[0] === "exec") return { status: 1, stdout: "", stderr: "fixture rust-analyzer setup failure" };
         if (process.env.BUILD_SWITCH_TO && args[0] === "build" && args.some(arg => arg.startsWith("bb-express:src-"))) {
           const view = readFileSync(join(args.at(-1), "views/item.ejs"), "utf8");
           appendFileSync(process.env.BUILD_TRACE, "context from " + /fixture-context-[AB]/.exec(view)?.[0] + "\\n");
@@ -332,23 +442,100 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     const diagnosed = JSON.parse(readFileSync(join(root, "bench/fullstack/results/switch-test/docker-rebuild.json"), "utf8")).express;
     assert.equal(diagnosed.commit, a.slice(0, 8));
     assert.equal(diagnosed.dirty, false);
-    for (const [round, expected, removed] of /** @type {const} */ ([
-      ["rebuild-settled", 0, true], ["rebuild-uncertain", 4, true], ["rebuild-unacknowledged", 4, false],
+    for (const [round, expected, count, removed, volumes] of /** @type {const} */ ([
+      ["rebuild-list-refused", 0, 0, 0, 0],
+      ["rebuild-complete", 0, 3, 3, 3], ["rebuild-settled", 0, 1, 1, 1],
+      ["rebuild-context-switched", 0, 1, 1, 1], ["rebuild-daemon-replaced", 4, 1, 0, 0],
+      ["rebuild-later-failure", 4, 1, 0, 0],
+      ["rebuild-restarted", 0, 1, 1, 1], ["rebuild-counter-regressed", 0, 1, 1, 1],
+      ["rebuild-cpu-unreadable", 0, 1, 1, 1], ["rebuild-cpu-refused", 0, 1, 1, 1],
+      ["rebuild-uncertain", 4, 1, 1, 0], ["rebuild-unacknowledged", 4, 1, 0, 0],
+      ["rebuild-client-timeout", 4, 1, 0, 0], ["rebuild-client-signal", 4, 1, 0, 0],
+      ["rebuild-client-wrapper-1", 4, 1, 0, 0],
+      ["rebuild-client-wrapper-255", 4, 1, 0, 0], ["rebuild-client-wrapper-143", 4, 1, 0, 0],
     ])) {
       const rebuild = run("fastapi", "0-3", root, false, round);
-      assert.equal(rebuild.status, expected, rebuild.stderr);
+      assert.equal(rebuild.status, expected, `${round}: ${rebuild.stderr}`);
       const calls = readFileSync(trace, "utf8");
-      const id = /^create (bb-dr-fastapi-[a-f0-9-]+)$/m.exec(calls)?.[1];
-      assert.ok(id, `${round} did not start a builder:\n${rebuild.stdout}\n${rebuild.stderr}\n${calls}`);
-      assert.deepEqual(calls.match(/^rm bb-dr-.+$/gm) ?? [], removed ? [`rm ${id}`] : [], "remove only the acknowledged builder");
+      assert.doesNotMatch(calls, /^other daemon /m);
+      const owned = [...calls.matchAll(/^create (bb-dr-[a-f0-9-]+) ([a-f0-9]{64})$/gm)];
+      assert.equal(owned.length, count, calls);
+      assert.equal(new Set(owned.map(([, name]) => name)).size, count);
+      assert.deepEqual(calls.match(/^rm [a-f0-9]{64}$/gm) ?? [],
+        owned.slice(0, removed).map(([, , id]) => "rm " + id), "remove only by acknowledged container ID");
+      assert.deepEqual(calls.match(/^removed volume .+$/gm) ?? [],
+        owned.slice(0, volumes).map(([, name]) => "removed volume buildx_buildkit_" + name + "0_state"));
       const marker = join(root, "bench/fullstack/results", round, PENDING_DIRECT_BUILD);
       assert.equal(existsSync(marker), expected === 4);
+      const builderNote = join(dirname(dirname(marker)), `.docker-rebuild-${round}.pending.json`);
+      assert.equal(existsSync(builderNote), expected === 4, "retain only an unsettled builder note");
+      const rows = JSON.parse(readFileSync(join(dirname(marker), "docker-rebuild.json"), "utf8"));
+      assert.equal(rows.fastapi.complete, round === "rebuild-complete");
+      if (round === "rebuild-later-failure") {
+        assert.ok(rows.fastapi.cold, "retain the completed cold build");
+        assert.equal(rows.fastapi.kept.runs.length, 1, "retain the completed warm build");
+        assert.equal(rows.fastapi.imported, undefined);
+        assert.match(rows.fastapi.error, /completion unconfirmed.*daemon resources retained/);
+      }
+      if (round === "rebuild-settled" || round === "rebuild-context-switched" || round === "rebuild-uncertain") {
+        assert.match(rows.fastapi.error, /ran no RUN step/, "the build exited zero before measurement validation failed");
+      }
+      if (round === "rebuild-cpu-unreadable") assert.match(rows.fastapi.error, /^no usage_usec in the builder's cpu\.stat$/);
+      if (round === "rebuild-cpu-refused") assert.match(rows.fastapi.error, /^builder CPU counter read failed$/);
+      // Builder and Docker output never reaches a saved row or the run's output.
+      assert.doesNotMatch(JSON.stringify(rows) + rebuild.stdout + rebuild.stderr, /private-buildx-CANARY/);
+      if (round === "rebuild-uncertain") assert.match(rows.fastapi.error, /removal unconfirmed/);
+      if (round === "rebuild-daemon-replaced") assert.match(rows.fastapi.error, /Engine identity changed or is unconfirmed/);
+      if (round.startsWith("rebuild-client-")) {
+        assert.match(rows.fastapi.error, /completion unconfirmed.*daemon resources retained/);
+        const outcome = round === "rebuild-client-timeout" ? "client timeout" : round === "rebuild-client-signal"
+          ? "client signal SIGKILL" : "client exit " + round.split("-").at(-1);
+        assert.ok(rows.fastapi.error.endsWith(`(${outcome})`), `saved diagnostic should name ${outcome}`);
+        assert.ok((rebuild.stdout + rebuild.stderr).includes(outcome), `run output should name ${outcome}`);
+        assert.equal(rows.fastapi.cold, undefined, "no partial measured build from an unacknowledged command");
+      }
+      if (round === "rebuild-restarted" || round === "rebuild-counter-regressed") {
+        assert.match(rows.fastapi.error, round === "rebuild-restarted" ? /builder start changed/ : /CPU counter went backwards/);
+        assert.equal(rows.fastapi.cold, undefined, "invalid CPU measurements are not retained");
+      }
+      if (round === "rebuild-list-refused") assert.match(rows.fastapi.error, /builder preflight refused before registration/);
       if (expected === 4) {
         assert.match(rebuild.stderr, /Docker rebuild builder custody unconfirmed/);
         assert.match(rebuild.stderr, /Docker rebuild custody unconfirmed for fastapi/);
-        rmSync(marker); // This builder existed only in the mock.
+        const retained = readdirSync(temp).filter((name) => name.startsWith("corten-docker-rebuild-"));
+        assert.equal(retained.length, 1);
+        assert.equal(readdirSync(join(temp, retained[0])).filter((name) => name.startsWith("buildx-")).length, 1);
+        rmSync(join(temp, retained[0]), { recursive: true }); // All daemon resources were mocked.
+        rmSync(marker);
+        rmSync(builderNote);
       }
     }
+    const remoteRound = join(root, "bench/fullstack/results/rebuild-remote");
+    const remoteOutput = join(remoteRound, "docker-rebuild.json");
+    const oldDiagnostic = { complete: true, cold: { ms: 1 }, kept: { ms: 2 }, imported: { ms: 3 } };
+    const tornRound = join(dirname(remoteRound), "rebuild-torn-save");
+    const tornOutput = join(tornRound, "docker-rebuild.json");
+    const oldBytes = JSON.stringify({ fastapi: oldDiagnostic, express: oldDiagnostic });
+    mkdirSync(tornRound, { recursive: true });
+    writeFileSync(tornOutput, oldBytes);
+    const torn = run("fastapi", "0-3", root, false, "rebuild-torn-save");
+    assert.equal(torn.status, 4, torn.stderr);
+    assert.equal(readFileSync(tornOutput, "utf8"), oldBytes, "a partial staged write cannot destroy completed rows");
+    assert.doesNotMatch(readFileSync(trace, "utf8"), /^create bb-dr-/m);
+    rmSync(join(tornRound, PENDING_DIRECT_BUILD)); // No real Docker work.
+    mkdirSync(remoteRound, { recursive: true });
+    writeFileSync(remoteOutput, JSON.stringify({ fastapi: oldDiagnostic, express: oldDiagnostic }));
+    const remoteBuild = run("fastapi", "0-3", root, false, "rebuild-remote");
+    assert.equal(remoteBuild.status, 0, remoteBuild.stderr);
+    assert.ok(!existsSync(join(remoteRound, PENDING_DIRECT_BUILD)), "read-only refusal leaves no parent custody");
+    const savedRemoteBuild = JSON.parse(readFileSync(join(remoteRound, "build.json"), "utf8"));
+    assert.ok(savedRemoteBuild.fastapi.clean, "the primary build remains saved");
+    const { fastapi: remoteDiagnostic, express: otherDiagnostic } = JSON.parse(readFileSync(remoteOutput, "utf8"));
+    assert.equal(remoteDiagnostic.complete, false);
+    assert.match(remoteDiagnostic.error, /confirmed local Unix socket or Windows named pipe/);
+    for (const kind of ["cold", "kept", "imported"]) assert.equal(remoteDiagnostic[kind], undefined);
+    assert.deepEqual(otherDiagnostic, oldDiagnostic);
+    assert.doesNotMatch(readFileSync(trace, "utf8"), /^create bb-dr-|^volume$|^buildx$/m);
     const direct = (/** @type {string} */ file, /** @type {string} */ app, /** @type {string} */ round,
       /** @type {Record<string, string>} */ extra = {}) => {
       writeFileSync(trace, "");
@@ -362,6 +549,11 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     assert.doesNotMatch(gitFailure.stderr, /private fixture/);
     assert.equal(readFileSync(trace, "utf8"), "", "a failed Git read cannot start a diagnostic");
     assert.ok(!existsSync(join(root, "bench/fullstack/results/direct-git-failed", PENDING_DIRECT_BUILD)));
+    const remote = direct("docker-rebuild.mjs", "fastapi", "direct-remote", { BUILD_REBUILD_MODE: "rebuild-remote" });
+    assert.notEqual(remote.status, 0);
+    assert.match(remote.stderr, /Docker rebuild needs a confirmed local Unix socket or Windows named pipe/);
+    assert.equal(readFileSync(trace, "utf8"), "context\n", "an unsupported socket must not reach the Engine");
+    assert.ok(!existsSync(join(root, "bench/fullstack/results/direct-remote", PENDING_DIRECT_BUILD)));
     const failed = direct("docker-rebuild.mjs", "fastapi", "direct-rebuild", { BUILD_REBUILD_MODE: "rebuild-uncertain" });
     assert.equal(failed.status, 1, failed.stderr);
     assert.match(failed.stderr, /Docker rebuild builder custody unconfirmed/);
@@ -371,6 +563,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     assert.equal(blocked.status, 4, blocked.stderr);
     assert.equal(readFileSync(trace, "utf8"), "", "the other direct diagnostic cannot pass the pending custody marker");
     rmSync(pending); // There was no real Docker work.
+    rmSync(join(dirname(dirname(pending)), ".docker-rebuild-direct-rebuild.pending.json"));
     const settled = direct("rust-analyzer.mjs", "corten", "direct-ra-settled");
     assert.equal(settled.status, 0, settled.stderr);
     assert.ok(!existsSync(join(root, "bench/fullstack/results/direct-ra-settled", PENDING_DIRECT_BUILD)));
@@ -378,7 +571,38 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     assert.equal(ra.status, 1, ra.stderr);
     assert.match(ra.stderr, /rust-analyzer Docker work unconfirmed/);
     assert.match(readFileSync(trace, "utf8"), /^remove a{64}$/m);
-    assert.match(readFileSync(join(root, "bench/fullstack/results/direct-ra-uncertain", PENDING_DIRECT_BUILD), "utf8"), /^direct-build\/v1 /);
+    const raPending = join(root, "bench/fullstack/results/direct-ra-uncertain", PENDING_DIRECT_BUILD);
+    assert.match(readFileSync(raPending, "utf8"), /^direct-build\/v1 /);
+    rmSync(raPending); // There was no real Docker work.
+
+    const interruptedRound = join(root, "bench/fullstack/results/direct-rebuild-interrupted");
+    const interruptedOutput = join(interruptedRound, "docker-rebuild.json");
+    const decoy = join(temp, "corten-docker-rebuild-decoy", "buildx-decoy");
+    mkdirSync(decoy, { recursive: true });
+    mkdirSync(interruptedRound, { recursive: true });
+    writeFileSync(interruptedOutput, JSON.stringify({ fastapi: oldDiagnostic, express: oldDiagnostic }));
+    const interruptedRebuild = direct("docker-rebuild.mjs", "fastapi", "direct-rebuild-interrupted",
+      { BUILD_REBUILD_MODE: "rebuild-interrupted" });
+    assert.equal(interruptedRebuild.status, 73, interruptedRebuild.stderr);
+    const calls = readFileSync(trace, "utf8");
+    const [, name] = /^create (bb-dr-[a-f0-9-]+) [a-f0-9]{64}$/m.exec(calls) ?? [];
+    const container = `buildx_buildkit_${name}0`;
+    const volume = container + "_state";
+    assert.ok(calls.endsWith(`\nallocated ${volume}\n`), "interrupted after volume creation, before bootstrap");
+    const note = JSON.parse(readFileSync(join(dirname(interruptedRound), ".docker-rebuild-direct-rebuild-interrupted.pending.json"), "utf8"));
+    const { config, ...binding } = note;
+    assert.deepEqual(binding, { schema: "docker-rebuild-pending/v1", round: "direct-rebuild-interrupted", app: "fastapi",
+      endpoint: "unix:///fixture-original.sock", engine: "fixture-original", name, container, volume, token: name.slice(6) });
+    assert.match(basename(config), /^buildx-/);
+    assert.equal(dirname(dirname(config)), temp);
+    assert.ok(lstatSync(config).isDirectory());
+    assert.notEqual(config, decoy);
+    assert.ok(lstatSync(decoy).isDirectory());
+    assert.match(readFileSync(join(interruptedRound, PENDING_DIRECT_BUILD), "utf8"), /^direct-build\/v1 /);
+    const afterInterruption = JSON.parse(readFileSync(interruptedOutput, "utf8"));
+    assert.equal(afterInterruption.fastapi.complete, false, "a rerun has already replaced its old completed result");
+    for (const kind of ["cold", "kept", "imported"]) assert.equal(afterInterruption.fastapi[kind], undefined);
+    assert.deepEqual(afterInterruption.express, oldDiagnostic);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

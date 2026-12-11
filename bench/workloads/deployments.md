@@ -153,7 +153,7 @@ Adapters currently exist only for `catalog-page` (`bench/catalog/run.mjs`), `jso
 (`bench/json-api/run.mjs`) and `localized-marketplace` (`bench/marketplace/run.mjs`).
 `options` must equal that runner's native `parseArgs` result, with explicit complete app/group
 selection, round, boolean build/check-only fields and numeric passes, duration, warmup, rate
-and startup timeout (plus the native JSON receipts field). Native parsers enforce their
+and startup timeout. Native parsers enforce their
 actual bounds and round semantics; check-only is not a timed reservation. `cpus` must equal
 the native CPU parser's complete `app`/`api`/`load` output, including quota, placement and
 Docker arguments. Invalid or overlapping CPU sets, wrong quotas and omissions fail closed.
@@ -217,9 +217,9 @@ For JSON, use the existing `inspectJson` in `bench/json-api/report.mjs` with the
 artifact reader and expected full commit, and inspect its whole-matrix rows/warnings, native
 source/runtime/image provenance and derived measurements. Run from a repository with that
 commit locally available: inspection checks its producer policy and source blobs.
-Check-only results are not timed baselines. The native source audit remains an unsigned
-operator trust boundary. A future
-deployment adapter must bind those native results to this descriptor, not just copy saved
+Check-only results are not timed baselines. JSON timing no longer takes an audit bundle;
+the evidence for an alternative deployment still needs independent review. A future
+deployment adapter must bind the native results to this descriptor, not just copy saved
 `complete` flags. Other groups need their own native validators; none are auto-certified here.
 
 ## Fixed phases
