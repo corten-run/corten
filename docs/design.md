@@ -13118,14 +13118,26 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `*` (it allows unlisted codings, RFC 9110 section 12.5.3). An absent or empty
     `Accept-Encoding` does not count in either build. A body of exact size the app did not hand
     over whole (its own `Body::new`, a request body sent back) is read for a tag only for a
-    request whose `If-None-Match` names one (or is `*`). This conditional read holds the whole body
-    in memory with no size limit
+    request whose `If-None-Match` names one, and only when its exact size is at most 2 MiB, the
+    most of a request's own body Corten reads by default (`App::body_limit`). So a conditional
+    request makes Corten read at most 2 MiB of such an answer, and the frame that crosses it if the
+    body goes on past the size it gave; the buffer it is gathered in can grow to about twice what
+    it holds. A larger body is not read: it goes out as it does without the condition, untagged
+    and uncompressed, its head before its last byte and its trailer frames kept, so a request for
+    it is never answered `304`. An app that knows such a body's version can send its own `ETag`
+    and answer the condition itself
     ([#3120 Bound the memory a conditional request makes Corten read from an exact-size body it does not hold](https://github.com/corten-run/corten/issues/3120)).
+    An `If-None-Match` of `*` names any current answer (RFC 9110 section 13.1.2), so such a body, of
+    any size, is answered `304` without being read and without an `ETag`: the `200` to that request
+    would carry none either, since Corten tags such a body only by reading it for a tag the request
+    names. A cache that sends `*` and holds a tagged copy then freshens nothing with that `304`
+    (RFC 9111 section 4.3.4): a whole fetch later, never a wrong answer.
     On a successful read, the answer waits until the body ends (its trailers too), loses its
     trailer frames and `Trailer` header, and is sent uncompressed as read, as it is without the
     condition. The read has no deadline of its own (a body that never ends holds its head back
-    until the client leaves). A body that fails while read gives an empty `private, no-store`
-    answer instead. An accepted coding, an unconditional `HEAD`, or an `If-None-Match` that names
+    until the client leaves). A body that fails while read, or goes on past 2 MiB after giving a
+    smaller size, gives an empty `private, no-store` answer instead. An accepted coding, an
+    unconditional `HEAD`, or an `If-None-Match` that names
     no tag (empty, commas alone, a list that does not parse) leaves it untagged and unread, so its
     head is not held back and the body keeps its trailer frames for whatever relays it (Corten's
     HTTP/1 connection does not send an answer's trailers). An event stream of that kind is not
