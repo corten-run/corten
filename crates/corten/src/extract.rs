@@ -305,7 +305,7 @@ pub(crate) const BODY_LIMIT: usize = 2 << 20;
 /// The deadline stage's signal, which also carries the body limit set by the app, area or API.
 #[inline]
 pub(crate) fn body_signal(extensions: &http::Extensions) -> Result<&crate::Signal, BodyRejection> {
-    extensions.get::<crate::Signal>().ok_or_else(BodyRejection::missing_deadline)
+    crate::Signal::staged(extensions).ok_or_else(BodyRejection::missing_deadline)
 }
 
 /// The limit the deadline stage put on the request's signal.

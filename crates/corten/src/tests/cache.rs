@@ -1468,8 +1468,8 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for SwapsSignal {
     }
 }
 
-/// An extractor of the app's own that takes the request's signal away, and the one the end of the
-/// chain made for a rebuilt request (`signal::Detached`). A reader of the scope's context then fails.
+/// An extractor of the app's own that takes the request's signal away. A reader of the scope's
+/// context then fails.
 struct DropsSignal;
 
 impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignal {
@@ -1477,7 +1477,6 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignal {
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
         parts.extensions.remove::<crate::Signal>();
-        parts.extensions.remove::<crate::signal::Detached>();
         Ok(DropsSignal)
     }
 }
@@ -1491,7 +1490,6 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignalAtPeer {
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
         parts.extensions.remove::<crate::Signal>();
-        parts.extensions.remove::<crate::signal::Detached>();
         parts.extensions.insert(crate::PeerAddr(std::net::SocketAddr::from(([192, 0, 2, 7], 4000))));
         parts.extensions.insert(crate::ConnectionInfo("cert".to_string()));
         Ok(DropsSignalAtPeer)
@@ -1503,9 +1501,9 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignalAtPeer {
 /// `Json<T>`, which no watch is around, still keeps the answer from shared caches: the end of the
 /// chain gives the stages what each poll of the route marked on its thread, of whatever signal
 /// (`signal::Custody`). So does a key a field drew with no request at all (`to_html`), and a
-/// fragment rendered elsewhere that holds one, placed in the answer. A caller, a connection's
-/// value or a time zone read with the signal taken away makes the answer private. `Req` and
-/// `ClientIp` fail instead of using defaults when the scope's context is gone.
+/// fragment rendered elsewhere that holds one, placed in the answer. A caller or a connection's
+/// value read with the signal taken away makes the answer private. `Req`, `ClientIp` and
+/// `ClientZone` fail instead of using defaults when the scope's context is gone.
 /// A `Req` taken in a poll with another signal is tied to the stages', so marks made on it after
 /// the poll, by work it was moved to (a spawned task, a blocking thread), reach them too. A route
 /// with an extractor of the app's own that draws nothing keeps the lifetime, CDN headers and tag
@@ -1515,10 +1513,17 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignalAtPeer {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn marks_made_through_a_replaced_signal_reach_the_stages() {
     let mut wrong = Vec::new();
-    wrong.extend(replaced_signal_answers("rebuilt answer", || (WritesShared, RebuiltAnswer)).await);
+    wrong.extend(replaced_signal_answers("rebuilt answer", true, || (WritesShared, RebuiltAnswer)).await);
     for hop in [Hop::Called, Hop::Polled] {
-        let label = format!("{hop:?}, rebuilt request");
-        wrong.extend(replaced_signal_answers(&label, || (WritesShared, RebuiltAnswer, Rebuilds::Replaced, OnAThread(hop))).await);
+        for how in [Rebuilds::Fresh, Rebuilds::Replaced] {
+            let label = format!("{hop:?}, {how:?} rebuilt request");
+            wrong.extend(
+                replaced_signal_answers(&label, matches!(how, Rebuilds::Replaced), || {
+                    (WritesShared, RebuiltAnswer, how, OnAThread(hop))
+                })
+                .await,
+            );
+        }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -1537,7 +1542,7 @@ impl crate::Middleware for WritesShared {
 }
 
 /// What [`marks_made_through_a_replaced_signal_reach_the_stages`] finds wrong behind `steps()`.
-async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl Fn() -> M) -> Vec<String> {
+async fn replaced_signal_answers<M: crate::Middleware>(label: &str, has_context: bool, steps: impl Fn() -> M) -> Vec<String> {
     use crate::extract::{FromRequestParts, OptionalFromRequestParts};
     use crate::route::get as typed;
 
@@ -1635,6 +1640,9 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
     let asks = [("if-none-match", "\"other\""), ("accept-language", "fr"), ("viewer", "ann")];
     let mut wrong = Vec::new();
     for path in &keyed {
+        if !has_context && !matches!(*path, "/to-html" | "/fragment") {
+            continue;
+        }
         let (status, headers, body) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::OK, "{label}: {path}");
         assert!(String::from_utf8_lossy(&body).contains("data-submit value="), "{label}: {path}");
@@ -1651,11 +1659,11 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             wrong.push(format!("{label}: {path}: kept {kept:?}"));
         }
     }
-    for path in ["/dropped", "/ip-dropped", "/language-dropped"] {
+    for path in ["/dropped", "/ip-dropped", "/language-dropped", "/zone-dropped"] {
         let (status, _, _) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{label}: {path}");
     }
-    for path in ["/caller-dropped", "/connection-dropped", "/zone-dropped"] {
+    for path in ["/caller-dropped", "/connection-dropped"] {
         let (status, headers, _) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::OK, "{label}: {path}");
         if !headers[header::CACHE_CONTROL].to_str().unwrap_or_default().starts_with("private") {
@@ -1668,6 +1676,9 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
     }
     let languages = ["/language", "/language-spawned"];
     for path in ["/swapped-quiet", "/device", "/optional", "/any", "/language", "/language-spawned"] {
+        if !has_context && (path == "/swapped-quiet" || languages.contains(&path)) {
+            continue;
+        }
         let (status, headers, _) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::OK, "{label}: {path}");
         let validators = headers.contains_key(header::ETAG) && headers.contains_key(header::LAST_MODIFIED);
@@ -2752,17 +2763,17 @@ impl crate::Middleware for Rebuilds {
     }
 }
 
-/// The end of the staged chain still prepares a rebuilt request for a custom extractor.
-/// In particular, the GET's zero-argument handler says nothing about the explicit HEAD.
+/// The staged chain still calls the selected handler after middleware rebuilds a request,
+/// without inventing extensions for the custom extractor or the explicit HEAD.
 #[tokio::test]
 async fn rebuilt_requests_follow_the_selected_handler() {
-    struct RebuiltSignal;
+    struct NoContext;
 
-    impl crate::extract::FromRequestParts<()> for RebuiltSignal {
+    impl crate::extract::FromRequestParts<()> for NoContext {
         type Rejection = StatusCode;
 
         async fn from_request_parts(parts: &mut http::request::Parts, _: &()) -> Result<Self, Self::Rejection> {
-            if parts.extensions.get::<crate::Signal>().is_some() || parts.extensions.get::<crate::signal::Detached>().is_none() {
+            if !parts.extensions.is_empty() {
                 return Err(StatusCode::INTERNAL_SERVER_ERROR);
             }
             Ok(Self)
@@ -2771,10 +2782,10 @@ async fn rebuilt_requests_follow_the_selected_handler() {
 
     let routes = Table::new()
         .route("/plain", crate::route::get(|| async { "plain" }).0)
-        .route("/extractor", crate::route::get(|_: RebuiltSignal| async { "extractor" }).0)
+        .route("/extractor", crate::route::get(|_: NoContext| async { "extractor" }).0)
         .route(
             "/explicit",
-            crate::route::get(|| async { "get" }).0.merge(crate::router::head(|_: RebuiltSignal| async { StatusCode::ACCEPTED })),
+            crate::route::get(|| async { "get" }).0.merge(crate::router::head(|_: NoContext| async { StatusCode::ACCEPTED })),
         );
     let router = App::new(Routes::from(routes)).middleware(Rebuilds::Fresh).router();
 

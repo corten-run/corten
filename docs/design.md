@@ -2666,11 +2666,14 @@ rules something out.
     lets a handler see an edit without letting it change the outer cache or same-origin decision.
     `MatchedPath` and `Signal` remain independently available in the request's extensions;
     the nonce slot is independent of either. A reader whose stage context is absent answers `500`
-    and logs what is missing: the deadline stage's `Signal` (including for a body reader), the
-    page context for `Req`, the nonce slot for `Nonce`, the trusted proxies for `ClientIp`, or the
-    allowed origins and HTTPS setting for a requested `Upgrade`. The 2 MiB body limit is the
-    scope's default, not a substitute for a missing signal. A request with no client address and
-    one that does not request a switch are still valid absences for the optional extractors.
+    and logs what is missing: the deadline stage's `Signal` with scope settings (including for a
+    body reader), the page context for `Req`, the nonce slot for `Nonce`, the trusted proxies for
+    `ClientIp`, the time zone settings for `ClientZone`, or the allowed origins and HTTPS setting
+    for a requested `Upgrade`. The 2 MiB body limit is the scope's default, not a substitute for
+    a missing signal or one with no scope settings. A request with no client address and one
+    that does not request a switch are still valid absences for the optional extractors.
+    `ClientIp::of` distinguishes a missing address from missing trusted proxy settings so a
+    middleware can refuse the latter rather than skipping a rate limit.
     The debug-only form redirect check is held by the stages, not put in the request's extensions.
     An area's or an API's own steps (`Area::middleware`, `Api::middleware`) run right after the
     app's, for the requests at its prefix; they are boxed, since which run depends on the route, and
@@ -9092,13 +9095,11 @@ rules something out.
     (`middleware::Keyed`) and, when it has the mark, whoever put it on, marks the stages' own
     signal before any middleware sees the answer. A render made with `req.rendered` and placed
     in an answer no watch is around (text, `Json<T>`) marks only the signal of the `Req` it is
-    called on, so for a request that does not carry the stages' signal `handle` takes the one it
-    carries. For a request with none it prepares `signal::Detached`, which does not supply
-    extractor context: `Req` needs the page context on the request's `Signal`
-    ([Choice 28](#choice-fixed-stages)). It skips that work only with no layout reads, no extensions
-    on the rebuilt request, and a selected handler known to discard it without extraction. The handler watch and
-    `Keyed` still mark what comes back. Otherwise `handle` marks the answer from the signal
-    as it comes back, in a box of its own (the box a layout read's
+    called on, so for a rebuilt request with a different signal `handle` checks that signal. A
+    request with no signal gets no replacement: `Req` needs the context carried by its stage
+    ([Choice 28](#choice-fixed-stages)), and the handler watch and `Keyed` still mark what
+    comes back. With a different signal, `handle` marks the answer from it as it comes back,
+    in a box of its own (the box a layout read's
     fill takes holds no signal): every staged request pays a look for its signal in its
     extensions, compared by pointer, and looks for a layout read's fill only in an app with layout
     reads, the one place the stages start it, and the route's future is the size it was (costs
@@ -9144,8 +9145,8 @@ rules something out.
     Work the handler moves elsewhere (a task it spawns and awaits, `spawn_blocking`, a thread of
     its own) marks off the poll, where the thread's mark is not read. A `Req` that keeps the
     request's signal marks it wherever it is used. One made in a poll with another signal (by an
-    extractor of the app's own that replaced or took the request's, or by a handler of the whole
-    request) is tied to the stages' signal: `Req`'s extractor compares its signal with the stages'
+    extractor of the app's own that replaced the request's with one carrying page context, or by
+    a handler of the whole request) is tied to the stages' signal: `Req`'s extractor compares its signal with the stages'
     address, which `Custody` leaves on the thread for the poll (an address, never read through),
     and one that differs is kept on the thread until the poll ends, when it is kept on the stages'
     signal (in its `found` list, with a bit of `drawn` saying so, so the signal is no larger). The
@@ -9210,9 +9211,8 @@ rules something out.
     ends or longer while the app holds a clone of it. The 26 instructions more
     on every staged request than the custody alone are the stages' address left on the thread
     for each poll and compared by each `Req`, and the look for tied signals before the answer is
-    settled. A request a middleware rebuilt without the stages' signal, to a handler that takes
-    a `Req`, ties the signal made for it (`signal::Detached`) the same way; that case was not
-    counted.
+    settled. A request rebuilt without the page context now fails to extract `Req`, rather than
+    tying a synthetic signal. That missing-context path was not counted.
 
     A keyed answer also loses a date it was given (`Last-Modified`), as it loses a tag: Corten
     answers no `If-Modified-Since` itself, but a `304` the app or a middleware gave to one would
@@ -9615,7 +9615,8 @@ rules something out.
     of counts above, and the same test's rows for a key in a placed fragment, a `Req` moved to a
     spawned or blocking task, reads of a caller, `ClientIp`, `ClientZone` and `ConnectionInfo`
     with the signal taken away, and a locale negotiated in a spawned task, which fail at
-    `98713f30c` and pass at `116063087`; 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    `98713f30c` and pass at `116063087`, before `ClientIp` and `ClientZone` required the scope's
+    context; 2026-12-02 for the earlier rebuilt-request signal skip, main `8c9f4e93e7` against
     `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
     before counting, then two opposite-order rounds of 1,000 requests per case and build. A
     rebuilt request to a handler with no arguments saved five allocations and about 958

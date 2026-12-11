@@ -96,19 +96,10 @@ pub enum Abort {
 
 /// Aborts once, when the request's work should stop, and says why ([`Abort`]). Cloning is cheap
 /// (one shared allocation per request). Take it as an extractor, `signal: Signal`, or from
-/// [`crate::Req::signal`]. The extractor rejects with a 500 when the deadline stage did not
-/// supply a signal.
+/// [`crate::Req::signal`]. The extractor rejects with a 500 without a request signal carrying
+/// the deadline stage's context; a task signal or `Signal::default()` is not a substitute.
 #[derive(Clone, Default)]
 pub struct Signal(Arc<Inner>);
-
-/// The signal of a request a middleware passed on to the route without one (rebuilt without the
-/// first one's extensions), made where the app's middleware ends (`middleware::handle`) and put
-/// beside the request's extensions rather than as its `Signal`, which is still missing for what
-/// reads that. Each [`crate::Req`] of the request takes it in place of a signal of its own, so a
-/// render one makes ([`crate::Req::rendered`]) marks the signal the end of the chain reads as
-/// the answer comes back.
-#[derive(Clone)]
-pub(crate) struct Detached(pub(crate) Signal);
 
 /// [`Inner::locale`]: the handler chose it.
 const CHOSEN: u16 = 0x8000;
@@ -350,10 +341,13 @@ impl Signal {
         self.0.body_limit ^ crate::extract::BODY_LIMIT
     }
 
-    /// A signal with a body limit and nothing else, for a test of a reader.
+    /// A staged context with the given limit for a reader tested outside `App`.
     #[cfg(test)]
     pub(crate) fn with_body_limit(limit: usize) -> Signal {
-        Signal(Arc::new(Inner { body_limit: limit ^ crate::extract::BODY_LIMIT, ..Inner::default() }))
+        use crate::page::{default_error_page, error_page_fn, Shared};
+        static SHARED: std::sync::LazyLock<Arc<Shared>> =
+            std::sync::LazyLock::new(|| Arc::new(Shared::new(error_page_fn(default_error_page, ()), None, String::new())));
+        Signal::for_app(SHARED.clone(), limit)
     }
 
     /// A request's signal in an app that learns its visitors' zones, with the one the browser
@@ -408,6 +402,12 @@ impl Signal {
     pub fn task() -> (Signal, Shutdown) {
         let signal = Signal::default();
         (signal.clone(), Shutdown(signal))
+    }
+
+    /// The deadline stage's signal, not a task's or a caller-supplied default.
+    #[inline]
+    pub(crate) fn staged(extensions: &http::Extensions) -> Option<&Self> {
+        extensions.get::<Self>().filter(|signal| signal.shared().is_some())
     }
 
     /// The app's shared state, for a request an app serves.
@@ -923,7 +923,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Signal {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        parts.extensions.get::<Signal>().cloned().ok_or_else(|| {
+        Signal::staged(&parts.extensions).cloned().ok_or_else(|| {
             crate::response::IntoResponse::into_response(crate::Error::corten(
                 "corten::Signal: missing the deadline stage's signal",
             ))

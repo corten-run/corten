@@ -134,22 +134,16 @@ pub struct ClientIp(pub IpAddr);
 
 impl ClientIp {
     /// The address of who sent `req`, for a [`crate::Middleware`] (a limit by address), the
-    /// same address as a handler that takes `Option<ClientIp>` gets. This method returns `None`
-    /// when the address cannot be known, and logs an error if the trusted proxy settings are missing.
+    /// same address as a handler that takes `Option<ClientIp>` gets. `Ok(None)` means the
+    /// address is unavailable. Missing trusted proxy settings are an error, not an absent
+    /// address. Return that error as a response to log and refuse the request with a 500.
     /// An answer that used the address is private to it, as a handler's would be.
-    pub fn of(req: &mut crate::http::Request) -> Option<Self> {
-        match Self::look(req.extensions(), req.headers()) {
-            Ok((found, fresh)) => {
-                if fresh {
-                    req.extensions_mut().insert(Found(found));
-                }
-                found
-            }
-            Err(error) => {
-                tracing::error!(%error);
-                None
-            }
+    pub fn of(req: &mut crate::http::Request) -> crate::Result<Option<Self>> {
+        let (found, fresh) = Self::look(req.extensions(), req.headers())?;
+        if fresh {
+            req.extensions_mut().insert(Found(found));
         }
+        Ok(found)
     }
 
     fn find(parts: &mut Parts) -> Result<Option<Self>, Error> {
@@ -163,12 +157,12 @@ impl ClientIp {
     /// The address, and whether it was looked up now (to be kept for the next read): once per
     /// request, since a second read must not mark the caller again.
     fn look(extensions: &Extensions, headers: &HeaderMap) -> Result<(Option<Self>, bool), Error> {
-        if let Some(Found(found)) = extensions.get::<Found>() {
-            return Ok((*found, false));
-        }
         let missing = || Error::corten("corten::ClientIp: missing the deadline stage's trusted proxies");
         let signal = extensions.get::<Signal>().ok_or_else(missing)?;
         let proxies = &signal.shared().ok_or_else(missing)?.proxies;
+        if let Some(Found(found)) = extensions.get::<Found>() {
+            return Ok((*found, false));
+        }
         // An address the request was given first (a test's, or a server's of the app's own),
         // then the connection's.
         let peer = match extensions.get::<PeerAddr>() {
@@ -215,8 +209,8 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
         ClientIp::find(parts).map_err(IntoResponse::into_response)?.ok_or_else(|| {
             Error::corten(
-                "corten::ClientIp: the request has no client address (a Unix socket with no Policy::proxy, a listener \
-                 without socket addresses, a router served without a PeerAddr, or a test without Call::peer); take Option<ClientIp> where none is an answer",
+                "corten::ClientIp: no client address was available; supply Call::peer in a test or PeerAddr from a custom \
+                 connection loop, or take Option<ClientIp> where no address is valid",
             )
             .with_status(StatusCode::INTERNAL_SERVER_ERROR)
             .into_response()
@@ -272,7 +266,8 @@ impl<S: Send + Sync> OptionalFromRequestParts<S> for ClientIp {
 /// ```
 ///
 /// Taking it in an app without `App::client_zone` is a 500 that names the setting in a debug
-/// build, and logged as an error and `None` in a release build.
+/// build, and logged as an error and `None` in a release build. A request missing the deadline
+/// stage's context is a 500 in either build.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ClientZone(pub String);
 
@@ -321,8 +316,11 @@ impl<S: Send + Sync> OptionalFromRequestParts<S> for ClientZone {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Option<Self>, Response> {
-        let signal = parts.extensions.get::<Signal>();
-        if signal.and_then(Signal::shared).is_some_and(|shared| !shared.client_zone) {
+        let context = parts.extensions.get::<Signal>().and_then(|signal| signal.shared().map(|shared| (signal, shared)));
+        let Some((signal, shared)) = context else {
+            return Err(Error::corten("corten::ClientZone: missing the deadline stage's client zone settings").into_response());
+        };
+        if !shared.client_zone {
             let message = "corten::ClientZone: the app does not learn its visitors' time zones; add App::client_zone()";
             if cfg!(debug_assertions) {
                 return Err(Error::corten(message).with_status(StatusCode::INTERNAL_SERVER_ERROR).into_response());
@@ -334,11 +332,7 @@ impl<S: Send + Sync> OptionalFromRequestParts<S> for ClientZone {
         // The answer is for this zone: private. Not part of the page's key, as a caller is: the
         // layout does not change with it, and the cookie arrives after the first page, so keying
         // by it would load the next page in full, and the error page after a handler read it.
-        match signal {
-            Some(signal) => signal.mark_personal(),
-            // An extractor of the app's own took it away: still private (#2205).
-            None => crate::signal::saw_personal(),
-        }
+        signal.mark_personal();
         Ok(zone.map(ClientZone))
     }
 }

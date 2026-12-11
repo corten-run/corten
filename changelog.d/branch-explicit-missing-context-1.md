@@ -1,3 +1,3 @@
-- **Breaking:** Tests that run handlers without the app's stages now get a 500 when an extractor
-  needs missing request context, instead of a silent default. Use `app.test()` to run with the
-  app's context. [#3047 Design a typed router that is safe to serve without App](https://github.com/corten-run/corten/issues/3047)
+- **Breaking:** Rebuilding a request without extensions now causes 500s for `Req`, `Signal`, body, address and zone readers;
+  `Nonce` rejects under `App::api`. `Req`, `Signal`, `Nonce` and `Option<ClientIp>` now reject with `Response`, `Body` with
+  `BodyRejection`; `ClientIp::of` returns `Result`. Use `app.test()`. [#3047 Design a typed router that is safe to serve without App](https://github.com/corten-run/corten/issues/3047)

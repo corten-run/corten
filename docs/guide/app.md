@@ -1054,11 +1054,12 @@ end, so a test of one sends its request through `app().router()` and reads the s
 dev-dependencies: the one test that needs them).
 Neither starts the app's tasks, so a test of a task runs its function itself with `Signal::task()`.
 Test handlers through the app so their extractors get the same context as in production.
-`Signal`, `Req`, `Nonce`, body extractors, `ClientIp` (including `Option<ClientIp>`), and a
-requested `Upgrade` answer 500 and log what is missing if the request skips the stages that
-supply their context. The 2 MiB body limit is an app default, not a fallback when there is no
-request signal. Middleware that edits a request should preserve its extensions; rebuilding it
-without them can lose this context.
+`Signal`, `Req`, `Nonce`, body extractors, `ClientIp` (including `Option<ClientIp>`),
+`Option<ClientZone>`, and a requested `Upgrade` answer 500 and log what is missing if the request
+skips the stages that supply their context. The 2 MiB body limit is an app default, not a
+fallback for a request with no staged signal. `Nonce` also rejects under `App::api`, where
+there is no CSP nonce slot. [Middleware that edits a request](#middleware) should preserve its
+extensions; rebuilding it without them can lose this context.
 `corten check` runs `cargo test`, so it runs every test that is not `#[ignore]`d. A test is a
 debug build, so a page it asks for that renders a component its area does not get, or one the
 app does not list, answers 500 with why in the error page's `failure.detail()`, which the error
@@ -1609,8 +1610,11 @@ headers and `Cache-Control`. One that turns a request away answers with a `Refus
 mode as a `Caller`'s refusal is: the error page for a browser, JSON for an API or a data client.
 A middleware can
 read a `Caller` the same way a handler does (`Caller::<Viewer>::from_request_parts`), and the
-handler then reuses that lookup; `ClientIp::of(&mut req)` gives the client's address, as a
-handler's `Option<ClientIp>` does. The tuple is resolved when the crate compiles, so nothing is
+handler then reuses that lookup. `ClientIp::of(&mut req)` returns `Ok(Some(ip))` for a known
+address and `Ok(None)` when there is no address. If the trusted proxy settings are missing, it
+returns `Err(error)` instead; a rate limiter should return `error.into_response()` so the request
+gets a 500 rather than passing uncounted. Use it in `App::middleware`, not an outer `App::layer`
+that runs before the request has those settings. The tuple is resolved when the crate compiles, so nothing is
 boxed: a middleware that only passes the request on costs about 230 instructions (its `async fn`
 moves the request into its future), where axum's `from_fn` boxes the rest of the stack again
 for every request (about 700).
@@ -1620,10 +1624,9 @@ When forwarding the same request, edit its headers with `req.headers_mut()` or i
 the request with `req.into_parts()` and pass `Request::from_parts(parts, body)` to `next.run`,
 as [the auction's bid limit](../../examples/auction-room/src/app.rs) does. The original parts
 carry the request's extensions, including its cancellation signal and any caller lookup already
-made. Copying just the method, URI and headers into a new request does not carry those across.
-When that new request has no extensions, the selected handler is a plain zero-argument handler,
-and the app has no layout reads, Corten can skip preparing a replacement signal. This saves
-work on a rebuilt request; it does not restore the original extensions.
+made. Copying just the method, URI and headers into a new request drops that context, so a
+handler that takes `Req`, `Signal`, a body reader, `ClientIp` or `ClientZone` then rejects with
+500 instead of falling back.
 
 Middleware that belongs to part of the app is given to that part, an area or an API, and runs for
 every request at its prefix, never by a path the middleware compares. A request anywhere else
@@ -2084,9 +2087,9 @@ text or `Json<T>` included), and so are a caller read and a locale negotiated fr
 `Accept-Language`, even through a `Req` whose signal an extractor of the app's own replaced with
 one that carries the page context, or one a handler made itself from the whole request: Corten
 notes each on the thread the route's work runs on and gives it to the request's own signal. A
-fragment rendered elsewhere (`Rendered`) that holds a key is seen where it is placed. A caller,
-`ClientZone` or `ConnectionInfo` read after an extractor took the signal away still makes the
-answer private; a `ClientIp` extractor fails if it cannot read the scope's proxy settings.
+fragment rendered elsewhere (`Rendered`) that holds a key is seen where it is placed. A caller or
+`ConnectionInfo` read after an extractor took the signal away still makes the answer private;
+`ClientIp` and `ClientZone` fail if they cannot read the scope's settings.
 A `Req` the handler takes, or makes itself while it runs, can be moved to a task it spawns and
 awaits, a blocking task or a thread of its own: what it marks there is seen too, whatever its
 signal. Not seen: a bare `to_html()` in such a task, a `Req` made inside one from a request or

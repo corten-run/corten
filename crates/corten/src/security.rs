@@ -79,10 +79,10 @@ impl<S: Send + Sync> FromRequestParts<S> for Nonce {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        let slot = parts
-            .extensions
-            .get::<NonceSlot>()
-            .ok_or_else(|| crate::Error::corten("corten::Nonce: missing the page stage's CSP nonce slot").into_response())?;
+        let slot = parts.extensions.get::<NonceSlot>().ok_or_else(|| {
+            crate::Error::corten("corten::Nonce: missing the deadline stage's CSP nonce slot (not made under App::api)")
+                .into_response()
+        })?;
         Ok(slot.get().clone())
     }
 }
