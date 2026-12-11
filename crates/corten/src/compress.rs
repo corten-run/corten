@@ -896,10 +896,14 @@ fn no_transform(line: &HeaderValue) -> bool {
 /// (`page::VARY`, `page::VARY_LANGUAGE`) does not name it, and every page has one: a line is
 /// compared with those before it is split, and a test holds the two to what splitting them finds.
 pub(crate) fn vary(headers: &mut HeaderMap) {
+    fn plain_cookie(line: &HeaderValue) -> bool {
+        line.as_bytes() == b"cookie" && !line.is_sensitive()
+    }
     fn covers(line: &HeaderValue) -> bool {
         match line.as_bytes() {
             // An asset's own line can pass through middleware to the final encoder unchanged.
             b"accept-encoding" => true,
+            b"cookie" => false,
             text if text == crate::page::VARY.as_bytes() || text == crate::page::VARY_LANGUAGE.as_bytes() => false,
             _ => line
                 .to_str()
@@ -907,10 +911,14 @@ pub(crate) fn vary(headers: &mut HeaderMap) {
         }
     }
     const ENCODING: HeaderValue = HeaderValue::from_static("accept-encoding");
+    // A lone plain cookie line can be replaced without allocating a second field value.
+    const COOKIE_ENCODING: HeaderValue = HeaderValue::from_static("cookie, accept-encoding");
     // An entry reserves even for an occupied key. Use it for an ordinary answer with a spare slot;
     // on a full or large map (whose growth may hit the size limit), read existing lines first.
     if headers.keys_len() == headers.capacity() || headers.keys_len() > crate::response::APP_HEADERS {
-        if !headers.get_all(header::VARY).iter().any(covers) {
+        if headers.get(header::VARY).is_some_and(plain_cookie) && headers.get_all(header::VARY).iter().nth(1).is_none() {
+            *headers.get_mut(header::VARY).expect("the cookie line was just read") = COOKIE_ENCODING;
+        } else if !headers.get_all(header::VARY).iter().any(covers) {
             headers.append(header::VARY, ENCODING);
         }
         return;
@@ -920,7 +928,9 @@ pub(crate) fn vary(headers: &mut HeaderMap) {
             entry.insert(ENCODING);
         }
         header::Entry::Occupied(mut entry) => {
-            if !entry.iter().any(covers) {
+            if plain_cookie(entry.get()) && entry.iter().nth(1).is_none() {
+                entry.insert(COOKIE_ENCODING);
+            } else if !entry.iter().any(covers) {
                 entry.append(ENCODING);
             }
         }
@@ -1272,6 +1282,69 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cookie_and_encoding_share_a_line_only_for_the_plain_cookie_value() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::VARY, HeaderValue::from_static("cookie"));
+        vary(&mut headers);
+        vary(&mut headers);
+        assert_eq!(headers.get_all(header::VARY).iter().count(), 1);
+        assert_eq!(headers[header::VARY], "cookie, accept-encoding");
+
+        for tail in ["X-Tenant", "*", "Accept-Encoding"] {
+            headers.insert(header::VARY, HeaderValue::from_static("cookie"));
+            headers.append(header::VARY, HeaderValue::from_static(tail));
+            vary(&mut headers);
+            let lines: Vec<_> = headers.get_all(header::VARY).iter().map(|v| v.as_bytes()).collect();
+            let mut expected = vec![b"cookie".as_slice(), tail.as_bytes()];
+            if tail == "X-Tenant" {
+                expected.push(b"accept-encoding");
+            }
+            assert_eq!(lines, expected);
+        }
+
+        for full in [false, true] {
+            let mut headers = HeaderMap::with_capacity(4);
+            let mut sensitive = HeaderValue::from_static("cookie");
+            sensitive.set_sensitive(true);
+            headers.insert(header::VARY, sensitive);
+            if full {
+                let capacity = headers.capacity();
+                for n in headers.keys_len()..capacity {
+                    headers.insert(header::HeaderName::try_from(format!("x-{n}")).unwrap(), HeaderValue::from_static(""));
+                }
+                assert_eq!(headers.keys_len(), capacity);
+            } else {
+                assert!(headers.keys_len() < headers.capacity());
+            }
+            vary(&mut headers);
+            let mut lines = headers.get_all(header::VARY).iter();
+            let first = lines.next().unwrap();
+            assert_eq!(first, "cookie", "full={full}");
+            assert!(first.is_sensitive(), "full={full}");
+            assert_eq!(lines.next().unwrap(), "accept-encoding", "full={full}");
+            assert!(lines.next().is_none(), "full={full}");
+        }
+    }
+
+    #[test]
+    fn a_trailing_cookie_line_never_replaces_an_earlier_vary_field() {
+        for prefix in [crate::page::VARY.as_bytes(), b"X-Tenant", b"cookie", b"opaque-\xff", b"X-Tenant, ACCEPT-Encoding", b"*"] {
+            let mut headers = HeaderMap::new();
+            headers.append(header::VARY, HeaderValue::from_bytes(prefix).unwrap());
+            headers.append(header::VARY, HeaderValue::from_static("cookie"));
+            vary(&mut headers);
+            vary(&mut headers);
+            let mut lines = headers.get_all(header::VARY).iter().map(|v| v.as_bytes());
+            assert_eq!(lines.next(), Some(prefix));
+            assert_eq!(lines.next(), Some(b"cookie".as_slice()));
+            if prefix != b"X-Tenant, ACCEPT-Encoding" && prefix != b"*" {
+                assert_eq!(lines.next(), Some(b"accept-encoding".as_slice()));
+            }
+            assert_eq!(lines.next(), None);
+        }
+    }
+
     /// The lines the stages compare whole say what the search finds in them, so comparing them
     /// changes no answer.
     #[test]
@@ -1409,6 +1482,12 @@ mod tests {
         let cases: &[(&[&str], &[&str])] = &[
             (&[], &["accept-encoding"]),
             (&["accept"], &["accept", "accept-encoding"]),
+            (&["cookie"], &["cookie, accept-encoding"]),
+            (&["Cookie"], &["Cookie", "accept-encoding"]),
+            (&["cookie", "origin"], &["cookie", "origin", "accept-encoding"]),
+            (&["origin", "cookie"], &["origin", "cookie", "accept-encoding"]),
+            // Uppercase bypasses the literal-cookie scan shortcut but does not cover encoding.
+            (&["origin", "Cookie"], &["origin", "Cookie", "accept-encoding"]),
             (&["accept", "origin, ACCEPT-ENCODING"], &["accept", "origin, ACCEPT-ENCODING"]),
             (&["accept", "*"], &["accept", "*"]),
             (&[VARY], &[VARY, "accept-encoding"]),
@@ -1434,8 +1513,8 @@ mod tests {
                 vary(&mut headers);
                 let lines: Vec<_> = headers.get_all(header::VARY).iter().map(|v| v.to_str().unwrap()).collect();
                 assert_eq!(lines, expected, "full={full}, before={before:?}");
-                // A map-level append reserves room even when the key already exists.
-                if !full || before == expected {
+                // A map-level append can grow the map; a replacement or no-op must not.
+                if !full || before.len() == expected.len() {
                     assert_eq!(headers.capacity(), capacity, "full={full}, before={before:?}");
                 }
             }

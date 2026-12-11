@@ -98,8 +98,22 @@ pub enum Abort {
 /// Aborts once, when the request's work should stop, and says why ([`Abort`]). Cloning is cheap
 /// (one shared allocation per request). Take it as an extractor, `signal: Signal`, or from
 /// [`crate::Req::signal`]. Outside an [`crate::App`] (a bare router in a test) it never aborts.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Signal(Arc<Inner>);
+
+impl Default for Signal {
+    /// A signal of its own, which never aborts. Made where a staged route's extractors and handler
+    /// run (an extractor of the app's own that puts it in the request, a handler that gives it to
+    /// the whole request), it is tied to the request's signal like a `Req` made there with another
+    /// ([`taken`]): a request or parts the handler gives it and moves to a task of its own still mark
+    /// the answer through a `Req` or a caller read made there (#3106).
+    #[inline]
+    fn default() -> Self {
+        let signal = Signal::untied();
+        taken(&signal);
+        signal
+    }
+}
 
 /// The signal of a request a middleware passed on to the route without one (rebuilt without the
 /// first one's extensions), made where the app's middleware ends (`middleware::handle`) and put
@@ -217,8 +231,9 @@ std::thread_local! {
     /// [`SAW_LANGUAGE`]) made on this thread, of whatever signal. A signal travels in the
     /// request's extensions, which an extractor of the app's own, or a handler that takes the
     /// whole request and makes a `Req` of it, can replace (#2205); which thread a mark was made
-    /// on it cannot change. Read only by [`Custody`], which clears it first, so a mark left by
-    /// anything else (an app's middleware, an error page) is never counted for a route.
+    /// on it cannot change. Read only by [`Custody`] (for a route's poll, or the error page's,
+    /// [`InCustody`]), which clears it first, so a mark left by anything else (an app's
+    /// middleware, another request) is never counted for a route.
     static SEEN: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// The address of the stages' signal while [`Custody`] holds a poll of their route on this
     /// thread, else 0: what a `Req` made in the poll compares its signal with ([`taken`]). An
@@ -244,11 +259,17 @@ pub(crate) fn saw_key() {
 
 /// Something read who is asking with no signal to mark ([`crate::Caller`], [`crate::ClientIp`],
 /// [`crate::ClientZone`], [`crate::ConnectionInfo`] after an extractor of the app's own took the
-/// request's away): noted on this thread ([`SEEN`]), so the answer is still private.
+/// request's away): noted on this thread ([`SEEN`]), so the answer is still private. A request a
+/// middleware rebuilt without one still carries the signal made for its `Req`s ([`Detached`]),
+/// which the end of the chain reads as the answer comes back, so that one is marked too, and the
+/// read reaches the answer from a task the handler moved the request to (#3106).
 #[cold]
 #[inline(never)]
-pub(crate) fn saw_personal() {
-    saw(SAW_PERSONAL);
+pub(crate) fn saw_personal(extensions: &http::Extensions) {
+    match extensions.get::<Detached>() {
+        Some(Detached(signal)) => signal.mark_personal(),
+        None => saw(SAW_PERSONAL),
+    }
 }
 
 /// A `Req` was made of a request whose signal is `signal`. In a poll in custody ([`Custody`]), one
@@ -267,7 +288,12 @@ pub(crate) fn taken(signal: &Signal) {
 #[cold]
 #[inline(never)]
 fn take(stages: usize, signal: &Signal) {
-    TAKEN.with_borrow_mut(|taken| taken.push((stages, signal.clone())));
+    TAKEN.with_borrow_mut(|taken| {
+        // A signal made in the poll ([`Signal::default`]) is taken again by each `Req` made of it.
+        if !taken.iter().any(|(at, kept)| *at == stages && kept.is(signal)) {
+            taken.push((stages, signal.clone()));
+        }
+    });
     saw(SAW_TAKEN);
 }
 
@@ -276,10 +302,11 @@ fn take(stages: usize, signal: &Signal) {
 /// hold, by reference, whatever thread the poll ran on, as this is dropped. So a key drawn, a
 /// caller read or a locale negotiated through a `Req` whose signal an extractor or the handler
 /// replaced still reaches the stages, and the answer goes out as if it had been marked on theirs.
-/// A route's extractors and handler run inside these polls. A `Req` made in one with another
-/// signal is tied to the stages' ([`taken`]), so a mark made on it outside the polls (by a task
-/// the handler moved it to) reaches them too; any other mark made outside them (with no `Req`,
-/// or through one made outside the polls) is not seen, as the handler's watch does not see a key
+/// A route's extractors and handler run inside these polls, and the app's error page inside
+/// polls of its own ([`InCustody`]). A `Req` made in one with another signal, and a signal made
+/// in one ([`Signal::default`]), is tied to the stages' ([`taken`]), so a mark made on it outside
+/// the polls (by a task the handler moved it to) reaches them too; any other mark made outside
+/// them (with no `Req`, or through a signal made outside the polls) is not seen, as the handler's watch does not see a key
 /// drawn there (`form::KeyWatch`). Before the poll the thread's marks are cleared, and after it
 /// (also when it unwinds) they are left set where they were before or the poll made them, so a
 /// route polled inside another's (a handler that answers a request of another app in process)
@@ -322,6 +349,45 @@ impl Drop for Custody<'_> {
     }
 }
 
+pin_project_lite::pin_project! {
+    /// Work polled in custody of a request's signal ([`Custody`]) after its route has answered: the
+    /// app's error page (`page::error_page_fn`), whose extractors and handler see the request
+    /// again. What it marks on any signal, or with none (an extractor of the app's own that
+    /// replaced or took the request's, #3106), reaches the request's signal, which the stages read
+    /// as they settle the answer, and a `Req` or signal it made with another is tied to the
+    /// request's and gathered as it ends. Without a signal (a bare router's error page in a test)
+    /// it polls the work alone.
+    pub(crate) struct InCustody<F> {
+        #[pin]
+        work: F,
+        stages: Option<Signal>,
+    }
+}
+
+impl<F> InCustody<F> {
+    pub(crate) fn new(work: F, stages: Option<Signal>) -> Self {
+        InCustody { work, stages }
+    }
+}
+
+impl<F: std::future::Future> std::future::Future for InCustody<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let this = self.project();
+        let Some(stages) = this.stages.as_ref() else {
+            return this.work.poll(cx);
+        };
+        let custody = Custody::start(stages);
+        let polled = this.work.poll(cx);
+        drop(custody);
+        if polled.is_ready() {
+            stages.gather();
+        }
+        polled
+    }
+}
+
 /// [`Inner::late`]: a write eligible for late fill, so a whole page the app's or an area's
 /// middleware makes with `Req` carries the head it was made with.
 const LATE: u8 = 1;
@@ -348,6 +414,12 @@ impl Signal {
     #[inline]
     pub(crate) fn body_limit(&self) -> usize {
         self.0.body_limit ^ crate::extract::BODY_LIMIT
+    }
+
+    /// A signal of Corten's own (a write's, an upgraded connection's, one made for a rebuilt
+    /// request), tied to no route's: [`Signal::default`] ties one made in a route's poll.
+    pub(crate) fn untied() -> Signal {
+        Signal(Arc::default())
     }
 
     /// A signal with a body limit and nothing else, for a test of a reader.
@@ -406,7 +478,7 @@ impl Signal {
     /// # });
     /// ```
     pub fn task() -> (Signal, Shutdown) {
-        let signal = Signal::default();
+        let signal = Signal::untied();
         (signal.clone(), Shutdown(signal))
     }
 
@@ -574,7 +646,7 @@ impl Signal {
     {
         let finishing = self.shared().map(|shared| shared.finishing.clone());
         let counted = finishing.as_ref().map(|finishing| finishing.enter());
-        let own = Signal::default();
+        let own = Signal::untied();
         let run = work(own.clone());
         let (request, shutdown) = (self.clone(), finishing.map(|f| f.signal().clone()));
         // Held while the handler awaits the work: a panic after it is gone is logged here.
@@ -762,12 +834,28 @@ impl Signal {
         let Some(Tied(tied)) = cell.get() else { return };
         let tied = tied.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for signal in tied.iter() {
-            let seen = if signal.key_drawn() { SAW_KEY } else { 0 }
-                | if signal.is_personal() { SAW_PERSONAL } else { 0 }
-                | if signal.asked_language() { SAW_LANGUAGE } else { 0 };
+            let seen = signal.marks();
             if seen != 0 {
                 self.in_custody(seen);
             }
+        }
+    }
+
+    /// The marks that decide how an answer is cached ([`SAW_KEY`], [`SAW_PERSONAL`],
+    /// [`SAW_LANGUAGE`]) this signal holds.
+    fn marks(&self) -> u8 {
+        (if self.key_drawn() { SAW_KEY } else { 0 })
+            | if self.is_personal() { SAW_PERSONAL } else { 0 }
+            | if self.asked_language() { SAW_LANGUAGE } else { 0 }
+    }
+
+    /// Notes this signal's marks on the thread ([`SEEN`]): for a request a middleware rebuilt,
+    /// whose signal (its own, or the one made for it) the route's work marked wherever it ran, read
+    /// in a poll in custody (`middleware::handle`), which gives them to the stages' signal (#3106).
+    pub(crate) fn carry(&self) {
+        let seen = self.marks();
+        if seen != 0 {
+            saw(seen);
         }
     }
 
@@ -1037,7 +1125,7 @@ mod tests {
         let custody = Custody::start(&outer);
         other.mark_caller(7);
         let unwound = std::panic::catch_unwind(|| {
-            let inner = Signal::default();
+            let inner = Signal::untied();
             let _inner = Custody::start(&inner);
             saw_key();
             panic!("the inner route");
@@ -1057,12 +1145,13 @@ mod tests {
     #[test]
     fn a_signal_taken_in_a_poll_is_tied_to_the_stages() {
         SEEN.set(0);
-        let (stages, theirs, outside) = (Signal::default(), Signal::default(), Signal::default());
+        let (stages, theirs, outside) = (Signal::untied(), Signal::untied(), Signal::untied());
+        // The nested route's own, made by its app, not in the outer route's poll.
+        let (inner, nested) = (Signal::untied(), Signal::untied());
         taken(&outside);
         let custody = Custody::start(&stages);
         taken(&stages);
         taken(&theirs);
-        let (inner, nested) = (Signal::default(), Signal::default());
         let held = Custody::start(&inner);
         taken(&nested);
         drop(held);
@@ -1078,6 +1167,36 @@ mod tests {
         assert!(!stages.asked_language(), "neither the signal taken outside a poll nor the nested route's");
         inner.gather();
         assert!(inner.asked_language() && !inner.key_drawn(), "the nested route's own");
+        SEEN.set(0);
+    }
+
+    /// A signal made in a poll (`Signal::default`, an extractor of the app's own that puts it in
+    /// the request, a handler that gives it to the whole request) is tied to the stages' as the
+    /// poll ends, once however many `Req`s are made of it, so what marks it after the poll (a
+    /// caller read of a request given it, in a task the handler moved that to) reaches them when
+    /// they gather. One made outside a poll, and Corten's own (`Signal::untied`), are not tied.
+    #[test]
+    fn a_signal_made_in_a_poll_is_tied_to_the_stages() {
+        SEEN.set(0);
+        let stages = Signal::untied();
+        let outside = Signal::default();
+        let custody = Custody::start(&stages);
+        let made = Signal::default();
+        let own = Signal::untied();
+        taken(&made);
+        taken(&made);
+        assert_eq!(TAKEN.with_borrow(Vec::len), 1, "taken once however many `Req`s are made of it");
+        drop(custody);
+        assert!(TAKEN.with_borrow(Vec::is_empty), "every signal made in the poll was tied");
+        let cell = stages.found::<Tied>();
+        let tied = cell.get().map(|Tied(tied)| tied.lock().unwrap().len());
+        assert_eq!(tied, Some(1), "tied once");
+        made.mark_personal();
+        own.mark_key_drawn();
+        outside.ask_language();
+        stages.gather();
+        assert!(stages.is_personal(), "the signal made in the poll");
+        assert!(!stages.key_drawn() && !stages.asked_language(), "neither Corten's own nor one made outside a poll");
         SEEN.set(0);
     }
 

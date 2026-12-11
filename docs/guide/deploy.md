@@ -283,6 +283,10 @@ and sent `Vary: Accept`, nginx fetched JSON for the JSON request by default and 
 HTML with `Vary` ignored. The runtime loads a navigation answered with a document as a whole
 page, so it still works, more slowly; a data client gets HTML where it asked for JSON.
 
+When Corten's compression stage adds `accept-encoding` to a lone, non-sensitive lowercase
+`Vary: cookie` line, it sends `Vary: cookie, accept-encoding` instead of two lines. A shared cache
+must still vary the response on both request headers.
+
 The app keeps its own `Public` pages too, and its `Public` JSON, text and files of 1,024 bytes or more
 ([the pages the app keeps](app.md#the-pages-the-app-keeps)),
 so a cache in front may be sent one the app made earlier. Such an answer carries `Age`, and a cache
@@ -749,7 +753,11 @@ A body that fails while read gives an empty `private, no-store` answer instead
 tag, does not count. Use `Media::stream` or `Media::stream_sized` for a download Corten can
 compress chunk by chunk. If the app sets a `Transfer-Encoding` other than bare `chunked` itself,
 or one Corten cannot parse, Corten does not add a content coding under it; a bare `chunked` only
-frames the bytes, so a content coding goes inside it as usual. When middleware returns another
+frames the bytes, so a content coding goes inside it as usual. When your app already has the
+whole payload, return the bytes rather than a custom stream with the same length. If it knows
+a streamed representation's version without reading it, it can send its own `ETag` and answer
+conditional requests itself; setting the header alone does not implement that comparison.
+When middleware returns another
 router's answer to the same `HEAD`, discarding the content does not turn a stream into held
 bytes: the relayed head keeps the GET representation's coding and does not invent a zero length.
 For an unheld stream an HTTP/1.1 relay repeats the GET's chunked framing when applicable,
