@@ -3281,7 +3281,7 @@ impl JsonRead {
                     layer.policy.headers(&mut res, None, &scope.csp, false);
                     cache::settle_refused(&mut res);
                     #[cfg(feature = "compress")]
-                    let res = crate::compress::finish(res, crate::compress::negotiate(&http::HeaderMap::new()), None, None).await;
+                    let res = crate::compress::finish(res, crate::compress::negotiate(&http::HeaderMap::new()), None, None);
                     res
                 }) as crate::router::Answering
             })
