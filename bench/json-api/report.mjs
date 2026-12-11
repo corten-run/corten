@@ -6,13 +6,12 @@ import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { descriptor, identity, k6Image, nodeImage, payloads, phases, runtimeContext, scheduledProducerMarker, scheduledProducerSchema, schema, sha256, timingPlan, verifyImage, verifyImageExecution, verifyParticipants, verifyRuntime } from "./contract.mjs";
 import { reader } from "./artifacts.mjs";
-import { functionalVerifier, verifyFunctionalFailure, verifyFunctionalLiveness, verifyAggregates, verifyRun } from "./evidence.mjs";
+import { functionalVerifier, readTimedPhase, replayTimedRun, verifyFunctionalFailure, verifyFunctionalLiveness, verifyAggregates, verifyRun } from "./evidence.mjs";
 import { spread } from "../fullstack/passes.mjs";
 import { verifyK6Provenance } from "../load-tool.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { timedSummarySchema, timedCaseProjection } from "./timed-outcomes.mjs";
-import { legacyProducerSchema, verifyProducer, verifyProducerSources } from "./production.mjs";
-import { replayTimedRun } from "./evidence.mjs";
+import { deriveProductionPhase, legacyProducerSchema, verifyProducer, verifyProducerSources } from "./production.mjs";
 import { describePlacement, recordedPlacement } from "./placement.mjs";
 
 function gitAtMeasuredCheckout(repo, args, options) {
@@ -55,6 +54,36 @@ export function inspectJson(summary, { load, commit } = {}) {
       assert.ok(timed && summary.producer?.schema === required, "JSON producer differs from the measured commit policy");
     if (timed) verifyProducerAtCommit(summary.producer, commit);
   } });
+}
+
+// Diagnose individual recorded phases, not whole-run parity, continuity, or qualification.
+export function recheckSavedPhases(summary, load) {
+  assert.equal(summary.schema, timedSummarySchema, "v2 timed summary required");
+  assert.ok(isDeepStrictEqual(summary.group, descriptor(summary.group?.contractSha256)), "JSON group differs");
+  assert.equal(summary.producer?.schema, producerPolicyAtCommit(summary.commit), "JSON producer differs from measured commit policy");
+  verifyProducerAtCommit(summary.producer, summary.commit);
+  const rows = [];
+  for (const { app, profile, pass } of timingPlan(summary.options, summary.group.contractSha256)) {
+    const run = summary.apps?.[app]?.runs?.[profile.key]?.find((r) => r.pass === pass);
+    let priorTailUnobserved = false;
+    for (const phase of ["warmup", ...phases]) {
+      const saved = phase === "warmup" ? run?.warmup : run?.phases?.[phase];
+      const row = { app, case: profile.key, pass, phase };
+      if (!saved) { rows.push({ ...row, state: "missing" }); continue; }
+      try {
+        const expected = { ...identity(summary, app, profile), pass }, context = runtimeContext(summary, profile);
+        const { raw, stream } = readTimedPhase(saved, phase, load);
+        const oldRefusal = isDeepStrictEqual(raw.captureErrors, ["resource sample order/gap differs"]);
+        const metrics = deriveProductionPhase(oldRefusal ? { ...raw, captureErrors: [] } : raw,
+          expected, phase, summary.options, summary.tools, context, { stream, priorTailUnobserved });
+        priorTailUnobserved ||= metrics.counts.timeout > 0;
+        rows.push({ ...row, state: metrics.observationComplete ? metrics.loadOutcome : "incomplete",
+          requests: metrics.requests, failed: metrics.failed, dropped: metrics.dropped, counts: metrics.counts,
+          successfulRps: metrics.successfulRps, reasons: metrics.incompleteReasons });
+      } catch (error) { rows.push({ ...row, state: "refused", reason: error.message }); }
+    }
+  }
+  return { diagnosticOnly: true, commit: summary.commit, rows };
 }
 
 // Isolated callers supply their trusted source-binding gate instead of probing local Git.
@@ -323,18 +352,24 @@ export function renderJson(report) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [file, ...args] = process.argv.slice(2); assert.ok(file, "summary.json required");
-    let commit, strict = false;
+    let commit, strict = false, recheck = false;
     for (let i = 0; i < args.length; i++) {
       if (args[i] === "--require-complete" && !strict) strict = true;
+      else if (args[i] === "--recheck-phases" && !recheck) recheck = true;
       else if (args[i] === "--commit" && commit === undefined && /^[0-9a-f]{40}$/.test(args[i + 1] ?? "")) commit = args[++i];
       else throw new Error(`unknown/duplicate report argument ${args[i]}`);
     }
     const summary = JSON.parse(readFileSync(file, "utf8"));
     const load = reader(dirname(file));
-    const measured = commit ?? summary.commit;
-    if (strict) requireMeasuredCommit(measured);
-    const report = strict ? inspectJson(summary, { load, commit: measured }) : inspectReport(summary, { load, commit });
-    console.log(renderJson(report));
-    if (strict && !report.baseline) process.exitCode = 1;
+    if (recheck) {
+      assert.ok(!strict && commit === undefined, "--recheck-phases uses the saved commit and does not qualify a run");
+      console.log(JSON.stringify(recheckSavedPhases(summary, load), null, 2));
+    } else {
+      const measured = commit ?? summary.commit;
+      if (strict) requireMeasuredCommit(measured);
+      const report = strict ? inspectJson(summary, { load, commit: measured }) : inspectReport(summary, { load, commit });
+      console.log(renderJson(report));
+      if (strict && !report.baseline) process.exitCode = 1;
+    }
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

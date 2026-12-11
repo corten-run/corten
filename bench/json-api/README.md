@@ -350,10 +350,11 @@ zero, including their rate if supplied. These optional standard k6 counters are 
 when present, not new mandatory evidence in `json-api-results/v1`. Historical v1 captures
 without them retain the request/check/clock/source accounting checks; no independent started
 iteration count is inferred from a metric that was not captured.
-Raw statistics must have strictly increasing timestamps inside the host bracket, with no gap
-or uncovered edge over five seconds. These evidence limits reject incomplete measurements;
-they do not establish machine admission or saturation. Existing raw artifacts missing these
-clocks, zero-read counters or participating runtime observations remain incomplete reports.
+Docker stats timestamps mark when the runner received a row, so multiple rows can share a
+timestamp. A batch, reordered rows or an interior gap does not fail a phase. Only usable rows
+inside the window contribute to CPU and memory statistics; there must be a sample within five
+seconds of each edge. Missing counters or participating runtime observations still make a run
+incomplete.
 
 `json-api-results/v1` and `json-api-group/v1` record the exact registry contract and full
 matrix. The read-only report replays raw functional and runtime observations,
@@ -362,6 +363,12 @@ passes, and rederives every saved fixed/sat64/sat256 aggregate including `passes
 Missing/corrupt/extra evidence cannot establish a complete baseline. Partial reports retain
 all selected apps and explicitly label unverified partial numbers rather than zero-filling.
 `--require-complete` fails incomplete reports. Check-only runs are not timed baselines.
+For an aborted v2 run, use
+`node bench/json-api/report.mjs path/to/summary.json --recheck-phases` to rederive each saved
+phase and list missing phases without changing the archive. The diagnostic checks the measured
+producer in local Git and the retained raw bytes. It sets aside only the retired Docker stats
+order/gap refusal; request, upstream and headroom checks still apply. A passing warmup is not
+a measured result or qualification.
 Functional replay prepares expected record bytes once per case: an exact response match is
 already the required JSON value; differing whitespace or key order still takes the full parsed
 structural comparison. Every app's identity, status, content type, sweep and source controls
@@ -456,12 +463,15 @@ App/upstream/load runtime budgets, executable/mount/ownership/identity and lifet
 captured before and after every phase. The upstream's cold identity and start lifetime
 must continue through every phase and adjacent timing cell for the same payload. The load
 container's nanosecond lifetime must contain the measured k6 duration and all fixed-stream
-event timestamps; nonzero generator samples outside it contradict the observation.
-All three roles need window-covering CPU/memory
-samples below their memory budgets. Counted app CPU and, for API mode, upstream CPU stay
-mandatory. Observed generator peak CPU must be below 80% of its unchanged four-core quota.
+event timestamps. Docker stats use only rows inside that lifetime. The load generator must
+stay below its memory budget, using cgroup-based observations in newer rounds. App and upstream
+Docker stats report observed memory, not an extra memory-cap gate; Docker OOM failures still refuse.
+Counted app CPU and, for API mode, upstream CPU stay mandatory. Observed generator peak CPU
+must be below 80% of its configured quota.
 The existing upstream is **one Node process**, not a worker pool: API attribution requires
-both sampled peak and counted average below 80% of one core. These observations include
+both sampled peak and counted average below 80% of one core. A busy upstream row received
+while stopping the sampler can fail headroom without contributing to the reported statistics.
+These observations include
 the instrumented load's added I/O; synthetic fixtures do not establish native headroom.
 Counter windows conservatively include observation overhead; these limits do not prove
 CPU saturation or a machine-admission/peak-memory guarantee.

@@ -2,11 +2,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { appUpstreamSocketPolicy, loadConfig, scheduledProducerSchema, sha256, upstreamReadDelta, verifyParticipants, verifyRuntime } from "./contract.mjs";
+import { appUpstreamSocketPolicy, loadConfig, scheduledProducerSchema, sha256, summarizeResourceWindow, upstreamReadDelta, verifyParticipants, verifyRuntime } from "./contract.mjs";
 import { deriveTimedObservation } from "./timed-outcomes.mjs";
 import { streamLimits, timestampNs } from "./fixed-stream.mjs";
 import { replayScheduledLoadResources } from "./load-resource-proof.mjs";
-import { summarizeSamples } from "../catalog/stats.mjs";
 
 const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
@@ -133,32 +132,24 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
   const scheduled = context.producerSchema === scheduledProducerSchema;
   same(Object.keys(raw.samples ?? {}).sort(), scheduled ? ["app", "upstream"] : ["app", "load", "upstream"], "all apparatus resource samples required");
   assert.ok(scheduled === Object.hasOwn(raw, "loadResources"), "load resource evidence differs from producer schema");
-  const stats = {};
-  for (const role of Object.keys(raw.samples)) {
-    const all = raw.samples[role]; assert.ok(Array.isArray(all) && all.length > 0, "missing timed resource samples");
-    for (const [i, s] of all.entries()) {
-      assert.ok(Number.isFinite(s.cpu) && s.cpu >= 0 && Number.isFinite(s.mem) && s.mem >= 0 && count(s.t)
-        && s.t >= raw.before.at && s.t <= raw.after.at, "invalid resource sample/window");
-      if (i) assert.ok(s.t > all[i - 1].t && s.t - all[i - 1].t <= 5000, "resource sample order/gap differs");
-    }
-    const begin = role === "load" ? Date.parse(loadLife.startedAt) : start, finish = role === "load" ? Date.parse(loadLife.finishedAt) : end;
-    const samples = all.filter((s) => s.t >= begin && s.t <= finish);
-    if (role === "load") assert.ok(all.every((s) => s.t >= begin && s.t <= finish || s.cpu === 0 && s.mem === 0),
-      "active load resource sample outside native load lifetime");
-    assert.ok(samples.length && samples[0].t - begin <= 5000 && finish - samples.at(-1).t <= 5000, "resource samples do not cover timed window");
-    const budget = role === "app" ? raw.before.runtime : raw.before.participants[role];
-    assert.ok(samples.every((s) => s.mem > 0 && s.mem * 2 ** 20 < budget.memoryBytes), "participant memory missing/at budget");
-    stats[role] = summarizeSamples(samples);
-  }
+  // Do not let idle rows from Docker's attach/exit overhead count as evidence
+  // of utilization during k6. Receipt timestamps have millisecond precision.
+  const begin = Number((born + 999_999n) / 1_000_000n), finish = Number(exited / 1_000_000n);
+  const stats = Object.fromEntries(Object.entries(raw.samples).map(([role, rows]) => [role, summarizeResourceWindow(rows, begin, finish)]));
   if (scheduled) stats.load = replayScheduledLoadResources(raw.loadResources, loadLife, {
     memoryBytes: raw.before.participants.load.memoryBytes, quota: expected.cpus.load.quota,
   });
+  else assert.ok(stats.load.memMaxMiB * 2 ** 20 < raw.before.participants.load.memoryBytes, "load memory at budget");
   const reasons = [...observed.incompleteReasons];
   if (priorTailUnobserved) reasons.push("prior-phase-application-tail-unobserved");
   // The single-threaded upstream must have headroom below one core, not its two-core quota.
   if (scheduled ? !stats.load.loadHasHeadroom : stats.load.cpuMaxPct >= expected.cpus.load.quota * 80)
     reasons.push("load-generator-with-added-stock-output-lacks-observed-headroom");
-  if (expected.source === "api" && stats.upstream.cpuMaxPct >= 80) reasons.push("single-process-upstream-lacks-observed-headroom");
+  // A row received while stopping the sampler may describe CPU used before
+  // k6 exited. It can veto headroom, but cannot supply in-window coverage.
+  if (expected.source === "api" && (stats.upstream.cpuMaxPct >= 80 || raw.samples.upstream.some((s) =>
+    s.t > finish && s.t <= raw.after.at && Number.isFinite(s.cpu) && s.cpu >= 80 && Number.isFinite(s.mem) && s.mem > 0)))
+    reasons.push("single-process-upstream-lacks-observed-headroom");
   if (expected.source === "api" && (raw.counters.upstream.after - raw.counters.upstream.before) / (raw.clock.k6DurationMs * 10) >= 80)
     reasons.push("counted-single-process-upstream-lacks-observed-headroom");
   const reads = upstreamReadDelta(raw.upstreamReads);

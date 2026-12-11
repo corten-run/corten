@@ -61,9 +61,12 @@ test("bounds compare as production.mjs does: at the bound is out of headroom", (
   assert.deepEqual(phaseHeadroom(raw({ upstream: 90, upstreamPeak: 95 })).atBound, { load: true, upstreamSampled: false, upstreamCounted: false });
 });
 
-test("generator samples outside the native k6 lifetime do not count, as in production.mjs", () => {
-  const row = phaseHeadroom(raw({ load: 200, loadPeak: 210, stray: 399 }));
+test("resource samples outside the native k6 lifetime do not count, as in production.mjs", () => {
+  const receipt = raw({ key: "catalog-v1-api-neutral-json", load: 200, loadPeak: 210, stray: 399 });
+  receipt.samples.upstream.push({ t: t0 + 50, cpu: 95, mem: 40 });
+  const row = phaseHeadroom(receipt);
   assert.equal(row.load.maxPct, 210); assert.equal(row.atBound.load, false);
+  assert.equal(row.atBound.upstreamSampled, false);
 });
 
 test("the bounds and their sample windows mirror production.mjs", () => {
@@ -71,11 +74,8 @@ test("the bounds and their sample windows mirror production.mjs", () => {
   assert.ok(source.includes(`stats.load.cpuMaxPct >= expected.cpus.load.quota * ${headroomBounds.loadPctOfQuotaCore}`));
   assert.ok(source.includes(`stats.upstream.cpuMaxPct >= ${headroomBounds.upstreamPctOfOneCore}`));
   assert.ok(source.includes(`/ (raw.clock.k6DurationMs * 10) >= ${headroomBounds.upstreamPctOfOneCore}`));
-  // Generator over the native k6 container's lifetime; app and upstream over the command clock.
-  assert.ok(source.includes("const start = raw.command.clock.startedAt, end = raw.command.clock.finishedAt;"));
-  assert.ok(source.includes("const loadLife = raw.after.liveness.load;"));
-  assert.ok(source.includes(`const begin = role === "load" ? Date.parse(loadLife.startedAt) : start, finish = role === "load" ? Date.parse(loadLife.finishedAt) : end;`));
-  assert.ok(source.includes("const samples = all.filter((s) => s.t >= begin && s.t <= finish);"));
+  assert.ok(source.includes("const born = timestampNs(loadLife.startedAt), exited = timestampNs(loadLife.finishedAt);"));
+  assert.ok(source.includes("summarizeResourceWindow(rows, begin, finish)"));
 });
 
 test("a missing measure is shown as unknown, not as no bound reached", () => {
