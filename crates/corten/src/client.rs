@@ -152,8 +152,8 @@ impl ClientIp {
         }
     }
 
-    fn find(parts: &mut Parts) -> Result<Option<Self>, Response> {
-        let (found, fresh) = Self::look(&parts.extensions, &parts.headers).map_err(IntoResponse::into_response)?;
+    fn find(parts: &mut Parts) -> Result<Option<Self>, Error> {
+        let (found, fresh) = Self::look(&parts.extensions, &parts.headers)?;
         if fresh {
             parts.extensions.insert(Found(found));
         }
@@ -213,7 +213,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
-        ClientIp::find(parts)?.ok_or_else(|| {
+        ClientIp::find(parts).map_err(IntoResponse::into_response)?.ok_or_else(|| {
             Error::corten(
                 "corten::ClientIp: the request has no client address (a Unix socket with no Policy::proxy, a listener \
                  without socket addresses, a router served without a PeerAddr, or a test without Call::peer); take Option<ClientIp> where none is an answer",
@@ -229,7 +229,7 @@ impl<S: Send + Sync> OptionalFromRequestParts<S> for ClientIp {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Option<Self>, Self::Rejection> {
-        ClientIp::find(parts)
+        ClientIp::find(parts).map_err(IntoResponse::into_response)
     }
 }
 
