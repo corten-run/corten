@@ -598,11 +598,11 @@ async fn a_body_dropped_behind_gathered_chunks_is_never_kept_where_hypers_closes
 
 /// A body found wrong, or cut short by its client's end, behind two frames a handler took and
 /// held a moment before it dropped the body and answered. Behind two one-byte chunks, the fault
-/// is in the piece hyper read ahead of the handler while it held the body, so neither connection
-/// answers. Behind three or
-/// four, own gave the chunks behind the first gathered into the second frame and counts each it
-/// gathered as a piece hyper gave the handler and read past, so no piece it reads behind the drop
-/// is the one hyper read ahead: the fault is past it, and both answer, and close.
+/// is in the piece hyper read ahead of the handler while it held the body, so neither answer
+/// says the connection closes, though it does. Behind three or four, own gave the chunks behind
+/// the first gathered into the second frame and counts each it gathered as a piece hyper gave
+/// the handler and read past, so no piece it reads behind the drop is the one hyper read ahead:
+/// the fault is past it, and both answers say `connection: close`.
 #[tokio::test(start_paused = true)]
 async fn a_body_found_wrong_behind_gathered_chunks_is_answered_as_hyper_answers_it() {
     let pair = pair();
@@ -613,9 +613,10 @@ async fn a_body_found_wrong_behind_gathered_chunks_is_answered_as_hyper_answers_
             let sent = format!("POST /second-held HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n{body}{tail}");
             let (theirs, ours) = pair.send(&[&sent], closes).await;
             let what = || format!("{fault} behind {chunks} chunks: hyper's {}, own {}", brief(&theirs), brief(&ours));
-            wrong.unless(did(&ours) == did(&theirs), what);
-            let answered = !answers(&theirs.before.0).is_empty();
-            wrong.unless(answered == (chunks > 2) && !did(&theirs).1, what);
+            let says = |outcome: &Outcome| find(&outcome.before.0, b"\r\nconnection: close\r\n").is_some();
+            wrong.unless(did(&ours) == did(&theirs) && says(&ours) == says(&theirs), what);
+            let answered = answers(&theirs.before.0).len() == 1;
+            wrong.unless(answered && says(&theirs) == (chunks > 2) && !did(&theirs).1, what);
         }
     }
     wrong.none();
