@@ -12,8 +12,11 @@
 //!   unknown URL, a wrong method, a method no route in the app has (501), the deadline. A 4xx message is shown, a 5xx message only under
 //!   `corten dev`; the response's other headers (`Allow`, `WWW-Authenticate`) are kept. A failure
 //!   the handler answered with a JSON body of its own passes through unchanged.
-//! - Responses carry a fixed CSP, `default-src 'none'; frame-ancestors 'none'`, and no nonce.
-//!   The shell and the error page are skipped. A route that needs to know who is calling takes a
+//! - Staged responses carry a fixed CSP, `default-src 'none'; frame-ancestors 'none'`, and no
+//!   nonce. Only a report-only CSP needs `X-Frame-Options: DENY` as well. The scope's
+//!   `Referrer-Policy` is sent when stricter than the browser default; a policy the answer
+//!   brings is still held to the scope's. The shell and the error page are skipped.
+//!   A route that needs to know who is calling takes a
 //!   [`crate::Caller`], as any handler does.
 //! - The deadline, the request [`crate::Signal`], compression, shutdown and the same-origin
 //!   check on writes work as they do for pages.

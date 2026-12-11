@@ -1396,8 +1396,9 @@ impl Applied {
 
     /// The security headers. `csp` is the policy of the area at the request's path (the app's
     /// when it is in none), and `nonce` the request's nonce slot, or `None` for a response that is
-    /// never a page (an API route, a misdirected request), which gets a CSP that allows nothing and
-    /// the app's opener policy, and still the area's referrer policy. `vary` says whether the
+    /// never a page (an API route, a misdirected request), which gets a CSP that allows nothing,
+    /// the app's opener policy, and the area's referrer policy when stricter than the default.
+    /// `vary` says whether the
     /// answer has a `Vary` already, as the app's last stage found when it settled the language
     /// (`crate::page::vary_on_language`).
     pub fn headers(&self, res: &mut Response, nonce: Option<&NonceSlot>, csp: &Csp, vary: bool) {
@@ -1413,14 +1414,14 @@ impl Applied {
             if self.report_only { header::CONTENT_SECURITY_POLICY_REPORT_ONLY } else { header::CONTENT_SECURITY_POLICY };
         let ours = csp.referrer;
         let opener = if page.is_some() { csp.opener.clone() } else { self.csp.opener.clone() };
-        // A response that is never a page is framed by no one, as its CSP says.
+        // An API answer relies on frame-ancestors unless its CSP only reports.
         const NO_FRAMES: HeaderValue = HeaderValue::from_static("frame-ancestors 'none'");
         let no_frames;
         let (frame_options, ancestors) = match page {
             Some(_) => (csp.frame_options.clone(), &csp.ancestors),
             None => {
                 no_frames = NO_FRAMES;
-                (Some(HeaderValue::from_static("DENY")), &no_frames)
+                (self.report_only.then(|| HeaderValue::from_static("DENY")), &no_frames)
             }
         };
         let csp = match (page.map(|(slot, csp)| (slot.taken(), csp)), block) {
@@ -1449,10 +1450,12 @@ impl Applied {
             headers.append(header::CONTENT_SECURITY_POLICY, ancestors.clone());
         }
         headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-        // An answer that brings a stricter policy (a relayed one, a handler's own) keeps it.
+        // Omit the browser default on an API answer, but still bound any policy it brings.
         match headers.entry(header::REFERRER_POLICY) {
             http::header::Entry::Vacant(entry) => {
-                entry.insert(ours.header());
+                if page.is_some() || ours != Sent::default() {
+                    entry.insert(ours.header());
+                }
             }
             http::header::Entry::Occupied(entry) => stricter_referrer(entry, ours),
         }

@@ -12224,6 +12224,33 @@ rules something out.
     supervisor-socket check at `2c5cd740ca` waited for every worker's accept to end before its
     probe and found the supervisor's socket usable after both shutdown and cancellation.
 
+80. <a id="choice-api-security-headers"></a>**An API answer omits framing and referrer headers that need not repeat the browser's policy.**
+    A staged API answer (also an early staged Host refusal such as `421`) has no nonce. It
+    keeps `default-src 'none'; frame-ancestors 'none'`, `nosniff`, the app's opener policy,
+    and HSTS when configured. Cache and `Vary` are settled as before. Enforced
+    `frame-ancestors` denies framing on its own; with a report-only CSP, `X-Frame-Options: DENY`
+    remains because reporting alone cannot deny framing. Text and JSON viewers have no
+    subresource requests to protect with a copy of the browser's default referrer policy.
+    A redirect with no line keeps the incoming request's policy for the next hop; a scope or
+    handler can still set a policy there. An API sends a stricter scope policy, and a handler's
+    explicit policy is still held to the scope's. Pages keep their existing headers; unstaged
+    answers keep their own rules ([Choice 28](#choice-fixed-stages)).
+
+    Stands on: platform (the [HTML Standard's X-Frame-Options processing](https://html.spec.whatwg.org/multipage/speculative-loading.html#the-x-frame-options-header)
+    and [CSP Level 3 §6.4.2.2](https://www.w3.org/TR/CSP3/#frame-ancestors-and-frame-options)
+    give precedence to enforced `frame-ancestors`, not report-only; [Referrer Policy's empty
+    policy](https://w3c.github.io/webappsec-referrer-policy/#referrer-policy-empty-string) falls back
+    to [the default](https://w3c.github.io/webappsec-referrer-policy/#default-referrer-policy),
+    `strict-origin-when-cross-origin`, when no policy is set; [Fetch's HTTP-redirect fetch](https://fetch.spec.whatwg.org/#http-redirect-fetch)
+    applies a redirect's referrer policy when it supplies one).
+
+    Revisit when: a supported browser enforces `X-Frame-Options` but not `frame-ancestors`,
+    a supported browser defaults to a different referrer policy, or a text or JSON viewer
+    starts making requests.
+
+    Last checked: 2026-12-10, the framing and referrer rules above and the API answer before
+    the change at `628589f586`.
+
 ## Rules
 
 1. <a id="rule-html-macro"></a>Markup is written in `html!`, never built from strings in a script. A script makes new

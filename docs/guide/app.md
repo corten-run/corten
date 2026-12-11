@@ -2682,9 +2682,11 @@ Under the prefix:
    passes through, and validation errors are `Errors` as the error, which adds
    `"fields": {"email": "..."}`.
 2. There is no document and no nonce, and responses are `private, no-cache` unless the handler
-   returns `Public<..>`. The CSP is `default-src 'none'; frame-ancestors 'none'`. A handler
-   that needs to know who is calling takes a `Caller` ([below](#who-is-asking)); a refused one
-   is a JSON 401 or 403.
+   returns `Public<..>`. The CSP is `default-src 'none'; frame-ancestors 'none'`. API answers
+   omit `X-Frame-Options` unless the CSP is report-only and omit `Referrer-Policy` unless
+   the scope set a stricter policy or the answer brings its own ([security headers](#a-policy-for-part-of-the-app)).
+   A handler that needs to know who is calling takes a `Caller` ([below](#who-is-asking)); a
+   refused one is a JSON 401 or 403.
 3. The deadline, the request signal, compression and the same-origin check on writes are the
    same as for pages; `Api::deadline` gives these routes a deadline of their own.
 4. `Api::errors(|status, message| ..)` writes those failures in another shape, for an API that
@@ -3768,6 +3770,8 @@ upstream sets: pages another origin may frame are sent none (it cannot name one)
 the app may frame `SAMEORIGIN`. Who may frame a page stays enforced where the app's CSP is not: a
 relayed answer that brings its own CSP, and under `Policy::report_only` a page another origin may
 frame, are also sent an enforced `Content-Security-Policy` of their `frame-ancestors` alone.
+Staged API answers and early staged host refusals (such as `421`) rely on the enforced
+`frame-ancestors 'none'` alone, unless the CSP is report-only, when they keep `X-Frame-Options: DENY`.
 Frame read-only pages: a
 parent on another site gets none of the app's `SameSite` cookies (Corten's cookie helper makes them
 `Lax`), so the page is drawn signed out there, but a parent on the same site (`blog.example.com`
@@ -3871,15 +3875,16 @@ their own shell key:
 .area(|area| settings::url::area(area).policy(|p| p.script_src("https://connect-js.stripe.com").allow_cross_origin_opener()))
 ```
 
-Every answer but an unstaged route's is sent with `Referrer-Policy: strict-origin-when-cross-origin`: other sites get the
-origin only. A page whose address carries a secret (an OAuth consent's `?token=`, a password reset,
+Page routes send `Referrer-Policy: strict-origin-when-cross-origin` by default: other sites get
+only the origin, not the full address. Staged API answers and early staged host refusals do not
+repeat that browser default. A page whose address carries a secret (an OAuth consent's `?token=`, a password reset,
 an invitation, a magic link) should not send it even to the app's own logs with the stylesheet and
 font requests it makes, so its area makes the policy stricter with `referrer(Referrer::StrictOrigin)`
 (the origin only, to everyone), `Referrer::SameOrigin` (nothing to other sites) or
 `Referrer::NoReferrer` (nothing at all); `Policy::referrer` does it for the whole app. There is no
 looser value, so nothing sends more than the default; nested areas, the app and the area each send
 the least any of them allows, and like a CSP source a changed policy gives the area's pages their
-own shell key. An `App::api` under the area sends the area's policy too. An answer that brings a
+own shell key. An `App::api` under the area sends its stricter policy too. An answer that brings a
 policy of its own (a relayed service's redirect, a handler's response) sends the least of its and
 the area's, read as the browser reads it (every line, the last token it knows): `no-referrer` is
 kept, `origin` becomes `strict-origin`, and `unsafe-url` gives the area's. A `<meta name="referrer">`
