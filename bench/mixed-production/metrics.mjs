@@ -50,10 +50,13 @@ export function deriveWindow({ window, captures, warmups, plan, records, source,
     && finalUpstreamLedger.snapshotUnixMs >= admission.nativePausedUnixMs + admission.settleMs,
   "final upstream ledger must follow native producer cutoff and settlement");
   const operations = [];
+  let usefulCompletions = 0;
   for (const [index, cycle] of cycles.entries()) {
     assert.equal(cycle.cycle, index);
     if (!observeFindings) assert.equal(cycle.passed, true);
     const checked = oracle(plan, captures[index].capture, records);
+    usefulCompletions = checked.valid && usefulCompletions !== null
+      ? usefulCompletions + Object.values(checked.result.categories).reduce((n, category) => n + category.usefulCompletions, 0) : null;
     if (observeFindings) {
       assert.deepEqual(cycle.oracle, checked);
       const passed = checked.valid && selected.every((r) => captures[index].capture.results[r.index].outcome === expectedOutcome(r));
@@ -111,15 +114,19 @@ export function deriveWindow({ window, captures, warmups, plan, records, source,
     && window.eventLoopLagP99Ms <= calibrationPolicy.maximumEventLoopLagP99Ms;
   const drainFraction = (window.elapsedMs - window.seconds * 1000) / (window.seconds * 1000);
   const upstreamReconciled = reconciled.valid && window.orphans.length === 0 && (!observeFindings || window.upstreamReconciliation?.valid === true);
-  const eligible = functionalPassed && upstreamReconciled && headroom && (stage !== "steady" || cycles.length >= calibrationPolicy.minimumSteadyCycles && drainFraction <= calibrationPolicy.maximumDrainFraction);
+  const evidenceComplete = !observeFindings || [...warmups, ...captures].every(({ observations }) => observations?.length === selected.length
+    && observations.every((o) => !o.incomplete && o.evidence.gaps?.length === 0));
+  const eligible = evidenceComplete && functionalPassed && upstreamReconciled && headroom
+    && (stage !== "steady" || cycles.length >= calibrationPolicy.minimumSteadyCycles && drainFraction <= calibrationPolicy.maximumDrainFraction);
   const byKind = {};
   for (const row of operations) (byKind[`${row.category}/${row.locale ?? "neutral"}/${row.variant ?? "default"}`] ??= []).push(row);
   return { schema: "mixed-native-metrics/v1", stage, eligible, headroom, cycles: cycles.length,
     plannedWindowSeconds: window.seconds, actualObservationSeconds: window.elapsedMs / 1000, drainFraction,
-    ...(observeFindings ? { functionalPassed, upstreamReconciled, plannedOperations: operations.length } : {}),
+    ...(observeFindings ? { functionalPassed, upstreamReconciled, evidenceComplete, plannedOperations: operations.length } : {}),
     primaryAttempts: attempts.length, nativeHttpResponses: operations.reduce((n, r) => n + r.nativeHttpResponses, 0),
     achievedPrimaryOperationsPerSecond: attempts.length / (window.elapsedMs / 1000),
-    usefulCompletionsPerSecond: operations.filter((r) => ["completed", "rejected"].includes(r.outcome)).length / (window.elapsedMs / 1000),
+    usefulCompletionsPerSecond: observeFindings ? (usefulCompletions === null ? null : usefulCompletions / (window.elapsedMs / 1000))
+      : operations.filter((r) => ["completed", "rejected"].includes(r.outcome)).length / (window.elapsedMs / 1000),
     primaryHttpLatency: latency(attempts, "primaryMs"), journeyLatency: latency(operations, "journeyMs"), resources,
     eventLoopLagP99Ms: window.eventLoopLagP99Ms,
     byKind: Object.fromEntries(Object.entries(byKind).map(([kind, rows]) => [kind, { attempts: rows.filter((r) => r.primaryMs !== null).length,

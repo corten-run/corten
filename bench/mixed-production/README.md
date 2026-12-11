@@ -362,7 +362,8 @@ got completed`). Functional operation clocks are diagnostic wall times only.
 Without `--measure`, the CLI leaves `readyForLoad: false`, `timingBlocked: true` and
 `timing: null`, and exits nonzero on native parity, runner or cleanup failure. With
 `--measure`, functional findings appear alongside each adapter's timing status. Exit is
-zero only if every selected adapter was timed, regardless of their functional findings.
+zero only if every selected adapter completed timing and evidence retention and cleanup
+succeeded, regardless of their functional findings.
 `complete` at the top level means all original inventory capture loops finished,
 not that the apps passed.
 
@@ -454,7 +455,8 @@ not prove saturation or turn observed throughput into capacity.
 explicit placement, observations stay diagnostic and `comparisonEligible` stays false.
 CPU-headroom denominators honor the smaller of quota and explicit CPU-set width, never the
 nominal quota alone when placement is narrower.
-Three or more complete passes and every observed gate are required for comparison eligibility.
+Comparison eligibility still requires the full cohort, three or more complete passes and
+every observed gate, with no evidence gaps. Subset timings are diagnostic.
 Explicit placement still does not establish an otherwise quiet or dedicated host. Do not
 publish comparative throughput claims from a concurrently loaded workstation.
 
@@ -462,7 +464,8 @@ publish comparative throughput claims from a concurrently loaded workstation.
 clock, source/image/runtime identities, cgroup counters, Docker samples and failure cells.
 Schemas are `mixed-native-measurement/v1`, `mixed-native-window/v1`,
 `mixed-native-window-receipt/v1` and `mixed-native-metrics/v1`. Aggregates are measured pass
-medians/ranges, not oracle rates. `readyForLoad` means at least one adapter
+medians/ranges, not oracle rates. Useful throughput counts only completions accepted by the
+oracle and is unavailable when a timed cycle cannot be validated. `readyForLoad` means at least one adapter
 qualified and calibrated for both sources. `timingBlocked` means no adapter finished
 every steady pass. A row with only a subset of its windows is not a timed adapter.
 

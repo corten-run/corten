@@ -304,9 +304,11 @@ export async function run(args) {
     // On Linux, containers may own measurement directories even when the local runner is not root.
     if (summary.timing && (process.platform !== "linux" || process.getuid() === 0)) try { packTimingEvidence(folder); }
     catch { summary.cleanupFailures.push({ stage: "timing-evidence-pack" }); }
+    if (summary.timing && summary.cleanupFailures.length) summary.timing.comparisonEligible = false;
     summary.finishedAt = new Date().toISOString(); save();
     if (summary.timing) try { checkNativeEvidenceStorage(folder); } catch {
-      summary.cleanupFailures.push({ stage: "timing-evidence-budget" }); save();
+      summary.cleanupFailures.push({ stage: "timing-evidence-budget" });
+      summary.timing.comparisonEligible = false; save();
     }
     io.dispose();
   }
@@ -318,7 +320,7 @@ export async function run(args) {
 export function runExitCode(summary) {
   if (!summary.options.measure) return Number(!summary.functionalPassed || !!summary.failures.length || !!summary.cleanupFailures.length);
   const timed = summary.timing?.timedApps ?? [];
-  return Number(!timed.length || !summary.options.apps.every((app) => timed.includes(app)));
+  return Number(summary.timingBlocked || !!summary.cleanupFailures.length || !timed.length || !summary.options.apps.every((app) => timed.includes(app)));
 }
 
 export function formatResult(summary) {

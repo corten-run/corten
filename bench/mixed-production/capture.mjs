@@ -19,14 +19,14 @@ const oracleFor = (validate) => (plan, capture, records) => {
 export const oracle = oracleFor(validateResults);
 export const prepareOracle = (plan, records) => oracleFor(prepareResultsValidator(plan, records));
 
-export function checkCell(plan, capture, records, request) {
+export function checkCell(plan, capture, records, request, reportOutcomeMismatch = true) {
   // Validate this cell with its real preceding state transitions, not fabricated success rows.
   const isolated = { ...capture, results: capture.results.map((row) => row.request.id === request.id || row.request.index < request.index
     && row.request.source === request.source && row.request.client === request.client && row.state !== null ? row : unsent(row.request, "unsupported")) };
   const checked = oracle(plan, isolated, records);
   const actual = capture.results[request.index].outcome, expected = expectedOutcome(request);
-  return { passed: checked.valid && actual === expected,
-    error: checked.error ?? (actual === expected ? null : `expected ${expected}, got ${actual}`) };
+  const mismatch = reportOutcomeMismatch && actual !== expected ? `expected ${expected}, got ${actual}` : null;
+  return { passed: checked.valid && actual === expected, error: [checked.error, mismatch].filter(Boolean).join("; ") || null };
 }
 
 export function upstreamEvidence(observation, request) {

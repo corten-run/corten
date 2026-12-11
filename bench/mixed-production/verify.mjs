@@ -853,7 +853,8 @@ export async function validateSaved({ folder, round, commit } = {}) {
         const allPassed = sourceOracle.valid && selected.every((r) => capture.results[r.index].outcome === expectedOutcome(r));
         // The full source oracle already checked every successful row and its state
         // transitions. Isolated checks are needed only to explain a failing source.
-        for (const request of selected) checks.set(request.id, allPassed ? { passed: true, error: null } : checkCell(plan, capture, records, request));
+        for (const request of selected) checks.set(request.id, allPassed ? { passed: true, error: null }
+          : checkCell(plan, capture, records, request, Object.hasOwn(summary, "functionalFindings")));
         if (partialTiming && !entry.sources[source]?.complete) {
           missingProof("functional-source-capture-incomplete", `${app}/${source}`);
           continue;
@@ -879,6 +880,7 @@ export async function validateSaved({ folder, round, commit } = {}) {
       for (const cell of output.cells) {
         const check = checks.get(cell.requestId);
         cell.passed = check.passed && cell.reasons.length === 0;
+        if (partialTiming && check.error) cell.reasons.unshift(check.error);
         if (!cell.passed && !cell.reasons.length) cell.reasons.push(check.error ?? "native-outcome-not-successful");
       }
       attempt(`${app}/combined`, () => { equal(fs.read(`${app}-capture.json`), capture); equal(entry.oracle, checked);
@@ -1033,9 +1035,9 @@ export async function validateSaved({ folder, round, commit } = {}) {
           if (!derived.calibrated) issue("blocked", "complete-native-calibration-gate-not-passed", "measurement");
           if (cells.some((c) => c.passes.some((p) => !p.eligible))) issue("blocked", "complete-native-steady-gate-not-passed", "measurement");
         }
-        const timingsEligible = derived.complete && timedApps.length >= 2 && options.passes >= 3 && Object.values(cpus).every((role) => role.cpuset !== null)
-          && timedApps.every((app) => result.apps[app].oracle?.result?.functionalPassed
-            && Object.values(derived.cells[app]).every((c) => c.passes.every((p) => p.eligible)));
+        const timingsEligible = normalizedFunctionalPassed && result.functionalPassed && !summary.failures.length && !summary.cleanupFailures.length
+          && derived.complete && timedApps.length === inventory.length && options.passes >= 3 && Object.values(cpus).every((role) => role.cpuset !== null)
+          && cells.every((c) => c.passes.every((p) => p.eligible));
         completeComparison = derived.calibrated && timingsEligible;
         attempt("measurement-summary", () => {
           if (cells.every((c) => c.qualification !== null)) {

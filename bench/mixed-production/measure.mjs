@@ -169,7 +169,12 @@ export async function measureNativeGroup(context) {
         });
         return capture;
       });
-      const warmups = Array.from({ length: window.warmup.cycles }, (_, i) => JSON.parse(readFileSync(join(dir, `warmup_${i}`, "capture.json"), "utf8")));
+      const warmups = Array.from({ length: window.warmup.cycles }, (_, i) => {
+        const rawDir = join(dir, `warmup_${i}`), capture = JSON.parse(readFileSync(join(rawDir, "capture.json"), "utf8"));
+        capture.observations = plan.requests.filter((r) => r.source === source)
+          .map((r) => JSON.parse(readFileSync(join(rawDir, `${r.id}.json`), "utf8")));
+        return capture;
+      });
       const raw = { schema: "mixed-native-window-receipt/v1", app, source, stage, pass, planSha256: plan.sha256, imageId, nativeProfile: options.profile,
         hostElapsedMs, window, participantsBefore, participantsAfter, counters: Object.fromEntries(Object.keys(names).map((role) => [role, { before: before[role], after: after[role] }])),
         samples: Object.fromEntries(Object.entries(names).map(([role, n]) => [role,
@@ -223,9 +228,9 @@ export async function measureNativeGroup(context) {
     result.timedApps = timingApps.filter((app) => Object.values(result.cells[app]).every((c) => c.passes.every((p) => p.metrics !== null)));
     result.complete = result.timedApps.length === timingApps.length;
     result.timingBlocked = result.timedApps.length === 0;
-    result.comparisonEligible = result.complete && result.calibrated && result.timedApps.length >= 2 && options.passes >= 3
-      && Object.values(cpus).every((role) => role.cpuset !== null)
-      && result.timedApps.every((app) => summary.apps[app].oracle?.result?.functionalPassed
+    result.comparisonEligible = summary.functionalPassed && !summary.failures.length && result.complete && result.calibrated
+      && result.timedApps.length === summary.inventory.length && options.passes >= 3 && Object.values(cpus).every((role) => role.cpuset !== null)
+      && result.timedApps.every((app) => summary.apps[app].cells.every((cell) => cell.passed && !cell.gaps.length)
         && Object.values(result.cells[app]).every((c) => c.passes.every((p) => p.metrics.eligible)));
     for (const app of result.timedApps) for (const c of Object.values(result.cells[app])) c.aggregate = {
       achievedOperationsPerSecond: spread(c.passes.map((p) => p.metrics.achievedPrimaryOperationsPerSecond)),

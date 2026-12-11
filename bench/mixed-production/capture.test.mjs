@@ -138,6 +138,13 @@ test("records why a successful HTTP response failed the planned deadline", async
   const cells = part.cells.map((c) => ({ ...c, source: "api" })), failures = cells.filter((c) => c.variant === "deadline");
   assert.ok(failures.length > 0);
   for (const c of failures) assert.deepEqual([c.passed, c.status, c.error], [false, 200, "expected deadline, got completed"]);
+  const request = plan.requests.find((r) => r.id === failures[0].requestId);
+  const wrongPage = structuredClone(capture);
+  wrongPage.results[request.index].page = null;
+  assert.deepEqual(checkCell(plan, wrongPage, records, request), {
+    passed: false, error: "mixed contract: localized page/listings/message differs; expected deadline, got completed",
+  });
+  assert.deepEqual(checkCell(plan, capture, records, request, false), { passed: false, error: null });
   const findings = functionalFindings(plan, cells);
   assert.deepEqual(findings.map((c) => c.requestId), failures.map((c) => c.requestId));
   assert.equal(timingExclusion({ image: {}, cells, sources: {} }), null);
@@ -146,6 +153,9 @@ test("records why a successful HTTP response failed the planned deadline", async
   assert.equal(runExitCode(status), 0);
   assert.match(formatResult(status), /corten: timed \| topcoat: timed, .*expected deadline, got completed/);
   for (const timedApps of [["corten"], ["topcoat"], []]) assert.equal(runExitCode({ ...status, timing: { timedApps } }), 1);
+  assert.equal(runExitCode({ ...status, timingBlocked: true }), 1);
+  for (const stage of ["execution-evidence-seal", "timing-evidence-pack", "timing-evidence-budget"])
+    assert.equal(runExitCode({ ...status, cleanupFailures: [{ stage }] }), 1);
 });
 
 test("timing admission requires an image and an answered native request, not an oracle pass", () => {

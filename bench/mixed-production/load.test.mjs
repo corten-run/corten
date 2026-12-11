@@ -244,7 +244,7 @@ async function metricVector(cycles = 3) {
   const window = { schema: "mixed-native-window/v1", source: "fixture", complete: true, failure: null, orphans: [],
     seconds: 10, elapsedMs: 10500, startedUnixMs: 100000, finishedUnixMs: 110500,
     eventLoopLagP99Ms: 2, warmup: { passed: true, cycles: 1 },
-    cycles: Array.from({ length: cycles }, (_, cycle) => ({ cycle, passed: true, operations: structuredClone(captured.operations) })) };
+    cycles: Array.from({ length: cycles }, (_, cycle) => ({ cycle, passed: true, operations: structuredClone(captured.operations), oracle: captured.oracle })) };
   const input = { window, captures: Array.from({ length: cycles }, () => structuredClone(captured)), warmups: [structuredClone(captured)], plan, records, source: "fixture", stage: "steady",
     quotas: { app: 1, load: 4, upstream: 2 }, counters: { app: { before: 10, after: 100010 }, load: { before: 20, after: 200020 }, upstream: { before: 0, after: 0 } },
     samples: Object.fromEntries(["app", "upstream", "load"].map((r) => [r,
@@ -288,8 +288,22 @@ test("a timed functional failure is diagnostic but not comparable", async () => 
   assert.equal(metrics.eligible, false);
   assert.equal(metrics.primaryAttempts, 66);
   assert.equal(metrics.primaryHttpLatency.samples, 66);
+  assert.equal(metrics.usefulCompletionsPerSecond, null);
   cycle.passed = true;
   assert.throws(() => deriveWindow({ ...input, observeFindings: true }));
+});
+
+test("a phase evidence gap keeps its observed timings but disqualifies comparison", async () => {
+  const input = await metricVector();
+  const measured = () => deriveWindow({ ...input, observeFindings: true });
+  input.window.upstreamReconciliation = { valid: true };
+  assert.equal(measured().eligible, true);
+  for (const { observations } of [input.warmups[0], input.captures[0]]) {
+    observations[0].evidence.gaps.push("capture-failed-after-primary-start");
+    const result = measured();
+    assert.deepEqual([result.primaryAttempts, result.functionalPassed, result.evidenceComplete, result.eligible], [66, true, false, false]);
+    observations[0].evidence.gaps.pop();
+  }
 });
 
 test("resource receipts covering only 489 ms cannot admit a 22487.98 ms native window", async () => {
