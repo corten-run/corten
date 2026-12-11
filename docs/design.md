@@ -3101,17 +3101,17 @@ rules something out.
     replies equal except for `Date`. These are gains for the planned handler, not a claim about other routes);
     measured ([Request Cost](../bench/request-cost/README.md#the-cases), Callgrind, release,
     `00dfdc81f6` against `9775f49abe`, three windows of 1,000 requests per build and head,
-    one kept native HTTP/1.1 connection at depth one, medians below). The probe serves `/read/7`,
-    `Params` in and `Json<u32>` out. The six replies matched after masking `Date` and `ETag`:
-    curl 8.23.0 with `Host`, `User-Agent` and `Accept: */*` took 11,157 instead of 16,077
-    instructions; the Firefox `read()` head with its encoding offer replaced by `identity`
+    one kept native HTTP/1.1 connection at depth one, medians below. The probe serves `/read/7`,
+    `Params` in and `Json<u32>` out. The six replies matched after masking `Date` and `ETag`.
+    Curl 8.23.0 with `Host`, `User-Agent` and `Accept: */*` took 11,157 instead of 16,077
+    instructions. The Firefox `read()` head with its encoding offer replaced by `identity`
     took 17,498 instead of 22,183. Both took 7 allocations instead of 12. The `Host`-only
     control, planned in both builds, took 9,700 instead of 9,683 and 7 allocations in both.
     Node 24.22.1 `fetch`, Firefox 159 `fetch` and Corten's `read()` in that browser sent coding
     offers and stayed staged, taking 19,240 instead of 19,103, 22,131 instead of 22,025, and
     22,126 instead of 22,020, respectively, with 12 allocations in both builds. The Node head
     exceeds the +0.5% counted budget. These are instruction counts on those heads, not a
-    latency or throughput claim;
+    latency or throughput claim);
     measured (callgrind, release, five runs each, on a bench binary that is not in the
     repository, against main `9200aae4`: a request in an area with a pass-through middleware,
     one boxed future, 21,374 to 21,511 instructions against 20,497 to 20,646 with none; a request
