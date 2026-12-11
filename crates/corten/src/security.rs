@@ -4413,12 +4413,17 @@ mod tests {
         // No request path equals these: a browser drops a `\` for `/`, removes dot segments, and
         // drops a `Path` longer than 1,024 bytes once encoded.
         let long = format!("/{}", "\u{e9}".repeat(171));
-        for path in ["/a\nb", "/a\rb", "/a\tb", "/a\x01", "/a\x7f", "/a;b", "a", "/e\\f", "/a/../b", "/a/./b", "/..", "/a/.", &long] {
+        for path in
+            ["/a\nb", "/a\rb", "/a\tb", "/a\x01", "/a\x7f", "/a;b", "a", "/e\\f", "/a/../b", "/a/./b", "/..", "/a/.", &long]
+        {
             let set = std::panic::catch_unwind(|| cookie::SetCookie::new("s", "v").path(path));
             assert!(set.is_err(), "{path:?}");
         }
         let longest = format!("/{}", "\u{e9}".repeat(170));
-        assert_eq!(cookie::SetCookie::new("s", "v").path(&longest).header().len(), "s=v; Path=; SameSite=Lax; HttpOnly; Secure".len() + 1021);
+        assert_eq!(
+            cookie::SetCookie::new("s", "v").path(&longest).header().len(),
+            "s=v; Path=; SameSite=Lax; HttpOnly; Secure".len() + 1021
+        );
         assert_eq!(
             cookie::SetCookie::new("s", "v").path("/account").header(),
             "s=v; Path=/account; SameSite=Lax; HttpOnly; Secure"
