@@ -436,11 +436,13 @@ async function reportSource(group, path, meta, fromRemote, reporterRoot) {
   // The native reporters also import scripts/ and read the root package.json, so the whole checkout must match HEAD.
   const dirty = execFileSync("git", ["-C", reporterRoot, "status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" }).trim();
   requireThat(!dirty, "reporter checkout has local changes; use a clean checkout so the cited commit is the code that ran");
-  try {
-    execFileSync("git", ["-C", reporterRoot, "ls-files", "--error-unmatch", "--", `bench/${native[group]}/report.mjs`], { stdio: "ignore" });
-  } catch {
-    throw new Error("reporter entry point is not tracked at the cited commit");
-  }
+  // assume-unchanged and skip-worktree hide edits from git status, so refuse either flag.
+  const flagged = execFileSync("git", ["-C", reporterRoot, "ls-files", "-v"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\n").filter((line) => line && !line.startsWith("H "));
+  requireThat(!flagged.length, "reporter checkout hides files from git status; clear assume-unchanged and skip-worktree");
+  // A regular file, not a symlink that could point outside the cited tree.
+  const entry = execFileSync("git", ["-C", reporterRoot, "ls-files", "-s", "--", `bench/${native[group]}/report.mjs`], { encoding: "utf8" });
+  requireThat(/^100(644|755) /.test(entry), "reporter entry point is not a regular file tracked at the cited commit");
+  requireThat(script === join(realpathSync(reporterRoot), "bench", native[group], "report.mjs"), "reporter entry point resolves outside the reporter checkout");
   if (group === "localized-marketplace") {
     requireThat(!saved.split && !saved.options.part, "expected one Marketplace host");
     const { report } = await import(pathToFileURL(script).href);
