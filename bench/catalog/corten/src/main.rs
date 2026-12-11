@@ -62,7 +62,11 @@ fn app(source: Source, lean: bool) -> App {
         .api(|routes| api::api(routes, source))
         .assets(views::Static)
         .components(&[views::SiteHeader]);
-    if lean { app.deadline(None).header_timeout(None).send_timeout(None) } else { app }
+    if lean {
+        app.deadline(None).header_timeout(None).send_timeout(None)
+    } else {
+        app
+    }
 }
 
 #[tokio::main]
