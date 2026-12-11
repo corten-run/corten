@@ -5,6 +5,19 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Phoenix and OTP security refresh, 2026-12-10
+
+Both the item-page and Live Delivery apps require
+[Phoenix 1.8.18](https://hex.pm/packages/phoenix/1.8.18) for the
+[published socket message memory fix](https://github.com/phoenixframework/phoenix/security/advisories/GHSA-mp48-9ff3-7rrv),
+and both builders move to the rebuilt `elixir:1.20.5-otp-29` index
+`sha256:d1bb8fde23a55a659c2059417ce4ad099e3efc95e8b444315f5874877fccd02e`, whose
+amd64 image reports [OTP 29.2](https://github.com/erlang/otp/releases/tag/OTP-29.2)
+(ERTS 17.1.3). Phoenix 1.8.18 has the same requirements as 1.8.17, so only its
+lock entry changes. Other locked versions, the Debian 13.8 release runtime and
+the workloads stay the same. Future builds use the new inputs; past comparisons
+keep the versions they recorded. This is not a performance comparison.
+
 ## Phoenix LiveView security refresh, 2026-12-09
 
 Both the item-page and Live Delivery apps require

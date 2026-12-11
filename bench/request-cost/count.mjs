@@ -36,9 +36,9 @@ import { parseArgs } from "node:util";
 import { allocatorCalls, nonRequestCalls } from "./allocations.mjs";
 import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
 import { answerConnection } from "./own-http1.mjs";
-import { WithoutOwnHttp1, connect, counted, send, sendEach, start } from "./probe.mjs";
+import { WithoutOwnHttp1, checkFileRepresentation, connect, counted, send, sendEach, start } from "./probe.mjs";
 import { historicalExpected } from "./release-differences.mjs";
-import { cases, countCases, recorded, screenDocument, selectConnection, fileControl, unexpectedFileControl, unexpectedScreenDocument } from "./requests.mjs";
+import { cases, countCases, recorded, screenDocument, selectConnection, unexpectedScreenDocument } from "./requests.mjs";
 
 const nativeConnection = process.env.REQUEST_COST_NATIVE === "1";
 selectConnection(nativeConnection);
@@ -154,6 +154,7 @@ async function allocations() {
     }
     const serving = allocatorCalls(window.profile);
     const turnover = cases[name]?.turnover;
+    const wholeCalls = turnover || name.startsWith("static-");
     const requests = sent(COUNTED, depth);
     const others = { allocations: 0, frees: 0 };
     const calls = { ...serving.calls };
@@ -163,14 +164,14 @@ async function allocations() {
       others.frees += found.frees;
       for (const [call, count] of Object.entries(found.calls)) calls[call] = (calls[call] ?? 0) + count;
     }
-    const refusal = turnover && nonRequestCalls(serving.calls, calls, requests);
+    const refusal = wholeCalls && nonRequestCalls(serving.calls, calls, requests);
     if (refusal) throw new Error(refusal);
     const allocations = serving.allocations + others.allocations;
     const frees = serving.frees + others.frees;
     // Every case allocates for each request: fewer means the profile is not of the requests.
     if (allocations < requests) throw new Error(`${name}: the profile holds ${allocations} allocations for ${requests} requests`);
     const { watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads, offerReads } = window;
-    const measured = { ...of("allocations", name), allocations, frees, calls, ...(turnover && { serving, others, watchFrees, watchProfiles, pace }),
+    const measured = { ...of("allocations", name), allocations, frees, calls, ...(wholeCalls && { serving, others }), ...(turnover && { watchFrees, watchProfiles, pace }),
       ...(postReads && { postReads }), ...(refusalClose && { refusalClose }),
       ...(finReply && { finReply }), ...(discardReads && { discardReads }), ...(drainReads && { drainReads }),
       ...(resetReads && { resetReads }), ...(offerReads && { offerReads }) };
@@ -234,19 +235,14 @@ async function capture(directory, name) {
     } else {
       const connection = await connect(name, port, undefined, deadline);
       try {
-        if (name.startsWith("static-304-")) {
-          const zstd = name.startsWith("static-304-zstd");
-          connection.write(fileControl(port, zstd));
-          const wrong = unexpectedFileControl(await connection.answer(), zstd);
-          if (wrong) throw new Error(`${name} whole-file control: ${wrong}`);
-        }
+        if (name.startsWith("static-304-")) await checkFileRepresentation(connection, name, port);
         if (name === "screen-json") {
           connection.write(screenDocument(port));
           const wrong = unexpectedScreenDocument(await connection.answer());
           if (wrong) throw new Error(`screen-json document control: ${wrong}`);
         }
         bytes = await send(connection, name, 3, 1, undefined, expected);
-        await connection.finishCapture();
+        await connection.finishAnswers();
       } finally {
         connection.socket.destroy();
       }
