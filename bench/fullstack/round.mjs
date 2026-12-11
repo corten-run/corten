@@ -346,12 +346,15 @@ export const countProgressSnapshot = (directory) => [
 
 export const JOURNALED_BUILD_ARG = "--journaled-build";
 export const PENDING_DIRECT_BUILD = ".build-pending";
+export const REBUILD_PENDING_PREFIX = ".docker-rebuild-";
+export const REBUILD_PENDING_SUFFIX = ".pending.json";
+export const rebuildPendingNote = (/** @type {string} */ round) => REBUILD_PENDING_PREFIX + round + REBUILD_PENDING_SUFFIX;
 export const FULLSTACK_BOOT_ID = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
 export const STANDALONE_CHECKOUT = "/bench";
 export const COLLECTION_OWNER_PREFIX = "collect-";
 export const buildCustodyPrefix = (/** @type {string} */ checkout) => `${checkout}.fullstack-custody-`;
 
-/** A launch can replace the checkout, so preserve unresolved direct custody in every round.
+/** A launch can replace the checkout, so preserve unresolved build custody in every round.
  * @param {string} results absolute Fullstack results directory on the droplet
  * @param {string} refusal
  */
@@ -360,6 +363,7 @@ export const noPendingDirectBuild = (results, refusal = "build container custody
   [ ! -L "$root" ] && { [ ! -e "$root" ] || [ -d "$root" ]; } || exit 4
   shopt -s dotglob nullglob
   for entry in "$root"/*; do
+    case "$entry" in "$root"/${quote(REBUILD_PENDING_PREFIX)}*${quote(REBUILD_PENDING_SUFFIX)}) exit 4 ;; esac
     [ ! -L "$entry" ] || exit 4
     [ ! -d "$entry" ] || {
       marker="$entry/${PENDING_DIRECT_BUILD}"

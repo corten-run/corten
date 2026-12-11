@@ -1883,7 +1883,31 @@ three runs:
       Maud unless it names others), after the rest of the app's results are saved: its
       Dockerfile, cache mounts and all, on a builder of its own (`docker buildx create --driver
       docker-container`) pinned to the build cores with the same memory cap, since BuildKit
-      takes no core pinning. Cold (nothing cached, its base images pulled, so the network is in
+      takes no core pinning. Each builder has a fresh name and private Buildx configuration.
+      It does not load the caller's default BuildKit configuration (`buildkitd.default.toml`),
+      so that file's registry mirrors or custom CAs do not carry over. Account for the registry
+      configuration when comparing cold build times with earlier runs. The
+      diagnostic pins the effective local Unix socket or Windows named pipe before querying
+      host capacity. A later default context switch does not redirect its commands; a remote
+      endpoint is refused before mutation. A read-only preflight refusal saves an incomplete
+      diagnostic, not an unresolved build marker. Before the first builder mutation, the
+      runner replaces the results file from a synced staged copy, marking that app's row
+      incomplete and leaving other apps' rows intact. Once mutation may have started, an
+      unconfirmed Engine identity keeps custody rather than accepting
+      an empty inventory as removal evidence. The checks stay outside the build samples.
+      It verifies the owned container ID and labeled state volume before measuring
+      and again before removal. It removes the container by ID, checks the volume before
+      non-forced removal, and checks that neither remains in Docker's local inventory.
+      CPU samples also require the same builder start before and after the build, and a
+      counter that does not go backwards. A restart under the same container ID is not a
+      CPU measurement.
+      The diagnostic only owns local-driver state; Docker CLI volume listings can omit
+      Engine warnings and do not establish plugin-volume absence. Docker has no ID or conditional
+      removal for named volumes; do not concurrently manage these diagnostic resources.
+      A command that reaches its deadline fails even if its client exited zero. Standalone
+      runs must not share a host with the unattended full-round reset, which sweeps the
+      dedicated host's rebuild builders. Cold
+      (nothing cached, its base images pulled, so the network is in
       it), then three builds after the edit, each with the run's number in the button's title
       so none finds itself in the cache: on the builder that built it, with its layers and its
       cache mounts (cargo's `target/`), as a CI runner that keeps its builder or a developer's
@@ -1992,9 +2016,29 @@ three runs:
     language-server probes retain their own inputs. When run directly, each uses the working
     tree but takes the same checkout lock and writes a pending marker before changing Docker.
     A failed Docker rebuild with confirmed
-    builder removal leaves the saved app build intact. If builder creation or removal
-    is unconfirmed, stop the round and keep the builder name and scratch directory for
-    reconciliation on the original host. Likewise, an unconfirmed rust-analyzer build, start,
+    builder removal leaves the saved app build intact. If builder creation, build command
+    completion, or removal is unconfirmed, stop the round and leave its diagnostic incomplete.
+    For `buildx build`, only a successful command lets the diagnostic proceed to verification
+    and cleanup. Docker can return the same exit status 1 for a build error or a forced plugin
+    shutdown without waiting for the plugin. A nonzero status therefore keeps custody, even if
+    no process signal reaches the diagnostic. The failed build row and log identify the client's
+    timeout, signal, exit status, or other bounded failure without copying command output.
+    A later measurement refusal after a successful
+    command still permits the usual ownership checks and cleanup.
+    After creating the builder's state volume, the diagnostic checks the Engine identity and
+    that no container has the builder's name again just before bootstrap. Docker cannot create
+    a container only if the name is free, so a short interval remains. A container that takes
+    the name in that interval fails the ownership check after bootstrap, which keeps custody.
+    Before registering a builder, the diagnostic saves a private note at
+    `results/.docker-rebuild-<round>.pending.json` with the app, local Engine identity,
+    expected resource names and ownership marker, and exact private Buildx directory.
+    Keep this note, the pending marker or managed progress journal, and the scratch directory
+    for reconciliation on the original host. The note records what was attempted, not
+    proof that a resource exists or permission to remove anything by name. It stays out of
+    round archives and is removed after confirmed cleanup. An unresolved note blocks an
+    unattended restart, reset or checkout replacement even after a reboot. If the initial
+    read-only builder inventory fails before registration, the diagnostic is incomplete,
+    but there is no Docker mutation to reconcile. An unconfirmed rust-analyzer build, start,
     or container removal stops later work without discarding the app's saved build result.
     A checkout must have no tracked edits. `build.mjs` uses Git and
     `tar` to stage its Docker contexts from the named commit before measuring anything. Local
