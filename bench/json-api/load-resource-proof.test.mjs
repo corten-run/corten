@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { inspect } from "node:util";
-import { acquireLoadResources, LoadResourceLifetimeEnded, loadResourceCaptureSchema, loadResourceFirstSlot, replayLoadResources, replayScheduledLoadResources } from "./load-resource-proof.mjs";
+import { acquireLoadResources, clockDelta, LoadResourceLifetimeEnded, loadResourceCaptureSchema, loadResourceFirstSlot, loadResourceInterval, pairedLoadClock, replayLoadResources, replayScheduledLoadResources } from "./load-resource-proof.mjs";
 
 const id = "a".repeat(64), pid = 42, path = `/system.slice/docker-${id}.scope`;
 const mount = "36 27 0:29 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw";
@@ -14,6 +14,7 @@ function capture(sequence, edits = {}) {
     clock() {
       assert.ok(!openProc && !openGroup);
       const n = clocks.shift(); calls.push("clock");
+      if (edits.clock) return edits.clock();
       return { at: epoch + n, monotonic: n + (!clocks.length ? edits.clockStep ?? 0 : 0) };
     },
     withProcess(value, body) {
@@ -54,6 +55,75 @@ function fixture(terminalMs = 3500) {
     plan: { firstAt: epoch + 100, count: 4 } };
 }
 const samples = () => Array.from({ length: 4 }, (_, i) => capture(i));
+
+test("a descheduled clock read is resampled without allowing an actual clock step", () => {
+  const previous = { at: epoch, monotonic: 0 };
+  // Date.now read at +10 ms, then a pause before reading performance.now.
+  assert.throws(() => clockDelta(previous, { at: epoch + 10, monotonic: 18 }), /clock discontinuity/);
+  const walls = [epoch + 10, epoch + 20], monotonic = [10, 18, 20, 20.25];
+  const next = pairedLoadClock(() => walls.shift(), () => monotonic.shift());
+  assert.deepEqual(next, { at: epoch + 20, monotonic: 20.25 });
+  assert.equal(clockDelta(previous, next), 21_000_000n);
+
+  const stepped = [30, 30.25];
+  assert.throws(() => clockDelta(next, pairedLoadClock(() => epoch + 50, () => stepped.shift())), /clock discontinuity/);
+  let count = 0;
+  assert.throws(() => pairedLoadClock(() => epoch + 10 * (count - 1), () => 10 * count++), /clock pairing unavailable/);
+  assert.equal(count, 6);
+});
+
+test("an accepted bracket preserves a clock step the original two reads would reject", () => {
+  const pair = (wall, ...monotonic) => pairedLoadClock(() => wall, () => monotonic.shift());
+  const start = pair(epoch, 0, 1);
+  assert.equal(clockDelta(start, pair(epoch + 9, 10.75, 10.75)), 10_000_000n);
+  // The original readings differ by 2.25 ms. Recentering the first endpoint
+  // would bring the same stepped clock below the existing 2 ms ceiling.
+  assert.throws(() => clockDelta(start, pair(epoch + 12, 10.75, 10.75)), /clock discontinuity/);
+});
+
+test("the first acquisition cannot discard a clock step when retrying a wide bracket", () => {
+  const first = (actual) => {
+    const wall = [epoch, epoch + actual], monotonic = [0, 8, 8, 8.25];
+    return pairedLoadClock(() => wall.shift(), () => monotonic.shift());
+  };
+  assert.deepEqual(first(8), { at: epoch + 8, monotonic: 8.25 });
+  assert.throws(() => first(58), /clock discontinuity/);
+  assert.throws(() => first(-42), /clock discontinuity/);
+});
+
+test("a retried closing read cannot hide a step between the opening and closing reads", () => {
+  const sample = (wideAt, endAt) => {
+    const wall = [epoch, epoch + wideAt, epoch + endAt];
+    const monotonic = [1000, 1000, 1010, 1018, 1020.5, 1021];
+    return capture(0, { clock: () => pairedLoadClock(() => wall.shift(), () => monotonic.shift()) });
+  };
+  const { begin, end } = sample(13, 21);
+  assert.equal(JSON.stringify({ begin, end }), JSON.stringify({
+    begin: { at: epoch, monotonic: 1000 }, end: { at: epoch + 21, monotonic: 1021 },
+  }));
+  // The accepted close is within 2 ms, but the discarded one cannot be:
+  // its wall clock moved 21 ms while its monotonic bracket allows at most 18 ms.
+  assert.throws(() => sample(21, 23), /clock discontinuity/);
+});
+
+test("a wall step cannot escape one endpoint of a neighboring acquisition after a retry", () => {
+  function row(sequence, wall, mono) {
+    return capture(sequence, { clock: () => pairedLoadClock(() => epoch + wall.shift(), () => mono.shift()) });
+  }
+  const previous = row(0, [101, 102, 111], [101, 101, 102, 110, 111, 111]);
+  const next = (step) => row(1, [1101 + step, 1103 + step], [1101, 1101, 1103, 1104]);
+  assert.equal(loadResourceInterval(previous, next(0)).delta, 250_000);
+  assert.throws(() => loadResourceInterval(previous, next(3)), /clock discontinuity/);
+  const saved = JSON.parse(JSON.stringify([previous, next(3)]));
+  assert.equal(loadResourceInterval(...saved).delta, 250_000);
+  // The next opening still agrees with the wider close, but the next closing
+  // reading exceeds its range even though the retained point is within 2 ms.
+  const earlier = row(0, [100, 101, 111], [100, 100, 102, 110, 111, 111]);
+  const later = (step) => row(1, [1101, 1103 + step], [1101, 1101, 1103, 1104]);
+  assert.equal(loadResourceInterval(earlier, later(0)).delta, 250_000);
+  assert.throws(() => loadResourceInterval(earlier, later(3)), /clock discontinuity/);
+  assert.equal(loadResourceInterval(...JSON.parse(JSON.stringify([earlier, later(3)]))).delta, 250_000);
+});
 
 test("saved load resource identities refuse mismatches without quoting the changed cgroup path", () => {
   const secret = "SAVEDCGROUPCANARY", changed = `/${secret}${path}`;

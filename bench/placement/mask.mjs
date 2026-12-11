@@ -19,8 +19,7 @@
 //   node mask.mjs starts <mask.json> <headers> <headers>  two starts of one binary: exit 1 unless
 //                                                       each masked header was sent once by both
 //                                                       and differs
-//   node mask.mjs stated <mask.json> <headers>...       exit 1 unless every answer's masked header
-//                                                       with a stated range is within it
+//   node mask.mjs stated <mask.json> <headers>...       check masked values and any stated ranges
 // <headers> is a response's header lines as curl -D saves them.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -54,7 +53,7 @@ const STATUS = /^HTTP\/[0-9.]+ (\d{3})(?: |$)/;
  * trailers) belongs to no block, even a trailer that reads like a status line.
  */
 export function finalBlock(headers) {
-  const lines = headers.split("\n").map((l) => l.replace(/\r$/, "")), s = span(lines);
+  const lines = headers.split(/\r?\n/), s = span(lines);
   return s && { line: lines[s.at], code: s.code, lines: lines.slice(s.at, s.end) };
 }
 
@@ -64,7 +63,7 @@ export function finalBlock(headers) {
  * past the last line), or null when headers do not start with a status line.
  */
 export function finalLines(headers) {
-  const s = span(headers.split("\n").map((l) => l.replace(/\r$/, "")));
+  const s = span(headers.split(/\r?\n/));
   return s && { at: s.at, end: s.end };
 }
 
@@ -84,15 +83,32 @@ export function final(headers) {
   return finalBlock(headers)?.lines.join("\n") ?? "";
 }
 
-/** The values a response's header lines give a header, in order. */
+/** A header line without its line ending. A named line with an invalid value keeps its name. */
+export function headerField(line) {
+  const colon = line.indexOf(":");
+  if (colon < 1) return null;
+  const name = line.slice(0, colon).toLowerCase(), raw = line.slice(colon + 1);
+  const value = /[\x00-\x08\x0a-\x1f\x7f]/.test(raw) ? null : raw.replace(/^[ \t]+|[ \t]+$/g, "");
+  return { name, value };
+}
+
+/** The values a response's header lines give a header, in order; null for a malformed value. */
 export function values(headers, name) {
+  return fieldValues(headers.split(/\r?\n/), name);
+}
+
+function fieldValues(lines, name) {
   const out = [];
-  for (const l of headers.split("\n")) {
-    const m = /^([^:\s]+):[ \t]*(.*?)[ \t]*\r?$/.exec(l);
-    if (m && m[1].toLowerCase() === name.toLowerCase()) out.push(m[2]);
+  const key = name.toLowerCase();
+  for (const l of lines) {
+    const field = headerField(l);
+    if (field?.name === key) out.push(field.value);
   }
   return out;
 }
+
+const finalFields = (headers) => finalBlock(headers)?.lines.slice(1) ?? [];
+const malformed = (name) => `${name}: malformed value in the final response`;
 
 /**
  * Two starts of one binary: each masked header, with a stated range or without, differs between
@@ -101,21 +117,27 @@ export function values(headers, name) {
  * whether a range may instead be taken on the plan's word is the rule's to say, not this kit's.
  */
 export function starts(mask, one, two) {
+  if (!mask.length) return [];
   const why = [];
+  const first = finalFields(one), second = finalFields(two);
   for (const m of mask) {
-    const a = values(final(one), m.header), b = values(final(two), m.header);
-    if (a.length !== 1 || b.length !== 1) why.push(`${m.header}: two starts sent it ${a.length} and ${b.length} times; a masked value is one each start sends once`);
+    const a = fieldValues(first, m.header), b = fieldValues(second, m.header);
+    if (a.includes(null) || b.includes(null)) why.push(malformed(m.header));
+    else if (a.length !== 1 || b.length !== 1) why.push(`${m.header}: two starts sent it ${a.length} and ${b.length} times; a masked value is one each start sends once`);
     else if (a[0] === b[0]) why.push(`${m.header}: two starts of one binary both sent "${a[0]}"; only a value that differs between starts is masked${m.range === undefined ? "" : ". The kit shows that by the two starts it makes and does not take it on the plan's word, so a header with a range that can differ between starts and did not in these two stops the run here. The plan's author can leave it out of the mask, when this workload always sends that value (a placement whose answers then differ in it fails), or ask on the pull request whether the rule lets a range stand on the plan's word, which this kit does not do"}`);
   }
   return why;
 }
 
-/** An answer's masked headers that have a stated range: each sent once in its final response, within it. */
+/** An answer's masked values must be well-formed; a ranged header must also be sent once, within its range. */
 export function stated(mask, headers) {
+  if (!mask.length) return [];
   const why = [];
+  const fields = finalFields(headers);
   for (const m of mask) {
+    const v = fieldValues(fields, m.header);
+    if (v.includes(null)) { why.push(malformed(m.header)); continue; }
     if (m.range === undefined) continue;
-    const v = values(final(headers), m.header);
     if (v.length !== 1) { why.push(`${m.header}: sent ${v.length} times, not once`); continue; }
     if (!(/^-?\d+(\.\d+)?$/.test(v[0]) && Number(v[0]) >= m.range[0] && Number(v[0]) <= m.range[1])) why.push(`${m.header}: "${v[0]}", not a number from ${m.range[0]} to ${m.range[1]}`);
   }

@@ -49,9 +49,10 @@ bad() { echo "SELFTEST FAILED: $*" >&2; exit 1; }
 for case in "$@"; do
     case $case in
     answers|failed|limit|zero)
-        wire=$(env -i PATH="$PATH" timeout -k 5 30 node "$KIT/answers.mjs" wire selftest "$PL/plan.json" "$W" "$PL/request.lua" "$STATUS") \
+        wire=$(env -i PATH="$PATH" timeout -k 5 30 node "$KIT/answers.mjs" wire selftest "$PL/plan.json" "$W" \
+            "$PL/request.lua" "$STATUS" "$REQ_PATH" "$PL/headers.txt" "$PL/mask.json") \
             || bad "cannot check the request script"
-        [ -z "$wire" ] && cmp -s "$PL/request.lua" "$KIT/get.lua" || bad "answers, failed, limit and zero require the default GET request"
+        [ "$wire" != yes ] && cmp -s "$PL/request.lua" "$KIT/get.lua" || bad "answers, failed, limit and zero require the default GET request"
         break ;;
     esac
 done
@@ -59,8 +60,8 @@ rm -rf "${out:?}"; mkdir -p "$out"
 export KIT START EVENTS CPU_SERVER CPU_LOAD WRK_T WRK_C PORT_A PORT_B
 export HEADERS="$PL/headers.txt" SCRIPT="$PL/request.lua" MASK_JSON="$PL/mask.json" WARMUP=1 TURN=1 EXPECT=
 first=$(echo "$PADS_P" | cut -d' ' -f1)
-run() { # <dir> <path> <status> <binary B> [<time limit>]
-    PLACEMENT_PLAN=$PL/plan.json REQ_PATH=$2 STATUS=$3 timeout -k 30 "${5:-120}" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$1" "$W" 1 "$B/base-p$first" "$4" >"$1.log" 2>&1 </dev/null
+run() { # <dir> <path> <status> <binary B> [<time limit>] [<plan path>]
+    PLACEMENT_PLAN=${6-$PL/plan.json} REQ_PATH=$2 STATUS=$3 timeout -k 30 "${5:-120}" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$1" "$W" 1 "$B/base-p$first" "$4" >"$1.log" 2>&1 </dev/null
 }
 rows() { if [ -f "$1/counts-$W.csv" ]; then echo $(( $(wc -l <"$1/counts-$W.csv") - 1 )); else echo none; fi; }
 taken() { # <diff.txt>: plan.mjs takes it as a workload's expected difference, or says why not
@@ -102,7 +103,9 @@ for case in "$@"; do
         CORTEN_TEST_WRK=1 node --test --test-name-pattern='wrk distinguishes the expected refusal' "$KIT/answers.test.mjs" \
             || bad "wrk did not account for each expected refusal" ;;
     failed)
-        run "$out/failed" /no-such-path 404 "$B/base-p$first"; rc=$?
+        # The original default GET was checked above. For this diagnostic only, the 404 must
+        # count as a wrk error, and its path and status are deliberately not the plan's.
+        run "$out/failed" /no-such-path 404 "$B/base-p$first" 120 ""; rc=$?
         [ $rc != 0 ] && grep -q "errors in pair" "$out/failed.log" && [ "$(rows "$out/failed")" = 0 ] \
             || { tail -5 "$out/failed.log"; bad "failed requests did not stop the turn (exit $rc, rows $(rows "$out/failed"))"; }
         echo "failed: a turn with failed requests recorded nothing (exit $rc, 0 rows): $(grep -m1 'errors in pair' "$out/failed.log")" ;;

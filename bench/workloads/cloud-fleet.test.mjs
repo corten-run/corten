@@ -9,7 +9,7 @@ import { basename, join, resolve } from "node:path";
 import * as contract from "./cloud-contract.mjs";
 import { host as catalogHost } from "../catalog/droplet-contract.mjs";
 import { groupNames, selectedApps } from "./registry.mjs";
-import { accountId, archive, campaign, commit, context, harness, metadata, subject, syntheticDelivery, syntheticInspection, syntheticPlacement, syntheticProviderRequest } from "./cloud-fixtures.mjs";
+import { accountId, archive, campaign, commit, context, expireMonitorClose, harness, metadata, subject, syntheticDelivery, syntheticInspection, syntheticPlacement, syntheticProviderRequest } from "./cloud-fixtures.mjs";
 import { bootstrapMarkerRecoveryRow, campaignOutcome, controllerFailure, controllerState, parseDropletArgs, settledBootstrapRecoveryRow, unitQuery } from "./cloud-options.mjs";
 import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remote.mjs";
 import { digest, treeHash } from "./cloud-local.mjs";
@@ -1552,6 +1552,21 @@ for (const mode of ["drained", "lost-acknowledgement", "pending-monitor", "refus
           assert.ok(readFileSync(stage).equals(stageBytes));
         }
         h.hosts([]);
+        if (mode === "withdrawal-save-complete-absent") {
+          const edited = Buffer.concat([intentBytes, Buffer.from(" ")]);
+          let reads = 0;
+          const editOnAbsentRead = (binary, args, ...rest) => {
+            if (binary === "doctl" && args[2] === "get" && ++reads === 1) writeFileSync(statePath, edited);
+            return run(binary, args, ...rest);
+          };
+          await assert.rejects(h.task({ run: editOnAbsentRead }).collect(), /saved retirement reservation changed/);
+          assert.equal(reads, 1);
+          assert.ok(readFileSync(statePath).equals(edited));
+          assert.ok(readFileSync(stage).equals(stageBytes));
+          assert.ok(readFileSync(receipt).equals(old));
+          assert.equal(h.deletes, 0);
+          writeFileSync(statePath, intentBytes);
+        }
         assert.equal(await h.task({ run }).collect(), 1);
         const saved = h.saved();
         assert.ok(saved.destroyedAt);
@@ -2026,9 +2041,7 @@ test("first host requires account room for the whole reserved fleet, not just it
 
 function finishSupervisedFixture(h, status) {
   h.flags.active = false; h.flags.reportStatus = status;
-  const path = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(path));
-  closed.closedAtMs = Date.now() - 31000; closed.recoverAfterMs = closed.closedAtMs + 30000;
-  writeFileSync(path, JSON.stringify(closed));
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
   return h.report();
 }
 
@@ -2556,9 +2569,7 @@ for (const mode of ["retired", "lock-replaced", "lock-replaced-at-read"]) test({
   writeFileSync(operation, JSON.stringify({ ...JSON.parse(readFileSync(operation)), pid: 2147483647 }));
   writeFileSync(launch, JSON.stringify({ ...JSON.parse(readFileSync(launch)), pid: 2147483647 }));
   const operationBytes = readFileSync(operation);
-  const closure = join(h.local, "monitor-local-closed.json"), close = JSON.parse(readFileSync(closure));
-  close.closedAtMs = Date.now() - 30001; close.recoverAfterMs = close.closedAtMs + 30000;
-  writeFileSync(closure, JSON.stringify(close));
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
   const deletesSent = () => h.calls.filter(([binary, ...args]) => binary === "doctl" && args[2] === "delete").length;
   const task = h.task({ run, inspect: async () => { throw new Error("no native campaign began"); } });
   if (mode === "retired") {

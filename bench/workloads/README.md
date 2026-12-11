@@ -334,6 +334,7 @@ results distinct from measured zero, and use the registry at the measured commit
 | `distributed-reliability` | [run.mjs](../../examples/listings-feed/bench/run.mjs) | Corten-only diagnostic |
 | `distributed-failover` | [failover.mjs](../../examples/listings-feed/bench/failover.mjs) | Corten-only diagnostic |
 | `paired-save-to-reload` | [paired-reload.mjs](../fullstack/paired-reload.mjs) | Standalone; not part of grouped runs |
+| `client-heavy-repeat-mount` | [retention.mjs](../client-heavy/retention.mjs) | Standalone; not part of grouped runs |
 <!-- retained:end -->
 
 Use the [Fullstack command guide](../fullstack/README.md#running-it) and its
@@ -346,9 +347,11 @@ per-group commands in [Implementation status](#implementation-status), not these
 
 No grouped `save-to-reload` implementation or qualified result is recorded. The
 [standalone paired probe](../fullstack/README.md#paired-save-to-visible-reload) covers one warm
-source edit in Corten Card Market and Next.js; the registry lists it separately in
-`standaloneDiagnostics`, outside the campaign contract. The read-only `plan.mjs` output lists
-those diagnostics in the same separate field, not as group coverage or results. Its
+source edit in Corten Card Market and Next.js. The
+[Client Heavy repeat-mount diagnostic](../client-heavy/README.md#repeated-lifecycle-diagnostic)
+checks resource and DOM retention over repeated mounts in the same document, not load or
+navigation performance. The read-only `plan.mjs` output lists both in
+`standaloneDiagnostics`, not as group coverage or results. Its
 `retainedFamiliesNote` marks the historical wording in both copies of the group inventory,
 which is unchanged for compatible replay. The registry lists the
 [standalone Watchlist diagnostic](../fullstack/README.md#watchlist-save-to-visible-reload)

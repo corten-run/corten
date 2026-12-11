@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { benchPackagePaths, controller, publicError, sealedWithdrawal } from "./droplet.mjs";
+import { benchPackagePaths, controller, publicError, requireSealedFirstDownloadLocal, sealedWithdrawal } from "./droplet.mjs";
 import { digest, regular, resolveStateRoot } from "./cloud-local.mjs";
 import { absentCollectionCandidate, absentCollectionPolicy, absentLaunchOriginal, absentLaunchPolicy, bootstrapMarkerRecoveryPolicy, bootstrapMarkerRecoveryRow, bootstrapProviderMode, controllerFailure, controllerState, full, parseDropletArgs, providerFailure, routeStages,
-  sealedCollectionCandidate, sealedCollectionPolicy, settledBootstrapRecoveryPolicy, settledBootstrapRecoveryRow, unsentCreate, unsentDelete } from "./cloud-options.mjs";
+  sealedCollectionCandidate, sealedCollectionPolicy, sealedFirstDownloadCandidate, settledBootstrapRecoveryPolicy, settledBootstrapRecoveryRow, unsentCreate, unsentDelete } from "./cloud-options.mjs";
 import { controlCheckpoint, shellTransport } from "./cloud-transport.mjs";
 import { sourceUrl } from "./cloud-remote.mjs";
 import { fleetCreateMode, requireStagedFleet, stagedFleet } from "./cloud-contract.mjs";
@@ -32,6 +32,21 @@ export const controllerPaths = ["droplet.mjs", "cloud-contract.mjs", "cloud-opti
 export const nativePaths = ["campaign-entry.mjs", "campaign-verify.mjs", "campaign-contract.mjs", "campaign-journal.mjs", "campaign.mjs", "contract.mjs", "worker.mjs", "process.mjs", "evidence.mjs", "host-observation.mjs", "json-staging.mjs", "mixed-staging.mjs", "composition.mjs", "native-replay.mjs", "host-lifetime.mjs", "bootstrap.mjs", "raw-support.mjs"].map((p) => `bench/workloads/isolated/${p}`);
 const policyPaths = [...new Set([...controllerPaths, ...providerFiles.map((name) => posix.normalize(`bench/workloads/${name}`)), "bench/json-api/contract.mjs", "bench/workloads/registry.mjs"])];
 const loadedSources = new Map(policyPaths.map((path) => [path, regular(join(checkout, path), 1024 * 1024).toString("utf8").replaceAll("\r\n", "\n")]));
+
+// Recheck the generator entry points and collection protocol at both commits.
+// The retained launch bytes and bootstrap receipts bind the actual outputs.
+const firstDownloadGuestSources = ["cloud-remote.mjs", "cloud-contract.mjs", "cloud-local.mjs", "cloud-transport.mjs",
+  "cloud-sealed-collection.mjs", "cloud-control-session.mjs", "isolated/host-observation.mjs", "isolated/native-roles.mjs"]
+  .map(path => `bench/workloads/${path}`);
+// The r207 candidate pins the measured commit. Admit only these exact successor
+// lease changes: collection still runs the registered, already-installed helper.
+const firstDownloadLeaseSources = {
+  "cloud-control-runtime.mjs": "2acf3f0317c6bce00789686007f86be2159689c3ba87677494c37a030f8961f6",
+  "cloud-control-stream.mjs": "880c13d267219506ab3038932ad05602023f8d1de77c51d46167b2997992e37a",
+  "isolated/control-session-source.mjs": "74b01a053d1ac59bbab490a7050fa7f3c3b5f5dedca0c681d1d9855cd3d603ec",
+  "isolated/control-stream-source.mjs": "8066297815a51628c31bf2d3f1259cd880d97e099bc868e8058f43b90a01cabc",
+  "isolated/control-stream.mjs": "2301ce02bcd616e11f4b9ed1245d8a74c41b68b0c5f65827918eee2f8c969197",
+};
 
 // Only replay the three inspected diagnostic-metadata edits. Do not ignore any
 // registry section, substitute the current plan, or alter a saved roster.
@@ -272,7 +287,8 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
     } else {
       if (options.absentMeasuredCheckout !== undefined || options.sealedMeasuredCheckout !== undefined) {
         const sealed = options.sealedMeasuredCheckout !== undefined;
-        if (sealed) assert.ok(sealedCollectionCandidate(saved), "sealed recovery requires a saved terminal archive");
+        const firstDownload = sealed && sealedFirstDownloadCandidate(saved);
+        if (sealed) assert.ok(firstDownload || sealedCollectionCandidate(saved), "sealed recovery requires a saved terminal archive");
         else assert.ok(saved.commit !== head && absentCollectionCandidate(options, saved), "absence-only collection requires a verified older reservation with deletion intent");
         const measuredRoot = realpathSync(options.sealedMeasuredCheckout ?? options.absentMeasuredCheckout);
         assert.ok(outside(measuredRoot, physicalRequest) && outside(physicalRequest, measuredRoot), "measured checkout and reservation must be disjoint");
@@ -281,6 +297,13 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
         assert.equal((await measuredGit("rev-parse", "--verify", "HEAD^{commit}")).trim(), saved.commit, "use the original measured checkout");
         assert.equal(await measuredGit("status", "--porcelain", "--untracked-files=all"), "", "clean measured checkout required");
         await run("git", ["merge-base", "--is-ancestor", saved.commit, head]);
+        if (firstDownload) {
+          assert.notEqual(head, saved.commit, "merged first-download successor required");
+          assert.equal((await run("git", ["diff", "--quiet", "--no-ext-diff", "--no-textconv", saved.commit, head, "--",
+            ...firstDownloadGuestSources], 60000, true)).status, 0, "measured guest generator or collection protocol differs");
+          for (const [path, sha256] of Object.entries(firstDownloadLeaseSources))
+            assert.equal(digest(loadedSources.get(`bench/workloads/${path}`)), sha256, "first-download lease source differs");
+        }
         if (!compiler(measuredRoot)) missing.push(localCompilerMissing);
         else if (sealed) captureReplay(saved.commit, { root: measuredRoot });
         recovery = { policy: sealed ? sealedCollectionPolicy : absentCollectionPolicy, measuredCommit: saved.commit, measuredRoot, hostId: saved.id,
@@ -288,8 +311,13 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
         if (sealed) {
           const local = join(physicalRequest, `groups-${options.round}`);
           const sealedCollectionMonitor = await loadSealedCollectionMonitor();
-          const { terminal, pendingArchiveReadSha256 } = sealedCollectionMonitor(local, saved);
-          assert.ok(regular(join(local, saved.evidence, "exit-code"), 16).equals(Buffer.from("0\n")), "sealed recovery requires a successful exit marker");
+          const { registration, terminal, pendingArchiveReadSha256 } = sealedCollectionMonitor(local, saved);
+          if (firstDownload) {
+            requireSealedFirstDownloadLocal(local, saved, holdingOperationLock);
+            assert.equal(registration.host.hostname, saved.name, "monitor hostname differs");
+            assert.equal(pendingArchiveReadSha256, undefined);
+            recovery.firstDownload = true;
+          } else assert.ok(regular(join(local, saved.evidence, "exit-code"), 16).equals(Buffer.from("0\n")), "sealed recovery requires a successful exit marker");
           Object.assign(recovery, { campaign: terminal.campaign, sealSha256: terminal.sealSha256,
             withdrawalSha256: sealedWithdrawal(local, saved, bytes).sha256,
             ...(pendingArchiveReadSha256 ? { pendingArchiveReadSha256 } : {}) });
@@ -339,7 +367,7 @@ export function productionDispatch({ processRun, provider, interrupted, historic
       throw error;
     }
     const guardDispatch = args[6];
-    if (guardDispatch !== undefined) {
+    if (guardDispatch !== undefined && !creating) {
       assert.ok(args[0] === "doctl" && args[1][2] === "delete");
       // The controller's local custody must still match after this last await,
       // before the private worker receives the mutation. A guard may throw; only
@@ -350,21 +378,28 @@ export function productionDispatch({ processRun, provider, interrupted, historic
       }
     }
     const checkHistoricalDispatch = historicalDispatch();
-    if (creating && checkHistoricalDispatch) {
+    if (creating && !guardDispatch && checkHistoricalDispatch) {
       try { checkHistoricalDispatch(); } catch (error) {
         if (!dispatchRefusals.has(error)) throw error;
         return unsentCreate;
       }
     }
+    const beforeSend = creating && guardDispatch !== undefined ? () => {
+      try { checkHistoricalDispatch?.(); } catch (error) {
+        if (!dispatchRefusals.has(error)) throw error;
+        return false;
+      }
+      try { guardDispatch(); } catch { return false; }
+    } : guardDispatch;
     // A supervised terminal archive transfer rechecks local custody after the last await before spawning SFTP.
     if (args[0] === "scp") args[5]?.beforeTransfer?.();
+    if (args[0] === "ssh") args[5]?.beforeSshDispatch?.();
     if (recoveryProbe) recoveryProbe.beforeDispatch();
     let result, failure;
-    // An in-process provider engine awaits once more before its request, so it receives the
-    // same guard and calls it after that await. The private provider worker is another
-    // process: a function cannot cross its IPC, so there the fence above is the last one.
-    const send = (argv, ...rest) => guardDispatch === undefined ? provider()(argv, ...rest)
-      : provider()(argv, rest[0], rest[1], rest[2], rest[3], guardDispatch);
+    // For a guarded create the transport checks after its last cancellation check,
+    // without passing a function across the private worker's IPC.
+    const send = (argv, ...rest) => beforeSend === undefined ? provider()(argv, ...rest)
+      : provider()(argv, rest[0], rest[1], rest[2], rest[3], beforeSend);
     try { result = args[0] === "doctl" ? await send(...args.slice(1, 6)) : await processRun(...args); } catch (error) { failure = error; }
     if (creating && result === unsentCreate) return result;
     // Hand custody back before cancellation: take the stream handle, record
@@ -437,6 +472,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
   const admission = manifest && !preview ? readAdmission() : undefined;
   const unconfirmed = manifest?.single ? admission?.subject.continuation.unconfirmed ?? [] : [];
   const externalFailures = unconfirmed.filter((row) => row.externalFailureSha256 !== undefined);
+  const terminalFailures = externalFailures.filter((row) => row.terminalFailure);
   const setupAttempts = unconfirmed.filter((row) => row.root !== undefined && row.externalFailureSha256 === undefined);
   // Every posted droplet of an earlier provider-errored attempt, in any group, is fenced
   // too, by ID alone: a renamed or untagged droplet with that ID still refuses the create.
@@ -526,7 +562,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
           }
         };
         for (const row of externalFailures) {
-          if (row.retiredDownload) {
+          if (row.retiredDownload || row.collectedPreplan || row.preUpload || row.terminalFailure) {
             checkCustody(() => recheckExternalFailedHost(root, row, manifest));
             continue;
           }
@@ -548,7 +584,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
         const setupIdleChecks = checkCustody(() => setupRetirements.map((row) =>
           recheckSetupRetirement(root, row, indexedCustody, { evidence: row.group === options.group })));
         for (const row of exitOneRetirements)
-          checkCustody(() => recheckExitOneRetirement(root, row, { evidence: row.group === options.group }));
+          checkCustody(() => recheckExitOneRetirement(root, row));
         for (const row of ordinaryScopedRetirements) checkCustody(() => recheckOrdinaryScopedRetirement(root, row, indexedCustody));
         checkCustody(() => checkUnboundExitOne(current.fleetRoot));
         if (beforeCreate === "dispatch" && setupIdleChecks.length) {
@@ -574,7 +610,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     checkHistoricalDispatch = () => {
       try { return checkFleetAdmission("dispatch"); } catch (error) {
         // A local admission refusal here is positively before provider dispatch.
-        if ((quarantined.length || retainedDownload || indexedCatalog) && error instanceof Error) createDispatchRefusals.add(error);
+        if ((quarantined.length || retainedDownload || indexedCatalog || terminalFailures.length) && error instanceof Error) createDispatchRefusals.add(error);
         throw error;
       }
     };
@@ -674,6 +710,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
   const task = controller({ ...options, stateDir: plan.subject.stateRoot }, { run: authorizedRun, repo, inspect, captureReplay, sleep, interrupted,
     mergedHead: remoteHead, settle: () => providerRun.close(), authorizeAudit: authorizeLocked, approvedFleetSha256: plan.subject.fleetSha256, remainingAdmission,
     inspectPreCreateInventory, preCreateCensusTargets: censusTargets.map(({ nameSha256, tagSha256 }) => `${nameSha256}:${tagSha256}`),
+    preCreateAbsentIds: terminalFailures.map(({ id }) => id),
     ...(admission ? { checkFleetAdmission, ...(stagedSibling
       ? { remainingPlacement: { region: admission.placement.region, intentSha256: admission.sha256 } } : {}) } : {}),
     ...(options.unusedBootstrapKnownHosts === undefined ? {} : { unusedBootstrapApproval: {

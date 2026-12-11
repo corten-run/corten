@@ -587,22 +587,27 @@ test("marked monitored hosts and old hosts bind different boot bytes across reti
   const browser = { ...base, ...firstGroupSetupState(false, true, "fullstack-browser"), status: "preparing" };
   delete browser.archiveSha256; delete browser.evidenceSha256;
   const fast = { ...browser, sshKeepalive: "browser-5s" };
+  const fastJson = { ...base, sshKeepalive: "browser-5s" };
+  const monitored = { ...base, sshKeepalive: "monitor-120s" };
   assert.doesNotThrow(() => controllerState(marked, marked.round));
+  assert.doesNotThrow(() => controllerState(fastJson, fastJson.round));
   assert.doesNotThrow(() => controllerState({ ...browser, sshKeepalive: true }, browser.round));
   assert.doesNotThrow(() => controllerState(fast, fast.round));
+  assert.doesNotThrow(() => controllerState(monitored, monitored.round));
   for (const mutation of [{ quietBootstrap: undefined }, { quietBootstrap: "after-start" }, { quietBootstrap: undefined, control: undefined },
-    { sshKeepalive: false }, { sshKeepalive: "browser-5s" }])
+    { sshKeepalive: false }, { sshKeepalive: "other" }])
     assert.throws(() => controllerState({ ...marked, ...mutation }, marked.round), /keepalive requires monitored prelogin custody/);
   assert.throws(() => controllerState({ ...fast, sshKeepalive: "other" }, fast.round), /keepalive requires monitored prelogin custody/);
   assert.equal(digest(preloginUserDataFor(true)), "8f63d1f99084e5ea93ff6697c92afbc81d3248535a23ce0a68f8d165243414bc");
-  for (const saved of [base, marked, fast]) {
+  assert.equal(digest(preloginUserDataFor("browser-5s")), "3df5b8521ba3424b3a2fef7dddcae5ad37c83b62c6c57fb5daf94996d591cc8d");
+  for (const saved of [base, marked, fast, fastJson, monitored]) {
     const state = { ...saved, control: { ...saved.control, ledger: [] } };
     state.control.ledger.push({ localTerminal: true, code: 0, request: controlRequest(state, "ssh", ["true"], 30000, "bootstrap") });
     const data = preloginUserDataFor(state.sshKeepalive);
     for (const script of [unusedHostScript(state), terminalSetupScript(state, 1),
       failedNativeScript(state, null, null, { roots: ["/bench/campaign"], host: {} })]) {
       assert.ok(script.includes(`hashlib.sha256(data(instance, 'user-data.txt', ${data.length})).hexdigest() == '${digest(data)}'`));
-      for (const policy of [undefined, true, "browser-5s"].filter((policy) => policy !== state.sshKeepalive))
+      for (const policy of [undefined, true, "browser-5s", "monitor-120s"].filter((policy) => policy !== state.sshKeepalive))
         assert.ok(!script.includes(digest(preloginUserDataFor(policy))));
     }
   }

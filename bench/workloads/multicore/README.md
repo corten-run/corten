@@ -4,8 +4,9 @@ These are separate candidates for future application-vCPU scaling. Nothing here 
 single-vCPU baseline, launches an official group, or qualifies a configuration for timing.
 
 For every candidate below, qualification needs the exact app image, same-run kernel quota,
-process affinity and topology observations, and native Catalog and JSON API parity at each
-allocation under both fixture and HTTP upstream. Verify companion services' resource bounds
+process affinity and topology observations, and native parity for every workload the candidate
+proposes to time at each allocation under both fixture and HTTP upstream. A candidate for
+both Catalog page and JSON API must qualify both. Verify companion services' resource bounds
 and parity separately. Passing a topology check alone does not admit a candidate to timing.
 
 ### Check one live container before timing
@@ -76,7 +77,7 @@ Catalog page and the ordinary empty profile for JSON API; preserve the source,
 fixture and upstream configuration for the selected workload.
 
 `GOMAXPROCS` bounds simultaneous execution of Go code, not the number of Linux
-threads. With the current Gin binary built using Go 1.27.4, use `GODEBUG=schedtrace=100` in an
+threads. With the current Gin binary built using Go 1.27.5, use `GODEBUG=schedtrace=100` in an
 **untimed** control to observe `gomaxprocs` from the scheduler; leave the trace off
 in any timed run. Independently observe `cpu.max`, `cpuset.cpus.effective`, the
 server's process affinity and the aggregate app memory limit. A scheduler trace
@@ -145,6 +146,33 @@ thread with the same name, for example to resolve an upstream hostname. The
 local API read control used a numeric upstream IP. These observations do not
 establish per-worker utilization or scaling.
 
+## axum + Maud with a bounded Tokio scheduler
+
+For Catalog page and JSON API's `catalog-v1` payload, use the checked-in
+[axum + Maud image](../../fullstack/apps/axum-maud/Dockerfile) and its normal
+`/app/server` command. It uses `#[tokio::main]` without a worker-count override.
+Use the same Tokio 1.54.1 scheduler setting as the Corten candidate:
+`TOKIO_WORKER_THREADS=N` for N = 1, 2, 4 or 8. Set the app quota and affinity
+separately to match N; for example, `--cpus=2 --cpuset-cpus=0-1` for N = 2.
+Use one aggregate 1 GiB app memory limit at every point. Keep
+`PROFILE=catalog-lean` for the page and an empty profile for JSON. Preserve the
+fixture or API source, and account for the API upstream under its own budget.
+
+On the [2026-12-07 source](https://github.com/corten-run/corten/tree/881a67093658e438769bc26f818696ae67466648/bench/fullstack/apps/axum-maud),
+an untimed Linux Docker Desktop control saw one app process and N Tokio
+workers plus the main thread in both samples of all 16 allocation, profile
+and source combinations. The sampled app cgroup quota, effective CPU set,
+hard memory limit and each app thread's affinity matched the intended bounds.
+A known and a missing record returned HTTP 200 and 404 respectively, and the
+shared HTTP source counted the API reads. The control used a numeric upstream
+address; at other settings a Tokio blocking thread can share a worker's name.
+
+This is a new candidate, not a replacement for the existing one-vCPU baseline.
+These are local observations of app threads and representative reads, not
+full Linux host-hierarchy admission, native parity, proof of core utilization
+or scaling measurements. Run the host topology and companion-service checks
+and full parity before timing.
+
 ## Spring Boot with a bounded JVM processor count
 
 For Catalog page and JSON API's `catalog-v1` payload, use the normal Spring
@@ -201,6 +229,42 @@ replace the ordinary ASP.NET deployment, treat workstation GC as the best produc
 or apply this result to the separate Native AOT adapter. The local observations do not prove
 core use, native parity, full host-topology admission or scaling. Leave the diagnostic out
 of timing and pass the normal host, companion-service and parity gates before comparison.
+
+## ASP.NET Native AOT without GC thread pinning
+
+For a separate JSON API series, use the checked-in
+[Native AOT image](../../fullstack/apps/aspnet-aot/Dockerfile) and its
+`/app/ItemJson` entrypoint. This adapter serves `catalog-v1` and
+`marketplace-v2` JSON, not Catalog pages. Keep one process and one aggregate
+1 GiB hard memory limit at every width, including the one-vCPU reference.
+Set quota and affinity to the same width (1, 2, 4 or 8 vCPUs) and use
+`DOTNET_GCNoAffinitize=1` at all four points. For example, on CPUs 0 and 1
+use `--cpus=2 --cpuset-cpus=0-1 --memory=1g --env DOTNET_GCNoAffinitize=1`.
+Preserve the workload's source settings and account for the HTTP upstream
+under its own CPU and memory limits.
+
+[.NET's GC settings](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/garbage-collector#affinitize)
+document that this setting disables server-GC thread pinning without forcing
+workstation GC (checked 2026-12-09). At one vCPU the runtime can select
+workstation GC itself. The local untimed Docker Desktop recheck at
+`748fbed19870866bc5a3f278ba26a5bfd3512b54`, recorded in
+[#3027 Document a separate Native AOT multicore JSON candidate](https://github.com/corten-run/corten/pull/3027),
+used SDK 11.0.101 and sampled one process with the expected container quota,
+CPU set and hard memory limit before and after representative reads. At 2, 4
+and 8 vCPUs the stock image had 2, 4 and 8 named server-GC threads with narrower
+masks inside the assigned CPUs. Those six width/source cells did not meet the
+full-mask predicate. With only this setting changed, all eight width/source
+cells met it at both samples, and the server-GC thread counts at 2, 4 and 8
+did not change. Both configurations returned the expected GET body, empty
+HEAD body and missing-record 404 for each JSON family. Per cell, the fixture
+made no upstream calls and HTTP mode made eight, including one upstream
+503 per family that the app reported as 500.
+
+These container-local samples do not establish host hierarchy admission,
+full native parity, how many CPUs were busy, or scaling. Before timing,
+qualify both JSON payloads for both sources at every tested width, and
+run the host topology and companion-service checks. Keep the stock
+deployment and its saved results separate.
 
 ## FastAPI worker topology is not yet comparable
 

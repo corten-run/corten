@@ -5,6 +5,35 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Phoenix LiveView security refresh, 2026-12-09
+
+Both the item-page and Live Delivery apps require
+[Phoenix LiveView 1.2.16](https://hex.pm/packages/phoenix_live_view/1.2.16)
+for the [published security fix](https://osv.dev/vulnerability/EEF-CVE-2026-144442).
+Other locked versions, the pinned builder and runtime bases, and the workloads
+stay the same. Rebuilt app images include the new dependency; past comparisons
+keep the versions they recorded. This is not a performance comparison.
+
+## Phoenix server dependency refresh, 2026-12-07
+
+Both the item-page and LiveView applications move Bandit from 1.14.1 to
+[1.15.0](https://hex.pm/packages/bandit/1.15.0). The item-page app also moves
+[DNSCluster](https://hex.pm/packages/dns_cluster/0.3.1) from 0.2.0 to 0.3.1,
+which removes a type warning when building with the pinned Elixir toolchain.
+The app still disables DNS discovery when no query is configured, and does not
+enable SRV lookup. No other package versions, Elixir and OTP images, or
+workloads change. These are inputs for future builds, not changes to the
+results of any previously measured run, and imply no speed change.
+
+## Laravel development tools, 2026-12-07
+
+Both Laravel Composer locks move [Pao](https://packagist.org/packages/laravel/pao)
+from 1.1.5 to 1.1.6, using the already-locked agent detector 2.0.5. Only that
+`packages-dev` entry changes in each lock. Both production images install with
+`--no-dev`, so their installed Composer package set is unchanged, though future
+builds record the new lockfile. PHPUnit stays on 12: the current PHPUnit 13
+requires PHP 8.4.1 or newer, while the Fullstack app still declares PHP 8.3 support.
+
 ## Base image re-pin, 2026-12-05
 
 The Docker Official Images' Linux/amd64 manifests show a newer Debian 13.8 base
@@ -325,6 +354,14 @@ recorded results. The locks that already used the new versions are unchanged.
 New builds from these locks have different dependency inputs. This refresh
 does not change workload definitions, update old results, or imply a speedup.
 
+### Avoid the yanked pin-project-lite releases
+
+New Rust builds use [`pin-project-lite` 0.2.19](https://github.com/taiki-e/pin-project-lite/releases/tag/v0.2.19)
+in place of yanked 0.2.17 and 0.2.18. Corten requires at least 0.2.19; the
+workspace, standalone apps and current HTTP/2 probe lock it. No other registry
+pin, measured workflow or saved result changes. Reproduce an earlier run at its
+recorded commit rather than using these dependencies to compare with its result.
+
 ## React Router and TanStack bot detection
 
 Both benchmark apps now lock [`isbot` 5.2.5](https://registry.npmjs.org/isbot/5.2.5).
@@ -482,3 +519,40 @@ as do both matched profiles' launch settings. Fresh default builds still copy th
 changed source files into their image, but do not install Granian. Saved results
 and pinned reservations retain their original inputs. No performance effect was
 measured.
+
+## Fullstack Gin x/crypto refresh (2026-12-07)
+
+The Fullstack Gin app moves from x/crypto 0.59.0 to
+[0.60.0](https://proxy.golang.org/golang.org/x/crypto/@v/v0.60.0.mod),
+whose x/net requirement matches the app's existing 0.63.0 pin. The Live Gin
+lock, Go image, and workload are unchanged. This changes a dependency input for
+future builds, not the measured inputs of saved results. No performance effect
+was measured.
+
+## Fullstack Express Helmet (2026-12-09)
+
+The Fullstack Express app takes [Helmet 9.0.0](https://github.com/helmetjs/helmet/blob/v9.0.0/CHANGELOG.md#900---2026-12-08)
+for its matched profile. The pinned Node 26 already meets the new Node 22 minimum,
+and the profile supplies directive arrays and a nonempty referrer policy. The
+middleware settings, default profile, Live Express app and existing reservations
+are unchanged. This changes a dependency input to future builds, not earlier
+results. No performance effect was measured.
+
+## Gin Go security refresh (2026-12-09)
+
+Both Gin apps build with [Go 1.27.5](https://go.dev/doc/devel/release#go1.27.5)
+on the same digest-pinned Alpine 3.24 builder, and both modules select
+[`golang.org/x/net` v0.64.0](https://proxy.golang.org/golang.org/x/net/@v/v0.64.0.info).
+The Live app also takes the required `x/crypto` v0.60.0. The Gin framework,
+Debian runtime bases, and workload settings are unchanged. Future builds use
+the new Go standard library and module graph; earlier results retain the
+inputs they recorded. No performance effect was measured.
+
+## Rails Puma (2026-12-09)
+
+Both Rails locks take [Puma 8.2.0](https://github.com/puma/puma/releases/tag/v8.2.0).
+It adds a Date response header, tightens HTTP parsing and bounds the time to
+receive request headers. Its Ruby and nio4r requirements are unchanged. The
+Rails app source, server configuration and all other locked gems stay unchanged.
+Future builds use the new Puma; pinned reservations and saved results keep
+their original inputs. No performance effect was measured.

@@ -380,6 +380,16 @@ test("marked early boot checks the actual SSH config before the service or socke
   assert.equal(browserEffective.status, 0, browserEffective.stderr);
   assert.doesNotMatch(browserEffective.stderr, /Optional benchmark SSH keepalive was not confirmed/);
   assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 5\nClientAliveCountMax 2\n");
+  removeVolatile(); rmSync(dropIn);
+  const shortMonitor = run({ interval: 5 }, "monitor-120s");
+  assert.equal(shortMonitor.status, 0, shortMonitor.stderr);
+  assert.match(shortMonitor.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+  assert.equal(existsSync(dropIn), false);
+  removeVolatile();
+  const monitorEffective = run({ interval: 5, count: 24 }, "monitor-120s");
+  assert.equal(monitorEffective.status, 0, monitorEffective.stderr);
+  assert.doesNotMatch(monitorEffective.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+  assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 5\nClientAliveCountMax 24\n");
 });
 
 function executeRootManager(t, script, { mode = "drain", marker = true, prior, quiet } = {}) {

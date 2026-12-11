@@ -1155,11 +1155,12 @@ impl Dispatch {
 /// `Transfer-Encoding` too.
 ///
 /// The length of any other answer is left to the server, which writes it from the body's exact
-/// size into the head it sends (hyper 1.12's HTTP/1 encoder, `content-length: 0` included where
-/// a status may have one). Setting the header here as well made the value in two allocations
-/// and put it in the map for the encoder to find again, 803 instructions a request on the lean
-/// catalog page (docs/design.md#choice-axum-router). So an answer taken from the router without
-/// Corten's server, by a test or an app's own loop, says its length in its body's `size_hint`,
+/// size into the head it sends (Corten's HTTP/1 encoder, `content-length: 0` included where a
+/// status may have one and nothing else frames the answer, as hyper 1.12's did). Setting the
+/// header here as well made the value in two allocations and put it in the map for the encoder
+/// to find again, 803 instructions a request on the lean catalog page
+/// (docs/design.md#choice-axum-router). So an answer taken from the router without Corten's
+/// server, by a test or an app's own loop, says its length in its body's `size_hint`,
 /// not in a header, unless its handler set the header itself.
 struct Fix {
     method: Asked,
@@ -1192,9 +1193,9 @@ impl Fix {
         if self.method == Asked::Connect && res.status().is_success() {
             // RFC 9110 9.3.6: a `2xx` to `CONNECT` switches the connection to a tunnel, so it has no
             // content, and a server must not send `Content-Length` or `Transfer-Encoding` in it.
-            // hyper refuses to send a head with either (hyper 1.12's HTTP/1 encoder), which would
-            // close the connection with no answer at all (#1915), so both go with the body. Its
-            // other headers are left as they are.
+            // hyper 1.12's HTTP/1 encoder refused to send a head with either and closed the
+            // connection with no answer at all (#1915), so both go with the body, for whatever
+            // server sends it. Its other headers are left as they are.
             let headers = res.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
             headers.remove(header::TRANSFER_ENCODING);
@@ -1230,10 +1231,11 @@ pub struct RouterFuture {
 impl Future for RouterFuture {
     type Output = Result<Response, Infallible>;
 
-    // Always, not left to the compiler: it has two callers, the future of hyper's connection and
-    // the one of Corten's own (`crate::h1`), and with two the compiler kept it a function of its
-    // own, which cost a request on hyper's connection 34 instructions it does not cost with one
+    // Always, not left to the compiler: when it had two callers, the future of hyper's connection
+    // and the one of Corten's own (`crate::h1`), the compiler kept it a function of its own, which
+    // cost a request on hyper's connection 34 instructions it did not cost inlined
     // (docs/design.md#choice-own-http1).
+    // Test builds still have both callers, through hyper's reference connection.
     #[inline(always)]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
@@ -1603,21 +1605,25 @@ mod tests {
         // docs/design.md#choice-fixed-stages) in a byte of room it had, in the word that holds
         // `own`, which the last stage reads for every request before it reaches the tag. So a
         // scope is as large as it was before it kept that, and a request that reads the byte
-        // reads no cache line it did not read.
+        // reads no cache line it did not read. What they say of buffered coding (`beside_coding`,
+        // read by compression for an answer given its scope's lines in one pass) is a byte in the
+        // same word, for the same reason.
         //
-        // Measured on x86_64-unknown-linux-gnu with rustc 1.99.1, in a debug and a release
-        // build: with the `types` feature, 336 bytes, as before the byte was kept, `own` at 328
-        // and the byte at 329; without it (an API's `Mount` keeps no OpenAPI document), 328
-        // bytes, `own` at 320 and the byte at 321.
+        // Measured in release on x86_64-unknown-linux-gnu with rustc 1.100.1: with all features,
+        // 256 bytes, `own` at 248, `beside_a_tag` at 249 and `beside_coding` at 250. With default
+        // features, 248 bytes, `own` at 240 and `beside_a_tag` at 241; without `compress` there
+        // is no `beside_coding`, and without `types` the API's `Mount` keeps no OpenAPI document.
+        // The scope holds no `http::HeaderMap` now (its lines are a boxed slice), so http 1.6's
+        // smaller map no longer changes its size.
         //
         // The layout is the compiler's, so the test can fail in two ways:
-        // - a scope grew, or the byte left `own`'s word, after a change to `Scope`: that makes
+        // - a scope grew, or either byte left `own`'s word, after a change to `Scope`: that makes
         //   the Choice's Revisit when true. Count `text-browser`, `page-browser` and the staged
         //   cases with `bench/request-cost` again and decide there whether a scope still keeps
-        //   the byte; a scope that only shrank needs the measurement lowered and nothing else;
+        //   the bytes; a scope that only shrank needs the measurement lowered and nothing else;
         // - another toolchain moved the layout with no such change. Measure both profiles again
         //   and move the measurement and the version above with it.
-        const MEASURED: usize = if cfg!(feature = "types") { 336 } else { 328 };
+        const MEASURED: usize = if cfg!(feature = "types") { 256 } else { 248 };
         let size = std::mem::size_of::<crate::app::Scope>();
         let (own, beside_a_tag) = crate::app::Scope::OWN_AND_BESIDE_A_TAG;
         eprintln!("scope: {size} bytes; own at {own}; beside_a_tag at {beside_a_tag}");
@@ -1630,5 +1636,15 @@ mod tests {
             beside_a_tag / 8,
             "`beside_a_tag` at {beside_a_tag} is not in the word of `own` at {own}: see this test's comment"
         );
+        #[cfg(feature = "compress")]
+        {
+            let beside_coding = crate::app::Scope::BESIDE_CODING;
+            eprintln!("beside_coding at {beside_coding}");
+            assert_eq!(
+                own / 8,
+                beside_coding / 8,
+                "`beside_coding` at {beside_coding} is not in the word of `own` at {own}: see this test's comment"
+            );
+        }
     }
 }

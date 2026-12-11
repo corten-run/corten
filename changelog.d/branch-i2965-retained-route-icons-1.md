@@ -1,0 +1,1 @@
+- Fullstack Browser binds canceled default-icon attempts to already observed SvelteKit routes and Hotwire Home without changing cleanup windows or dropping HTTP requests. ([#2965 Fullstack Browser needs applicable cleanup evidence after a document replacement](https://github.com/corten-run/corten/issues/2965))

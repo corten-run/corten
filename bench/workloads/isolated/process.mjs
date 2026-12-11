@@ -11,37 +11,43 @@ const teardownWaiters = new Map();
 let teardownSequence = 0;
 export const browserDockerGateEnv = "CORTEN_BROWSER_DOCKER_GATE";
 export const browserMonotonicMs = () => Number(process.hrtime.bigint() / 1000000n);
-export const browserTeardownRefusal = "Browser Docker teardown slot unavailable";
+export const browserTeardownRefusal = "Browser Docker stopped-container observation unavailable";
 
-export function publishBrowserTeardownSample(identity, deadline) {
-  const ready = teardownWaiters.get(identity);
-  teardownWaiters.delete(identity);
-  ready?.(deadline);
+export function publishBrowserTeardownSample(identity, admitted) {
+  const waiter = teardownWaiters.get(identity);
+  const grant = waiter && admitted(waiter.target);
+  if (grant) {
+    teardownWaiters.delete(identity);
+    waiter.ready(grant);
+  }
 }
 
-export function waitForBrowserTeardownSample(identity, ready) {
+export function waitForBrowserTeardownSample(identity, target, ready) {
   assert.ok(!teardownWaiters.has(identity));
-  teardownWaiters.set(identity, ready);
-  return () => { if (teardownWaiters.get(identity) === ready) teardownWaiters.delete(identity); };
+  const waiter = { target, ready };
+  teardownWaiters.set(identity, waiter);
+  return () => { if (teardownWaiters.get(identity) === waiter) teardownWaiters.delete(identity); };
 }
 
-export function requestBrowserTeardownSlot(channel = process) {
+export function requestBrowserTeardownSlot(task, container, { stop = false, channel = process, deadline = Infinity } = {}) {
   return new Promise((resolve, reject) => {
+    const now = browserMonotonicMs(), cutoff = Math.min(now + 2000, deadline);
+    if (cutoff <= now) { reject(new Error(browserTeardownRefusal)); return; }
     const id = ++teardownSequence;
-    const cutoff = browserMonotonicMs() + 2000;
     const refuse = () => finish();
-    const timer = setTimeout(refuse, 2000);
-    function finish(deadline) {
+    const timer = setTimeout(refuse, cutoff - now);
+    function finish(message) {
       clearTimeout(timer); channel.off("message", ack); channel.off("disconnect", refuse);
       const now = browserMonotonicMs();
-      if (Number.isSafeInteger(deadline) && now < Math.min(cutoff, deadline)) resolve(deadline);
+      if (message?.ok === true && now < cutoff && (!stop || Number.isSafeInteger(message.deadline) && now < message.deadline))
+        resolve(message.deadline);
       else reject(new Error(browserTeardownRefusal));
     }
-    function ack(message) { if (message?.type === teardownAck && message.id === id) finish(message.deadline); }
+    function ack(message) { if (message?.type === teardownAck && message.id === id) finish(message); }
     channel.on("message", ack); channel.once("disconnect", refuse);
     try {
-      if (!channel.connected) return refuse();
-      channel.send({ type: teardownRequest, id }, (error) => { if (error) refuse(); });
+      if (!channel.connected || !validBrowserSeal(task, [], [container])) return refuse();
+      channel.send({ type: teardownRequest, id, task, container, stop }, (error) => { if (error) refuse(); });
     } catch { refuse(); }
   });
 }
@@ -257,12 +263,13 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
       child.on("message", (message) => {
         if (message?.type === sealRequest) return browserSeal(message);
         if (message?.type === teardownRequest) {
-          const { id } = message, gate = env?.[browserDockerGateEnv];
-          if (started && !settled && !exited && onBrowserExecutableSeal && gate && Number.isSafeInteger(id)) {
+          const { id, task, container, stop } = message, gate = env?.[browserDockerGateEnv];
+          if (started && !settled && !exited && onBrowserExecutableSeal && gate && Number.isSafeInteger(id)
+            && typeof stop === "boolean" && validBrowserSeal(task, [], [container])) {
             stopTeardownWait?.();
             if (cancelled || browserRuntimeElapsed()) send({ type: teardownAck, id });
-            else stopTeardownWait = waitForBrowserTeardownSample(gate,
-              (deadline) => send({ type: teardownAck, id, deadline }));
+            else stopTeardownWait = waitForBrowserTeardownSample(gate, { task, container, stop },
+              (grant) => send({ type: teardownAck, id, ok: true, ...(stop && { deadline: grant }) }));
           }
           return;
         }

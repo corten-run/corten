@@ -1,0 +1,1 @@
+- Release Request Cost now checks the known HTTP response differences against the exact Corten 0.3.2 tag when the candidate uses the native connection. It still refuses unexplained differences. [#3040 Release Request Cost drops the known HTTP differences when the last release is 0.3.2](https://github.com/corten-run/corten/issues/3040)

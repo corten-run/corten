@@ -34,19 +34,17 @@ bench/nodelay/       A burst of small live events through nginx, with and withou
 bench/request-cost/  Instructions and allocations a request costs over a socket, and the memory an idle connection holds
 ```
 
-Dependencies of `corten`: `hyper` and `hyper-util` (the alternate HTTP/1.x connection,
-including protocol switches), `httparse` and `httpdate` (the parser hyper reads a request's head
-with and the formatter it writes `Date` with, both in its tree: `App::own_http1`'s connection
-uses the same two), `http` (the HTTP types apps name as `corten::http`), `http-body`
-(the body trait hyper and its clients share), `bytes` (bodies and multipart pieces),
+Dependencies of `corten`: `httparse` and `httpdate` (HTTP/1.x request heads and answer dates),
+`http` (the HTTP types apps name as `corten::http`), `http-body` (the shared body trait),
+`bytes` (bodies and multipart pieces),
 `matchit` (the router's path matching) and `percent-encoding` (its parameters, and the escapes
 in a route's query), `tokio`
-(sockets, signals, timers), `socket2` (in Tokio's tree: the one kernel read `App::own_http1`'s
-connection makes as it closes a TCP connection), `futures-util`, `pin-project-lite` (bodies and streams without
+(sockets, signals, timers), `socket2` (in Tokio's tree: the one kernel read the connection makes as it closes a TCP connection), `futures-util`, `pin-project-lite` (bodies and streams without
 `unsafe`), `tower-layer` and `tower-service` (at the edges: `App::layer`, and `corten::Router` as a `Service`), `getrandom`
 (CSP nonces), `zmij` (float digits), `memchr` (searching a multipart body for its boundary),
 `form_urlencoded` (forms and other query strings), `serde`, `tracing` and `corten-macros` (no
-dependencies). No web framework: [design Choice 25](docs/design.md#choice-axum-router).
+dependencies). Hyper and its Tokio adapter are dev-dependencies for the HTTP/1.1 differential gate.
+No web framework: [design Choice 25](docs/design.md#choice-axum-router).
 Optional: `serde`'s derive, `serde_json` and `serde_path_to_error` (`json`), `typeid` (`types`), `zstd`,
 `brotli`, `flate2` (`compress`), `jiff` (`zones`), `corten-feed` (`feed`). Apps need no JavaScript dependencies; `package.json` here is tooling for
 the framework itself.
@@ -253,7 +251,7 @@ the check names a commit, run
 
 ```powershell
 $checkout = Split-Path -Leaf $PWD
-docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && CORTEN_TEST_OWN_HTTP1=1 cargo test -p corten-run --all-features --lib && cargo test --release --workspace --all-features"
+docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry --tmpfs /usr/local/cargo/registry/src:exec -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt >/dev/null 2>&1; cargo test -p corten-run --no-default-features && cargo check -p corten-run --no-default-features --features json --all-targets && cargo check -p corten-run --no-default-features --features agent,feed && cargo build -q -p corten-cli && /target/debug/corten new /tmp/app --corten-path /src/crates/corten && cd /tmp/app && /target/debug/corten check --no-script-types && /target/debug/corten ui init && /target/debug/corten ui add --all && /target/debug/corten check --no-script-types && cd /src && CARGO_TARGET_DIR=/tmp/publish cargo publish --workspace --dry-run --locked --allow-dirty"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-msrv-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1.89-trixie cargo check --locked --workspace --all-features --all-targets
 npm run check
@@ -266,9 +264,6 @@ node scripts/smoke-dev.mjs http://localhost:18483 corten-watchlist-dev
 docker rm -f corten-watchlist-dev
 docker build --build-arg CARD_MARKET_SMOKE=1 -f examples/card-market/Dockerfile -t corten-card-market .
 docker run -d --name corten-card-market -p 18481:8080 -e ITEM_SOURCE=fixture -e FIXTURE_PATH=/fixtures/smoke.json -e AGENT_ORIGINS=http://127.0.0.1:18481 -e EMBED_ORIGINS=http://127.0.0.1:18481 -e PROXIES=172.16.0.0/12,192.168.0.0/16 -e API_KEYS=dev=dev-key -e AGENT_TOKENS=dev-token -v "${PWD}/examples/card-market/fixtures:/fixtures:ro" corten-card-market
-node examples/card-market/smoke.mjs http://localhost:18481
-docker rm -f corten-card-market
-docker run -d --name corten-card-market -p 18481:8080 -e OWN_HTTP1=0 -e ITEM_SOURCE=fixture -e FIXTURE_PATH=/fixtures/smoke.json -e AGENT_ORIGINS=http://127.0.0.1:18481 -e EMBED_ORIGINS=http://127.0.0.1:18481 -e PROXIES=172.16.0.0/12,192.168.0.0/16 -e API_KEYS=dev=dev-key -e AGENT_TOKENS=dev-token -v "${PWD}/examples/card-market/fixtures:/fixtures:ro" corten-card-market
 node examples/card-market/smoke.mjs http://localhost:18481
 docker rm -f corten-card-market
 docker build -f examples/ui-gallery/Dockerfile -t corten-ui-gallery .
@@ -308,12 +303,8 @@ docker network rm feeds
 ```
 
 The first command also compiles every `rust` code block in `README.md` and `docs/guide/` as a
-doctest, and runs `corten`'s unit tests a second time with `CORTEN_TEST_OWN_HTTP1=1`. In unit
-tests that do not select a connection, exactly `1` selects Corten's own HTTP/1.1 connection;
-unset, empty, `0` and every other value select hyper. This test switch does not apply to
-integration tests or apps, where Corten's own connection is the default
-([Choice 78](docs/design.md#choice-own-http1)). Card-market's smoke checks the app default and
-then runs again with `OWN_HTTP1=0` to opt out to hyper. Mark a fragment that cannot compile on
+doctest. The app and its smoke checks use Corten's own connection. Hyper is used only for
+the HTTP/1.1 differential tests ([Choice 78](docs/design.md#choice-own-http1)). Mark a fragment that cannot compile on
 its own `rust,ignore`, and a complete program
 that serves forever `rust,no_run`. The second's `corten check` runs `--no-script-types`, since
 the Rust image has no Node; CI's `rust-checks` job installs TypeScript and type-checks the new app's
@@ -342,6 +333,13 @@ the PR may also include changelog fragments and edit the existing dependency not
 (`bench/fullstack/README.md` for SvelteKit, `bench/fullstack/server-refresh.md` for the others)
 and, for FastAPI or Django, its own `README.md` or `production.md` respectively.
 
+For the Gin dependency case only, these branches can also reuse the example browser
+smokes from a successful CI push on the exact main base. All three example groups and
+their individual smoke steps must have passed in that attempt; a skipped step or
+unavailable proof runs them normally. The Listings Feed resource fixture, benchmark
+checks and the adapter's Catalog parity still run under their normal rules. A change
+to the workflow or its scoping tools also runs the examples.
+
 A `codex/request-cost-` branch can reuse only `rust-release`, and keeps `rust-checks` and
 `request-cost`. This is for regular-file modifications to the exact collector and test paths
 listed in [`ci-rust-scope.mjs`](scripts/ci-rust-scope.mjs), with optional changelog fragments.
@@ -349,6 +347,15 @@ New paths, removals, moves, the probe, shell scripts, guides, and changes outsid
 do not qualify. The exact main base must have a successful CI push with a completed, passing
 `rust-release` job and passing release suite, long gate and more-seeds steps in that attempt.
 A successful workflow with a skipped release job is not evidence.
+
+A `codex/catalog-scope-` branch can reuse both Rust lanes for regular-file modifications
+to the Catalog selector (`scripts/catalog-scope.mjs`), the shared scope module
+(`scripts/benchmark-scope.mjs`), its test (`scripts/benchmark-scope.test.mjs`) and the
+[Catalog guide](bench/catalog/README.md), with optional changelog fragments. No Rust job reads
+these files; `npm run check` and the Catalog workflow still run the selector and its tests.
+New paths, removals, moves and any other change, including the Rust and example scope tools,
+do not qualify. The exact main base must have a successful CI push in which `rust-checks` and
+`rust-release` both completed, with every check step of each passing in that attempt.
 
 Other branches do not start
 the scope job. The branch name is not proof: the exact base's
@@ -390,9 +397,8 @@ it cannot prevent that merge. A local run does not replace the hosted check.
 The long run tests both connections on the tree as it stands. A pass on `main` is evidence about
 the tested tip's tree, not about each change in it: a difference one change brings and a later
 one removes before a tip is tested is never seen. It does not
-cover an untested tip. The pull request making Corten's connection the default must pass the
-long run on its candidate before merging, and the long run on `main` must pass at that exact
-merge commit. If it fails there, turn the default back off before releasing anything from `main`.
+cover an untested tip. The pull request that made Corten's connection the default had to pass
+the long run on its candidate before merging, and on `main` at its exact merge commit.
 Do not cut a release from `main` without a passing long run on that exact tip
 ([Prepare the candidate](RELEASING.md#prepare-the-candidate)).
 
@@ -413,15 +419,27 @@ Name and bound browser-driver setup and cleanup calls. Put a case's private page
 context with `withPage`; remove its routes before closing it, even when the check fails. A case
 using a shared page should remove only its own fixtures, not close the shared page.
 
-A browser smoke that goes five minutes without finishing a check stops itself (`scripts/stall.mjs`),
-printing the last check it finished and, for the runtime's smoke, the requests still loading; give a
-new smoke script's `check` the same watchdog. Each smoke launches its browser through `steady` (`scripts/steady.mjs`), which
+A browser smoke that goes five minutes without reporting progress stops itself (`scripts/stall.mjs`),
+printing the last check or named step and, for the runtime's smoke, the requests still loading.
+Give a new smoke script's `check` the same watchdog. A long check made of individually bounded
+steps can report their names as it advances, as the Watchlist startup probes do; this does not
+extend any step's own timeout. Each smoke launches its browser through `steady` (`scripts/steady.mjs`), which
 retries a page's `goto` or `reload` once on `net::ERR_NETWORK_CHANGED` alone: Chromium aborts a
 navigation when Docker changes the machine's network interfaces, which says nothing about the app.
 A resource the page loads can be aborted the same way, and the page's console listeners are not
 told of the error Chromium logs for it (the exact text
 `Failed to load resource: net::ERR_NETWORK_CHANGED`); a check that needed the resource still fails
 on its own, and what the runtime logs for a loss it recovers from is still seen.
+When the Gallery's first scripted `End` assertion returns false, the integer-step report gives each
+fixture script's last observed HTTP status and first browser failure category, including
+`network-changed` when Chromium reports it. The status and failure may come from different requests.
+The report logs neither script URLs nor raw browser error text.
+
+So that the runner's changing interfaces cannot abort the Gallery's script loads this way, the
+hosted Gallery browser joins only the Gallery app's Docker network namespace, not the runner's
+network. It still tests a secure loopback page and explicitly uses the app's non-loopback
+address for the plain-HTTP notice-cookie case. None of the assertions are retried or omitted by
+this isolation.
 
 The watchlist and ui-gallery smokes gate the initial HTTP navigation on each new Linux WebKit
 page, including new tabs in an existing context. A fast `Cross-Origin-Opener-Policy: same-origin`
@@ -582,6 +600,14 @@ A missing download takes the signed-source build; a downloaded
 install with a mismatched receipt is refused. No PR artifact seeds another run. To
 force a cold setup for comparison or after a tooling security refresh, dispatch that
 workflow with `cold_tools`.
+
+The hosted browser tools' cold build and the Native AOT app's builder share a script that
+retries the full signed APT update once if the mirror's index size disagrees with its
+signed metadata. Each attempt has a 90-second
+deadline plus up to five seconds to stop. A persistent mismatch, signature error or
+deadline stops the build before install. A loopback fixture in Benchmark Evidence
+checks these outcomes without using a mirror. Neither builder skips its own source and
+signing checks. This does not change benchmark guest bootstrap.
 
 Framework CI's browser benchmark apparatus and direct Benchmark Evidence pull requests
 search for that same recipe key and accept only artifacts from completed, successful
@@ -785,18 +811,12 @@ establish a general ranking.
          A future that test does not print is taken as unchanged.
       4. A change of allocator, toolchain or build profile.
       5. A change whose changed code no case of the kit runs as the requests it is for do.
-         Hold a change to either HTTP/1.1 connection to this whole list as any other change:
-         hyper's, which an app selects with `App::own_http1(false)` and the kit's cases count
-         unless their names end in `-own`, and Corten's own, the default, which the `-own`
-         cases count. A change of any kind above is measured whichever connection it is on,
-         one that changes when a task is woken, a timer is set or a system call is made
-         included, even where a case of the kit runs its code; and code that no case of the
-         kit runs for the connection it changes is of this fifth kind. The exception that
-         counted changes to code only the opt-in switch ran ended when the switch became the
-         default ([design Choice 76](docs/design.md#choice-counted-or-measured) keeps it as
-         history). The maintainer waived the separate same-tree placement reading for making
-         the switch the default ([design Choice 78](docs/design.md#choice-own-http1)). The
-         waiver does not change which later changes are measured or how they are read.
+         Hold a change to Corten's HTTP/1.1 connection to this whole list as any other
+         change. On a native-only comparison the kit uses Corten's connection on both builds
+         in every case, including the unsuffixed cases that were hyper controls. The old
+         switch exception ended with the native default ([Choice 76](docs/design.md#choice-counted-or-measured)).
+         The historical waivers ([Choice 78](docs/design.md#choice-own-http1)) do not change
+         which later changes are measured or how they are read.
       6. A count over the budget, allocations or idle memory that rise, or a case the kit
          cannot count (Counted, below).
       7. A change whose reason is a win in cycles, time or requests a second.
@@ -834,6 +854,10 @@ establish a general ranking.
       without a figure fails the hosted check for two distinct binaries with `Request path: counted`;
       the check names the row. Run the job again first to fill the missing row, not to replace a
       decided miss. A change that really allocates unevenly takes the measured way.
+      For `body-reset-own`, if either build's instruction windows span more than the
+      same +0.5% budget against the base median, the row is inconclusive: it cannot pass as
+      counted even when the medians are close. Keep the figures and take the measured way,
+      not another collection to find a favorable spread.
       Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
       never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:

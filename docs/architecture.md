@@ -29,8 +29,8 @@ Rust links `Replica` directly rather than through UniFFI ([Desktop apps](#deskto
    keep the two apart. The runtime's own `corten` header always wins over `Accept`.
 2. `corten-protocol`: the feed's wire types and `Replica`, the client half of the protocol in
    Rust. It depends only on `serde` and `serde_json`, so it builds for iOS, Android, WebAssembly
-   and agent processes. `corten-feed` uses the same `check_seq` and `apply_ops` rules, so the
-   server follower and every client apply patches the same way.
+   and agent processes. `corten-feed` uses the same `check_seq` and `apply_ops` rules for accepted
+   patches. Server followers also check that an upsert's key matches the row's id before applying it.
 3. The example's `watch` handler serves a browser with and without JavaScript, and a data
    client, from one function. `examples/watchlist/src/home.rs` tests all three.
 4. `corten::agent` (feature `agent`): actions as Model Context Protocol tools over HTTP POST.

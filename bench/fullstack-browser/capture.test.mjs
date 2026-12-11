@@ -1,19 +1,20 @@
 // Hostile apparatus tests. No manufactured positive oracle capture is used.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { records } from "../marketplace/fixtures.mjs";
 import { createBrowserPlan } from "../workloads/browser.mjs";
 import { candidates, emptyCells, settings, sha256 } from "./contract.mjs";
-import { exportBrowserCaptures, oracleSettings, projectRequest, projectCase } from "./capture.mjs";
+import { exportBrowserCaptures, oracleSettings, projectRequest, projectCase, releasedLivewireForm } from "./capture.mjs";
 import { createBindingArtifact } from "./binding-artifact.mjs";
 import { fallbackProbeKinds, leptosActionPath, leptosActionProbeBody, leptosActionProbeKinds, mutationProbeInput, nuxtSubmitMissing } from "./navigation.mjs";
 import { replayJSReplacement } from "./document-navigation.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { openEvidence } from "./native-evidence.mjs";
 import { cellReader } from "./cell-records.mjs";
-import { replayCell } from "./verify.mjs";
+import { replayCell, validateSaved } from "./verify.mjs";
 import { validatePlatformRetirement } from "./lifecycle.mjs";
 import { beginBindingWindow } from "./binding-window.mjs";
 import { dispatch } from "./journey.mjs";
@@ -57,6 +58,32 @@ test("Hotwire projection refuses a claimed pass without native resource ownershi
   assert.throws(() => projectCase({ evidence }, profile, "rails", settings), /Hotwire resource checkpoints unavailable/);
 });
 
+test("Livewire form retirement does not supply missing document registration proof", () => {
+  const profile = plan.cases[0], e = projectionEvidence();
+  assert.equal(profile.js, true);
+  e.architecture = "livewire";
+  const { unattributed: counts } = e.resourceBaseline, scope = "item", realm = "realm";
+  const form = { method: "POST", action: "/marketplace/en-US/item_1", fields: ["email", "target_price"], enhancement: null };
+  const dom = { observer: "connected", scope, url: { path: form.action }, page: {}, native: { components: ["alert", "other"],
+    form: { ...form, binding: "wire:submit", component: "alert", updatePath: "/livewire-0123abcd/update" } } };
+  e.steps = [{ at: 20, action: profile.steps.at(-1), dom, resourcesAtDOM: { scope },
+    resources: { unattributed: counts, unsupported: [] }, requests: [], failures: [], lifecycleFailures: [], errors: [],
+    upstream: { started: 0, completed: 0, cancelled: 0, pending: 0, events: [] } }];
+  const sample = (at, connected) => ({ at, component: "alert", scope, connected, registered: connected });
+  const hash = "a".repeat(64), landing = { realm, scope: "home" };
+  e.nativeCleanup = { ...e.nativeCleanup, detachedAt: 31, before: { scope, realm, at: 28 }, after: landing, released: { ...landing, at: 32 },
+    navigation: { at: 30, via: "native-header-link", path: "/" },
+    livewireForm: { before: sample(29, true), released: sample(33, false), final: sample(40, false) },
+    retired: { scope, owned: counts, connected: false },
+    probe: { ...e.nativeCleanup.probe, scope, owned: counts, at: 35, afterAt: 41, livewireSubmit: true, livewireNativeHandlerAbsent: true,
+      beforeSha256: hash, immediateSha256: hash, afterSha256: hash },
+    dom: { observer: "detached", scope, path: form.action, page: {}, error: null, form, components: ["alert", "other"],
+      livewireDeclaration: true, enhancementUnavailable: true } };
+  const project = () => projectCase({ evidence: e }, profile, "laravel", { ...oracleSettings(settings), cleanupObservationMs: 5 });
+  assert.equal(releasedLivewireForm(e.nativeCleanup, dom, 5), true);
+  assert.throws(project, /Livewire document registration proof unavailable/);
+});
+
 test("Leptos projection requires the same exact server-action refusals as saved replay", () => {
   const profile = plan.cases.find((p) => p.js && p.source === "fixture"), evidence = projectionEvidence();
   const project = () => projectCase({ evidence }, profile, "leptos", settings);
@@ -87,13 +114,105 @@ test("Leptos projection requires the same exact server-action refusals as saved 
 });
 
 const nuxtRegistrationMissing = "Nuxt document registration and retirement proof unavailable";
-function sealedNuxtCell(folder) {
+function sealedCell(folder, app) {
   const reader = openEvidence(folder), saved = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
   assert.equal(saved.native.manifest.sha256, reader.manifest.sha256);
   const index = saved.effectivePlan.cases.findIndex((p) => p.key === "fixture-en-US-desktop-js");
-  const profile = saved.effectivePlan.cases[index], app = "nuxt";
+  const profile = saved.effectivePlan.cases[index];
   return { index, profile, app, saved, cell: cellReader(saved, reader)(saved.cells[app][index], app) };
 }
+const sealedNuxtCell = (folder) => sealedCell(folder, "nuxt");
+
+function livewireCaptureAgreement(folder) {
+  const { index, profile, app, saved, cell } = sealedCell(folder, "laravel");
+  assert.equal(cell.outcome, "captured");
+  assert.ok(cell.evidence.steps.some((row) => row.resources.unattributed.listeners > 0));
+  assert.equal(cell.evidence.nativeCleanup.probe.livewireNativeHandlerAbsent, true);
+  const raw = { ...saved, cells: emptyCells(saved.effectivePlan) };
+  const project = (value) => {
+    raw.cells[app][index] = value;
+    return exportBrowserCaptures(raw, fixture).captures[app].cases[index];
+  };
+  const replay = (value) => replayCell(value, profile, app, saved, fixture, () => {}, new Map());
+  assert.equal(replay(cell).requestOutcome, "reconciled");
+  const capture = project(cell);
+  assert.equal(capture.outcome, "captured", capture.reason);
+  assert.deepEqual(capture.cleanup.dom.form, capture.steps.at(-1).dom.form);
+  assert.equal(capture.cleanup.dom.form.enhancement.transport, "livewire");
+  assert.equal(cell.evidence.nativeCleanup.dom.form.enhancement, null);
+  for (const corrupt of [
+    (e) => { delete e.steps[0].livewireRuntimeResources; },
+    (e) => { delete e.nativeCleanup.livewireRuntimeSettled; },
+    (e) => { delete e.nativeCleanup.probe.livewireNativeHandlerAbsent; },
+  ]) {
+    const invalid = structuredClone(cell);
+    corrupt(invalid.evidence);
+    assert.throws(() => replay(invalid), /Livewire document registration proof unavailable/);
+    const strict = project(invalid);
+    assert.equal(strict.outcome, "unsupported");
+    assert.equal(strict.reason, "Livewire document registration proof unavailable");
+  }
+}
+
+test("a native Livewire cell captures proven release and a lost observer teardown replays only as failed", {
+  skip: process.env.CORTEN_NATIVE_LIVEWIRE !== "1" && "requires opt-in production Laravel Docker build and Chromium",
+  timeout: 20 * 60_000,
+}, async (t) => {
+  const { run } = await import("./run.mjs");
+  const scratch = mkdtempSync(join(tmpdir(), "corten-livewire-submit-refusal-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const key = "fixture-en-US-desktop-js";
+  const runCell = async (folder) => {
+    const summary = await run(["w1", "--build", "--out", folder, "--apps", "laravel", "--cases", key]);
+    assert.deepEqual(summary.failures, []);
+    assert.equal(summary.builds.laravel?.passed, true, summary.builds.laravel?.error);
+    return summary;
+  };
+  const positive = join(scratch, "livewire-cleanup");
+  await runCell(positive);
+  livewireCaptureAgreement(positive);
+  const launch = chromium.launch.bind(chromium);
+  let lost = 0;
+  t.mock.method(chromium, "launch", async (...args) => {
+    const browser = await launch(...args), create = browser.newContext.bind(browser);
+    t.mock.method(browser, "newContext", async (...args) => {
+      const context = await create(...args), attach = context.newCDPSession.bind(context);
+      t.mock.method(context, "newCDPSession", async (...args) => {
+        const session = await attach(...args), send = session.send.bind(session);
+        let world, observer;
+        t.mock.method(session, "send", async (method, params) => {
+          if (method === "Runtime.callFunctionOn" && observer && params.objectId === observer) {
+            lost++;
+            throw new Error("Injected unconfirmed Livewire teardown");
+          }
+          const reply = await send(method, params);
+          if (method === "Page.createIsolatedWorld" && params.worldName === "corten-livewire-submit") world = reply.executionContextId;
+          if (method === "Runtime.evaluate" && world && params.contextId === world && params.objectGroup?.startsWith("livewire-submit-"))
+            observer = reply.result?.objectId;
+          return reply;
+        });
+        return session;
+      });
+      return context;
+    });
+    return browser;
+  });
+  const folder = join(scratch, "livewire-submit-refusal");
+  const summary = await runCell(folder);
+  const { cell } = sealedCell(folder, "laravel"), row = cell.evidence.steps.at(-1);
+  assert.equal(lost, 1, "the real Laravel form observer was not armed and interrupted exactly once");
+  assert.equal(cell.outcome, "failed");
+  assert.equal(cell.qualificationPassed, false);
+  assert.equal(cell.evidence.cleanup.contextClosed, true);
+  assert.equal(cell.evidence.platformLifecycle.boundaries.terminalStartedAt, undefined);
+  assert.deepEqual(row.failures, ["Could not confirm removal of the mounted Livewire submit observer"]);
+  assert.equal(row.dom, null); assert.equal(row.readback, null);
+  const saved = await validateSaved({ folder, round: "w1", commit: summary.code.commit });
+  assert.deepEqual(saved.invalid, []);
+  assert.equal(saved.intrinsic.valid, true);
+  assert.equal(saved.qualificationPassed, false);
+  assert.equal(saved.cells.find((c) => c.app === "laravel" && c.case === key).outcome, "failed");
+});
 
 function nuxtCapture(folder) {
   const { index, profile, app, saved, cell: good } = sealedNuxtCell(folder);
