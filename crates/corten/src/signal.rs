@@ -355,17 +355,16 @@ pin_project_lite::pin_project! {
     /// again. What it marks on any signal, or with none (an extractor of the app's own that
     /// replaced or took the request's, #3106), reaches the request's signal, which the stages read
     /// as they settle the answer, and a `Req` or signal it made with another is tied to the
-    /// request's and gathered as it ends. Without a signal (a bare router's error page in a test)
-    /// it polls the work alone.
+    /// request's and gathered as it ends.
     pub(crate) struct InCustody<F> {
         #[pin]
         work: F,
-        stages: Option<Signal>,
+        stages: Signal,
     }
 }
 
 impl<F> InCustody<F> {
-    pub(crate) fn new(work: F, stages: Option<Signal>) -> Self {
+    pub(crate) fn new(work: F, stages: Signal) -> Self {
         InCustody { work, stages }
     }
 }
@@ -375,14 +374,11 @@ impl<F: std::future::Future> std::future::Future for InCustody<F> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let this = self.project();
-        let Some(stages) = this.stages.as_ref() else {
-            return this.work.poll(cx);
-        };
-        let custody = Custody::start(stages);
+        let custody = Custody::start(this.stages);
         let polled = this.work.poll(cx);
         drop(custody);
         if polled.is_ready() {
-            stages.gather();
+            this.stages.gather();
         }
         polled
     }
