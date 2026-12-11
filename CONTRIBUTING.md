@@ -819,7 +819,10 @@ establish a general ranking.
          which later changes are measured or how they are read.
       6. A count over the budget, allocations or idle memory that rise, or a case the kit
          cannot count (Counted, below).
-      7. A change whose reason is a win in cycles, time or requests a second.
+      7. A change whose reason is a win in cycles, time or requests a second. A performance-only
+         change that claims only fewer instructions, allocations or bytes a request is not this
+         kind: it is counted when it is none of the others, and reports its saving as such
+         (Counted, below).
 
       **Counted.** The hosted `Request Cost` workflow takes these counts for a pull request that
       changes what the probe is built from or counted with, pairing base and head on the same CPU
