@@ -36,13 +36,15 @@ test("every group selects its standalone entry point, round, placement and resul
 });
 
 test("explicit layout overrides, JSON audit gating and safe passthrough", () => {
-  const p = plan(options(["--group", "json-api", "--size", "c-16", "--region", "sfo3", "--",
-    "--receipts", "a path/that's.json"]), sha, at);
+  const p = plan(options(["--group", "json-api", "--size", "c-16", "--region", "sfo3", "--receipts", "a path/that's.json"]), sha, at);
   assert.deepEqual(p.run.slice(0, 5), ["env", "JSON_API_APP_CPUS=1", "JSON_API_API_CPUS=2-3",
     "JSON_API_LOAD_LAYOUT=json-c16-generator-v1", "JSON_API_LOAD_CPUS=4-15"]);
   assert.equal(p.region, "sfo3");
   assert.ok(!p.run.includes("--check-only"));
-  assert.ok(job(p).includes("'a path/that'\\''s.json'"));
+  assert.deepEqual(p.run.slice(-2), ["--receipts", "/root/corten-bench/receipts.json"]);
+  assert.ok(transport(p, "192.0.2.10").upload.some((arg) => arg.endsWith("/.upload/receipts.json")));
+  assert.throws(() => options(["--group", "json-api", "--", "--receipts", "x.json"]), /set by remote/);
+  assert.throws(() => options(["--group", "hardening", "--receipts", "x.json"]), /only to json-api/);
   assert.throws(() => options(["--group", "hardening", "--", "--out", "/tmp/elsewhere"]), /output/);
   assert.throws(() => options(["--group", "fullstack-browser", "--", "--isolated"]), /official apparatus/);
   assert.throws(() => options(["--cleanup", "--age-hours", "0"]), /positive/);

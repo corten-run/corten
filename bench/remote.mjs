@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -50,7 +50,7 @@ function command([bin, ...args], { timeout = 90_000, signal, detached } = {}) {
 export function options(argv) {
   const separator = argv.indexOf("--");
   const extra = separator < 0 ? [] : argv.slice(separator + 1);
-  const strings = ["group", "size", "region", "commit", "ssh-key", "context", "age-hours"];
+  const strings = ["group", "size", "region", "commit", "ssh-key", "context", "age-hours", "receipts"];
   const flags = ["cleanup", "dry-run", "help"];
   const { values: o } = parseArgs({ args: separator < 0 ? argv : argv.slice(0, separator),
     options: Object.fromEntries([...strings.map((key) => [key, { type: "string" }]),
@@ -64,7 +64,8 @@ export function options(argv) {
     if (!Object.hasOwn(groups, o.group) || o["age-hours"] !== undefined) throw new Error(usage);
     for (const key of ["size", "region"])
       if (o[key] !== undefined && !/^[a-z0-9][a-z0-9-]*$/.test(o[key])) throw new Error(`invalid --${key}`);
-    if (extra.some((arg) => /^--(?:out|group|build-ref|isolated)(?:=|$)/.test(arg)))
+    if (o.receipts !== undefined && o.group !== "json-api") throw new Error("--receipts applies only to json-api");
+    if (extra.some((arg) => /^--(?:out|group|build-ref|isolated|receipts)(?:=|$)/.test(arg)))
       throw new Error("runner output, group and source are set by remote.mjs; --isolated requires the official apparatus");
   }
   return { ...o, extra };
@@ -87,10 +88,13 @@ export function plan(o, commit, now = new Date(), suffix = randomBytes(4).toStri
     env = ["CATALOG_APP_CPUS=1", "CATALOG_API_CPUS=2-3", "CATALOG_LOAD_CPUS=4-7"];
     if (size === "c-16") env.splice(2, 1, "CATALOG_LOAD_LAYOUT=c16-generator-v1", "CATALOG_LOAD_CPUS=4-15");
   }
-  const checkOnly = o.group === "json-api" && !o.extra.includes("--receipts") && !o.extra.includes("--check-only");
+  // JSON timing needs the audited native receipts; without them the runner can only check.
+  const receipts = o.receipts !== undefined;
+  const checkOnly = o.group === "json-api" && !receipts && !o.extra.includes("--check-only");
   const run = [...(env.length ? ["env", ...env] : []), "node", `bench/${dir}/run.mjs`, round, ...flags,
-    ...(!nested ? ["--out", result] : []), ...(checkOnly ? ["--check-only"] : []), ...o.extra];
-  return { group: o.group, commit, size, region, name, output, result, summary, hours, run };
+    ...(!nested ? ["--out", result] : []), ...(checkOnly ? ["--check-only"] : []),
+    ...(receipts ? ["--receipts", `${remote}/receipts.json`] : []), ...o.extra];
+  return { group: o.group, commit, size, region, name, output, result, summary, hours, run, receipts };
 }
 
 const doctl = (o, ...args) => ["doctl", ...(o.context ? ["--context", o.context] : []), ...args];
@@ -222,7 +226,7 @@ export function transport(p, ip) {
   const scp = (...args) => ["scp", ...flags, ...args];
   return {
     ready: ssh(`umask 077; mkdir -p ${remote}`),
-    upload: scp(...["source.tgz", "git.tgz", "job.sh"].map((file) => `${dir}/${file}`), `${login}:${remote}/`),
+    upload: scp(...["source.tgz", "git.tgz", "job.sh", ...(p.receipts ? ["receipts.json"] : [])].map((file) => `${dir}/${file}`), `${login}:${remote}/`),
     start: ssh(`nohup bash ${remote}/job.sh >${remote}/run.log 2>&1 </dev/null &`),
     status: ssh(`if test -f ${remote}/status; then cat ${remote}/status; else echo running; fi`),
     log: scp(`${login}:${remote}/run.log`, `${p.output}/run.log`),
@@ -262,6 +266,7 @@ export async function run(o, signal, invoke = command, pause = sleep) {
     mkdirSync(local(".upload"), { mode: 0o700 });
     for (const args of sourceCommands(p)) await invoke(args, { signal, timeout: 15 * 60_000 });
     writeFileSync(local(".upload/job.sh"), job(p));
+    if (p.receipts) copyFileSync(resolve(o.receipts), local(".upload/receipts.json"));
     signal.throwIfAborted();
     // Finish the create response on Ctrl-C, so finally still has the ID to delete.
     try {
