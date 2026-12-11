@@ -18,11 +18,15 @@
 // For an explicit method, body or batch, request.mjs sends one declared write on one socket,
 // with the same bytes used by the generated wrk script. Each reply's headers and body are kept.
 //
-//   node answers.mjs wire <say> <plan.json> <workload> <request.lua> <effective status>
-//       checks the script against the plan (prints "yes" for a declarative request)
+//   node answers.mjs wire <say> <plan.json> <workload> <request.lua> <effective status> <effective path> <headers> <mask>
+//       checks the script against the plan; prints "yes" for a declarative request, otherwise
+//       checks the effective GET inputs and prints its ordered headers for the timed turns
 //   node answers.mjs compare-wire <say> <answers dir> <A port> <B port> <plan.json> <workload> <request.lua> <expect or empty>
+//   node answers.mjs compare-get <say> <answers dir> <A port> <B port> <plan.json> <workload> <request.lua> <status> <path> <header snapshot SHA-256> <mask> <expect or empty>
 //   node answers.mjs start-wire <say> <port> <plan.json> <workload> <request.lua> <out prefix>
-//   node answers.mjs starts-wire <say> <plan.json> <workload> <request.lua> <prefix> <SHA-256> <prefix> <SHA-256>
+//   node answers.mjs starts-wire <say> <plan.json> <workload> <request.lua> <prefix> <SHA-256> <prefix> <SHA-256> [run]
+//   node answers.mjs start-get <say> <port> <plan.json> <workload> <request.lua> <out prefix>
+//   node answers.mjs starts-get <say> <plan.json> <workload> <request.lua> <raw headers> <SHA-256> <raw headers> <SHA-256> [run]
 //       as compare/start/starts below, but check all ordered replies; start-wire also writes
 //       <out prefix>.headers.json, which its reported SHA-256 binds for starts-wire
 //   node answers.mjs compare <say> <answers dir> <A port> <B port> <path> <headers.txt> <status> <mask.json> [<expect>]
@@ -37,6 +41,8 @@
 //       two starts' headers, as start wrote and named them: every masked header differs (mask.mjs)
 //   node answers.mjs verified <say> <answers dir> <turns log> <turns say> [<plan.json> <workload> <request.lua>]
 //       a placement turns.sh passed: prints "<verdict>; <bodies line>" from what handoff() verifies
+//       compare, compare-wire and verified take an optional trailing --verification <run, A digest,
+//       padded binary name, B digest, as one space-separated argument> for an untimed verification.
 //   node answers.mjs turn <say> <perf output> <wrk output> <events> <pair> <version> <raw log> <csv>
 //       appends the turn's two outputs, byte for byte, to the raw log and then, when they hold
 //       exactly one complete RESULT line of decimal counts with no error and each event once in a
@@ -49,8 +55,8 @@ import { createHash } from "node:crypto";
 import { appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { finalBlock, finalLines, problems, starts, stated } from "./mask.mjs";
-import { checkScript, notModifiedLine, readBatch, requestProblems, wireProof, wireStatusProblem } from "./request.mjs";
+import { finalBlock, finalLines, headerField, problems, starts, stated } from "./mask.mjs";
+import { answerProof, checkGetInputs, checkScript, headerBytes, notModifiedLine, readBatch, requestProblems, wireProof, wireStatusProblem } from "./request.mjs";
 
 /** A failure this module says as it is, with no stack. */
 export class Refusal extends Error {}
@@ -189,6 +195,21 @@ function finalLine(raw) {
 const startLine = (mask) => `two starts of base: every header the plan masks differs between them (${mask.map((m) => m.header).join(", ") || "none masked"})`;
 const startHeads = (heads) => Buffer.from(JSON.stringify(heads.map((raw) => raw.toString("base64"))) + "\n");
 const startRecord = (wire, sums) => `wire starts ${wire.script} sha256 ${sums.join(" ")}`;
+const validStartRun = (run) => /^sealed-v1-[0-9a-f-]{36}$/.test(run);
+const sealedStartRecord = (run, w, sums) => `starts ${run} ${sha256(JSON.stringify(answerProof(w)))} sha256 ${sums.join(" ")}`;
+
+function getStarts(mask, captures, status) {
+  const bad = problems(mask);
+  if (bad.length) refuse(`the plan's mask is not usable: ${bad.join("; ")}`);
+  const [x, y] = captures.map(([file, sum]) => {
+    const bytes = regularBytes(file);
+    if (sha256(bytes) !== sum) refuse(`${file} is not the headers its start recorded`);
+    if (status !== undefined && finalLine(bytes).code !== String(status)) refuse(`${file} does not have the planned status ${status}`);
+    return bytes.toString("latin1");
+  });
+  const why = starts(mask, x, y);
+  if (why.length) refuse(why.join("; "));
+}
 
 // Re-read the original slot captures in order. The hash given by start-wire binds the
 // manifest, and the manifest must still be exactly what the retained slot files give.
@@ -212,21 +233,23 @@ function wireStarts(w, wire, captures) {
   }
 }
 
-/** Recheck the declarative mask from both original captures, as named after both stops. */
-export function replayWireStarts(dir, w, wire) {
+/** Recheck both stopped starts. Only historical declarative evidence lacks a run binding. */
+export function replayStarts(dir, w, wire, run) {
   const at = join(dir, "verify");
   const [line, record, tail, ...rest] = regularBytes(join(at, "starts.txt")).toString("utf8").split("\n");
-  const sums = /^wire starts [a-f0-9]{64} sha256 ([a-f0-9]{64}) ([a-f0-9]{64})$/.exec(record ?? "")?.slice(1);
-  if (!sums || line !== startLine(w.mask) || record !== startRecord(wire, sums) || tail !== "" || rest.length)
-    refuse("starts.txt is not the ordered mask proof for the declared wire request");
-  const logged = regularBytes(join(dir, "verify.log")).toString("utf8").split("\n").filter((l) => l.startsWith("wire starts "));
+  const sums = / sha256 ([a-f0-9]{64}) ([a-f0-9]{64})$/.exec(record ?? "")?.slice(1);
+  if (!sums || line !== startLine(w.mask) || record !== (run ? sealedStartRecord(run, w, sums) : startRecord(wire, sums)) || tail !== "" || rest.length)
+    refuse("starts.txt is not the ordered mask proof for this request");
+  const logged = regularBytes(join(dir, "verify.log")).toString("utf8").split("\n").filter((l) => l.startsWith(run ? "starts " : "wire starts "));
   if (logged.length !== 1 || logged[0] !== record) refuse("verify.log does not confirm the saved two-start mask proof");
-  wireStarts(w, wire, sums.map((sum, i) => [join(at, `start-${i + 1}`), sum]));
+  const captures = sums.map((sum, i) => [join(at, `start-${i + 1}${wire ? "" : ".raw-headers"}`), sum]);
+  if (wire) wireStarts(w, wire, captures);
+  else getStarts(w.mask, captures, w.status);
 }
 
 /**
  * An answer's header lines as compared, from the bytes curl wrote: each line's own CR before its
- * LF taken off, every Date line left out, each line of a header the plan masks in the final
+ * LF taken off, every Date line left out, each well-formed line of a header the plan masks in the final
  * response's block (mask.mjs, finalBlock) "<name>: <masked>", and every other byte as it is (no
  * whitespace folded, every line kept, however many). An interim 1xx response's block is part of
  * them, and so are any chunked trailers curl wrote after the final block, with no header masked
@@ -243,9 +266,9 @@ export function masked(raw, mask) {
     let line = raw.subarray(at, stop);
     if (nl >= 0 && line.at(-1) === 0x0d) line = line.subarray(0, -1);
     // A header's name is ASCII: latin1 reads each byte as itself.
-    const name = /^([^:]*):/.exec(line.toString("latin1"))?.[1].toLowerCase();
-    const hidden = name !== undefined && names.has(name) && final !== null && i > final.at && i < final.end;
-    if (name !== "date") out.push(hidden ? Buffer.from(`${name}: <masked>`) : line, nl < 0 ? Buffer.alloc(0) : Buffer.from("\n"));
+    const field = headerField(line.toString("latin1"));
+    const hidden = field && field.value !== null && names.has(field.name) && final !== null && i > final.at && i < final.end;
+    if (field?.name !== "date") out.push(hidden ? Buffer.from(`${field.name}: <masked>`) : line, nl < 0 ? Buffer.alloc(0) : Buffer.from("\n"));
     at = stop + 1;
   }
   return Buffer.concat(out);
@@ -279,9 +302,8 @@ async function difference(a, b, x, y, seconds) {
 export const VERDICT = { same: "answers: same", expected: "answers: differ only as the plan's expected difference says" };
 
 /** The one form of a handoff: these keys in this order, as JSON.stringify writes them, and a newline. */
-const sealOf = ({ outcome, diff, bodies, wire, headers304 }) => Buffer.from(`${JSON.stringify({
-  outcome, diff, bodies, ...(wire === undefined ? {} : { wire }), ...(headers304 === undefined ? {} : { headers304 }),
-})}\n`);
+const sealOf = ({ outcome, diff, bodies, wire, headers304, verification, placement }) => Buffer.from(`${JSON.stringify({ outcome, diff, bodies, wire, headers304, verification, placement })}\n`);
+const validVerification = (v) => typeof v === "string" && /^sealed-v1-[0-9a-f-]{36} [0-9a-f]{64} (?:base|head)-p\d+ [0-9a-f]{64}$/.test(v);
 const captureNames = ["A", "A-again", "B"];
 
 /**
@@ -291,7 +313,7 @@ const captureNames = ["A", "A-again", "B"];
  * say: where it writes a difference that is not expected, and how one differs from the expected
  * one (stderr). diffSeconds: diff's own bound.
  */
-export async function compare({ dir, ports: [aport, bport], path, lines, request = null, status, mask, expect = null, expected = null, say = (t) => process.stderr.write(t), diffSeconds = 10 }) {
+export async function compare({ dir, ports: [aport, bport], path, lines, request = null, status, mask, expect = null, expected = null, verification, placement, proof = request ? wireProof(request) : undefined, say = (t) => process.stderr.write(t), diffSeconds = 10 }) {
   const why = problems(mask);
   if (why.length) refuse(`the plan's mask is not usable: ${why.join("; ")}`);
   const answers = {}, open = [], headers304 = request && status === 304 ? [] : undefined;
@@ -306,7 +328,7 @@ export async function compare({ dir, ports: [aport, bport], path, lines, request
         const slot = many ? ` reply ${i + 1}` : "";
         if (got !== String(status)) refuse(`${line} from ${name === "B" ? "B" : "A"}${slot} on ${port} (${at}${many ? `.${i + 1}` : ""}.raw-headers), not status ${status}`);
         const out = stated(mask, raw.toString("latin1"));
-        if (out.length) refuse(`a masked header is not within the range the plan states: ${name}${slot}: ${out.join("; ")}`);
+        if (out.length) refuse(`an answer fails the plan's header mask: ${name}${slot}: ${out.join("; ")}`);
         // Explicit boundaries keep a later reply or a different body split from comparing equal.
         if (many) {
           heads.push(Buffer.from(`reply ${i + 1}:\n`));
@@ -347,7 +369,7 @@ export async function compare({ dir, ports: [aport, bport], path, lines, request
       outcome = "expected";
     } else outcome = text.length === 0 ? "same" : "differ";
     if (outcome === "differ") say(text);
-    const seal = sealOf({ outcome, diff: sha256(text), bodies: sha256(bodies), wire: request ? wireProof(request) : undefined, headers304 });
+    const seal = sealOf({ outcome, diff: sha256(text), bodies: sha256(bodies), wire: proof, headers304, verification, placement });
     create(join(dir, "handoff.json"), seal);
     return { outcome, seal: sha256(seal) };
   } finally { for (const fd of open) closeSync(fd); }
@@ -364,15 +386,20 @@ const BODIES = /^body (\d+) bytes as received, sha256 ([0-9a-f]{16}) A and ([0-9
  * { outcome, diff, bodies: { line, bytes, a, b } }, diff diff.txt's bytes, or why not as a
  * string. Throws for a file that is not a regular file (code ENOTREG) or not there (lstat's error).
  */
-export function handoff(dir, log, say, allowed, wire = null, status) {
+export function handoff(dir, log, say, allowed, wire = null, { seal: placementSeal = null, placement = null, verification = null, status } = {}) {
   const said = log.split("\n").filter((l) => l.startsWith(`${say}: handoff `));
   if (said.length !== 1 || !/^[0-9a-f]{64}$/.test(said[0].slice(-64)) || said[0] !== `${say}: handoff sha256 ${said[0].slice(-64)}`) return `turns.sh did not say once, after its stop, which handoff its comparison sealed (${said.length} such lines)`;
+  if (placementSeal !== null && placementSeal !== said[0].slice(-64)) return "the confirmed handoff is not the placement's recorded answer seal";
   const seal = regularBytes(join(dir, "handoff.json"));
   if (sha256(seal) !== said[0].slice(-64)) return `${join(dir, "handoff.json")} is not the handoff turns.sh said it sealed`;
   let h = null;
   try { h = JSON.parse(seal.toString("utf8")); } catch { /* not one */ }
   if (h === null || typeof h !== "object" || Array.isArray(h) || ![h.outcome, h.diff, h.bodies].every((v) => typeof v === "string") || !seal.equals(sealOf(h)) || ![h.diff, h.bodies].every((d) => /^[0-9a-f]{64}$/.test(d))) return `${join(dir, "handoff.json")} is not a handoff the kit writes`;
-  if (h.wire !== undefined ? !wire || JSON.stringify(h.wire) !== JSON.stringify(wire) : wire !== null) return "the comparison did not seal the declared wire request and reply count";
+  if ((h.verification === undefined ? null : h.verification) !== verification || (h.verification !== undefined && !validVerification(h.verification))) return "the handoff does not name this run's verification binary pair";
+  if ((h.placement === undefined ? null : h.placement) !== placement || (h.placement !== undefined && !/^[0-9a-f]{64}$/.test(h.placement))) return "the handoff does not name this run's placement";
+  if (h.wire !== undefined ? !wire || JSON.stringify(h.wire) !== JSON.stringify(wire) : wire !== null)
+    return wire?.get ? "the comparison did not seal the plan's GET inputs" :
+      wire?.settings ? "the comparison did not seal the declared wire inputs, status and mask" : "the comparison did not seal the declared wire request and reply count";
   if (!allowed.includes(h.outcome)) return `the comparison sealed the outcome ${JSON.stringify(h.outcome)}, not ${allowed.join(" or ")}`;
   const diff = regularBytes(join(dir, "diff.txt")), bodies = regularBytes(join(dir, "bodies.txt"));
   if (sha256(diff) !== h.diff) return `${join(dir, "diff.txt")} is not the difference the comparison sealed`;
@@ -395,10 +422,18 @@ export function handoff(dir, log, say, allowed, wire = null, status) {
 }
 
 /** A saved comparison must have the same verdict as its post-stop handoff. */
-export function checkedVerdict(dir, log, say, allowed, wire, status) {
-  const h = handoff(dir, log, say, allowed, wire, status);
+export function checkedVerdict(dir, log, say, allowed, wire, binding) {
+  const h = handoff(dir, log, say, allowed, wire, binding);
   if (typeof h === "string") refuse(h);
   if (!regularBytes(join(dir, "verdict.txt")).equals(Buffer.from(`${VERDICT[h.outcome]}\n`))) refuse(`${join(dir, "verdict.txt")} is not the verdict of the outcome turns.sh sealed, ${h.outcome}`);
+  return h;
+}
+
+/** Read a completed placement's verdict and bodies against the plan's exact expected difference. */
+export function checkedPlacement(dir, workload, wire, expected, identity, status) {
+  const h = checkedVerdict(dir, regularBytes(join(dir, "confirmed.txt")).toString("utf8"),
+    `turns: ${workload}`, [expected ? "expected" : "same"], wire, { ...identity, status });
+  if (expected && !expected.equals(h.diff)) refuse("its sealed difference is not the plan's expected difference");
   return h;
 }
 
@@ -434,7 +469,7 @@ export function turn(perf, wrk, events, at) {
 }
 
 async function main([mode, say, ...a]) {
-  const usage = () => { console.error("usage: node answers.mjs compare|start|starts|verified|turn|put <say> ... (its header says each)"); process.exit(2); };
+  const usage = () => { console.error("usage: node answers.mjs <mode> <say> ... (see the file header for the modes)"); process.exit(2); };
   // The plan's files, read only as regular files of their own, so none can hold this process.
   const json = (f) => { try { return JSON.parse(regularBytes(f).toString("utf8")); } catch (e) { return refuse(`${f} cannot be read: ${e.message}`); } };
   const lines = (f) => { let t; try { t = new TextDecoder("utf-8", { fatal: true }).decode(regularBytes(f)); } catch (e) { refuse(`${f} cannot be read as UTF-8 header lines: ${e.message}`); } return headerLines(t); };
@@ -447,30 +482,58 @@ async function main([mode, say, ...a]) {
     if (bad) refuse(bad);
     try { return { w, wire: checkScript(w.request, regularBytes(script)) }; } catch (e) { refuse(e.message); }
   };
+  const plannedGet = (w, st, path, headers, mask) => {
+    try { checkGetInputs(w, path, status(st), headers, regularBytes(mask)); } catch (e) { refuse(e.message); }
+  };
   const expected = (f) => {
     if (f) try { return regularBytes(f); } catch (e) { refuse(`the plan's expected difference, ${f}, cannot be read: ${e.message}`); }
     return null;
   };
   if (!say) usage();
   try {
-    if (mode === "wire" && a.length === 4) {
-      const [file, name, script, effective] = a, { w, wire } = planned(file, name, script);
+    let verification, placement;
+    if (["compare", "compare-wire", "compare-get", "verified"].includes(mode) && a.at(-2) === "--verification") {
+      verification = a.splice(-2)[1];
+      if (!validVerification(verification)) refuse("invalid verification binary pair");
+    } else if (["compare", "compare-wire", "compare-get"].includes(mode) && a.at(-2) === "--placement") {
+      placement = a.splice(-2)[1];
+      if (!/^[0-9a-f]{64}$/.test(placement)) refuse("invalid placement identity digest");
+    }
+    if (mode === "wire" && a.length === 7) {
+      const [file, name, script, st, path, headers, mask] = a, { w, wire } = planned(file, name, script);
       const bad = wireStatusProblem(w.request, w.status, true);
       if (bad) refuse(bad);
-      if (w.request.countStatus !== undefined && status(effective) !== w.status) refuse("effective status differs from the counted status");
-      if (wire) process.stdout.write("yes\n");
+      if (wire) {
+        if (w.request.countStatus !== undefined && status(st) !== w.status) refuse("effective status differs from the counted status");
+        process.stdout.write("yes\n");
+      } else {
+        plannedGet(w, st, path, regularBytes(headers), mask);
+        process.stdout.write(headerBytes(w.request));
+      }
+    } else if (mode === "compare-get" && a.length === 11) {
+      const [dir, ap, bp, file, name, script, st, path, headersSha, mask, expect] = a, { w, wire } = planned(file, name, script);
+      if (wire) refuse("compare-get needs an ordinary GET");
+      const headers = headerBytes(w.request);
+      if (sha256(headers) !== headersSha) refuse("effective GET headers differ from the plan");
+      plannedGet(w, st, path, headers, mask);
+      const r = await compare({ dir, ports: [port(ap), port(bp)], path: w.request.path, lines: w.request.headers, status: w.status, mask: w.mask, expect: expected(expect), expected: expect || null, verification, placement, proof: answerProof(w) });
+      process.stdout.write(`${r.outcome} ${r.seal}\n`);
     } else if (mode === "compare-wire" && a.length === 7) {
       const [dir, ap, bp, file, name, script, expect] = a, { w, wire } = planned(file, name, script);
       if (!wire) refuse("compare-wire needs a declarative request");
-      const r = await compare({ dir, ports: [port(ap), port(bp)], request: w.request, status: w.status, mask: w.mask, expect: expected(expect), expected: expect || null });
+      const r = await compare({ dir, ports: [port(ap), port(bp)], request: w.request, status: w.status, mask: w.mask, expect: expected(expect), expected: expect || null, verification, placement, proof: answerProof(w) });
       process.stdout.write(`${r.outcome} ${r.seal}\n`);
     } else if (mode === "compare" && (a.length === 7 || a.length === 8)) {
       const [dir, ap, bp, path, headers, st, mask, expect = ""] = a;
-      const r = await compare({ dir, ports: [port(ap), port(bp)], path, lines: lines(headers), status: status(st), mask: json(mask), expect: expected(expect), expected: expect || null });
+      const r = await compare({ dir, ports: [port(ap), port(bp)], path, lines: lines(headers), status: status(st), mask: json(mask), expect: expected(expect), expected: expect || null, verification, placement });
       process.stdout.write(`${r.outcome} ${r.seal}\n`);
-    } else if (mode === "start" && a.length === 5) {
-      const [p, path, headers, st, prefix] = a, wanted = status(st), r = await capture(port(p), path, lines(headers), prefix);
-      if (r.status !== String(wanted)) refuse(`${r.line} on ${p} (${prefix}.raw-headers), not status ${st}: an answer of another status is no evidence for the plan's mask`);
+    } else if (["start", "start-get"].includes(mode) && a.length === 5) {
+      const [p, path, headers, st, prefix] = a;
+      const get = mode === "start-get" ? planned(path, headers, st) : null;
+      if (get?.wire) refuse("start-get needs an ordinary GET");
+      const wanted = get ? get.w.status : status(st);
+      const r = await capture(port(p), get ? get.w.request.path : path, get ? get.w.request.headers : lines(headers), prefix);
+      if (r.status !== String(wanted)) refuse(`${r.line} on ${p} (${prefix}.raw-headers), not status ${wanted}: an answer of another status is no evidence for the plan's mask`);
       process.stdout.write(`${sha256(r.raw)}\n`);
     } else if (mode === "start-wire" && a.length === 5) {
       const [p, file, name, script, prefix] = a, { w, wire } = planned(file, name, script);
@@ -481,21 +544,24 @@ async function main([mode, say, ...a]) {
       const heads = startHeads(replies.map((r) => r.raw));
       create(`${prefix}.headers.json`, heads);
       process.stdout.write(`${sha256(heads)}\n`);
-    } else if (mode === "starts-wire" && a.length === 7) {
-      const [file, name, script, one, s1, two, s2] = a, { w, wire } = planned(file, name, script);
+    } else if (mode === "starts-wire" && (a.length === 7 || a.length === 8)) {
+      const [file, name, script, one, s1, two, s2, run] = a, { w, wire } = planned(file, name, script);
       if (!wire) refuse("starts-wire needs a declarative request");
+      if (run !== undefined && !validStartRun(run)) refuse("invalid two-start run ID");
       wireStarts(w, wire, [[one, s1], [two, s2]]);
-      process.stdout.write(`${startLine(w.mask)}\n${startRecord(wire, [s1, s2])}\n`);
-    } else if (mode === "starts" && a.length === 5) {
-      const [file, one, s1, two, s2] = a, mask = json(file), bad = problems(mask);
-      if (bad.length) refuse(`the plan's mask is not usable: ${bad.join("; ")}`);
-      const [x, y] = [[one, s1], [two, s2]].map(([f, s]) => { const b = regularBytes(f); if (sha256(b) !== s) refuse(`${f} is not the headers its start recorded`); return b.toString("latin1"); });
-      const why = starts(mask, x, y);
-      if (why.length) refuse(why.join("; "));
-      process.stdout.write(`${startLine(mask)}\n`);
+      process.stdout.write(`${startLine(w.mask)}\n${run ? sealedStartRecord(run, w, [s1, s2]) : startRecord(wire, [s1, s2])}\n`);
+    } else if ((mode === "starts" && a.length === 5) || (mode === "starts-get" && (a.length === 7 || a.length === 8))) {
+      const [one, s1, two, s2, run] = a.slice(mode === "starts" ? 1 : 3);
+      const get = mode === "starts-get" ? planned(...a.slice(0, 3)) : null;
+      if (get?.wire) refuse("starts-get needs an ordinary GET");
+      if (run !== undefined && !validStartRun(run)) refuse("invalid two-start run ID");
+      const mask = get ? get.w.mask : json(a[0]);
+      getStarts(mask, [[one, s1], [two, s2]], get?.w.status);
+      process.stdout.write(`${startLine(mask)}\n${run ? sealedStartRecord(run, get.w, [s1, s2]) + "\n" : ""}`);
     } else if (mode === "verified" && (a.length === 3 || a.length === 6)) {
-      const [dir, log, turns, ...plan] = a, checked = plan.length ? planned(...plan) : null;
-      const h = checkedVerdict(dir, regularBytes(log).toString("utf8"), turns, ["same", "expected"], checked?.wire ?? null, checked?.w.status);
+      const [dir, log, turns, ...plan] = a, workload = plan.length ? planned(...plan).w : null;
+      const h = checkedVerdict(dir, regularBytes(log).toString("utf8"), turns, ["same", "expected"],
+        workload ? answerProof(workload) : null, { verification: verification ?? null, status: workload?.status });
       process.stdout.write(`${VERDICT[h.outcome]}; ${h.bodies.line}\n`);
     } else if (mode === "turn" && a.length === 7) {
       const [perfFile, wrkFile, events, pair, version, raw, csv] = a, perf = regularBytes(perfFile), wrk = regularBytes(wrkFile);

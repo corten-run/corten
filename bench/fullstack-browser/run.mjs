@@ -7,22 +7,22 @@ import { createRequire } from "node:module";
 import { hostname, platform, release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { browserContainers, browserCpus, candidates, emptyCells, parseOptions, publishPort, retainedFamilies, settings, sha256, validateTargets } from "./contract.mjs";
+import { browserContainers, browserCpus, candidates, emptyCells, evidenceEpochMs, parseOptions, publishPort, retainedFamilies, settings, sha256, validateTargets } from "./contract.mjs";
 import { records as fixtureRecords, writeFixture } from "../marketplace/fixtures.mjs";
 import { createBrowserPlan } from "../workloads/browser.mjs";
 import { runJourney } from "./journey.mjs";
 import { nativeBuildArgs } from "./build.mjs";
 import { exportBrowserCaptures } from "./capture.mjs";
 import { cleanupObserved } from "./document-navigation.mjs";
-import { recordSchema, retainCell, saveSummary } from "./cell-records.mjs";
+import { recordSchema, retainCell, saveSummary, stageSummary } from "./cell-records.mjs";
 import { bindingArtifactFromImage } from "./binding-image.mjs";
 import { EvidenceStore } from "./native-evidence.mjs";
 import { captureSource, captureBuildContext, captureTools } from "./native-source.mjs";
 import { ExecutionLedger, participantSnapshot, participantLimitsMatch, collectDockerInventory } from "./native-execution.mjs";
 import { readRegular } from "../workloads/isolated/evidence.mjs";
-import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, lockBrowserDocker,
+import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, browserRemovalStopped, containerState, lockBrowserDocker,
   requireBrowserCommandCpuSet, requireBrowserContainerCpuSet } from "../workloads/isolated/host-lifetime.mjs";
-import { browserMonotonicMs, browserSealRefusal, browserTeardownRefusal, requestBrowserExecutableSeal,
+import { browserMonotonicMs, browserSealRefusal, requestBrowserExecutableSeal,
   requestBrowserTeardownSlot } from "../workloads/isolated/process.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -53,7 +53,7 @@ const docker = (args) => command("docker", args);
 const inspect = async (id) => JSON.parse(await docker(["inspect", id]))[0];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 class BrowserIsolationError extends Error {}
-const browserTeardownUnsettled = "Browser Docker teardown CLI unsettled at cutoff";
+const browserTeardownUnsettled = "Browser Docker teardown not acknowledged";
 export function captureLiveInputs(store, source) {
   return source.files.map((file) => {
     const body = readRegular(join(repo, file.path)), text = body.toString("utf8");
@@ -70,14 +70,18 @@ export function imageEvidence(info, commit) {
     builtCommit, builtDirty, imageSourceVerified: builtCommit === commit && builtDirty === "false",
     buildContextSha256: labels["run.corten.browser.context-sha256"] ?? null };
 }
+// The isolated host sampler and Docker timestamps both use host wall time.
+const executionTime = (isolated) => isolated ? Date.now() : evidenceEpochMs();
+
 export class OwnedDocker {
   #retainedTeardownId;
+  #terminalRecorded = new Set();
   constructor(task, ledger = null, isolated = false, browserDockerGate) {
     this.task = task; this.ledger = ledger; this.isolated = isolated; this.containers = new Set(); this.images = new Set(); this.network = null;
     this.browserDockerGate = browserDockerGate;
     this.participants = new Map(); this.volumes = new Map(); this.imageIds = new Map();
   }
-  record(event) { return this.ledger?.append({ ...event, at: Date.now() }); }
+  record(event) { return this.ledger?.append({ ...event, at: executionTime(this.isolated) }); }
   async acknowledged(operation, meta, args) {
     const retainCreateId = (stdout) => {
       if (operation !== "create" || !/^[a-f0-9]{64}$/.test(stdout ?? "")) return null;
@@ -102,11 +106,11 @@ export class OwnedDocker {
       throw error;
     }
   }
-  async participant(id, phase, budget = () => 30000) {
-    const meta = this.participants.get(id), info = JSON.parse(await command("docker", ["inspect", id], budget()))[0];
-    const image = JSON.parse(await command("docker", ["image", "inspect", info.Image], budget()))[0];
+  async participant(id, phase, verify, read = docker) {
+    const meta = this.participants.get(id), info = JSON.parse(await read(["inspect", id]))[0];
+    verify?.(info);
+    const image = JSON.parse(await read(["image", "inspect", info.Image]))[0];
     const snapshot = participantSnapshot(info, image);
-    if (phase === "terminal") budget();
     this.record({ event: "participant", phase, ...meta, snapshot });
     this.volumes.set(id, snapshot.mounts.filter((m) => m.type === "volume").map((m) => m.volume));
     if (this.isolated && meta.role !== "artifact" && phase !== "terminal") {
@@ -125,6 +129,7 @@ export class OwnedDocker {
     return name;
   }
   async create(name, args, image, commandArgs = [], meta = { role: "upstream", app: null, case: null }) {
+    if (this.#retainedTeardownId) throw new BrowserIsolationError(browserTeardownUnsettled);
     // Register the ID before start. A failed start is still cleaned up; a name
     // collision never registers someone else's container for removal.
     const id = await this.acknowledged("create", { ...meta, id: null }, ["create", "--pull=never", "--name", name, ...this.labels, ...args, image, ...commandArgs]);
@@ -148,52 +153,134 @@ export class OwnedDocker {
   async remove(id, unpaced = false) {
     assert.ok(this.containers.has(id), "refusing cleanup of an unowned container");
     if (this.#retainedTeardownId) throw new BrowserIsolationError(browserTeardownUnsettled);
-    let info, observationError;
-    try { info = await inspect(id); } catch (error) { observationError = error; }
-    if (info) {
+    const stoppedRemoval = this.browserDockerGate && !unpaced;
+    const ordinaryDeadline = stoppedRemoval ? browserMonotonicMs() + 30000 : undefined;
+    const unsettled = () => new BrowserIsolationError(browserTeardownUnsettled);
+    const acknowledgedTeardown = async (args, { deadline = browserMonotonicMs() + 30000, takeLock, allowFailure = false } = {}) => {
+      let timer, closed = true, release;
+      try {
+        const timeout = deadline - browserMonotonicMs();
+        if (timeout < 1) throw unsettled();
+        const closing = commandResult("docker", args, { timeout }).finally(() => {
+          closed = true;
+          release?.();
+        });
+        closed = false;
+        const ack = await Promise.race([closing,
+          new Promise((_, reject) => { timer = setTimeout(() => reject(unsettled()), timeout); })]);
+        if (browserMonotonicMs() >= deadline || ack.timedOut || ack.spawnError || ack.signal || (!allowFailure && ack.code !== 0))
+          throw unsettled();
+        return ack;
+      } finally {
+        clearTimeout(timer);
+        // The caller still owns the slot after a clean inspect, but a refusal
+        // must not release it while that same CLI is still open.
+        if (!closed) release = takeLock?.();
+      }
+    };
+    const teardownInspect = async (options) => JSON.parse((await acknowledgedTeardown(["inspect", id], options)).stdout)[0];
+    let info, observationError, removed;
+    try { info = await (this.browserDockerGate ? teardownInspect({ deadline: ordinaryDeadline }) : inspect(id)); } catch (error) { observationError = error; }
+    if (this.browserDockerGate && !info)
+      throw new BrowserIsolationError("Browser Docker container unavailable before stop", { cause: observationError });
+    const checkOwner = (info) => {
+      assert.equal(info.Id, id);
       assert.equal(info.Config.Labels["agent.task"], this.task); assert.equal(info.Config.Labels["agent.owner"], "codex");
-    }
-    // An own create registered any returned original full ID before inspect.
-    // Lost terminal evidence blocks replay, but must not strand that resource.
-    let deadline, unlock;
-    try {
-      if (this.browserDockerGate && !unpaced) deadline = await requestBrowserTeardownSlot();
-      if (this.browserDockerGate) unlock = lockBrowserDocker(this.browserDockerGate, true,
-        deadline === undefined ? undefined : performance.now() + deadline - browserMonotonicMs());
-    } catch (error) {
-      if (!unpaced) throw new BrowserIsolationError(error.message, { cause: error });
-      throw error;
-    }
-    const budget = () => {
-      if (this.#retainedTeardownId) throw new BrowserIsolationError(browserTeardownUnsettled);
-      const remaining = deadline === undefined ? 30000 : deadline - browserMonotonicMs();
-      if (remaining < 1) throw new BrowserIsolationError(browserTeardownRefusal);
-      return remaining;
     };
-    const unsettled = () => {
+    const recordTerminal = async (verify, read) => {
+      if (!this.ledger || this.#terminalRecorded.has(id)) return;
+      await this.participant(id, "terminal", verify, read);
+      this.#terminalRecorded.add(id);
+    };
+    if (stoppedRemoval) {
+      // Until this removal is acknowledged, failure must not fall back to
+      // force-removing an instance that the observer did not authorize.
       this.#retainedTeardownId = id;
-      return new BrowserIsolationError(browserTeardownUnsettled);
-    };
-    const closing = (async () => {
-      // A refused gate must not publish a terminal transition that a cleanup retry repeats.
-      try { if (info && this.ledger) await this.participant(id, "terminal", budget); } catch (error) { observationError = error; }
-      const result = await commandResult("docker", ["rm", "-f", "-v", id], { timeout: budget() });
-      if (deadline !== undefined && (result.timedOut || browserMonotonicMs() >= deadline)) throw unsettled();
-      return result;
-    })().finally(() => unlock?.());
-    let timer, removed;
-    try {
-      if (deadline === undefined) removed = await closing;
-      else removed = await Promise.race([closing, new Promise((_, reject) => {
-        // Report the cutoff independently of close. Only closing owns the lock.
-        timer = setTimeout(() => reject(unsettled()), Math.max(0, deadline - browserMonotonicMs()));
-      })]);
-    } finally {
-      clearTimeout(timer);
+      const unconfirmed = (cause) => new BrowserIsolationError("Browser Docker stopped-container identity unconfirmed", { cause });
+      const prove = async (check) => {
+        try { return await check(); }
+        catch (cause) { throw unconfirmed(cause); }
+      };
+      const before = await prove(() => {
+        checkOwner(info);
+        return containerState(info);
+      });
+      const sameInstance = (next) => {
+        checkOwner(next);
+        const saved = containerState(next);
+        assert.deepEqual([saved.imageId, saved.restartCount, saved.state.StartedAt],
+          [before.imageId, before.restartCount, before.state.StartedAt]);
+        return saved;
+      };
+      const owned = (next) => {
+        const saved = sameInstance(next);
+        assert.ok(browserRemovalStopped(saved), "Browser Docker container not stopped");
+        return saved;
+      };
+      const slot = async (options) => {
+        try { return await requestBrowserTeardownSlot(this.task, id, { ...options, deadline: ordinaryDeadline }); }
+        catch (error) { throw new BrowserIsolationError(error.message, { cause: error }); }
+      };
+      // Keep the terminal receipt at the end of the observed live work, as
+      // with forced removal. Image receipt I/O must not extend live coverage
+      // past the stop that the observer independently witnesses.
+      let terminal = before;
+      try {
+        await recordTerminal((next) => {
+          try {
+            terminal = sameInstance(next);
+            if (terminal.state.Running) assert.equal(terminal.state.Pid, before.state.Pid);
+            else assert.ok(browserRemovalStopped(terminal));
+          } catch (cause) { throw unconfirmed(cause); }
+        }, async (args) => (await acknowledgedTeardown(args, { deadline: ordinaryDeadline })).stdout);
+      } catch (cause) {
+        if (cause instanceof BrowserIsolationError) throw cause;
+        throw new BrowserIsolationError("Browser Docker terminal receipt unavailable", { cause });
+      }
+      if (terminal.state.Running) {
+        const deadline = Math.min(await slot({ stop: true }), ordinaryDeadline);
+        let unlock;
+        try { unlock = lockBrowserDocker(this.browserDockerGate, true, performance.now() + (deadline - browserMonotonicMs())); }
+        catch (error) { throw new BrowserIsolationError(error.message, { cause: error }); }
+        const takeLock = () => { const release = unlock; unlock = undefined; return release; };
+        try {
+          // Bind the slot to the very same instance immediately before
+          // dispatch. A fresh startup in the same Docker ID is not this case.
+          const latest = await teardownInspect({ deadline, takeLock });
+          const live = await prove(() => sameInstance(latest));
+          if (live.state.Running) {
+            await prove(() => assert.deepEqual(live, terminal));
+            await acknowledgedTeardown(["stop", "--time", "0", id], { deadline, takeLock });
+          }
+        } finally { unlock?.(); }
+      }
+      const stopped = await prove(async () => owned(await teardownInspect({ deadline: ordinaryDeadline })));
+      await slot();
+      await prove(async () => assert.deepEqual(owned(await teardownInspect({ deadline: ordinaryDeadline })), stopped));
+      // No force and no sampler lock: Docker itself must refuse a live target.
+      removed = await acknowledgedTeardown(["rm", "-v", id], { deadline: ordinaryDeadline });
+    } else {
+      if (info) checkOwner(info);
+      // Already-failed invocation or standalone cleanup. The live observer
+      // still fences forced removal, and a missing terminal receipt fails replay.
+      let unlock = this.browserDockerGate && lockBrowserDocker(this.browserDockerGate, true);
+      const takeLock = () => { const release = unlock; unlock = undefined; return release; };
+      try {
+        try { if (info) await recordTerminal(); } catch (error) { observationError = error; }
+        const args = ["rm", "-f", "-v", id];
+        if (this.browserDockerGate) {
+          this.#retainedTeardownId = id;
+          removed = await acknowledgedTeardown(args, { takeLock, allowFailure: true });
+        } else removed = await commandResult("docker", args);
+      } finally { unlock?.(); }
     }
-    if (!removed.timedOut && !removed.spawnError && !removed.signal && Number.isInteger(removed.code)) this.record({ event: "remove", kind: "container", id, code: removed.code });
+    if (!removed.timedOut && !removed.spawnError && !removed.signal && Number.isInteger(removed.code))
+      this.record({ event: "remove", kind: "container", id, code: removed.code,
+        ...(this.isolated && { mode: stoppedRemoval ? "stopped" : "forced" }) });
     assert.ok(!removed.timedOut && !removed.spawnError && !removed.signal && removed.code === 0, "Owned Docker removal not acknowledged");
-    this.containers.delete(id); await this.inventories("all");
+    this.containers.delete(id); this.#terminalRecorded.delete(id);
+    if (this.#retainedTeardownId === id) this.#retainedTeardownId = undefined;
+    await this.inventories("all");
     if (observationError) throw observationError;
   }
   async cleanup(seal, unpaced = false) {
@@ -264,9 +351,9 @@ async function address(id) {
   assert.ok(port, "container's private host port missing"); return `http://127.0.0.1:${port}`;
 }
 async function ready(base, path, interrupted) {
-  const end = Date.now() + settings.startupTimeoutMs;
+  const end = evidenceEpochMs() + settings.startupTimeoutMs;
   let reason = "no response";
-  while (Date.now() < end) {
+  while (evidenceEpochMs() < end) {
     if (interrupted()) throw new Error("interrupted");
     try {
       const r = await fetch(base + path, { signal: AbortSignal.timeout(1000), redirect: "manual" }); await r.arrayBuffer();
@@ -280,7 +367,9 @@ async function ready(base, path, interrupted) {
 
 // Aggregate only after native/harness cleanup and unchanged-oracle export. A
 // selected subset completing is not a complete-group qualification.
-export function groupQualificationPassed(summary, reports, readCell = (cell) => cell) {
+export function groupQualificationPassed(summary, reports, readCell = (cell) => cell, { interrupted = false, events = [] } = {}) {
+  if (interrupted || summary.options?.isolated === true
+    && events.some((e) => e.event === "remove" && e.kind === "container" && e.mode !== "stopped")) return false;
   const empty = (value) => Array.isArray(value) && value.length === 0;
   const fullRegistry = (value) => value && Object.keys(value).length === candidates.length && candidates.every((app) => Object.hasOwn(value, app));
   const profiles = summary.effectivePlan?.cases;
@@ -310,7 +399,8 @@ export function groupQualificationPassed(summary, reports, readCell = (cell) => 
 export async function launchNativeChromium(chromium) {
   const executable = chromium.executablePath();
   // Playwright otherwise launches Headless Shell, not the executable we record.
-  const browser = await chromium.launch({ headless: true, executablePath: executable });
+  const browser = await chromium.launch({ headless: true, executablePath: executable,
+    args: ["--enable-automation", "--disable-back-forward-cache"] });
   return { browser, executable };
 }
 
@@ -334,7 +424,7 @@ export async function run(args) {
   const task = `browser-${randomUUID().slice(0, 12)}`;
   const commit = await command("git", ["rev-parse", "HEAD"]);
   const dirty = await command("git", ["status", "--porcelain", "--untracked-files=normal"]);
-  const summary = { schema: recordSchema, group: "fullstack-browser", startedAt: new Date().toISOString(), task, effectivePlan: plan, settings,
+  const summary = { schema: recordSchema, group: "fullstack-browser", startedAt: new Date(executionTime(options.isolated)).toISOString(), task, effectivePlan: plan, settings,
     code: { commit, dirty: Boolean(dirty), status: dirty,
       runnerFiles: Object.fromEntries(readdirSync(here).filter((p) => p.endsWith(".mjs")).sort().map((p) => [p, sha256(readFileSync(join(here, p)))])),
       runnerDiffSha256: sha256(await command("git", ["diff", "HEAD", "--", "bench/fullstack-browser"])) },
@@ -347,7 +437,8 @@ export async function run(args) {
       "No load, production HTTP, repeated timing, build, CPU, memory or instruction qualification"], cleanupFailures: [], failures: [] };
   const save = () => saveSummary(folder, summary);
   save();
-  const store = new EvidenceStore(folder), ledger = new ExecutionLedger(store, { task, commit, startedAt: Date.now() });
+  const store = new EvidenceStore(folder), ledger = new ExecutionLedger(store, { task, commit, startedAt: executionTime(options.isolated),
+    monotonicStartedAt: options.isolated ? evidenceEpochMs() : undefined, removalModes: options.isolated === true });
   const readCell = (cell) => cell.evidence === null ? cell : { ...cell, evidence: store.readJSON(cell.evidence) };
   const owned = new OwnedDocker(task, ledger, options.isolated, browserDockerGate);
   const native = summary.native = { schema: "native-browser-run/v2", source: null, sourceBinding: null, inputsBefore: null, inputsAfter: null,
@@ -425,7 +516,7 @@ export async function run(args) {
     const { browser: launched, executable } = await launchNativeChromium(chromium);
     browser = launched;
     native.toolsBefore = store.record("tools-before", captureTools(store, { browserExecutable: executable }));
-    browser.on("disconnected", () => { if (native.browserTerminal) native.browserTerminal.disconnectedAt = Date.now(); });
+    browser.on("disconnected", () => { if (native.browserTerminal) native.browserTerminal.disconnectedAt = evidenceEpochMs(); });
     summary.browser = { engine: "chromium", version: browser.version(), playwright: JSON.parse(readFileSync(createRequire(import.meta.url).resolve("@playwright/test/package.json"))).version,
       executable, executableSha256: sha256(readFileSync(executable)), launch: { headless: true }, scope: "Local Playwright Chromium, no external browser service" };
     for (const app of candidates) {
@@ -461,10 +552,13 @@ export async function run(args) {
           const base = await address(id);
           const before = await inspect(id);
           await ready(base, profile.steps[0].path, () => interrupted);
-          const caseStartedAt = Date.now();
+          const caseStartedAt = executionTime(options.isolated);
+          const monotonicStartedAt = options.isolated ? evidenceEpochMs() : undefined;
           const cell = await runJourney({ browser, app, base, profile, records, readback: targets[app].readback, counters,
             bindingArtifact: summary.bindingArtifacts[app] ?? null, observation: { ...observation, app, case: profile.key, source: profile.source } });
-          owned.record({ event: "browser-window", app, case: profile.key, startedAt: caseStartedAt, endedAt: Date.now() });
+          const monotonicWindow = options.isolated ? { startedAt: monotonicStartedAt, endedAt: evidenceEpochMs() } : undefined;
+          owned.record({ event: "browser-window", app, case: profile.key, startedAt: caseStartedAt, endedAt: executionTime(options.isolated),
+            ...(monotonicWindow && { monotonicWindow }) });
           const after = await inspect(id);
           cell.evidence.provenance = { containerId: id, imageId: before.Image, startedAt: before.State.StartedAt, source: profile.source,
             stillSameProcess: after.State.Running && before.State.StartedAt === after.State.StartedAt && before.RestartCount === after.RestartCount,
@@ -500,30 +594,53 @@ export async function run(args) {
     summary.complete = true;
   } catch (e) { summary.failures.push(e.message); }
   finally {
-    let browserClosed = !browser;
-    if (browser) try {
-      native.browserTerminal = { closeStartedAt: Date.now(), contextsBefore: browser.contexts().map((c) => observation.byContext.get(c)?.id ?? null), disconnectedAt: null, closeCompletedAt: null, connectedAfter: null };
-      await browser.close(); native.browserTerminal.closeCompletedAt = Date.now(); native.browserTerminal.connectedAfter = browser.isConnected();
-      browserClosed = native.browserTerminal.connectedAfter === false;
-    } catch (e) { summary.cleanupFailures.push(e.message); }
-    summary.cleanupFailures.push(...await owned.cleanup(browserDockerGate && (browserClosed ? requestBrowserExecutableSeal : () => { throw new Error(browserSealRefusal); }),
-      interrupted || summary.failures.length > 0 || summary.cleanupFailures.length > 0));
-    let qualificationReports;
     try {
-      const exported = exportBrowserCaptures(summary, records, readCell), captureDir = join(folder, "captures"); mkdirSync(captureDir);
-      for (const [app, capture] of Object.entries(exported.captures)) writeFileSync(join(captureDir, `${app}.json`), JSON.stringify(capture, null, 2) + "\n");
-      writeFileSync(join(captureDir, "manifest.json"), JSON.stringify(exported.manifest, null, 2) + "\n");
-      summary.strictCaptureExport = { manifest: "captures/manifest.json", functionalPassed: Object.values(exported.manifest.reports).every((report) => report.validation.functionalPassed), readyForLoad: false };
-      qualificationReports = exported.manifest.reports;
-    } catch (error) { summary.failures.push(`Strict capture export: ${error.message}`); }
-    process.off("SIGINT", interrupt); process.off("SIGTERM", interrupt);
-    summary.qualificationPassed = groupQualificationPassed(summary, qualificationReports, readCell);
-    try {
-      if (source) native.inputsAfter = store.record("inputs-after", captureLiveInputs(store, source));
-      if (summary.browser) native.toolsAfter = store.record("tools-after", captureTools(store, { browserExecutable: summary.browser.executable }));
-      native.execution = ledger.finish({ endedAt: Date.now() }); native.manifest = store.seal();
-    } catch (error) { summary.failures.push(`Native evidence seal: ${error.message}`); summary.qualificationPassed = false; }
-    summary.finishedAt = new Date().toISOString(); save();
+      let browserClosed = !browser;
+      if (browser) try {
+        native.browserTerminal = { closeStartedAt: evidenceEpochMs(), contextsBefore: browser.contexts().map((c) => observation.byContext.get(c)?.id ?? null), disconnectedAt: null, closeCompletedAt: null, connectedAfter: null };
+        await browser.close(); native.browserTerminal.closeCompletedAt = evidenceEpochMs(); native.browserTerminal.connectedAfter = browser.isConnected();
+        browserClosed = native.browserTerminal.connectedAfter === false;
+      } catch (e) { summary.cleanupFailures.push(e.message); }
+      summary.cleanupFailures.push(...await owned.cleanup(browserDockerGate && (browserClosed ? requestBrowserExecutableSeal : () => { throw new Error(browserSealRefusal); }),
+        interrupted || summary.failures.length > 0 || summary.cleanupFailures.length > 0));
+      let qualificationReports;
+      try {
+        const exported = exportBrowserCaptures(summary, records, readCell), captureDir = join(folder, "captures"); mkdirSync(captureDir);
+        for (const [app, capture] of Object.entries(exported.captures)) writeFileSync(join(captureDir, `${app}.json`), JSON.stringify(capture, null, 2) + "\n");
+        writeFileSync(join(captureDir, "manifest.json"), JSON.stringify(exported.manifest, null, 2) + "\n");
+        summary.strictCaptureExport = { manifest: "captures/manifest.json", functionalPassed: Object.values(exported.manifest.reports).every((report) => report.validation.functionalPassed), readyForLoad: false };
+        qualificationReports = exported.manifest.reports;
+      } catch (error) { summary.failures.push(`Strict capture export: ${error.message}`); }
+      summary.qualificationPassed = groupQualificationPassed(summary, qualificationReports, readCell, { interrupted, events: ledger.value.events });
+      try {
+        if (source) native.inputsAfter = store.record("inputs-after", captureLiveInputs(store, source));
+        if (summary.browser) native.toolsAfter = store.record("tools-after", captureTools(store, { browserExecutable: summary.browser.executable }));
+        const monotonicEndedAt = options.isolated ? evidenceEpochMs() : undefined;
+        native.execution = ledger.finish({ endedAt: executionTime(options.isolated), monotonicEndedAt }); native.manifest = store.seal();
+      } catch (error) { summary.failures.push(`Native evidence seal: ${error.message}`); summary.qualificationPassed = false; }
+      // Export, sealing and the summary write are synchronous. Let the loop poll
+      // for signals and supervisor IPC even if this continuation started in the poll phase.
+      const settle = () => new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+      const recordInterrupt = () => {
+        if (!interrupted || summary.failures.includes("Browser run interrupted")) return false;
+        summary.failures.push("Browser run interrupted"); summary.qualificationPassed = false; return true;
+      };
+      await settle(); recordInterrupt();
+      summary.finishedAt = new Date(executionTime(options.isolated)).toISOString();
+      // Stage the complete bytes, then check once more for a cancellation that
+      // arrived while they were written. That last event-loop check is the
+      // cancellation cutoff: a signal after it cannot reach the summary, so it
+      // fails the command instead of being dropped.
+      let publish = stageSummary(folder, summary);
+      await settle();
+      if (recordInterrupt()) publish = stageSummary(folder, summary);
+      publish();
+      await settle();
+      if (interrupted && !summary.failures.includes("Browser run interrupted"))
+        throw new Error("Browser run interrupted after its summary was published; summary.json records the run as it finished");
+    } finally {
+      process.off("SIGINT", interrupt); process.off("SIGTERM", interrupt);
+    }
   }
   return summary;
 }

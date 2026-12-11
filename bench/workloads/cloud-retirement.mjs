@@ -4,19 +4,21 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash, verifiedEvidenceTree } from "./cloud-local.mjs";
+import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash,
+  verifiedEvidenceTree, verifyArchiveTree } from "./cloud-local.mjs";
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
-import { bootstrapWorkspaceScript, portableEvidenceSegment, savedLoadLayout, savedPlacement, stagedFleet, terminalUnit } from "./cloud-contract.mjs";
+import { bootstrapWorkspaceScript, portableEvidenceSegment, savedLoadLayout, savedPlacement, savedRuntimeObservations, stagedFleet, terminalUnit } from "./cloud-contract.mjs";
 import { absentLaunchRow, beforeAbsentLaunch, preloginUserDataFor, unitQuery } from "./cloud-options.mjs";
 import { sealedMonitor, settledMonitor } from "./cloud-control-stream.mjs";
+import { idleArchiveScript } from "./cloud-sealed-collection.mjs";
 import { quote } from "./cloud-transport.mjs";
 import { acknowledgedBootstrapSeal, guardianSha256, guardianSource, knownGuardianSource, savedGuardianSource } from "./cloud-control-runtime.mjs";
 import { verifyControlSession, verifyControlSetupQuery } from "./cloud-control-session.mjs";
-import { verifyControlWatcher } from "./isolated/control-admission.mjs";
+import { verifyControlAdmission, verifyControlWatcher } from "./isolated/control-admission.mjs";
 import setupDrainSource from "./cloud-setup-drain-source.mjs";
-import { streamLimits, verifyStreamDrain, verifyStreamSeal } from "./isolated/control-stream.mjs";
+import { streamLimits, verifyStreamAudit, verifyStreamDrain, verifyStreamSeal } from "./isolated/control-stream.mjs";
 import { hostObservationBytes, processIdentity, processRecordKey } from "./isolated/host-observation.mjs";
-import { campaignRounds, jsonPreparationRound, nativeArtifactRoot } from "./registry.mjs";
+import { campaignRounds, jsonPreparationRound, jsonTimingInvocation, nativeArtifactRoot } from "./registry.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { cancellationState, mixedDigest, mixedWait, originalMixedControls, ownedMixedWait, verifyMixedCancellation, verifyMixedSignal } from "./cloud-cancellation.mjs";
 
@@ -231,6 +233,10 @@ function preplanGroup(local, state, readGrouped = groupedFailure) {
 
 function originalFailedWrapper(local, state, verifyTree = verifyEvidenceTree, exit = 2) {
   assert.equal(fileHash(join(local, "results.tgz")), state.archiveSha256, "original failed archive changed");
+  return originalFailedExtraction(local, state, verifyTree, exit);
+}
+
+function originalFailedExtraction(local, state, verifyTree, exit) {
   const extracted = join(local, state.evidence); physical(extracted);
   const subtrees = verifyTree(extracted, state.evidenceSha256, "original failed extraction changed");
   assert.ok(regular(join(extracted, "exit-code"), 16).equals(Buffer.from(`${exit}\n`)), "custody requires the saved failure exit, not a successful report");
@@ -261,6 +267,19 @@ export function groupedPreplanFailure(local, state) {
   return grouped;
 }
 
+// Only v4 SOURCE binding needs to compare archive contents with the extraction.
+// The stopped-owner, receipt replay and admission checks keep their existing APIs.
+export async function verifyGroupedPreplanSourceArchive(local, state, checkOwner) {
+  const grouped = preplanGroup(local, state, checkOwner && ((dir, saved) => groupedFailureEvidence(dir, saved, checkOwner)));
+  const archive = join(local, "results.tgz"), identity = evidenceFileIdentity(archive);
+  const wrapper = originalFailedExtraction(local, state, verifiedEvidenceTree, 2);
+  verifyPreplanArchive(wrapper, state);
+  await verifyArchiveTree(archive, wrapper.extracted, state.archiveSha256);
+  wrapper.subtrees.unchanged();
+  assert.ok(evidenceFileIdentity(archive) === identity, "original failed archive changed during source binding");
+  return grouped;
+}
+
 export const handoffRetirementPolicy = "grouped-handoff-failure-existing-custody-only";
 export const failedExitOneAttempts = Object.freeze([
   Object.freeze({ round: "r78", group: "client-heavy", commit: "7c13920f87b6baa6c7f967027d2eff9358201e4c",
@@ -269,6 +288,8 @@ export const failedExitOneAttempts = Object.freeze([
     policy: "r175-fullstack-browser-sealed-exit-one-retirement-only" }),
   Object.freeze({ round: "r191", group: "fullstack-browser", commit: "b89c0b7d9d480ff69c54859276441c42c110bf3b",
     policy: "r191-fullstack-browser-sealed-exit-one-retirement-only" }),
+  Object.freeze({ round: "r196", group: "fullstack-browser", commit: "dc8e204b97584b7bae75183cc4f0d3583e49f1e9",
+    policy: "r196-fullstack-browser-sealed-exit-one-retirement-only" }),
 ]);
 export const isFailedExitOnePolicy = (policy) => failedExitOneAttempts.some((attempt) => attempt.policy === policy);
 export function failedExitOneScope(s) {
@@ -488,7 +509,7 @@ export const exitOneTerminalSha256 = ({ id, campaign, sealSha256 }) => digest(JS
 // The append-only monitor journal independently recorded the seal before writing
 // the terminal sidecar. The receipt anchors the registration and archive, not a
 // journal digest. Check the first and last frames, not the intervening progress.
-function verifySealedRetirementJournal(path, state, terminal) {
+export function verifySealedRetirementJournal(path, state, terminal) {
   const { id, registrationSha256 } = state.control.monitor;
   const prefix = state.round + "-";
   assert.ok(terminal.id === id && typeof terminal.campaign === "string" && terminal.campaign.startsWith(prefix)
@@ -583,7 +604,7 @@ export function handoffLocks(local, holdingOperationLock = false, continuation =
 export const exitOneReadLocks = (local) => handoffLocks(local, false, true);
 
 // The receipt anchors this checkout-local fingerprint while the original bytes
-// are pinned. The child can then rescan metadata without reopening payloads.
+// are pinned. Strict retirement evidence verification checks it again.
 export function exitOneEvidenceFingerprint(local, state) {
   const archive = join(local, "results.tgz"), root = join(local, state.evidence);
   physical(root);
@@ -660,13 +681,18 @@ export function failedNativeArchive(local, state, grouped) {
 
 function failedNativeArchiveEvidence(local, state, grouped, readGrouped, verifyTree) {
   const roots = grouped?.roots ?? failedNativeRoots(state);
-  let retirementAllowed = true;
-  const wrapper = originalFailedWrapper(local, state, verifyTree, grouped?.exitOne ? 1 : 2), { folder } = wrapper;
+  const wrapper = originalFailedWrapper(local, state, verifyTree, grouped?.exitOne ? 1 : 2);
   if (grouped?.preplan === true) {
     assert.ok(isDeepStrictEqual(grouped, preplanGroup(local, state, readGrouped)), "grouped preplan identity differs");
     verifyPreplanArchive(wrapper, state);
-    return { roots, retirementAllowed };
+    return { roots, retirementAllowed: true };
   }
+  return archivedFailedCampaign(local, state, grouped, roots, wrapper);
+}
+
+function archivedFailedCampaign(local, state, grouped, roots, wrapper) {
+  const { folder } = wrapper;
+  let retirementAllowed = true;
   const names = readdirSync(folder), campaigns = names.filter((name) => new RegExp(`^${state.round}-[a-f0-9]{16}$`).test(name));
   assert.equal(campaigns.length, 1, "one original failed campaign required");
   assert.ok(names.every((name) => name === campaigns[0] || name === ".host-attempt.json"), "unknown campaign root");
@@ -739,6 +765,217 @@ function failedNativeArchiveEvidence(local, state, grouped, readGrouped, verifyT
   }
   return { campaign, roots, retirementAllowed, pending: result.status.uncollectedNativeRoots,
     ...(grouped?.exitOne ? { exitOneHashes: exitOneCampaign(state, grouped, wrapper, campaign, plan, result) } : {}) };
+}
+
+// No native timing interpretation: the original wrapper and the monitor's
+// archive seal already bind the recorded unsuccessful terminal outcome.
+export async function verifyExternalTerminalFailure(local, state) {
+  assert.equal(state.group, "json-api");
+  // Issuance is local and one-time. A launch worker only reads the receipt and
+  // must not load the archived-command and JSON runtime readers.
+  const [{ descriptor, identity }, { inspectLifetime }, { replayAuditDelivery }, { replayJournal }, { validateAuditDelivery }] = await Promise.all([
+    import("../json-api/contract.mjs"), import("./isolated/host-lifetime.mjs"), import("./cloud-audit.mjs"), import("./isolated/campaign-journal.mjs"),
+    import("./isolated/json-staging.mjs"),
+  ]);
+  const grouped = groupedFailure(local, state);
+  assert.equal(grouped.terminal.kind, "terminal");
+  let unchanged;
+  const wrapper = originalFailedExtraction(local, state, (root, expected, message) => {
+    unchanged = pinEvidenceTree(root, expected, message);
+  }, 2);
+  const { campaign, pending } = archivedFailedCampaign(local, state, grouped, grouped.roots, wrapper);
+  const dir = join(wrapper.folder, campaign), read = name => JSON.parse(regular(join(dir, name)));
+  const plan = read("plan.json"), { selection, resources } = plan.bindings[0], [selected] = state.selection.groups;
+  const cpu = resources?.requestedCpuEnv;
+  assert.ok(selection?.registry === state.selection.schema && selection.group === selected.group
+    && selection.contractSha256 === selected.contractSha256 && isDeepStrictEqual(selection.apps, selected.apps)
+    && (cpu?.CATALOG_LOAD_LAYOUT ?? cpu?.JSON_API_LOAD_LAYOUT) === savedLoadLayout(state)
+    && plan.runtimeObservations === savedRuntimeObservations(state), "external terminal failure campaign recipe differs");
+  const { status } = read("campaign-result.json"), collection = read("collection-manifest.json"), { entries, sha256 } = collection.manifest ?? {};
+  assert.ok(Array.isArray(entries) && entries.length <= evidenceEnvelope.nodes && deploymentSha256(entries) === sha256,
+    "external terminal failure collection manifest differs");
+  verifyExitOneManifest(dir, entries);
+  const seal = read("control-stream-seal.json"), drain = read("control-stream-drain.json");
+  assert.ok(isDeepStrictEqual(seal.registration, grouped.registration), "external terminal failure registration differs");
+  verifyStreamSeal(grouped.registration.binding, seal);
+  verifyStreamDrain(grouped.registration.binding, grouped.registration, drain);
+  assert.ok(BigInt(drain.monoNs) >= BigInt(seal.sealedMonoNs), "external terminal failure drain predates seal");
+  const journal = entries.filter(({ path }) => /^\d{5}-[a-z-]+\.json$/.test(path)).map(({ path }, sequence) => {
+    const event = read(path);
+    assert.ok(event.schema === "benchmark-isolated-campaign-event/v1" && event.sequence === sequence
+      && event.campaign === campaign && event.round === state.round && event.campaignSha256 === plan.campaignSha256
+      && path === `${String(sequence).padStart(5, "0")}-${event.kind}.json`, "external terminal campaign journal differs");
+    return event;
+  });
+  const [phaseSeal, finished, stream, ended] = journal.slice(-4);
+  const last = journal.findLastIndex(event => event.kind.startsWith("command-"));
+  const [intent, started, command] = journal.slice(Math.max(0, last - 2), last + 1);
+  const invocation = jsonTimingInvocation(grouped.round, `/bench/campaign/${campaign}/json-native-audits.json`);
+  assert.ok(status.state === "finished" && status.nextGroup === null && pending.length === 0
+    && status.outcomes[0].outcome === "failed" && ended?.kind === "finished" && isDeepStrictEqual(ended.status, status)
+    && isDeepStrictEqual(collection.status, status) && collection.deletionAuthorized === false && collection.wholeHostTerminal === "parent-must-observe"
+    && stream?.kind === "stream-sealed" && stream.path === "control-stream-seal.json" && stream.sha256 === grouped.terminal.sealSha256
+    && isDeepStrictEqual(stream.binding, grouped.registration.binding)
+    && intent?.kind === "command-intent" && intent.group === state.group && isDeepStrictEqual(intent.invocation, invocation)
+    && started?.kind === "command-started" && Number.isSafeInteger(started.pid) && started.pid > 0
+    && command?.kind === "command-exited" && command.terminal === true && command.success === false
+    && Number.isInteger(command.code) && command.code > 0 && command.code <= 255 && command.signal === null
+    && command.error === null && command.cancelled === false && command.forced === false,
+  "external terminal failure requires a recorded unsuccessful command and sealed failed outcome");
+  const number = journal.slice(0, last).filter(event => event.kind === "command-intent").length - 1;
+  const timing = "00-json-api-timing", host = `${timing}/command-${number}-host`;
+  const members = prefix => entries.filter(({ path }) => path === prefix || path.startsWith(`${prefix}/`))
+    .map(entry => ({ ...entry, path: entry.path.slice(prefix.length + 1) }));
+  const tree = prefix => deploymentSha256(members(prefix));
+  const audit = journal.filter(event => event.kind === "audit-staged"), reserve = journal.filter(event => event.kind === "native-output-reserved" && event.phase === "timing");
+  assert.ok(audit.length === 1 && reserve.length === 1 && audit[0].sequence < reserve[0].sequence && reserve[0].sequence < intent.sequence
+    && audit[0].subject?.action === "stage-json-audit" && audit[0].subject.campaignSha256 === plan.campaignSha256
+    && audit[0].subject.review?.decision === "approved" && reserve[0].group === state.group
+    && reserve[0].artifactRoot === grouped.phases.timing, "external terminal timing requires an accepted audit and reserved output");
+  const { delivery, inboxBytes, subjectBytes, subjectSha256, subject } = (() => {
+    try {
+      const deliveryBytes = regular(join(dir, "json-audit-delivery-retained.json"), streamLimits.deliveryBytes);
+      const inboxBytes = regular(join(dir, "json-audit-delivery.json"), streamLimits.deliveryBytes);
+      const subjectBytes = regular(join(dir, "json-audit-subject.json"), streamLimits.deliveryBytes);
+      const delivery = JSON.parse(deliveryBytes), { subjectSha256, ...subject } = JSON.parse(subjectBytes);
+      assert.ok(audit[0].subject.auditSubjectSha256 === subjectSha256 && subject.campaignSha256 === plan.campaignSha256
+        && subject.schema === "benchmark-json-audit-subject/v1" && subject.commit === state.commit
+        && deploymentSha256(subject) === subjectSha256
+        && isDeepStrictEqual(JSON.parse(inboxBytes), delivery)
+        && delivery.subjectSha256 === subjectSha256 && isDeepStrictEqual(delivery.review, audit[0].subject.review)
+        && entries.some(entry => entry.path === "json-audit-delivery-retained.json" && entry.sha256 === audit[0].subject.deliverySha256)
+        && isDeepStrictEqual(read("json-native-audits.json"), delivery.bundle));
+      replayAuditDelivery(deliveryBytes, { campaign, auditGroup: state.group, approveSubject: subjectSha256 }, subject.identities);
+      for (const receipt of delivery.bundle.receipts) {
+        const wanted = subject.identities.find(({ app, key }) => app === receipt.identity.app && key === receipt.identity.key);
+        assert.equal(deploymentSha256(receipt.identity), deploymentSha256(wanted), "sealed audit identity differs");
+      }
+      return { delivery, inboxBytes, subjectBytes, subjectSha256, subject };
+    } catch {
+      // Parsing and validation errors can contain private archive data.
+      throw new Error("external terminal audit delivery differs");
+    }
+  })();
+  // The monitor seals the original inbox bytes, not the campaign's reserialized
+  // copy. The local submission may be gone; the seal still binds the inbox.
+  const localSubject = join(local, "monitor-audit-json-api", "json-audit-subject.json");
+  const localReady = join(local, "monitor-audit-json-api-ready.json"), localDelivery = join(local, "monitor-delivery-json-api.json");
+  const auditCustody = () => [evidenceFileIdentity(localSubject), evidenceFileIdentity(localReady),
+    lstatSync(localDelivery, { throwIfNoEntry: false }) ? evidenceFileIdentity(localDelivery) : null];
+  const custody = auditCustody();
+  const checkAudit = () => assert.deepEqual(auditCustody(), custody, "external terminal monitor audit changed");
+  try {
+    const ready = { campaign, group: state.group, subjectSha256 };
+    assert.deepEqual(JSON.parse(regular(localReady)), ready);
+    assert.ok(regular(localSubject, streamLimits.deliveryBytes).equals(subjectBytes));
+    if (custody[2] !== null) assert.ok(regular(localDelivery, streamLimits.deliveryBytes).equals(inboxBytes));
+    let sealed, terminal;
+    scanEvidenceLines(join(local, "monitor-journal.jsonl"), line => {
+      assert.ok(line.length <= streamLimits.frameBytes);
+      const frame = JSON.parse(line);
+      if (frame.kind === "terminal") {
+        assert.ok(terminal === undefined && Number.isSafeInteger(frame.sequence));
+        terminal = frame.sequence;
+      }
+      if (frame.kind !== "delivery-sealed") return;
+      assert.ok(sealed === undefined && terminal === undefined && frame.schema === "benchmark-control-frame/v1" && frame.id === grouped.registration.id
+        && Number.isSafeInteger(frame.sequence) && frame.sequence > 1);
+      assert.deepEqual(frame.payload, { ...ready, sha256: digest(inboxBytes), bytes: inboxBytes.length });
+      sealed = frame.sequence;
+    }, streamLimits.journalBytes);
+    assert.ok(sealed < terminal);
+    checkAudit();
+  } catch { throw new Error("external terminal monitor audit differs"); }
+  const native = read(`${timing}/native-manifest.json`);
+  assert.ok(phaseSeal?.kind === "phase-sealed" && phaseSeal.sequence === last + 1 && phaseSeal.group === state.group
+    && phaseSeal.phase === "timing" && phaseSeal.artifactRoot === grouped.phases.timing
+    && phaseSeal.phaseManifestSha256 === tree(timing) && phaseSeal.nativeManifestSha256 === tree(`${timing}/native`)
+    && native.sha256 === phaseSeal.nativeManifestSha256 && Array.isArray(native.entries) && deploymentSha256(native.entries) === native.sha256
+    && finished?.kind === "group-finished" && finished.group === state.group && finished.outcome === "failed"
+    && finished.nativeManifestSha256 === phaseSeal.nativeManifestSha256, "external terminal timing phase seal differs");
+  try {
+    // v5 kept the plan's native defaults and changed only these phase flags.
+    // The sealed lifetime receipt must still match the entire phase binding.
+    const saved = plan.bindings[0];
+    const { nativeDefaults, effectiveOptions: plannedOptions, invocation: plannedInvocation } = saved.execution;
+    const { passes, duration, warmup, rate, startupTimeout } = nativeDefaults ?? {};
+    const defaults = { round: grouped.round, group: state.group, apps: selected.apps, build: false, checkOnly: false, receipts: null,
+      passes, duration, warmup, rate, startupTimeout };
+    const buildInvocation = { executable: "node", argv: ["bench/json-api/run.mjs", grouped.round, "--group", state.group, "--build"],
+      cwd: "repository-root", shell: false };
+    assert.ok([1, 3, 5].includes(passes)
+      && [[duration, 300], [warmup, 120], [rate, 10000], [startupTimeout, 300]].every(([value, max]) =>
+        Number.isSafeInteger(value) && value >= 1 && value <= max)
+      && isDeepStrictEqual(nativeDefaults, defaults) && isDeepStrictEqual(plannedOptions, { ...defaults, build: true })
+      && isDeepStrictEqual(plannedInvocation, buildInvocation), "saved v5 JSON timing recipe differs");
+    const effectiveOptions = { ...defaults, paceApiWarmup: true, receipts: invocation.argv.at(-1) };
+    const binding = { ...saved, execution: { ...saved.execution, invocation, effectiveOptions },
+      validation: { ...saved.validation, artifactRoot: grouped.phases.timing } };
+    const { terminal, code, signal, cancelled, forced, error, success } = command;
+    const lifetime = inspectLifetime(binding, invocation, join(dir, host),
+      { campaign, command: number, pid: started.pid, result: { terminal, code, signal, cancelled, forced, error, success }, phase: "timing" });
+    assert.ok(lifetime.context.bootId === grouped.registration.host.bootId && posix.basename(lifetime.context.parent) === state.unit
+      && command.hostManifestSha256 === tree(host)
+      && lifetime.manifestSha256 === command.hostManifestSha256 && lifetime.status === "verified" && lifetime.cleanupComplete);
+  } catch { throw new Error("external terminal command lifetime differs"); }
+  try {
+    // Reuse the producer's ordering rules without re-running native checks.
+    const replay = replayJournal(plan, campaign, journal, status);
+    const prepare = "00-json-api-prepare", phase = replay.phases.get(prepare), review = replay.reviewNeeded;
+    const admission = replay.controlAdmissions.get("audit-json-api");
+    const bootstrap = replay.controlAdmissions.get("bootstrap");
+    assert.equal(bootstrap?.path, "control-bootstrap.json");
+    assert.deepEqual(bootstrap.binding, grouped.registration.binding);
+    const bootstrapBytes = regular(join(dir, bootstrap.path));
+    assert.equal(digest(bootstrapBytes), bootstrap.sha256);
+    const bootstrapProof = JSON.parse(bootstrapBytes);
+    assert.deepEqual(bootstrapProof.apparatus, grouped.registration);
+    verifyControlAdmission(bootstrap.binding, "bootstrap", bootstrapProof);
+    const native = read(`${prepare}/native-manifest.json`);
+    // Like phaseSnapshot, exclude the image record added after preparation sealed.
+    const preparationSha256 = deploymentSha256(members(prepare).filter(({ path }) => path !== "images.json"));
+    assert.ok(status.executionVersion === 5 && replay.processFailure && !replay.incomplete
+      && phase?.sealed && replay.auditStaged === audit[0] && review?.subjectSha256 === subjectSha256
+      && status.auditSubjectSha256 === subjectSha256
+      && phase.manifestSha256 === native.sha256 && phase.phaseManifestSha256 === preparationSha256
+      && isDeepStrictEqual(native.entries, members(`${prepare}/native`)) && native.sha256 === deploymentSha256(native.entries)
+      && isDeepStrictEqual(subject.nativeManifest, native) && subject.round === phase.binding.request.round
+      && subject.sourceSha256 === plan.sourceSha256 && subject.qualified === false);
+    const sources = subject.sourcesManifest, sourceEntries = members("audit-sources");
+    assert.deepEqual(sources.snapshot, { entries: sourceEntries, sha256: deploymentSha256(sourceEntries) });
+    assert.equal(sources.sha256, deploymentSha256({ files: sources.files, snapshot: sources.snapshot }));
+    assert.deepEqual(sources.files.map(({ bytes, storedAs, ...file }) => file), plan.bindings[0].sources.files);
+    const blobs = new Map(sourceEntries.map(file => [file.path, file]));
+    for (const { bytes, storedAs, sha256 } of sources.files) {
+      assert.equal(storedAs, `blobs/${sha256}`);
+      assert.deepEqual(blobs.get(storedAs), { path: storedAs, type: "file", bytes, sha256 });
+    }
+    assert.ok(isDeepStrictEqual(subject.images, read(`${prepare}/images.json`)), "sealed preparation images differ");
+    const preparation = read(`${prepare}/native/summary.json`), recipe = descriptor(selected.contractSha256);
+    assert.equal(preparation.round, subject.round);
+    assert.equal(preparation.commit, state.commit);
+    assert.equal(preparation.group.contractSha256, recipe.contractSha256);
+    assert.equal(preparation.group.nativeProfile, recipe.nativeProfile);
+    assert.ok(resources.expectedCpus);
+    assert.deepEqual(preparation.measurement.cpus, resources.expectedCpus);
+    assert.deepEqual(subject.identities, selected.apps.flatMap(app => recipe.cases.map(profile => identity(preparation, app, profile))));
+    assert.ok(subject.identities.every(({ app, payload, imageId }) =>
+      subject.images.some(image => image.app === app && image.payload === payload && image.imageId === imageId)));
+    assert.deepEqual(admission.binding, grouped.registration.binding);
+    const proofBytes = regular(join(dir, admission.path)), proof = JSON.parse(proofBytes);
+    assert.equal(digest(proofBytes), admission.sha256);
+    verifyStreamAudit(admission.binding, grouped.registration, proof, state.group, subjectSha256);
+    assert.equal(proof.intent.campaign, campaign);
+    assert.equal(proof.intent.sha256, digest(inboxBytes));
+    assert.equal(proof.intent.bytes, inboxBytes.length);
+  } catch { throw new Error("external terminal preparation differs"); }
+  try {
+    validateAuditDelivery(delivery, { ...subject, subjectSha256 }, join(dir, "audit-sources"));
+  } catch { throw new Error("external terminal audit delivery differs"); }
+  await verifyArchiveTree(join(local, "results.tgz"), wrapper.extracted, state.archiveSha256);
+  unchanged();
+  checkAudit();
+  return checkAudit;
 }
 
 // Only trusted controller code runs remotely. Native files are opened as data,
@@ -1213,6 +1450,48 @@ export function verifyFailedNativeReservation(state, prior, grouped) {
   assert.deepEqual(current, prior, "original measured reservation changed");
 }
 
+// The v4 receipt permits only the original wrapper collection and, with both
+// interrupted files, one appended probe. Do not filter out intervening epochs.
+export function verifyPreplanCollection(local, state, prior, registration, issuing) {
+  if (prior) verifyFailedNativeReservation(state, prior, true);
+  const { ledger, sealed } = (prior ?? state).control;
+  const first = ledger.findIndex(({ request }) => request.epoch !== "bootstrap");
+  const collection = first === -1 ? [] : ledger.slice(first);
+  const acknowledged = (row) => row.localTerminal === true && row.code === 0
+    && row.request.epoch === "collection" && row.request.seal === undefined;
+  assert.ok(sealed.length === 1 && sealed[0] === "bootstrap" && collection.every(acknowledged),
+    "pre-campaign wrapper collection requires only an acknowledged bootstrap and collection");
+  if (!prior && collection.length === 0) return;
+
+  const invocation = collection.map(({ request }) => request.invocation);
+  const command = (script) => digest(`set -euo pipefail\n${script}\n`);
+  const query = unitQuery(state) + " --all --property=Job --property=SubState --property=ControlPID";
+  const originalDownload = digest(JSON.stringify([`root@${state.ip}:/bench/results.tgz`, join(local, "results.tgz.download")]));
+  assert.ok(collection.length === 3
+    && invocation[0].channel === "ssh" && invocation[0].deadlineMs === 60000
+    && invocation[0].requestSha256 === command(query)
+    && invocation[1].channel === "ssh" && invocation[1].deadlineMs === 15 * 60000
+    && invocation[2].channel === "sftp" && invocation[2].deadlineMs === 15 * 60000
+    && invocation[2].requestSha256 === originalDownload,
+  "pre-campaign custody requires only the original wrapper collection");
+  // Replay binds the exact state approved at issuance. Do not regenerate
+  // historical shell commands using today's workload registry.
+  if (issuing) {
+    const archive = idleArchiveScript(state, registration.host.bootId, digest(remoteFiles(state)[state.unit]));
+    assert.ok(invocation[1].requestSha256 === command(archive), "pre-campaign original wrapper collection commands differ");
+  }
+  if (!prior) return;
+  const appended = state.control.ledger.slice(ledger.length), row = appended[0];
+  assert.ok(appended.length === 1 && acknowledged(row) && row.request.invocation.channel === "ssh"
+    && row.request.invocation.deadlineMs === 11 * 60000,
+  "interrupted custody requires exactly one acknowledged pre-campaign probe and no download command");
+  if (issuing) {
+    const grouped = preplanGroup(local, state, (dir, saved) => groupedFailureEvidence(dir, saved, () => {}));
+    assert.equal(row.request.invocation.requestSha256 === command(failedNativeScript(state, null, null, grouped)), true,
+      "interrupted custody probe command differs");
+  }
+}
+
 export function verifyFailedNativeCustody(local, state, capture, grouped, requireRetirement = false) {
   return verifyFailedNativeCustodyEvidence(local, state, capture, grouped, requireRetirement ? true : undefined, groupedFailure);
 }
@@ -1298,13 +1577,17 @@ function verifyFailedNativeCustodyEvidence(local, state, capture, grouped, requi
   assert.equal(fileHash(join(extracted, "campaign", "custody-metadata.json")), observation.metadataSha256);
   for (const [index, root] of observation.roots.slice(0, (grouped?.roots ?? failedNativeRoots(state)).length).entries()) {
     if (!grouped && state.group === "mixed-production" && index === 2) mixedIntentRoot(join(extracted, "campaign", "root-2"), root);
-    else if (root.present) assert.equal(treeHash(join(extracted, "campaign", `root-${index}`)), root.treeSha256, "custody root differs");
-    else assert.ok(!readdirSync(join(extracted, "campaign")).includes(`root-${index}`), "absent native root was invented");
+    else if (!root.present) assert.ok(!readdirSync(join(extracted, "campaign")).includes(`root-${index}`), "absent native root was invented");
+    else if (index !== 0) assert.equal(treeHash(join(extracted, "campaign", `root-${index}`)), root.treeSha256, "custody root differs");
   }
   for (const name of ["run.log", "host.txt", "exit-code"])
     assert.equal(fileHash(join(extracted, name)), fileHash(join(local, state.evidence, name)), "failed metadata changed");
-  if (observation.roots[0].present)
-    assert.equal(treeHash(join(extracted, "campaign", "root-0")), treeHash(join(local, state.evidence, "campaign")), "original campaign changed before custody");
+  const campaignRoot = observation.roots[0];
+  if (campaignRoot.present) {
+    const capturedCampaignSha256 = treeHash(join(extracted, "campaign", "root-0"));
+    assert.equal(capturedCampaignSha256, campaignRoot.treeSha256, "custody root differs");
+    assert.equal(capturedCampaignSha256, treeHash(join(local, state.evidence, "campaign")), "original campaign changed before custody");
+  }
   if (!grouped && state.group === "mixed-production") {
     verifyMixedCancellation(local, state);
     assert.equal(capture.observation.roots[2].present, true, "remote cancellation intent missing");
@@ -1822,6 +2105,23 @@ export function setupWatcherFailures(state, local) {
     failures.push({ sequence: rows[0].request.sequence, id, failureSha256: digest(bytes) });
   }
   return failures.sort((a, b) => a.sequence - b.sequence).map(({ id, failureSha256 }) => ({ id, failureSha256 }));
+}
+
+// Preview may classify the last command from the saved marker and watcher
+// records. Only collect verifies the archive and uses a fresh proof to retire.
+export function setupProofRefused(state, local, exit, failures) {
+  const rows = state.control.ledger, last = rows.at(-1);
+  if (last?.setupProofRejected) return true;
+  if (!(last?.localTerminal && last.code > 0 && last.code < 255 && last.request.epoch === "collection"
+    && last.request.invocation.channel === "ssh" && state.evidence)) return false;
+  if (exit === undefined) {
+    const extracted = join(local, state.evidence); physical(extracted);
+    const marker = regular(join(extracted, "exit-code"), 16).toString("utf8");
+    exit = Number(marker.trim());
+    assert.ok(Number.isInteger(exit) && exit >= 1 && exit <= 255 && marker === `${exit}\n`, "nonzero setup exit required");
+    failures = setupWatcherFailures(state, local);
+  }
+  return last.request.invocation.requestSha256 === digest(`set -euo pipefail\n${terminalSetupScript(state, exit, rows.length - 1, failures)}\n`);
 }
 
 // The common tooling marker does not prove native entry. Retirement still

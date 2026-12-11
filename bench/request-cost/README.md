@@ -64,8 +64,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
 | `post-chunked-extensions`, `post-chunked-extensions-own` | Same as `post-chunked` | The same chunks with whitespace before a `probe=sample` extension on every size line, including the last | 123456789123456792 |
 | `options-star`, `options-star-own` | `api`, with `App::own_http1` off and on, respectively | `OPTIONS *`, without calling a route | A bodyless 204 with the probe's `Allow`: GET, HEAD, POST, OPTIONS |
-| `connect-tunnel`, `connect-tunnel-own` | Same as `options-star` | An authority-form `CONNECT` to the local probe's address, not opening a tunnel | A length-framed 501, `Not implemented.` |
-| `connect-portless`, `connect-portless-own` | Same as `options-star` | `CONNECT localhost` without the target port | A length-framed 400, `Bad request.`, on the kept connection |
+| `connect-tunnel`, `connect-tunnel-own` | Same as `options-star` | One authority-form `CONNECT` per connection to a probe without a tunnel handler, asking for close on both builds | A length-framed 501, `Not implemented.`, then EOF |
+| `connect-portless`, `connect-portless-own` | Same as `connect-tunnel` | `CONNECT localhost` without the target port, asking for close | A length-framed 400, `Bad request.`, then EOF |
 | `empty-leading-lines`, `empty-leading-lines-own` | Same as `options-star` | 34 CRLFs before a `get` that asks for close | Hyper: length-framed 200 with `3`; Corten: empty 400. Both close |
 | `long-method-head`, `long-method-head-own` | `short-head`: `api` with a 300-byte request head limit | Exactly 300 method bytes, with no request-line suffix | Hyper: empty 431; Corten: empty 501. Both close |
 | `short-method-head`, `short-method-head-own` | Same as `long-method-head` | A 20-byte method and an unfinished target, stopping at the 300-byte head limit | An empty 431 followed by close |
@@ -116,7 +116,20 @@ in one does not cancel a saving in another. The kit requires each build's answer
 the expected input in the probe's only main content. It reports full-answer differences
 for review; it does not measure native submission or browser work.
 
-**The cases with the switch on.** The probe explicitly selects the connection, regardless of
+**Choosing the connection.** When either build is native-only, ordinary comparisons run
+both builds on Corten's connection in every slot. The unsuffixed cases use the native twin's
+answer and I/O checks where a twin exists. Both names remain in the plan so every slot has a
+reading: 77 slots, 55 distinct configurations. The other unsuffixed cases run their unchanged
+requests natively. A probe without native support cannot be paired this way. For a manual
+native comparison, set `REQUEST_COST_NATIVE=1` on both builds' `count.mjs` (including
+`--answers`) and `idle.mjs` commands and on `compare.mjs`, and keep the verified capability
+files with the readings. Every JSON receipt must name the collection mode: `connection: "native"`
+or `connection: "historical"`. The same mode and the SHA-256 of each masked `.http` answer
+are saved beside it in `<case>.http.connection`. The ordinary comparison refuses a missing
+or mismatched record; recapture the answer in the selected mode. Read older receipts and
+captures with their original kit.
+
+**Historical switchable comparisons.** The probe explicitly selects the connection, regardless of
 the app default: every case without `-own` runs on hyper. All but `get-handed-own`,
 `reset-own`, `unsendable-head-own`, `quiet-timeout-own`, `quiet-timeout-10-own`, `half-close-reply-own`,
 `abandoned-upload-cap-own`, `closing-drain-own`, `body-reset-own` and
@@ -181,8 +194,12 @@ structured and Cargo's only compiler error is
 that the probe's guarded call in `switched` has no such method. The diagnostic must point to
 that call in the copied source; moving it keeps the match, but changing the guard, signature
 or call requires updating the matcher. Before saving a build with the switch, `build.sh` checks
-both modes on the compiled probe with an uncounted loopback GET: only hyper sends the test
-answer's `Trailer` header. The build records `with` or `without` beside the binary.
+both modes on the compiled probe over loopback: a method that fills the request head limit
+gets a complete, empty, closing 501 from Corten or a 431 from hyper. Any other answer fails
+the check. After the absent-method diagnostic, the same check identifies the default. A
+verified always-native probe is rebuilt with its native cases and must give the native answer
+with and without requesting the switch before recording `native`. A verified hyper-only probe
+records `without`; a probe with both modes records `with`.
 The launcher accepts the probe's exact `NO own_http1:` line only with exit status 1, the
 switch requested and a `without` build record. Any other stop before `READY` fails the run.
 For an accepted refusal, `count.mjs` and `idle.mjs` print the line in place of a figure, as
@@ -194,6 +211,13 @@ existing cases. It counts `Json<i64>` serialization and both the buffered and si
 constructors. Each adds one answer capture, three depth-one instruction windows and one allocation
 window per build to the hosted job. Its depth-16 cases and idle workloads are unchanged. A manual
 `--depth 16` run without `--cases` includes all three.
+
+The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with a
+`Set-Cookie` containing a UTF-8 path; `redirect-target` returns a 301 with a typed URI containing
+UTF-8 in its path and query. Both require one matching header value, without percent encoding or
+replacement bytes, and one `Content-Length` with no `Transfer-Encoding`. Each adds one capture,
+three depth-one instruction windows and one allocation window per build to the hosted job, with no
+added idle or hosted depth-16 runs.
 
 The screen has its own route tree. Before saving its JSON answer, `--answers` requests the
 same listing without an `Accept` line and requires the HTML document with its title and name.
@@ -324,9 +348,10 @@ older kit for both builds and compare only the cases that kit supports.
 
 Compiling the probe does not mean an older commit can answer every case. For example, v0.3.0
 and v0.3.1 can render the numeric fields but lack the later exact-grid spellings required by
-the repaired `f32` and finer-origin `f64` cases. The oracle refuses those old answers even
-when both sides send the same bytes. Use the same compatible older kit on both sides for a full
-comparison with those tags, rather than treating declined rows as a pass.
+the repaired `f32` and finer-origin `f64` cases. The ordinary oracle refuses those old answers
+even when both sides send the same bytes. The [release comparison](#compare-a-release-with-its-candidate)
+selects the known v0.3.1 answers by source history. For older tags without a release oracle, use the
+same compatible older kit on both sides rather than treating declined rows as a pass.
 
 None of CI's own checks builds the probe: Corten is at `../work/crates/corten` only after
 `build.sh` has put a commit there. `corten fmt --check`, which CI runs over `bench`, reads its
@@ -387,6 +412,34 @@ counters still take the remaining cases before reporting the failure. A failed k
 the command. The hosted job counts one case an invocation. `idle.mjs` prints its line once the
 probe has stopped.
 
+### Strict pipelining
+
+To measure `App::strict_pipelining(true)` on a commit with that method, build a separate probe
+in the same build directory:
+
+```sh
+sh bench/request-cost/build.sh <commit> <directory> --strict-pipelining
+node bench/request-cost/count.mjs <directory>/bin/<commit>-strict --cpu <cpu> --depth 16 --strict-pipelining
+```
+
+The build checks that a queued pipeline is flushed once per complete answer in strict mode and
+that the same check rejects the default connection's batching. The count flag selects only
+`get-own` and `pipeline-own`, and requires the running probe to acknowledge
+strict mode on its `READY` line. Compare answers before counting, with the same binary and distinct
+capture directories:
+
+```sh
+node bench/request-cost/count.mjs <directory>/bin/<commit>-strict --cpu <cpu> --cases get-own,pipeline-own --answers answers-off
+node bench/request-cost/count.mjs <directory>/bin/<commit>-strict --cpu <cpu> --strict-pipelining --answers answers-on
+cmp answers-off/get-own.http answers-on/get-own-strict.http
+cmp answers-off/pipeline-own.http answers-on/pipeline-own-strict.http
+```
+
+For the off count, likewise omit `--strict-pipelining` and select `--cases get-own,pipeline-own`.
+Strict JSON readings, captures (including `.unsupported`), and capture digests use a `-strict`
+case suffix and are not ordinary comparison inputs. Hosted and release comparisons use the
+standard builds. The count command refuses strict mode with the historical release oracle.
+
 ### Allocator diagnostics
 
 To investigate what moves RSS, repeat the idle workload with `idle.mjs --allocator`.
@@ -405,8 +458,8 @@ match the SHA-256 records left by their successful builds. Use a trusted local h
 build directory. Do not rebuild either probe or edit the build or collection files while
 collection runs.
 This runs the same six idle readings three times per build, with the switch off and on, without capturing answers
-or repeating the instruction or allocation counts. The completion record holds the commits
-and the SHA-256 of each receipt in its base or head run slot. The report checks the exact bytes
+or repeating the instruction or allocation counts. The completion record holds the commits,
+collection mode and the SHA-256 of each receipt in its base or head run slot. The report checks the exact bytes
 it reads, so moving or substituting a receipt with different bytes refuses the match even if it
 describes the same case. An interrupted collection, a record without the digests, or a missing
 or mismatched diagnostic pair leaves the report incomplete and it exits 1. Read a retained
@@ -470,16 +523,32 @@ readings out of Git and record the report's conclusions and evidence in the
 release-preparation pull request. If a probe does not build, keep its build log
 and apply the separate documented release procedure; do not report a comparison.
 
-For a case known to answer differently at a specific tag commit, the release
-oracle checks the exact historical expectation on the tag and the ordinary
-expectation on the candidate. It lists the reason and both normalized answer
-digests instead of comparing counts. The rest of the two answers must still
-agree after removing only the declared change and any verified build markers.
-This does not accept a different answer on
-another tag, or exclude a case merely because the tool failed. The exact
-`App::own_http1` capability record and the ordinary refusal still account for
-cases an older tag cannot run. A candidate that loses the tag's switch support
-refuses the comparison. Other cases must give the same complete answer with
+An older build with no `App::own_http1` may not recognize an own-connection-only
+probe mode. For `fin-reply`, the reader checks the switch against the same binary
+in its `check-mode`. The binary must still exit with the exact switch refusal;
+the build's `without` record alone does not count as evidence.
+
+For a case with a known historical answer, the release oracle selects each side's
+expectation from its exact source history before capture. Use a full clone, not a
+shallow checkout. For the known v0.3.1 responses, a candidate with the corresponding
+change uses the current expectation for its connection; a patch descended from the
+tag without that change uses the same historical expectation as the tag. The saved
+pair binds those selections. If expectations match, the collector checks the answers
+and counts the case on both sides. The CONNECT refusal cases use a fresh connection
+for each request, including when both builds keep the historical answer. A failed
+answer check never selects a different expectation.
+
+The collector also binds the connection mode for each side. A candidate that loses
+the tag's native support refuses the comparison. For a hyper-only tag and a
+native-only candidate, unsuffixed slots compare two different connections, hyper on
+the tag and Corten on the candidate. The report labels this release-only pairing.
+The tag must explicitly refuse the `-own` slots. The exact published v0.3.1 and
+v0.3.2 commits share the declared mixed-connection differences; arbitrary descendants
+do not inherit them. The oracle checks both answers for those differences as well as
+for source-history differences. For each declared difference the report lists the reason
+and both answer digests instead of comparing counts. The remaining bytes must still
+agree after removing only the declared change and any verified build markers. An
+unexplained difference fails. Other cases must give the same complete answer with
 `Date` and `ETag` masked. To normalize a build-identity difference, the reader
 checks each probe's shell key and versioned runtime URLs against its own page,
 and the import-map hash in its CSP against that page's actual map. It reports
@@ -544,6 +613,12 @@ is still incomplete. Corten reports a read failure to the pending body reader. T
 trace must end with that socket closed. An answer-only capture holds just the interim
 reply; it does not prove what error the server read. The count includes connection
 turnover, not just error handling, and has no switch-off counterpart.
+For a paired counted comparison, the difference between the largest and smallest
+instruction counts on **either** build must fit the existing +0.5% budget against
+the base median. If it does not, the table keeps the observed counts and medians,
+but does not decide a difference for this row. An inconclusive row does not pass
+as counted; keep the counts and take the measured way. Do not retry windows to
+find a favorable spread. Wire, allocation, and release comparisons are unchanged.
 
 The stalled offer uses a probe-only `serve_wrapped` transport. It holds output until
 the first write has returned pending and the real socket has read the client's FIN.
@@ -790,12 +865,13 @@ can name it for these requests rather than write another: its binary is called `
 takes Corten from `../work/crates/corten`. It is started as `<bin> <port> <configuration>`, says
 `READY` on standard error once it listens, and `PROBE_ALLOCATOR` makes it refuse to start under
 another allocator, which a plan's `probe.start` would have to say. Three placement plans have
-been run with it, all on Corten's own HTTP/1.1 connection
-([design Choice 78](../../docs/design.md#choice-own-http1) gives their readings; their records
-are under the tag `evidence/own-http1-on-off-2361`), and each declared that it records no
-placement spread. So the spread such a run records has still not been recorded for this probe.
-Until one is, a difference between two commits of a few tens of instructions, as the 32 to 37
-above, may be where the code was placed and not the change.
+been run with it: the two [connection on/off plans](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14839-L14854)
+and the [header-name plan with Corten's connection enabled in both builds](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14581-L14589).
+Their records are under the tag `evidence/own-http1-on-off-2361`. None reported the placement
+spread needed to interpret differences in instruction counts between commits. The
+[header-name pilot's spread estimate](https://github.com/corten-run/corten/blob/4ef809bf642e65c7cefb774910d5db86c18018a3/own-http1-on-off-2361/own-http1-head-names/run/getbrowser-pilot/results/report.md#L9-L11)
+sized its cycle run; it does not settle that question. A difference of a few tens of
+instructions, as the 32 to 37 above, may be where the code was placed and not the change.
 
 ## The hosted job
 
@@ -1025,8 +1101,9 @@ but a change to this shared kit can change how either probe is built or checked.
 check is not independent evidence that base lacked the method or that its switch-on rows ran.
 
 The same comparison of two builds counted on a host of one's own: put the `--json` outputs
-in files as `--readings` names them, `--answers` captures under `answers/`, and copy each
-binary's `.own-http1` file to `own-http1` in its readings directory, as `job.sh read` does.
+in files as `--readings` names them, keep the `--answers` captures and their `.http.connection`
+records under `answers/`, and copy each binary's `.own-http1` file to `own-http1` in its readings
+directory, as `job.sh read` does.
 Keep the kit revision with saved readings. Reopen older results with the kit that produced
 them; a newer kit can require cases the older kit never ran.
 

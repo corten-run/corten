@@ -25,7 +25,8 @@ function hostSubject(binding, summary, native, block) {
   const subject = native.hostSubject;
   if (subject === null) { block("native-host-subject-missing"); return; }
   keys(subject, ["schema", "executionWindow", "processWindows", "toolIdentities", "participants", "subjectSha256", "filesSha256"]);
-  assert.equal(subject.schema, "native-browser-host-subject/v2");
+  const removalModes = subject.schema === "native-browser-host-subject/v3";
+  assert.ok(removalModes || subject.schema === "native-browser-host-subject/v2");
   assert.equal(native.cleanupComplete, true);
   window(subject.executionWindow);
   assert.match(subject.subjectSha256, hash); assert.match(subject.filesSha256, hash);
@@ -45,7 +46,7 @@ function hostSubject(binding, summary, native, block) {
     .map((c) => `${c.app}/${c.case}`).sort());
   const ids = new Set();
   for (const p of subject.participants) {
-    keys(p, ["id", "role", "app", "case", "imageId", "window", "terminal"]);
+    keys(p, ["id", "role", "app", "case", "imageId", "window", "terminal", ...(removalModes ? ["removal"] : [])]);
     assert.match(p.id, hash); assert.ok(!ids.has(p.id)); ids.add(p.id);
     assert.ok(["application", "upstream", "artifact"].includes(p.role));
     assert.ok(p.role === "upstream" ? p.app === null && p.case === null
@@ -53,6 +54,12 @@ function hostSubject(binding, summary, native, block) {
     assert.match(p.imageId, /^sha256:[a-f0-9]{64}$/);
     assert.ok(object(p.terminal)); assert.equal(p.terminal.id, p.id); assert.equal(p.terminal.imageId, p.imageId);
     if (p.window !== null) window(p.window, subject.executionWindow);
+    if (removalModes) {
+      keys(p.removal, ["mode", "at"]);
+      assert.ok(p.removal.mode === "stopped" || p.removal.mode === "forced" && !native.qualificationPassed);
+      assert.ok(Number.isSafeInteger(p.removal.at) && p.removal.at >= (p.window?.endedAt ?? subject.executionWindow.startedAt)
+        && p.removal.at <= subject.executionWindow.endedAt);
+    }
   }
   // Require the independently replayed lock handoff. A historical subject missing
   // it must not borrow the identity from saved source declarations.

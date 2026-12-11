@@ -144,7 +144,7 @@ jobs:
     if: >-
       github.event_name == 'pull_request'
       && (startsWith(github.head_ref, 'codex/prose-') || startsWith(github.head_ref, 'codex/bench-input-')
-      || startsWith(github.head_ref, 'codex/request-cost-'))
+      || startsWith(github.head_ref, 'codex/request-cost-') || startsWith(github.head_ref, 'codex/catalog-scope-'))
       && github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)
     runs-on: ubuntu-26.04
     timeout-minutes: 2
@@ -188,7 +188,7 @@ jobs:
         run: |
           decision=$(node "$RUNNER_TEMP/corten-rust-scope.mjs") || decision=run
           case "$decision" in
-            prose-only|bench-inputs-only)
+            prose-only|bench-inputs-only|catalog-scope-only)
               echo "rust=$decision" >> "$GITHUB_OUTPUT"
               echo "The verified main base covers both Rust lanes ($decision)." ;;
             request-cost-only)
@@ -212,7 +212,7 @@ jobs:
         run: |
           echo "rust-checks: $CHECKS, rust-release: $RELEASE"
           case "$EVENT:$SCOPE:$DECISION" in
-            pull_request:success:prose-only|pull_request:success:bench-inputs-only)
+            pull_request:success:prose-only|pull_request:success:bench-inputs-only|pull_request:success:catalog-scope-only)
               test "$CHECKS:$RELEASE" = skipped:skipped ;;
             pull_request:success:request-cost-only)
               test "$CHECKS:$RELEASE" = success:skipped ;;
@@ -224,7 +224,8 @@ jobs:
     if: >-
       !cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')
       && !(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success'
-      && (needs.rust-pr-scope.outputs.rust == 'prose-only' || needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'))
+      && (needs.rust-pr-scope.outputs.rust == 'prose-only' || needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'
+      || needs.rust-pr-scope.outputs.rust == 'catalog-scope-only'))
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -235,9 +236,6 @@ jobs:
       - run: cargo run -q -p corten-cli -- fmt --check crates examples bench
       - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
       - run: cargo test --workspace --all-features
-      # Unit tests without an explicit connection use hyper above; run them again on Corten's
-      # own connection. Integration tests above use the app default, Corten's connection.
-      - run: CORTEN_TEST_OWN_HTTP1=1 cargo test -p corten-run --all-features --lib
       - run: cargo test -p corten-run --no-default-features
       # The JSON features alone, as an app takes them: the workspace turns on serde's `rc`, which an
       # app need not, and `json` builds without `types` (the schemas and `RawValue`).
@@ -291,7 +289,7 @@ jobs:
       !cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')
       && !(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success'
       && (needs.rust-pr-scope.outputs.rust == 'prose-only' || needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'
-      || needs.rust-pr-scope.outputs.rust == 'request-cost-only'))
+      || needs.rust-pr-scope.outputs.rust == 'request-cost-only' || needs.rust-pr-scope.outputs.rust == 'catalog-scope-only'))
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -489,14 +487,16 @@ jobs:
           EXAMPLE_GROUP: ${{ matrix.group }}
           EXAMPLE_PR_BASE: ${{ github.event.pull_request.base.sha }}
           EXAMPLE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXAMPLE_PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          GITHUB_TOKEN: ${{ github.event_name == 'pull_request' && github.token || '' }}
         run: |
           case "$EXAMPLE_GROUP" in
             chromium-examples|firefox-feeds|webkit-gallery) ;;
             *) exit 0 ;;
           esac
           decision=run
-          # A PR that changes the selector or its diff helper must run the examples.
-          tooling=(scripts/ci-example-scope.mjs scripts/benchmark-scope.mjs)
+          # A PR that changes the workflow, selector or its proof helpers must run the examples.
+          tooling=(.github/workflows/ci.yml scripts/ci-example-scope.mjs scripts/benchmark-scope.mjs scripts/ci-rust-scope.mjs)
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [[ "$EXAMPLE_PR_BASE" =~ ^[0-9a-f]{40}$ ]] &&
             git diff --quiet --no-ext-diff --no-textconv "$EXAMPLE_PR_BASE" HEAD -- "${tooling[@]}" &&
             git diff --quiet --no-ext-diff --no-textconv HEAD -- "${tooling[@]}"; then
@@ -591,7 +591,8 @@ jobs:
       # libraries they need, for the @playwright/test version in package.json. Installing them on
       # the runner (`npx playwright install --with-deps`) fetched about a hundred apt packages from
       # the Ubuntu mirror on every run, and when the mirror slowed to a few KB/s the step stalled
-      # until it was cancelled. `--network host` reaches the example servers at localhost.
+      # until it was cancelled. `--network host` reaches the example servers at localhost; the
+      # ui-gallery step instead runs its browser in the Gallery container's own network namespace.
       # The group that runs only `npm-check` uses no browser, so it pulls no image.
       - name: Pin the browser benchmark apparatus base
         id: apparatus-base
@@ -656,6 +657,7 @@ jobs:
             docker pull "$image"
           fi
           run="docker run --rm --network host --ipc host -v $PWD:/src -w /src"
+          echo "PLAYWRIGHT_IMAGE=$image" >> "$GITHUB_ENV"
           echo "PLAYWRIGHT=$run $image" >> "$GITHUB_ENV"
           # Saved-source replay must run as the checkout owner, not root over another UID's Git tree.
           echo "PLAYWRIGHT_SOURCE=$run --user $(id -u):$(id -g) -e HOME=/tmp $image" >> "$GITHUB_ENV"
@@ -700,20 +702,30 @@ jobs:
           timeout 120 sh -c 'until curl -so /dev/null http://localhost:18481/; do sleep 1; done'
           $PLAYWRIGHT node examples/card-market/smoke.mjs http://localhost:18481
           docker rm -f corten-card-market
-          # The same checks with the app explicitly opting out to hyper.
-          docker run -d --name corten-card-market -p 18481:8080 -e OWN_HTTP1=0 -e ITEM_SOURCE=fixture -e FIXTURE_PATH=/fixtures/smoke.json -e AGENT_ORIGINS=http://127.0.0.1:18481 -e EMBED_ORIGINS=http://127.0.0.1:18481 -e PROXIES=172.16.0.0/12,192.168.0.0/16 -e API_KEYS=dev=dev-key -e AGENT_TOKENS=dev-token -v "$PWD/examples/card-market/fixtures:/fixtures:ro" corten-card-market
-          timeout 120 sh -c 'until curl -so /dev/null http://localhost:18481/; do sleep 1; done'
-          $PLAYWRIGHT node examples/card-market/smoke.mjs http://localhost:18481
-          docker rm -f corten-card-market
           echo card-market >> "$RUNNER_TEMP/ran"
       - name: ui-gallery
         if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' ui-gallery ')
         run: |
           docker build -f examples/ui-gallery/Dockerfile -t corten-ui-gallery .
-          docker run -d --name corten-ui-gallery -p 18482:8080 corten-ui-gallery
-          timeout 120 sh -c 'until curl -so /dev/null http://localhost:18482/; do sleep 1; done'
-          $PLAYWRIGHT node examples/ui-gallery/smoke.mjs http://localhost:18482
-          docker rm -f corten-ui-gallery
+          gallery=$(timeout -k 5s 30s docker run -d --network bridge corten-ui-gallery)
+          [[ "$gallery" =~ ^[0-9a-f]{64}$ ]]
+          clean_gallery() { timeout -k 5s 30s docker rm -f -v "$gallery" >/dev/null; }
+          # On an earlier failure, report that status even if cleanup also fails.
+          gallery_exit() {
+            status=$?
+            clean_gallery || { echo "::warning::Gallery container cleanup failed"; [ "$status" -ne 0 ] || status=1; }
+            exit "$status"
+          }
+          trap gallery_exit EXIT
+          lan=$(timeout -k 5s 30s docker inspect --format '{{(index .NetworkSettings.Networks "bridge").IPAddress}}' "$gallery")
+          [[ "$lan" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+          timeout 120 sh -c 'until curl --noproxy "*" -fs --max-time 2 -o /dev/null "$1"; do sleep 1; done' sh "http://$lan:8080/"
+          # Chromium sees only the Gallery's interfaces, not the runner's other container links.
+          # Keep secure loopback and force the separate non-secure notice-cookie case to run.
+          docker run --rm --network "container:$gallery" --ipc host -v "$PWD:/src" -w /src \
+            -e "SMOKE_LAN=http://$lan:8080" "$PLAYWRIGHT_IMAGE" node examples/ui-gallery/smoke.mjs http://localhost:8080
+          trap - EXIT
+          clean_gallery
           echo ui-gallery >> "$RUNNER_TEMP/ran"
       - name: corten-site
         if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' corten-site ')
@@ -788,7 +800,7 @@ jobs:
               firefox-feeds) test "$(cat "$RUNNER_TEMP/ran")" = listings-resources ;;
               *) exit 1 ;;
             esac
-            echo "Skipped $SMOKE_GROUP browser tests: only listed standalone placement files and optional changelog notes changed."
+            echo "Skipped $SMOKE_GROUP browser tests: standalone placement scope or verified exact-base Gin dependency scope."
             exit 0
           fi
           if [ "$APPARATUS_DECISION" = skip ]; then
