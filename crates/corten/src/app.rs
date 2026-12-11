@@ -3306,15 +3306,21 @@ impl JsonRead {
     #[inline(never)]
     fn accepts_fields(headers: &http::HeaderMap) -> bool {
         // An API does not negotiate a page mode or locale, revalidate a page, or apply
-        // the write's Fetch Metadata check here. Neither the URL-only handler nor a
-        // middleware can see these fields. The native parser handles persistence and
-        // framing before dispatch; admit only the plain keep-alive token.
+        // the write's Fetch Metadata check here. Only ClientIp reads X-Forwarded-For,
+        // and a URL-only handler cannot take it. The native parser handles persistence
+        // and framing before dispatch; the planned writer honors its close decision.
         // HeaderName classifies standard names already and lowercases the rest.
         // Inspect a value only where it matters, including on repeated lines.
         headers.iter().all(|(name, value)| match *name {
             header::ACCEPT_ENCODING => value.as_bytes() == b"identity" || value.as_bytes().eq_ignore_ascii_case(b"identity"),
             header::ACCEPT => value.as_bytes() == b"*/*" || value.as_bytes().eq_ignore_ascii_case(b"application/json"),
-            header::CONNECTION => value.as_bytes() == b"keep-alive" || value.as_bytes().eq_ignore_ascii_case(b"keep-alive"),
+            header::CONNECTION => {
+                // A lone close token, not a list spread over more than one line.
+                let value = value.as_bytes();
+                value == b"keep-alive"
+                    || value.eq_ignore_ascii_case(b"keep-alive")
+                    || (value.eq_ignore_ascii_case(b"close") && headers.get_all(header::CONNECTION).iter().nth(1).is_none())
+            }
             header::HOST
             | header::USER_AGENT
             | header::ACCEPT_LANGUAGE
@@ -3331,6 +3337,7 @@ impl JsonRead {
                     | b"sec-ch-ua"
                     | b"sec-ch-ua-mobile"
                     | b"sec-ch-ua-platform"
+                    | b"x-forwarded-for"
             ),
         })
     }

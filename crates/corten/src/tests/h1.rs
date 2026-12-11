@@ -104,9 +104,9 @@ async fn planned_json_pipeline_matches_the_ordinary_writer() {
     use crate::h1::head::PLANNED_WRITES;
     let before = PLANNED_WRITES.get();
     let got = planned.closed(request).await;
-    assert_eq!(PLANNED_WRITES.get() - before, 3);
+    assert_eq!(PLANNED_WRITES.get() - before, 4);
     let expected = eager.closed(request).await;
-    assert_eq!(PLANNED_WRITES.get() - before, 3, "the layer saw ordinary headers on all four");
+    assert_eq!(PLANNED_WRITES.get() - before, 4, "the layer saw ordinary headers on all four");
     assert_eq!(statuses(&got), [200; 4]);
     assert_eq!(got.matches("content-length: 2\r\n").count(), 4);
     assert_eq!(got.matches("\r\n\r\n42").count(), 3);
@@ -228,9 +228,13 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         "User-Agent: curl/8.23.0\r\n",
         "Accept: */*\r\n",
         "Accept: Application/JSON\r\n",
+        "Accept: */*\r\nAccept: application/json\r\n",
         "Accept-Language: en-US,fr;q=0.5\r\n",
         "Accept-Encoding: Identity\r\n",
         "Connection: Keep-Alive\r\n",
+        "Connection: close\r\n",
+        "Connection: Close\r\n",
+        "X-Forwarded-For: 192.0.2.7\r\nUser-Agent: curl/8.23.0\r\nAccept: */*\r\n",
         "Cache-Control: no-cache, no-transform\r\n",
         "Pragma: no-cache\r\n",
         "Referer: https://elsewhere.test/\r\n",
@@ -261,9 +265,12 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         "Accept-Encoding: gzip;q=0\r\n",
         "Accept: text/html\r\n",
         "Accept: */*\r\nAccept: application/json;q=0\r\n",
-        "Connection: close\r\n",
         "Connection: keep-alive, X-Marker\r\n",
         "Connection: keep-alive\r\nConnection: close\r\n",
+        "Connection: close, keep-alive\r\n",
+        "X-Forwarded-Proto: https\r\n",
+        "X-Forwarded-Host: localhost\r\n",
+        "Forwarded: for=192.0.2.7\r\n",
         "Trailer: X-Final\r\n",
         "Corten: patch\r\n",
         "X-Unknown: test\r\n",
@@ -291,7 +298,8 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     let admitted = admitted.into_iter().map(|field| (field, get, format!("{host}{field}"), "", 1));
     let staged = staged.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", 0));
     let head = ("HEAD with read fields", "HEAD /api/slow HTTP/1.1", format!("{runtime_read}{host}"), "", 1);
-    for (label, line, fields, body, planned) in cases.chain(admitted).chain(staged).chain([head]) {
+    let wrong_host = ("disallowed Host with admitted fields", get, format!("Host: elsewhere.test\r\n{curl}"), "", 0);
+    for (label, line, fields, body, planned) in cases.chain(admitted).chain(staged).chain([head, wrong_host]) {
         let request = format!("{line}\r\n{fields}\r\n{body}");
         let mut replies = Vec::new();
         for (server, count) in [(&native, planned), (&eager, 0)] {
@@ -329,7 +337,7 @@ async fn planned_json_failure_bytes_match_the_layered_service() {
             let got = native.closed(&req).await;
             let expected = eager.closed(&req).await;
             assert_eq!(statuses(&got), [status, 200], "{id}: {fields:?}");
-            assert_eq!(PLANNED_WRITES.get() - before, usize::from(status == 200), "{id}: {fields:?}");
+            assert_eq!(PLANNED_WRITES.get() - before, 1 + usize::from(status == 200), "{id}: {fields:?}");
             assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()), "{id}: {fields:?}");
         }
     }

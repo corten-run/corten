@@ -93,6 +93,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` (buffered) or `st` (streamed) |
 | `json` | `answers` | `GET /json`: a `Json<i64>` answer | `application/json`, exactly `42` |
 | `json-read-host`, `json-read-curl` | `json-read` API | `GET /read/7`, `Params` in and `Json<u32>` out, with only `Host` or curl 8.23.0's `User-Agent` and `Accept: */*` | `application/json`, exactly `7` |
+| `json-read-nginx` | `json-read` API | The curl GET as forwarded by the [deploy guide's nginx recipe](../../docs/guide/deploy.md#nginx): HTTP/1.1 with `Host`, `X-Forwarded-For` and curl's two fields, no `Connection` or `Upgrade` | Same |
 | `json-read-node` | `json-read` API | The same GET with Node 24.22.1 `fetch`'s seven fields, including `Accept-Encoding: gzip, deflate` | Same |
 | `json-read-browser`, `json-read-corten` | `json-read` API | Same-origin Firefox 159 `fetch` and Corten's `read()` request heads, including the browser's compression offer; `read()` adds `Accept: application/json` | Same |
 | `json-read-identity` | `json-read` API | The `json-read-corten` head with only the encoding offer replaced by `identity`, as when a proxy asks the origin for identity | Same |

@@ -2581,18 +2581,30 @@ rules something out.
     check with `Host` present. Each additional field is on a closed list: `User-Agent`,
     `Accept-Language`, `Cache-Control`, `Pragma`, `Referer`, `Priority`, `Sec-Fetch-Dest`,
     `Sec-Fetch-Mode`, `Sec-Fetch-Site`, `Sec-Fetch-User`, `Sec-CH-UA`, `Sec-CH-UA-Mobile`,
-    `Sec-CH-UA-Platform`, `Accept` of `*/*` or `application/json`, `Connection` of `keep-alive`,
-    or `Accept-Encoding` of `identity`. Every occurrence must pass. The API does not choose a
-    page mode, language, or kept answer, it has no allowed origins, the same-origin check is
-    for writes, and nothing reads the request's cache directives or client hints here. The
-    native parser has already decided persistence and framing. Credentials, `Origin`,
-    validators, ranges, framing fields, upgrades, all other encoding offers, and unknown
-    fields go through the ordinary stages. With compression enabled, a multi-field candidate
-    reads the ordinary encoding offer before the single pass over the other admission rules.
-    A supported coding goes straight to the ordinary stages with the result of that read, not
-    through a second lookup. An offer with no supported coding is still held to the exact
-    `identity` rule in the pass. The JSON body carries the scope's compiled type, security,
-    cache and compression `Vary` fields to the writer, leaving the request's emptied
+    `Sec-CH-UA-Platform`, `X-Forwarded-For`, `Accept` of `*/*` or `application/json`,
+    `Connection` of `keep-alive` or a single `Connection: close`, or `Accept-Encoding` of
+    `identity`. Every occurrence must pass. The API does not choose a page mode, language, or
+    kept answer, it has no allowed origins, the same-origin check is for writes, and nothing
+    reads the request's cache directives or client hints here. Only `ClientIp` reads
+    `X-Forwarded-For`, and the handler cannot take it. The native parser has already decided
+    persistence and framing, and the planned writer honors its decision to close.
+    Credentials, `Origin`, validators, ranges, framing fields, upgrades, all other encoding
+    offers, and unknown fields go through the ordinary stages.
+
+    The [deploy guide's nginx recipe](guide/deploy.md#nginx) can forward a curl read within
+    the list: HTTP/1.1, the original `Host`, `X-Forwarded-For` and the curl fields, with no
+    `Connection` or `Upgrade` for an ordinary GET. An HTTP/1.0 upstream or an upgrade stays
+    staged because the plan is for ordinary HTTP/1.1 reads. A proxy that passes the browser's
+    or Node `fetch`'s default coding offer leaves the read staged for encoding negotiation;
+    one that adds `X-Forwarded-Proto`, `X-Forwarded-Host` or `Forwarded` also leaves it staged
+    because those names are not on the closed list. `Host`, not a forwarding field, still
+    determines whether Corten serves the request.
+
+    With compression enabled, a multi-field candidate reads the ordinary encoding offer before
+    checking the other admission rules. A supported coding goes straight to the ordinary stages
+    with the result of that read, not through a second lookup. An offer with no supported coding
+    is still held to the exact `identity` rule. The JSON body carries the scope's compiled type,
+    security, cache and compression `Vary` fields to the writer, leaving the request's emptied
     header map for the next request. An explicit HEAD handler is classified separately. No
     second path match or author option. The public service, an outer layer, an access log, page
     tags, and error responses never receive deferred fields.

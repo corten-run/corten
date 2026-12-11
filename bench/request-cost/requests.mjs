@@ -229,6 +229,11 @@ const off = {
   json: { configuration: "answers", request: get("/json"), type: "application/json", body: "42" },
   "json-read-host": { ...jsonRead, request: get("/read/7") },
   "json-read-curl": { ...jsonRead, request: get("/read/7", ["User-Agent: curl/8.23.0", "Accept: */*"]) },
+  // docs/guide/deploy.md#nginx, location /: preserve Host, add the client address, and send
+  // neither Connection nor Upgrade upstream for this curl request.
+  "json-read-nginx": { ...jsonRead, request: get("/read/7", [
+    "X-Forwarded-For: 192.0.2.7", "User-Agent: curl/8.23.0", "Accept: */*",
+  ]) },
   "json-read-node": { ...jsonRead, request: get("/read/7", [
     "Connection: keep-alive", "Accept: */*", "Accept-Language: *", "Sec-Fetch-Mode: cors", "User-Agent: node",
     "Accept-Encoding: gzip, deflate",

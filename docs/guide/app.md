@@ -1341,11 +1341,17 @@ its stages in one future and write the scope's fixed response fields together. T
 the scope's deadline, and the private JSON failure responses still apply.
 
 Alongside `Host`, the plan allows fields such as curl's `User-Agent` and `Accept: */*`,
-`Accept: application/json`, and `Connection: keep-alive`. Credentials, `Origin`, conditional
-requests, ranges, body framing, and fields outside the
-[allow list](../design.md#choice-fixed-stages) use the ordinary stages. The plan accepts
-`Accept-Encoding: identity` only; browsers and Node `fetch` still use the ordinary stages when
-they send their default compression offers. Both paths give the same answer.
+`Accept: application/json`, `X-Forwarded-For`, `Connection: keep-alive` and a single
+`Connection: close`. The [deploy guide's nginx recipe](deploy.md#nginx) can forward a curl
+read on the planned path: it keeps `Host`, adds `X-Forwarded-For` and sends neither
+`Connection` nor `Upgrade` for that read. What reaches Corten counts. An upstream HTTP/1.0
+request or an upgrade uses the ordinary stages, as do requests with credentials, `Origin`,
+conditional fields, ranges, body framing or fields outside the
+[allow list](../design.md#choice-fixed-stages), including `X-Forwarded-Proto`,
+`X-Forwarded-Host` and `Forwarded`. The plan accepts `Accept-Encoding: identity` only;
+browser and Node `fetch` reads with their default compression offers still use the ordinary
+stages for encoding negotiation, even through a proxy that passes the offers on. Both paths
+give the same answer.
 
 Dev mode, stored `Json<Raw>` responses, routes that can match more than one API scope, apps
 with outer layers or an access log, and scopes with middleware or CORS (allowed origins)
