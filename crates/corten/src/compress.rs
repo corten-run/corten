@@ -514,6 +514,15 @@ pub(crate) fn encode(coding: Coding, data: &[u8], level: Level) -> Vec<u8> {
 pub(crate) struct Accepts([u16; 3]);
 
 impl Accepts {
+    /// The winning coding for a reply that can only be compressed as it is sent.
+    pub(crate) fn only(coding: Option<Coding>) -> Self {
+        let mut accepts = Self::default();
+        if let Some(coding) = coding {
+            accepts.0[coding as usize] = 1000;
+        }
+        accepts
+    }
+
     /// Whether the request accepts a coding a page is compressed with.
     pub(crate) fn any(self) -> bool {
         self.0 != [0; 3]

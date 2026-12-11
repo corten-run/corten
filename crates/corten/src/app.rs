@@ -3265,7 +3265,7 @@ impl JsonFields {
 }
 
 #[cfg(feature = "compress")]
-type JsonOffer = crate::compress::Accepts;
+type JsonOffer = Option<crate::compress::Coding>;
 #[cfg(not(feature = "compress"))]
 type JsonOffer = ();
 
@@ -3297,7 +3297,9 @@ impl JsonRead {
                     layer.policy.headers(&mut res, None, &scope.csp, false);
                     cache::settle_refused(&mut res);
                     #[cfg(feature = "compress")]
-                    let res = crate::compress::finish(res, _offer, None, None);
+                    // A planned failure is Corten's own newly buffered answer, not a
+                    // stored or streamed representation. Only the winning coding can be used.
+                    let res = crate::compress::finish(res, crate::compress::Accepts::only(_offer), None, None);
                     res
                 }) as crate::router::Answering
             })
@@ -3339,7 +3341,7 @@ impl JsonRead {
         // A URL-only reader needs none of the admitted fields. Give their storage back to the
         // connection in the reply instead of allocating and later clearing another map.
         #[cfg(feature = "compress")]
-        let offer = if req.headers().len() == 1 { JsonOffer::default() } else { crate::compress::negotiate(req.headers()) };
+        let offer = if req.headers().len() == 1 { None } else { crate::compress::negotiate(req.headers()).now() };
         #[cfg(not(feature = "compress"))]
         let offer = ();
         let output = JsonOutput::prepare(&mut req, self.fields.clone());
@@ -3351,7 +3353,10 @@ impl JsonRead {
             return (self.failure)(res, offer).await;
         }
         #[cfg(feature = "compress")]
-        let res = if offer.any() && self.varies { encode_planned_json(res, offer) } else { res };
+        let res = match offer {
+            Some(coding) if self.varies => encode_planned_json(res, coding),
+            _ => res,
+        };
         res
     }
 }
@@ -3359,12 +3364,10 @@ impl JsonRead {
 // After the deadline and panic catch, but before HEAD drops the body. The recycled
 // request map already has room for its two fields: keep the coding there, not in the body box.
 #[cfg(feature = "compress")]
-fn encode_planned_json(mut res: Response, offer: JsonOffer) -> Response {
+fn encode_planned_json(mut res: Response, coding: crate::compress::Coding) -> Response {
     if let Some(bytes) = res.body_mut().held_mut().filter(|bytes| crate::compress::buffered_size(bytes.len() as u64)) {
-        if let Some(coding) = offer.now() {
-            *bytes = crate::compress::encode_now(coding, bytes);
-            res.headers_mut().insert(header::CONTENT_ENCODING, coding.header());
-        }
+        *bytes = crate::compress::encode_now(coding, bytes);
+        res.headers_mut().insert(header::CONTENT_ENCODING, coding.header());
     }
     res
 }

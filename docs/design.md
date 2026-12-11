@@ -2578,13 +2578,16 @@ rules something out.
     The matched GET or HEAD method can bind its buffered `Json<T>` handler and stages into one
     future at startup. It needs a single API scope with no middleware or CORS, and readers that
     are all Corten's `Params` (or none). On HTTP/1.1 the parser's field count and name lookups
-    establish that the request has `Host` alone or, with `compress`, `Host` and one
-    `Accept-Encoding` field; the normal host check still applies. The JSON body carries the
+    establish that the request has `Host` alone or, with `compress`, exactly `Host` and one
+    `Accept-Encoding` field. A repeated offer or any other field takes the ordinary stages;
+    the normal host check still applies. The JSON body carries the
     scope's compiled type, security, cache and compression `Vary` fields to the writer, leaving
     the request's emptied header map for the next request. Negotiation reads the offer before
     that map is cleared. After the handler succeeds, the buffered size threshold, coding choice
-    and one-shot encoder are the ordinary stage's. The writer adds the selected coding after the
-    compiled fields and frames the encoded length. A HEAD runs the same selection before the
+    and one-shot encoder are the ordinary stage's. The selected coding uses the recycled map,
+    in room the two request fields already made. The body still holds exactly one pointer to
+    its compiled fields. The writer adds the selected coding after the compiled fields and
+    frames the encoded length. A HEAD runs the same selection before the
     router removes the body; an explicit HEAD handler is classified separately. No second path
     match or author option. The public service, an outer layer, an access log, page tags and error
     responses never receive deferred fields.
