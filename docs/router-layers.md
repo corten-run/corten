@@ -491,9 +491,9 @@ Smallest first, each pull request reviewable and readable alone.
    them decide what the others can do. If `error_pages` has no word, guarantee 6 leaves no
    route outside an API able to name `deadline`, `security_headers` or `cache_rule`: those
    are then words of an API's routes alone, and a route of the app's own or an area's has
-   whichever of `middleware`, `compression` and `allowed_origins` pass their gates, and
-   `unstaged`. If `middleware` has no word, guarantee
-   5's refusal has one fix, not two: in a scope with middleware a route keeps `deadline` and
+   whichever of `middleware` and `compression` pass their gates, and `unstaged`
+   (`allowed_origins` is an API's setting). If `middleware` has no word, guarantee 5's
+   refusal has one fix, not two: in a scope with middleware a route keeps `deadline` and
    `cache_rule`, or says `unstaged`. Values 4, 5 and 7: one spelling, the default unchanged,
    each mistake a compile error. Tests: each word alone and all together against the full
    stack's answer less that layer's lines; the doctests; the startup refusals; a smoke check
