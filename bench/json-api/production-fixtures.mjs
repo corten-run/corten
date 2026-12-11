@@ -106,11 +106,13 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
       try { for (const stage of ["warmup", ...phases]) {
         const faulted = fault?.app === app && fault?.key === profile.key && fault?.pass === pass && fault?.phase === stage;
         const negative = failure?.app === app && failure?.key === profile.key && failure?.pass === pass && failure?.phase === stage;
-        const synthetic = phaseFixture(stage, negative ? failure.responses : undefined, offset), config = loadConfig(s.options, stage, profile.source);
+        const responses = negative ? failure.responses : undefined;
+        const synthetic = phaseFixture(stage, responses, offset), config = loadConfig(s.options, stage, profile.source);
         if (scheduled) synthetic.command.clock.finishedAt = synthetic.command.clock.startedAt + 2600;
         const path = `${app}/${profile.key}/p${pass}`; mkdirSync(join(folder, path), { recursive: true });
         const ctx = { ...context, load: config }, beforeReads = structuredClone(reads);
-        const afterReads = profile.source === "api" ? { ...reads, synthetic: (reads.synthetic ?? 0) + synthetic.summary.metrics.http_reqs.count } : reads;
+        const requests = synthetic.summary.metrics.http_reqs.count - (responses?.filter((r) => r === "timeout").length ?? 0);
+        const afterReads = profile.source === "api" ? { ...reads, synthetic: (reads.synthetic ?? 0) + requests } : reads;
         const upstream = (reads) => {
           const n = Object.values(reads).reduce((a, b) => a + b, 0);
           return { upstreamReads: reads, upstreamResponses: { status: 200, completed: n ? { 200: n } : {}, aborted: 0 } };

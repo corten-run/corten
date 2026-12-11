@@ -103,12 +103,19 @@ function inspectReport(summary, { load, commit, verifySource }) {
   assert.ok([1, 3, 5].includes(summary.options.passes), "invalid pass count");
   assert.ok(typeof load === "function", "raw evidence reader required");
   const warnings = [], apps = {}, cases = summary.group.cases, preparationGates = [], execution = new Map();
+  const appProblems = new Set();
+  let attemptComplete = true, replayedAttempt = true, replayedComplete = true;
   const gated = summary.timingDisposition === "gated-functional";
   const preparation = timed && summary.options.checkOnly === true;
-  const problem = (label, error) => warnings.push(`${label}: ${error.message ?? error}`);
-  const check = (label, fn, preparation = true) => {
+  const replayTiming = timed && !gated && !preparation;
+  const problem = (label, error, app) => {
+    warnings.push(`${label}: ${error.message ?? error}`);
+    if (app === undefined) attemptComplete = false;
+    else appProblems.add(app);
+  };
+  const check = (label, fn, { preparation = true, app } = {}) => {
     let valid = false;
-    try { fn(); valid = true; } catch (error) { problem(label, error); }
+    try { fn(); valid = true; } catch (error) { problem(label, error, app); }
     if (preparation) preparationGates.push(valid);
     return valid;
   };
@@ -188,7 +195,7 @@ function inspectReport(summary, { load, commit, verifySource }) {
         } else { functionalVerifiers[key](checked.functional, raw.events); row.functional = true; }
       });
       const runs = entry?.runs?.[key] ?? [];
-      let observationComplete = true, targetFailed = false;
+      const timingApp = replayTiming ? app : undefined;
       const timing = check(`${app} ${key} timing`, () => {
         if (gated || preparation) {
           assert.deepEqual(entry.runs[key], [], "timing started despite global parity gate or check-only mode");
@@ -200,23 +207,30 @@ function inspectReport(summary, { load, commit, verifySource }) {
         const used = new Set(); let replayed = true;
         // Each saved pass replays on its own, so an invalid or unfinished pass cannot
         // hide later valid passes; its own failure stays a warning and the row incomplete.
-        for (const run of runs) replayed = check(`${app} ${key} timing pass ${run?.pass}`, () => {
-          assert.ok(Number.isInteger(run?.pass) && run.pass >= 1 && run.pass <= summary.options.passes && !used.has(run.pass), "duplicate/wrong pass");
+        for (const run of runs) {
+          const label = `${app} ${key} timing pass ${run?.pass}`;
+          if (!Number.isInteger(run?.pass) || run.pass < 1 || run.pass > summary.options.passes || used.has(run.pass)) {
+            problem(label, "duplicate/wrong pass"); replayed = false; continue;
+          }
           used.add(run.pass);
-          const passExpected = { ...expected, pass: run.pass }, context = runtimeContext(summary, profile);
-          if (timed) {
-            let replay;
-            try { replay = replayTimedRun(run, passExpected, summary.options, load, summary.tools, context); }
-            catch (error) {
-              // Keep the independently joined phases before an apparatus fault, never as a complete pass.
-              try { derivedRuns.push(replayTimedRun(run, passExpected, summary.options, load, summary.tools, context, { prefix: true })); } catch {}
-              throw error;
-            }
-            derivedRuns.push(replay);
-            execution.set(`${app}/${key}/${run.pass}`, replay.window);
-          } else verifyRun(run, passExpected, summary.options, load, summary.tools, context);
-          row.passes++;
-        }, false) && replayed;
+          replayed = check(label, () => {
+            const passExpected = { ...expected, pass: run.pass }, context = runtimeContext(summary, profile);
+            if (timed) {
+              let replay;
+              try { replay = replayTimedRun(run, passExpected, summary.options, load, summary.tools, context, { collectMetricMismatch: true }); }
+              catch (error) {
+                // Keep the independently joined phases before an apparatus fault, never as a complete pass.
+                try { derivedRuns.push(replayTimedRun(run, passExpected, summary.options, load, summary.tools, context, { prefix: true })); } catch {}
+                throw error;
+              }
+              derivedRuns.push(replay);
+              // A saved metric mismatch invalidates the app, not the independently proved window.
+              execution.set(`${app}/${key}/${run.pass}`, replay.window);
+              assert.equal(replay.metricMismatch, undefined, replay.metricMismatch);
+            } else verifyRun(run, passExpected, summary.options, load, summary.tools, context);
+            row.passes++;
+          }, { preparation: false, app: timingApp }) && replayed;
+        }
         if (timed) {
           row.projection = timedCaseProjection(derivedRuns, summary.options.passes);
           assert.ok(isDeepStrictEqual(row.projection, entry.projections?.[key]), "saved timed pass projection differs from raw replay");
@@ -224,18 +238,22 @@ function inspectReport(summary, { load, commit, verifySource }) {
         assert.ok(replayed, "one or more JSON timing passes failed replay");
         assert.equal(runs.length, summary.options.passes, "missing requested JSON passes");
         verifyAggregates(entry.aggregates[key], runs, summary.options.passes);
-      }, preparation);
+      }, { preparation, app: timingApp });
+      let observationComplete = true, targetFailed = false;
       if (timed) {
         // Preserve only independently replayed cells when another pass is missing
         // or invalid. A saved projection never supplies trusted fallback numbers.
         row.projection = timedCaseProjection(derivedRuns, summary.options.passes);
-        for (const replay of derivedRuns) for (const o of Object.values(replay.phases)) {
-          observationComplete &&= o.observationComplete; targetFailed ||= o.targetOutcome === "failed";
-        }
-        observationComplete &&= timing && row.projection.loadOutcome !== "incomplete";
+        targetFailed = derivedRuns.some((r) => Object.values(r.phases).some((o) => o.targetOutcome === "failed"));
+        const observed = derivedRuns.every((r) => r.window !== null) && row.projection.loadOutcome !== "incomplete";
+        observationComplete = timing && observed;
+        // Compare the producer's flags to raw gates, not to the report's saved-metric checks.
+        const producerTiming = replayTiming ? observed : timing;
+        replayedAttempt &&= row.functionalComplete && producerTiming;
+        replayedComplete &&= row.functional && producerTiming && !targetFailed;
         row.timedOutcome = gated ? "not-run-functional-gate" : preparation ? "not-run-check-only" : !observationComplete ? "incomplete" : targetFailed ? "failed" : "passed";
-        row.comparisonEligible = observationComplete && !targetFailed ? true : null;
-        if (!observationComplete && timing && !gated && !preparation) problem(`${app} ${key} attribution`, Object.values(derivedRuns).flatMap((r) => Object.values(r.phases).flatMap((p) => p.incompleteReasons)).join("; "));
+        if (!observed && timing && replayTiming) problem(`${app} ${key} attribution`,
+          derivedRuns.flatMap((r) => Object.values(r.phases).flatMap((p) => p.incompleteReasons)).join("; "), app);
       }
       // Partial values are retained and labeled, never zero-filled or a complete comparison.
       const available = timed ? derivedRuns.filter((r) => r.phases.sat64).map((r) => ({ phases: Object.fromEntries(Object.entries(r.phases).map(([p, metrics]) => [p, { metrics }])) }))
@@ -252,7 +270,7 @@ function inspectReport(summary, { load, commit, verifySource }) {
     }
   }
   const negative = Object.values(apps).some((rows) => Object.values(rows).some((r) => r.functionalComplete && !r.functional));
-  if (timed && !gated && !preparation) check("executed matrix continuity", () => {
+  if (replayTiming) check("executed matrix continuity", () => {
     const seen = new Set(), tails = {}, upstreamLives = {}; let previousEnd = Date.parse(summary.startedAt);
     for (const item of timingPlan(summary.options, summary.group.contractSha256)) {
       const window = execution.get(`${item.app}/${item.profile.key}/${item.pass}`), payload = item.profile.payload;
@@ -265,45 +283,39 @@ function inspectReport(summary, { load, commit, verifySource }) {
     const terminal = load(summary.readTail);
     assert.ok(Number.isSafeInteger(terminal.at) && terminal.at >= previousEnd && terminal.at <= Date.parse(summary.finishedAt), "final upstream read observation clock missing");
     assert.ok(isDeepStrictEqual(terminal.reads, tails), "upstream reads after final app teardown");
-  }, false);
-  const timedNegative = timed && Object.values(apps).some((rows) => Object.values(rows).some((r) => r.timedOutcome === "failed"));
+  }, { preparation: false });
   if (negative || timed) check("owned cleanup", () => assert.deepEqual(load(summary.cleanup), { runId: summary.runId, containers: [], networks: [] }, "owned resource cleanup is not proven"));
   check("suite outcome", () => {
     assert.equal(gated, negative, "global timing disposition differs from replayed functional outcomes");
-    assert.equal(summary.complete, timed ? !preparation && !gated && !timedNegative && Object.values(apps).every((rows) => Object.values(rows).every((r) => r.complete)) : !gated, "runner outcome differs from replayed gates");
+    assert.equal(summary.complete, timed ? replayTiming && replayedComplete : !gated, "runner outcome differs from replayed gates");
     assert.equal(summary.checksPassed, preparation ? Object.values(apps).every((rows) => Object.values(rows).every((r) => r.functional)) : !gated);
-    if (timed) assert.equal(summary.attemptComplete, !preparation && Object.values(apps).every((rows) => Object.values(rows).every((r) => r.attemptComplete)), "runner attempt outcome differs from replay");
+    if (timed) assert.equal(summary.attemptComplete, !preparation && replayedAttempt, "runner attempt outcome differs from replay");
     if (gated) {
       assert.ok(negative, "no replayed target violation for global gate");
     }
     assert.deepEqual(summary.failures, [], "recorded runner failures"); assert.deepEqual(summary.cleanupFailures, [], "recorded cleanup failures");
     assert.notEqual(summary.options.checkOnly, true, "check-only evidence is not a timed baseline");
-  }, false);
-  const baseline = warnings.length === 0 && !gated && !negative && !timedNegative;
-  const attemptComplete = warnings.length === 0;
+  }, { preparation: false });
   const functionalAttemptComplete = preparationGates.every(Boolean);
-  const outcomes = summary.group.apps.map((app) => ({ app, outcome: timed && !attemptComplete ? "incomplete"
+  const outcomes = summary.group.apps.map((app) => ({ app, outcome: timed && (!attemptComplete || appProblems.has(app)) ? "incomplete"
     : Object.values(apps[app]).some((r) => r.functionalComplete && !r.functional || r.timedOutcome === "failed") ? "failed"
     : Object.values(apps[app]).some((r) => !r.functionalComplete || timed && !r.attemptComplete) ? "incomplete" : "passed" }));
-  // A coherent, supported timed target failure blames only its app. Peers stay comparable
-  // only when every report-wide and per-row gate (harness, provenance, source identity,
-  // headroom, continuity, cleanup) passed, i.e. the attempt has no warning at all.
-  const peers = timed && attemptComplete && !gated && !negative && timedNegative;
-  const comparisonEligibleApps = baseline ? [...summary.group.apps]
-    : peers ? summary.group.apps.filter((app) => Object.values(apps[app]).every((r) => r.complete)) : [];
+  const comparisonEligibleApps = attemptComplete && !gated && !negative
+    ? outcomes.filter(({ outcome }) => outcome === "passed").map(({ app }) => app) : [];
+  const baseline = comparisonEligibleApps.length === summary.group.apps.length;
   for (const [app, rows] of Object.entries(apps)) for (const row of Object.values(rows)) {
     const eligible = comparisonEligibleApps.includes(app);
     if (row.rps) row.rps.unverifiedPartial = !eligible;
     if (timed) row.comparisonEligible = eligible ? true : null;
     if (timed && !attemptComplete && ["passed", "failed"].includes(row.timedOutcome)) row.timedOutcome = "incomplete";
   }
-  const failedApps = outcomes.filter((o) => o.outcome === "failed").map((o) => o.app);
+  const excluded = outcomes.filter((o) => o.outcome !== "passed").map(({ app, outcome }) => `${app} ${outcome}`).join(", ");
   return { group: summary.group, round: summary.round, commit: summary.commit, baseline, attemptComplete, functionalAttemptComplete,
     outcomes, comparisonEligibleApps, apps, warnings,
     config: { options: summary.options, measurement: summary.measurement, timingPlan: summary.timingPlan, commitAfter: summary.commitAfter, dirty: summary.dirty, dirtyAfter: summary.dirtyAfter },
     status: baseline ? "COMPLETE" : !attemptComplete ? "INCOMPLETE: not a baseline"
-      : peers ? `COMPLETE ATTEMPT: timed target failure (${failedApps.join(", ")}); not a baseline; comparison eligible only for independently complete apps (${comparisonEligibleApps.join(", ") || "none"})`
-      : `COMPLETE ATTEMPT: ${timedNegative ? "timed target" : "functional"} failure; not a baseline`,
+      : gated ? "COMPLETE ATTEMPT: functional failure; not a baseline"
+      : `COMPLETE ATTEMPT: ${excluded}; comparison eligible: ${comparisonEligibleApps.join(", ") || "none"}`,
     fixtureHashes: Object.fromEntries(Object.entries(fixtures).map(([p, f]) => [p, sha256(JSON.stringify(f))])) };
 }
 

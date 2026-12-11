@@ -445,16 +445,14 @@ failure, abnormal/signal/expired/interrupted exits, I/O/output/marshal faults, b
 source evidence, runtime or cleanup remain apparatus/incomplete failures, never app blame.
 Every saved metric, aggregate and pass-cell projection is recomputed. Reports retain
 failed and missing passes, response counts and min/median/max ranges. Each saved pass
-replays on its own, so an invalid pass cannot hide later ones. A pass ended by an
-apparatus fault keeps the phases before it that independently replay (including a
-coherent normal 99), but its row, app and attempt stay incomplete, never failed or
-comparable. An incomplete attempt has no comparison eligibility. In a complete timed
-attempt, a supported coherent target failure blames only its app: that app's rows stay
-`comparisonEligible: null`, and `comparisonEligibleApps` lists only apps whose every row
-independently completed. Any warning (harness, provenance, source identity, headroom,
-continuity or cleanup) leaves all public v2 app verdicts incomplete and no app comparable;
-independently replayed per-phase counts remain visible. Such an attempt is not a baseline,
-and `--require-complete` still fails it, as it does a functional negative.
+replays on its own, so an invalid pass cannot hide later ones. Phases that independently
+replay keep their request counts, including failures. When the report-wide checks pass,
+a row with incomplete attribution or a saved timing mismatch excludes only its app,
+as does a supported timed target failure. The report names excluded apps and lists only
+apps whose every row passed in `comparisonEligibleApps`. Report-wide problems, including
+configuration, provenance, execution continuity (including a missing window), cleanup
+or suite outcome, still make the attempt incomplete and every app incomparable.
+`--require-complete` still requires the whole group to be a baseline.
 When the native load command itself faults (timeout, signal, I/O), the raw phase keeps
 its first message line, at most 512 characters, before any capture check it provoked;
 the phase stays an apparatus fault with null metrics.
