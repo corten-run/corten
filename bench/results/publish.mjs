@@ -321,7 +321,7 @@ function showNative({ status, tables }, group) {
   }
   const methods = {
     "catalog-page": "Headline rates are median successful requests per second at 64 users [min, max], with measured/requested passes. The timed-outcome table keeps losses at other loads visible.",
-    "localized-marketplace": "Rates are native medians [min–max]; stopped and failed profiles keep their observed outcomes. Admission describes feature parity, not timed success.",
+    "localized-marketplace": "Rates are native medians [min–max]. Requests/s counts all requests, including failed requests; read it alongside Failed %. Stopped and failed profiles keep their observed outcomes. Admission describes feature parity, not timed success.",
     "json-api": "Native tables separate functional checks, source audit and verified timing. Missing or unverified results are not zeroes or baseline comparisons.",
   };
   return [nativeVerdicts[status], methods[group], ...tables.map(({ scope, columns, rows }) =>

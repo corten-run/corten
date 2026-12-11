@@ -10,7 +10,7 @@ Runner exit: 0
 
 Read the per-adapter gates and load outcomes below; this is not an overall pass verdict.
 
-Rates are native medians [min–max]; stopped and failed profiles keep their observed outcomes. Admission describes feature parity, not timed success.
+Rates are native medians [min–max]. Requests/s counts all requests, including failed requests; read it alongside Failed %. Stopped and failed profiles keep their observed outcomes. Admission describes feature parity, not timed success.
 
 ### Feature Qualification
 
