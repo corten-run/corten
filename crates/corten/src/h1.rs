@@ -103,7 +103,11 @@
 //! rules, and a quiet wait after EOF or the abandoned-upload discard limit is bounded by the
 //! send timeout, or by [`QUIET`] where it is `None`. A handler the bound ends is answered 503;
 //! an answer already begun is cut. A started live feed subscription is cut on EOF when its
-//! producer waits and its output has flushed. A read error ends the connection:
+//! producer waits and its output has flushed. A client that closed the whole connection sends
+//! the same FIN, so on plain TCP on Linux a handler that waits behind a known EOF on an HTTP/1.1
+//! request, before any of its answer is written, has a `100 Continue` written ahead of it
+//! ([`Conn::probe`]): a client that has gone resets the connection when that arrives, and the
+//! reset ends the handler. A read error ends the connection:
 //! any active body read is failed first, and the app's reader polled once to see it, and nothing
 //! it answers then is written; the answers already made go out where the transport takes them
 //! without waiting.
@@ -532,6 +536,9 @@ struct Conn<I> {
     stalled: bool,
     /// A read found a clean end. Bytes already read remain available to the parser.
     eof: bool,
+    /// A `100 Continue` went out behind that end, so a client that closed altogether resets
+    /// ([`Conn::probe`]). Once a connection.
+    probed: bool,
     /// A read failed: the connection's end ([`Conn::fail_read`]). An active body reader is given
     /// the error first, and every later look reports it ([`Conn::poll_left`]).
     read_failed: bool,
@@ -588,6 +595,11 @@ const PASSED: usize = 8_192 + 16_384;
 /// [`crate::App::send_timeout`] is `None`: its default. Behind a proxy, the proxy's clean close of
 /// its connection is how its client's abort arrives, and a half-close looks the same.
 const QUIET: Duration = Duration::from_secs(60);
+/// How long after a known EOF's `100 Continue` probe has flushed the connection first asks the
+/// kernel whether its client reset it, doubling after each look that finds no reset, up to the
+/// quiet bound ([`Conn::probe`]). A client that closed altogether answers the probe with a reset
+/// a round trip after it goes; one that only closed its sending side reads it.
+const RESET_CHECK: Duration = Duration::from_millis(1);
 /// The longest a closing connection waits for more of what its client sent behind the last answer.
 /// Bytes already there when the wait ends may still be read and discarded ([`Drain`]).
 const DRAIN: Duration = Duration::from_millis(50);
@@ -628,6 +640,9 @@ pin_project_lite::pin_project! {
         written: u64,
         #[pin]
         timer: tokio::time::Sleep,
+        // After a probe ([`Conn::probe`]): when to ask next whether the client reset the
+        // connection, and the wait before that look. Boxed, made only once a probe has flushed.
+        check: Option<(Pin<Box<tokio::time::Sleep>>, Duration)>,
     }
 }
 
@@ -695,6 +710,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             unflushed: false,
             stalled: false,
             eof: false,
+            probed: false,
             read_failed: false,
             discard_left: PASSED,
             quiet: match clock {
@@ -1102,6 +1118,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         if timed.timer.poll(cx).is_ready() {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "corten: no answer progress past the send timeout"));
+        }
+        if self.probed {
+            if let Some(reset) = poll_reset(timed.check, bound, &self.io, cx) {
+                return Err(self.fail_read(reset));
+            }
         }
         Ok(())
     }
@@ -1619,10 +1640,41 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         // While the handler waits, everything written so far goes out: the answers before this
         // one.
+        if self.eof && !self.probed {
+            self.probe(asked.http11);
+        }
         if let Err(error) = self.send_while_waiting(cx) {
             return Poll::Ready(Err(self.gave_up(error, asked)));
         }
         Poll::Pending
+    }
+
+    /// A handler waits behind a known EOF, and none of its answer has been written. A client that
+    /// closed only its sending side may still read the answer (RFC 9112, section 9.6); one that
+    /// closed the connection, as a browser does when it aborts a fetch and a proxy does when its
+    /// own client leaves, is gone, and the same FIN is all either sends. On a plain TCP socket
+    /// on Linux, write one `100 Continue` ahead of the answer, an interim answer every HTTP/1.1
+    /// client must accept (RFC 9110, section 15.2). A peer that has closed its socket answers
+    /// that byte with a reset (RFC 1122, section 4.2.2.13), which ends the connection as any
+    /// reset does and drops the handler ([`Conn::poll_quiet`] looks); a client still reading
+    /// gets the answer behind it. Not for an HTTP/1.0 request, which may not be sent a `1xx`,
+    /// nor a body still being read (whose read fails at the EOF), a switch or tunnel, other
+    /// transports (TLS takes a TCP FIN without `close_notify` for a read error already), or a
+    /// runtime with no clock to time the looks. Called while not yet probed: written once a
+    /// connection.
+    #[cold]
+    #[inline(never)]
+    fn probe(&mut self, http11: bool) {
+        if !cfg!(target_os = "linux") || !http11 || self.feed.is_some() || self.switch.is_some() || self.quiet.bound().is_none()
+        {
+            return;
+        }
+        if !(&self.io as &dyn std::any::Any).is::<crate::watch::Watched<tokio::net::TcpStream>>() {
+            return;
+        }
+        self.probed = true;
+        self.lend();
+        self.out.extend_from_slice(GO_ON);
     }
 
     /// The handler is given up while it waits. Where the quiet bound did it, the 503 goes in the
@@ -2105,7 +2157,36 @@ fn discard_up_to<I: AsyncRead + Unpin>(io: &mut I, cx: &mut Context<'_>, limit: 
 #[cold]
 #[inline(never)]
 fn timer(bound: Duration, written: u64) -> Pin<Box<Timed>> {
-    Box::pin(Timed { bound, written, timer: tokio::time::sleep(bound) })
+    Box::pin(Timed { bound, written, timer: tokio::time::sleep(bound), check: None })
+}
+
+/// After a probe ([`Conn::probe`]) has flushed: whether the client has reset the connection,
+/// asked of the kernel [`RESET_CHECK`] after the quiet wait began and then at waits that double,
+/// up to `bound`, the quiet bound. The reset, where one came.
+#[cold]
+#[inline(never)]
+fn poll_reset<I: 'static>(
+    check: &mut Option<(Pin<Box<tokio::time::Sleep>>, Duration)>,
+    bound: Duration,
+    io: &I,
+    cx: &mut Context<'_>,
+) -> Option<io::Error> {
+    let (sleep, wait) = check.get_or_insert_with(|| (Box::pin(tokio::time::sleep(RESET_CHECK)), RESET_CHECK));
+    while sleep.as_mut().poll(cx).is_ready() {
+        if let Some(reset) = reset_of(io) {
+            return Some(reset);
+        }
+        *wait = wait.saturating_mul(2).min(bound).max(RESET_CHECK);
+        sleep.as_mut().reset(tokio::time::Instant::now().checked_add(*wait)?);
+    }
+    None
+}
+
+/// The error a reset left on a plain TCP socket (`SO_ERROR`). Linux keeps it there for a socket
+/// that has read its peer's FIN, whose reads go on returning EOF, as it does for any other.
+fn reset_of<I: 'static>(io: &I) -> Option<io::Error> {
+    let tcp = (io as &dyn std::any::Any).downcast_ref::<crate::watch::Watched<tokio::net::TcpStream>>()?;
+    tcp.io.take_error().unwrap_or_else(Some)
 }
 
 /// Whether the runtime this is called on has a clock (a time driver). On one built without it
