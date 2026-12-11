@@ -9264,6 +9264,27 @@ rules something out.
     a `Req`, ties the signal made for it (`signal::Detached`) the same way; that case was not
     counted.
 
+    Tying a signal made in a poll, carrying a rebuilt request's marks and keeping the error page
+    in custody (above, #3106) were counted on 2026-12-11 with `crates/corten/tests/router_cost.rs`
+    (release, Rust 1.100.1) under callgrind and memcheck (Valgrind 3.26.0, an Ubuntu 26.04
+    container), as the difference between 1,200 and 200 requests divided by 1,000, in two rounds
+    in opposite orders, at main (`49712a33d`) and this change (`445befaa8`), instructions a
+    request: a staged page 10,815.1 and 10,815.0; a text answer under an API 8,510.0 and 8,510.0;
+    a write to an app that keeps pages 11,265.9 and 11,265.9; a 404 drawn by the default error
+    page 17,063.7 and 17,238.8 (+175, +1.03%); and a 405 drawn by a rendered error page
+    (`rendered_method_refusal_cost`) 18,059.0 and 18,236.0 (+177, +0.98%). Each is the same
+    within 1.1 in the second round. Allocations a request are the same at both (17, 13, 19, 25
+    and 28 blocks); an error page takes 8 bytes more (8,358 against 8,350 for the 404, 9,114
+    against 9,106 for the 405), the request's signal held in its box. The error page's 175 are
+    the wrapper's: the signal found in the request's extensions and cloned, the larger box
+    filled, and the custody started and ended around each poll, with the tied signals gathered
+    as it ends. The staged future is the same size at both (2,472 bytes,
+    `router::tests::staged_page_future_sizes`). An earlier head that held the custody in
+    `page::error_page`'s own poll (`b58c0a4db`) counted 10,858.9 for the page (+0.41%), 8,554.0
+    under an API (+0.52%), 11,321.9 for the write (+0.50%), 17,183.6 for the 404 and 18,167.1
+    for the 405, its staged future 2,744 bytes against 2,472, over that test's bound. These are
+    instruction counts, not cycles.
+
     A keyed answer also loses a date it was given (`Last-Modified`), as it loses a tag: Corten
     answers no `If-Modified-Since` itself, but a `304` the app or a middleware gave to one would
     keep a body whose key the browser may already have sent
@@ -9665,7 +9686,12 @@ rules something out.
     of counts above, and the same test's rows for a key in a placed fragment, a `Req` moved to a
     spawned or blocking task, reads of a caller, `ClientIp`, `ClientZone` and `ConnectionInfo`
     with the signal taken away, and a locale negotiated in a spawned task, which fail at
-    `98713f30c` and pass at `116063087`; 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    `98713f30c` and pass at `116063087`; 2026-12-11 for a request moved to a task and the error
+    page: the third set of counts above, the same test's rows for a request or parts moved to a
+    spawned or blocking task with a signal made in the poll, and for a rebuilt request's caller
+    and locale read in a task, and
+    `tests::cache::marks_an_error_page_made_through_a_replaced_signal_reach_the_answer`, which
+    fail at `49712a33d` and pass at `445befaa8`; 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
     `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
     before counting, then two opposite-order rounds of 1,000 requests per case and build. A
     rebuilt request to a handler with no arguments saved five allocations and about 958
