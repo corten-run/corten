@@ -3296,11 +3296,7 @@ impl JsonRead {
             return false;
         }
         let headers = req.headers();
-        // Decline coding offers without a header-map lookup or classifying the rest of the head.
-        (headers.len() == 1
-            || (headers.iter().all(|(name, value)| {
-                *name != header::ACCEPT_ENCODING || value.as_bytes().eq_ignore_ascii_case(b"identity")
-            }) && Self::accepts_fields(headers)))
+        (headers.len() == 1 || Self::accepts_fields(headers))
             // The ordinary host check also rejects repeated Host lines.
             && headers.contains_key(header::HOST)
             && self.host.asked(req) == crate::security::Asked::Here
@@ -3312,13 +3308,26 @@ impl JsonRead {
         // the write's Fetch Metadata check here. Neither the URL-only handler nor a
         // middleware can see these fields. The native parser handles persistence and
         // framing before dispatch; admit only the plain keep-alive token.
-        // Encoding lines have already been checked, including repetitions.
-        headers.iter().all(|(name, value)| match name.as_str() {
-            "host" | "accept-encoding" | "user-agent" | "accept-language" | "cache-control" | "pragma" | "referer"
-            | "priority" | "sec-fetch-dest" | "sec-fetch-mode" | "sec-fetch-site" | "sec-fetch-user" | "sec-ch-ua"
-            | "sec-ch-ua-mobile" | "sec-ch-ua-platform" => true,
-            "accept" => value == "*/*" || value.as_bytes().eq_ignore_ascii_case(b"application/json"),
-            "connection" => value.as_bytes().eq_ignore_ascii_case(b"keep-alive"),
+        // HeaderName is already lowercase. Match names by length and bytes and only
+        // inspect a value where it matters. Iteration checks repeated lines as well.
+        headers.iter().all(|(name, value)| match name.as_str().as_bytes() {
+            b"accept-encoding" => value.as_bytes().eq_ignore_ascii_case(b"identity"),
+            b"accept" => value.as_bytes() == b"*/*" || value.as_bytes().eq_ignore_ascii_case(b"application/json"),
+            b"connection" => value.as_bytes().eq_ignore_ascii_case(b"keep-alive"),
+            b"host"
+            | b"user-agent"
+            | b"accept-language"
+            | b"cache-control"
+            | b"pragma"
+            | b"referer"
+            | b"priority"
+            | b"sec-fetch-dest"
+            | b"sec-fetch-mode"
+            | b"sec-fetch-site"
+            | b"sec-fetch-user"
+            | b"sec-ch-ua"
+            | b"sec-ch-ua-mobile"
+            | b"sec-ch-ua-platform" => true,
             _ => false,
         })
     }
