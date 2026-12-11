@@ -151,21 +151,16 @@ test("unconfirmed bootstrap retains daemon resources for operator cleanup", () =
   assert.deepEqual(removals(f.calls), []);
 });
 
-test("a name taken or an Engine replaced while state is created never reaches bootstrap", () => {
-  const created = (state) => {
-    state.volume = { Name: state.volumeName, Driver: "local", Scope: "local", CreatedAt: "2026-12-09T03:00:00Z",
-      Labels: { "org.corten.rebuild.owner": state.owner } };
-    return state.volumeName;
-  };
-  const taken = engine({ "volume create": (state) => {
-    state.node = { Id: foreign, Name: state.containerName };
-    return created(state);
-  } });
+test("a name taken or an Engine replaced after the state check never reaches bootstrap", () => {
+  // Change the daemon during the last inspection before bootstrap, so a recheck moved any
+  // earlier would miss it.
+  const inspected = (change) => (state) => { change(state); return JSON.stringify(state.volume); };
+  const taken = engine({ "volume inspect": inspected((state) => { state.node = { Id: foreign, Name: state.containerName }; }) });
   assert.throws(() => taken.with(forbiddenBuild), /bootstrap or ownership unconfirmed; daemon resources retained/);
-  const replaced = engine({ "volume create": created });
-  assert.throws(() => replaced.with(forbiddenBuild, () => {}, () => {
-    if (replaced.state.volume) throw new Error("fixture Engine replaced");
-  }), /bootstrap or ownership unconfirmed; daemon resources retained/);
+  let moved = false;
+  const replaced = engine({ "volume inspect": inspected(() => { moved = true; }) });
+  assert.throws(() => replaced.with(forbiddenBuild, () => {}, () => { if (moved) throw new Error("fixture Engine replaced"); }),
+    /bootstrap or ownership unconfirmed; daemon resources retained/);
   for (const f of [taken, replaced]) {
     assert.ok(!f.calls.some(([kind, action]) => kind === "buildx" && action === "inspect"));
     assert.deepEqual(removals(f.calls), []);

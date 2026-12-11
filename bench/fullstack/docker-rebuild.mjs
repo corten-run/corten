@@ -94,9 +94,15 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
 
   /** @param {Docker} docker @param {string} id */
   const usec = (docker, id) => {
-    const stat = docker(["exec", id, "cat", "/sys/fs/cgroup/cpu.stat"]);
+    // Saved rows and logs get fixed text, never what the builder or Docker returned.
+    let stat;
+    try { stat = docker(["exec", id, "cat", "/sys/fs/cgroup/cpu.stat"]); }
+    catch (cause) {
+      const Failure = cause instanceof RebuildCommandUnsettled ? RebuildCommandUnsettled : Error;
+      throw new Failure("builder CPU counter read failed", { cause });
+    }
     const m = /^usage_usec (\d+)$/m.exec(stat);
-    if (!m) throw new Error(`no usage_usec in the builder's cpu.stat: ${stat}`);
+    if (!m) throw new Error("no usage_usec in the builder's cpu.stat");
     const value = Number(m[1]);
     if (!Number.isSafeInteger(value)) throw new Error("builder CPU counter is not a safe integer");
     return value;
@@ -124,7 +130,7 @@ export function runDiagnostic(/** @type {import("./build-diagnostic.mjs").Diagno
     if (after < c) throw new Error("builder CPU counter went backwards");
     const cpuS = +((after - c) / 1e6).toFixed(1);
     const ran = ranSteps(output);
-    if (mustRun && !ranARun(ran)) throw new Error(`a build after the edit ran no RUN step (it ran: ${ran.join("; ") || "nothing"})`);
+    if (mustRun && !ranARun(ran)) throw new Error(`a build after the edit ran no RUN step (it ran ${ran.length} other steps)`);
     const compiled = compiledIn(output);
     return { ms, cpuS, ran: ran.length, ...(compiled.length ? { compiled } : {}) };
   };

@@ -200,7 +200,8 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
               }
               if (mode === "rebuild-counter-regressed") return ok("#1 [1/1] RUN fixture\\n");
               if (mode === "rebuild-complete") return ok("#1 [1/1] RUN fixture\\n");
-              if (["rebuild-settled", "rebuild-uncertain", "switch-test"].includes(mode)) return ok();
+              if (mode === "rebuild-settled") return ok("#1 [1/1] COPY private-buildx-CANARY\\n");
+              if (["rebuild-uncertain", "switch-test", "rebuild-cpu-unreadable", "rebuild-cpu-refused"].includes(mode)) return ok();
               throw new Error("unexpected measured Buildx call in " + mode);
             case "container rm":
               if (args.at(-1) !== container?.Id) throw new Error("expected removal by exact container ID");
@@ -218,6 +219,8 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
                 if (mode === "rebuild-daemon-replaced" && builds) replaced = true;
                 if (mode === "rebuild-restarted") return ok(builds ? "usage_usec 100\\n" : "usage_usec 1\\n");
                 if (mode === "rebuild-counter-regressed") return ok(builds ? "usage_usec 1\\n" : "usage_usec 100\\n");
+                if (mode === "rebuild-cpu-unreadable") return ok("private-buildx-CANARY\\n");
+                if (mode === "rebuild-cpu-refused") return { ...refuse(), stdout: "private-buildx-CANARY", stderr: "private-buildx-CANARY" };
                 return ok("usage_usec 1\\n");
               }
               throw new Error("unexpected private Docker command " + command);
@@ -445,6 +448,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
       ["rebuild-context-switched", 0, 1, 1, 1], ["rebuild-daemon-replaced", 4, 1, 0, 0],
       ["rebuild-later-failure", 4, 1, 0, 0],
       ["rebuild-restarted", 0, 1, 1, 1], ["rebuild-counter-regressed", 0, 1, 1, 1],
+      ["rebuild-cpu-unreadable", 0, 1, 1, 1], ["rebuild-cpu-refused", 0, 1, 1, 1],
       ["rebuild-uncertain", 4, 1, 1, 0], ["rebuild-unacknowledged", 4, 1, 0, 0],
       ["rebuild-client-timeout", 4, 1, 0, 0], ["rebuild-client-signal", 4, 1, 0, 0],
       ["rebuild-client-wrapper-1", 4, 1, 0, 0],
@@ -476,6 +480,10 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
       if (round === "rebuild-settled" || round === "rebuild-context-switched" || round === "rebuild-uncertain") {
         assert.match(rows.fastapi.error, /ran no RUN step/, "the build exited zero before measurement validation failed");
       }
+      if (round === "rebuild-cpu-unreadable") assert.match(rows.fastapi.error, /^no usage_usec in the builder's cpu\.stat$/);
+      if (round === "rebuild-cpu-refused") assert.match(rows.fastapi.error, /^builder CPU counter read failed$/);
+      // Builder and Docker output never reaches a saved row or the run's output.
+      assert.doesNotMatch(JSON.stringify(rows) + rebuild.stdout + rebuild.stderr, /private-buildx-CANARY/);
       if (round === "rebuild-uncertain") assert.match(rows.fastapi.error, /removal unconfirmed/);
       if (round === "rebuild-daemon-replaced") assert.match(rows.fastapi.error, /Engine identity changed or is unconfirmed/);
       if (round.startsWith("rebuild-client-")) {
@@ -484,7 +492,6 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
           ? "client signal SIGKILL" : "client exit " + round.split("-").at(-1);
         assert.ok(rows.fastapi.error.endsWith(`(${outcome})`), `saved diagnostic should name ${outcome}`);
         assert.ok((rebuild.stdout + rebuild.stderr).includes(outcome), `run output should name ${outcome}`);
-        assert.doesNotMatch(JSON.stringify(rows) + rebuild.stdout + rebuild.stderr, /private-buildx-CANARY/);
         assert.equal(rows.fastapi.cold, undefined, "no partial measured build from an unacknowledged command");
       }
       if (round === "rebuild-restarted" || round === "rebuild-counter-regressed") {
