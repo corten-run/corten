@@ -16,7 +16,7 @@ const cases = [
   ["live-delivery", "live", "c-8", "remote", "/repo/bench/live/results/parity/remote", "coverage.json"],
   ["recoverable-live", "recoverable-live", "c-8", "remote", "/repo/bench/recoverable-live/results/remote", "coverage.json"],
   ["mixed-production", "mixed-production", "c-8", "w1", "/repo/bench/mixed-production/results/w1", "summary.json"],
-  ["hardening", "hardening", "c-8", "remote", "/repo/bench/hardening/results/remote", "summary.json"],
+  ["hardening", "hardening", "c-8", "w1", "/repo/bench/hardening/results/w1", "summary.json"],
   ["client-heavy", "client-heavy", "c-8", "remote", "/results", "result.json"],
 ];
 

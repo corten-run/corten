@@ -19,8 +19,8 @@ const groups = {
   "live-delivery": ["live", "c-8", 4, "remote", "results/parity/remote", "coverage.json", ["--group", "live-delivery", "--build", "--profile", "native-feed", "--measure"]],
   "recoverable-live": ["recoverable-live", "c-8", 4, "remote", "results/remote", "coverage.json", ["--build", "--profile", "native-feed", "--measure"]],
   "mixed-production": ["mixed-production", "c-8", 8, "w1", "results/w1", "summary.json", ["--build", "--measure"]],
-  "hardening": ["hardening", "c-8", 6, "remote", "results/remote", "summary.json",
-    ["--build", "--review", "standalone-remote", "--out", "bench/hardening/results/remote"]],
+  "hardening": ["hardening", "c-8", 6, "w1", "results/w1", "summary.json",
+    ["--build", "--review", "standalone-remote", "--out", "bench/hardening/results/w1"]],
   "client-heavy": ["client-heavy", "c-8", 3, "remote", null, "result.json", []],
 };
 const usage = `Usage: node bench/remote.mjs --group <name> [--size <slug>] [--region <slug>]
