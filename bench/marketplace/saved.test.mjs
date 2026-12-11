@@ -95,7 +95,11 @@ test("measured app socket settings are required on HTTP gates, cold starts and p
     ["api/corten/app-container.json", row => { delete row.appUpstreamSysctls; }],
     ["api/corten/p1-neutral-json/cold-container.json", row => { row.appUpstreamSysctls["net.ipv4.tcp_tw_reuse"] = "2"; }],
     ["api/corten/p1-neutral-json/sat64-receipt.json", row => { delete row.app.appUpstreamSysctls; }],
-    ["fixture/corten/app-container.json", row => { row.appUpstreamSysctls = appUpstreamSysctls; }],
+    ["fixture/corten/app-container.json", row => {
+      const inspect = { Name: "/synthetic", Config: { Env: ["MARKETPLACE_SOURCE=fixture"] },
+        HostConfig: { Sysctls: appUpstreamSysctls }, Mounts: [] };
+      row.appUpstreamSysctls = containerReceipt(inspect).appUpstreamSysctls;
+    }],
   ]) {
     const path = join(folder, relative), original = readFileSync(path);
     const row = JSON.parse(original); edit(row); writeFileSync(path, JSON.stringify(row));
@@ -297,6 +301,8 @@ test("Docker receipts observe only the two app socket settings, without filling 
   container.HostConfig.Sysctls = { ...appUpstreamSysctls, "net.ipv4.tcp_tw_reuse": "2", arbitrary: "not retained" };
   assert.deepEqual(containerReceipt(container).appUpstreamSysctls, { ...appUpstreamSysctls, "net.ipv4.tcp_tw_reuse": "2" });
   container.Config.Env = ["MARKETPLACE_SOURCE=fixture"];
+  assert.deepEqual(containerReceipt(container).appUpstreamSysctls, { ...appUpstreamSysctls, "net.ipv4.tcp_tw_reuse": "2" });
+  container.HostConfig.Sysctls = { arbitrary: "not retained" };
   assert.equal(Object.hasOwn(containerReceipt(container), "appUpstreamSysctls"), false);
 });
 

@@ -137,9 +137,12 @@ pre-load checks, not to fixture-source apps or the Docker host. k6 already used 
 settings and keeps them. Corten's native JSON path opens a fresh socket per fetch so
 it can drop that socket on cancellation or deadline without retrying the exchange.
 At sustained load, its previous default 28,232-port range left connections in
-`TIME_WAIT` and new connects could fail before reaching the upstream. The wider range
-and reuse prevented those failures in the focused control. They do not pool requests
-or remove the cost of opening each connection.
+`TIME_WAIT` and new connects could fail before reaching the upstream. In a focused
+Linux Docker control on the same Corten image, the 60-second, 64-user HTTP-source JSON
+stage followed a 30-second warmup and a 60-second fixed-rate stage. The default
+settings yielded 7,086 failures in 34,848 requests; with the two settings, 312,196
+requests succeeded and none failed. This was a local control, not a comparative
+round. The settings do not pool requests or remove the cost of opening each connection.
 
 Future summaries declare this policy and replay checks the Docker-configured settings
 on every HTTP-source app receipt. Earlier rounds still replay without the policy.

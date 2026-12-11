@@ -121,9 +121,10 @@ const environment = ["MARKETPLACE_SOURCE", "MARKETPLACE_FIXTURE_PATH", "API_BASE
 export function containerReceipt(i) {
   const env = Object.fromEntries(i.Config.Env.map((s) => [s.slice(0, s.indexOf("=")), s.slice(s.indexOf("=") + 1)]).filter(([k]) => environment.includes(k)));
   const configured = i.HostConfig.Sysctls ?? {};
+  const socketKeys = Object.keys(appUpstreamSysctls).filter((key) => Object.hasOwn(configured, key));
+  const recordSockets = env.MARKETPLACE_SOURCE === "api" || (env.MARKETPLACE_SOURCE === "fixture" && socketKeys.length > 0);
   return { id: i.Id, name: i.Name.replace(/^\//, ""), imageId: i.Image, image: i.Config.Image,
-    env, ...(env.MARKETPLACE_SOURCE === "api" ? { appUpstreamSysctls: Object.fromEntries(
-      Object.keys(appUpstreamSysctls).filter((key) => Object.hasOwn(configured, key)).map((key) => [key, configured[key]])) } : {}),
+    env, ...(recordSockets ? { appUpstreamSysctls: Object.fromEntries(socketKeys.map((key) => [key, configured[key]])) } : {}),
     cmd: i.Config.Cmd ?? null, entrypoint: i.Config.Entrypoint ?? null, owner: i.Config.Labels?.[ownerLabel], state: i.State,
     memoryBytes: i.HostConfig.Memory, nanoCpus: i.HostConfig.NanoCpus, cpuPeriod: i.HostConfig.CpuPeriod, cpuQuota: i.HostConfig.CpuQuota,
     cpuset: i.HostConfig.CpusetCpus, network: i.HostConfig.NetworkMode, ulimits: i.HostConfig.Ulimits,
