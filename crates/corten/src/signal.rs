@@ -26,7 +26,6 @@
 //! ```
 
 use std::{
-    convert::Infallible,
     pin::{pin, Pin},
     sync::{
         atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, AtomicUsize, Ordering},
@@ -97,7 +96,8 @@ pub enum Abort {
 
 /// Aborts once, when the request's work should stop, and says why ([`Abort`]). Cloning is cheap
 /// (one shared allocation per request). Take it as an extractor, `signal: Signal`, or from
-/// [`crate::Req::signal`]. Outside an [`crate::App`] (a bare router in a test) it never aborts.
+/// [`crate::Req::signal`]. The extractor rejects with a 500 when the deadline stage did not
+/// supply a signal.
 #[derive(Clone, Default)]
 pub struct Signal(Arc<Inner>);
 
@@ -920,10 +920,14 @@ impl std::fmt::Debug for Signal {
 
 impl<S: Send + Sync> FromRequestParts<S> for Signal {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
-    type Rejection = Infallible;
+    type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        Ok(parts.extensions.get::<Signal>().cloned().unwrap_or_default())
+        parts.extensions.get::<Signal>().cloned().ok_or_else(|| {
+            crate::response::IntoResponse::into_response(crate::Error::corten(
+                "corten::Signal: missing the deadline stage's signal",
+            ))
+        })
     }
 }
 

@@ -2,13 +2,12 @@
 
 use std::{
     cell::Cell,
-    convert::Infallible,
     future::Future,
     hash::{Hash, Hasher},
     pin::Pin,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc, LazyLock,
+        Arc,
     },
 };
 
@@ -1671,10 +1670,6 @@ impl Shared {
     }
 }
 
-/// Used by handlers that run without an [`crate::App`] (unit tests of a bare router).
-static DEFAULT: LazyLock<Arc<Shared>> =
-    LazyLock::new(|| Arc::new(Shared::new(error_page_fn(default_error_page, ()), None, String::new())));
-
 /// A patch builder borrowed from a request checked by [`Req::action`].
 /// It consumes itself to answer once, just as [`FormPatch`] draws once. It has no public
 /// constructor and is neither `Clone` nor `Copy`; obtain another by checking the request again.
@@ -2077,10 +2072,12 @@ impl PartialEq for Notice {
 
 impl<St: Send + Sync> FromRequestParts<St> for Req {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
-    type Rejection = Infallible;
+    type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &St) -> std::result::Result<Self, Self::Rejection> {
-        let shared = parts.extensions.get::<crate::Signal>().and_then(crate::Signal::shared).unwrap_or(&DEFAULT).clone();
+        let shared = parts.extensions.get::<crate::Signal>().and_then(crate::Signal::shared).cloned().ok_or_else(|| {
+            Error::corten("corten::Req: missing the page context carried by the deadline stage's signal").into_response()
+        })?;
         // A page route started the layout's reads as it was called; a route of Corten's own
         // starts them here, after the middleware, beside the handler's own reads.
         if !shared.layout_reads.is_empty() {
@@ -2104,9 +2101,8 @@ impl<St: Send + Sync> FromRequestParts<St> for Req {
     }
 }
 
-/// The signal of a request a middleware passed on without one ([`crate::signal::Detached`]),
-/// shared by every `Req` of it and read as its answer comes back, or a signal of the `Req`'s own
-/// where there is none (a bare router in a test).
+/// The signal for internal `Req` construction when the extensions do not have one. The
+/// extractor requires the app's stage context before calling `Req::new`.
 #[cold]
 #[inline(never)]
 fn detached(extensions: &Extensions) -> crate::Signal {

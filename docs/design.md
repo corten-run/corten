@@ -2665,8 +2665,13 @@ rules something out.
     change them ([Choice 21](#choice-own-extractors)). Keeping those two views separate is what
     lets a handler see an edit without letting it change the outer cache or same-origin decision.
     `MatchedPath` and `Signal` remain independently available in the request's extensions;
-    the nonce slot is independent of either. The debug-only form redirect check is held by the
-    stages, not put in the request's extensions.
+    the nonce slot is independent of either. A reader whose stage context is absent answers `500`
+    and logs what is missing: the deadline stage's `Signal` (including for a body reader), the
+    page context for `Req`, the nonce slot for `Nonce`, the trusted proxies for `ClientIp`, or the
+    allowed origins and HTTPS setting for a requested `Upgrade`. The 2 MiB body limit is the
+    scope's default, not a substitute for a missing signal. A request with no client address and
+    one that does not request a switch are still valid absences for the optional extractors.
+    The debug-only form redirect check is held by the stages, not put in the request's extensions.
     An area's or an API's own steps (`Area::middleware`, `Api::middleware`) run right after the
     app's, for the requests at its prefix; they are boxed, since which run depends on the route, and
     an app with none pays nothing for them. What an area or API sets (its deadline, body limit, policy and middleware,

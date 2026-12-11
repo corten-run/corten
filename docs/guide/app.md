@@ -1053,6 +1053,12 @@ end, so a test of one sends its request through `app().router()` and reads the s
 (with `tower = { version = "0.5", features = ["util"] }` for `ServiceExt` and `http-body-util` as
 dev-dependencies: the one test that needs them).
 Neither starts the app's tasks, so a test of a task runs its function itself with `Signal::task()`.
+Test handlers through the app so their extractors get the same context as in production.
+`Signal`, `Req`, `Nonce`, body extractors, `ClientIp` (including `Option<ClientIp>`), and a
+requested `Upgrade` answer 500 and log what is missing if the request skips the stages that
+supply their context. The 2 MiB body limit is an app default, not a fallback when there is no
+request signal. Middleware that edits a request should preserve its extensions; rebuilding it
+without them can lose this context.
 `corten check` runs `cargo test`, so it runs every test that is not `#[ignore]`d. A test is a
 debug build, so a page it asks for that renders a component its area does not get, or one the
 app does not list, answers 500 with why in the error page's `failure.detail()`, which the error

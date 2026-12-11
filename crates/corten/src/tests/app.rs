@@ -5,6 +5,87 @@ use super::views::meters_app;
 use super::*;
 
 #[tokio::test]
+async fn extractors_reject_a_router_missing_its_stages() {
+    use crate::{security::Nonce, upgrade::Upgrade, ClientIp, Signal, Upload};
+    use std::collections::BTreeMap;
+
+    let routes = Table::new()
+        .route("/signal", get(|_: Signal| async { "handler ran" }))
+        .route("/page", get(|_: Req| async { "handler ran" }))
+        .route("/nonce", get(|_: Nonce| async { "handler ran" }))
+        .route("/bytes", get(|_: crate::http::Bytes| async { "handler ran" }))
+        .route("/string", get(|_: String| async { "handler ran" }))
+        .route("/body", get(|_: Body| async { "handler ran" }))
+        .route("/form", crate::router::post(|_: Form<BTreeMap<String, String>>| async { "handler ran" }))
+        .route("/upload", crate::router::post(|_: Upload<()>| async { "handler ran" }))
+        .route("/ip", get(|_: ClientIp| async { "handler ran" }))
+        .route("/optional-ip", get(|_: Option<ClientIp>| async { "handler ran" }))
+        .route("/upgrade", get(|_: Upgrade| async { "handler ran" }))
+        .route("/optional-upgrade", get(|_: Option<Upgrade>| async { "handler ran" }));
+    #[cfg(feature = "json")]
+    let routes = routes
+        .route("/json", crate::router::post(|_: Json<i32>| async { "handler ran" }))
+        .route("/violations", crate::router::post(|_: crate::security::Violations| async { "handler ran" }));
+    #[cfg(feature = "agent")]
+    let routes = routes.route("/mcp", crate::agent::Tools::new("test", "1.0").route().0);
+    let router = Router::from(routes);
+
+    let cases = [
+        ("/signal", "GET", "", "", "deadline stage"),
+        ("/page", "GET", "", "", "page context"),
+        ("/nonce", "GET", "", "", "nonce slot"),
+        ("/bytes", "GET", "", "", "body limit"),
+        ("/string", "GET", "", "", "body limit"),
+        ("/body", "GET", "", "", "deadline stage"),
+        ("/form", "POST", "application/x-www-form-urlencoded", "name=test", "body limit"),
+        ("/upload", "POST", "multipart/form-data; boundary=test", "--test--\r\n", "body limit"),
+        ("/ip", "GET", "", "", "trusted proxies"),
+        ("/optional-ip", "GET", "", "", "trusted proxies"),
+        ("/upgrade", "GET", "", "", "allowed origins and HTTPS setting"),
+        ("/optional-upgrade", "GET", "", "", "allowed origins and HTTPS setting"),
+        #[cfg(feature = "json")]
+        ("/json", "POST", "application/json", "42", "body limit"),
+        #[cfg(feature = "json")]
+        ("/violations", "POST", "application/reports+json", "[]", "deadline stage"),
+        #[cfg(feature = "agent")]
+        ("/mcp", "POST", "application/json", r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, "body limit"),
+    ];
+    let mut wrong = Vec::new();
+    for (path, method, kind, body, reason) in cases {
+        #[cfg(feature = "log")]
+        let lines = Lines(Arc::default());
+        #[cfg(feature = "log")]
+        let _logs = log_to(&lines);
+        let mut request = Request::builder().uri(path).method(method);
+        if !kind.is_empty() {
+            request = request.header(header::CONTENT_TYPE, kind);
+        }
+        if path.ends_with("upgrade") {
+            request = request.header(header::CONNECTION, "upgrade").header(header::UPGRADE, "websocket");
+        }
+        let mut request = request.body(Body::from(body)).unwrap();
+        // Giving the router a real peer does not give it a policy for forwarded addresses.
+        request.extensions_mut().insert(crate::PeerAddr(([192, 0, 2, 7], 4000).into()));
+        let response = router.clone().oneshot(request).await.unwrap();
+        if response.status() != StatusCode::INTERNAL_SERVER_ERROR {
+            wrong.push(format!("{path}: {} instead of 500", response.status()));
+        } else if response.extensions().get::<crate::cache::Unshared>().is_none() {
+            wrong.push(format!("{path}: missing the unshared mark"));
+        }
+        #[cfg(feature = "log")]
+        {
+            let log = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+            if !log.contains(reason) {
+                wrong.push(format!("{path}: expected {reason:?} in {log:?}"));
+            }
+        }
+        #[cfg(not(feature = "log"))]
+        let _ = reason;
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[tokio::test]
 async fn health_reports_liveness_and_readiness() {
     let router = App::new(Routes::new()).ready(|| async { false }).router();
     let get = |uri: &'static str| router.clone().oneshot(Request::get(uri).body(Body::empty()).unwrap());

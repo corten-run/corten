@@ -1275,11 +1275,12 @@ async fn an_answer_that_drew_a_submit_key_is_asked_about_again_whatever_lifetime
 /// `req.rendered` render drew (text and `Json<T>`, which no watch is around), still goes out the
 /// browser's alone, without the CDN caching headers the middleware wrote and without a tag,
 /// whatever the app keeps. One with no key keeps its lifetime, those headers and its tag.
+/// A rebuilt request that discards the page context altogether cannot take `Req`.
 #[tokio::test]
 async fn an_answer_a_middleware_rebuilt_from_a_rebuilt_request_keeps_its_submit_key_from_shared_caches() {
     let mut wrong = Vec::new();
     for how in [Rebuilds::Fresh, Rebuilds::Replaced] {
-        wrong.extend(rebuilt_keyed_answers_open_to_a_cdn(&format!("{how:?}"), || (RebuiltAnswer, how)).await);
+        wrong.extend(rebuilt_keyed_answers_open_to_a_cdn(&format!("{how:?}"), how, || (RebuiltAnswer, how)).await);
     }
     assert!(wrong.is_empty(), "a keyed answer behind a rebuilt request and response, open to a CDN: {wrong:#?}");
 }
@@ -1295,7 +1296,7 @@ async fn an_answer_a_middleware_rebuilt_on_a_thread_of_its_own_keeps_its_submit_
     for hop in [Hop::Called, Hop::Polled] {
         for how in [Rebuilds::Fresh, Rebuilds::Replaced] {
             let label = format!("{hop:?} {how:?}");
-            wrong.extend(rebuilt_keyed_answers_open_to_a_cdn(&label, || (RebuiltAnswer, how, OnAThread(hop))).await);
+            wrong.extend(rebuilt_keyed_answers_open_to_a_cdn(&label, how, || (RebuiltAnswer, how, OnAThread(hop))).await);
         }
     }
     assert!(wrong.is_empty(), "a keyed answer that came back on a middleware's own thread, open to a CDN: {wrong:#?}");
@@ -1446,6 +1447,13 @@ fn only_framework_state_extraction_can_enable_the_kept_store() {
     assert!(!app_impl.keeps(), "a downstream implementation for AppState is not a store key");
 }
 
+/// A distinct signal carrying the scope's context, to test marks that were not made on the
+/// stages' own signal without relying on a guessed page context.
+fn different_signal(extensions: &http::Extensions) -> crate::Signal {
+    let staged = extensions.get::<crate::Signal>().unwrap();
+    crate::Signal::for_app(staged.shared().unwrap().clone(), staged.body_limit())
+}
+
 /// An extractor of the app's own that gives the rest of the request a signal of its own, as one
 /// that rebuilds the request's extensions may (#2205).
 struct SwapsSignal;
@@ -1454,13 +1462,14 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for SwapsSignal {
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
-        parts.extensions.insert(crate::Signal::default());
+        let signal = different_signal(&parts.extensions);
+        parts.extensions.insert(signal);
         Ok(SwapsSignal)
     }
 }
 
 /// An extractor of the app's own that takes the request's signal away, and the one the end of the
-/// chain made for a rebuilt request (`signal::Detached`): each `Req` after it has one of its own.
+/// chain made for a rebuilt request (`signal::Detached`). A reader of the scope's context then fails.
 struct DropsSignal;
 
 impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignal {
@@ -1489,13 +1498,14 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignalAtPeer {
     }
 }
 
-/// #2205: a key drawn through a `Req` whose signal an extractor of the app's own replaced or took
-/// away, or that a handler made itself from the whole request with another signal, into text or
+/// #2205: a key drawn through a `Req` whose signal an extractor of the app's own replaced, or
+/// that a handler made itself from the whole request with another signal, into text or
 /// `Json<T>`, which no watch is around, still keeps the answer from shared caches: the end of the
 /// chain gives the stages what each poll of the route marked on its thread, of whatever signal
 /// (`signal::Custody`). So does a key a field drew with no request at all (`to_html`), and a
-/// fragment rendered elsewhere that holds one, placed in the answer. A caller, an address, a
-/// connection's value or a time zone read with the signal taken away makes the answer private.
+/// fragment rendered elsewhere that holds one, placed in the answer. A caller, a connection's
+/// value or a time zone read with the signal taken away makes the answer private. `Req` and
+/// `ClientIp` fail instead of using defaults when the scope's context is gone.
 /// A `Req` taken in a poll with another signal is tied to the stages', so marks made on it after
 /// the poll, by work it was moved to (a spawned task, a blocking thread), reach them too. A route
 /// with an extractor of the app's own that draws nothing keeps the lifetime, CDN headers and tag
@@ -1508,7 +1518,7 @@ async fn marks_made_through_a_replaced_signal_reach_the_stages() {
     wrong.extend(replaced_signal_answers("rebuilt answer", || (WritesShared, RebuiltAnswer)).await);
     for hop in [Hop::Called, Hop::Polled] {
         let label = format!("{hop:?}, rebuilt request");
-        wrong.extend(replaced_signal_answers(&label, || (WritesShared, RebuiltAnswer, Rebuilds::Fresh, OnAThread(hop))).await);
+        wrong.extend(replaced_signal_answers(&label, || (WritesShared, RebuiltAnswer, Rebuilds::Replaced, OnAThread(hop))).await);
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -1555,8 +1565,9 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             "/handler-body",
             typed(move |req: Request| async move {
                 let (mut parts, _) = req.into_parts();
-                parts.extensions.insert(crate::Signal::default());
-                let Ok(req) = <Req as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
+                let signal = different_signal(&parts.extensions);
+                parts.extensions.insert(signal);
+                let req = <Req as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await.unwrap();
                 req.rendered(field()).into_string()
             })
             .0,
@@ -1573,7 +1584,7 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             })
             .0,
         )
-        // Work the handler moves its `Req` to, after an extractor replaced or took its signal.
+        // Work the handler moves its `Req` to, after an extractor replaced its signal.
         .route(
             "/spawn-swapped",
             typed(move |_: SwapsSignal, req: Req| async move {
@@ -1582,8 +1593,8 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             .0,
         )
         .route(
-            "/blocking-dropped",
-            typed(move |_: DropsSignal, req: Req| async move {
+            "/blocking-swapped",
+            typed(move |_: SwapsSignal, req: Req| async move {
                 tokio::task::spawn_blocking(move || req.rendered(field()).into_string()).await.unwrap()
             })
             .0,
@@ -1615,16 +1626,8 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
         "/swapped-json",
         typed(move |_: SwapsSignal, req: Req| async move { Json(req.rendered(field()).into_string()) }).0,
     );
-    let mut keyed = vec![
-        "/rendered",
-        "/swapped",
-        "/dropped",
-        "/handler-body",
-        "/to-html",
-        "/fragment",
-        "/spawn-swapped",
-        "/blocking-dropped",
-    ];
+    let mut keyed =
+        vec!["/rendered", "/swapped", "/handler-body", "/to-html", "/fragment", "/spawn-swapped", "/blocking-swapped"];
     if cfg!(feature = "json") {
         keyed.push("/swapped-json");
     }
@@ -1648,7 +1651,11 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             wrong.push(format!("{label}: {path}: kept {kept:?}"));
         }
     }
-    for path in ["/caller-dropped", "/ip-dropped", "/connection-dropped", "/zone-dropped"] {
+    for path in ["/dropped", "/ip-dropped", "/language-dropped"] {
+        let (status, _, _) = fetch(&router, "GET", path, &asks).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{label}: {path}");
+    }
+    for path in ["/caller-dropped", "/connection-dropped", "/zone-dropped"] {
         let (status, headers, _) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::OK, "{label}: {path}");
         if !headers[header::CACHE_CONTROL].to_str().unwrap_or_default().starts_with("private") {
@@ -1659,8 +1666,8 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             wrong.push(format!("{label}: {path}: kept {kept:?}"));
         }
     }
-    let languages = ["/language", "/language-dropped", "/language-spawned"];
-    for path in ["/swapped-quiet", "/device", "/optional", "/any", "/language", "/language-dropped", "/language-spawned"] {
+    let languages = ["/language", "/language-spawned"];
+    for path in ["/swapped-quiet", "/device", "/optional", "/any", "/language", "/language-spawned"] {
         let (status, headers, _) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::OK, "{label}: {path}");
         let validators = headers.contains_key(header::ETAG) && headers.contains_key(header::LAST_MODIFIED);
@@ -1685,7 +1692,11 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
 /// around, with a key made with `req.rendered`, which marks the signal of the request the route
 /// was given, with the default store and with none kept. `/plain`, with no key, must keep its
 /// lifetime, those headers and its tag.
-async fn rebuilt_keyed_answers_open_to_a_cdn<M: crate::Middleware>(label: &str, steps: impl Fn() -> M) -> Vec<String> {
+async fn rebuilt_keyed_answers_open_to_a_cdn<M: crate::Middleware>(
+    label: &str,
+    how: Rebuilds,
+    steps: impl Fn() -> M,
+) -> Vec<String> {
     use crate::route::get as typed;
 
     let minute = Duration::from_secs(60);
@@ -1733,6 +1744,10 @@ async fn rebuilt_keyed_answers_open_to_a_cdn<M: crate::Middleware>(label: &str, 
     ] {
         for path in keyed {
             let (status, headers, body) = fetch(&router, "GET", path, &asks).await;
+            if matches!(how, Rebuilds::Fresh) && *path != "/text" {
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{label} {app}: {path} lost its page context");
+                continue;
+            }
             let (_, _, other) = fetch(&router, "GET", path, &asks).await;
             assert_eq!(status, StatusCode::OK, "{label} {app}: {path}");
             assert!(String::from_utf8_lossy(&body).contains("data-submit value=") && body != other, "{label} {app}: {path}");
@@ -2731,7 +2746,7 @@ impl crate::Middleware for Rebuilds {
         *rebuilt.version_mut() = parts.version;
         *rebuilt.headers_mut() = parts.headers;
         if matches!(self, Rebuilds::Replaced) {
-            rebuilt.extensions_mut().insert(crate::Signal::default());
+            rebuilt.extensions_mut().insert(different_signal(&parts.extensions));
         }
         next.run(rebuilt).await
     }

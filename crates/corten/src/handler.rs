@@ -234,7 +234,7 @@ impl<S: Send + Sync> FromRequest<S> for bytes::Bytes {
     type Rejection = BodyRejection;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
-        let limit = crate::extract::body_limit(req.extensions());
+        let limit = crate::extract::body_limit(req.extensions())?;
         crate::extract::whole(req.into_body(), limit).await
     }
 }
@@ -246,7 +246,7 @@ impl<S: Send + Sync> FromRequest<S> for String {
     type Rejection = BodyRejection;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
-        let limit = crate::extract::body_limit(req.extensions());
+        let limit = crate::extract::body_limit(req.extensions())?;
         let bytes = crate::extract::whole(req.into_body(), limit).await?;
         String::from_utf8(bytes.into()).map_err(|error| {
             BodyRejection::new(
@@ -261,9 +261,10 @@ impl<S: Send + Sync> FromRequest<S> for String {
 /// ([`crate::extract::pieces_up_to`]).
 impl<S: Send + Sync> FromRequest<S> for crate::http::Body {
     const __FILLED: Filled = Filled::BY_CORTEN;
-    type Rejection = Infallible;
+    type Rejection = BodyRejection;
 
-    async fn from_request(req: Request, _: &S) -> Result<Self, Infallible> {
+    async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
+        crate::extract::body_signal(req.extensions())?;
         Ok(req.into_body())
     }
 }

@@ -127,44 +127,54 @@ impl<S: Send + Sync, T: Clone + Send + Sync + 'static> OptionalFromRequestParts<
 ///
 /// When the address cannot be known (a Unix socket and no proxy, a listener whose address is not
 /// a socket address, a test's `app.test()`) taking `ClientIp` is a 500 and `Option<ClientIp>` is
-/// `None`. A test gives the request one with [`crate::testing::Call::peer`].
+/// `None`. A test gives the request one with [`crate::testing::Call::peer`]. Without the deadline
+/// stage's trusted proxy settings, both extractors reject with a 500.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ClientIp(pub IpAddr);
 
 impl ClientIp {
     /// The address of who sent `req`, for a [`crate::Middleware`] (a limit by address), the
-    /// same as a handler that takes `Option<ClientIp>` gets: `None` when it cannot be known.
-    /// The answer is then private to that address, as a handler's would be.
+    /// same address as a handler that takes `Option<ClientIp>` gets. This method returns `None`
+    /// when the address cannot be known, and logs an error if the trusted proxy settings are missing.
+    /// An answer that used the address is private to it, as a handler's would be.
     pub fn of(req: &mut crate::http::Request) -> Option<Self> {
-        let (found, fresh) = Self::look(req.extensions(), req.headers());
-        if fresh {
-            req.extensions_mut().insert(Found(found));
+        match Self::look(req.extensions(), req.headers()) {
+            Ok((found, fresh)) => {
+                if fresh {
+                    req.extensions_mut().insert(Found(found));
+                }
+                found
+            }
+            Err(error) => {
+                tracing::error!(%error);
+                None
+            }
         }
-        found
     }
 
-    fn find(parts: &mut Parts) -> Option<Self> {
-        let (found, fresh) = Self::look(&parts.extensions, &parts.headers);
+    fn find(parts: &mut Parts) -> Result<Option<Self>, Response> {
+        let (found, fresh) = Self::look(&parts.extensions, &parts.headers).map_err(IntoResponse::into_response)?;
         if fresh {
             parts.extensions.insert(Found(found));
         }
-        found
+        Ok(found)
     }
 
     /// The address, and whether it was looked up now (to be kept for the next read): once per
     /// request, since a second read must not mark the caller again.
-    fn look(extensions: &Extensions, headers: &HeaderMap) -> (Option<Self>, bool) {
+    fn look(extensions: &Extensions, headers: &HeaderMap) -> Result<(Option<Self>, bool), Error> {
         if let Some(Found(found)) = extensions.get::<Found>() {
-            return (*found, false);
+            return Ok((*found, false));
         }
+        let missing = || Error::corten("corten::ClientIp: missing the deadline stage's trusted proxies");
+        let signal = extensions.get::<Signal>().ok_or_else(missing)?;
+        let proxies = &signal.shared().ok_or_else(missing)?.proxies;
         // An address the request was given first (a test's, or a server's of the app's own),
         // then the connection's.
         let peer = match extensions.get::<PeerAddr>() {
             Some(PeerAddr(peer)) => Peer::Ip(peer.ip()),
             None => PEER.get(),
         };
-        let signal = extensions.get::<Signal>();
-        let proxies = signal.and_then(Signal::shared).map_or(&[][..], |shared| &shared.proxies[..]);
         let forwarded = headers.get_all("x-forwarded-for").iter().rev().flat_map(|value| {
             // A value that is not text ends the walk where it is, like an entry that is not an address.
             value.to_str().map_or_else(|_| "?".split(','), |value| value.split(',')).rev()
@@ -172,20 +182,18 @@ impl ClientIp {
         let found = client(peer, forwarded, proxies).map(ClientIp);
         // The answer is for this address: private, and keyed by it like a caller.
         if let Some(ClientIp(ip)) = found {
-            match (extensions.get::<crate::layout::Asking>(), signal) {
+            match extensions.get::<crate::layout::Asking>() {
                 // A layout read's: private when its value is drawn, not part of the key.
-                (Some(asking), _) => asking.mark(),
-                (None, Some(signal)) => {
+                Some(asking) => asking.mark(),
+                None => {
                     let mut hasher = std::hash::DefaultHasher::new();
                     "corten::ClientIp".hash(&mut hasher);
                     ip.hash(&mut hasher);
                     signal.mark_caller(hasher.finish());
                 }
-                // An extractor of the app's own took the signal away: still private (#2205).
-                (None, None) => crate::signal::saw_personal(),
             }
         }
-        (found, true)
+        Ok((found, true))
     }
 }
 
@@ -205,7 +213,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
-        ClientIp::find(parts).ok_or_else(|| {
+        ClientIp::find(parts)?.ok_or_else(|| {
             Error::corten(
                 "corten::ClientIp: the request has no client address (a Unix socket with no Policy::proxy, a listener \
                  without socket addresses, a router served without a PeerAddr, or a test without Call::peer); take Option<ClientIp> where none is an answer",
@@ -218,10 +226,10 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
 
 impl<S: Send + Sync> OptionalFromRequestParts<S> for ClientIp {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
-    type Rejection = std::convert::Infallible;
+    type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Option<Self>, Self::Rejection> {
-        Ok(ClientIp::find(parts))
+        ClientIp::find(parts)
     }
 }
 

@@ -294,6 +294,8 @@ impl<T, S: Send + Sync> FromRequest<S> for Upload<T> {
     type Rejection = Response;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, Response> {
+        // What it keeps unless the handler sets another (`Upload::limit`).
+        let limit = crate::extract::body_limit(req.extensions()).map_err(IntoResponse::into_response)?;
         let boundary = req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).and_then(boundary);
         let Some(boundary) = boundary else {
             return Err(Error::corten("Upload requests must have Content-Type: multipart/form-data with a boundary")
@@ -302,9 +304,6 @@ impl<T, S: Send + Sync> FromRequest<S> for Upload<T> {
         };
         let mut delimiter = b"\r\n--".to_vec();
         delimiter.extend_from_slice(boundary.as_bytes());
-        // What it keeps unless the handler sets another (`Upload::limit`): the limit of a body read
-        // whole at this route (`App::body_limit`).
-        let limit = crate::extract::body_limit(req.extensions());
         let parts = Parts {
             body: req.into_body().into_data_stream(),
             // The first boundary has no line break before it: one is put there, and what comes
