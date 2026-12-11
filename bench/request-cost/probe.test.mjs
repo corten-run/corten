@@ -5,13 +5,14 @@ import { once } from "node:events";
 import net from "node:net";
 import { zstdCompressSync } from "node:zlib";
 import test from "node:test";
-import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, appendFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Connection, checkFileRepresentation, connect, send, sendEach } from "./probe.mjs";
 import { checkDiscardReads, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains } from "./closing-drain.mjs";
-import { checkBodyResets } from "./body-reset.mjs";
+import { checkBodyResets, checkBodyResetTrace } from "./body-reset.mjs";
+import { resetDumpStart } from "./socket-events.mjs";
 import { WARM } from "./figures.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
@@ -102,16 +103,47 @@ test("an incomplete body reset is proved by a same-socket read error after the i
   const asyncReset = [read("--> [async] ..."), "SYSCALL[7,2](45) ... [async] --> Failure(0xb)", "SYSCALL[7,1](45) ... [async] --> Failure(0x68)"];
   const poll = "SYSCALL[7,1](232) sys_epoll_wait ( 3, 0x111, 1024, -1 ) --> [async] ...";
   const wake = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
+  const interrupted = wake.replace("Success(0x1)", "Failure(0x4)");
   const turn = [poll, wake], ready = [...turn, ...turn];
   const waiting = [accept, read("[sync] --> Failure(0xb)"), ...ready];
   const interim = [...waiting, data, continued];
   const prefix = [...interim, ...ready, first, ...turn];
   const complete = [...prefix, ...asyncReset, close, poll];
-  assert.deepEqual(await checkBodyResets(complete, plan), { ...plan, sequence: "parked-upload-reset/v2" });
-  assert.deepEqual(await checkBodyResets([...complete, wake, ...turn], plan), { ...plan, sequence: "parked-upload-reset/v2" });
+  const countedTrace = (lines, bounds = plan) => checkBodyResets([...lines, resetDumpStart], bounds);
+  await t.test("refuses extra reactor turns before the counted dump", async () => {
+    const extraTurns = Array.from({ length: 100 }, () => turn).flat();
+    await assert.rejects(countedTrace([...complete, wake.replace("0x1", "0x2"), ...extraTurns]), /blocked final poll/);
+  });
+  await t.test("refuses an unverified serving-thread epoll_pwait2", async () => {
+    const pwait2 = poll.replace("(232) sys_epoll_wait", "(441) sys_epoll_pwait2").replace(", -1 )", ", 0x0, 0x0, 8 )");
+    const result = wake.replace("(232)", "(441)").replace("0x1", "0x2");
+    await assert.rejects(countedTrace([...waiting, pwait2, result, ...complete.slice(waiting.length)]), /unsupported epoll wait/);
+  });
+  await t.test("refuses a failed accept before the successful retry", async () => {
+    const failedAccept = accept.replace("Success(0x4)", "Failure(0x4)");
+    await assert.rejects(countedTrace([...complete, wake, failedAccept, ...complete], { ...plan, connections: 2 }), /failed accept/);
+  });
+  assert.deepEqual(await countedTrace(complete), { ...plan, sequence: "parked-upload-reset/v3" });
+  await assert.rejects(checkBodyResets(complete, plan), /incomplete body reset trace/);
+  await assert.rejects(countedTrace([...complete, interrupted, poll]), /blocked final poll/);
+  await assert.rejects(checkBodyResets([...complete, resetDumpStart, wake], plan), /blocked final poll/);
+  await assert.rejects(checkBodyResets([...complete, resetDumpStart, interrupted, poll, interrupted, poll], plan), /blocked final poll/);
+  await t.test("replays the counted trace extent without consuming shutdown", async (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "body-reset-trace-"));
+    const path = join(directory, "syscalls");
+    t.after(() => rmSync(directory, { recursive: true }));
+    writeFileSync(path, complete.join("\n") + "\n");
+    const before = statSync(path).size;
+    appendFileSync(path, [interrupted, poll, ""].join("\n"));
+    const after = statSync(path).size;
+    appendFileSync(path, [wake, ...turn, ""].join("\n"));
+    assert.deepEqual(await checkBodyResetTrace(path, { before, after }, plan), { ...plan, sequence: "parked-upload-reset/v3" });
+    await assert.rejects(checkBodyResetTrace(path, { before: before - 1, after }, plan), /partial line/);
+    await assert.rejects(checkBodyResetTrace(path, { before, after: after - 1 }, plan), /partial line/);
+    await assert.rejects(checkBodyResetTrace(path, { before, after: statSync(path).size }, plan), /blocked final poll/);
+  });
   const two = { ...plan, connections: 2 };
-  assert.deepEqual(await checkBodyResets([...complete, wake, ...complete], two), { ...two, sequence: "parked-upload-reset/v2" });
-  const interrupted = wake.replace("Success(0x1)", "Failure(0x4)");
+  assert.deepEqual(await countedTrace([...complete, wake, ...complete], two), { ...two, sequence: "parked-upload-reset/v3" });
   for (const [name, between] of [
     ["two ready events", [wake.replace("0x1", "0x2")]],
     ["a zero-event wake and an extra poll", [wake.replace("0x1", "0x0"), ...turn]],
@@ -119,7 +151,7 @@ test("an incomplete body reset is proved by a same-socket read error after the i
     ["an extra poll after a one-event wake", [wake, ...turn]],
     ["an interrupted poll outside the warmup dump", [interrupted, ...turn]],
   ]) await t.test(`refuses ${name} between connections`, async () => {
-    await assert.rejects(checkBodyResets([...complete, ...between, ...complete], two), /body reset trace/);
+    await assert.rejects(countedTrace([...complete, ...between, ...complete], two), /body reset trace/);
   });
   for (const lines of [
     [accept, data, continued, first, reset, close], // old, unwitnessed sequence
@@ -132,19 +164,19 @@ test("an incomplete body reset is proved by a same-socket read error after the i
     [...interim, reset, close], [...prefix, write("[sync] --> Failure(0xb)"), reset, close],
     [...prefix, reset, write(), close], [...prefix, reset, write("[sync] --> Failure(0x20)"), close],
     [...prefix, reset], [...prefix, reset, close], [...prefix, accept, reset, close], [...complete, wake, accept],
-  ]) await assert.rejects(checkBodyResets(lines, plan), /body reset trace/);
+  ]) await assert.rejects(countedTrace(lines), /body reset trace/);
 
   await t.test("the warmup dump may interrupt one poll but still needs a new poll and one-event result", async () => {
     const counted = { ...plan, connections: WARM + 1 };
     const warm = Array.from({ length: WARM }, (_, i) => i === 0 ? complete : [wake, ...complete]).flat();
-    assert.deepEqual(await checkBodyResets([...warm, interrupted, ...turn, ...complete], counted),
-      { ...counted, sequence: "parked-upload-reset/v2" });
+    assert.deepEqual(await countedTrace([...warm, interrupted, ...turn, ...complete], counted),
+      { ...counted, sequence: "parked-upload-reset/v3" });
     for (const between of [
       [interrupted],
       [interrupted, poll],
       [interrupted, poll, interrupted, ...turn],
       [interrupted, poll, wake.replace("0x1", "0x0"), ...turn],
-    ]) await assert.rejects(checkBodyResets([...warm, ...between, ...complete], counted), /body reset trace/);
+    ]) await assert.rejects(countedTrace([...warm, ...between, ...complete], counted), /body reset trace/);
   });
 });
 

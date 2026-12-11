@@ -622,7 +622,7 @@ The body reset uses the ordinary route that reads a full text body. After exactl
 `100 Continue`, the client sends one byte, waits for it to be read, then resets the TCP
 connection instead of sending FIN. The count requires the serving thread to read that
 byte and then get Linux `ECONNRESET` on the same accepted socket while the declared body
-is still incomplete. In counted windows (`parked-upload-reset/v2`), the client holds
+is still incomplete. In counted windows (`parked-upload-reset/v3`), the client holds
 the head until the accepted socket reads would-block and the reactor finishes its first
 ready turn and waits again. It holds the body byte through the same two waits after the
 interim write. After the byte is read, the next blocking poll releases the reset.
@@ -630,9 +630,12 @@ Each intervening poll must return one ready event. Between connections, the trac
 show a close, a blocking poll and its one-event result before the next accept, without
 an extra poll. At the warmup/count cut only, the Callgrind dump may interrupt that poll
 once with `EINTR`; the replacement blocking poll still needs a one-event result. The
-final close must reach a blocking poll, but it has no next accept and does not need a
-poll result. The completed serving-thread trace must prove this sequence for every
-warm and counted connection; older receipts need their original kit.
+final close must reach a blocking poll with no wake before the counted dump request.
+The kit reads the trace extent before and after that dump, before stopping the probe.
+It allows one `EINTR` and a return to blocking during the dump, but no ready event
+or further turn; shutdown is not part of the proof. The trace refuses unsupported
+epoll wait forms and failed accepts. It must prove this sequence for every warm and
+counted connection; older receipts need their original kit.
 The count includes these turns: do not compare it to a pre-change count as a server cost.
 Corten reports a read failure to the pending body reader. The
 trace must end with that socket closed. An answer-only capture holds just the interim

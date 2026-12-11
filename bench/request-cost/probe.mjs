@@ -1,11 +1,11 @@
 // Starts the probe held to one CPU, under callgrind or not, and talks HTTP/1.1 to it.
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, on, once } from "node:events";
-import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { checkDiscardReads, discardPlan, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains, closingDrainPlan } from "./closing-drain.mjs";
-import { checkBodyResets, followBodyResets, resetPlan } from "./body-reset.mjs";
+import { checkBodyResetTrace, followBodyResets, resetPlan } from "./body-reset.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { checkPostReads, checkRefusalClose, checkSplitReads, followReads } from "./split-reads.mjs";
@@ -489,6 +489,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     if (written(part).length === 0) throw new Error(`callgrind_control did not make the probe write dump ${part}`);
   };
   let seconds = 0;
+  const resetTrace = { before: 0, after: 0 };
   let reads;
   const uploadPlan = discardUpload ? discardPlan(port) : undefined;
   /** @type {ReturnType<typeof followBodyResets> | undefined} */
@@ -527,7 +528,9 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     dump(1);
     await requests(COUNTED, pace);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
+    if (bodyReset) resetTrace.before = statSync(trace).size;
     dump(2);
+    if (bodyReset) resetTrace.after = statSync(trace).size;
     seconds = (performance.now() - began) / 1000;
     await connection?.finishAnswers();
   } finally {
@@ -541,7 +544,9 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   let drainReads;
   let resetReads;
   let offerReads;
-  if (traced && !headReset) {
+  if (bodyReset) {
+    resetReads = { case: name, port, ...await checkBodyResetTrace(trace, resetTrace, { ...resetPlan(port), connections: WARM + COUNTED }) };
+  } else if (traced && !headReset) {
     const bytes = request(port);
     const lines = createInterface({ input: createReadStream(trace), crlfDelay: Infinity });
     if (afterPost) postReads = { case: name, port, ...await checkPostReads(lines, { ...postReadBounds(bytes), connections: WARM + COUNTED, heldFin: Boolean(watchClose) }) };
@@ -554,7 +559,6 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
       }
       finReply = { case: name, port, ...wire, bound };
     }
-    else if (bodyReset) resetReads = { case: name, port, ...await checkBodyResets(lines, { ...resetPlan(port), connections: WARM + COUNTED }) };
     else if (uploadPlan) discardReads = { case: name, port, ...await checkDiscardReads(lines, { ...uploadPlan, connections: WARM + COUNTED }) };
     else if (closingDrain) drainReads = { case: name, port, ...await checkClosingDrains(lines, { ...closingDrainPlan(port), connections: WARM + COUNTED }) };
     else if (stalledOffer) {
