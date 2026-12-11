@@ -13122,8 +13122,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     2 MiB, the default of `App::body_limit` (a fixed bound: it does not follow the app's setting,
     which is raised for uploads, not answers). So a conditional request makes Corten read at most
     2 MiB of such an answer, and the frame that crosses it if the body goes on past the size it
-    gave; the buffer it is gathered in can grow to about twice what it holds while it is read in
-    several frames. A larger body is not read: it goes out as it does without the condition,
+    gave. A body read in several frames is gathered in a buffer that grows as it is read, so the
+    allocation can be about twice what it holds (more for a moment as it grows), and it is kept at
+    that size until the answer has been sent. A larger body is not read: it goes out as it does without the condition,
     untagged and uncompressed, its head before its last byte and its trailer frames kept, so a
     request for it is never answered `304`. An app that knows such a body's version can send its
     own `ETag` and answer the condition itself
@@ -13132,7 +13133,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     its `304`: a `304` without a validator has a cache that holds one untagged copy freshen it
     (RFC 9111 section 4.3.4), and an untagged copy is what an unconditional request for such a
     body leaves in a cache. Over 2 MiB, `*` gets the untagged `200`, as it does for a stream or
-    any other answer Corten does not tag: Corten answers `If-None-Match` only with a tag it made.
+    any other answer Corten does not tag, though RFC 9110 section 13.1.2 asks an origin for a
+    `304` there: Corten answers `If-None-Match` only with a tag it made.
     On a successful read, the answer waits until the body ends (its trailers too), loses its
     trailer frames and `Trailer` header, and is sent uncompressed as read, as it is without the
     condition. The read has no deadline of its own (a body that never ends holds its head back
