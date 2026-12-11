@@ -12409,7 +12409,9 @@ rules something out.
 
     Last checked: 2026-12-11, `84157f40c`: the tiny-chunk flood's new-client wait and the
     request-cost counts above; 2026-12-11, the head-limit class's first-write and replay control at
-    `c100de80c8`; 2026-12-10, `59235c3ee` (feed-only EOF exception): the loopback test
+    `c100de80c8`; 2026-12-11, `32609f0864`: the all-features Linux loopback test with
+    `Body::wrap_feed` and an identity-encoded `Relay` saw the subscriber count drop from one to
+    zero within 5 s of TCP FIN. 2026-12-10, `59235c3ee` (feed-only EOF exception): the loopback test
     observes both identity and gzip feeds lose their subscriber after TCP FIN within the
     5 s test bound, before any keep-alive. Chromium, Firefox and WebKit closed a native
     EventSource against a quiet Watchlist feed and its reader count went from one to zero.
