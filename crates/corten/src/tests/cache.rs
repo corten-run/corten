@@ -2252,7 +2252,11 @@ async fn code(crate::Params(at): crate::Params<unanswered_url::Code>) -> NoStore
 }
 
 async fn broken() -> &'static str {
-    if true { panic!("broken") } else { "never" }
+    if true {
+        panic!("broken")
+    } else {
+        "never"
+    }
 }
 
 async fn late() -> &'static str {
@@ -5935,7 +5939,8 @@ async fn corten_dev_says_a_held_and_a_sent_body_each_once_for_a_route() {
 
 /// What `corten dev` says of a body it read as it was sent and that read whole.
 #[cfg(feature = "log")]
-const KEPT_IF_READ: &str = "is Public, and a release build would keep its answer for 60 s while its store has room if it reads the body whole within the route's deadline and it still passes the write check under the store lock";
+const KEPT_IF_READ: &str =
+    "is Public, and a release build would keep its answer for 60 s while its store has room if it reads the body whole within the route's deadline and it still passes the write check under the store lock";
 
 /// What `corten dev` says of a body that failed as it read it.
 #[cfg(feature = "log")]
@@ -6661,7 +6666,11 @@ fn late_words<For>(req: &Req) -> crate::Result<HtmlResponse<For>> {
     let english = req.test_page_for("Words", html! { <p>"Listings"</p> });
     let french = req.test_page_for("Words", html! { <p>"Annonces"</p> });
     let t: WordsMsg = req.t();
-    if t.item_listings() == "Annonces" { french } else { english }
+    if t.item_listings() == "Annonces" {
+        french
+    } else {
+        english
+    }
 }
 
 /// Each of `names` is on the answer's `Vary` exactly once, in any case, over all its lines.
@@ -8114,7 +8123,7 @@ async fn tag_agrees_for_held_bytes_and_several_frames_with_an_exact_size() {
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn compression_keeps_the_bytes_and_headers_for_whole_and_exact_frame_bodies() {
-    use crate::compress::{Coding, Level, encode, finish, negotiate};
+    use crate::compress::{encode, finish, negotiate, Coding, Level};
     use bytes::Bytes;
     use http_body::Body as _;
 
@@ -8360,7 +8369,16 @@ async fn every_failure_corten_makes_is_never_shared() {
             get(|| async { Err::<&'static str, Error>(Error::from(Refused::forbidden()).with_status(StatusCode::NOT_FOUND)) }),
         )
         .route("/unidentified", get(|| async { Err::<&'static str, Error>(Refused::unavailable("down").into()) }))
-        .route("/panics", get(|| async { if true { panic!("broken") } else { "never" } }))
+        .route(
+            "/panics",
+            get(|| async {
+                if true {
+                    panic!("broken")
+                } else {
+                    "never"
+                }
+            }),
+        )
         .route(
             "/late",
             get(|| async {
@@ -9592,10 +9610,7 @@ fn the_source_check_finds_each_failure_on_its_own() {
             "*res.status_mut() = StatusCode::FORBIDDEN;",
         ),
         // A JSON-RPC error made without a mark.
-        (
-            "fn f(id: Value) -> Response {\n    reply(id, Err((-32601, \"method not found\".into())))\n}\n",
-            "reply(id, Err((-32601,",
-        ),
+        ("fn f(id: Value) -> Response {\n    reply(id, Err((-32601, \"method not found\".into())))\n}\n", "reply(id, Err((-32601,"),
         // One binding, a marked early return and an unmarked final expression (review round 14).
         (
             "fn f(condition: bool) -> Response {\n    let status = StatusCode::FORBIDDEN;\n    if condition {\n        return crate::cache::unshared(status.into_response());\n    }\n    status.into_response()\n}\n",
