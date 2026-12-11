@@ -286,7 +286,7 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
         None
     };
     let answer = match &ends.route {
-        Some(route) => Either::Left(route.call(req)),
+        Some(route) => Either::Left(route.call_in(req)),
         // Made as it is polled, so the future holds no response while it waits: with one held
         // beside the stages' signal in `Keyed`, the stages' poll called `memcpy` four times a
         // request where main calls it once (callgrind).

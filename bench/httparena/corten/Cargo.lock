@@ -91,6 +91,7 @@ dependencies = [
  "memchr",
  "percent-encoding",
  "pin-project-lite",
+ "recycle-box",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -340,6 +341,12 @@ name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+
+[[package]]
+name = "recycle-box"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05180b1c0f6183a05d92c22a01db6f289074b9d78ff639b0488cb6be3efdc644"
 
 [[package]]
 name = "ring"

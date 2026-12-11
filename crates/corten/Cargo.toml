@@ -32,6 +32,7 @@ http = "1"
 http-body = "1"
 # Projection for `Body`'s wrappers and event-stream pacing without `unsafe` in Corten.
 pin-project-lite = "0.2.19"
+recycle-box = "0.2.0"
 # HTTP/1.x request heads and answer dates (docs/design.md#choice-own-http1).
 httparse = "1.9"
 httpdate = "1"

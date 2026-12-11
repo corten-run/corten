@@ -2734,7 +2734,8 @@ impl OwnConnection {
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
     {
-        tokio::spawn(crate::deadline::Keeps::new(self.serve(async move { wrap(io).await.ok() }, router, peer)));
+        let plan = router.slot_plan();
+        tokio::spawn(plan.scope(crate::deadline::Keeps::new(self.serve(async move { wrap(io).await.ok() }, router, peer))));
     }
 
     /// One connection, from its step (`step`: the IO it gives, or `None` when it fails) to its
@@ -3207,10 +3208,19 @@ const _: fn() = || {
 /// every request (`Next`) on top of the future.
 impl<S: Steps> crate::router::Stages for At<S> {
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
-        let route = route.clone();
-        // Capture the slot directly instead of moving a captured request into it.
+        Box::pin(self.future(req, route.clone()))
+    }
+    fn run_in(self: Arc<Self>, req: Request, route: &Route) -> crate::future_slot::Answer {
+        crate::future_slot::Answer::new(0, self.future(req, route.clone()))
+    }
+    fn layout(self: Arc<Self>) -> std::alloc::Layout {
+        crate::future_slot::layout(|(req, route)| self.future(req, route))
+    }
+}
+impl<S: Steps> At<S> {
+    fn future(self: Arc<Self>, req: Request, route: Route) -> impl Future<Output = Response> + Send {
         let mut held = Some(req);
-        Box::pin(async move {
+        async move {
             let mut pending = Inbound(&mut held);
             #[cfg(feature = "compress")]
             let coding = crate::compress::negotiate(pending.get().headers());
@@ -3235,7 +3245,7 @@ impl<S: Steps> crate::router::Stages for At<S> {
                 res
             };
             res
-        })
+        }
     }
 }
 

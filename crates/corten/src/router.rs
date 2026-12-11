@@ -47,6 +47,12 @@ pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
 /// A route's handler for one or more methods, with its state: what the router calls.
 pub(crate) trait Endpoint: Send + Sync + 'static {
     fn call(&self, req: Request) -> Answering;
+    fn call_in(&self, req: Request) -> crate::future_slot::Answer {
+        crate::future_slot::Answer::Boxed(self.call(req))
+    }
+    fn layout(&self) -> std::alloc::Layout {
+        std::alloc::Layout::new::<()>()
+    }
 
     fn action_patches(&self) -> bool {
         false
@@ -95,6 +101,12 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
     #[inline]
     fn call(&self, req: Request) -> Answering {
         Box::pin(self.handler.clone().call(req, self.state.clone()))
+    }
+    fn call_in(&self, req: Request) -> crate::future_slot::Answer {
+        crate::future_slot::Answer::new(1, self.handler.clone().call(req, self.state.clone()))
+    }
+    fn layout(&self) -> std::alloc::Layout {
+        crate::future_slot::layout(|req| self.handler.clone().call(req, self.state.clone()))
     }
 
     fn action_patches(&self) -> bool {
@@ -884,6 +896,12 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
 pub(crate) trait Stages: Send + Sync + 'static {
     /// The request through the stages, `route` last.
     fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering;
+    fn run_in(self: Arc<Self>, req: Request, route: &Route) -> crate::future_slot::Answer {
+        crate::future_slot::Answer::Boxed(self.run(req, route))
+    }
+    fn layout(self: Arc<Self>) -> std::alloc::Layout {
+        std::alloc::Layout::new::<()>()
+    }
 }
 
 /// The finished app: its routes, Corten's own, the stages around them and the app's
@@ -914,6 +932,7 @@ impl std::fmt::Debug for Router {
 }
 
 struct Dispatch {
+    plan: crate::future_slot::Plan,
     paths: matchit::Router<usize>,
     routes: Vec<Entry>,
     /// The app's stages for an unknown URL's `404`, and for a route given none of its own.
@@ -1016,7 +1035,19 @@ impl Router {
         if connect.is_some() {
             known.slots |= 1 << CONNECT;
         }
-        let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect };
+        let mut plan = crate::future_slot::Plan::default();
+        for stage in stages.iter().chain(routes.iter().filter_map(|entry| entry.stages.as_ref())) {
+            plan.include(0, stage.clone().layout());
+        }
+        for entry in &routes {
+            for route in entry.slots.iter().flatten() {
+                plan.include(1, route.layout());
+            }
+            if let OtherMethods::Any(route) = &entry.other {
+                plan.include(1, route.layout());
+            }
+        }
+        let dispatch = Dispatch { plan, paths, routes, stages, not_found, not_implemented, known, connect };
         Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
     }
 
@@ -1065,12 +1096,18 @@ impl Router {
     }
 
     #[inline]
+    pub(crate) fn slot_plan(&self) -> crate::future_slot::Plan {
+        match &self.inner {
+            Inner::Routes(dispatch) => dispatch.plan,
+            Inner::Layered(_) => Default::default(),
+        }
+    }
     fn answer(&self, req: Request) -> RouterFuture {
         match &self.inner {
             Inner::Routes(dispatch) => dispatch.answer(req, self.edge),
             Inner::Layered(outer) => {
                 let fix = self.edge.then(|| Fix::of(req.method(), true));
-                RouterFuture { answering: outer.call(req), fix }
+                RouterFuture { answering: crate::future_slot::Answer::Boxed(outer.call(req)), fix }
             }
         }
     }
@@ -1108,8 +1145,8 @@ impl Dispatch {
         };
         req.extensions_mut().insert(matched);
         let answering = match stages {
-            Some(stages) => stages.clone().run(req, route),
-            None => route.call(req),
+            Some(stages) => stages.clone().run_in(req, route),
+            None => route.call_in(req),
         };
         RouterFuture { answering, fix: Some(fix) }
     }
@@ -1134,7 +1171,7 @@ impl Dispatch {
         };
         if let Some((route, stages)) = tunnel {
             req.extensions_mut().insert(crate::upgrade::TunnelRoute::Selected);
-            return RouterFuture { answering: stages.clone().run(req, route), fix: Some(fix) };
+            return RouterFuture { answering: stages.clone().run_in(req, route), fix: Some(fix) };
         }
         let route = if *req.method() == Method::OPTIONS && req.uri().path() == "*" {
             star = Arc::new(ServerWide(self.known.allow())) as Route;
@@ -1143,8 +1180,8 @@ impl Dispatch {
             &self.not_found
         };
         let answering = match &self.stages {
-            Some(stages) => stages.clone().run(req, route),
-            None => route.call(req),
+            Some(stages) => stages.clone().run_in(req, route),
+            None => route.call_in(req),
         };
         RouterFuture { answering, fix: Some(fix) }
     }
@@ -1224,7 +1261,7 @@ impl Fix {
 
 /// [`Router`]'s answer to a request.
 pub struct RouterFuture {
-    answering: Answering,
+    answering: crate::future_slot::Answer,
     fix: Option<Fix>,
 }
 
@@ -1239,7 +1276,7 @@ impl Future for RouterFuture {
     #[inline(always)]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let res = std::task::ready!(this.answering.as_mut().poll(cx));
+        let res = std::task::ready!(Pin::new(&mut this.answering).poll(cx));
         Poll::Ready(Ok(match this.fix.take() {
             Some(fix) => fix.apply(res),
             None => res,

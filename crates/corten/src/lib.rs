@@ -507,6 +507,7 @@ mod client;
 #[cfg(feature = "compress")]
 pub mod compress;
 mod deadline;
+mod future_slot;
 pub mod extract;
 pub mod form;
 mod h1;
