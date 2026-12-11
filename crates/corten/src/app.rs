@@ -3296,29 +3296,32 @@ impl JsonRead {
             return false;
         }
         let headers = req.headers();
-        if headers.len() != 1 {
-            // Decline compression offers before scanning the rest of a browser's fields.
-            // Identity alone needs no negotiation; even a second line must be identity.
-            if !headers.get_all(header::ACCEPT_ENCODING).iter().all(|value| value.as_bytes().eq_ignore_ascii_case(b"identity")) {
-                return false;
-            }
-            // An API does not negotiate a page mode or locale, revalidate a page, or apply
-            // the write's Fetch Metadata check here. Neither the URL-only handler nor a
-            // middleware can see these fields. The native parser handles persistence and
-            // framing before dispatch; admit only the plain keep-alive token.
-            if !headers.iter().all(|(name, value)| match name.as_str() {
-                "host" | "accept-encoding" | "user-agent" | "accept-language" | "cache-control" | "pragma" | "referer"
-                | "priority" | "sec-fetch-dest" | "sec-fetch-mode" | "sec-fetch-site" | "sec-fetch-user" | "sec-ch-ua"
-                | "sec-ch-ua-mobile" | "sec-ch-ua-platform" => true,
-                "accept" => value == "*/*" || value.as_bytes().eq_ignore_ascii_case(b"application/json"),
-                "connection" => value.as_bytes().eq_ignore_ascii_case(b"keep-alive"),
-                _ => false,
-            }) {
-                return false;
-            }
-        }
-        // The ordinary host check also rejects repeated Host lines.
-        headers.contains_key(header::HOST) && self.host.asked(req) == crate::security::Asked::Here
+        // Decline the usual browser and fetch offers before walking the rest of their fields.
+        static ENCODING: http::HeaderName = header::ACCEPT_ENCODING;
+        (headers.len() == 1
+            || (!headers.get(&ENCODING).is_some_and(|value| !value.as_bytes().eq_ignore_ascii_case(b"identity"))
+                && Self::accepts_fields(headers)))
+            // The ordinary host check also rejects repeated Host lines.
+            && headers.contains_key(header::HOST)
+            && self.host.asked(req) == crate::security::Asked::Here
+    }
+
+    #[inline(never)]
+    fn accepts_fields(headers: &http::HeaderMap) -> bool {
+        // An API does not negotiate a page mode or locale, revalidate a page, or apply
+        // the write's Fetch Metadata check here. Neither the URL-only handler nor a
+        // middleware can see these fields. The native parser handles persistence and
+        // framing before dispatch; admit only the plain keep-alive token.
+        // Check every line, including encoding lines after the first.
+        headers.iter().all(|(name, value)| match name.as_str() {
+            "host" | "user-agent" | "accept-language" | "cache-control" | "pragma" | "referer" | "priority"
+            | "sec-fetch-dest" | "sec-fetch-mode" | "sec-fetch-site" | "sec-fetch-user" | "sec-ch-ua" | "sec-ch-ua-mobile"
+            | "sec-ch-ua-platform" => true,
+            "accept" => value == "*/*" || value.as_bytes().eq_ignore_ascii_case(b"application/json"),
+            "connection" => value.as_bytes().eq_ignore_ascii_case(b"keep-alive"),
+            "accept-encoding" => value.as_bytes().eq_ignore_ascii_case(b"identity"),
+            _ => false,
+        })
     }
 
     pub(crate) async fn run<F: Future<Output = Response>>(
