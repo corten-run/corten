@@ -3445,7 +3445,11 @@ rules something out.
     test (x86-64 Linux, rustc 1.100.1, debug, all features) read 1,720 bytes for the stage future,
     128 for the no-argument handler's, and 40 for the body box payload, including 8 for its
     compiled-fields pointer, on both. The wider wire test also compared fallback writing with
-    coding, a mixed-offer pipeline, compressed deadline and panic failures, and HSTS;
+    coding, a mixed-offer pipeline, compressed deadline and panic failures, and HSTS. The same
+    pair, `bench/request-cost` with Callgrind 3.26.0 and rustc 1.100.1, took 180,034 to 174,761
+    instructions a request on `json-compressed-own` (three matched windows of 1,000, ranges
+    180,034 to 180,034 and 174,760 to 174,761) and 19 to 14 allocations a request (one window
+    per side). Replies matched byte for byte with `Date` masked. This was a single-case reading;
     2026-12-11, compressed buffered JSON phase diagnostic based on `f38e5db20b`
     (Callgrind 3.26.0, rustc 1.100.1, release, all features; three identical windows of 1,000
     calls per phase). For the 50-row fixture's 2,791 identity bytes and 184 Brotli bytes, reading
