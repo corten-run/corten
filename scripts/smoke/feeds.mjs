@@ -110,9 +110,9 @@ async function recoveryCases(page, errors, located, feeds) {
    * `forward`, and the `n`th snapshot `snapshot(n)`'s status (200: epoch `a`, seq 1, no rows, or
    * `body(n)`).
    * @param {string} name @param {(n: number) => string | { status: number }} stream
-   * @param {{ forward?: string, snapshot?: (n: number) => number, body?: (n: number) => string }} [options]
+   * @param {{ forward?: string, snapshot?: (n: number) => number, body?: (n: number) => string, stopOnLive?: number, stopOnPatch?: number }} [options]
    */
-  const feedTimes = async (name, stream, { forward, snapshot, body } = {}) => {
+  const feedTimes = async (name, stream, { forward, snapshot, body, stopOnLive, stopOnPatch } = {}) => {
     const times = { snapshots: /** @type {number[]} */ ([]), streams: 0, streamsAt: /** @type {number[]} */ ([]), since: /** @type {(string | null)[]} */ ([]) };
     const label = `feed ${name}`;
     const snapshotRoute = watchRoute(page, `${label} snapshot`, `**/feed/${name}`, (route) => {
@@ -151,21 +151,35 @@ async function recoveryCases(page, errors, located, feeds) {
     installingLive = true;
     await liveRoute.install();
     starting = true;
-    await driverStep(`${label}: start subscription`, page.evaluate(async (name) => {
+    await driverStep(`${label}: start subscription`, page.evaluate(async ({ name, stopOnLive, stopOnPatch }) => {
       const w = /** @type {any} */ (window);
       w.__feeds ??= {};
       if (w.__feeds[name]?.stop.signal.aborted) return;
       const stop = new AbortController();
-      const feed = (w.__feeds[name] = { stop, states: /** @type {string[]} */ ([]), patches: /** @type {number[]} */ ([]), snapshots: 0 });
+      const feed = (w.__feeds[name] = { stop, states: /** @type {string[]} */ ([]), patches: /** @type {number[]} */ ([]), snapshots: 0, lastPatchAt: 0 });
       // The import may finish after the driver deadline and the case's stop. Do not subscribe then.
       const { subscribe } = /** @type {any} */ (await import(/** @type {string} */ ("corten")));
       if (stop.signal.aborted) return;
+      let live = 0;
       subscribe(
         `/feed/${name}`,
-        { snapshot: () => void (feed.snapshots += 1), patch: (/** @type {unknown} */ _, /** @type {number} */ seq) => feed.patches.push(seq), status: (/** @type {string} */ s) => feed.states.push(s) },
+        {
+          snapshot: () => void (feed.snapshots += 1),
+          patch: (/** @type {unknown} */ _, /** @type {number} */ seq) => {
+            feed.patches.push(seq);
+            feed.lastPatchAt = performance.now();
+            if (seq === stopOnPatch) stop.abort();
+          },
+          status: (/** @type {string} */ s) => {
+            feed.states.push(s);
+            // A routed response ends as soon as its body is sent. Stop at the last expected open
+            // rather than letting that fixture EOF start a new, unrelated reconnect.
+            if (s === "live" && ++live === stopOnLive) stop.abort();
+          },
+        },
         { signal: stop.signal },
       );
-    }, name));
+    }, { name, stopOnLive, stopOnPatch }));
     return times;
   };
   /** Aborts the subscription and gives its status calls. @param {string} name */
@@ -201,17 +215,20 @@ async function recoveryCases(page, errors, located, feeds) {
     gaps.length === 2 && gaps[0] >= 900 && gaps[0] < 1700 && gaps[1] >= 1900 && gaps[1] < 2800 && refusedFeed.snapshots.length === 3 && !refusedStates.includes("syncing syncing"),
     `snapshots ${gaps.map((g) => `+${g} ms`).join(", ")}, ${refusedFeed.snapshots.length - refusedAt.length} in the 5 s after the abort; ${refusedStates}`,
   );
-  // The first stream is accepted and ends; the browser reconnects 400 ms later, and that stream
-  // answers `sync` (a feed reset while the page was away); later streams are accepted.
-  const quietFeed = await feedTimes("quiet", (n) => (n === 1 ? "retry: 400\n\n" : n === 2 ? 'event: sync\ndata: {"reason":"cursor-expired"}\n\n' : "retry: 60000\n\n"));
-  await delay(2000);
+  // The first stream ends with the server's retry hint. Its replacement answers `sync`
+  // (a feed reset while the page was away); the subscription loads a fresh snapshot at once.
+  const quietFeed = await feedTimes("quiet", (n) =>
+    n === 1 ? "retry: 1000\n\n" : n === 2 ? 'event: sync\ndata: {"reason":"cursor-expired"}\n\n' : "retry: 60000\n\n",
+    { stopOnLive: 3 },
+  );
+  const quietLive = await feedLive("quiet", 3);
   await stopFeed("quiet");
   await unrouteFeed("quiet");
-  const quietGap = quietFeed.snapshots.length === 2 ? quietFeed.snapshots[1] - quietFeed.snapshots[0] : NaN;
+  const quietGap = quietFeed.snapshots.length === 2 ? quietFeed.snapshots[1] - quietFeed.streamsAt[1] : NaN;
   check(
-    "a sync on a stream the browser reconnected loads the snapshot at once, not after a backoff",
-    quietFeed.snapshots.length === 2 && quietFeed.streams >= 2 && quietGap < 900,
-    `${quietFeed.snapshots.length} snapshots, ${quietFeed.streams} streams, the second snapshot +${quietGap} ms after the first`,
+    "a sync on a reconnected stream loads the snapshot at once, not after a backoff",
+    quietLive && quietFeed.snapshots.length === 2 && quietFeed.streams === 3 && quietGap < 900,
+    `${quietFeed.snapshots.length} snapshots, ${quietFeed.streams} streams, the second snapshot +${quietGap} ms after reconnect`,
   );
   // A feed reset while its stream is open: the first connection stays open, and 1.5 s after it
   // opened the server sends `sync`. A server of the smoke's own holds the stream (a route cannot
@@ -259,7 +276,7 @@ async function recoveryCases(page, errors, located, feeds) {
   located.value = true;
   /** @param {number} seq */
   const patchEvent = (seq) => `event: patch\nid: a-${seq}\ndata: {"seq":${seq},"changes":[]}\n\n`;
-  const gapFeed = await feedTimes("gap", (n) => (n === 1 ? `${patchEvent(2)}${patchEvent(2)}${patchEvent(3)}${patchEvent(5)}` : "retry: 60000\n\n"));
+  const gapFeed = await feedTimes("gap", (n) => (n === 1 ? `${patchEvent(2)}${patchEvent(2)}${patchEvent(3)}${patchEvent(5)}` : "retry: 60000\n\n"), { stopOnLive: 2 });
   const gapLive = await feedLive("gap", 2);
   const gapPatches = await feedPatches("gap");
   const gapStates = await stopFeed("gap");
@@ -270,54 +287,69 @@ async function recoveryCases(page, errors, located, feeds) {
     `${gapFeed.snapshots.length} snapshots, patches ${gapPatches.join(",")}, second stream since ${gapFeed.since[1]}; ${gapStates}`,
     !gapLive && "live state poll timed out after 5 s",
   );
-  // A stream answered with an HTTP error ends EventSource for good: subscribe() listens again from
-  // the last patch's cursor, with no snapshot, after a wait that doubles every second error in a
-  // row (1, 1, 1, 2, 2 s), and a stream that opens starts again (1 s). The first stream sends
-  // seq 2 and ends; the browser reconnects (after 100 ms) to a 503, then subscribe() four times to
-  // a 503 and once to a stream that ends; the browser reconnects to a 503, and subscribe() to a
-  // stream.
-  const failedFeed = await feedTimes("failed", (n) =>
-    n === 1 ? `retry: 100\n\n${patchEvent(2)}` : n === 7 ? "retry: 100\n\n" : n <= 8 ? { status: 503 } : "retry: 60000\n\n",
-  );
-  // Long enough for a loaded browser that runs each timer seconds late; it ends once live.
-  const failedLive = await feedLive("failed", 3, 60_000);
-  const failedStates = await stopFeed("failed");
-  await unrouteFeed("failed");
-  // The runtime's six waits, one as each source closed: the timer it set then, which must be 1, 1,
-  // 1, 2 and 2 s, and 1 s again after the sixth source, which closed after a stream had opened,
-  // and the time from the close to the next source, at least that long. A loaded Firefox ran a 1 s
-  // timer about 6 s late (#1102), which says nothing of the runtime, so the time taken has no upper
-  // bound.
-  const failedAt = await driverStep("feed failed: read the retry timers", page.evaluate(() => {
+  /** Read the timers requested at the errors and which timer actually opened each source. @param {string} name */
+  const retryTrace = (name) => driverStep(`feed ${name}: read the retry timers`, page.evaluate((name) => {
     const w = /** @type {any} */ (window);
     const sources = w.__sources
-      .filter((/** @type {EventSource} */ s) => s.url.includes("/feed/failed/live"))
+      .filter((/** @type {EventSource} */ s) => new URL(s.url).pathname === `/feed/${name}/live`)
       .map((/** @type {any} */ s) => ({ opened: /** @type {number} */ (s.openedAt), closed: /** @type {number | null} */ (s.closedAt ?? null), next: /** @type {number | undefined} */ (s.nextTimer), by: /** @type {number} */ (s.openedBy) }));
     const timers = /** @type {number[]} */ (w.__timers);
-    // The first timer set after the close, which the runtime's error listener, run straight after
-    // the smoke's, sets in the same dispatch.
+    // The runtime's listener runs after the smoke's in the same error dispatch.
     const asked = sources.map((s) => (s.next === undefined ? null : (timers[s.next] ?? null)));
-    return { sources, asked };
-  }));
-  const waits = [0, 1, 2, 3, 4, 5];
-  const failedAsked = failedAt.asked.slice(0, 6);
-  const failedGaps = waits.map((i) => Math.round((failedAt.sources[i + 1]?.opened ?? NaN) - (failedAt.sources[i]?.closed ?? NaN)));
-  const seenGaps = [2, 3, 4, 5, 6, 8].map((i) => failedFeed.streamsAt[i] - failedFeed.streamsAt[i - 1]);
+    return { sources, asked, lastPatchAt: /** @type {number} */ (w.__feeds[name].lastPatchAt) };
+  }, name));
+  const quick = (/** @type {number | null | undefined} */ ms) => typeof ms === "number" && ms >= 20 && ms < 80;
+  const dropped = await feedTimes("dropped", (n) => `retry: 1000\n\n${patchEvent(n + 1)}`, { stopOnPatch: 3 });
+  const caughtUp = await observe("feed dropped: wait for the replayed patch",
+    page.waitForFunction(() => (/** @type {any} */ (window)).__feeds.dropped.patches.includes(3), undefined, { timeout: 5000 }), 5000);
+  const droppedPatches = await feedPatches("dropped");
+  await stopFeed("dropped");
+  await unrouteFeed("dropped");
+  const drop = await retryTrace("dropped");
+  const catchUpMs = Math.round(drop.lastPatchAt - (drop.sources[0]?.closed ?? NaN));
   check(
-    "a stream answered with an error is listened to again from the last patch, after 1, 1, 1, 2 then 2 s, and 1 s again after a stream opened, with no snapshot",
+    "an isolated live feed drop reconnects promptly and applies the replay without another snapshot",
+    caughtUp && dropped.snapshots.length === 1 && dropped.streams === 2 && dropped.since[1] === "a-2" &&
+      droppedPatches.join() === "2,3" && drop.sources.length === 2 && quick(drop.asked[0]) &&
+      drop.sources[1].by === drop.sources[0].next,
+    `replayed after ${catchUpMs} ms, waits asked ${drop.asked.map((ms) => ms?.toFixed(1) ?? "-").join(", ")} ms; ${dropped.snapshots.length} snapshots, ${dropped.streams} streams since ${dropped.since.join(" ")}, patches ${droppedPatches.join()}`,
+  );
+  // Drop a live stream after seq 2. Send both 503s and an empty, short-lived stream during
+  // the outage. Once a stream resumes and applies seq 3, another drop gets the quick retry again.
+  const failedFeed = await feedTimes("failed", (n) =>
+    n === 1 ? `retry: 1000\n\n${patchEvent(2)}` : n === 3 ? "retry: 1000\n\n" : n === 7 ? `retry: 1000\n\n${patchEvent(3)}` : n <= 6 ? { status: 503 } : "retry: 60000\n\n",
+    { stopOnLive: 4 },
+  );
+  // Long enough for a loaded browser that runs each timer seconds late; it ends once live.
+  const failedLive = await feedLive("failed", 4, 60_000);
+  const failedPatches = await feedPatches("failed");
+  const failedStates = await stopFeed("failed");
+  await unrouteFeed("failed");
+  // Record the delay requested in the error dispatch, and verify that exact timer opens
+  // the next source. A loaded browser can run a timer late (#1102), so wall time has no upper bound.
+  const failedAt = await retryTrace("failed");
+  const waits = [0, 1, 2, 3, 4, 5, 6];
+  const failedAsked = failedAt.asked.slice(0, 7);
+  const failedGaps = waits.map((i) => Math.round((failedAt.sources[i + 1]?.opened ?? NaN) - (failedAt.sources[i]?.closed ?? NaN)));
+  check(
+    "a live feed retries promptly from its cursor, backs off through an outage, then retries promptly again after applying a patch",
     failedFeed.snapshots.length === 1 &&
-      failedFeed.streams === 9 &&
-      failedFeed.since.slice(2).every((since) => since === "a-2") &&
-      failedAt.sources.length >= 7 &&
-      failedAsked.join() === "1000,1000,1000,2000,2000,1000" &&
-      // Each next source opened by the timer set as the one before it closed, and not sooner
+      failedFeed.streams === 8 &&
+      failedFeed.since.slice(1, 7).every((since) => since === "a-2") &&
+      failedFeed.since[7] === "a-3" &&
+      failedPatches.join() === "2,3" &&
+      failedAt.sources.length === 8 &&
+      quick(failedAsked[0]) &&
+      failedAsked.slice(1, 6).join() === "1000,1000,1000,2000,2000" &&
+      quick(failedAsked[6]) &&
+      // Each next source opened by the timer set at the preceding error, and not sooner
       // (5 ms for the clocks' granularity). The runtime opens it inside that timer's callback
       // (`retry(() => listen(..))`); a wait added before it would fail this link, not the backoff.
       waits.every((i) => failedAt.sources[i + 1]?.by === failedAt.sources[i]?.next) &&
       failedGaps.every((gap, i) => gap >= /** @type {number} */ (failedAsked[i]) - 5) &&
       failedLive &&
       failedStates.includes("reconnecting live"),
-    `${failedLive ? "live 3 times" : "not live 3 times within 60 s"}, ${failedFeed.snapshots.length} snapshots, ${failedFeed.streams} streams since ${failedFeed.since.join(" ")}, ${failedAt.sources.length} sources, waits asked ${failedAsked.join(", ")} ms and taken ${failedGaps.map((g) => `${g} ms`).join(", ")} (as Playwright saw the requests: ${seenGaps.map((g) => `+${g} ms`).join(", ")}); ${failedStates}`,
+    `${failedLive ? "live 4 times" : "not live 4 times within 60 s"}, ${failedFeed.snapshots.length} snapshots, ${failedFeed.streams} streams since ${failedFeed.since.join(" ")}, ${failedAt.sources.length} sources, waits asked ${failedAsked.map((ms) => ms?.toFixed(1) ?? "-").join(", ")} ms and taken ${failedGaps.join(", ")} ms; ${failedStates}`,
   );
   // A snapshot that fails is fetched again on the same schedule, counted with the stream's errors:
   // four fail, so the runtime waits 1, 1, 1 then 2 s, and the fifth loads. A loaded snapshot starts
@@ -326,7 +358,7 @@ async function recoveryCases(page, errors, located, feeds) {
   // whose callback started it, which must be the one set after the failure before it.
   const { retriedFeed, retriedLive, retriedStates, retriedAt } = await withCleanup(async () => {
     await driverStep("feed retried: record fetch timers", page.evaluate(recordRetryFetch));
-    const retriedFeed = await feedTimes("retried", (n) => (n === 1 ? { status: 503 } : "retry: 60000\n\n"), { snapshot: (n) => (n <= 4 ? 500 : 200) });
+    const retriedFeed = await feedTimes("retried", (n) => (n === 1 ? { status: 503 } : "retry: 60000\n\n"), { snapshot: (n) => (n <= 4 ? 500 : 200), stopOnLive: 1 });
     // Long enough for a loaded browser that runs each timer seconds late; it ends once live.
     const retriedLive = await feedLive("retried", 1, 60_000);
     const retriedStates = await stopFeed("retried");
@@ -367,7 +399,7 @@ async function recoveryCases(page, errors, located, feeds) {
   );
   // An answer that is JSON but not a snapshot (no epoch) is a failed snapshot: never handed to the
   // script, logged, and fetched again after 1 s (#1039).
-  const malformedFeed = await feedTimes("malformed", () => "retry: 60000\n\n", { body: (n) => (n === 1 ? '{"seq":1,"rows":[]}' : '{"epoch":"a","seq":1,"rows":[]}') });
+  const malformedFeed = await feedTimes("malformed", () => "retry: 60000\n\n", { body: (n) => (n === 1 ? '{"seq":1,"rows":[]}' : '{"epoch":"a","seq":1,"rows":[]}'), stopOnLive: 1 });
   const malformedLive = await feedLive("malformed", 1, 60000);
   const malformedSnapshots = await feedSnapshots("malformed");
   const malformedStates = await stopFeed("malformed");
@@ -388,6 +420,7 @@ async function recoveryCases(page, errors, located, feeds) {
       : n === 2
         ? 'event: patch\nid: a-2\ndata: {"seq":2,"changes":[{"op":"upsert","id":"x"}]}\n\n'
         : `retry: 60000\n\n${patchEvent(2)}`,
+    { stopOnPatch: 2 },
   );
   const rejectedLive = await feedLive("rejected", 3, 60000);
   // The third stream's patch comes in a task after it opens.

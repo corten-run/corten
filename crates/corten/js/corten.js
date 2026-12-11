@@ -869,6 +869,7 @@ export function subscribe(url, handlers, { signal } = {}) {
   let timer;
   let seq = 0;
   let failures = 0;
+  let quick = true;
   // Snapshots in a row whose own cursor the stream refused as it opened.
   let refused = 0;
   // Snapshots in a row whose stream then sent a patch that is not one.
@@ -884,18 +885,21 @@ export function subscribe(url, handlers, { signal } = {}) {
     { once: true },
   );
 
+  /** @param {() => void} next @param {number} ms */
+  function later(next, ms) {
+    if (signal?.aborted) return;
+    clearTimeout(timer);
+    timer = setTimeout(next, ms);
+  }
+
   /** Runs `next` after a backoff that grows with `times`. @param {() => void} next @param {number} times */
   function wait(next, times) {
-    clearTimeout(timer);
-    timer = setTimeout(next, Math.min(30_000, 500 * 2 ** times));
+    later(next, Math.min(30_000, 500 * 2 ** times));
   }
 
   /**
    * Runs `next` after a backoff that doubles every second failure in a row: 1, 1, 1, 2, 2, 4, 4 s
-   * and on to 30 s, for a failed snapshot and a stream answered with an HTTP error alike. After
-   * the browser's own retry at 1 s, the tries come about 1, 2, 3, 4, 6, 8, 12, 16, 24, 32 s after a
-   * cut (modeled): sooner after a short outage than doubling from 1 s, 2 s later after some long
-   * ones.
+   * and on to 30 s, for a failed snapshot and a failed stream alike.
    * @param {() => void} next
    */
   function retry(next) {
@@ -916,6 +920,7 @@ export function subscribe(url, handlers, { signal } = {}) {
       const snap = snapshotOf(await res.json());
       if (!snap) throw new Error(`corten: feed ${url} sent no snapshot`);
       failures = 0;
+      quick = true;
       seq = snap.seq;
       // The rows are the server's own type, which the runtime does not check (`Row` is erased).
       handlers.snapshot(/** @type {Row[]} */ (snap.rows), snap.seq, snap.epoch);
@@ -929,30 +934,38 @@ export function subscribe(url, handlers, { signal } = {}) {
 
   /** @param {string} liveUrl @param {boolean} [fresh] its cursor is the snapshot's just loaded */
   function listen(liveUrl, fresh = false) {
+    if (signal?.aborted) return;
     const es = new EventSource(liveUrl);
     source = es;
     let cursor = new URL(liveUrl, location.href).searchParams.get("since") ?? "";
-    let opened = 0;
-    let opens = 0;
+    /** @type {number | undefined} */
+    let opened;
     es.addEventListener("open", () => {
-      failures = 0;
       opened = performance.now();
-      opens += 1;
       status("live");
     });
-    // EventSource retries by itself and sends Last-Event-ID, so the server resumes after `seq`.
-    // It gives up for good on an HTTP error (a load balancer with no healthy server, say); then
-    // listen again from the last event, with backoff, so no snapshot is needed.
+    // Use the same retry policy for a dropped stream and an HTTP error. Close before EventSource
+    // can retry on its own, and resume at the last applied cursor without another snapshot.
     es.addEventListener("error", () => {
+      if (source !== es || signal?.aborted) return;
+      es.close();
+      source = null;
       status("reconnecting");
-      if (es.readyState === EventSource.CLOSED && source === es) retry(() => listen(`${url}/live?since=${encodeURIComponent(cursor)}`));
+      const resume = () => listen(`${url}/live?since=${encodeURIComponent(cursor)}`);
+      // A patch or a second of quiet live time earns another quick retry. Repeated opens
+      // that end immediately without delivering anything must not keep retrying quickly.
+      if (opened !== undefined && (quick || performance.now() - opened >= 1000)) {
+        quick = false;
+        failures = 0;
+        later(resume, 20 + Math.random() * 60);
+      } else retry(resume);
     });
     // A stream that answers the cursor the snapshot just gave with `sync` as it first opens
     // refuses it (the URL serves more than one feed, say): load the snapshot again after a
     // backoff that grows, not straight away in a loop. A `sync` later, or after a reconnect (a
     // reset), loads it at once. 900 ms leaves room for a task that delays the event.
     es.addEventListener("sync", () => {
-      if (!fresh || opens > 1 || performance.now() - opened > 900) {
+      if (!fresh || (opened !== undefined && performance.now() - opened > 900)) {
         refused = 0;
         return void sync();
       }
@@ -977,6 +990,8 @@ export function subscribe(url, handlers, { signal } = {}) {
       if (batch.seq <= seq) return;
       if (batch.seq !== seq + 1) return void sync();
       seq = batch.seq;
+      quick = true;
+      failures = 0;
       fresh = false;
       refused = 0;
       rejected = 0;
