@@ -197,7 +197,7 @@ export function readTimedPhase(saved, phase, load) {
   return { raw, stream: phase === "fixed" ? load.stream?.(raw.eventStream) : undefined };
 }
 
-export function replayTimedRun(run, expected, options, load, tools, context, { prefix = false } = {}) {
+export function replayTimedRun(run, expected, options, load, tools, context, { prefix = false, collectMetricMismatch = false } = {}) {
   const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
   same(run.identity, expected, "wrong v2 timing identity");
   if (!prefix) {
@@ -207,7 +207,7 @@ export function replayTimedRun(run, expected, options, load, tools, context, { p
   const cold = load(run.cold.raw);
   same(verifyCold(cold, expected, options, context), run.cold.result, "v2 cold differs from raw");
   const observations = {}, loadIds = new Set(), previousCounters = {}; let priorTailUnobserved = false;
-  let timedUpstreamLife;
+  let timedUpstreamLife, metricMismatch;
   let previousReads = cold.upstreamReads.after, previousEnd = Date.parse(cold.result.first200At), appId = cold.runtime.containerId;
   for (const phase of ["warmup", ...phases]) {
     const saved = phase === "warmup" ? run.warmup : run.phases?.[phase];
@@ -226,7 +226,11 @@ export function replayTimedRun(run, expected, options, load, tools, context, { p
       assert.ok(raw.before.at >= previousEnd, "overlapping/out-of-order phases");
       const derived = deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, priorTailUnobserved });
       timedUpstreamLife = raw.after.liveness.upstream;
-      same(saved.metrics, derived, `${phase} saved metrics differ from independent raw replay`);
+      if (!isDeepStrictEqual(saved.metrics, derived)) {
+        const message = `${phase} saved metrics differ from independent raw replay`;
+        if (!collectMetricMismatch) assert.fail(message);
+        metricMismatch ??= message;
+      }
       for (const [role, counter] of Object.entries(raw.counters)) {
         if (previousCounters[role] !== undefined) assert.ok(counter.before >= previousCounters[role], "CPU counters reset between phases");
         previousCounters[role] = counter.after;
@@ -242,6 +246,6 @@ export function replayTimedRun(run, expected, options, load, tools, context, { p
   assert.ok(Number.isSafeInteger(tail.beforeStopAt) && tail.beforeStopAt >= previousEnd
     && Number.isSafeInteger(tail.afterStopAt) && tail.afterStopAt >= tail.beforeStopAt, "missing/invalid app cleanup read window");
   assert.ok(tail.afterStopAt <= Date.parse(context.runFinishedAt), "teardown outside terminal run clock");
-  return { pass: run.pass, phases: observations, window: { appId, startedAt: Date.parse(cold.result.containerStartedAt), finishedAt: tail.afterStopAt,
+  return { pass: run.pass, phases: observations, metricMismatch, window: { appId, startedAt: Date.parse(cold.result.containerStartedAt), finishedAt: tail.afterStopAt,
     upstreamLife: timedUpstreamLife, readsBefore: cold.upstreamReads.before, readsAfter: tail.after } };
 }

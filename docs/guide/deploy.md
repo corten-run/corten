@@ -740,6 +740,24 @@ for event streams ([Choice 32](../design.md#choice-stream-coding)). For a body c
 with Brotli, the worker can reuse bounded scratch space up to a body size of 16 KiB and finish
 the whole body in one call. The scratch does not cache a response or share a compression dictionary.
 
+Buffered compression uses only a body the app handed over whole in memory (a string, bytes,
+a rendered page, held JSON). Neither the compressor nor the ETag step reads a custom
+`Body::new` to completion just because it declares its length, so such a body goes out
+uncompressed and untagged, with its head before its last byte and its trailer frames left in
+the body (Corten's HTTP/1 connection does not send an answer's trailers; a layer that relays
+the body can). That holds for an event stream of known length too. When Corten compresses an
+event stream of no stated length, it compresses event by event and drops trailer frames. A request
+body the app sends back is not one it made whole, so it goes out uncompressed too. If a request's
+`If-None-Match` names a tag (or is `*`), the ETag step reads that body whole to compare tags, with
+no deadline of its own. On a successful read, the head waits until the body ends (its trailers
+too), its trailer frames and `Trailer` header are dropped, and it is still sent uncompressed.
+A body that fails while read gives an empty `private, no-store` answer instead
+([design Limit 21](../design.md#limit-etag)). An empty `If-None-Match`, or one that names no
+tag, does not count. Use `Media::stream` or `Media::stream_sized` for a download Corten can
+compress chunk by chunk. If the app sets a `Transfer-Encoding` other than bare `chunked` itself,
+or one Corten cannot parse, Corten does not add a content coding under it; a bare `chunked` only
+frames the bytes, so a content coding goes inside it as usual.
+
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for
 clients that do not offer zstd, and try high-level zstd for assets and held JSON where the
