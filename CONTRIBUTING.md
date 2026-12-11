@@ -797,8 +797,9 @@ establish a general ranking.
          The historical waivers ([Choice 78](docs/design.md#choice-own-http1)) do not change
          which later changes are measured or how they are read.
       6. A count over budget, a rise in allocations or idle memory, or a case the kit cannot
-         count (below). Keep the counted result. The measured way investigates it; a placement
-         pass does not clear a counted miss. The only prospective exception is an instruction
+         count (below). Keep the counted result. A counted miss is decided by a new head within
+         budget or the maintainer's recorded decision, not by a placement pass or a green hosted
+         job under `measured`. The only prospective exception is an instruction
          movement within base's three-window span on a case the change cannot reach. To use it,
          the kit must print a reach map from both builds' counted windows, matching function
          machine bytes, and show that no function with changed, added, removed or unmatched bytes
@@ -807,7 +808,10 @@ establish a general ranking.
          affected paths are otherwise covered. A missing figure, answer, allocation or idle-memory
          miss is not excused. **The kit does not yet print this map, so no case can use the
          exception.** A source diff or flat instructions is not proof.
-      7. A change whose reason is a win in cycles, time or requests a second.
+      7. A change whose reason is a win in cycles, time or requests a second. A performance-only
+         change that claims only fewer instructions a request, as the kit counts them, is not
+         this kind: it is counted when it is none of the others, and claims its saving in
+         instructions (Counted, below). It claims no cycle, time or throughput win.
 
       **Counted.** The hosted `Request Cost` workflow takes these counts for a pull request that
       changes what the probe is built from or counted with, pairing base and head on the same CPU
