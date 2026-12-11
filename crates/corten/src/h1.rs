@@ -196,15 +196,15 @@ const TURN: u32 = 16;
 /// piece handed over with it ([`Conn::request`]), what its handler takes
 /// ([`Conn::poll_answer`]) and what an answer that streams from the body takes
 /// ([`Conn::poll_waiting`], and the look at the top of [`Conn::poll_body`]). The poll ends with
-/// the piece that fills the share, and the app takes it at the start of the next
-/// ([`Fed::Filled`]). The body's end, with its trailers, is not a piece: where it is all that can
-/// come next it is given past the count ([`body::Decoder::ends_next`]), and the poll goes on, so a
-/// body does not cost a poll for its end. Each request
-/// answered in one poll (as many as [`TURN`]) begins its own count, as the piece handed over
-/// with it stands for the one hyper reads ahead of its app, which a dropped body's rule counts
-/// on ([`Conn::pass`]). A piece can be one byte, a chunk of a body of one-byte chunks, and each
-/// is a turn of the app's code: so this counts pieces, not bytes. hyper gives its app one piece
-/// a poll. `docs/design.md#choice-own-http1`.
+/// the piece that fills the count, and the app takes it at the start of the next
+/// ([`Fed::Filled`]). The body's end, with its trailers, is not a piece: where it is all that
+/// can come next it is given past the count ([`body::Decoder::ends_next`]) and the poll goes on,
+/// so a body does not cost a poll for its end. Each request answered in one poll (as many as
+/// [`TURN`]) begins its own count, as the piece handed over with it stands for the one hyper
+/// reads ahead of its app, which a dropped body's rule counts on ([`Conn::pass`]). A piece can
+/// be one byte, a chunk of a body of one-byte chunks, and each is a turn of the app's code: so
+/// this counts pieces, not bytes. hyper gives its app one piece a poll.
+/// `docs/design.md#choice-own-http1`.
 const PIECES: u8 = 2;
 
 #[cfg(test)]
@@ -677,14 +677,14 @@ enum Fed {
     EndedAhead,
     /// The feed ended or was given up while no app reader was waiting to be polled here.
     Released,
-    /// As [`Fed::Again`], with the piece that fills the app's share of this poll ([`PIECES`]): the
-    /// caller wakes the task and lets other tasks run before it polls the app's end again, which
-    /// then takes the piece first.
+    /// As [`Fed::Again`], with the piece that fills the request's count for this poll
+    /// ([`PIECES`]): the caller wakes the task and lets other tasks run before it polls the app's
+    /// end again, which then takes the piece first.
     Filled,
-    /// The app asked for a piece past its share of this poll: nothing was read, and the caller
-    /// wakes the task and lets other tasks run. The piece that fills the share ends the poll
-    /// ([`Fed::Filled`]), so this is for a share filled where the poll went on: a piece given to
-    /// a reader on another task.
+    /// The app asked for a piece past the request's count for this poll: nothing was read, and
+    /// the caller wakes the task and lets other tasks run. The piece that fills the count ends
+    /// the poll ([`Fed::Filled`]), so this is for a count filled where the poll went on: by a
+    /// piece given to a reader on another task.
     Spent,
     /// Reading the transport failed. The HTTP loop drops the connection without reporting
     /// the OS error, so an ordinary body piece does not need to carry an `io::Error` slot.
@@ -1472,9 +1472,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         Poll::Pending
     }
 
-    /// Where the task returns to its runtime (`pending`), or has: it has waited (`waited`), and
-    /// the request's next pieces are the next poll's ([`PIECES`]). The wait for a head is not
-    /// counted here: a request begins its pieces' count when it is made ([`Conn::request`]).
+    /// The task returns to its runtime where `pending` (or has, behind `yield_now`): it waited,
+    /// and the request's next pieces count for the next poll ([`PIECES`]). A request begins its
+    /// count when it is made ([`Conn::request`]), so the wait for a head is not noted here.
     #[inline(always)]
     fn waits(&mut self, pending: bool) {
         if pending {
@@ -1846,9 +1846,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// sends): it is given the next piece of that and asked again ([`Conn::poll_feed`]), until
     /// the request has been given [`PIECES`] in this poll of the task, counted with what its
     /// handler took and the piece handed over with it; other tasks run before it is asked with
-    /// the last. What is written of the answer goes out
-    /// first, each time, as with hyper, which flushes before it reads on. So an answer whose
-    /// body fails with its request's has begun by then, and is cut short.
+    /// the last. What is written of the answer goes out first, each time, as with hyper, which
+    /// flushes before it reads on. So an answer whose body fails with its request's has begun
+    /// by then, and is cut short.
     ///
     /// At the request body's end, look for a read error before polling the response body again.
     /// This is where hyper looks after reading the last piece; for Corten only a read error
@@ -1931,7 +1931,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 _ if self.read_failed => {
                     return Poll::Ready(Err(Self::read_failed_under(cx, body, matches!(ahead, Some(None)))));
                 }
-                // The request's share of this poll filled, or asked past.
+                // The request's count for this poll filled, or asked past.
                 Fed::Filled | Fed::Spent => {
                     cx.waker().wake_by_ref();
                     false
