@@ -1141,7 +1141,7 @@ impl Arrived {
     fn echoed() -> Vec<u8> {
         let mut wire = Vec::new();
         for size in Self::gathered() {
-            wire.extend_from_slice(format!("{size:x}\r\n").as_bytes());
+            wire.extend_from_slice(format!("{size:X}\r\n").as_bytes());
             wire.extend_from_slice(&b"a".repeat(size));
             wire.extend_from_slice(b"\r\n");
         }
