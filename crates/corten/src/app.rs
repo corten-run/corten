@@ -3397,13 +3397,37 @@ const _: fn() = || {
 /// every request (`Next`) on top of the future.
 impl<S: Steps> crate::router::Stages for At<S> {
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
+        #[cfg(feature = "compress")]
+        return self.answer(req, route, crate::compress::negotiate);
+        #[cfg(not(feature = "compress"))]
+        self.answer(req, route)
+    }
+
+    #[cfg(feature = "compress")]
+    fn run_with_coding(
+        self: Arc<Self>,
+        req: Request,
+        route: &Route,
+        coding: crate::compress::Accepts,
+    ) -> crate::router::Answering {
+        self.answer(req, route, move |_| coding)
+    }
+}
+
+impl<S: Steps> At<S> {
+    fn answer(
+        self: Arc<Self>,
+        req: Request,
+        route: &Route,
+        #[cfg(feature = "compress")] offer: impl FnOnce(&http::HeaderMap) -> crate::compress::Accepts + Send + 'static,
+    ) -> crate::router::Answering {
         let route = route.clone();
         // Capture the slot directly instead of moving a captured request into it.
         let mut held = Some(req);
         Box::pin(async move {
             let mut pending = Inbound(&mut held);
             #[cfg(feature = "compress")]
-            let coding = crate::compress::negotiate(pending.get().headers());
+            let coding = offer(pending.get().headers());
             #[cfg(feature = "compress")]
             let accepts_coding = coding.any();
             #[cfg(not(feature = "compress"))]
