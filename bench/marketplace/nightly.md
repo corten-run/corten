@@ -132,6 +132,26 @@ are not guaranteed to finish by the morning check.
    old build, bytes, instruction and browser-timing tables explicitly historical until
    equivalent new-workload measurements exist. Never invent or transplant a new row.
 
+### Outbound sockets for the HTTP source
+
+The timed runner gives every HTTP-source app container the same outbound socket settings
+as [JSON API](../json-api/README.md): `net.ipv4.ip_local_port_range=1024 65535` and
+`net.ipv4.tcp_tw_reuse=1`. This applies to page and JSON app starts and to their
+pre-load checks, not to fixture-source apps or the Docker host. k6 already used these
+settings and keeps them. Corten's native JSON path opens a fresh socket per fetch so
+it can drop that socket on cancellation or deadline without retrying the exchange.
+At sustained load, its previous default 28,232-port range left connections in
+`TIME_WAIT` and new connects could fail before reaching the upstream. In a focused
+Linux Docker control on the same Corten image, the 60-second, 64-user HTTP-source JSON
+stage followed a 30-second warmup and a 60-second fixed-rate stage. The default
+settings yielded 7,086 failures in 34,848 requests; with the two settings, 312,196
+requests succeeded and none failed. This was a local control, not a comparative
+round. The settings do not pool requests or remove the cost of opening each connection.
+
+Future summaries declare this policy and replay checks the Docker-configured settings
+on every HTTP-source app receipt. Earlier rounds still replay without the policy.
+Comparison refuses deltas across this apparatus change; the old failure results stand.
+
 ## Standalone Browser Rows
 
 The standalone Marketplace runner has a future, explicit v7 opt-in: add the valueless

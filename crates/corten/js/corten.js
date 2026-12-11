@@ -1152,6 +1152,7 @@ async function apply(html, signal, sent, took, own, asked, within) {
         changedIn(target, ["a", id, Array.from(childNodesOf(el.content))]);
         elementOwn.append.call(target, el.content);
       } else {
+        navs ||= holdsNav(target);
         const parent = parentElementOf(target);
         if (parent) changedIn(parent, ["r", id, [el]]);
         replacements?.set(target, el);
@@ -1160,8 +1161,8 @@ async function apply(html, signal, sent, took, own, asked, within) {
       }
     }
     // The server marked a nav link in the patch against the request that made it (a form's action),
-    // not this page: mark it as a navigation would. Only then: a patch without one (a ticker's)
-    // only looks through what it put.
+    // not this page: mark it as a navigation would. A patch can also take away a winner without
+    // drawing any nav links. Only look across the page if the patch changed some.
     if (navs || put.some(holdsNav)) markCurrent();
     for (const el of put) setVars(el);
   } finally {
@@ -2276,14 +2277,16 @@ function preload(content) {
 const holdsNav = (el) => matchesOf(el, NAV) || !!queryOne(el, NAV);
 
 /**
- * Sets `aria-current="page"` on HTML and SVG `<a href data-nav>` links to this page
- * (`data-nav="section"`: to this page or any page under it) and removes it from the rest, after a
- * navigation and after a patch that puts one on the page or removes one. A link whose `href` is
- * not a path on this site (`isPath`) is never current, and its URL is not parsed: one no browser
- * can parse (`//[`) does not stop the rest from being ranked. Of the links of one `data-nav-group` (`Req::nav_of`),
- * only the deepest that holds the page is current; a link holds it at its own URL or, in a group the
- * server named with a trailing `+`, at one of the paths in its `data-nav-also` (`NavTo::also`), all
- * of them compared by comparison key there (`alsoDepth`). The shell is not re-rendered by client
+ * Sets `aria-current="page"` on HTML and SVG `<a href data-nav>` links to this page (`data-nav="section"`: to this
+ * page or any page under it) and removes it from the rest, after a navigation and after a patch
+ * that puts one on the page or removes one. A link whose `href` is not a path on this site
+ * (`isPath`) is never current, and its URL is not parsed: one no browser can parse (`//[`) does not
+ * stop the rest from being ranked. Of the links of one `data-nav-group` (`Req::nav_of`),
+ * only the deepest entry that holds the page is current. On a tie, its own URL beats an alias,
+ * then `data-nav-order` breaks the tie, not DOM order. Copies of the same entry agree. If any
+ * deepest link has no order (markup from an older server), all deepest links stay current as
+ * before. A trailing `+` in the group enables comparison keys and `data-nav-also` (`alsoRank`).
+ * The shell is not re-rendered by client
  * navigation, so its menu would otherwise keep pointing at the first page. A link made current,
  * or current when first seen (the server's mark on a full load, or in a row a write's page or a
  * patch drew again), is brought into view in the row that scrolls it, so a long nav row does not
@@ -2295,10 +2298,10 @@ const holdsNav = (el) => matchesOf(el, NAV) || !!queryOne(el, NAV);
  */
 function markCurrent(kept = []) {
   const here = location.pathname;
-  /** Each link, its group (itself when it has none) and how deep it is when it holds the page. @type {[Element, Element | string, number][]} */
+  /** Each link, group (itself when ungrouped), rank, and entry order. @type {[Element, Element | string, number, string | null][]} */
   const links = [];
-  /** The deepest link that holds the page in each group. @type {Map<Element | string, number>} */
-  const deepest = new Map();
+  /** Winning rank and order per group; null order means a tie is resolved by depth alone. @type {Map<Element | string, [number, string | null]>} */
+  const winners = new Map();
   /** The comparison key of `here`, made for the first group with other addresses. @type {string | undefined} */
   let page;
   for (const link of Array.from(document.querySelectorAll(NAV))) {
@@ -2308,22 +2311,34 @@ function markCurrent(kept = []) {
     const html = ns === HTML_NS;
     const named = link.getAttribute("data-nav-group");
     const group = named ?? link;
-    let depth = -1;
+    let rank = -1;
     const href = /** @type {string} */ (link.getAttribute("href"));
     const path = isPath(href) ? (html ? /** @type {HTMLAnchorElement} */ (link).pathname : svgNavPath(link, href)) : "";
     if (path) {
-      const base = path.replace(/\/+$/, "");
-      if (named?.endsWith("+")) depth = alsoDepth(link, path, (page ??= keyOf(here)));
-      else if (here === path || (link.getAttribute("data-nav") === "section" && here.startsWith(`${base}/`))) depth = base.length;
+      const section = link.getAttribute("data-nav") === "section";
+      if (named?.endsWith("+")) rank = alsoRank(link, path, (page ??= keyOf(here)), section);
+      else rank = 2 * navDepth(here, path, section) + 1;
     }
-    links.push([link, group, depth]);
-    deepest.set(group, Math.max(deepest.get(group) ?? -1, depth));
+    const order = rank < 0 || named === null ? null : link.getAttribute("data-nav-order");
+    links.push([link, group, rank, order]);
+    if (rank < 0) continue;
+    const best = winners.get(group);
+    const depth = navRankDepth(rank);
+    const bestDepth = best ? navRankDepth(best[0]) : -1;
+    if (!best || depth > bestDepth) {
+      winners.set(group, [rank, order]);
+    } else if (depth === bestDepth && best[1] !== null &&
+      // The server writes unsigned entry numbers as ASCII-ordered digits, shortest first.
+      (order === null || rank > best[0] || (rank === best[0] && (order.length < best[1].length || (order.length === best[1].length && order < best[1]))))) {
+      winners.set(group, [rank, order]);
+    }
   }
   /** Each link to bring into view, and the rows to leave as they are for it. @type {[Element, Element[]][]} */
   const made = [];
-  for (const [link, group, depth] of links) {
+  for (const [link, group, rank, order] of links) {
+    const best = winners.get(group);
     const current = elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT);
-    if (depth >= 0 && depth === deepest.get(group)) {
+    if (rank >= 0 && best && (best[1] === null ? navRankDepth(rank) === navRankDepth(best[0]) : rank === best[0] && order === best[1])) {
       if (current !== "page") {
         elementOwn.setAttributeNS.call(link, null, ARIA_CURRENT, "page");
         made.push([link, []]);
@@ -2334,6 +2349,9 @@ function markCurrent(kept = []) {
   // In the next frame, once the page is laid out.
   if (made.length) requestAnimationFrame(() => made.forEach(([link, leave]) => inView(link, leave)));
 }
+
+/** @param {number} rank */
+const navRankDepth = (rank) => Math.floor(rank / 2);
 
 /**
  * SVG exposes an animated `href`, not a URL; resolve the written attribute against its base.
@@ -2350,23 +2368,25 @@ function svgNavPath(link, href) {
 }
 
 /**
- * How deep `link`, in a group with other addresses, is when it holds the page at its own URL's
- * pathname `path` or at one of the paths of its `data-nav-also` (`NavTo::also`), by the same rule:
- * -1 when it holds it at none. The server wrote each of those paths as a comparison key and compared
- * them with the request path's key, so `path` and the page are made the same key (`page`, of
- * `location.pathname`) and compared as text, not parsed again.
+ * How deep an entry is, with own URL breaking a tie at that depth. The low bit of the rank
+ * distinguishes own URL from alias; negative means no match. Aliases are already comparison keys.
  * @param {Element} link
  * @param {string} path
  * @param {string} page
+ * @param {boolean} section
  */
-function alsoDepth(link, path, page) {
-  const section = link.getAttribute("data-nav") === "section";
-  let depth = -1;
-  for (const at of [keyOf(path), ...(link.getAttribute("data-nav-also")?.split(" ") ?? [])]) {
-    const base = at.replace(/\/+$/, "");
-    if (page === at || (section && page.startsWith(`${base}/`))) depth = Math.max(depth, base.length);
+function alsoRank(link, path, page, section) {
+  let rank = 2 * navDepth(page, keyOf(path), section) + 1;
+  for (const at of link.getAttribute("data-nav-also")?.split(" ") ?? []) {
+    rank = Math.max(rank, 2 * navDepth(page, at, section));
   }
-  return depth;
+  return rank;
+}
+
+/** @param {string} page @param {string} path @param {boolean} section */
+function navDepth(page, path, section) {
+  const base = path.replace(/\/+$/, "");
+  return page === path || (section && page.startsWith(`${base}/`)) ? base.length : -1;
 }
 
 /**
