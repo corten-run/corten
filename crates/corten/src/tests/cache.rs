@@ -1550,7 +1550,10 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             .0,
         );
     #[cfg(feature = "json")]
-    let routes = routes.route("/swapped-json", typed(move |_: SwapsSignal, req: Req| async move { Json(req.rendered(field()).into_string()) }).0);
+    let routes = routes.route(
+        "/swapped-json",
+        typed(move |_: SwapsSignal, req: Req| async move { Json(req.rendered(field()).into_string()) }).0,
+    );
     let keyed: &[&str] = if cfg!(feature = "json") {
         &["/rendered", "/swapped", "/dropped", "/handler-body", "/to-html", "/swapped-json"]
     } else {
