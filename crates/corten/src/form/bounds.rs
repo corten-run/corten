@@ -650,7 +650,7 @@ macro_rules! float {
                 // Below this magnitude the binary32 spacing is smaller than the drawn decimal
                 // unit, so rounding an on-grid value to that unit recovers its grid point.
                 let scaled = if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS && places <= NATIVE_DECIMAL_PLACES {
-                    (self as f64) * (10_u64.pow(places as u32) as f64)
+                    (self as f64) * NATIVE_SCALES[places] as f64
                 } else {
                     0.0
                 };
@@ -951,7 +951,7 @@ fn scaled_interval(value: f32, places: usize) -> impl Fn(i64) -> Option<bool> {
 /// With matching drawn and handler operands, a step nearest that spelling must
 /// read to the same bits if a checked witness does.
 fn estimate_step_index(value: f64, places: usize, from: i64, step: i64) -> Option<i128> {
-    let scale = 10_u64.pow(places as u32) as f64;
+    let scale = NATIVE_SCALES[places] as f64;
     let near = ((value * scale - from as f64) / step as f64).round();
     (0.0..NATIVE_DECIMAL_LIMIT as f64).contains(&near).then(|| i128::from(near as i64))
 }
@@ -1387,6 +1387,7 @@ mod tests {
     fn a_finer_minimum_prefills_a_submittable_step() {
         for (bounds, value, expected) in [
             (Bounds::new(0.5f64, 10.0).step(1.0), 1.5, "1.5"),
+            (Bounds::new(0.35, 10.0).step(1.0), 0.35, "0.35"),
             (Bounds::new(0.25, 10.0).step(0.5), 0.75, "0.75"),
             (Bounds::new(-0.25, 10.0).step(0.5), -0.25, "-0.25"),
             (Bounds::new(0.05, 10.0).step(0.2), 0.65, "0.65"),
