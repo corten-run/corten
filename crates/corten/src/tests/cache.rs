@@ -2252,11 +2252,7 @@ async fn code(crate::Params(at): crate::Params<unanswered_url::Code>) -> NoStore
 }
 
 async fn broken() -> &'static str {
-    if true {
-        panic!("broken")
-    } else {
-        "never"
-    }
+    if true { panic!("broken") } else { "never" }
 }
 
 async fn late() -> &'static str {
@@ -5939,8 +5935,7 @@ async fn corten_dev_says_a_held_and_a_sent_body_each_once_for_a_route() {
 
 /// What `corten dev` says of a body it read as it was sent and that read whole.
 #[cfg(feature = "log")]
-const KEPT_IF_READ: &str =
-    "is Public, and a release build would keep its answer for 60 s while its store has room if it reads the body whole within the route's deadline and it still passes the write check under the store lock";
+const KEPT_IF_READ: &str = "is Public, and a release build would keep its answer for 60 s while its store has room if it reads the body whole within the route's deadline and it still passes the write check under the store lock";
 
 /// What `corten dev` says of a body that failed as it read it.
 #[cfg(feature = "log")]
@@ -6589,6 +6584,52 @@ async fn a_refused_write_marks_only_the_error_page_that_read_the_caller() {
     }
 }
 
+#[derive(Clone, Hash)]
+struct ThrottledCaller;
+
+impl<S: Sync> crate::Identify<S> for ThrottledCaller {
+    async fn identify(_: &http::request::Parts, _: &S) -> Result<Self, crate::Refused> {
+        Err(throttled())
+    }
+}
+
+fn throttled() -> crate::Refused {
+    crate::Refused::too_many(std::time::Duration::from_secs(2))
+}
+
+fn throttled_app(read_caller: bool) -> Router {
+    let routes = if read_caller {
+        Table::new().route("/", get(async |_: Caller<ThrottledCaller>| -> StatusCode { unreachable!("the caller is refused") }))
+    } else {
+        Table::new().route("/", get(|| async { throttled() }))
+    };
+    App::new(Routes::from(routes)).kept_answers(0).router()
+}
+
+async fn throttled_answer(router: &Router) -> http::response::Parts {
+    let req = Request::get("/").header(header::ACCEPT, "text/html").body(Body::empty()).unwrap();
+    let (parts, body) = router.clone().oneshot(req).await.unwrap().into_parts();
+    // The HTML error page has a Content-Type and keeps Retry-After, so it takes the full stages
+    // rather than the one-pass shortcut (which accepts at most one header).
+    assert_eq!(parts.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(parts.headers[header::RETRY_AFTER], "2");
+    assert_eq!(parts.headers[header::CACHE_CONTROL], "private, no-cache");
+    assert!(parts.headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+    let body = body.collect().await.unwrap().to_bytes();
+    assert!(std::str::from_utf8(&body).unwrap().contains("Too many requests"));
+    parts
+}
+
+#[tokio::test]
+async fn a_staged_refusal_keeps_the_mark_only_if_the_request_read_a_caller() {
+    for read_caller in [false, true] {
+        let parts = throttled_answer(&throttled_app(read_caller)).await;
+        assert!(CDN_OVERRIDES.iter().all(|name| !parts.headers.contains_key(*name)));
+        assert!(parts.extensions.get::<crate::cache::Unshared>().is_some());
+        assert_eq!(parts.extensions.get::<crate::cache::Personal>().is_some(), read_caller);
+    }
+}
+
 /// A cross-site write refused with the app's error page, which reads its messages after it built
 /// its page, names `Accept-Language` as any other answer does.
 #[tokio::test]
@@ -6620,11 +6661,7 @@ fn late_words<For>(req: &Req) -> crate::Result<HtmlResponse<For>> {
     let english = req.test_page_for("Words", html! { <p>"Listings"</p> });
     let french = req.test_page_for("Words", html! { <p>"Annonces"</p> });
     let t: WordsMsg = req.t();
-    if t.item_listings() == "Annonces" {
-        french
-    } else {
-        english
-    }
+    if t.item_listings() == "Annonces" { french } else { english }
 }
 
 /// Each of `names` is on the answer's `Vary` exactly once, in any case, over all its lines.
@@ -7601,7 +7638,9 @@ async fn settle_unstaged_private() -> String {
 /// a CDN reads first on every answer, and each answer is checked to keep them (`kept`) or not
 /// (`dropped`), so the count includes their removal. `denied-html` and `denied-caller` count a
 /// constant HTML error page for a refused write, without and with a caller read respectively.
-/// Neither runs the staged middleware. Counting under callgrind at two numbers of
+/// Neither runs the staged middleware. `throttled` and `throttled-caller` count the same staged
+/// HTML 429 with `Retry-After`, from the handler and from the `Caller` extractor respectively.
+/// Counting under callgrind at two numbers of
 /// requests gives the instructions per request. Run in release:
 /// `cargo test --release -p corten-run --all-features --lib --no-run`, then
 /// `SETTLE_REQUESTS=1200 LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2 valgrind --tool=callgrind <that binary> --ignored --exact tests::cache::what_settling_a_page_costs`
@@ -7652,6 +7691,16 @@ fn what_settling_a_page_costs() {
                 assert_eq!(parts.status, StatusCode::FORBIDDEN);
                 assert_eq!(parts.headers[header::CACHE_CONTROL], "private, no-cache");
                 assert!(String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).contains("Write declined."));
+            }
+        });
+        return;
+    }
+    if matches!(case.as_str(), "throttled" | "throttled-caller") {
+        assert!(cdn.is_none(), "these refusals use only the default stages");
+        let router = throttled_app(case == "throttled-caller");
+        runtime.block_on(async {
+            for _ in 0..requests {
+                let _ = throttled_answer(&router).await;
             }
         });
         return;
@@ -8065,7 +8114,7 @@ async fn tag_agrees_for_held_bytes_and_several_frames_with_an_exact_size() {
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn compression_keeps_the_bytes_and_headers_for_whole_and_exact_frame_bodies() {
-    use crate::compress::{encode, finish, negotiate, Coding, Level};
+    use crate::compress::{Coding, Level, encode, finish, negotiate};
     use bytes::Bytes;
     use http_body::Body as _;
 
@@ -8311,16 +8360,7 @@ async fn every_failure_corten_makes_is_never_shared() {
             get(|| async { Err::<&'static str, Error>(Error::from(Refused::forbidden()).with_status(StatusCode::NOT_FOUND)) }),
         )
         .route("/unidentified", get(|| async { Err::<&'static str, Error>(Refused::unavailable("down").into()) }))
-        .route(
-            "/panics",
-            get(|| async {
-                if true {
-                    panic!("broken")
-                } else {
-                    "never"
-                }
-            }),
-        )
+        .route("/panics", get(|| async { if true { panic!("broken") } else { "never" } }))
         .route(
             "/late",
             get(|| async {
@@ -9552,7 +9592,10 @@ fn the_source_check_finds_each_failure_on_its_own() {
             "*res.status_mut() = StatusCode::FORBIDDEN;",
         ),
         // A JSON-RPC error made without a mark.
-        ("fn f(id: Value) -> Response {\n    reply(id, Err((-32601, \"method not found\".into())))\n}\n", "reply(id, Err((-32601,"),
+        (
+            "fn f(id: Value) -> Response {\n    reply(id, Err((-32601, \"method not found\".into())))\n}\n",
+            "reply(id, Err((-32601,",
+        ),
         // One binding, a marked early return and an unmarked final expression (review round 14).
         (
             "fn f(condition: bool) -> Response {\n    let status = StatusCode::FORBIDDEN;\n    if condition {\n        return crate::cache::unshared(status.into_response());\n    }\n    status.into_response()\n}\n",

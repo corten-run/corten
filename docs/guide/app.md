@@ -2008,9 +2008,11 @@ is a tool's answer from an MCP endpoint whose `Tools::auth` found its caller (wi
 answer carries that with it: another app
 of Corten's whose staged middleware asks it for an answer inline and relays it (as it is, or
 changed in place, its cookie taken off included) sends it the same way, though that app's own
-request read no caller. A failure Corten already marked unshareable still carries the caller
-mark if the request read a caller. An early HTML refusal also carries it if the app's error page
-reads a caller. An answer that middleware makes in place of a relayed answer, or one that nothing
+request read no caller. For consistency, Corten also keeps the in-process mark on an already
+unshareable failure when its request was marked personal, and on an early HTML refusal when
+rendering the error page marked it personal (for example, by reading a `Caller`, the visitor's
+date zone, or `ConnectionInfo`). This changes neither HTTP cache headers nor sharing. An
+answer that middleware makes in place of a relayed answer, or one that nothing
 made personal, keeps what it writes. An answer relayed over HTTP carries only its
 headers. A `no-store` on it goes out
 `private, no-store`: some CDNs ignore a bare `no-store`, and none keeps a `private` answer. A

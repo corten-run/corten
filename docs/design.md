@@ -2616,9 +2616,10 @@ rules something out.
     (`cache::Personal`), so another app that relays it inline, as it is or changed in place (its
     cookie taken off included), settles it as personal too, and a middleware there cannot give it a
     CDN's lifetime, though that app's own request read no caller. The full stages keep a caller
-    read even on an answer already marked `Unshared`. An early HTML refusal reads the mark from
-    its error page's own signal before leaving the stages. An answer that middleware makes in
-    place of a relayed answer is its own, and one nothing made personal is not marked. Round 8 left that relay
+    read even on an answer already marked `Unshared`. An early HTML refusal checks its error
+    page's own signal for the mark before leaving the stages. This keeps the marks consistent
+    without changing how an unshared answer is cached. An answer that middleware makes in place
+    of a relayed answer is its own, and one nothing made personal is not marked. Round 8 left that relay
     outside the issue; round 15's review found it, and the mark closes it in process (round 16;
     round 17 for the cookie and the endpoint-wide check). Over HTTP an answer carries only its
     headers, and no mark crosses that boundary. The error page drawn in place of an answer copies

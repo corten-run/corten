@@ -1,1 +1,2 @@
-- An app that relays a Corten failure in process now keeps its caller mark when the request or early HTML error page read a caller. HTTP cache headers are unchanged. Part of [#2141 Private, no-store and failure answers cost 2% to 22% more instructions since #1890 settled them through the full cache stages](https://github.com/corten-run/corten/issues/2141).
+- For consistency, Corten keeps the personal mark set by a request or early HTML error page on its unshareable response. This internal mark changes neither cache headers nor sharing.
+  Part of [#2141 Private, no-store and failure answers cost 2% to 22% more instructions since #1890 settled them through the full cache stages](https://github.com/corten-run/corten/issues/2141).
