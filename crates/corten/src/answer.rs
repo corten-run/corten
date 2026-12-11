@@ -2054,7 +2054,7 @@ impl<T> IntoResponse for corten_feed::FeedResponse<T> {
     }
 
     fn into_response(self) -> Response {
-        self.into_http().map(Body::new)
+        self.into_http().map(|body| Body::wrap_feed(body, std::convert::identity))
     }
 }
 

@@ -22,7 +22,7 @@ import { appendPatches, retainedPatchState } from "./smoke/patches.mjs";
 import { history } from "./smoke/history.mjs";
 import { pageWrites } from "./smoke/page-writes.mjs";
 import { writeFailures } from "./smoke/write-failures.mjs";
-import { feedRecovery } from "./smoke/feeds.mjs";
+import { feedRecovery, idleFeedDisconnect } from "./smoke/feeds.mjs";
 import { patchUploads, uploads } from "./smoke/uploads.mjs";
 import { prefetch, navAlso, navAmp, navFar, navNul } from "./smoke/prefetch.mjs";
 import { pageRefresh } from "./smoke/page-refresh.mjs";
@@ -65,6 +65,7 @@ await runSmoke(async (browser) => {
   await shellChanges(prices, page, formatLoaded, signsIn, swaps, noSwaps);
   await partsInPatches(page, openStreams, browser);
   await streamRecovery(page);
+  await idleFeedDisconnect(browser);
   await feedRecovery(page, errors, located);
   const { part } = await retainedPatchState(page, browser, errors);
   await navigationMarks(page);
