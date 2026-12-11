@@ -2025,6 +2025,10 @@ three runs:
     timeout, signal, exit status, or other bounded failure without copying command output.
     A later measurement refusal after a successful
     command still permits the usual ownership checks and cleanup.
+    After creating the builder's state volume, the diagnostic checks the Engine identity and
+    that no container has the builder's name again just before bootstrap. Docker cannot create
+    a container only if the name is free, so a short interval remains. A container that takes
+    the name in that interval fails the ownership check after bootstrap, which keeps custody.
     Before registering a builder, the diagnostic saves a private note at
     `results/.docker-rebuild-<round>.pending.json` with the app, local Engine identity,
     expected resource names and ownership marker, and exact private Buildx directory.

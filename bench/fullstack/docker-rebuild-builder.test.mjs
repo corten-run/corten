@@ -94,7 +94,8 @@ function engine(hooks = {}) {
       default: return assert.fail(`unexpected command ${key}`);
     }
   };
-  return { calls, state, with: (run, savePlan = () => {}) => withRebuildBuilder(docker, { endpoint, verify() {} }, "1-4", 123, savePlan, run) };
+  return { calls, state, with: (run, savePlan = () => {}, verify = () => {}) =>
+    withRebuildBuilder(docker, { endpoint, verify }, "1-4", 123, savePlan, run) };
 }
 const removals = (calls) => calls.filter((args) => args[1] === "rm").map((args) => args[0]);
 const forbiddenBuild = () => assert.fail("builder did not prove its ownership");
@@ -148,6 +149,28 @@ test("unconfirmed bootstrap retains daemon resources for operator cleanup", () =
   assert.throws(() => f.with(forbiddenBuild), /daemon resources retained/);
   assert.ok(f.state.volume);
   assert.deepEqual(removals(f.calls), []);
+});
+
+test("a name taken or an Engine replaced while state is created never reaches bootstrap", () => {
+  const created = (state) => {
+    state.volume = { Name: state.volumeName, Driver: "local", Scope: "local", CreatedAt: "2026-12-09T03:00:00Z",
+      Labels: { "org.corten.rebuild.owner": state.owner } };
+    return state.volumeName;
+  };
+  const taken = engine({ "volume create": (state) => {
+    state.node = { Id: foreign, Name: state.containerName };
+    return created(state);
+  } });
+  assert.throws(() => taken.with(forbiddenBuild), /bootstrap or ownership unconfirmed; daemon resources retained/);
+  const replaced = engine({ "volume create": created });
+  assert.throws(() => replaced.with(forbiddenBuild, () => {}, () => {
+    if (replaced.state.volume) throw new Error("fixture Engine replaced");
+  }), /bootstrap or ownership unconfirmed; daemon resources retained/);
+  for (const f of [taken, replaced]) {
+    assert.ok(!f.calls.some(([kind, action]) => kind === "buildx" && action === "inspect"));
+    assert.deepEqual(removals(f.calls), []);
+    assert.ok(f.state.volume);
+  }
 });
 
 test("wrong mount or marker refuses the build and never deletes a daemon resource", () => {

@@ -167,6 +167,11 @@ export function withRebuildBuilder(docker, daemon, cores, memoryCap, savePlan, r
       daemon.verify();
       resource(docker, ["volume", "create", "--driver", "local", "--label", `${ownerKey}=${token}`, volume]);
       createdAt = ownedVolume();
+      // Creating the volume takes a daemon round trip. Recheck the Engine and the name just
+      // before bootstrap. Docker has no conditional create, so a container that takes the name
+      // after this check reaches the ownership check below, which refuses and keeps custody.
+      daemon.verify();
+      assert.ok(!namedContainer(), "builder container name taken before bootstrap");
       docker(["buildx", "inspect", "--bootstrap", name]);
       const found = namedContainer();
       assert.ok(found, "builder did not produce its named container");
