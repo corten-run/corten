@@ -10,13 +10,13 @@ const at = new Date("2026-12-10T01:02:03.456Z");
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const cases = [
   ["json-api", "json-api", "c-32", "j1", "/repo/bench/json-api/results/j1", "summary.json"],
-  ["catalog-page", "catalog", "c-16", "c1", "/repo/bench/catalog/results/c1", "summary.json"],
+  ["catalog-page", "catalog", "c-32", "c1", "/repo/bench/catalog/results/c1", "summary.json"],
   ["localized-marketplace", "marketplace", "c-8", "w1", "/repo/bench/marketplace/results/w1", "summary.json"],
   ["fullstack-browser", "fullstack-browser", "c-8", "w1", "/results", "summary.json"],
   ["live-delivery", "live", "c-8", "remote", "/repo/bench/live/results/parity/remote", "coverage.json"],
   ["recoverable-live", "recoverable-live", "c-8", "remote", "/repo/bench/recoverable-live/results/remote", "coverage.json"],
   ["mixed-production", "mixed-production", "c-8", "w1", "/repo/bench/mixed-production/results/w1", "summary.json"],
-  ["hardening", "hardening", "c-8", "w1", "/results", "summary.json"],
+  ["hardening", "hardening", "c-8", "remote", "/repo/bench/hardening/results/remote", "summary.json"],
   ["client-heavy", "client-heavy", "c-8", "remote", "/results", "result.json"],
 ];
 
@@ -27,26 +27,28 @@ test("every group selects its standalone entry point, round, placement and resul
     assert.deepEqual(p.run.slice(p.run.indexOf("node"), p.run.indexOf("node") + 3), ["node", `bench/${dir}/run.mjs`, round]);
     assert.deepEqual([p.size, p.region, p.result, p.summary], [size, "sfo2", path, summary]);
     assert.match(p.output, new RegExp(`^bench/results-remote/2026-12-10T010203-456Z-${group}-0{10}$`));
-    assert.equal(p.run.includes("--out"), result === "/results");
+    assert.equal(p.run.includes("--out"), result === "/results" || group === "hardening");
     assert.equal(p.run.includes("--build"), group !== "client-heavy");
     const wire = transport(p, "192.0.2.10");
-    assert.deepEqual(wire.results.slice(-3), ["-r", `root@192.0.2.10:${path}`, `${p.output}/results`]);
+    assert.match(wire.pack.at(-1), new RegExp(`^tar -czf /root/corten-bench/results\\.tgz -C '${path}' \\.$`));
+    assert.deepEqual(wire.results.slice(-2), ["root@192.0.2.10:/root/corten-bench/results.tgz", `${p.output}/.upload/results.tgz`]);
+    assert.deepEqual(wire.unpack, ["tar", "-xzf", `${p.output}/.upload/results.tgz`, "-C", `${p.output}/results`]);
     assert.match(wire.start.at(-1), /^nohup bash .*run\.log.*&$/);
   }
 });
 
-test("explicit layout overrides, JSON audit gating and safe passthrough", () => {
-  const p = plan(options(["--group", "json-api", "--size", "c-16", "--region", "sfo3", "--receipts", "a path/that's.json"]), sha, at);
+test("explicit layout overrides, timed groups and safe passthrough", () => {
+  const p = plan(options(["--group", "json-api", "--size", "c-16", "--region", "sfo3"]), sha, at);
   assert.deepEqual(p.run.slice(0, 5), ["env", "JSON_API_APP_CPUS=1", "JSON_API_API_CPUS=2-3",
     "JSON_API_LOAD_LAYOUT=json-c16-generator-v1", "JSON_API_LOAD_CPUS=4-15"]);
   assert.equal(p.region, "sfo3");
   assert.ok(!p.run.includes("--check-only"));
-  assert.deepEqual(p.run.slice(-2), ["--receipts", "/root/corten-bench/receipts.json"]);
-  assert.ok(transport(p, "192.0.2.10").upload.some((arg) => arg.endsWith("/.upload/receipts.json")));
-  assert.throws(() => options(["--group", "json-api", "--", "--receipts", "x.json"]), /set by remote/);
-  assert.throws(() => options(["--group", "hardening", "--receipts", "x.json"]), /only to json-api/);
+  assert.deepEqual(plan(options(["--group", "catalog-page"]), sha, at).run.slice(0, 5), ["env", "CATALOG_APP_CPUS=1",
+    "CATALOG_API_CPUS=2-3", "CATALOG_LOAD_LAYOUT=c32-generator-v1", "CATALOG_LOAD_CPUS=4-27"]);
+  assert.ok(plan(options(["--group", "mixed-production"]), sha, at).run.includes("--measure"));
+  assert.deepEqual(plan(options(["--group", "live-delivery"]), sha, at).run.slice(-3), ["--profile", "native-feed", "--measure"]);
+  assert.throws(() => options(["--group", "json-api", "--receipts", "x.json"]), /Unknown option/);
   assert.throws(() => options(["--group", "hardening", "--", "--out", "/tmp/elsewhere"]), /output/);
-  assert.throws(() => options(["--group", "fullstack-browser", "--", "--isolated"]), /official apparatus/);
   assert.throws(() => options(["--cleanup", "--age-hours", "0"]), /positive/);
 });
 
@@ -91,7 +93,11 @@ for (const cancel of [false, true]) {
         }
         return "";
       }
-      if (bin === "tar") return "";
+      if (bin === "tar") {
+        // The fake unpack stands in for the host's packed results archive.
+        if (args[0] === "-xzf") writeFileSync(resolve(repo, args.at(-1), "summary.json"), "{}");
+        return "";
+      }
       calls.push(bin);
       if (bin === "doctl") {
         const [, , verb, name] = args;
@@ -113,10 +119,6 @@ for (const cancel of [false, true]) {
       if (bin === "scp") {
         const target = args.at(-1);
         if (target.endsWith("/run.log")) writeFileSync(resolve(repo, target), "output");
-        if (target.endsWith("/results")) {
-          mkdirSync(resolve(repo, target));
-          writeFileSync(resolve(repo, target, "summary.json"), "{}");
-        }
       }
       return "";
     };
@@ -156,4 +158,15 @@ test("retirement waits for a GET 404 naming the deleted ID, not a different ID o
   assert.equal(calls.length, 4);
   assert.deepEqual(calls[0], ["doctl", "--context", "bench", "compute", "droplet", "delete", "7", "--force"]);
   assert.ok(calls.slice(1).every((call) => call.slice(-4).join(" ") === "get 7 --output json"));
+});
+
+test("retirement reads doctl's JSON error, which --output json writes to stdout", async () => {
+  // Shape observed from doctl for a deleted droplet: exit 1, empty stderr, JSON on stdout.
+  const stdout = JSON.stringify({ errors: [{ detail:
+    "GET https://api.digitalocean.com/v2/droplets/7: 404 (request \"r\") The resource you were accessing could not be found." }] });
+  let gets = 0;
+  await destroy({}, "7", async (args) => {
+    if (args.includes("get")) { gets++; throw Object.assign(new Error("doctl failed (1)"), { stdout, stderr: "" }); }
+  }, async () => { throw new Error("should not wait"); });
+  assert.equal(gets, 1);
 });
