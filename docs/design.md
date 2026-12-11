@@ -12270,6 +12270,19 @@ rules something out.
     the entire historical RSS difference. Revisit the split if the decoder stops reusing the
     response map, the small map's capacity changes, or the unstaged defaults need more room.
 
+    The other 56 live requested bytes in the 0.2.0 to 0.3.0-candidate comparison were
+    already present **before** any request. Massif snapshots at 8 and 24 accepted, silent
+    sockets, with each parent/commit pair repeated in reverse order, separated three changes.
+    [The wake counter](https://github.com/corten-run/corten/commit/1a23717b74f0055332c06d68cc9188785a318ab8)
+    added 8 bytes per socket so replacing the writer's waker cannot lose a concurrent wake.
+    [The pending-write flag](https://github.com/corten-run/corten/commit/d38969a724e6b91da5c746b36dbb770abaac946b)
+    added 8 including padding so a successful flush cannot restart another write's stall deadline.
+    [The shutdown waker](https://github.com/corten-run/corten/commit/679c56cbd4ea9bd246cf24ba3cfe07af4e04f54c)
+    added 40 so the connection hears shutdown even when the first poll woke itself instead
+    of registering with the channel. Keep those guarantees; a smaller representation must
+    still pass the concurrent-wake, flush and shutdown controls. These are changes in the
+    historical builds' heap use, not estimates of current object sizes.
+
     On 2026-12-05 the maintainer [waived the dedicated-host cycle reading for the default](https://github.com/corten-run/corten/pull/2636#issuecomment-7438782630)
     at `3064be1fda`. The decision to make Corten's connection the default rested on four pieces
     of evidence, comparing it against hyper on the same tree in each comparison:
