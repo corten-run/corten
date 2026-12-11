@@ -579,7 +579,7 @@ Its artifact, named for the workflow run and attempt, has a SHA-256 in the job l
 The summary lists each row's status, original base span and original median movement. Replay
 counts are separate: equal totals do not prove that the original windows reached the same code.
 
-To reproduce this diagnostic on Linux with GNU binutils (`readelf` and `objdump`), use the
+To reproduce this diagnostic on Linux with GNU binutils (`readelf`, `objdump` and `c++filt`), use the
 verified ordinary readings from `job.sh read ... --reuse-identical` (or both assembled shards):
 
 ```sh
@@ -594,14 +594,19 @@ instructions count. A missing phase, an unattributed instruction, different reac
 a reached changed or unmatched function in either phase, or an unresolved initialized-data
 difference prevents a clear replay result.
 
-The map lists raw code differences (including changes no row reached), and where changed
-extents ran before or inside each replay window. It uses exact ELF identities and recognizes
-certain x86-64 PC-relative branches, RIP-relative references and data relocations to unique
-symbols as layout-only when the remaining bytes and identities match. GNU startup labels
-without sizes are compared through the next function or section end, including padding;
-other unsized functions remain unmatched. It does not guess at unnamed targets. Read-only and
-initialized data (including initialization arrays) are inspected
-for differences; a difference not shown to be layout-only blocks every row. Libraries, runtime
+The map lists code differences (including changes no row reached), and where changed
+extents ran before or inside each replay window. It compares unique demangled Rust paths,
+removing recognized compiler clone suffixes, legacy hashes and crate disambiguators without
+removing generic arguments or closure numbers. Ambiguous symbols stay unmatched. The report
+keeps raw names, original byte hashes and the normalized reached-set differences. Certain
+x86-64 PC-relative branches, RIP-relative references and data relocations to unique symbols can
+be layout-only when the remaining bytes and identities match. A named import's relocation
+can identify its slot without guessing from its address. GNU startup labels without sizes
+are compared through the next function or section end, including padding; other unsized
+functions remain unmatched. For an unnamed instruction address in the probe, the same
+file-backed executable mapping at both dump boundaries and a unique ELF load segment must
+establish its address in the binary. Read-only and initialized data (including initialization
+arrays) are inspected for differences; a difference not shown to be layout-only blocks every row. Libraries, runtime
 state and inputs outside the fixture are not compared. Replays cannot authorize an exception
 or replace a missing figure, missing answer, allocation miss or idle-memory miss. Each case
 still repeats one request fixture or one fixed sequence, not two independent variants.

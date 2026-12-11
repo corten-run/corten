@@ -2,28 +2,48 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
-import { normalizedCode, normalizedData } from "./reach-layout.mjs";
+import { normalizedCode, normalizedData, symbolIdentities } from "./reach-layout.mjs";
 
 const sha256 = (/** @type {Buffer} */ bytes) => createHash("sha256").update(bytes).digest("hex");
-/** @typedef {{ kind: 'function' | 'section', names: string[], start: number, size: number, digest: string | null, normalized?: string }} Code */
-/** @typedef {{ binary: string, sha256: string, extentSha256?: string, code: Code[], ends: number[], data?: { name: string, digest: string, normalized: string }[] }} Image */
+/** @typedef {{ kind: 'function' | 'section', names: string[], identities?: string[], start: number, size: number, digest: string | null, normalized?: string }} Code */
+/** @typedef {{ address: number, offset: number, size: number }} Segment */
+/** @typedef {{ binary: string, sha256: string, extentSha256?: string, code: Code[], ends: number[], segments?: Segment[], data?: { name: string, digest: string, normalized: string }[] }} Image */
+
+export const codeIdentity = (/** @type {Code} */ entry) => JSON.stringify([entry.kind, entry.identities ?? entry.names]);
 /** @typedef {{ functions: number[], mapped: number, outside: number, unknown: number }} Reach */
 
 /** Read the actual bytes using GNU readelf's ELF section offsets and symbol extents. @param {string} binary */
 export function image(binary, { normalize = true } = {}) {
   const path = realpathSync(binary);
   const bytes = readFileSync(path);
-  const elf = execFileSync("readelf", ["-WSs", "--sym-base=10", "--", path], {
+  const elf = execFileSync("readelf", ["-WlSs", "--sym-base=10", "--", path], {
     encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, maxBuffer: 16 * 1024 * 1024,
   });
   const code = executableCode(elf, bytes);
   let end = 0;
   const ends = code.map(({ start, size }) => (end = Math.max(end, start + size)));
-  const extentSha256 = sha256(Buffer.from(JSON.stringify(code)));
-  const index = { binary: path, sha256: sha256(bytes), extentSha256, code, ends };
+  const segments = executableSegments(elf, bytes.length);
+  const extentSha256 = sha256(Buffer.from(JSON.stringify({ code, segments })));
+  const index = { binary: path, sha256: sha256(bytes), extentSha256, code, ends, segments };
   if (!normalize) return index;
-  const { targets, data } = normalizedData(path, elf, bytes, code);
-  return { ...index, code: normalizedCode(path, bytes, code, targets), data };
+  const names = symbolIdentities(code.flatMap(entry => entry.names));
+  const identified = code.map(entry => ({ ...entry, identities: entry.names.map(name => names.get(name) ?? name).sort() }));
+  const { targets, data } = normalizedData(path, elf, bytes, identified);
+  return { ...index, code: normalizedCode(path, bytes, identified, targets), data };
+}
+
+/** @param {string} elf @param {number} length @returns {Segment[]} */
+export function executableSegments(elf, length) {
+  const segments = [];
+  for (const line of elf.split("\n")) {
+    const match = /^\s*LOAD\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)\s+0x[0-9a-f]+\s+(0x[0-9a-f]+)\s+0x[0-9a-f]+\s+([RWE ]+)\s+0x[0-9a-f]+\s*$/.exec(line);
+    if (!match?.[4].includes("E")) continue;
+    const [offset, address, size] = match.slice(1, 4).map(Number);
+    if (![address + size, offset + size].every(Number.isSafeInteger) || offset + size > length) throw new Error("invalid executable ELF load segment");
+    if (size) segments.push({ address, offset, size });
+  }
+  if (!segments.length) throw new Error("probe ELF has no file-backed executable load segment");
+  return segments;
 }
 
 /** @param {string} elf @param {Buffer} bytes @returns {Code[]} */
@@ -105,19 +125,31 @@ function covering({ code, ends }, at) {
 }
 
 /**
- * Callgrind uses absolute addresses for unnamed objects. Only a stable, file-backed
- * executable mapping with a different device/inode can account for one as external code.
+ * Callgrind uses absolute addresses for unnamed objects. Require the same file-backed
+ * executable mapping at both dates. Identify external objects by device/inode and translate
+ * an address in the probe using the intersection of its mapped file offsets and ELF loads.
  * @param {string} binary @param {string[]} maps
  */
-function externalMappings(binary, maps) {
-  if (maps.length !== 2) return [];
+function stableMappings(binary, maps) {
+  if (maps.length !== 2) return { own: [], outside: [] };
   const before = new Set(maps[0].split("\n"));
   const files = maps[1].split("\n").filter((line) => before.has(line)).flatMap((line) => {
-    const m = /^([0-9a-f]+)-([0-9a-f]+) ..x[ps] [0-9a-f]+ ([0-9a-f:]+ +[1-9]\d*) +(\/.*)$/.exec(line);
-    return m && !m[4].endsWith(" (deleted)") ? [{ start: parseInt(m[1], 16), end: parseInt(m[2], 16), inode: m[3], path: m[4] }] : [];
+    const m = /^([0-9a-f]+)-([0-9a-f]+) ..x[ps] ([0-9a-f]+) ([0-9a-f:]+ +[1-9]\d*) +(\/.*)$/.exec(line);
+    if (!m || m[5].endsWith(" (deleted)")) return [];
+    const [start, end, offset] = m.slice(1, 4).map(n => Number.parseInt(n, 16));
+    return [start, end, offset, offset + end - start].every(Number.isSafeInteger) && start < end ? [{ start, end, offset, inode: m[4], path: m[5] }] : [];
   });
-  const own = new Set(files.filter((f) => f.path === binary).map((f) => f.inode));
-  return own.size ? files.filter((f) => !own.has(f.inode)) : [];
+  const own = files.filter(f => f.path === binary);
+  const inodes = new Set(own.map(f => f.inode));
+  return inodes.size === 1 ? { own, outside: files.filter(f => !inodes.has(f.inode)) } : { own: [], outside: [] };
+}
+
+function probeAddress(at, segments, own) {
+  const mapped = own.filter(f => f.start <= at && at < f.end);
+  if (mapped.length !== 1) return null;
+  const offset = mapped[0].offset + (at - mapped[0].start);
+  const loads = segments.filter(s => s.offset <= offset && offset < s.offset + s.size);
+  return loads.length === 1 ? loads[0].address + (offset - loads[0].offset) : null;
 }
 
 /**
@@ -128,7 +160,7 @@ function externalMappings(binary, maps) {
  */
 export function windowReach(image, profiles, expected, maps = []) {
   let mapped = 0, outside = 0, unknown = 0;
-  const external = externalMappings(image.binary, maps);
+  const { own, outside: external } = stableMappings(image.binary, maps);
   const functions = new Set();
   const locations = new Map();
   for (const profile of profiles) {
@@ -146,19 +178,21 @@ export function windowReach(image, profiles, expected, maps = []) {
         const ir = Number(cost[2]);
         sum += ir;
         if (ir === 0) continue;
-        if (object === image.binary) {
-          let ids = locations.get(cost[1]);
+        const unnamed = !object || object === "???";
+        const address = Number(cost[1]);
+        const probe = object === image.binary ? address : unnamed ? probeAddress(address, image.segments ?? [], own) : null;
+        if (probe !== null) {
+          let ids = locations.get(probe);
           if (ids === undefined) {
-            ids = covering(image, Number(cost[1]));
-            locations.set(cost[1], ids);
+            ids = covering(image, probe);
+            locations.set(probe, ids);
           }
           if (!ids.length) unknown += ir;
           else {
             mapped += ir;
             for (const id of ids) functions.add(id);
           }
-        } else if (!object || object === "???") {
-          const address = Number(cost[1]);
+        } else if (unnamed) {
           if (external.some(({ start, end }) => address >= start && address < end)) outside += ir;
           else unknown += ir;
         } else outside += ir;
@@ -173,28 +207,30 @@ export function windowReach(image, profiles, expected, maps = []) {
 }
 
 /**
- * Match a unique exact alias set, then compare its bytes. A repeated identity or an extent
- * without bytes is unmatched, never an unchanged function. A missing unique identity is an
- * addition/removal, not a guess based on similarly demangled names or where the code landed.
+ * Match a unique alias set, using only recognized Rust naming normalization where available.
+ * A repeated identity or an extent without bytes is unmatched, never an unchanged function.
+ * A missing unique identity is an addition/removal, not a guess based on its placement.
  * @param {Code[]} base @param {Code[]} head
  * @returns {{ status: 'changed' | 'added' | 'removed' | 'unmatched' | 'layout only', base?: number, head?: number }[]}
  */
 export function differences(base, head) {
   const group = (/** @type {Code[]} */ code) => {
-    const byName = new Map();
+    const groups = new Map(), counts = new Map();
     for (const [i, entry] of code.entries()) {
-      const key = JSON.stringify([entry.kind, entry.names]);
-      if (!byName.has(key)) byName.set(key, []);
-      byName.get(key).push(i);
+      const key = codeIdentity(entry);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(i);
+      for (const name of new Set(entry.identities ?? entry.names)) counts.set(name, (counts.get(name) ?? 0) + 1);
     }
-    return byName;
+    const ambiguous = new Set(code.flatMap((entry, i) => (entry.identities ?? entry.names).some(name => counts.get(name) > 1) ? [i] : []));
+    return { groups, ambiguous };
   };
-  const as = group(base), bs = group(head);
+  const aIndex = group(base), bIndex = group(head), as = aIndex.groups, bs = bIndex.groups;
   /** @type {ReturnType<typeof differences>} */
   const result = [];
   for (const key of new Set([...as.keys(), ...bs.keys()])) {
     const a = as.get(key) ?? [], b = bs.get(key) ?? [];
-    if (a.length > 1 || b.length > 1 || a.some((i) => base[i].digest === null) || b.some((i) => head[i].digest === null)) {
+    if (a.length > 1 || b.length > 1 || a.some(i => base[i].digest === null || aIndex.ambiguous.has(i)) || b.some(i => head[i].digest === null || bIndex.ambiguous.has(i))) {
       for (const i of a) result.push({ status: "unmatched", base: i });
       for (const i of b) result.push({ status: "unmatched", head: i });
     } else if (!a.length) result.push({ status: "added", head: b[0] });

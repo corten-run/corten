@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { figure, readings } from "./compare.mjs";
-import { differences, image } from "./reach.mjs";
+import { codeIdentity, differences, image } from "./reach.mjs";
 
 const sides = /** @type {const} */ (["base", "head"]);
 const nat = (/** @type {number} */ n) => Number.isSafeInteger(n) && n >= 0;
@@ -60,7 +60,12 @@ function dataChanges(images) {
   });
 }
 
-const identity = entry => JSON.stringify([entry.kind, entry.names]);
+function identityDifference(base, head, phase, field) {
+  const collect = side => new Set(side.windows.flatMap(w => w[phase][field]));
+  const a = collect(base), b = collect(head);
+  return { baseOnly: [...a].filter(id => !b.has(id)).sort(), headOnly: [...b].filter(id => !a.has(id)).sort() };
+}
+
 const into = (table, key, value) => {
   if (!table.has(key)) table.set(key, []);
   table.get(key).push(value);
@@ -92,7 +97,8 @@ export function mapCases(images, native, receipt, original = receipt) {
             into(sightings, id, { file, window: index + 1 });
           }
           const { functions, ...costs } = observed;
-          return { ...costs, identities: [...new Set(functions.map(id => identity(images[i].code[id])))].sort() };
+          const entries = functions.map(id => images[i].code[id]);
+          return { ...costs, identities: entries.map(codeIdentity), raw: entries.map(entry => JSON.stringify(entry.names)) };
         };
         return {
           count: observe(window.reach, window.instructions, countedChanges, reaches[i]),
@@ -104,20 +110,26 @@ export function mapCases(images, native, receipt, original = receipt) {
     const baseSpan = base ? Math.max(...base.counts) - Math.min(...base.counts) : null;
     const movement = base && head ? head.median - base.median : null;
     const blockers = [];
+    const identityDifferences = {};
     const affected = set => [...set].filter(i => changed[i].status !== "layout only");
     if (!base || !head) blockers.push("missing figure");
     else if ([base, head].some(s => s.windows.length !== 3 || s.windows.some(w => !w.count || !w.before))) blockers.push("missing reach");
     else {
       if ([base, head].some(s => s.windows.some(w => w.count.unknown || w.before.unknown))) blockers.push("unattributed instructions");
-      const sets = phase => [base, head].map(s => JSON.stringify([...new Set(s.windows.flatMap(w => w[phase].identities))].sort()));
-      if (["count", "before"].some(phase => { const [a, b] = sets(phase); return a !== b; })) blockers.push("reached identities differ");
+      for (const phase of ["count", "before"]) {
+        const raw = identityDifference(base, head, phase, "raw");
+        const normalized = identityDifference(base, head, phase, "identities");
+        identityDifferences[phase] = { raw: [raw.baseOnly.length, raw.headOnly.length], normalized };
+      }
+      if (Object.values(identityDifferences).some(({ normalized: { baseOnly, headOnly } }) => baseOnly.length || headOnly.length)) blockers.push("reached identities differ");
     }
     if (affected(countedChanges).length) blockers.push("different code ran");
     if (affected(startupChanges).length) blockers.push("different code ran before the window");
     if (data.some(section => section.status !== "layout only")) blockers.push("unattributable data difference");
-    for (const side of [base, head]) for (const window of side?.windows ?? []) {
-      if (window.count) delete window.count.identities;
-      if (window.before) delete window.before.identities;
+    for (const side of [base, head]) for (const window of side?.windows ?? []) for (const phase of [window.count, window.before]) {
+      if (!phase) continue;
+      delete phase.identities;
+      delete phase.raw;
     }
     const used = new Set([...countedChanges, ...startupChanges]);
     cases.push({ file, name: String(expect.case), depth: Number(expect.depth), base, head, baseSpan, movement,
@@ -125,7 +137,7 @@ export function mapCases(images, native, receipt, original = receipt) {
       layoutExtents: [...used].filter(i => changed[i].status === "layout only").length,
       unmatchedExtents: [...used].filter(i => changed[i].status === "unmatched").length,
       unmatchedOnly: affected(used).length > 0 && affected(used).every(i => changed[i].status === "unmatched") && blockers.every(b => ["different code ran", "different code ran before the window", "reached identities differ"].includes(b)),
-      status: blockers[0] ?? "no different code observed in replay", blockers });
+      status: blockers[0] ?? "no different code observed in replay", blockers, identityDifferences });
   }
   const code = changed.map(change => ({ status: change.status, ...Object.fromEntries(sides.flatMap((side, i) => {
     const id = change[side];

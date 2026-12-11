@@ -7,6 +7,25 @@ const tools = { encoding: /** @type {const} */ ("utf8"), maxBuffer: 128 * 1024 *
 const hex = (/** @type {string} */ text) => Number.parseInt(text, 16);
 const digest = (/** @type {Buffer | string} */ value) => createHash("sha256").update(value).digest("hex");
 const initial = /^(?:\.rodata|\.srodata|\.data|\.sdata|\.tdata|\.got|\.(?:preinit|init|fini)_array|\.ctors|\.dtors)(?:\.|$)/;
+const rustSymbol = /^(?<stem>_R[A-Za-z0-9_]+|_ZN[A-Za-z0-9_$]+17h[0-9a-f]{16}E)(?:\.(?:llvm\.\d+|cold(?:\.\d+)?|part\.\d+))*$/;
+
+/** A candidate identity only. Extent pairing and relocation targets separately demand uniqueness. @param {string[]} names */
+export function symbolIdentities(names) {
+  const selected = [...new Set(names)].flatMap(name => {
+    const match = rustSymbol.exec(name);
+    return match ? [[name, match.groups.stem]] : [];
+  });
+  if (!selected.length) return new Map();
+  const output = execFileSync("c++filt", ["--format=rust"], { ...tools, input: selected.map(([, stem]) => stem).join("\n") + "\n" }).trimEnd().split(/\r?\n/);
+  if (output.length !== selected.length) throw new Error("Rust symbol demangler did not return one line per name");
+  return new Map(selected.flatMap(([name, stem], i) => {
+    if (!output[i] || output[i] === stem) return [];
+    // Preserve generic arguments and closure numbers. Demangling does not prove that
+    // differently numbered closures are the same definition.
+    const path = stem.startsWith("_ZN") ? output[i].replace(/::h[0-9a-f]{16}$/, "") : output[i].replace(/(?<=\w)\[[0-9a-f]{1,16}\](?=::|$)/g, "");
+    return [[name, path]];
+  }));
+}
 
 /** @param {string} path @param {string} elf @param {Buffer} bytes @param {import('./reach.mjs').Code[]} code */
 export function normalizedData(path, elf, bytes, code) {
@@ -17,7 +36,12 @@ export function normalizedData(path, elf, bytes, code) {
     if (!identities.has(identity)) identities.set(identity, new Set());
     identities.get(identity).add(address);
   };
-  for (const fn of code) if (fn.kind === "function" && fn.size) nameAt(fn.start, JSON.stringify(fn.names));
+  const occurrences = new Map();
+  for (const fn of code) for (const alias of new Set(fn.identities ?? fn.names)) occurrences.set(alias, (occurrences.get(alias) ?? 0) + 1);
+  for (const fn of code) {
+    const aliases = fn.identities ?? fn.names;
+    if (fn.kind === "function" && fn.size && aliases.every(alias => occurrences.get(alias) === 1)) nameAt(fn.start, JSON.stringify(aliases));
+  }
   const sections = new Map();
   for (const line of elf.split("\n")) {
     const section = /^\s*\[\s*(\d+)\]\s+(\S+)\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+\S+\s+([A-Z]+)\s/.exec(line);
@@ -53,6 +77,7 @@ export function normalizedData(path, elf, bytes, code) {
   // holds zero on disk. Normalize only RELA absolute pointers to an exact unique target.
   const relocs = execFileSync("readelf", ["-Wr", "--", path], tools);
   const byAddress = [...sections.values()];
+  const slots = new Map();
   for (const line of relocs.split("\n")) {
     const m = /^\s*([0-9a-f]+)\s+[0-9a-f]+\s+(R_\S+)\s*(.*?)\s*$/.exec(line);
     if (!m) continue;
@@ -60,6 +85,16 @@ export function normalizedData(path, elf, bytes, code) {
     const section = byAddress.find(({ start, end }) => start <= at && at < end);
     if (!section) continue;
     const offset = at - section.start;
+    if (/^\.got(?:\.plt)?$/.test(section.name) && /^R_X86_64_(?:GLOB_DAT|JUMP_SLOT)$/.test(m[2]) && !targets.has(at)) {
+      // A RIP-relative reference to an imported symbol's slot may move even though
+      // the imported symbol, its version and the relocation itself have not changed.
+      const external = /^0+\s+(\S+)\s+\+\s+0$/.exec(m[3]);
+      if (external && offset + 8 <= section.raw.length) {
+        const key = JSON.stringify([section.name, m[2], external[1]]);
+        if (!slots.has(key)) slots.set(key, []);
+        slots.get(key).push(at);
+      }
+    }
     const target = m[2] === "R_X86_64_RELATIVE" && /^[0-9a-f]+$/.test(m[3]) && targets.get(hex(m[3]));
     if (target && offset + 8 <= section.raw.length) {
       section.normalized.fill(0, offset, offset + 8);
@@ -68,6 +103,7 @@ export function normalizedData(path, elf, bytes, code) {
       section.relocations.push([offset, m[2], m[3]]);
     }
   }
+  for (const [key, addresses] of slots) if (addresses.length === 1) targets.set(addresses[0], key);
   const data = byAddress.map(({ name, raw, normalized, relocations, symbols }) => ({
     name, digest: digest(raw), normalized: digest(Buffer.concat([normalized, Buffer.from(JSON.stringify(relocations))])),
     symbols: [...new Map(symbols.map(({ name, start, size }) => {

@@ -4,8 +4,8 @@ import { test } from "node:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { relativeOperand } from "./reach-layout.mjs";
-import { differences, executableCode, image, windowReach } from "./reach.mjs";
+import { relativeOperand, symbolIdentities } from "./reach-layout.mjs";
+import { differences, executableCode, executableSegments, image, windowReach } from "./reach.mjs";
 import { mapCases, pairFor, validatedReach } from "./reach-report.mjs";
 
 function fixture(head = false) {
@@ -216,4 +216,39 @@ Symbol table '.symtab' contains 3 entries:
   assert.equal(code[1].digest, null);
   const reach = windowReach({ binary: "/probe", code, ends: [0x110, 0x110, 0x128] }, [profile(["ob=/probe", "0x109 0 1", "0x112 0 1"], 2)], 2);
   assert.deepEqual(reach, { functions: [0], mapped: 1, outside: 0, unknown: 1 });
+});
+
+test("attribute an unnamed probe PC only via a stable executable mapping and ELF segment", () => {
+  const base = fixture();
+  const line = "  LOAD  0x000004 0x000100 0x000100 0x000040 0x000040 R E 0x1000";
+  const segments = executableSegments(line, 0x80);
+  assert.deepEqual(segments, [{ offset: 4, address: 0x100, size: 0x40 }]);
+  const map = "00000400-00000500 r-xp 0 fc:00 234 /probe\n";
+  const samples = [profile(["ob=/probe", "0x100 0 1", "ob=???", "0x414 0 5", "0x480 0 7"], 13)];
+  assert.deepEqual(windowReach({ ...base, segments }, samples, 13, [map, map]), { functions: [0, 1], mapped: 6, outside: 0, unknown: 7 });
+  assert.deepEqual(windowReach({ ...base, segments }, samples, 13, [map, map.replace("234", "235")]), { functions: [0], mapped: 1, outside: 0, unknown: 12 });
+  assert.throws(() => executableSegments(line, 0x30), /invalid executable ELF load segment/);
+});
+
+test("normalized aliases do not disguise changed bytes or collide ambiguously", () => {
+  const entry = (name, aliases, digest) => ({ kind: "function", names: [name], identities: aliases, start: 0x100, size: 4, digest });
+  const base = entry("old.llvm.1", ["work"], "equal");
+  const head = entry("new.llvm.2", ["work"], "equal");
+  assert.deepEqual(differences([base], [head]), []);
+  assert.deepEqual(differences([base], [{ ...head, digest: "changed" }]), [{ status: "changed", base: 0, head: 0 }]);
+  assert.deepEqual(differences([base], [head, entry("ambiguous", ["work", "other"], "equal")]).map(x => x.status), ["unmatched", "unmatched", "unmatched"]);
+});
+
+test("strip only recognized Rust hash and clone decorations", { skip: spawnSync("c++filt", ["--version"]).status !== 0 }, () => {
+  const a = "_ZN4demo4work17h0123456789abcdefE.llvm.1";
+  const b = "_ZN4demo4work17hfedcba9876543210E.part.2";
+  const c = "_RNvCsjvQ92qYVd2b_5hello4main";
+  const d = "_RNvCs1234_5hello4main.cold";
+  const unknown = `${c}.invented.1`;
+  const found = symbolIdentities([a, b, c, d, unknown]);
+  assert.equal(found.get(a), "demo::work");
+  assert.equal(found.get(b), "demo::work");
+  assert.equal(found.get(c), "hello::main");
+  assert.equal(found.get(d), "hello::main");
+  assert.equal(found.has(unknown), false);
 });
