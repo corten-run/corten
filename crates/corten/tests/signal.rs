@@ -109,7 +109,10 @@ async fn a_client_that_closes_the_connection_aborts_the_request() {
             let elapsed = closed.elapsed();
             println!("HTTP/1.1 disconnect seen {elapsed:?} after {close}");
             if !reset && cfg!(target_os = "linux") {
-                assert!(elapsed < SEND_TIMEOUT, "clean close aborted in {elapsed:?}, not before the {SEND_TIMEOUT:?} send timeout");
+                assert!(
+                    elapsed < SEND_TIMEOUT,
+                    "clean close aborted in {elapsed:?}, not before the {SEND_TIMEOUT:?} send timeout"
+                );
             } else if !reset {
                 assert!(elapsed >= SEND_TIMEOUT, "clean close aborted in {elapsed:?}, before {SEND_TIMEOUT:?}");
             }

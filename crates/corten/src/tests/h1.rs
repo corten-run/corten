@@ -4887,7 +4887,14 @@ async fn a_client_that_closes_its_side_behind_whole_requests_is_answered_each() 
         ("pipelined behind one that waits", format!("{waits}{GET}{GET}"), "", vec![200; 3], "hi", false),
         ("an answer that streams", format!("GET /stream HTTP/1.1\r\n{HOST}\r\n"), "", vec![200], "second\r\n0\r\n\r\n", false),
         // The probe goes behind the streamed answer, whole, ahead of the one that waits.
-        ("one that waits behind an answer that streams", format!("GET /stream HTTP/1.1\r\n{HOST}\r\n{waits}"), "", vec![200; 2], "waited", true),
+        (
+            "one that waits behind an answer that streams",
+            format!("GET /stream HTTP/1.1\r\n{HOST}\r\n{waits}"),
+            "",
+            vec![200; 2],
+            "waited",
+            true,
+        ),
         ("a whole request and half of one", waits.clone(), "GET / HTTP/1.1\r\nhost: lo", vec![200], "waited", false),
         ("half of a request alone", String::new(), "GET / HTTP/1.1\r\nhost: lo", vec![], "", false),
     ];
@@ -4905,11 +4912,19 @@ async fn a_client_that_closes_its_side_behind_whole_requests_is_answered_each() 
             let probe = "HTTP/1.1 100 Continue\r\n\r\n";
             let probes = usize::from(*probed && cfg!(target_os = "linux"));
             let interims = expected.iter().filter(|status| **status == 100).count();
-            assert_eq!(got.matches(probe).count(), interims + probes, "{name}: one probe on Linux where it waits, none elsewhere: {got}");
+            assert_eq!(
+                got.matches(probe).count(),
+                interims + probes,
+                "{name}: one probe on Linux where it waits, none elsewhere: {got}"
+            );
             let got = if probes == 1 {
                 // Right ahead of the last answer, behind the whole of every answer before it.
                 let last = got.rfind("HTTP/1.1 200").unwrap();
-                assert_eq!(got.get(last - probe.len()..last), Some(probe), "{name}: the probe comes right ahead of the last answer: {got}");
+                assert_eq!(
+                    got.get(last - probe.len()..last),
+                    Some(probe),
+                    "{name}: the probe comes right ahead of the last answer: {got}"
+                );
                 format!("{}{}", &got[..last - probe.len()], &got[last..])
             } else {
                 got

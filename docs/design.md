@@ -12178,8 +12178,11 @@ rules something out.
     a reset, and a middlebox that drops resets, are still held to the deadline and the quiet
     bound. The differential gate runs
     over in-memory pipes, which carry no reset and get no probe, so its streams and pins are
-    unchanged; fixed tests over TCP hold the rule. No Mixed Production round has been run on
-    this rule.
+    unchanged; fixed tests over TCP hold the rule. No committed browser test holds it: the
+    browser smoke tests reach their example servers through Docker's published ports, which
+    Docker's userland proxy carries by default and which take the reset as any relay does, so a
+    browser's abort there is the relay case; the three engines' aborts were checked by hand
+    (Last checked). No Mixed Production round has been run on this rule.
 
     Bound quiet work after EOF or an exhausted abandoned-upload discard, and treat
     a reset as an error, not EOF. A reset ends processing after one best-effort offer of completed
@@ -12353,7 +12356,8 @@ rules something out.
     a client that half-closes is found that cannot take the FIN probe's unrequested `100`, a
     common proxy or middlebox is found not to return its reset, another platform is shown to
     keep the reset in `SO_ERROR` the same way (extend the probe there), or Tokio offers a wait
-    for a socket's error without a second registration (wait for it instead of looking);
+    for a socket's error without a second registration (wait for it instead of looking), or the
+    browser smoke tests reach an example server without a relay (hold the probe there);
     a FIN still hidden by buffered input or an active upload leaves abandoned work often
     enough, or clients are found holding handlers with a byte sent behind their requests, to
     reopen the read-ahead rule; the 60-second floor under `send_timeout(None)` cuts
@@ -12385,7 +12389,15 @@ rules something out.
     with `Disconnected` within the test's 2-second bound, whether the close came before or after
     the handler started, and the only connection place came back. The same test failed at base
     `de9d1e5108`. A half-closed client read `100 Continue` and then its 300 ms answer over
-    HTTP/1.1, and its answer alone over HTTP/1.0. These are behavior checks, not cost readings;
+    HTTP/1.1, and its answer alone over HTTP/1.0. At `a4208dd1d7`, on one Linux host over
+    loopback, a server with no deadline and a 20-second send timeout and a handler that never
+    answers: a `fetch` aborted 200 ms after it began had its handler dropped with `Disconnected`
+    2 to 4 ms after the abort from Node 22 (the client Mixed Production's cancel cases use),
+    4 to 6 ms from Chromium, 3 to 30 ms from Firefox and 3 to 4 ms from WebKit (Playwright
+    1.65.1, three aborts each). Through Docker's userland port proxy the same Node abort was
+    dropped only by the 20-second bound, 20,002 to 20,004 ms after it. No Mixed Production round
+    has been run.
+    These are behavior checks, not cost readings;
     2026-12-11, the head-limit class's first-write and replay control at
     `c100de80c8`; 2026-12-10, `59235c3ee` (feed-only EOF exception): the loopback test
     observes both identity and gzip feeds lose their subscriber after TCP FIN within the
