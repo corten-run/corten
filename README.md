@@ -199,6 +199,11 @@ its parameters and JSDoc from the call. The script stays plain JavaScript.
 See the [benchmark results by workload](bench/results/README.md) for measured commits, host
 sizes and pass/fail coverage.
 
+At 64 users in [Catalog Page](bench/results/catalog-page/report.md), Corten served
+43,588 successful requests/s from memory versus 36,965 for axum + Maud; it also led the
+HTTP-backed case (12,766 versus 11,500). FastAPI's 256-user failures prevent treating the
+run as a complete baseline.
+
 In [Client Heavy](bench/results/client-heavy/report.md), Corten had the lowest median time
 to create 1,000 rows (59.2 ms), but React mounted sooner (39.7 ms versus 50.6 ms). These
 are three diagnostic samples per adapter, not a ranking. In the four-client

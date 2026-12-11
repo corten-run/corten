@@ -10,12 +10,14 @@ native verdicts; publication does not requalify a run.
 From the repository root, with the downloaded output of the
 [#3073 Run a benchmark group on a throwaway droplet with its own runner](https://github.com/corten-run/corten/pull/3073) already on disk:
 
-    node bench/results/publish.mjs <group> <downloaded-run-directory>
+    node bench/results/publish.mjs <group> <downloaded-run-directory> [reporter-checkout]
 
 Pass the directory containing the completed run's `remote.json` and `results/`, even if the
 runner exited nonzero. The command updates that group's report, measured commit, small
 regeneration inputs, and this index. It never runs a benchmark or talks to the benchmark host.
-Use the measured revision's native report tool if its inputs are incompatible with this checkout.
+Pass the path to a trusted local reporter checkout if the native tool here cannot read that
+run's summary. For example, the published c-32 Catalog run needs the checkout that knows
+its c-32 layout.
 
 Catalog, Marketplace and JSON API use their native report tools on the downloaded inputs.
 The publication keeps structured tables, not source traces or free-form error output.
@@ -33,9 +35,9 @@ raw archives, credentials, host identifiers, or captured pages.
 
 | Group | What it measures | Measured commit | Date (UTC) | Result |
 |---|---|---|---|---|
-| catalog-page | Lean HTML rendering from memory and an HTTP upstream | Pending | — | [Pending](catalog-page/report.md) |
+| catalog-page | Lean HTML rendering from memory and an HTTP upstream | `738e55967854` | 2026-12-11 | [Report](catalog-page/report.md) |
 | localized-marketplace | Localized HTML and neutral JSON under production load | Pending | — | [Pending](localized-marketplace/report.md) |
-| hardening | Bounded HTTP resilience, directly and through a deployed edge | Pending | — | [Pending](hardening/report.md) |
+| hardening | Bounded HTTP resilience, directly and through a deployed edge | `8c28806a331a` | 2026-12-11 | [Report](hardening/report.md) |
 | json-api | JSON API throughput, request latency, and server cost | Pending | — | [Pending](json-api/report.md) |
 | mixed-production | Mixed production journeys and steady operation rates | Pending | — | [Pending](mixed-production/report.md) |
 | fullstack-browser | Native Marketplace journeys across browser profiles | `8c28806a331a` | 2026-12-11 | [Report](fullstack-browser/report.md) |

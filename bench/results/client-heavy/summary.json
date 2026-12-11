@@ -1,134 +1,145 @@
 {
-  "rowCount": 100,
-  "largeRowCount": 1000,
-  "rankingEligible": false,
-  "readyForLoad": false,
-  "rows": [
-    {
-      "app": "corten",
-      "outcome": "passed",
-      "samples": [
-        {
-          "passed": true,
-          "readyMs": 27.800000000017462,
-          "createMs": 58.79999999998836
-        },
-        {
-          "passed": true,
-          "readyMs": 51.79999999998836,
-          "createMs": 59.20000000001164
-        },
-        {
-          "passed": true,
-          "readyMs": 50.59999999997672,
-          "createMs": 60.90000000002328
-        }
-      ]
-    },
-    {
-      "app": "react",
-      "outcome": "passed",
-      "samples": [
-        {
-          "passed": true,
-          "readyMs": 39.70000000001164,
-          "createMs": 68.5
-        },
-        {
-          "passed": true,
-          "readyMs": 42.40000000002328,
-          "createMs": 66.5
-        },
-        {
-          "passed": true,
-          "readyMs": 36.5,
-          "createMs": 67
-        }
-      ]
-    },
-    {
-      "app": "vue",
-      "outcome": "passed",
-      "samples": [
-        {
-          "passed": true,
-          "readyMs": 54,
-          "createMs": 112.29999999998836
-        },
-        {
-          "passed": true,
-          "readyMs": 57.89999999999418,
-          "createMs": 112.39999999999418
-        },
-        {
-          "passed": true,
-          "readyMs": 59.70000000001164,
-          "createMs": 115
-        }
-      ]
-    },
-    {
-      "app": "solid",
-      "outcome": "passed",
-      "samples": [
-        {
-          "passed": true,
-          "readyMs": 53.20000000001164,
-          "createMs": 63.29999999998836
-        },
-        {
-          "passed": true,
-          "readyMs": 55.20000000001164,
-          "createMs": 63.30000000001746
-        },
-        {
-          "passed": true,
-          "readyMs": 56.899999999965075,
-          "createMs": 65
-        }
-      ]
-    },
-    {
-      "app": "svelte",
-      "outcome": "passed",
-      "samples": [
-        {
-          "passed": true,
-          "readyMs": 59.39999999999418,
-          "createMs": 65.39999999999418
-        },
-        {
-          "passed": true,
-          "readyMs": 60.10000000000582,
-          "createMs": 64.69999999998254
-        },
-        {
-          "passed": true,
-          "readyMs": 44.10000000000582,
-          "createMs": 65
-        }
-      ]
-    },
-    {
-      "app": "remix",
-      "outcome": "passed",
-      "samples": [
-        {
-          "passed": true,
-          "readyMs": 60.60000000000582,
-          "createMs": 131.79999999998836
-        },
-        {
-          "passed": true,
-          "readyMs": 47.39999999999418,
-          "createMs": 136
-        },
-        {
-          "passed": true,
-          "readyMs": 76.5,
-          "createMs": 136.30000000004657
-        }
-      ]
-    }
-  ]
+  "schema": "benchmark-publication/v1",
+  "run": {
+    "group": "client-heavy",
+    "commit": "628589f58692aac2adc852d936971096613b262e",
+    "size": "c-8",
+    "region": "sfo2",
+    "startedAt": "2026-12-11T04:00:53Z",
+    "exitCode": 2
+  },
+  "data": {
+    "rowCount": 100,
+    "largeRowCount": 1000,
+    "rankingEligible": false,
+    "readyForLoad": false,
+    "rows": [
+      {
+        "app": "corten",
+        "outcome": "passed",
+        "samples": [
+          {
+            "passed": true,
+            "readyMs": 27.800000000017462,
+            "createMs": 58.79999999998836
+          },
+          {
+            "passed": true,
+            "readyMs": 51.79999999998836,
+            "createMs": 59.20000000001164
+          },
+          {
+            "passed": true,
+            "readyMs": 50.59999999997672,
+            "createMs": 60.90000000002328
+          }
+        ]
+      },
+      {
+        "app": "react",
+        "outcome": "passed",
+        "samples": [
+          {
+            "passed": true,
+            "readyMs": 39.70000000001164,
+            "createMs": 68.5
+          },
+          {
+            "passed": true,
+            "readyMs": 42.40000000002328,
+            "createMs": 66.5
+          },
+          {
+            "passed": true,
+            "readyMs": 36.5,
+            "createMs": 67
+          }
+        ]
+      },
+      {
+        "app": "vue",
+        "outcome": "passed",
+        "samples": [
+          {
+            "passed": true,
+            "readyMs": 54,
+            "createMs": 112.29999999998836
+          },
+          {
+            "passed": true,
+            "readyMs": 57.89999999999418,
+            "createMs": 112.39999999999418
+          },
+          {
+            "passed": true,
+            "readyMs": 59.70000000001164,
+            "createMs": 115
+          }
+        ]
+      },
+      {
+        "app": "solid",
+        "outcome": "passed",
+        "samples": [
+          {
+            "passed": true,
+            "readyMs": 53.20000000001164,
+            "createMs": 63.29999999998836
+          },
+          {
+            "passed": true,
+            "readyMs": 55.20000000001164,
+            "createMs": 63.30000000001746
+          },
+          {
+            "passed": true,
+            "readyMs": 56.899999999965075,
+            "createMs": 65
+          }
+        ]
+      },
+      {
+        "app": "svelte",
+        "outcome": "passed",
+        "samples": [
+          {
+            "passed": true,
+            "readyMs": 59.39999999999418,
+            "createMs": 65.39999999999418
+          },
+          {
+            "passed": true,
+            "readyMs": 60.10000000000582,
+            "createMs": 64.69999999998254
+          },
+          {
+            "passed": true,
+            "readyMs": 44.10000000000582,
+            "createMs": 65
+          }
+        ]
+      },
+      {
+        "app": "remix",
+        "outcome": "passed",
+        "samples": [
+          {
+            "passed": true,
+            "readyMs": 60.60000000000582,
+            "createMs": 131.79999999998836
+          },
+          {
+            "passed": true,
+            "readyMs": 47.39999999999418,
+            "createMs": 136
+          },
+          {
+            "passed": true,
+            "readyMs": 76.5,
+            "createMs": 136.30000000004657
+          }
+        ]
+      }
+    ]
+  }
 }

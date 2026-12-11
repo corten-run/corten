@@ -1,11 +1,14 @@
 // Publish compact, human-readable results from bench/remote.mjs's downloaded output.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+import { isDeepStrictEqual } from "node:util";
+import { allApps, catalogPeers, jsonPeers } from "../fullstack/inventory.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const repo = join(here, "../..");
 const groups = {
   "catalog-page": "Lean HTML rendering from memory and an HTTP upstream",
   "localized-marketplace": "Localized HTML and neutral JSON under production load",
@@ -185,7 +188,8 @@ const summarize = {
 const render = {
   "fullstack-browser": showBrowser, "client-heavy": showClient,
   "live-delivery": showLive, "recoverable-live": showLive,
-  "hardening": (s) => (s.groupReady ? "The recorded matrix completed." : "The recorded matrix did not complete.")
+  "hardening": (s) => s.rows.reduce((n, r) => n + r.observed, 0) + "/" + s.rows.reduce((n, r) => n + r.cells, 0)
+    + " cells observed. " + (s.groupReady ? "The recorded matrix passed its observation gates." : "The recorded matrix did not pass all observation gates.")
     + " These are bounded functional observations, not throughput or a stress ranking.\n\n"
     + table(["Adapter", "Observed cells", "Production result", "Missing production features"],
       s.rows.map((r) => [r.app, r.observed + "/" + r.cells, r.productionQualification, r.missingProductionFeatures.join(", ") || "—"])),
@@ -197,73 +201,150 @@ const render = {
         ...r.timing.map(({ rates }) => range(rates) + " (" + rates.length + "/" + s.planned + ")")])),
 };
 
-// Keep the native renderer's table cells, headings and fixed-scope notes, not its
-// free-form warnings, exception text or Markdown links. Store rows for offline rendering.
+// Native reporters calculate the numbers. Keep only their public table fields,
+// recognized scopes and outcome classes, never arbitrary Markdown prose.
+const publicWords = new Set([...Object.keys({ ...allApps, ...catalogPeers, ...jsonPeers }),
+  "app", "api", "load", "fixture", "fixture-page", "api-page", "fixture-json", "api-json", "fixed", "sat64", "sat256",
+  "catalog-v1 / fixture", "catalog-v1 / api", "marketplace-v2 / fixture", "marketplace-v2 / api",
+  "catalog-v1-fixture-neutral-json", "catalog-v1-api-neutral-json", "marketplace-v2-fixture-neutral-json", "marketplace-v2-api-neutral-json",
+  "unpinned", "pending", "missing", "none", "unknown", "true", "false", "admitted", "excluded, not timed",
+  "en-US", "de-DE", "fr-FR", "neutral JSON", "br", "gzip", "zstd", "deflate", "identity",
+  "identity fallback (unmatched compression)", "unsupported", "not published", "Pass", "Fail", "Incomplete", "-", "—"]);
+const nativeColumns = new Set(("CPU role|Quota, cores|Logical CPU pinning|Framework|Memory page req/s|HTTP page req/s|Memory JSON req/s|HTTP JSON req/s|" +
+  "Memory page successful req/s|HTTP page successful req/s|App|Profile|Phase|Passed / failed / requested passes|Successful req/s median [min, max]|" +
+  "Attempted req/s median [min, max]|Failed requests median [min, max]|Drops median [min, max]|Source / response|Requests/CPU-second|" +
+  "Attempted requests/CPU-second|Peak MiB|Sampled CPU %|p95 ms|req/s range|Successful req/s range|Payload / source|Functional|Native audit|Verified passes|" +
+  "req/s|req/CPU-s|App CPU %|Upstream CPU %|Case|Failed passes|Missing/incomplete passes|Requests min/median/max|Failed requests min/median/max|" +
+  "Successful req/s min/median/max|Candidate|Result|Missing required work|First 200 from container start ms|Successful request ms|p50 ms|p99 ms|CPU %|" +
+  "CPU us/request|Steady MiB|Failed %|Adapter|Source|Identity bytes|Browser-offer declared coding|Browser-offer bytes").split("|"));
+const numeric = /^(?:-?\d+(?:,\d{3})*(?:\.\d+)?)(?:(?:\s*[,/-]\s*)-?\d+(?:,\d{3})*(?:\.\d+)?)*(?: \[-?\d+(?:,\d{3})*(?:\.\d+)?(?:, |–|-)-?\d+(?:,\d{3})*(?:\.\d+)?\])?(?: \(\d+\/\d+\)| \(unverified partial\))?$/;
+const scopeName = /^(?:Overview|Timed [Oo]utcomes|Corten efficiency|Feature Qualification|Rotating pages \(en-US\/fr-FR\/de-DE\)|en-US|fr-FR|de-DE|Locale-neutral JSON|(?:Memory|HTTP) source(?: · (?:Identity|Browser) offer)?|Cold start|Fixed \d+ req\/s|(?:64|256)-user closed loop|Untimed entity samples)$/;
+const adapterMark = /^(?<app>[a-z][a-z0-9-]*)(?: \* \(\d+ of \d+ passes\))?(?: \(stopped: \d+ of \d+ passes\))?(?: \[.*\])?$/;
+const isNativeCell = (value) => publicWords.has(value) || numeric.test(value);
+const nativeVerdicts = {
+  complete: "The native report marks this run complete.",
+  failed: "The native report records failures. This is not a complete baseline.",
+  incomplete: "The native report does not establish a complete baseline.",
+  unreported: "Read the per-adapter gates and load outcomes below; this is not an overall pass verdict.",
+};
+
 function nativeTables(markdown) {
-  const blocks = [];
-  let current = null;
-  const safe = (line) => !/[<>@\\]/.test(line) && !/(?:\]\(|:\/\/|[A-Za-z]:[\/])/.test(line);
+  const tables = [];
+  let scope = [], current = null, status = "unreported";
   for (const raw of markdown.split(/\r?\n/)) {
     const line = raw.trim();
     if (line.startsWith("|") && line.endsWith("|")) {
-      if (!current) { current = []; blocks.push({ table: current }); }
       const cells = line.slice(1, -1).split("|").map((c) => c.trim());
-      requireThat(cells.every(safe), "native table contains text unsuitable for publication");
-      if (!cells.every((c) => /^:?-{3,}:?$/.test(c))) current.push(cells);
+      if (!current) {
+        if (!cells.every((c) => nativeColumns.has(c))) continue;
+        current = { scope: scope.filter(Boolean).join(" / "), columns: cells, rows: [] };
+        tables.push(current);
+      } else if (!cells.every((c) => /^:?-{3,}:?$/.test(c))) {
+        requireThat(cells.length === current.columns.length, "native report table width differs");
+        current.rows.push(cells.map((cell, i) => {
+          if (isNativeCell(cell)) return cell;
+          const mark = adapterMark.exec(cell);
+          if (current.columns[i] === "Framework" && mark && publicWords.has(mark.groups.app)) {
+            return cell.includes(" * ") || cell.includes("(stopped:") ? "Fail: " + mark.groups.app : mark.groups.app;
+          }
+          return "not published";
+        }));
+      }
       continue;
     }
     current = null;
     const heading = /^(#{2,4}) (.+)$/.exec(line);
-    if (heading && safe(heading[2]) && !["Failures", "Limits"].includes(heading[2])) {
-      blocks.push({ heading: heading[2], level: heading[1].length });
-    } else if (safe(line) && (/^\*\*(COMPLETE|INCOMPLETE|FAILED|PRELIMINARY)/.test(line)
-      || ["Group:", "Per phase:", "Requested passes:", "Timing targets:", "First catalog workload results,",
-        "Each cell ", "Every number is ", "Timed page requests ", "Pages cover ", "Fixed load asks ",
-        "Native JSON only:", "Throughput is ", "Outcomes:", "App stopped:", "App outcome:",
-        "App outcome in warmup (not measured):", "A stage marked ", "Observed load/request outcomes,",
-        "Observed request/offer extent ", "Median and [minimum", "CPU efficiency is ",
-        "CPU is whole-container cgroup usage.", "Warning: Short", "Warning: CPU quotas", "Feature contract:",
-      ].some((prefix) => line.startsWith(prefix)))) {
-      blocks.push({ note: line });
+    if (heading) {
+      const level = heading[1].length - 2;
+      scope = scope.slice(0, level);
+      if (scopeName.test(heading[2])) scope[level] = heading[2];
+    }
+    if (/^\*\*COMPLETE\*\*/.test(line)) status = "complete";
+    else if (/^\*\*(?:COMPLETE ATTEMPT|FAILED)/.test(line)) status = "failed";
+    else if (/^\*\*(?:INCOMPLETE|PRELIMINARY|COMPLETE MIXED)/.test(line)) status = "incomplete";
+  }
+  requireThat(tables.length, "native report has no recognized comparison tables");
+  return { status, tables };
+}
+
+function showNative({ status, tables }, group) {
+  requireThat(Object.hasOwn(nativeVerdicts, status) && Array.isArray(tables) && tables.length, "invalid saved native tables");
+  const validCell = (value) => typeof value === "string" && (isNativeCell(value)
+    || (value.startsWith("Fail: ") && publicWords.has(value.slice(6))));
+  for (const { scope, columns, rows } of tables) {
+    requireThat(typeof scope === "string" && (!scope || scope.split(" / ").every((title) => scopeName.test(title)))
+      && Array.isArray(columns) && columns.length && columns.every((c) => nativeColumns.has(c))
+      && Array.isArray(rows) && rows.every((row) => Array.isArray(row) && row.length === columns.length && row.every(validCell)),
+    "invalid saved native table");
+  }
+  if (group === "catalog-page") {
+    const outcomes = tables.find((t) => t.columns[3] === "Passed / failed / requested passes");
+    const headline = tables.find((t) => t.columns[0] === "Framework");
+    if (outcomes && headline) {
+      headline.columns = [...headline.columns, "Timed result"];
+      headline.rows = headline.rows.map((row) => {
+        const runs = outcomes.rows.filter(([app]) => app === row[0]).map((r) => r[3].split("/").map(Number));
+        const verdict = runs.some(([, failed]) => failed > 0) ? "Fail" :
+          runs.length === 6 && runs.every(([pass, fail, asked]) => pass === asked && fail === 0 && asked > 0) ? "Pass" : "Incomplete";
+        return [...row, verdict];
+      });
     }
   }
-  requireThat(blocks.some((b) => b.table?.length > 1), "native report has no comparison rows");
-  return blocks;
+  const methods = {
+    "catalog-page": "Headline rates are median successful requests per second at 64 users [min, max], with measured/requested passes. The timed-outcome table keeps losses at other loads visible.",
+    "localized-marketplace": "Rates are native medians [min–max]; stopped and failed profiles keep their observed outcomes. Admission describes feature parity, not timed success.",
+    "json-api": "Native tables separate functional checks, source audit and verified timing. Missing or unverified results are not zeroes or baseline comparisons.",
+  };
+  return [nativeVerdicts[status], methods[group], ...tables.map(({ scope, columns, rows }) =>
+    (scope ? "### " + scope + "\n\n" : "") + table(columns, rows))].join("\n\n");
 }
 
-function showNative(blocks) {
-  return blocks.map((b) => b.heading ? "#".repeat(b.level) + " " + b.heading
-      : b.table ? table(b.table[0], b.table.slice(1)) : b.note).join("\n\n");
-}
-
-function reportSource(group, dir, meta, fromRemote) {
-  if (!fromRemote) return read(dir, "summary.json");
-  if (group === "live-delivery" || group === "recoverable-live") return live(dir, meta);
-  const file = group === "client-heavy" ? "result.json" : "summary.json";
-  const saved = read(dir, file);
+async function reportSource(group, path, meta, fromRemote, reporterRoot) {
+  if (!fromRemote) {
+    const saved = read(path, "summary.json");
+    requireThat(saved.schema === "benchmark-publication/v1" && isDeepStrictEqual(saved.run, meta),
+      "compact summary does not belong to the recorded run");
+    return saved.data;
+  }
+  if (group === "live-delivery" || group === "recoverable-live") return live(dirname(path), meta);
+  const saved = read(dirname(path), basename(path));
   const measured = saved.code?.commit ?? saved.commit ?? saved.provenance?.commit;
-  requireThat(group === "hardening" ? measured === undefined || measured === meta.commit : measured === meta.commit,
-    "summary and runner commits differ");
+  requireThat(measured === meta.commit, "summary and runner commits differ");
   if (summarize[group]) return summarize[group](saved);
-  // Run each native reporter against the downloaded files; never reuse a possibly stale report.md.
-  const markdown = execFileSync(process.execPath, [realpathSync(join(here, "..", native[group], "report.mjs")), join(dir, file),
-    ...(group === "catalog-page" ? ["--commit", meta.commit] : [])],
-  { encoding: "utf8", cwd: join(here, "../.."), maxBuffer: 1024 * 1024 });
+  const script = realpathSync(join(reporterRoot, "bench", native[group], "report.mjs"));
+  if (group === "localized-marketplace") {
+    requireThat(!saved.split && !saved.options.part, "expected one Marketplace host");
+    const { report } = await import(pathToFileURL(script).href);
+    for (const [app, row] of Object.entries(saved.apps)) row.label = publicWords.has(app) ? app : "not published";
+    return nativeTables(report(saved));
+  }
+  // Read the actual run through its native reporter, not a neighboring saved report.md.
+  let markdown;
+  try {
+    markdown = execFileSync(process.execPath, [script, path, ...(group === "catalog-page" ? ["--commit", meta.commit] : [])],
+      { encoding: "utf8", cwd: reporterRoot, maxBuffer: 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    throw new Error("native reporter refused the run; use a compatible reporter checkout");
+  }
   return nativeTables(markdown);
 }
 
-function publish(group, input) {
+async function publish(group, input, reporterRoot) {
   const dir = resolve(input), output = join(here, group);
   const fromRemote = existsSync(join(dir, "remote.json"));
   requireThat(fromRemote || dir === output, "use the downloaded run directory (containing remote.json) or the published group directory");
-  const { group: recordedGroup, commit, size, region, startedAt, exitCode } = read(dir, fromRemote ? "remote.json" : "run.json");
+  const { group: recordedGroup, commit, size, region, startedAt, exitCode, summary } = read(dir, fromRemote ? "remote.json" : "run.json");
   requireThat(recordedGroup === group && /^[a-f0-9]{40}$/.test(commit) && id(size) && id(region)
     && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(startedAt)
     && Number.isInteger(exitCode), "invalid or incomplete run metadata");
   const meta = { group, commit, size, region, startedAt, exitCode };
-  const source = reportSource(group, fromRemote ? join(dir, "results") : dir, meta, fromRemote);
-  const body = native[group] ? showNative(source) : render[group](source, group);
-  const data = JSON.stringify(source, null, 2) + "\n";
+  const results = join(dir, "results");
+  const path = fromRemote ? resolve(dir, summary ?? ("results/" + (group === "client-heavy" ? "result.json"
+    : group === "live-delivery" || group === "recoverable-live" ? "coverage.json" : "summary.json"))) : dir;
+  requireThat(!fromRemote || path.startsWith(results + sep), "summary must be inside the downloaded results");
+  const source = await reportSource(group, path, meta, fromRemote, reporterRoot);
+  const data = JSON.stringify({ schema: "benchmark-publication/v1", run: meta, data: source }, null, 2) + "\n";
+  const body = native[group] ? showNative(source, group) : render[group](source, group);
   const report = finish(header(meta) + body);
   requireThat(Buffer.byteLength(data) <= 256 * 1024 && Buffer.byteLength(report) <= 256 * 1024, "compact publication exceeds the per-file benchmark size limit");
   const index = nextIndex(meta);
@@ -288,9 +369,9 @@ function nextIndex(current) {
 }
 
 try {
-  const [group, input, ...extra] = process.argv.slice(2);
-  requireThat(Object.hasOwn(groups, group) && !extra.length, "usage: node bench/results/publish.mjs <group> [remote-run-directory]");
-  publish(group, input ?? join(here, group));
+  const [group, input, reporterRoot, ...extra] = process.argv.slice(2);
+  requireThat(Object.hasOwn(groups, group) && !extra.length, "usage: node bench/results/publish.mjs <group> [remote-run-directory] [reporter-checkout]");
+  await publish(group, input ?? join(here, group), reporterRoot ? resolve(reporterRoot) : repo);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
