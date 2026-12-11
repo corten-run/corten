@@ -225,7 +225,7 @@ function history(withList = true) {
 test("source Markdown can grow without a byte limit; an oversized result later removed still fails", () => {
   const { d, base } = history();
   const prose = "A line in the operator guide.\n".repeat(20000);
-  const guide = "bench/workloads/CLOUD.md";
+  const guide = "bench/workloads/README.md";
   const other = "bench/new-group/docs/setup.MARKDOWN";
   const docs = commit(d, { [guide]: prose, [other]: prose + prose });
   assert.deepEqual(size.run(d, { head: docs, base, env }).problems, []);

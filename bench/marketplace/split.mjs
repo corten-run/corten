@@ -1,6 +1,6 @@
 // A marketplace round split across droplets started together (#816): the merge of the droplets'
 // part summaries into one round of a named group, and how Corten's own numbers differ between the
-// droplets. Pure, so split.test.mjs tests it; report.mjs prints it and droplet.mjs collects and merges.
+// droplets. Pure, so split.test.mjs tests it; report.mjs prints it and the former launcher collects and merges.
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { withinNoise } from "../fullstack/passes.mjs";

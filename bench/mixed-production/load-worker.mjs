@@ -9,7 +9,7 @@ import { responseSourceWriter } from "./response-evidence.mjs";
 import { reconcileLedger, upstreamManifest, upstreamPhase } from "./upstream-ledger.mjs";
 
 const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
-const { folder, seconds, tailSeconds, maxCycles, upstream, settings } = config, token = process.env.MIXED_CONTROL_TOKEN;
+const { folder, seconds, tailSeconds, maxCycles, upstream, settings, observeFindings } = config, token = process.env.MIXED_CONTROL_TOKEN;
 const save = (path, value) => { writeFileSync(`${path}.tmp`, JSON.stringify(value, null, 2)); renameSync(`${path}.tmp`, path); };
 const result = { schema: "mixed-native-window/v1", app: config.app, source: config.source, seconds, cycles: [], complete: false, failure: null };
 let browser, watchdog;
@@ -33,11 +33,11 @@ try {
   const warmStart = performance.now(), warmup = { cycles: 0, elapsedMs: 0, passed: true };
   while (performance.now() - warmStart < config.warmup * 1000 && warmup.cycles < maxCycles) {
     const captured = await cycleCapture(warmup.cycles++, "warmup", () => performance.now() - warmStart);
-    if (!captured.passed) { warmup.passed = false; break; }
+    if (!captured.passed) { warmup.passed = false; if (!observeFindings) break; }
   }
   warmup.elapsedMs = performance.now() - warmStart; result.warmup = warmup;
   save(join(folder, "warmup.json"), warmup);
-  if (!warmup.passed || warmup.elapsedMs < config.warmup * 1000) throw new Error("native warmup failed or exhausted cycle budget");
+  if (!observeFindings && !warmup.passed || warmup.elapsedMs < config.warmup * 1000) throw new Error("native warmup failed or exhausted cycle budget");
   save(join(folder, "ready.json"), { ready: true });
   while (!existsSync(join(folder, "go.json"))) await sleep(10);
   watchdog = setTimeout(() => { result.failure = "window-tail-budget-exceeded"; save(join(folder, "window.json"), result); process.exit(2); }, (seconds + tailSeconds + 5) * 1000);
@@ -48,7 +48,7 @@ try {
     const cycle = result.cycles.length, captured = await cycleCapture(cycle, "cycle", now);
     result.cycles.push({ cycle, passed: captured.passed, operations: captured.operations, oracle: captured.oracle });
     save(join(folder, "window.json"), result);
-    if (!captured.passed) { result.failure = "native-load-semantics-failed"; break; }
+    if (!observeFindings && !captured.passed) { result.failure = "native-load-semantics-failed"; break; }
     if (now() > (seconds + tailSeconds) * 1000) { result.failure = "window-tail-budget-exceeded"; break; }
   }
   result.elapsedMs = now(); result.finishedUnixMs = Date.now(); result.finishedAt = new Date(result.finishedUnixMs).toISOString();
@@ -64,10 +64,10 @@ finally {
     save(join(folder, "upstream-ledger.json"), ledger);
     result.upstreamReconciliation = reconcileLedger(ledger, upstreamManifest(config.plan, config.source, config.startupObservation, phases));
     result.orphans = ledger.orphans;
-    if (!result.upstreamReconciliation.valid) result.failure ??= "final-native-upstream-reconciliation-failed";
+    if (!observeFindings && !result.upstreamReconciliation.valid) result.failure ??= "final-native-upstream-reconciliation-failed";
   } catch { result.failure ??= "final-native-upstream-ledger-unavailable"; }
   clearTimeout(watchdog);
-  result.complete = !result.failure && result.cycles.length > 0 && result.cycles.every((c) => c.passed);
+  result.complete = !result.failure && result.cycles.length > 0 && (observeFindings || result.cycles.every((c) => c.passed));
   result.finishedAt ??= new Date().toISOString(); save(join(folder, "window.json"), result);
 }
 if (!result.complete) process.exitCode = 1;

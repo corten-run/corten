@@ -92,7 +92,7 @@ test("native v2 malformed namespace is awaitable invalid evidence, never an obse
 });
 
 async function sealedDOMFixture(t, { contradictArticleCount = false } = {}) {
-  const { captureSources } = await import("../workloads/isolated/contract.mjs");
+  const { captureSources } = await import("./source-binding.mjs");
   const { captureSource, captureTools } = await import("./native-source.mjs");
   const { captureLiveInputs } = await import("./run.mjs");
   const { ExecutionLedger } = await import("./native-execution.mjs");
@@ -1654,7 +1654,7 @@ function lateHomeTeardownDetach(e, reason) {
 async function sealedDocumentFixture(t, { app, scenario = {}, retirement }) {
   // Real loopback/CDP, readback and typed DOM receipts. Docker wrapper events
   // are explicit synthetic controls, not evidence of a contender or host run.
-  const { captureSources } = await import("../workloads/isolated/contract.mjs");
+  const { captureSources } = await import("./source-binding.mjs");
   const { captureBuildContext, captureSource, captureTools } = await import("./native-source.mjs");
   const { captureLiveInputs } = await import("./run.mjs");
   const { ExecutionLedger, participantSnapshot } = await import("./native-execution.mjs");

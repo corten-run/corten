@@ -401,14 +401,13 @@ test("the harness's classic compiler loads only from the bench install, and its 
   const repo = fileURLToPath(new URL("../../", import.meta.url));
   // Every harness importer goes through bench/typescript.mjs: a bare import beside only the
   // root install would load 7.0.2, which has no classic API. Nested apps have their own
-  // packages; the validation test's sources are evaluated by the worker's pinned loader,
-  // and this test's own probe below shows the fallback.
+  // packages; this test's own probe below shows the fallback.
   const nested = spawnSync("git", ["-C", repo, "ls-files", "bench/**/package.json"], { encoding: "utf8" }).stdout.split("\n")
     .filter((path) => path && path !== "bench/package.json").map((path) => dirname(path) + "/");
   const grep = spawnSync("git", ["-C", repo, "grep", "-l", "-E", "(from |import\\(|require\\()[\"']typescript[\"']", "--", "bench"], { encoding: "utf8" });
   assert.ok([0, 1].includes(grep.status));
   assert.deepEqual(grep.stdout.split("\n").filter((path) => path && !nested.some((dir) => path.startsWith(dir))),
-    ["bench/workloads/cloud-validation.test.mjs", "bench/workloads/tooling.test.mjs"]);
+    ["bench/workloads/tooling.test.mjs"]);
 
   const temp = mkdtempSync(join(tmpdir(), "bench-classic-compiler-")), links = [];
   t.after(() => {

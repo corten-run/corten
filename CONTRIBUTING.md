@@ -113,9 +113,8 @@ report their results. A skipped step, a scoped no-op, or a run for another head 
 for that check. Local results do not replace required GitHub checks. This changes neither the
 review nor the release checks.
 
-Grouped benchmark replay and observer controls also run in the separate
-`Benchmark Evidence` workflow: `npm run check:groups:evidence:core`,
-`npm run check:groups:evidence:contracts` and `npm run check:groups:evidence:browser`.
+Native benchmark evidence controls also run in the separate
+`Benchmark Evidence` workflow: `npm run check:groups:evidence:contracts` and `npm run check:groups:evidence:browser`.
 On pull requests and pushes to `main`, its scope job starts the suites only when the
 benchmark, tooling, workflow or committed source-custody inputs change. These inputs
 include `docs/`, `crates/`, and the Cargo manifests and locks for the portable suites.
@@ -129,41 +128,21 @@ the full repository history and the integrity-checked npm cache used by `npm ci`
 `npm --prefix bench ci`.
 The scope and portable jobs run on hosted Ubuntu 26.04. The portable jobs use the
 existing Git-capable Noble Playwright image and serial test files;
-they do not mount a Docker socket or qualify native framework images. A separate
-required native Linux job stays on Ubuntu 24.04 so it exercises the SSH ingress check
-specific to Noble's nftables 1.0.9. Its disposable kernel fixtures run on the host;
-they are not an official campaign or framework performance test. Editing the author-side Request Cost
-reader or its unit test runs portable evidence checks, but does not by itself select this
-native job. The benchmark producer and kernel fixtures still select it.
-
-The portable core selection excludes only `host-lifetime-linux.test.mjs` and
-`host-participant-linux.test.mjs` under `bench/workloads/isolated/`. The native job
-uses `scripts/benchmark-kernel-ci.sh` with fresh delegated systemd test units and
-one owned, digest-pinned Docker fixture. It exercises real process accounting and
-cancellation, matched Docker PID/cgroup observations and a private-PID-namespace
-negative. Any skipped or cancelled native control fails the job. Before the driver,
-the hosted job adds Google's Docker Hub cache to the runner daemon's registry mirrors
-(`scripts/ci-docker-hub-mirror.sh`), after any it already lists, and reloads Docker without
-restarting it. The daemon tries its mirrors before falling back to Docker Hub, so a pull the
-cache serves does not count against Docker Hub's anonymous limit; a miss still goes to Docker
-Hub. The image keeps its Hub reference and digest. If Docker does not list the cache within a
-minute, the step fails the job; the runner is discarded, so nothing is rolled back. The step
-refuses to run outside a GitHub-hosted runner; never run it on your own machine. The driver
-never edits a Docker configuration. A static coverage
-check rejects any other omitted core test file. Browser CI runs every
-portable saved-verifier test, excluding only the optional historical `retained real w28`
-capture test. Native production-image and Docker collector controls are also separate;
-their absence cannot establish framework or host qualification.
+they do not mount a Docker socket or qualify native framework images. The separate native
+Linux job checks Mixed source mounts and JSON resource reads on disposable Docker fixtures.
+Editing the author-side Request Cost reader or its unit test selects portable evidence but not
+that native job. Browser CI excludes only the optional historical `retained real w28` capture.
+Neither portable nor kernel fixtures qualify a benchmark. Use the [remote runner guide](bench/REMOTE.md)
+for remote groups, or run each group’s own local entry point.
 
 `Catalog Contract` runs the harness and Corten parity for framework-only changes; app
 changes run the harness and the affected apps, including consumers of shared drivers.
 The Catalog guide (`bench/catalog/README.md`), the server dependency refresh note
 (`bench/fullstack/server-refresh.md`), the workload overview and its exact tooling paths
-(`bench/workloads/README.md`, `docs.mjs`, and `plan.test.mjs` in that directory), the listed fleet-controller files,
-the standalone Fullstack build and droplet scripts (`bench/fullstack/build.mjs` and
-`bench/fullstack/droplet.mjs`), and the Corten Live and Marketplace apps' `Cargo.lock` files
+(`bench/workloads/README.md`, `docs.mjs`, and `plan.test.mjs` in that directory), the standalone Fullstack build script
+(`bench/fullstack/build.mjs`), and the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
-app builds. The offline plan test and listed cloud controller tests still run in
+app builds. The offline plan test still runs in
 `check:workloads`. Changes to the actual workload plan or registry still select all adapters.
 Browser CI omits the workload fixture suite, Marketplace browser oracle and
 native workload apparatus on a pull request only when the verified merge diff changes one or more
@@ -751,17 +730,14 @@ A shallow clone fails too, since the commits it lacks would go unread: fetch the
 
 ## Pull requests
 
-For nightly performance evidence, use the [marketplace v2 procedure](bench/marketplace/nightly.md).
-Official `rN` rounds start at r17; `wN` stays for development. Require capability evidence for
-every candidate in the reserved [framework group](bench/marketplace/nightly.md#framework-groups),
-and both sources and every browser/content profile for each admitted app before load.
-The nightly suite measures CPU, memory,
-load and cold start only, with three short-window passes (`--duration 15 --warmup 10 --rate 150`)
-on a dedicated c-8, app CPU 1, upstream CPUs 2-3 and load CPUs 4-7, or on several such droplets
-when a [split round](bench/marketplace/nightly.md#split-rounds) is worth launching. Per source and
-pass, time one page profile cycling through `en-US`, `fr-FR`, `de-DE`, and one neutral JSON profile.
-Report medians, ranges and headroom limits, not a guaranteed finish by 7 am. Compare only
-compatible v2 rounds, with no r16 or catalog c1 delta; catalog is not a duplicate nightly run.
+For new performance evidence, use [the remote runner](bench/REMOTE.md) and the
+[native workload instructions](bench/workloads/README.md#explicit-execution).
+For Localized Marketplace, retain capability evidence for every selected candidate and both
+sources and every browser/content profile for each admitted app before load. Per source and
+pass, the identity comparison times one page profile cycling through `en-US`, `fr-FR`, `de-DE`
+and one neutral JSON profile. Report medians, ranges and headroom limits. Compare only
+compatible results. The [old nightly procedure](bench/marketplace/nightly.md) describes
+historical Marketplace rounds starting at r17; r16 and Catalog c1 are different workloads.
 Historical build, browser, byte and instruction evidence remains under its original workload
 labels. The tools below still serve focused measurements not yet covered by the v2 nightly.
 Keep framework feature claims separate from speed; unequal historical localization does not

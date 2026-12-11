@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { parse } from "yaml";
 import { teardownReserve } from "../bench/marketplace/alert-probe-run.mjs";
-import { sourceRoots } from "../bench/workloads/isolated/contract.mjs";
+import { sourceRoots } from "../bench/fullstack-browser/source-binding.mjs";
 import { catalogScopeInputs, eventPaths, mainPushBase, selectEvidence, selectKernel, selectRequestCost } from "./benchmark-scope.mjs";
 import { selectCatalog } from "./catalog-scope.mjs";
 import { LIMIT, LIST, run as checkBenchSize } from "./bench-size.mjs";
@@ -174,29 +174,6 @@ test("the Django, Laravel and Nuxt patch refresh does not rebuild unrelated Cata
   }
 });
 
-test("fleet controller changes keep the harness, Corten build, JSON and evidence checks", () => {
-  // First-parent diff of the stopped-sibling census fix at 63e7c3314.
-  const controllers = ["CLOUD.md", "cloud-production.mjs", "droplet.mjs", "fleet-production.test.mjs",
-    "fleet-provider-test-worker.mjs", "fleet-verify.mjs", "group-continuation.mjs"].map(name => "bench/workloads/" + name);
-  const paths = [...controllers, "changelog.d/pr-1944-1.md"];
-  const preUploadTests = "bench/workloads/fleet-pre-upload-tests.mjs";
-  // First-parent diff of the attempt-lock diagnostic at 8178187f5.
-  const attemptLock = ["CLOUD.md", "fleet.mjs", "fleet.test.mjs"].map(name => "bench/workloads/" + name);
-  const expected = { apps: ["corten"], json: true };
-  assert.deepEqual(selectScope(allApps, paths), expected);
-  assert.deepEqual(selectScope(allApps, [...paths, preUploadTests]), expected);
-  assert.deepEqual(selectScope(allApps, attemptLock), expected);
-  for (const path of new Set([...controllers, ...attemptLock, preUploadTests])) {
-    assert.deepEqual(selectScope(allApps, [path]), expected);
-    assert.equal(selectEvidence([path]), true);
-    assert.equal(selectKernel([path]), true);
-  }
-  assert.deepEqual(selectScope(allApps, [...paths, ...attemptLock, "bench/fullstack/apps/rails/app.rb"]), { apps: ["corten", "rails"], json: true });
-  for (const path of ["bench/workloads/registry.mjs", "bench/workloads/cloud-new.mjs", "bench/workloads/fleet.test.mjs.bak", `${preUploadTests}.bak`]) {
-    assert.deepEqual(selectScope(allApps, [path, ...paths, ...attemptLock]), { apps: allApps, json: true });
-  }
-});
-
 test("the Catalog guide keeps its evidence checks and cannot hide a shared checker or adapter", () => {
   const guide = "bench/catalog/README.md";
   assert.deepEqual(selectScope(allApps, [guide]), { apps: ["corten"], json: true });
@@ -242,7 +219,7 @@ test("the workload guide, generator and read-only planner keep Corten and JSON c
   assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
   assert.deepEqual(selectScope(allApps, [...guideChange, "bench/fullstack/apps/astro/package-lock.json"]),
     { apps: ["corten", "astro"], json: true });
-  for (const shared of ["bench/workloads/registry.mjs", "bench/workloads/run.mjs", "bench/workloads/plan.mjs.bak", "bench/workloads/docs.mjs.bak",
+  for (const shared of ["bench/workloads/registry.mjs", "bench/workloads/plan.mjs.bak", "bench/workloads/docs.mjs.bak",
     "bench/workloads/other/plan.test.mjs", "scripts/benchmark-scope.mjs"]) {
     assert.deepEqual(selectScope(allApps, [...guideChange, shared]), { apps: allApps, json: true }, shared);
   }
@@ -268,26 +245,6 @@ test("the multicore guide and standalone checker keep Corten and JSON parity wit
   }
 });
 
-test("known controller and CI tests keep their workload checks without building unrelated Catalog apps", () => {
-  const tests = ["account-diagnostics", "bootstrap", "bootstrap-execution", "control-controller", "controller", "failed-native", "fleet", "grouped-failure",
-    "preplan-archive", "production", "provider-worker", "public-errors", "recovery", "setup-recovery"]
-    .map(name => `bench/workloads/cloud-${name}.test.mjs`);
-  tests.push("bench/workloads/ci.test.mjs");
-  const expected = { apps: ["corten"], json: true };
-  const withdrawal = ["bench/workloads/CLOUD.md", "bench/workloads/cloud-fleet.test.mjs", "bench/workloads/droplet.mjs", "changelog.d/pr-2265-1.md"];
-  assert.deepEqual(selectScope(allApps, withdrawal), expected);
-  for (const path of tests) {
-    assert.equal(globSync(path, { cwd: fileURLToPath(root) }).length, 1, path);
-    assert.deepEqual(selectScope(allApps, [path]), expected, path);
-    assert.equal(selectEvidence([path]), true, path);
-    assert.equal(selectKernel([path]), true, path);
-  }
-  assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
-  assert.deepEqual(selectScope(allApps, [...tests, "bench/fullstack/apps/rails/app.rb"]), { apps: ["corten", "rails"], json: true });
-  for (const shared of ["cloud-production.test.mjs.bak", "cloud-future.test.mjs", "isolated/bootstrap.mjs", "cloud-provider-engine.mjs"])
-    assert.deepEqual(selectScope(allApps, [...tests, "bench/workloads/" + shared]), { apps: allApps, json: true });
-});
-
 test("the standalone paired counter does not select unrelated Catalog parity builds", () => {
   const paths = ["README.md", "count-pairs.mjs", "count-perf.mjs", "count-pairs.test.mjs", "round.test.mjs"]
     .map(name => "bench/fullstack/" + name);
@@ -303,8 +260,8 @@ test("the standalone paired counter does not select unrelated Catalog parity bui
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/native-trace-cost.mjs"]), { apps: allApps, json: true });
 });
 
-test("standalone Fullstack build and droplet tooling keep Corten parity and the evidence gates", () => {
-  const paths = ["bench/fullstack/build.mjs", "bench/fullstack/droplet.mjs"];
+test("standalone Fullstack build tooling keep Corten parity and the evidence gates", () => {
+  const paths = ["bench/fullstack/build.mjs"];
   const expected = { apps: ["corten"], json: true };
   for (const path of paths) {
     assert.deepEqual(selectScope(allApps, [path]), expected, path);
@@ -320,7 +277,7 @@ test("standalone Fullstack build and droplet tooling keep Corten parity and the 
 
 test("the standalone Fullstack round resume change keeps Corten, JSON and the evidence gates", () => {
   const round = "bench/fullstack/round.mjs";
-  const resume = [round, "bench/fullstack/README.md", "bench/fullstack/droplet.mjs", "bench/fullstack/round.test.mjs",
+  const resume = [round, "bench/fullstack/README.md", "bench/fullstack/round.test.mjs",
     "changelog.d/branch-i2202-standalone-resume-log-1.md"];
   const expected = { apps: ["corten"], json: true };
   for (const paths of [[round], resume]) {
@@ -417,71 +374,6 @@ test("the Live Rails lock and guide do not select Catalog builds", () => {
   // The complete Catalog selection for the Puma refresh.
   const refresh = [...live, catalogLock, "bench/fullstack/server-refresh.md", "changelog.d/branch-bench-puma-refresh-1.md"];
   assert.deepEqual(selectScope(allApps, refresh), { apps: ["corten", "rails"], json: true });
-});
-
-test("Live-only review and campaign tests keep Corten and JSON parity without rebuilding other Catalog adapters", () => {
-  const review = "bench/live/review.test.mjs";
-  const adapterTest = "bench/workloads/isolated/adapters/live-delivery.test.mjs";
-  const fixture = "bench/workloads/isolated/test-fixtures/live-campaign.mjs";
-  const paths = [review, adapterTest, fixture];
-  const expected = { apps: ["corten"], json: true };
-  for (const path of paths) {
-    assert.equal(globSync(path, { cwd: fileURLToPath(root) }).length, 1, path);
-    assert.deepEqual(selectScope(allApps, [path]), expected, path);
-    assert.equal(selectEvidence([path]), true, path);
-    assert.equal(selectKernel([path]), true, path);
-    assert.deepEqual(selectScope(allApps, [path + ".bak"]), { apps: allApps, json: true }, path);
-  }
-  assert.ok(packageScripts["check:groups:host"].split(" ").includes(review));
-  const core = packageScripts["check:groups:evidence:core"].split(" ");
-  assert.ok(core.includes("bench/workloads/isolated/adapters/*.test.mjs"));
-  assert.ok(core.includes("bench/workloads/isolated/campaign.test.mjs"));
-  assert.deepEqual(selectScope(allApps, paths), expected);
-  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/Gemfile.lock"]),
-    { apps: ["corten", "rails"], json: true });
-  for (const shared of ["bench/live/parity.mjs", "bench/workloads/isolated/adapters/live-delivery.mjs",
-    "bench/workloads/registry.mjs"]) {
-    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
-  }
-});
-
-test("cloud-account settlement tests keep workload coverage without selecting Catalog builds", () => {
-  const paths = ["bench/workloads/cloud-account-settlement.test.mjs", "bench/workloads/cloud-account-settlement-fixture.mjs"];
-  for (const path of paths) {
-    assert.equal(globSync(path, { cwd: fileURLToPath(root) }).length, 1, path);
-    assert.deepEqual(selectScope(allApps, [path]), { apps: [], json: false }, path);
-    assert.equal(selectEvidence([path]), true, path);
-    assert.equal(selectKernel([path]), true, path);
-  }
-  assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
-  assert.deepEqual(selectScope(allApps, [...paths, "changelog.d/branch-i2665-account-clock-1.md"]), { apps: [], json: false });
-  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/app.rb"]), { apps: ["rails"], json: false });
-  for (const shared of ["bench/workloads/cloud-account.mjs", paths[1] + ".bak"]) {
-    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
-  }
-});
-
-test("the isolated host durability test keeps its own checks without selecting Catalog", () => {
-  const path = "bench/workloads/isolated/host-lifetime-durability.test.mjs";
-  const paths = [path, "changelog.d/branch-i2795-durable-sample-prefix-1.md"];
-  assert.ok(existsSync(new URL(path, root)));
-  assert.deepEqual(selectScope(allApps, paths), { apps: [], json: false });
-  assert.equal(selectEvidence(paths), true);
-  assert.equal(selectKernel(paths), true);
-  assert.ok(packageScripts["check:groups:evidence:core"].split(" ").includes(path));
-  const kernelDriver = readFileSync(new URL("scripts/benchmark-kernel-ci.sh", root), "utf8");
-  assert.ok(kernelDriver.split(/\s+/).includes(path));
-
-  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/app.rb"]),
-    { apps: ["rails"], json: false });
-  const jsonInput = "bench/fullstack/apps/aspnet-aot/Dockerfile";
-  assert.ok(existsSync(new URL(jsonInput, root)));
-  for (const changes of [[...paths, jsonInput], [jsonInput, ...paths]]) {
-    assert.deepEqual(selectScope(allApps, changes), { apps: [], json: true });
-  }
-  for (const shared of ["bench/workloads/isolated/host-lifetime.mjs", `${path}.bak`]) {
-    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
-  }
 });
 
 test("Catalog always starts its scope job and gates parity and JSON on the selected inputs", () => {
@@ -1374,8 +1266,7 @@ test("native kernel controls run for fixture and tooling inputs, not portable so
   const watchlist = "scripts/smoke/page-writes.mjs";
   assert.equal(selectEvidence([watchlist]), true);
   assert.equal(selectKernel([watchlist]), false);
-  for (const path of ["bench/workloads/isolated/bootstrap.mjs", "scripts/benchmark-kernel-ci.sh",
-    "scripts/benchmark-ssh-ingress-ci.sh", "scripts/ci-docker-hub-mirror.sh", "scripts/ci-docker-hub-mirror.mjs",
+  for (const path of ["scripts/benchmark-kernel-ci.sh", "scripts/ci-docker-hub-mirror.sh", "scripts/ci-docker-hub-mirror.mjs",
     "scripts/benchmark-scope.mjs", "scripts/smoke-other/new-helper.mjs",
     ".github/workflows/benchmark-evidence.yml", "package-lock.json"]) {
     assert.equal(selectKernel([path]), true, path);
@@ -1404,36 +1295,18 @@ function kernelEntries(read = path => readFileSync(new URL(path, root), "utf8"))
   assert.ok(shells.length, "no kernel shell entries");
   const script = [commands, ...shells.map(path =>
     read(path).replaceAll("$here/", path.slice(0, path.lastIndexOf("/") + 1)))].join("\n");
-  // Read Node arguments and inline imports, including the generated unit's test path.
+  // Read Node arguments and inline imports.
   const paths = [...script.matchAll(/(?:^|[\s"'`])(?:\$checkout\/|\.\/)?([\w/.$\-{}]+\.mjs)(?=[\s"'`;&|()<>]|$)/g)]
     .map(([, path]) => path);
   assert.ok(paths.length > 0, "no kernel Node entries");
-  const entries = paths.flatMap(path => {
-    if (!path.includes("$")) return path;
-    const suites = /^\s*for suite in ([\w -]+); do$/m.exec(script);
-    const branch = /const file = suite === '([\w-]+)' \? '[^']+\.mjs'/.exec(script);
-    assert.ok(suites && branch && path.includes("${suite}"), "trace new kernel unit path: " + path);
-    const values = suites[1].split(/\s+/);
-    assert.ok(values.length > 1 && values.includes(branch[1]), "trace new kernel suite branches");
-    return values.filter(suite => suite !== branch[1]).map(suite => path.replaceAll("${suite}", suite));
-  });
-
-  // The process launcher passes bootstrap as argv, not as an import. Bootstrap imports
-  // dispatcher-child, whose argv targets (and the directly spawned fixtures) are in the tests.
-  const spawned = ["bench/workloads/isolated/bootstrap.mjs"];
-  for (const entry of new Set(entries)) {
-    const source = readFileSync(new URL(entry, root), "utf8");
-    for (const [, path] of source.matchAll(/["']((?:bench\/|\.\/)[\w/.-]*(?:dispatcher-fixtures|test-fixtures)\/[\w/.-]+\.mjs)["']/g)) {
-      spawned.push(path.startsWith("./") ? new URL(path, new URL(entry, root)).href.slice(root.href.length) : path);
-    }
-  }
-  return { shells, modules: [...new Set([...entries, ...spawned])] };
+  for (const path of paths) assert.ok(!path.includes("$"), "trace new kernel module path: " + path);
+  return { shells, modules: [...new Set(paths)] };
 }
 
 test("the native input guard sees a module before a shell command terminator", () => {
   const helper = "scripts/smoke/parts.unit.test.mjs";
   const { modules } = kernelEntries(path => readFileSync(new URL(path, root), "utf8") +
-    (path === "scripts/benchmark-ssh-ingress-ci.sh" ? `\nif true; then "$node" ${helper}; fi\n` : ""));
+    (path === "scripts/benchmark-kernel-ci.sh" ? `\nif true; then "$node" ${helper}; fi\n` : ""));
   assert.ok(modules.includes(helper));
   assert.equal(selectKernel([helper]), false);
 });
