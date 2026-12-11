@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { steadySampleWindow, summarizeSamples } from "../catalog/stats.mjs";
 import { locales, workload } from "./contract.mjs";
 import { records } from "./fixtures.mjs";
 import { groupApps } from "./groups.mjs";
 import { admitted, boundedFeatureProfile, boundedQualificationSettings, featureProfile, qualificationSettings, validateActiveQualification, validateQualification } from "./feature-contract.mjs";
-import { aggregateCold, browserRowsSchema, cpuSettings, inventory, loadPhases, parsePart, phases, profileEncoding, readableSchemas, resultSchema, roundIdentity, sources, splitApps, splitSubject, stageAggregate, timedProfilesFor, v3Schema, v5Schema, validateBrowserRowsOptions } from "./run-contract.mjs";
+import { aggregateCold, appUpstreamSysctls, browserRowsSchema, cpuSettings, inventory, loadPhases, parsePart, phases, profileEncoding, readableSchemas, resultSchema, roundIdentity, sources, splitApps, splitSubject, stageAggregate, timedProfilesFor, v3Schema, v5Schema, validateBrowserRowsOptions } from "./run-contract.mjs";
 import { betweenDroplets, cleanOutcome, differText, outcomeFields, subjectMetrics } from "./split.mjs";
 import { browserAcceptEncoding, codingCategories, maxStatsSamples, runtimeObservationsFile, validateCodingCoverage, validateEncodingSamples, verifyAppRuntimeObservation } from "./raw-contract.mjs";
 const finite = (n, min = 0) => assert.ok(Number.isFinite(n) && n >= min, "missing/invalid measurement");
@@ -244,6 +245,8 @@ export function validateSummary(s) {
   assert.equal(s.measurement.encoding, browserRows ? "identity+browser" : "identity"); assert.equal(s.measurement.fixedRate, s.options.rate);
   assert.ok(browserRows ? s.measurement.browserAcceptEncoding === browserAcceptEncoding : !Object.hasOwn(s.measurement, "browserAcceptEncoding"),
     "browser offer differs from the selected result schema");
+  if (Object.hasOwn(s.measurement, "appUpstreamSysctls")) assert.ok(isDeepStrictEqual(s.measurement.appUpstreamSysctls, appUpstreamSysctls),
+    "invalid app upstream socket settings");
   assert.equal(s.measurement.appMemoryBytes, 2 ** 30); assert.equal(s.measurement.upstreamMemoryBytes, 512 * 2 ** 20);
   const cpus = cpuSettings(Object.fromEntries(["APP", "LOAD", "API"].map((role) => [`MARKETPLACE_${role}_CPUS`, s.measurement.cpus[role.toLowerCase()].cpuset])));
   assert.deepEqual(s.measurement.cpus, cpus);
@@ -347,6 +350,7 @@ export function report(s, { convergence = null } = {}) {
     const observed = candidates.filter((app) => s.apps[app].runtimeObservation.status === "observed").length;
     lines.push("", `Runtime evidence: ${observed}/${candidates.length} ${split ? "distinct candidate adapters" : "candidate images"} reported installed versions after timing. See \`${runtimeObservationsFile}\`${split ? " in each native part" : ""} for versions or unavailable reasons. This is not a running-process trace.`);
   }
+  if (Object.hasOwn(s.measurement, "appUpstreamSysctls")) lines.push("", "HTTP-source app containers: outbound ports 1024–65535 and TCP TIME_WAIT reuse enabled in their private network namespaces; fixture-source app settings unchanged.");
   const warnings = [];
   if (s.options.duration < 60) warnings.push(`Short ${s.options.duration}s phase windows (${s.options.warmup}s warmup): variability and sampling limits matter; not comparable to manual 60s phases with 30s warmup.`);
   if (Object.values(s.measurement.cpus).some((c) => !c.cpuset)) warnings.push("CPU quotas without disjoint pinning do not prove CPU isolation.");

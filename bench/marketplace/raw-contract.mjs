@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { runtimeImageId, validRuntimeObservation } from "../catalog/apparatus.mjs";
 import { locales } from "./contract.mjs";
 import { boundedDeadlineMs, boundedResponseBytes } from "./feature-contract.mjs";
-import { readLoadSummary } from "./run-contract.mjs";
+import { appUpstreamSysctls, readLoadSummary } from "./run-contract.mjs";
 
 export const evidenceVersion = "marketplace-raw/v3";
 export const maxStatsSamples = 1000;
@@ -119,8 +119,12 @@ const environment = ["MARKETPLACE_SOURCE", "MARKETPLACE_FIXTURE_PATH", "API_BASE
 
 // Keep only the benchmark's explicit controls, never arbitrary image environment values.
 export function containerReceipt(i) {
+  const env = Object.fromEntries(i.Config.Env.map((s) => [s.slice(0, s.indexOf("=")), s.slice(s.indexOf("=") + 1)]).filter(([k]) => environment.includes(k)));
+  const configured = i.HostConfig.Sysctls ?? {};
+  const socketKeys = Object.keys(appUpstreamSysctls).filter((key) => Object.hasOwn(configured, key));
+  const recordSockets = env.MARKETPLACE_SOURCE === "api" || (env.MARKETPLACE_SOURCE === "fixture" && socketKeys.length > 0);
   return { id: i.Id, name: i.Name.replace(/^\//, ""), imageId: i.Image, image: i.Config.Image,
-    env: Object.fromEntries(i.Config.Env.map((s) => [s.slice(0, s.indexOf("=")), s.slice(s.indexOf("=") + 1)]).filter(([k]) => environment.includes(k))),
+    env, ...(recordSockets ? { appUpstreamSysctls: Object.fromEntries(socketKeys.map((key) => [key, configured[key]])) } : {}),
     cmd: i.Config.Cmd ?? null, entrypoint: i.Config.Entrypoint ?? null, owner: i.Config.Labels?.[ownerLabel], state: i.State,
     memoryBytes: i.HostConfig.Memory, nanoCpus: i.HostConfig.NanoCpus, cpuPeriod: i.HostConfig.CpuPeriod, cpuQuota: i.HostConfig.CpuQuota,
     cpuset: i.HostConfig.CpusetCpus, network: i.HostConfig.NetworkMode, ulimits: i.HostConfig.Ulimits,
@@ -166,15 +170,19 @@ export function producerEvidence(tree, { browserRows = false } = {}) {
   assert.ok(marker.length === 1 || (marker.length === 2 && /^\s*=\s*true\s*;/.test(marker[1])),
     "unrecognized or ambiguous measured runtime observation requirement");
   const runtimeObservations = marker.length === 2;
+  const socketMarker = source.split(/^[ \t]*export\s+const\s+recordAppUpstreamSysctls\b/m);
+  assert.ok(socketMarker.length === 1 || (socketMarker.length === 2 && /^\s*=\s*true\s*;/.test(socketMarker[1])),
+    "unrecognized or ambiguous measured app upstream socket requirement");
+  const upstreamSysctls = socketMarker.length === 2;
   if (browserRows) {
     const browserDeclarations = source.split(/^[ \t]*export\s+const\s+browserRowsSchema\b/m);
     assert.ok(literal[2] === "marketplace-results/v6" && browserDeclarations.length === 2 &&
       /^\s*=\s*(["'])marketplace-results\/v7\1\s*;/.test(browserDeclarations[1]), "measured producer does not declare v7");
     assert.match(gitObject(["ls-tree", "-lz", tree, "--", "bench/marketplace/load-browser.js"], 1024),
       /^100(?:644|755) blob [a-f0-9]{40} +[1-9][0-9]*\tbench\/marketplace\/load-browser\.js\0$/, "measured browser load script absent or nonregular");
-    return { schema: "marketplace-results/v7", runtimeObservations };
+    return { schema: "marketplace-results/v7", runtimeObservations, upstreamSysctls };
   }
-  return { schema: literal[2], runtimeObservations };
+  return { schema: literal[2], runtimeObservations, upstreamSysctls };
 }
 export function loadCommand(profile) {
   return ["run", "--quiet", "--summary-export", "/tmp/marketplace-summary.json",
