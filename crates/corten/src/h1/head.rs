@@ -645,13 +645,19 @@ impl Output<'_> {
         let headers = &mut self.parts.headers;
         let head_length = if self.asked.head {
             match headers.get(header::CONTENT_LENGTH) {
-                Some(value) if headers.len() == 1 && digits(value.as_bytes()).is_some() => Some(value),
+                Some(value) if digits(value.as_bytes()).is_some() => Some(value),
                 _ => return self.ordinary(fields, length),
             }
-        } else if headers.is_empty() {
-            None
         } else {
-            return self.ordinary(fields, length);
+            None
+        };
+        let coding = match headers.len().checked_sub(usize::from(head_length.is_some())) {
+            Some(0) => None,
+            Some(1) if cfg!(feature = "compress") => match headers.get(header::CONTENT_ENCODING) {
+                Some(value) => Some(value),
+                None => return self.ordinary(fields, length),
+            },
+            _ => return self.ordinary(fields, length),
         };
         let out = self.out;
         #[cfg(all(test, feature = "json"))]
@@ -659,10 +665,9 @@ impl Output<'_> {
         out.reserve(fields.bytes().len() + 100);
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
         out.extend_from_slice(fields.bytes());
-        #[cfg(feature = "compress")]
-        if let Some(coding) = fields.coding() {
+        if let Some(coding) = coding {
             out.extend_from_slice(b"content-encoding: ");
-            out.extend_from_slice(coding.name().as_bytes());
+            out.extend_from_slice(coding.as_bytes());
             out.extend_from_slice(b"\r\n");
         }
         if let Some(value) = head_length {

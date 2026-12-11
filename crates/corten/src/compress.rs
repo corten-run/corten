@@ -90,16 +90,12 @@ impl Coding {
         }
     }
 
-    pub(crate) fn name(self) -> &'static str {
-        match self {
+    pub(crate) fn header(self) -> HeaderValue {
+        HeaderValue::from_static(match self {
             Coding::Zstd => "zstd",
             Coding::Brotli => "br",
             Coding::Gzip => "gzip",
-        }
-    }
-
-    fn header(self) -> HeaderValue {
-        HeaderValue::from_static(self.name())
+        })
     }
 }
 

@@ -3185,17 +3185,11 @@ struct At<S> {
 /// selects this plan. The public router (including any outer service) takes the ordinary path.
 #[derive(Clone)]
 #[doc(hidden)]
-pub(crate) struct JsonFields {
-    compiled: Arc<CompiledJson>,
-    #[cfg(feature = "compress")]
-    coding: Option<crate::compress::Coding>,
-}
+pub(crate) struct JsonFields(Arc<CompiledJson>);
 
 struct CompiledJson {
     encoded: Box<[u8]>,
     headers: http::HeaderMap,
-    #[cfg(feature = "compress")]
-    varies: bool,
 }
 
 /// Private output of a matched read. The parsed map stays in an HTTP message throughout.
@@ -3218,26 +3212,14 @@ impl JsonOutput {
 }
 
 impl JsonFields {
-    fn new(lines: &crate::security::Lines) -> Option<Self> {
+    fn new(content_type: &'static str, lines: &crate::security::Lines) -> Option<(Self, bool)> {
         let mut fields = http::HeaderMap::new();
-        fields.insert(header::CONTENT_TYPE, http::HeaderValue::from_static(crate::api::JSON));
+        fields.insert(header::CONTENT_TYPE, http::HeaderValue::from_static(content_type));
         for (name, value) in lines.iter() {
-            fields.append(name.clone(), value.clone());
-        }
-        // The allowed lines below exclude Content-Encoding and Content-Range, and only
-        // allow the default Cache-Control. An eligible body varies even when sent as identity.
-        #[cfg(feature = "compress")]
-        let varies = crate::compress::varies(crate::api::JSON, &fields);
-        #[cfg(feature = "compress")]
-        if varies {
-            crate::compress::vary(&mut fields);
-        }
-        let mut bytes = Vec::new();
-        for (name, value) in &fields {
-            // Never bypass the writer for a framing field, even if scope defaults change.
+            // No framing, preexisting coding, ranges, tags, or non-default cache policy.
+            // That also rules out `no-transform` and a transfer coding.
             match name.as_str() {
-                "content-type"
-                | "vary"
+                "vary"
                 | "content-security-policy"
                 | "content-security-policy-report-only"
                 | "x-content-type-options"
@@ -3248,50 +3230,36 @@ impl JsonFields {
                 "cache-control" if value == cache::PRIVATE => (),
                 _ => return None,
             }
+            fields.append(name.clone(), value.clone());
+        }
+        // The plan derives this from its media type and allowed scope fields once. An
+        // eligible answer varies even if its particular offer or size leaves it as identity.
+        #[cfg(feature = "compress")]
+        let varies = crate::compress::varies(content_type, &fields);
+        #[cfg(not(feature = "compress"))]
+        let varies = false;
+        #[cfg(feature = "compress")]
+        if varies {
+            crate::compress::vary(&mut fields);
+        }
+        let mut bytes = Vec::new();
+        for (name, value) in &fields {
             bytes.extend_from_slice(name.as_str().as_bytes());
             bytes.extend_from_slice(b": ");
             bytes.extend_from_slice(value.as_bytes());
             bytes.extend_from_slice(b"\r\n");
         }
-        Some(Self {
-            compiled: Arc::new(CompiledJson {
-                encoded: bytes.into(),
-                headers: fields,
-                #[cfg(feature = "compress")]
-                varies,
-            }),
-            #[cfg(feature = "compress")]
-            coding: None,
-        })
+        Some((Self(Arc::new(CompiledJson { encoded: bytes.into(), headers: fields })), varies))
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
-        &self.compiled.encoded
+        &self.0.encoded
     }
 
-    #[cfg(feature = "compress")]
-    pub(crate) fn encode(&mut self, bytes: &mut bytes::Bytes, accepts: crate::compress::Accepts) {
-        if self.compiled.varies && crate::compress::buffered_size(bytes.len() as u64) {
-            if let Some(coding) = accepts.now() {
-                *bytes = crate::compress::encode_now(coding, bytes);
-                self.coding = Some(coding);
-            }
-        }
-    }
-
-    #[cfg(feature = "compress")]
-    pub(crate) fn coding(&self) -> Option<crate::compress::Coding> {
-        self.coding
-    }
-
-    /// Restore the fields before the ordinary writer handles a changed response.
+    /// Restore the same fields before the ordinary writer handles a changed response.
     #[cold]
     pub(crate) fn materialize(&self, headers: &mut http::HeaderMap) {
-        let overrides = std::mem::replace(headers, self.compiled.headers.clone());
-        #[cfg(feature = "compress")]
-        if let Some(coding) = self.coding {
-            headers.insert(header::CONTENT_ENCODING, http::HeaderValue::from_static(coding.name()));
-        }
+        let overrides = std::mem::replace(headers, self.0.headers.clone());
         headers.extend(overrides);
     }
 }
@@ -3304,6 +3272,9 @@ type JsonOffer = ();
 pub(crate) struct JsonRead {
     fields: JsonFields,
     host: crate::security::HostCheck,
+    // Stored next to `bounds`, in the existing padding of the plan, not in each reply.
+    #[cfg(feature = "compress")]
+    varies: bool,
     bounds: bool,
     scope: Arc<Scope>,
     failure: Box<dyn Fn(Response, JsonOffer) -> crate::router::Answering + Send + Sync>,
@@ -3315,7 +3286,7 @@ impl JsonRead {
         if layer.shared.dev || !mount.origins().is_empty() || S::has_middleware(&layer.steps.scope(scope)) {
             return None;
         }
-        let fields = JsonFields::new(&scope.lines)?;
+        let (fields, _varies) = JsonFields::new(crate::api::JSON, &scope.lines)?;
         let failure = {
             let (layer, scope) = (layer.clone(), scope.clone());
             Box::new(move |res, _offer| {
@@ -3331,7 +3302,15 @@ impl JsonRead {
                 }) as crate::router::Answering
             })
         };
-        Some(Arc::new(Self { fields, host: layer.policy.host_check(), bounds: layer.bounds, scope: scope.clone(), failure }))
+        Some(Arc::new(Self {
+            fields,
+            #[cfg(feature = "compress")]
+            varies: _varies,
+            host: layer.policy.host_check(),
+            bounds: layer.bounds,
+            scope: scope.clone(),
+            failure,
+        }))
     }
 
     pub(crate) fn accepts(&self, req: &Request) -> bool {
@@ -3372,17 +3351,22 @@ impl JsonRead {
             return (self.failure)(res, offer).await;
         }
         #[cfg(feature = "compress")]
-        let res = if offer.any() {
-            // Like the ordinary compression stage, encode after the handler's deadline and
-            // panic catch, but before the router removes the body of a HEAD response.
-            let mut res = res;
-            res.body_mut().encode_planned_json(offer);
-            res
-        } else {
-            res
-        };
+        let res = if offer.any() && self.varies { encode_planned_json(res, offer) } else { res };
         res
     }
+}
+
+// After the deadline and panic catch, but before HEAD drops the body. The recycled
+// request map already has room for its two fields: keep the coding there, not in the body box.
+#[cfg(feature = "compress")]
+fn encode_planned_json(mut res: Response, offer: JsonOffer) -> Response {
+    if let Some(bytes) = res.body_mut().held_mut().filter(|bytes| crate::compress::buffered_size(bytes.len() as u64)) {
+        if let Some(coding) = offer.now() {
+            *bytes = crate::compress::encode_now(coding, bytes);
+            res.headers_mut().insert(header::CONTENT_ENCODING, coding.header());
+        }
+    }
+    res
 }
 
 /// A handle to the request held once in the stage future. Each stage moves it to the next,
@@ -3946,6 +3930,49 @@ struct StaticFiles {
 mod tests {
     use super::{load_assets, Bound, Drain, StaticFiles};
     use std::time::Duration;
+
+    #[cfg(all(feature = "json", target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn planned_json_future_sizes() {
+        use super::{CompiledJson, JsonFields, JsonOutput, JsonRead, Own, Scopes};
+        use crate::handler::Handler;
+        use std::mem::{size_of, size_of_val};
+
+        let policy = crate::security::Applied::new(crate::security::Policy::new(), "", &[]);
+        let own = Own { exact: Vec::new(), prefixes: Vec::new(), companions: Vec::new() };
+        let scopes = Scopes::new((Some(Duration::from_secs(5)), 1 << 10), own, &[], Vec::new(), &policy);
+        let (fields, _varies) = JsonFields::new(crate::api::JSON, &scopes.app.lines).unwrap();
+        let plan = JsonRead {
+            fields,
+            host: policy.host_check(),
+            bounds: false,
+            scope: scopes.app,
+            failure: Box::new(|res, _| Box::pin(std::future::ready(res))),
+            #[cfg(feature = "compress")]
+            varies: _varies,
+        };
+        let request = || {
+            crate::http::Request::builder()
+                .uri("/api/item")
+                .header("host", "localhost")
+                .header("accept-encoding", "gzip, br")
+                .body(crate::http::Body::empty())
+                .unwrap()
+        };
+        let handler = || async { crate::Json(7_i64) };
+        let read = |req, fields| handler.read(req, (), fields);
+        let mut req = request();
+        let output = JsonOutput::prepare(&mut req, plan.fields.clone());
+        let handler_size = size_of_val(&read(req, output));
+        let stage_size = size_of_val(&plan.run(request(), read));
+        let plan_size = size_of::<JsonRead>();
+        let compiled_size = size_of::<CompiledJson>();
+        let fields_size = size_of::<JsonFields>();
+        let body_size = size_of::<crate::body::Whole<false, JsonFields>>();
+        eprintln!("planned JSON: stage {stage_size}, handler {handler_size}, plan {plan_size}, compiled {compiled_size}, fields {fields_size}, body {body_size} bytes");
+        assert_eq!(fields_size, 8);
+        assert_eq!(body_size, 40);
+    }
 
     /// A connection's bound at shutdown: the longer of the grace and its request's deadline; the
     /// longest for a request whose deadline was removed; the grace before a first request; and for
