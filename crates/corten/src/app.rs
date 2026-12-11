@@ -3594,6 +3594,8 @@ impl Secured {
 impl<S: Steps> Layer<S> {
     /// The security policy around the request: the host and same-origin checks first, the
     /// headers last.
+    // Both stage dispatchers use this future. Keep it inlined into their ordinary pass.
+    #[inline(always)]
     async fn secure(&self, mut pending: Inbound<'_>, route: Route, accepts_coding: bool, scope: Option<&Scope>) -> Secured {
         let req = pending.get();
         let headers = req.headers();
