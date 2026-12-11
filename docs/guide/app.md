@@ -383,7 +383,7 @@ limits and [host checks](#host-names) apply. The details are:
    fails when its next transport read notices expiry. The connection closes as after a clean
    FIN, waiting for the transport's shutdown under `send_timeout`. With `send_timeout(None)`
    that wait has no timeout: plain TCP shuts down without waiting, but TLS can wait to send
-   `close_notify` and still holds its place under `max_connections`. A clean FIN does not cancel
+   `close_notify` and still holds its place under `max_connections`. For an ordinary response, a clean FIN does not cancel
    waiting work. Once the server has read it and flushed its output, `send_timeout` (60 s by
    default) bounds a wait in which nothing is written, even with `deadline(None)`. With
    `send_timeout(None)`, the 60 s bound is only for this quiet wait. On a runtime with no clock (built
@@ -397,11 +397,15 @@ limits and [host checks](#host-names) apply. The details are:
    HTTP/1.1 (an HTTP/1.0 request, whose connection closes by default, gets `HTTP/1.0 503` with
    no connection field); an answer already started is cut. The client may still be reading,
    and to it a cut answer that its close ends (HTTP/1.0 without a length, or a stream with
-   neither a length nor chunks) looks complete. A proxy tells the app
-   its client left by closing its upstream connection cleanly, which looks the same
-   ([Deploying](deploy.md#cortens-own-connection)): keep a handler deadline, and bound any
-   stream that must end. Corten's own live streams and feeds write a keep-alive every
-   15 seconds, so they find a departed viewer by those writes 15 to 30 seconds later.
+   neither a length nor chunks) looks complete. A proxy may tell the app its client left by
+   closing its upstream connection cleanly, which looks the same
+   ([Deploying](deploy.md#cortens-own-connection)). A started [live feed subscription](live-data.md#rows-feeds)
+   returned as a `FeedResponse` is cut once EOF is known, its producer is waiting, and the
+   server has flushed its output.
+   It need not wait for the next event or keep-alive. A client that still wants events must
+   leave its sending side open. Other responses, including live fragments, ordinary relayed
+   event streams and a feed's finite resync reply, keep the ordinary half-close rule.
+   Keep a handler deadline and bound any stream that must end when EOF is not visible.
 
    If an upload its handler gave up on does not end in Corten's reuse check (item 5), no
    more of it is parsed. While the answer waits, Corten can read and discard up to 24 KiB
@@ -1326,6 +1330,17 @@ CSP allows it by its SHA-256 hash, computed once at startup. A nonce is made onl
 handler that takes a `Caller`, so static files, the runtime, the health checks and public pages
 never touch the session store.
 
+A JSON API handler returning `Json<T>` and taking only `Params` or no arguments needs no
+extra configuration. For an HTTP/1.1 `GET` or `HEAD` with exactly one field, `Host`, Corten's own server can run
+that handler and its stages in one future and write the scope's fixed response fields together.
+The host check, the scope's deadline, and the private JSON failure responses still apply.
+Dev mode, stored `Json<Raw>` responses, a route that can match more than one API scope, and
+requests offering compression use the ordinary stages. So do apps with outer layers or an
+access log and scopes with middleware or CORS (allowed origins): those readers must see real
+headers. `App::router()` always exposes the ordinary service. Tests through `App::test()`
+exercise those same ordinary stages, not the native plan; use a running server to test the
+planned wire response.
+
 Measured with callgrind (instructions per request, release build, in-process `oneshot`; `bare
 axum` is the same handler with no layers). "Three layers" and "one middleware" are one run each;
 the last two columns are the median of 5 runs before and 4 after (range in parentheses), since
@@ -1997,8 +2012,12 @@ is a tool's answer from an MCP endpoint whose `Tools::auth` found its caller (wi
 answer carries that with it: another app
 of Corten's whose staged middleware asks it for an answer inline and relays it (as it is, or
 changed in place, its cookie taken off included) sends it the same way, though that app's own
-request read no caller, while an answer that middleware makes in its place, or a relayed answer
-nothing made personal, keeps what it writes. An answer relayed over HTTP carries only its
+request read no caller. For consistency, Corten also keeps the in-process mark on an already
+unshareable failure when its request was marked personal, and on an early HTML refusal when
+rendering the error page marked it personal (for example, by reading a `Caller`, the visitor's
+date zone, or `ConnectionInfo`). This changes neither HTTP cache headers nor sharing. An
+answer that middleware makes in place of a relayed answer, or one that nothing
+made personal, keeps what it writes. An answer relayed over HTTP carries only its
 headers. A `no-store` on it goes out
 `private, no-store`: some CDNs ignore a bare `no-store`, and none keeps a `private` answer. A
 `NoStore` answer, a `Public` one the third row sends as the browser's alone, a refused write's
@@ -3567,8 +3586,18 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    `HttpOnly; Secure; SameSite=Lax; Path=/` the default, and an answer that sets a cookie is never
    stored by a shared cache. A JSON sign-in sets it the same way, `Json(session).with_cookie(..)`.
    Never append a `Set-Cookie` header by hand.
-   `SetCookie::path` requires a leading `/` and rejects semicolons and ASCII control bytes where
-   you set it. Non-ASCII paths are sent as UTF-8 bytes.
+   `SetCookie::path` takes the path as your links write it, such as a typed route's `href()`: a
+   browser matches the cookie's path against the request path byte for byte, and asks for the
+   path its link wrote. Bytes a browser encodes in a path (non-ASCII, a space and a few
+   punctuation marks) are encoded the same way, so `path("/café")` is `Path=/caf%C3%A9`; the
+   rest, `%` included, are sent as given. A route's `href()` escapes more than a browser does
+   (`'`, `@` in a parameter), so pass the href, not the text it was made from, and leave off any
+   query or fragment. A path no request can match is refused: no leading `/`, a semicolon, a `?`
+   or `#`, a `|` (browsers disagree on it), an ASCII control byte, a backslash, a `.` or `..`
+   segment, an escaped letter, digit or `-._~`, or more than 1,024 bytes once encoded. Like
+   `new`, `path` panics on one, which suits a literal; for a path that holds text a request sent
+   (a route whose parameter came from the URL), `SetCookie::try_path` returns an
+   `InvalidCookiePath` the handler answers instead.
    A return address the sign-in page was given (`?next=/account/cart`) is text from outside:
    `corten::Local::parse(&next)` keeps it only when it is a path on this site (not `//host`,
    `/\host`, a `..` segment or a full URL, so the redirect cannot lead elsewhere; nor a

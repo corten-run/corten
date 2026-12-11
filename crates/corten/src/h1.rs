@@ -102,15 +102,17 @@
 //! remembered, complete requests are answered in order under the usual connection-ending
 //! rules, and a quiet wait after EOF or the abandoned-upload discard limit is bounded by the
 //! send timeout, or by [`QUIET`] where it is `None`. A handler the bound ends is answered 503;
-//! an answer already begun is cut. A read error ends the connection: any active body read is
-//! failed first, and the app's reader polled once to see it, and nothing it answers then is
-//! written; the answers already made go out where the transport takes them without waiting.
+//! an answer already begun is cut. A started live feed subscription is cut on EOF when its
+//! producer waits and its output has flushed. A read error ends the connection:
+//! any active body read is failed first, and the app's reader polled once to see it, and nothing
+//! it answers then is written; the answers already made go out where the transport takes them
+//! without waiting.
 //! The look for an error comes before the handler or a resumed body is polled, while app work
 //! waits, and while delivery is blocked, where unread input does not prevent it.
 //! On orderly close, shut the write side and drain briefly only with evidence of unread input.
 //!
 //! When a read or write fails, how much went out before the failure still depends on when the
-//! task yields or waits, which differs from hyper. Clean EOF alone does not cut the answer.
+//! task yields or waits, which differs from hyper. Otherwise clean EOF alone does not cut the answer.
 //!
 //! **What a connection that waits for a request holds.** Its two buffers, each as large as its
 //! client made it and no larger than a bound: the read buffer begins at [`FIRST`] bytes and
@@ -142,7 +144,7 @@ use http::{header, HeaderMap, Method, StatusCode, Version};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use body::{Asks, Broken, Feed, Step};
-use head::{Asked, Coding, Head, Known, Refusal};
+use head::{Asked, Coding, Head, Refusal};
 
 use crate::{body::Body, upgrade::Offered, watch::Answered};
 
@@ -1435,24 +1437,37 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// While an answer's body waits, check for a read error before writing more, as hyper
     /// reads before it writes. If [`Conn::poll_body`] already looked on this poll (`waited`),
     /// do not look twice. Flush the answer so far and bound any quiet wait.
-    fn poll_meanwhile(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+    fn poll_meanwhile(&mut self, cx: &mut Context<'_>, body: &Body, coding: &Coding) -> io::Result<bool> {
         if !self.waited {
             self.poll_left(cx)?;
         }
         // Everything written so far goes out: the answers before this one, the pieces of a
         // stream.
-        self.send_while_waiting(cx)
+        let flushed = self.flush_while_waiting(cx)?;
+        self.bound_body_wait(cx, flushed, body, coding)?;
+        Ok(flushed)
+    }
+
+    fn bound_body_wait(&mut self, cx: &mut Context<'_>, flushed: bool, _body: &Body, _coding: &Coding) -> io::Result<()> {
+        // A feed's producer is pending here, not just its writer. Keep it alive until all
+        // produced bytes have flushed, and do not arm a quiet timer just to cut it now.
+        #[cfg(feature = "feed")]
+        if flushed && self.eof && self.gone > self.begun && !matches!(_coding, Coding::Length(_)) && _body.is_live_feed() {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        self.bound_wait(cx, flushed)
     }
 
     fn send_while_waiting(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
-        let flushed = match self.poll_send(cx) {
-            Poll::Ready(result) => {
-                result?;
-                true
-            }
-            Poll::Pending => false,
-        };
+        let flushed = self.flush_while_waiting(cx)?;
         self.bound_wait(cx, flushed)
+    }
+
+    fn flush_while_waiting(&mut self, cx: &mut Context<'_>) -> io::Result<bool> {
+        match self.poll_send(cx) {
+            Poll::Ready(result) => result.map(|()| true),
+            Poll::Pending => Ok(false),
+        }
     }
 
     fn bound_wait(&mut self, cx: &mut Context<'_>, flushed: bool) -> io::Result<()> {
@@ -1629,14 +1644,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         closing: &AtomicBool,
         turn: &mut u32,
     ) -> Written {
-        use http_body::Body;
         // A latched EOF ends HTTP/1.0 persistence only after the last buffered request.
         if (closing.load(Relaxed) || self.unkept || !asked.http11 && self.eof && self.nothing_unread()) && self.switch.is_none() {
             asked.keep_alive = false;
         }
         let (mut parts, body) = answer.into_parts();
-        let known =
-            if body.is_end_stream() { Known::Nothing } else { body.size_hint().exact().map_or(Known::Unknown, Known::Exactly) };
+        let shape = body.body.framing();
         if self.waited {
             head::tick();
             self.waited = false;
@@ -1648,8 +1661,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // encoding as HEAD so the encoder does not synthesize Content-Length: 0; unlike
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
-        let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
-            .map(|(coding, last)| (coding, TUNNEL || last));
+        let written = match shape {
+            crate::body::Framing::Ordinary(known) => {
+                head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
+            }
+            crate::body::Framing::Json(read) => {
+                read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
+            }
+        }
+        .map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {
             // The next request's headers are built in this map: none of this answer's may remain.
             debug_assert!(parts.headers.is_empty());
@@ -1806,7 +1826,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     ///
     /// Apart from [`Conn::poll_body`], which a body that does not wait never leaves.
     #[inline(never)]
-    fn poll_waiting(&mut self, cx: &mut Context<'_>, body: &mut Answered, late: bool) -> Poll<io::Result<Option<Bytes>>> {
+    fn poll_waiting(
+        &mut self,
+        cx: &mut Context<'_>,
+        body: &mut Answered,
+        late: bool,
+        coding: &Coding,
+    ) -> Poll<io::Result<Option<Bytes>>> {
         if late {
             if let Poll::Ready(Err(error)) = self.poll_send(cx) {
                 return Poll::Ready(Err(error));
@@ -1814,7 +1840,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         let mut turns = 0;
         loop {
-            self.poll_meanwhile(cx)?;
+            let flushed = self.poll_meanwhile(cx, &body.body, coding)?;
             if self.feed.is_none() {
                 return Poll::Pending;
             }
@@ -1828,7 +1854,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             if self.feed.is_none() {
                 self.poll_left(cx)?;
                 if fed != Fed::Again {
-                    self.bound_wait(cx, !self.stalled)?;
+                    self.bound_body_wait(cx, flushed, &body.body, coding)?;
                 }
             }
             if fed != Fed::Again {
@@ -1899,7 +1925,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 if ahead.is_none() {
                     match Self::poll_piece(cx, body)? {
                         Poll::Ready(next) => *ahead = Some(next),
-                        Poll::Pending => match self.poll_waiting(cx, body, late)? {
+                        Poll::Pending => match self.poll_waiting(cx, body, late, coding)? {
                             Poll::Ready(next) => *ahead = Some(next),
                             Poll::Pending => return Poll::Pending,
                         },
@@ -1911,7 +1937,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 Some(next) => next,
                 None => match Self::poll_piece(cx, body)? {
                     Poll::Ready(next) => next,
-                    Poll::Pending => match self.poll_waiting(cx, body, late)? {
+                    Poll::Pending => match self.poll_waiting(cx, body, late, coding)? {
                         Poll::Ready(next) => next,
                         Poll::Pending => return Poll::Pending,
                     },
@@ -1934,6 +1960,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// Writes a piece of an answer's body, which is not empty, as the answer's coding frames it;
     /// `ends`: it is the body's last. `Some` when the body is written to its end: whether the
     /// connection can go on to another request.
+    #[inline(always)]
     fn piece(&mut self, mut piece: Bytes, ends: bool, coding: &mut Coding) -> Option<bool> {
         match coding {
             Coding::Length(left) => {
