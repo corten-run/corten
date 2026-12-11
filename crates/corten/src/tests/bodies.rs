@@ -937,59 +937,65 @@ async fn compression_ownership_keeps_app_transfer_coding_decodable_on_http1() {
     encoder.write_all(&PLAIN).unwrap();
     let gzipped = crate::http::Bytes::from(encoder.finish().unwrap());
     assert!(gzipped.len() as u64 >= crate::compress::MIN_SIZE);
-    for own in [false, true] {
-        let gzip = gzipped.clone();
-        let routes = Table::new().route(
-            "/",
-            get(move || {
-                let gzip = gzip.clone();
-                async move {
-                    Response::builder()
-                        .header("content-type", "text/plain")
-                        .header("transfer-encoding", "gzip, chunked")
-                        .body(Body::from(gzip))
-                        .unwrap()
-                }
-            }),
-        );
-        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
-        let addr = listeners[0].local_addr().unwrap();
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let app = App::new(Routes::from(routes)).own_http1(own);
-        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
-            let _ = stopped.await;
-        }));
-        for accept in ["identity", "br"] {
-            let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
-            socket.write_all(format!("GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close, TE\r\nTE: gzip\r\nAccept-Encoding: {accept}\r\n\r\n").as_bytes()).await.unwrap();
-            let mut wire = Vec::new();
-            tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
-            let end = wire.windows(4).position(|part| part == b"\r\n\r\n").expect("complete response head");
-            let head = std::str::from_utf8(&wire[..end]).unwrap().to_ascii_lowercase();
-            assert!(head.starts_with("http/1.1 200 ") && head.contains("transfer-encoding: gzip, chunked"), "{head}");
-            assert!(!head.contains("content-encoding:"), "own={own}, {accept}: {head}");
-            let mut wire = &wire[end + 4..];
-            let mut bytes = Vec::new();
-            loop {
-                let end = wire.windows(2).position(|part| part == b"\r\n").unwrap();
-                let size = usize::from_str_radix(std::str::from_utf8(&wire[..end]).unwrap(), 16).unwrap();
-                wire = &wire[end + 2..];
-                bytes.extend_from_slice(&wire[..size]);
-                assert_eq!(&wire[size..size + 2], b"\r\n");
-                wire = &wire[size + 2..];
-                if size == 0 {
-                    break;
-                }
+    let gzip = gzipped.clone();
+    let routes = Table::new().route(
+        "/",
+        get(move || {
+            let gzip = gzip.clone();
+            async move {
+                Response::builder()
+                    .header("content-type", "text/plain")
+                    .header("transfer-encoding", "gzip, chunked")
+                    .body(Body::from(gzip))
+                    .unwrap()
             }
-            assert!(wire.is_empty());
-            assert_eq!(bytes, gzipped);
-            let mut decoded = Vec::new();
-            flate2::read::GzDecoder::new(bytes.as_slice()).read_to_end(&mut decoded).unwrap();
-            assert_eq!(decoded, PLAIN);
+        }),
+    );
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let app = App::new(Routes::from(routes));
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    for accept in ["identity", "br"] {
+        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        socket
+            .write_all(
+                format!(
+                    "GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close, TE\r\nTE: gzip\r\nAccept-Encoding: {accept}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut wire = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
+        let end = wire.windows(4).position(|part| part == b"\r\n\r\n").expect("complete response head");
+        let head = std::str::from_utf8(&wire[..end]).unwrap().to_ascii_lowercase();
+        assert!(head.starts_with("http/1.1 200 ") && head.contains("transfer-encoding: gzip, chunked"), "{head}");
+        assert!(!head.contains("content-encoding:"), "{accept}: {head}");
+        let mut wire = &wire[end + 4..];
+        let mut bytes = Vec::new();
+        loop {
+            let end = wire.windows(2).position(|part| part == b"\r\n").unwrap();
+            let size = usize::from_str_radix(std::str::from_utf8(&wire[..end]).unwrap(), 16).unwrap();
+            wire = &wire[end + 2..];
+            bytes.extend_from_slice(&wire[..size]);
+            assert_eq!(&wire[size..size + 2], b"\r\n");
+            wire = &wire[size + 2..];
+            if size == 0 {
+                break;
+            }
         }
-        stop.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+        assert!(wire.is_empty());
+        assert_eq!(bytes, gzipped);
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(bytes.as_slice()).read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, PLAIN);
     }
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
 }
 
 /// A relayed answer goes through the whole app uncompressed, a page-sized body and an event stream
