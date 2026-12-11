@@ -2579,6 +2579,24 @@ fn refused_host_line(host: &[u8]) -> String {
     format!("corten: refused a request for host {host} (421): if the app is served under that name, list it with Policy::host")
 }
 
+/// Refusals of a standalone wire request, before the service is asked for readiness.
+pub(crate) fn transport_refusal(req: &Request) -> Option<StatusCode> {
+    let connect = req.method() == http::Method::CONNECT;
+    // Standalone never sets the App's wire switch marker. Still require authority form.
+    if (req.version() == http::Version::HTTP_11 && !req.headers().contains_key(header::HOST))
+        || (connect && (req.uri().authority().is_none() || req.uri().scheme().is_some()))
+        || asked(req, || host_lines(req.headers()), None) == Asked::Malformed
+    {
+        return Some(StatusCode::BAD_REQUEST);
+    }
+    if connect {
+        return Some(
+            crate::upgrade::tunnel_framing(req.headers()).map_or(StatusCode::NOT_IMPLEMENTED, |refused| refused.status()),
+        );
+    }
+    None
+}
+
 /// [`Policy::asked`], held apart from the policy: the names the app answers to, or `None` when
 /// it answers to any.
 #[derive(Clone)]

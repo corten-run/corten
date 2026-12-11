@@ -1128,7 +1128,7 @@ impl Router {
     }
 
     #[inline]
-    fn answer(&self, req: Request) -> RouterFuture {
+    pub(crate) fn answer(&self, req: Request) -> RouterFuture {
         match &self.inner {
             Inner::Routes(dispatch) => dispatch.answer(req, self.edge),
             Inner::Layered(outer) => {

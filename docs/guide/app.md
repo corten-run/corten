@@ -378,7 +378,9 @@ limits and [host checks](#host-names) apply. The details are:
    one with `Connection: close`. [RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6)
    allows this: a half-close neither delimits a request nor means an answer is unwanted. A
    merely incomplete request head gets no answer, and a malformed unfinished one gets a 400; a
-   body cut short fails the handler's read and can get a 400.
+   body cut short fails the handler's read and can get a 400. A standalone `Server` also
+   keeps a complete request waiting for readiness after a clean half-close, under its
+   [admission timeout](#serve-without-an-app).
 
    A read error (such as a reset) ends the connection. A handler reading its body
    is given the error first, but nothing it answers after that is written; answers already
@@ -566,6 +568,7 @@ included, since the browser treats the rebound page as same-origin. On loopback,
 machine can reach the app, that is the access model it would break, so the check is the default
 rather than a setting to remember.
 
+<a id="host-compatibility"></a>
 The same check answers `400 Bad Request` to a request HTTP does not allow, whatever names the
 app has and with `Policy::any_host()` too, and nothing of the app runs for it either. The
 first two are what HTTP requires, and the last two are Corten's choice where HTTP leaves one:
@@ -1267,6 +1270,64 @@ untried. There is no supported `http2` feature yet.
 An app whose own default port is not 3000 (another service has it on that machine) passes its
 port, and `PORT` still overrides it: `corten::serve_on(corten::listeners(8320).await?, app)`,
 rather than setting `PORT` from the program, which is `unsafe` once threads may be running.
+
+### Serve without an app
+
+Use `Server::default().serve_on(listeners, service, stop)` to serve an infallible tower
+`Service<Request, Response = Response>` on Corten's HTTP/1 connection without an `App`.
+Pass `corten::shutdown_signal()` for Ctrl-C or `SIGTERM`, or give it a supervisor's stop future.
+The server checks HTTP framing, request-target and authority syntax, including the
+[Host compatibility exceptions](#host-compatibility). For an absolute-form target its URI
+authority wins; the original `Host` value still reaches the service unchanged. An authority-form
+`GET host:80` reaches it with an empty path. The transport bounds neither request-body size nor
+read time: apply those bounds in the service or a proxy.
+
+Only a complete, valid request head waits for service readiness. An idle socket holds no
+service permit, and bad heads are refused without waiting. Earlier replies can flush while
+admission waits. A clean half-close still lets a complete request wait for readiness. With an
+empty read buffer and no FIN seen, the server can observe a failed read and end the connection;
+that read can also buffer one piece of an unfinished upload. As with `App` when it stops reading,
+a reset behind buffered input or after a known FIN can go unseen. Unless a write reports failure,
+that wait ends only on readiness, idle expiry or shutdown. With `header_timeout(None)`, the socket
+can keep its connection slot until readiness or shutdown.
+
+Readiness uses the same idle clock as keep-alive: `header_timeout` runs from acceptance or the
+previous reply's flush, not from when the new head arrives. A request on a long-idle connection
+gets only the remaining time to wait for readiness, not a new timeout. With no complete head
+when that clock expires, the connection closes without a reply.
+
+Like `App`, `Server` polls the connection before observing shutdown, so it may read and answer a
+head that arrives on the same wake. A complete head dispatches if its service is ready on that poll,
+even after shutdown is observed or the idle clock has just expired. If the service is still pending
+when either limit is reached, `Server` sends an empty `503` with `Cache-Control: private, no-store`
+and closes without dispatching. Shutdown grace covers calls and writes already in progress, not a
+further wait for service capacity. A saturated concurrency or rate limit can therefore turn queued
+admission into `503`s at idle expiry or shutdown.
+
+A transport refusal after parsing a complete head, or an admission `503`, stops the idle clock.
+On an admission `503`, the server also drops the service clone before flushing or draining.
+Blocked writes remain subject to `send_timeout`; the usual closing drain still applies to
+unread input.
+
+The server does not supply a host allowlist, origin policy, security headers, cache rules,
+error pages or request deadlines. A slow upload can keep a service permit. Set `max_connections`
+to bound open connections, and limit body reads and request time in the service or a proxy.
+The service owns those decisions. Keep
+`corten::serve(App::new(routes))` for the app defaults, including state-changing routes that
+rely on the same-origin check.
+
+`Server::serve_tcp` takes exclusive ownership of TCP sockets and stops them on shutdown even if
+an opted-in Linux worker is blocked. `serve_on`, `serve_wrapped` and `serve_wrapped_with` only
+close their copies of supplied listeners. The wrapped variants run a handshake under the same
+head timeout and cap; `serve_wrapped_with` gives each request its typed `ConnectionInfo<T>`.
+On Linux `Server::per_core()` uses the same workers as `App::per_core()`. Calls and writes in
+progress get `shutdown_grace` to finish before the server drops their futures and sockets.
+Passing a custom `stop` future does not resolve `corten::draining()`; `corten::shutdown_signal()`
+sets that process-wide signal. Give separately spawned work its own cancellation: `Server`
+neither signals it nor waits for it. Passing `app.router()` uses the router but ignores the
+App's connection settings, tasks and drain. Standalone `Server` refuses CONNECT and ignores
+Upgrade offers, including HTTP/1.0 and `h2c` offers. If the service answers `101`, the server
+sends an empty `500` and closes instead. Protocol handoff is available only when serving an `App`.
 
 ## One event loop per core
 
