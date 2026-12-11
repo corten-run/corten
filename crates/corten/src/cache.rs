@@ -766,13 +766,12 @@ pub(crate) fn settle_refused(res: &mut Response) {
 /// handler's, and nothing it says is the answer's: marked [`Unshared`] and settled here, since no
 /// stage after this one settles it, `private, no-store` (an empty answer no cache may keep in place
 /// of the page), with none of the caching headers a CDN reads first, and without the answer's
-/// validators, length or transfer coding, which were about the body it does not have. Its status
-/// is the answer's.
+/// validators, length, transfer coding or `Trailer` header, which were about the body it does
+/// not have. Its status is the answer's.
 /// It is a [`crate::NoStore`] answer too ([`Marks`]), so an app that relays it inline and rewrites
 /// its `Cache-Control` still sends it `private, no-store`.
 #[cold]
 fn unread(mut parts: http::response::Parts) -> Response {
-    // Nor the answer's transfer coding: the empty body is not sent in it.
     for name in [
         header::ETAG,
         header::LAST_MODIFIED,
@@ -780,6 +779,7 @@ fn unread(mut parts: http::response::Parts) -> Response {
         header::CONTENT_ENCODING,
         header::CONTENT_RANGE,
         header::TRANSFER_ENCODING,
+        header::TRAILER,
     ] {
         parts.headers.remove(name);
     }
@@ -903,6 +903,7 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
         let Ok(bytes) = crate::body::to_bytes(body, usize::MAX).await else {
             return unread(parts);
         };
+        parts.headers.remove(header::TRAILER);
         (hash(&parts.extensions, &bytes), Body::empty(), Some(bytes))
     };
     let tag = tagged(hashed, &parts.headers, ready);
@@ -926,7 +927,6 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
     // Bytes read here were not the app's to hand over whole: they stay out of compression.
     let body = match collected {
         None => body,
-        Some(bytes) if bytes.is_empty() => Body::empty(),
         Some(bytes) => Body::received(bytes),
     };
     Response::from_parts(parts, body)

@@ -1188,6 +1188,7 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
             headers.remove(header::CONTENT_TYPE);
             headers.remove(header::CONTENT_LENGTH);
             headers.remove(header::ETAG);
+            headers.remove(header::TRANSFER_ENCODING);
             headers.insert(header::CONTENT_RANGE, unsatisfied_range(len));
             crate::cache::settle_refused(res);
             res.extensions_mut().insert(crate::page::AsIs);
