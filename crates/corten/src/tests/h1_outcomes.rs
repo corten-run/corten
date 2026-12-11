@@ -1164,14 +1164,24 @@ impl std::task::Wake for Woken {
 
 type Answering = Pin<Box<dyn std::future::Future<Output = Response> + Send>>;
 
-/// What [`poll_arrived`] saw: after the first poll of the connection's task, how many pieces
-/// of the body the app had taken and how often the task asked to be polled again; then how
-/// many polls the whole exchange took, and what was written.
+/// What [`poll_arrived`] saw: for each poll of the connection's task, to the one that finished
+/// the exchange, how many pieces of the body the app took and how often the task asked to be
+/// polled again; and what was written.
 struct Polled {
-    taken: usize,
-    woken: usize,
-    polls: usize,
+    taken: Vec<usize>,
+    woken: Vec<usize>,
     wire: Vec<u8>,
+}
+
+impl Polled {
+    /// Two pieces taken in every poll (in the first, the one handed over with the request and
+    /// one more), the body's end with the last two, and a wake for each poll but the last.
+    fn assert_two_a_poll(&self) {
+        assert_eq!(self.taken, vec![2; Arrived::CHUNKS / 2], "pieces taken in each poll");
+        let mut wakes = vec![1; Arrived::CHUNKS / 2];
+        wakes[Arrived::CHUNKS / 2 - 1] = 0;
+        assert_eq!(self.woken, wakes, "wakes in each poll");
+    }
 }
 
 /// Serves one [`Arrived`] request on Corten's connection with `answer`, which is given a
@@ -1196,21 +1206,25 @@ fn poll_arrived(answer: impl Fn(Request<Body>, Arc<AtomicUsize>) -> Answering + 
     let woken = Arc::new(Woken(AtomicUsize::new(0)));
     let waker = std::task::Waker::from(woken.clone());
     let mut cx = Context::from_waker(&waker);
-    assert!(std::future::Future::poll(serving.as_mut(), &mut cx).is_pending(), "the whole body went in one poll");
-    let (taken, woken) = (taken.load(Relaxed), woken.0.load(Relaxed));
-    for polls in 2..=2 * Arrived::CHUNKS {
-        if std::future::Future::poll(serving.as_mut(), &mut cx).is_ready() {
+    let (mut each, mut wakes) = (Vec::new(), Vec::new());
+    for _ in 0..2 * Arrived::CHUNKS {
+        let (before, woken_before) = (taken.load(Relaxed), woken.0.load(Relaxed));
+        let done = std::future::Future::poll(serving.as_mut(), &mut cx).is_ready();
+        each.push(taken.load(Relaxed) - before);
+        wakes.push(woken.0.load(Relaxed) - woken_before);
+        if done {
             let wire = reply.lock().unwrap().clone();
-            return Polled { taken, woken, polls, wire };
+            return Polled { taken: each, woken: wakes, wire };
         }
     }
     panic!("the request did not finish");
 }
 
-// A body of one-byte chunks that has all arrived is given to its handler at most two pieces
-// in one poll of the connection's task, which then lets other tasks run: under a flood of such
-// bodies a new client waits for each flooding connection's two, not sixteen (#2644; hyper
-// gives one a poll).
+// A body of one-byte chunks that has all arrived is given to its handler two pieces in each
+// poll of the connection's task, which then lets other tasks run: under a flood of such bodies
+// a new client waits for each flooding connection's two, not sixteen (#2644; hyper gives one a
+// poll). The piece handed over with the request is one of the first poll's two, and the body's
+// end costs no poll of its own.
 #[tokio::test]
 async fn a_handler_is_given_a_ready_body_of_one_byte_chunks_two_pieces_a_poll() {
     let polled = poll_arrived(|request, taken| {
@@ -1224,15 +1238,14 @@ async fn a_handler_is_given_a_ready_body_of_one_byte_chunks_two_pieces_a_poll() 
             reply("case", Body::from(body))
         })
     });
-    assert!((1..=2).contains(&polled.taken), "the handler took {} pieces in one poll", polled.taken);
-    assert_eq!(polled.woken, 1, "the task asks to run again");
-    assert!(polled.polls >= Arrived::CHUNKS / 2, "{} polls", polled.polls);
+    polled.assert_two_a_poll();
     let length = Arrived::CHUNKS.to_string();
     assert_eq!(framed(&polled.wire, "case", ("content-length", length.as_bytes())), b"a".repeat(Arrived::CHUNKS));
 }
 
 // The same for an answer that streams from that body (an echo): each piece it is given comes
-// straight back as one of its own, and the two count across those turns of one poll.
+// straight back as one of its own, and the two count across those turns of one poll, the one
+// the look before its first write gives among them.
 #[tokio::test]
 async fn an_echo_is_given_a_ready_body_of_one_byte_chunks_two_pieces_a_poll() {
     let polled = poll_arrived(|request, taken| {
@@ -1241,9 +1254,7 @@ async fn an_echo_is_given_a_ready_body_of_one_byte_chunks_two_pieces_a_poll() {
         });
         Box::pin(ready(reply("case", Body::from_stream(pieces))))
     });
-    assert!((1..=2).contains(&polled.taken), "the echo took {} pieces in one poll", polled.taken);
-    assert_eq!(polled.woken, 1, "the task asks to run again");
-    assert!(polled.polls >= Arrived::CHUNKS / 2, "{} polls", polled.polls);
+    polled.assert_two_a_poll();
     let chunks = [b"1\r\na\r\n".repeat(Arrived::CHUNKS), b"0\r\n\r\n".to_vec()].concat();
     assert_eq!(framed(&polled.wire, "case", ("transfer-encoding", b"chunked")), chunks);
 }
