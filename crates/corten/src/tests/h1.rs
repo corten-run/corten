@@ -118,7 +118,9 @@ async fn planned_text_matches_staged_wire_answers() {
         (policy().hsts().report_only().allow_popups(), true),
     ] {
         let app = || {
-            let routes = Table::new().route("/outside", crate::route::get(|| async { "outside" }).0);
+            // POST is known to the app, but not to the planned GET route.
+            let outside = crate::route::get(|| async { "outside" }).__merge(crate::route::post(|| async { "outside" }));
+            let routes = Table::new().route("/outside", outside.0);
             let app = App::new(Routes::from(routes)).dev(false).policy(policy.clone());
             let app = if inherit {
                 app.area::<PlannedArea>(|area| {
