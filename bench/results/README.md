@@ -48,8 +48,8 @@ raw archives, credentials, host identifiers, or captured pages.
 | json-api | JSON API throughput, request latency, and server cost | Pending | — | [Pending](json-api/report.md) |
 | mixed-production | Mixed production journeys and steady operation rates | `bff389aac85b` | 2026-12-11 | [Report](mixed-production/report.md) |
 | fullstack-browser | Native Marketplace journeys across browser profiles | `8c28806a331a` | 2026-12-11 | [Report](fullstack-browser/report.md) |
-| client-heavy | Mounting and updating interactive browser screens | `628589f58692` | 2026-12-11 | [Report](client-heavy/report.md) |
-| live-delivery | Delivery and slow-reader behavior with bounded browser fan-out | `7a048b8688db` | 2026-12-11 | [Report](live-delivery/report.md) |
-| recoverable-live | Reconnect, replay, and snapshot recovery plus bounded fan-out | `7a048b8688db` | 2026-12-11 | [Report](recoverable-live/report.md) |
+| client-heavy | Mounting and updating interactive browser screens | `ac299f4fc886` | 2026-12-11 | [Report](client-heavy/report.md) |
+| live-delivery | Delivery and slow-reader behavior with bounded browser fan-out | `ac299f4fc886` | 2026-12-11 | [Report](live-delivery/report.md) |
+| recoverable-live | Reconnect, replay, and snapshot recovery plus bounded fan-out | `ac299f4fc886` | 2026-12-11 | [Report](recoverable-live/report.md) |
 
 <!-- End group index -->
