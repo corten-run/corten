@@ -2892,7 +2892,9 @@ the pinned launch key, a closed terminal monitor and acknowledged bootstrap,
 no pending control request, no previous collection transfer, and no local
 archive, extraction, unexplained transfer artifact or retirement intent.
 The successor must match the measured generator and collection protocol
-sources. The regenerated job, packer and unit must also match the retained
+sources, except for the exact lease-aware successor sources. The bootstrap
+seal and collection commands use r207's registered, already-installed 15-second
+guardian. The regenerated job, packer and unit must also match the retained
 launch files and their acknowledged upload hashes. Under the existing child
 lock, collection observes the exact host and inactive terminal unit and uses
 the ordinary archive hash and download checks before measured-source replay.
@@ -3281,14 +3283,16 @@ on the binding, and reloads systemd. Neither condition stops an existing
 manager or changes SSH, PAM or session ownership.
 
 New monitored single-group JSON API and Fullstack Browser continuation launches
-use fixed cloud-config with `ClientAliveInterval 5` and `ClientAliveCountMax 2`
-to help OpenSSH close connections whose
-clients no longer answer. In a local Noble OpenSSH control, a suspended client
+with the 120-second guardian use fixed cloud-config with `ClientAliveInterval 5`
+and `ClientAliveCountMax 24` so the guest does not cut off the established
+monitor before its lease. Existing reservations retain count 2 and their saved
+interval. In the earlier local Noble control with count 2, a suspended client
 left its session process for about 30 seconds at interval 10 and 15 seconds at
-interval 5 after the command finished. A responsive peer stayed open with
-either setting. Existing reservations keep their recorded interval. Five seconds leaves room for the existing
-30-second bootstrap watcher; it does not replace a drain receipt or relax
-the root-session guard. The operating system's running listener determines
+interval 5 after the command finished. The bootstrap watcher still uses its
+original invocation deadline and requires actual drain before admission. If a
+stalled bootstrap connection does not drain in time, it still refuses; the new
+keepalive does not replace a receipt or relax the root-session guard.
+The operating system's running listener determines
 whether keepalives take effect. The optional step follows the root-manager
 step in early `bootcmd`. Ubuntu orders that cloud-init service before `sshd.service`.
 The hook only runs while both the service and socket report inactive. It checks
@@ -3298,8 +3302,8 @@ installs them without replacing an existing file only after that check. A
 different include layout, a `Match` block, an unsupported directive spelling,
 an earlier drop-in or an unsuccessful check warns but does not fail cloud-init.
 The hook does not reload SSH or remove a published drop-in.
-Host state records `sshKeepalive: "browser-5s"` for new monitored Browser and
-JSON API allocations and `sshKeepalive: true` for the original 10-second policy.
+Host state records `sshKeepalive: "monitor-120s"` for the new policy;
+`"browser-5s"` and `true` still name the earlier 5- and 10-second policies.
 Retirement binds the corresponding saved create payload,
 not whether the listener applied it. Offline handoff and benchmark job, packer
 and unit bytes are unchanged.
@@ -3641,7 +3645,8 @@ Real OS behavior of that publication step remains an integration/host check.
 The monitored JSON and Mixed source audits send at most 256 KiB of audit frames
 between accepted renewals. When the next frame could breach that budget, the
 guardian requests a renewal and waits before sending more audit material. The
-existing 15-second lease still expires without a valid renewal. This bounds how
+lease still expires without a valid renewal: 15 seconds for historical guardians,
+120 seconds for the new one. This bounds how
 much audit data can be ahead of a challenge even when the transport accepts
 writes faster than the controller reads them; it does not bypass the independent
 review or change timed work. Existing reservations keep their source-bound

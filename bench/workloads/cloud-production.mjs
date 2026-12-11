@@ -36,9 +36,17 @@ const loadedSources = new Map(policyPaths.map((path) => [path, regular(join(chec
 // Recheck the generator entry points and collection protocol at both commits.
 // The retained launch bytes and bootstrap receipts bind the actual outputs.
 const firstDownloadGuestSources = ["cloud-remote.mjs", "cloud-contract.mjs", "cloud-local.mjs", "cloud-transport.mjs",
-  "cloud-sealed-collection.mjs", "cloud-control-runtime.mjs", "cloud-control-stream.mjs", "cloud-control-session.mjs",
-  "isolated/control-session-source.mjs", "isolated/control-stream-source.mjs", "isolated/control-stream.mjs",
-  "isolated/host-observation.mjs", "isolated/native-roles.mjs"].map(path => `bench/workloads/${path}`);
+  "cloud-sealed-collection.mjs", "cloud-control-session.mjs", "isolated/host-observation.mjs", "isolated/native-roles.mjs"]
+  .map(path => `bench/workloads/${path}`);
+// The r207 candidate pins the measured commit. Admit only these exact successor
+// lease changes: collection still runs the registered, already-installed helper.
+const firstDownloadLeaseSources = {
+  "cloud-control-runtime.mjs": "2acf3f0317c6bce00789686007f86be2159689c3ba87677494c37a030f8961f6",
+  "cloud-control-stream.mjs": "880c13d267219506ab3038932ad05602023f8d1de77c51d46167b2997992e37a",
+  "isolated/control-session-source.mjs": "74b01a053d1ac59bbab490a7050fa7f3c3b5f5dedca0c681d1d9855cd3d603ec",
+  "isolated/control-stream-source.mjs": "8066297815a51628c31bf2d3f1259cd880d97e099bc868e8058f43b90a01cabc",
+  "isolated/control-stream.mjs": "2301ce02bcd616e11f4b9ed1245d8a74c41b68b0c5f65827918eee2f8c969197",
+};
 
 // Only replay the three inspected diagnostic-metadata edits. Do not ignore any
 // registry section, substitute the current plan, or alter a saved roster.
@@ -293,6 +301,8 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
           assert.notEqual(head, saved.commit, "merged first-download successor required");
           assert.equal((await run("git", ["diff", "--quiet", "--no-ext-diff", "--no-textconv", saved.commit, head, "--",
             ...firstDownloadGuestSources], 60000, true)).status, 0, "measured guest generator or collection protocol differs");
+          for (const [path, sha256] of Object.entries(firstDownloadLeaseSources))
+            assert.equal(digest(loadedSources.get(`bench/workloads/${path}`)), sha256, "first-download lease source differs");
         }
         if (!compiler(measuredRoot)) missing.push(localCompilerMissing);
         else if (sealed) captureReplay(saved.commit, { root: measuredRoot });

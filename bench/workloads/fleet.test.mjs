@@ -10,7 +10,7 @@ import { isDeepStrictEqual } from "node:util";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { accountId, archive, commit, context, harness, syntheticCatalogProvider, syntheticInspection, syntheticPlacement } from "./cloud-fixtures.mjs";
+import { accountId, archive, commit, context, expireMonitorClose, harness, syntheticCatalogProvider, syntheticInspection, syntheticPlacement } from "./cloud-fixtures.mjs";
 import { fleetCli, fleetMain, fleetWorkerPaths, parseFleetArgs, productionChild, stagedChildIntent, watchSupervisedHost } from "./fleet.mjs";
 import { fleetPlan, reservation, savedLoadLayout, savedPlacement, stagedFleet, tags } from "./cloud-contract.mjs";
 import { digest, fileHash, treeHash } from "./cloud-local.mjs";
@@ -19,7 +19,7 @@ import { readFleet, readGroup, readRemainingIntent, verifyCollectedGroup, verify
 import { inspectContinuation } from "./group-continuation.mjs";
 import { localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { groupNames } from "./registry.mjs";
-import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
+import { controlRequest, guardianSha256, leaseMsFor } from "./cloud-control-runtime.mjs";
 import { registration } from "./test-fixtures/control-stream-fixture.mjs";
 
 // The fake committed tree is fixed for this process, like the captured loader.
@@ -78,7 +78,8 @@ function fixture(t, flags = {}) {
       const closedAtMs = Date.now(), terminal = { id: reg.id, binding, nativeTerminal: true, localClosed: true, remoteDrained: false,
         campaign: `r21-${state.token}`, sealSha256: digest("synthetic native seal") };
       writeFileSync(join(local, "monitor-terminal.json"), JSON.stringify(terminal));
-      writeFileSync(join(local, "monitor-local-closed.json"), JSON.stringify({ ...terminal, code: 0, signal: null, closedAtMs, recoverAfterMs: closedAtMs + 30000 }));
+      writeFileSync(join(local, "monitor-local-closed.json"), JSON.stringify({ ...terminal, code: 0, signal: null, closedAtMs,
+        recoverAfterMs: closedAtMs + 2 * leaseMsFor(binding.helperSha256) }));
     }
     change(state); writeFileSync(join(local, "state.json"), JSON.stringify(state)); return state;
   }
@@ -1145,8 +1146,7 @@ test("a finished child can be collected with its own approval while a sibling ke
     // standard recovery lease. Production still extracts, validates and deletes.
     const bytes = archive([{ name: "run.log" }, { name: "host.txt" }, { name: "exit-code", body: "0\n" }, { name: "campaign/" }]);
     writeFileSync(join(local, "results.tgz"), bytes); state.archiveSha256 = digest(bytes); writeFileSync(statePath, JSON.stringify(state));
-    const closed = join(local, "monitor-local-closed.json"), receipt = JSON.parse(readFileSync(closed));
-    receipt.closedAtMs -= 60000; receipt.recoverAfterMs -= 60000; writeFileSync(closed, JSON.stringify(receipt));
+    expireMonitorClose(join(local, "monitor-local-closed.json"));
     await assert.rejects(productionMain([...collect, "--approve-reviewed-merged-ready", approved.at(-1)], opts), /exact action required/);
     const plan = await productionPlan(parseProductionArgs(collect).options, { repo: p.h.repo, run: p.deps.spawn });
     assert.equal(await productionMain([...collect, "--approve-reviewed-merged-ready", plan.approvalSha256], opts), 0);

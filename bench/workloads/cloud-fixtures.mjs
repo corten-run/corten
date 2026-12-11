@@ -9,10 +9,16 @@ import { fleetCatalogCommand, reservation, selection, tags } from "./cloud-contr
 import { digest } from "./cloud-local.mjs";
 import { descriptor } from "../json-api/contract.mjs";
 import { bootstrapMarker, bootstrapReadScript } from "./cloud-remote.mjs";
+import { leaseMsFor } from "./cloud-control-runtime.mjs";
 import { selectedApps } from "./registry.mjs";
 import { registration as streamRegistration } from "./test-fixtures/control-stream-fixture.mjs";
 
 export const commit = "a".repeat(40), campaign = "r21-0123456789abcdef", subject = "d".repeat(64);
+export function expireMonitorClose(path) {
+  const close = JSON.parse(readFileSync(path)), shift = Math.max(0, close.recoverAfterMs - Date.now() + 1);
+  close.closedAtMs -= shift; close.recoverAfterMs -= shift;
+  writeFileSync(path, JSON.stringify(close));
+}
 export const userId = "synthetic-user-0001", accountId = `user:${userId}`, context = "synthetic-cloud-control";
 export function syntheticPlacement(c8Regions = ["sfo2", "sfo3"]) {
   return { sizes: [{ slug: "c-8", available: true, regions: [...c8Regions] },
@@ -136,7 +142,7 @@ export function harness(t, flags = {}) {
         writeFileSync(join(local, "monitor-journal.jsonl"), JSON.stringify({ kind: "progress", id: apparatus.id, payload: { state: "active" } }) + "\n");
         const done = new Promise((resolve) => {
           flags.completeMonitor = (terminal = true) => {
-            const closedAtMs = Date.now(), recoverAfterMs = closedAtMs + 30000;
+            const closedAtMs = Date.now(), recoverAfterMs = closedAtMs + 2 * leaseMsFor(apparatus.binding.helperSha256);
             if (terminal) supervisedTerminal = { registrationSha256: digest(JSON.stringify(apparatus)), sealSha256: digest("synthetic native seal") };
             const identity = { id: apparatus.id, binding: apparatus.binding };
             const value = terminal
