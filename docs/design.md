@@ -9291,9 +9291,11 @@ rules something out.
     The error page still pays for custody, but preparing the head its extractors read offsets
     part of that cost. `Asked::parts` reserves for the headers present and moves each straight
     into the head, without building and walking an array of header names and values. An app
-    without layout reads kept no layout starter, so the error page need not look one up.
+    without layout reads kept no layout starter, even on a forwarded request, so the error
+    page need not look one up. The counts are for the two changes together.
     Counted as above on 2026-12-11 (two opposite-order rounds, base `49712a33d`, custody
-    `582f7bf1f`, then `64215f507`): the 404 took 17,064, 17,239 and 17,137 instructions a
+    `582f7bf1f`, which differs from `445befaa8` only in this document, then `64215f507`):
+    the 404 took 17,064, 17,239 and 17,137 instructions a
     request, the 405 took 18,059, 18,236 and 18,135 (rounded; both rounds). That leaves 73
     (+0.43%) and 76 (+0.42%) over base. The ordinary text, API and write controls stayed within
     one instruction of base. The error pages still take 25 and 28 allocations and the same

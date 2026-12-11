@@ -1433,7 +1433,8 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked, failure: Failure) 
     // In a debug build, what the failure says is kept for the plain text below: an unlisted
     // component in the layout fails the page and its error page alike.
     let detail = if cfg!(debug_assertions) { failure.detail().map(str::to_owned) } else { None };
-    // Asked kept no layout starter if the app has no reads.
+    // Asked::new kept no starter if the app has no layout reads. Otherwise start them before
+    // calling the page, so they run beside its own reads.
     if !shared.layout_reads.is_empty() {
         if let Some(here) = parts.extensions.get::<crate::layout::StartHere>().cloned() {
             here.at_error_page(&mut parts, failure.request_at_fault());
