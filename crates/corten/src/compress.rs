@@ -612,9 +612,10 @@ pub(crate) fn finish(
     vary(res.headers_mut());
     // A size hint promises neither held bytes nor the absence of trailers. Choose the actual
     // representation before settling the asset condition, not just what the client accepts.
+    // An app's bare `chunked` is framing alone; any other transfer coding is kept outermost.
     let coding = if accepts.any()
-        && res.body().held().is_some_and(|bytes| bytes.len() as u64 >= MIN_SIZE)
-        && !res.headers().contains_key(header::TRANSFER_ENCODING)
+        && res.body_mut().held_mut().is_some_and(|bytes| bytes.len() as u64 >= MIN_SIZE)
+        && !crate::http::transfer_coded(res.headers())
     {
         accepts.now()
     } else {
@@ -625,7 +626,8 @@ pub(crate) fn finish(
     }
     let Some(coding) = coding else { return res };
     let (mut parts, mut body) = res.into_parts();
-    let bytes = body.held_mut().expect("nonempty held body selected for coding");
+    // The same call chose the coding above, and nothing has changed the body since.
+    let Some(bytes) = body.held_mut() else { return Response::from_parts(parts, body) };
     let (encoded, coding) = encode_buffered(&parts.extensions, bytes, accepts, coding);
     *bytes = encoded;
     parts.headers.insert(header::CONTENT_ENCODING, coding.header());
@@ -679,7 +681,7 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
         return finish_unencoded(res, pending);
     }
     vary(res.headers_mut());
-    if res.headers().contains_key(header::TRANSFER_ENCODING) {
+    if crate::http::transfer_coded(res.headers()) {
         return finish_unencoded(res, pending);
     }
     let Some(coder) = coding.and_then(StreamCoder::new) else {
@@ -1193,7 +1195,7 @@ mod tests {
     #[tokio::test]
     async fn compression_ownership_applies_to_stream_coders_too() {
         for (content_type, media) in [("text/event-stream", false), ("text/csv", true)] {
-            for transfer in [None, Some("gzip, chunked")] {
+            for transfer in [None, Some("chunked"), Some("gzip, chunked")] {
                 let mut res = Response::builder().header(header::CONTENT_TYPE, content_type);
                 if media {
                     res = res.extension(crate::answer::Streamed);
@@ -1201,7 +1203,8 @@ mod tests {
                 if let Some(transfer) = transfer {
                     res = res.header(header::TRANSFER_ENCODING, transfer);
                 }
-                let bytes = if transfer.is_some() {
+                let coded = transfer.is_some_and(|transfer| transfer != "chunked");
+                let bytes = if coded {
                     Bytes::from(encode(Coding::Gzip, b"sample", Level::Fast))
                 } else {
                     Bytes::from_static(b"sample")
@@ -1211,10 +1214,13 @@ mod tests {
                 let res = finish(res.body(body).unwrap(), negotiate(&accept("gzip")), None, None);
                 if let Some(transfer) = transfer {
                     assert_eq!(res.headers()[header::TRANSFER_ENCODING], transfer);
+                }
+                if coded {
                     assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
                     assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), bytes);
                 } else {
-                    assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
+                    // Bare `chunked` only frames the stream: a content coding goes inside it.
+                    assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip", "{content_type}, {transfer:?}");
                 }
             }
         }
@@ -1348,6 +1354,34 @@ mod tests {
         let transferred = finish(transferred, accepts, None, Some(BesideCoding(true)));
         assert_eq!(transferred.headers()[header::TRANSFER_ENCODING], "gzip, chunked");
         assert!(!transferred.headers().contains_key(header::CONTENT_ENCODING));
+        // Bare `chunked` is framing, not a transformation: the body is compressed inside it.
+        let mut chunked = Response::new(Body::from(Bytes::from_static(&[b'x'; 2048])));
+        chunked.headers_mut().insert(HTML.0, HeaderValue::from_static(HTML.1));
+        chunked.headers_mut().insert(header::TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+        let chunked = finish(chunked, accepts, None, Some(BesideCoding(true)));
+        assert_eq!(chunked.headers()[header::TRANSFER_ENCODING], "chunked");
+        assert_eq!(chunked.headers()[header::CONTENT_ENCODING], "gzip");
+    }
+
+    #[test]
+    fn only_a_transfer_coding_other_than_chunked_transforms_the_bytes() {
+        for (lines, coded) in [
+            (&[][..], false),
+            (&["chunked"][..], false),
+            (&["Chunked"][..], false),
+            (&[" chunked ,"][..], false),
+            (&["chunked", "chunked"][..], false),
+            (&["gzip, chunked"][..], true),
+            (&["gzip", "chunked"][..], true),
+            (&["chunked, br"][..], true),
+            (&["x-custom"][..], true),
+        ] {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append(header::TRANSFER_ENCODING, HeaderValue::from_static(line));
+            }
+            assert_eq!(crate::http::transfer_coded(&headers), coded, "{lines:?}");
+        }
     }
 
     #[test]

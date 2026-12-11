@@ -4102,8 +4102,9 @@ rules something out.
     its clip: every deploy renames every file, so refusing those ranges would stop the clip for
     every Safari visitor until the page is reloaded, even when its bytes did not change. Sent whole
     instead: several ranges or another unit (RFC 9110 lets a server ignore `Range`); a compressed
-    body, whose offsets are not the file's; a body middleware has transfer-coded before Corten
-    settles a deferred range, since the range names representation bytes, not wire bytes; and the
+    body, whose offsets are not the file's; a body middleware has transfer-coded (any coding but a
+    bare `chunked`, which only frames it) before Corten settles a deferred range, since the range
+    names representation bytes, not wire bytes; and the
     favicon, whose URL outlives every deploy under a weak tag. The cost, which this Choice brings:
     a server cannot tell an older version's URL from a newer one's, so while a fleet runs two
     versions, or when a deploy lands between two ranges of one playback, a file whose bytes changed
@@ -12942,7 +12943,15 @@ by design; where it is known, a limit says what would lift it or why it is so.
     With `compress`, only explicitly named codings Corten can send count.
     Without it, any named non-identity coding with a positive weight counts, as does a positive
     `*` (it allows unlisted codings, RFC 9110 section 12.5.3). An absent or empty
-    `Accept-Encoding` does not count in either build. An otherwise taggable `HEAD` gets a weak
+    `Accept-Encoding` does not count in either build. A body of exact size the app did not hand
+    over whole (its own `Body::new`, a request body sent back) is read for a tag only for a
+    request whose `If-None-Match` names one: the answer to that request waits for the body's last
+    byte, with no deadline of its own (a body that never ends holds its head back until the
+    client leaves), loses its trailers, and is sent uncompressed as read, as it is without the
+    condition. An accepted coding or a `HEAD` alone leaves it untagged and unread, so its head is
+    not held back and its trailers are sent
+    ([#2560 Compression waits for an exact-sized streaming response before returning its headers](https://github.com/corten-run/corten/issues/2560)).
+    An otherwise taggable `HEAD` whose body Corten holds gets a weak
     `ETag` in both builds even without an accepted coding or `If-None-Match`. The tag cannot match
     a stored untagged `GET`, so the cache should consider that copy stale even if the new answer
     has the same `Content-Length` ([RFC 9111 section 4.3.5](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.3.5)).

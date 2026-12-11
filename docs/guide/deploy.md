@@ -733,11 +733,18 @@ for event streams ([Choice 32](../design.md#choice-stream-coding)). For a body c
 with Brotli, the worker can reuse bounded scratch space up to a body size of 16 KiB and finish
 the whole body in one call. The scratch does not cache a response or share a compression dictionary.
 
-Buffered compression uses only a body already held in memory. The compressor does not read a
-custom `Body::new` to completion just because it declares its length. Use `Media::stream` or
-`Media::stream_sized` for a download Corten can compress chunk by chunk. If the app sets
-`Transfer-Encoding` itself, Corten does not add a content coding on top of it.
-The separate ETag step can still read an eligible exact-size body before compression.
+Buffered compression uses only a body the app handed over whole in memory (a string, bytes,
+a rendered page, held JSON). Neither the compressor nor the ETag step reads a custom
+`Body::new` to completion just because it declares its length, so such a body goes out
+uncompressed and untagged, with its head before its last byte and its trailers intact. A
+request body the app sends back as its answer (`Body::received`) is not one the app made
+whole, so it goes out uncompressed too. The one exception is a request whose `If-None-Match`
+names a tag: the ETag step then reads that body whole to compare tags, its head waits for the
+last byte with no deadline of its own, its trailers are dropped, and it is still sent
+uncompressed ([design Limit 21](../design.md#limit-etag)). Use `Media::stream` or
+`Media::stream_sized` for a download Corten can compress chunk by chunk. If the app sets a
+`Transfer-Encoding` other than bare `chunked` itself, Corten does not add a content coding
+under it; a bare `chunked` only frames the bytes, so a content coding goes inside it as usual.
 
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for

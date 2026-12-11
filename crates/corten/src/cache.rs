@@ -854,6 +854,14 @@ pub(crate) struct Unrepeatable;
 /// as it is (an image, a PDF, `no-transform`) is tagged too: its `304` saves no compression but the
 /// whole body, which costs the client far more to receive than the hash costs here.
 ///
+/// A body of exact size that Corten does not hold whole (an app's own `Body::new`, a received
+/// frame sent back) is read only for a request that names a tag (`has` is not empty). A `GET`
+/// that only accepts a coding, or a `HEAD`, leaves it untagged and unread, so its head is not held
+/// back for its last byte and its trailers are kept (#2560). A conditional request for it waits
+/// for the whole body, with no deadline of its own: a body that never ends holds the head back
+/// until the client leaves. What it read is sent as read, without its trailers, and is not held
+/// for compression, so it goes out uncoded as it does to the request without the condition.
+///
 /// `given` is what the answer's scope's lines say of themselves ([`BesideATag`]) when it was
 /// given them in one pass ([`crate::security::Applied::ready`]): it brought its `Content-Type` at
 /// most, and every other line it has is one of those. Where none of them leaves an answer
@@ -879,6 +887,8 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
     // An exact size is not necessarily one frame. Only a body held whole can be hashed in place.
     let (hashed, body, collected) = if let Some(bytes) = body.held() {
         (hash(&parts.extensions, bytes), if bytes.is_empty() { Body::empty() } else { body }, None)
+    } else if has.is_empty() {
+        return Response::from_parts(parts, body);
     } else {
         let Ok(bytes) = crate::body::to_bytes(body, usize::MAX).await else {
             return unread(parts);
@@ -903,7 +913,13 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
         return Response::from_parts(parts, Body::new(Unsized));
     }
     parts.headers.insert(header::ETAG, HeaderValue::from_bytes(&tag).expect("hex is a header value"));
-    Response::from_parts(parts, collected.map_or(body, Body::from))
+    // Bytes read here were not the app's to hand over whole: they stay out of compression.
+    let body = match collected {
+        None => body,
+        Some(bytes) if bytes.is_empty() => Body::empty(),
+        Some(bytes) => Body::received(bytes),
+    };
+    Response::from_parts(parts, body)
 }
 
 /// A `304`'s empty body, of no stated size: a `304`'s `Content-Length` may only be the `200`'s

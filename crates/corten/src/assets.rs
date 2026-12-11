@@ -1164,7 +1164,7 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
     let headers = res.headers();
     if headers.contains_key(header::CONTENT_ENCODING)
         || headers.contains_key(header::CONTENT_RANGE)
-        || headers.contains_key(header::TRANSFER_ENCODING)
+        || crate::http::transfer_coded(headers)
     {
         return false;
     }

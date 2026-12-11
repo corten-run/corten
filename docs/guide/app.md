@@ -2470,12 +2470,17 @@ them, and a proxy in front of the app must pass the browser's `Accept-Encoding` 
 ([deploying](deploy.md#response-compression)). With `compress`, only explicitly named codings
 Corten can send count; without it, any
 non-identity coding or `*` with a positive weight counts. In both builds, an otherwise taggable
-`HEAD` gets an `ETag` regardless of coding, so a shared cache does not freshen an untagged `GET`
+`HEAD` gets an `ETag` regardless of coding when Corten holds its body (see below), so a shared cache does not freshen an untagged `GET`
 just because the lengths match ([RFC 9111 section 4.3.5](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.3.5)).
 Not tagged: a body with this request's nonce or a form's new submit key (`SubmitKey::field`;
 either is never the same twice), an answer nothing may
 keep (`NoStore`, or `no_store` on its route) or that is immutable, one with an `ETag` or an encoding of its own, a stream, a
-relayed page, an error, a write and an API's answer. An answer compression sends as it is (a PNG, a
+relayed page, an error, a write and an API's answer. A body of exact size the app did not hand
+over whole (its own `Body::new`, or a request body it sends back) is tagged only for a request
+whose `If-None-Match` names a tag, `HEAD` included: Corten then reads it whole first, so that
+answer's head waits for the body's last byte, with no deadline of its own, and loses the body's
+trailers. Any other request gets it untagged and unread
+([deploying](deploy.md#response-compression)). An answer compression sends as it is (a PNG, a
 PDF, `no-transform`) is tagged as well: its `304` saves no compression, but the whole body.
 A header of the app's own that only some answers at one URL carry (`Content-Disposition`, `Link`)
 is not in the tag, and a cache keeps the stored one
