@@ -2066,10 +2066,11 @@ So is the handler of a page or a JSON answer (`HtmlResult`, `PageOr`, `JsonRespo
 put a `Public` answer it converted in its place (`*page = Public::new(..).into_response()`). The
 stages keep the mark past the app's middleware for an answer that comes back through the `next`
 of the request they gave it: a middleware that makes a new response of that answer does not take
-the mark away, nor one that also gives `next` a request rebuilt without the first one's
-extensions or with a signal of its own (a key `req.rendered` drew into text or `Json<T>`
-included), on whatever thread it calls or polls `next`. A middleware that asks another router
-for an answer of its own (a router it holds, called on its own) and makes a new response of that
+the mark away, nor one that also gives `next` a rebuilt request, on whatever thread it calls or
+polls `next`. This includes keys `req.rendered` drew into text or `Json<T>` when the rebuilt
+request kept its page context; without that context, `Req` fails instead of rendering. A
+middleware that asks another router for an answer of its own (a router it holds, called on its own)
+and makes a new response of that
 one must keep the response's extensions (`Response::from_parts` with the parts it was given):
 without them this app may tag that answer, keep it, or keep a lifetime a middleware gives it. The watch
 sees what the handler draws itself, before it returns: a key a bare render (`to_html()`) draws in
@@ -2080,11 +2081,12 @@ answer itself (a page's, a patch's, one made with `req.rendered`) does not rely 
 seen on whatever thread it runs. On a staged route, whatever the answer's type, a key drawn while
 the route's extractors and handler run is also seen however it was drawn (a bare `to_html()` in
 text or `Json<T>` included), and so are a caller read and a locale negotiated from
-`Accept-Language`, even through a `Req` whose signal an extractor of the app's own replaced or
-took away, or one a handler made itself from the whole request: Corten notes each on the thread
-the route's work runs on and gives it to the request's own signal. A fragment rendered elsewhere
-(`Rendered`) that holds a key is seen where it is placed, and a caller, `ClientIp`, `ClientZone`
-or `ConnectionInfo` read after an extractor took the signal away still makes the answer private.
+`Accept-Language`, even through a `Req` whose signal an extractor of the app's own replaced with
+one that carries the page context, or one a handler made itself from the whole request: Corten
+notes each on the thread the route's work runs on and gives it to the request's own signal. A
+fragment rendered elsewhere (`Rendered`) that holds a key is seen where it is placed. A caller,
+`ClientZone` or `ConnectionInfo` read after an extractor took the signal away still makes the
+answer private; a `ClientIp` extractor fails if it cannot read the scope's proxy settings.
 A `Req` the handler takes, or makes itself while it runs, can be moved to a task it spawns and
 awaits, a blocking task or a thread of its own: what it marks there is seen too, whatever its
 signal. Not seen: a bare `to_html()` in such a task, a `Req` made inside one from a request or

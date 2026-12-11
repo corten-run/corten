@@ -9093,10 +9093,10 @@ rules something out.
     signal before any middleware sees the answer. A render made with `req.rendered` and placed
     in an answer no watch is around (text, `Json<T>`) marks only the signal of the `Req` it is
     called on, so for a request that does not carry the stages' signal `handle` takes the one it
-    carries, or makes one for a request with none, which each of its `Req`s shares
-    (`signal::Detached`, beside the request's extensions, so what reads a `Signal` still finds
-    none). It skips that work only with no layout reads, no extensions on the rebuilt request,
-    and a selected handler known to discard it without extraction. The handler watch and
+    carries. For a request with none it prepares `signal::Detached`, which does not supply
+    extractor context: `Req` needs the page context on the request's `Signal`
+    ([Choice 28](#choice-fixed-stages)). It skips that work only with no layout reads, no extensions
+    on the rebuilt request, and a selected handler known to discard it without extraction. The handler watch and
     `Keyed` still mark what comes back. Otherwise `handle` marks the answer from the signal
     as it comes back, in a box of its own (the box a layout read's
     fill takes holds no signal): every staged request pays a look for its signal in its
@@ -9122,9 +9122,9 @@ rules something out.
     A route's own extractors and handler can do the same to the request they are given. An
     extractor of the app's own receives its parts or the whole of it
     ([Choice 21](#choice-own-extractors)) and can put another signal in its extensions or take the
-    stages' out, and a handler that takes the whole request can make a `Req` of it with another; a
-    render through such a `Req` into text or `Json<T>` then marks a signal nobody reads, and so do
-    a caller read and a locale negotiated through it
+    stages' out, and a handler that takes the whole request can make a `Req` of it with another
+    that carries the page context; a render through such a `Req` into text or `Json<T>` then marks
+    a signal the stages do not read directly, as do a caller read and a locale negotiated through it
     ([#2205 An extractor that replaces the request's submit-key signal after dispatch reads it lets a keyed text or Json answer stay shareable](https://github.com/corten-run/corten/issues/2205)).
     No place in the request's extensions is out of an extractor's reach, so the stages' signal is
     not only carried there: the end of the chain (`middleware::Keyed`), which holds it by
@@ -9132,8 +9132,8 @@ rules something out.
     decides how an answer is cached also notes a mark of the thread's: a form's new submit key
     drawn (`SubmitField`'s render, with any request's signal or none, so a field's `to_html` in
     text too, and a `Rendered` that holds one as it is placed, wherever it was rendered), a caller
-    read (`Signal::mark_personal`, `Signal::mark_caller`, and a read of `Caller`, `ClientIp`,
-    `ClientZone` or `ConnectionInfo` that finds no signal to mark at all) and a locale negotiated
+    read (`Signal::mark_personal`, `Signal::mark_caller`, and a read of `Caller`, `ClientZone`
+    or `ConnectionInfo` that finds no signal to mark at all) and a locale negotiated
     from `Accept-Language` (`Signal::ask_language`). `Keyed` clears that mark before it
     polls the route and gives the stages' signal what it finds after. A poll runs on one thread
     from start to end, so it does not matter which signal a mark went to, nor which thread a
