@@ -1667,11 +1667,14 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// did not come whole with its head and has not been read to its end or given up), a switch
     /// or tunnel, other transports (TLS takes a TCP FIN without `close_notify` for a read error
     /// already), or a runtime with no clock to time the looks. Every answer before this one is
-    /// whole in `out` by now, and nothing is written behind a large piece still going out; the
-    /// look at `large` keeps that so. Called while not yet probed: written once a connection.
+    /// whole by now, and [`serve`] sends a piece too large to copy before it reads the next head,
+    /// so none is still going out here (asserted in debug builds). Were one still going out, the
+    /// probe written to `out` would be sent ahead of it, inside an earlier answer; the look at
+    /// `large` prevents that. Called while not yet probed: written once a connection.
     #[cold]
     #[inline(never)]
     fn probe(&mut self, http11: bool) {
+        debug_assert!(self.large.is_none(), "a large piece goes out before the next head is read");
         if !cfg!(target_os = "linux")
             || !http11
             || self.feed.is_some()

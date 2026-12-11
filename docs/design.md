@@ -12171,8 +12171,8 @@ rules something out.
     it did not ask for (two where it asked with `Expect: 100-continue` and its handler waits
     after reading the body, which RFC 9110 allows too), and a client that reads only the first
     status line of what it is sent takes that for the answer. The reset reaches Corten only
-    where Corten's socket is the closed one: nginx speaks HTTP/1.0 to an upstream unless
-    `proxy_http_version 1.1` is set, so its requests get no probe, and a TCP relay that passes
+    where Corten's socket is the closed one: nginx before 1.29.7 speaks HTTP/1.0 to an upstream
+    unless `proxy_http_version 1.1` is set, so its requests get no probe, and a TCP relay that passes
     the FIN on as a half-close (Docker's userland port proxy, a TCP-mode load balancer) takes
     the reset on its own socket and leaves Corten's open. Those, a peer that vanished without
     a reset, and a middlebox that drops resets, are still held to the deadline and the quiet
@@ -12396,7 +12396,10 @@ rules something out.
     4 to 6 ms from Chromium, 3 to 30 ms from Firefox and 3 to 4 ms from WebKit (Playwright
     1.65.1, three aborts each). Through Docker's userland port proxy the same Node abort was
     dropped only by the 20-second bound, 20,002 to 20,004 ms after it. No Mixed Production round
-    has been run.
+    has been run. Its native capture runs that Node client in the app container's network
+    namespace against `127.0.0.1:8080` (`bench/mixed-production/run.mjs`), the direct case, with
+    no relay between them. `a4208dd1d7`'s library code is that of the commits after it, which
+    change only tests and documents.
     These are behavior checks, not cost readings;
     2026-12-11, the head-limit class's first-write and replay control at
     `c100de80c8`; 2026-12-10, `59235c3ee` (feed-only EOF exception): the loopback test

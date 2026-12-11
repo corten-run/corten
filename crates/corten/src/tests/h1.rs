@@ -4830,6 +4830,16 @@ fn half_closing_app(handled: Arc<AtomicUsize>) -> App {
             }
         }
     };
+    // A body larger than the buffer of answers copies on any transport (`FLUSH_AT`): it goes out
+    // from where it is, behind what is in the buffer.
+    let large = {
+        let handled = handled.clone();
+        move || {
+            static LARGE: [u8; 2 * crate::h1::FLUSH_AT] = [b'l'; 2 * crate::h1::FLUSH_AT];
+            counted(&handled);
+            async { Body::from(Bytes::from_static(&LARGE)) }
+        }
+    };
     let stream = move || {
         counted(&handled);
         async {
@@ -4847,6 +4857,7 @@ fn half_closing_app(handled: Arc<AtomicUsize>) -> App {
         .route("/wait", get(wait))
         .route("/read", crate::router::post(read))
         .route("/stream", get(stream))
+        .route("/large", get(large))
         .route("/empty", get(|| async {}));
     App::new(Routes::from(table))
 }
@@ -4857,7 +4868,8 @@ fn half_closing_app(handled: Arc<AtomicUsize>) -> App {
 /// (`docs/design.md#choice-own-http1`, A client that closes its side). Each answer here waits
 /// until the client's end has come: a request without a body, with a body of a length, with a
 /// chunked one, with one sent behind `Expect: 100-continue` without waiting to be told, three
-/// pipelined behind one that waits, and an answer that streams with a wait between its pieces.
+/// pipelined behind one that waits, an answer that streams with a wait between its pieces, and
+/// one that waits behind that or behind an answer too large to copy.
 /// Each is answered whole and in order, with the bytes hyper's connection and this one send a
 /// client that sends the same and stays. On Linux, where the handler waits behind the known end
 /// with its whole request read and none of its answer written (the first two), a `100 Continue`
@@ -4895,6 +4907,15 @@ async fn a_client_that_closes_its_side_behind_whole_requests_is_answered_each() 
             "waited",
             true,
         ),
+        // The large piece goes out whole before the next head is read, so the probe follows it.
+        (
+            "one that waits behind an answer too large to copy",
+            format!("GET /large HTTP/1.1\r\n{HOST}\r\n{waits}"),
+            "",
+            vec![200; 2],
+            "waited",
+            true,
+        ),
         ("a whole request and half of one", waits.clone(), "GET / HTTP/1.1\r\nhost: lo", vec![200], "waited", false),
         ("half of a request alone", String::new(), "GET / HTTP/1.1\r\nhost: lo", vec![], "", false),
     ];
@@ -4920,12 +4941,13 @@ async fn a_client_that_closes_its_side_behind_whole_requests_is_answered_each() 
             let got = if probes == 1 {
                 // Right ahead of the last answer, behind the whole of every answer before it.
                 let last = got.rfind("HTTP/1.1 200").unwrap();
+                let ahead = last.checked_sub(probe.len()).expect("room for the probe ahead of the last answer");
                 assert_eq!(
-                    got.get(last - probe.len()..last),
+                    got.get(ahead..last),
                     Some(probe),
                     "{name}: the probe comes right ahead of the last answer: {got}"
                 );
-                format!("{}{}", &got[..last - probe.len()], &got[last..])
+                format!("{}{}", &got[..ahead], &got[last..])
             } else {
                 got
             };
