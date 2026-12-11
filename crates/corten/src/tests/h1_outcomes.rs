@@ -1384,8 +1384,9 @@ async fn an_echo_is_given_a_ready_body_of_one_byte_chunks_gathered_a_poll_at_a_t
 // chunks, to the look before its answer's first write. The answer takes that piece in the same
 // poll, and its next ask, past the count, ends the poll with the task woken again
 // (`Fed::Spent`): two pieces and two wakes in the first poll. In each next, the look gives the
-// answer a gathered piece, which fills the count, the answer takes it in that poll, and its next
-// ask ends the poll again: a piece a poll, the last poll's the rest, which the body's end follows.
+// answer a gathered piece, which fills the count and wakes the task, the answer takes it in that
+// poll, and its next ask ends the poll with a second wake: a piece and two wakes a poll, the last
+// poll's piece the rest, which the body's end follows with no wake.
 #[tokio::test]
 async fn an_answer_that_takes_the_piece_filling_the_count_ends_the_poll_at_its_next_ask() {
     let polled = poll_arrived(|request, taken| {
@@ -1406,8 +1407,8 @@ async fn an_answer_that_takes_the_piece_filling_the_count_ends_the_poll_at_its_n
     let mut taken = vec![1; polls];
     taken[0] = 2;
     assert_eq!(polled.taken, taken, "pieces taken in each poll");
-    let mut wakes = vec![1; polls];
-    (wakes[0], wakes[polls - 1]) = (2, 0);
+    let mut wakes = vec![2; polls];
+    wakes[polls - 1] = 0;
     assert_eq!(polled.woken, wakes, "wakes in each poll");
     assert_eq!(framed(&polled.wire, "case", ("transfer-encoding", b"chunked")), Arrived::echoed());
 }
