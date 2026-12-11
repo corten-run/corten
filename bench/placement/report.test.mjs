@@ -468,7 +468,6 @@ test("the runner records distinct machines and boots without exposing raw machin
   const source = readFileSync(join(here, "run.sh"), "utf8").replaceAll("\r\n", "\n");
   const record = source.match(/^record_host_id\(\) \{\n[\s\S]*?^\}/m)?.[0];
   assert.ok(record, "run.sh must write a host identity");
-  assert.match(source, /^record_host_id "\$model" >"\$RES\/host-id\.txt" \|\| finish 1 /m);
   const firstMachine = "a".repeat(32), secondMachine = "b".repeat(32);
   const firstBoot = "12345678-9abc-def0-1234-56789abcdef0", secondBoot = "12345678-9abc-def0-1234-56789abcdef1";
   const fixtures = [

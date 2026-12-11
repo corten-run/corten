@@ -1395,23 +1395,28 @@ establish a general ranking.
       plan may run its across-placement workloads at the same time on separate quiet, dedicated
       Linux hosts ([design Choice 72](docs/design.md#choice-placement-runs)). This does not split
       single-build comparisons or their [Choice 71](docs/design.md#choice-layout-floor) layout
-      controls. In the posted plan, before the first turn anywhere under it (including a dry-run
-      turn), assign each workload to a host label and give each label's machine ID fingerprint
-      and Linux boot ID. Never run the candidate to choose the hosts. Declare the common setup,
-      including one exact CPU model for all hosts (`"split": true` and the full `cpuModel` in
-      `plan.json`'s `host`). Declare any differences in kernel or microcode by host and report
-      the observed versions with the results. The differences do not relax the setup matching
-      required for sizing. The [placement kit](bench/placement/README.md#what-it-does-not-do)
+      controls. The machine-and-boot rules apply whenever a plan uses more than one machine,
+      even if the parts run serially or the plan omits the `split` flag. In the posted plan,
+      before the first turn anywhere under it (including a dry-run turn), assign each workload
+      to a host label and give each label's machine ID fingerprint and Linux boot ID. Never run
+      the candidate to choose the hosts. Declare the common setup, including one exact CPU model
+      for all hosts (`"split": true` and the full `cpuModel` in `plan.json`'s `host` are required
+      when the plan uses more than one machine). Declare any differences in kernel or microcode
+      by host and report the observed versions with the results. The differences do not relax
+      the setup matching required for sizing. The [placement kit](bench/placement/README.md#what-it-does-not-do)
       gives the command for recording the IDs before a turn.
 
       A workload's pilot, if this plan runs one, and its gated part (change and two-direction
       A/A) stay on its assigned machine and boot. No part, placement or pair is split, and no
       bounds or spreads are pooled. K can still come from an earlier eligible A/A on the same
-      setup, workload and R, as above; the gate needs its own A/A. Run only one part at a time on
-      a host and leave it alone while it runs. Before and after each part record that the host
-      was reserved for it, with no other job or load on the pinned CPUs. Check the host record,
-      CPU pinning, builds, answers and counters as item 2 requires; the kit does not check quiet.
-      Report each part's host label and run ID with its `host.txt` and `host-id.txt` receipts.
+      setup, workload and R, as above; the gate needs its own A/A. If the earlier A/A ran on a
+      different machine from the gate, post the gate's assignment with both IDs before this
+      plan's first turn. Run only one part at a time on a host and leave it alone while it runs.
+      Before and after each part record that the host was reserved for it, with no other job or
+      load on the pinned CPUs. Check the host record, CPU pinning, builds, answers and counters
+      as item 2 requires; the kit does not check quiet. Report each part's host label and run ID
+      with its `host.txt` and `host-id.txt` receipts. A part whose `host-id.txt` does not match
+      its posted assignment is not read.
 
       A host may be replaced only before the plan's first turn, if it is lost or fails those
       checks. Keep the refusal or loss record, qualify the replacement and post the amended
@@ -1429,11 +1434,15 @@ establish a general ranking.
       change of host addresses it before a new host is used. Keep the original refusal and
       post the new assignment before any turn under the new plan.
 
-      For a catalog count not already taken, declare its host before the same first turn. Run
-      the count and its image A/A alone on that host under the catalog rule above. It must use
-      the plan's CPU model and pass the applicable host checks, but need not use the host of the
-      probe workload named for that target. A count an earlier plan declared and took is not
-      taken again.
+      For a catalog count not already taken, post its host label, machine ID fingerprint and
+      boot ID before the plan's first turn and before taking the count. Run the count and its
+      image A/A alone on that host under the catalog rule above. It must use the plan's CPU
+      model and pass the applicable host checks, but need not use the host of the probe workload
+      named for that target. Keep the output of `sh bench/placement/run.sh --host-id` from that
+      host and the start and end UTC times (from `date -u +%FT%TZ` before and after
+      `count-pairs.mjs`, including the image A/A) with the count's results. A count whose host
+      receipt does not match the posted assignment is not read. A count an earlier plan declared
+      and took is not taken again.
       Plans already declared before this rule is on `main` are read as declared. The choice of
       counted or measured, the coverage owed and the trend's standing plan do not change.
    2. Memory (allocation, buffer sizes, copies, data layout): the count and times, because a

@@ -279,8 +279,15 @@ test("verify.sh uses the head pad list from a balanced plan, not the first list 
   assert.deepEqual(verified.map((l) => l.split(":")[0]), ["base-p320 as base", "base-p22848 as base", "head-p22848 as head"]);
 });
 
+function validMachineId() {
+  try {
+    const id = readFileSync("/etc/machine-id", "utf8").replace(/\n+$/, "");
+    return /^[0-9a-f]{32}$/.test(id) && id !== "0".repeat(32);
+  } catch { return false; }
+}
+
 test("balanced gated dry run builds, verifies and turns q on the head; a failed turn drops its block", {
-  skip: !tools ? LINUX.skip : !existsSync("/etc/machine-id") ? "needs /etc/machine-id to record the host" :
+  skip: !tools ? LINUX.skip : !validMachineId() ? "needs a valid /etc/machine-id (32 lowercase hex digits, not all zero)" :
     spawnSync("sh", ["-c", "command -v cc && command -v readelf && command -v git"]).status !== 0 ? "needs cc, readelf and git" : false,
 }, (t) => {
   const dir = join(tmp, "balanced-gated"), work = join(dir, "work"), kit = join(dir, "bench", "placement"), bin = join(dir, "tools");
@@ -378,12 +385,21 @@ for event in $(printf '%s' "$events" | tr ',' ' '); do printf '12345,,%s,1000,10
   assert.match(wrongHost.stdout, /not the split plan's exact CPU model/);
   assert.ok(!existsSync(join(work, "results")));
   writeFileSync(resolved, shell);
+  const cat = ok("sh", "-c", "command -v cat");
+  exec("cat", `if [ "$1" = /etc/machine-id ]; then printf '%s\\n' '${"0".repeat(32)}'; exit; fi
+exec '${cat}' "$@"`);
+  const invalidId = run("sh", [join(kit, "run.sh"), work]);
+  assert.equal(invalidId.status, 1, invalidId.stdout + invalidId.stderr);
+  assert.match(invalidId.stdout, /refused: cannot record a valid machine and boot ID/);
+  assert.ok(!existsSync(join(work, "results")), "an invalid host identity left a results directory");
+  rmSync(join(bin, "cat"));
   // This includes 60 answer checks and 40 placements, each running fresh processes.
   const r = run("sh", [join(kit, "run.sh"), work], 600000);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /RUN-ENDED incomplete: a comparison without all its placements has no bound/);
   assert.match(r.stdout, /Turn failure and cleanup details: .*\/change-plain\/p001\/turn-1-head\.perf\.tools\.log/);
   const res = (...p) => readFileSync(join(work, "results", ...p), "utf8");
+  assert.equal(res("host-id.txt"), `${host}\n`);
   assert.match(res("change-plain", "p001", "turn-1-head.perf.tools.log"), /perf ended with status 7/);
   const verified = res("verify", "verdicts.txt");
   for (const q of Q) assert.ok(verified.includes(`head-p${q} as head: answers: same;`));

@@ -9941,9 +9941,10 @@ rules something out.
     K = 60. The run did not repeat any workload on a second host or compare the elapsed time
     with a one-host run, and used no pilot-sized gates); measured (on one host for
     [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049),
-    base `ba8aeb9643`, the [six pilot and five gate progress logs](https://github.com/corten-run/corten/tree/evidence/split-workloads-3049-timing/split-workloads-3049-timing)
+    base `ba8aeb9643`, the [six pilot and five gate progress logs](https://github.com/corten-run/corten/tree/evidence/split-workloads-3049-timing-2/split-workloads-3049-timing)
     give 6.67 hours of pilot turns and 6.23 hours of gate turns, 12.90 hours in all. The
-    `planned` pilot was ineligible. The [log SHA-256 manifest](https://github.com/corten-run/corten/blob/evidence/split-workloads-3049-timing/split-workloads-3049-timing/SHA256SUMS)
+    `planned` pilot was ineligible. The original archives are retained privately; the
+    evidence README records their SHA-256s. The [log SHA-256 manifest](https://github.com/corten-run/corten/blob/evidence/split-workloads-3049-timing-2/split-workloads-3049-timing/SHA256SUMS)
     has SHA-256 `ceffd735d10c51fab0f7fcfd7795d70474d22d372b0aeda001e1fd2821a9bb2a`.
     A replay estimate from those measurements, with two workloads to each of three hosts, is
     4.87 hours on the busiest host if `pipeline` shares with `planned`, the best pairing in
@@ -10034,8 +10035,8 @@ rules something out.
     ordinary pilot on the same workload and otherwise matching setup fails a run-order test,
     so look for dependence that recurs before changing how a pilot sizes K; a separately declared
     diagnostic repeats the same change, workload and placement schedule on matched hosts and
-    finds conflicting verdicts with both A/As resolved, or a split plan's audit finds that a
-    reading was accepted with a machine or boot ID that does not match its assignment; or the
+    finds conflicting verdicts with both A/As resolved, or an audit finds that a reading was
+    accepted with a machine or boot ID that does not match its posted assignment; or the
     release binary's own placement is asked to be checked.
 
     Last checked: 2026-11-22 for the source pads of each side of
@@ -10154,8 +10155,8 @@ rules something out.
     reading are unchanged;
     2026-12-10, the three-host run's declared plan, start logs and gated reports under
     `evidence/stage-header-checks-2002` (`2fb31fbaa`), and the six pilot and five gate progress
-    logs under `evidence/split-workloads-3049-timing` (base `ba8aeb9643`). The three-host timing
-    for the latter is a replay, not a new run.
+    logs at `49f9e0748` (tag `evidence/split-workloads-3049-timing-2`, base `ba8aeb9643`). The
+    three-host timing for the latter is a replay, not a new run.
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at

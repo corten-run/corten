@@ -223,8 +223,11 @@ A plan in two parts, a pilot and then a gated run whose K the pilot gives:
 2. `node plan.mjs <plan.json> gated <workload> <work dir> --sized-from <pilot work dir>/results`
    takes that K, and refuses when the pilot ran under another plan file or on other files than
    the plan now names by path, is not eligible or sizes no K. Then `build.sh` and `run.sh` on the
-   new work directory. In a split plan this is the same machine and boot as the pilot's, not
-   just the same CPU model. `run.sh` still refuses a CPU model other than the pilot's.
+   new work directory. Under the [machine-and-boot rules](../../CONTRIBUTING.md#workloads-on-separate-hosts),
+   a plan's own pilot and gate use the same assigned machine and boot, not just the same CPU
+   model. Those rules apply even if parts run serially or the plan omits `split`. If a gate
+   uses an earlier eligible A/A from another machine, post the gate host's IDs before the new
+   plan's first turn. `run.sh` still refuses a CPU model other than the sizing A/A's.
 
 With a number for K the plan's `sizedFrom` says which A/A it was sized from. When that A/A is
 results of this kit, `--sized-from <results dir>` checks the number: the A/A must be eligible, K
@@ -574,9 +577,10 @@ side's aligned sections, its list and the second pads' lines.
     `machine-id` (the SHA-256 of `corten-placement/v1`, a newline, the Linux machine ID, and a final
     newline) and `boot-id` (the Linux boot UUID). Put those two IDs alongside each host label in
     the posted plan or amended assignment, not in `plan.json`. The kit enforces the exact CPU
-    model in `plan.json` for a split plan but does not enforce the posted assignments. Match
-    each part's IDs to its posted assignment. Match each `placement.txt` to its part's run ID
-    and check its UTC `started` and `ended` lines for overlap between parts assigned to one host.
+    model in `plan.json` for a split plan but does not enforce the posted assignments. Do not
+    read a part whose IDs do not match its posted assignment. Match each `placement.txt` to its
+    part's run ID and check its UTC `started` and `ended` lines for overlap between parts on one
+    host. Two labels with one boot ID share one running kernel: their parts must not overlap.
     Equal fingerprints alone do not identify one machine: cloned images can carry the same
     machine ID. The boot ID distinguishes their running instances. The record does not attest
     quiet or physical hardware. Older receipts lack the IDs; model and timestamps alone cannot
@@ -611,9 +615,10 @@ side's aligned sections, its list and the second pads' lines.
     logs for other workloads.
 14. It neither declares nor takes the counts of the catalog's `page` and `json` that item 2 asks
     of a plan that reads a probe across placements. The plan file has no field for them, so they
-    go in the posted plan, before the plan's first turn and before either count is taken. Nor
-    does it check the workload such a plan names for each target: a workload's `declared` can
-    carry the match and its reason, which the report prints as written. A workload read for
+    go in the posted plan, before the plan's first turn and before either count is taken. See the
+    [assignment and receipt rules](../../CONTRIBUTING.md#workloads-on-separate-hosts) for the
+    count's host. Nor does it check the workload such a plan names for each target: a workload's
+    `declared` can carry the match and its reason, which the report prints as written. A workload read for
     that case after one build read its margin outside names the margin in `reads`; the report's
     pass or miss for it then says only whether the target comes under the case, and the single
     build's reading stands.
@@ -638,8 +643,10 @@ The scripts assume, and nothing in a plan changes: an x86-64 Linux host (a pad i
 `0xcc`); ports 18081 and 18082 on 127.0.0.1 for a placement's two servers (`plan.mjs` writes
 them to `resolved.sh` as `PORT_A` and `PORT_B`) and 18083 for `verify.sh`'s, free when a run starts; `cc` on `PATH` as the C compiler that assembles the pads
 and that `rustc` links through (`wrap/cc` runs `/usr/bin/cc` after recording the link); a probe
-binary named `probe`; `/proc/cpuinfo` for the CPU model; and, for `setup.sh` only, Debian 13's
-package names. `get.lua` and the generated request script are `wrk`'s Lua.
+binary named `probe`; `/proc/cpuinfo` for the CPU model; a valid `/etc/machine-id` (32 lowercase
+hex digits, not all zero) and `/proc/sys/kernel/random/boot_id` for the host record; and, for
+`setup.sh` only, Debian 13's package names. `run.sh` refuses invalid IDs before creating run
+results. `get.lua` and the generated request script are `wrk`'s Lua.
 
 ## Carried files
 
@@ -655,7 +662,7 @@ files of those names under the tag `evidence/deadline-timer-2`; about a fifth of
 
 `npm run check` runs `pads.test.mjs`, `stats.test.mjs`, `map.test.mjs`, `report.test.mjs`,
 `answers.test.mjs`, `trend.test.mjs` and `verify.test.mjs` without a bench host. The Linux
-fixture that runs the full dry-run pipeline skips when `/etc/machine-id` is missing. Two test
+fixture that runs the full dry-run pipeline skips without a valid `/etc/machine-id`. Two test
 files read earlier runs' kept files under the tags `evidence/placement-sizing-1999` (an A/A's counts) and `evidence/placement-aligned-code-6`
 (the maps), which are too large for `bench/`; in a checkout without those tags they fail with the
 `git fetch` that brings them ([`tags.mjs`](tags.mjs)).

@@ -97,6 +97,7 @@ if [ "$DRY" = 0 ] && [ -n "${PADS_HEAD:-}" ]; then
     [ "$model" = "${PHASE_MODEL:-}" ] || finish 1 "refused: this host's CPU is '$model', not the qualifying ordinary pilot's '${PHASE_MODEL:-}'"
 fi
 for c in $CPU_SERVER $(echo "$CPU_LOAD" | tr ',' ' ') $CPU_DRIVER; do taskset -c "$c" true 2>/dev/null || finish 1 "refused: no CPU $c to pin to"; done
+host_id=$(record_host_id "$model") || finish 1 "refused: cannot record a valid machine and boot ID"
 RES=$WORK/results
 mkdir -p "$RES"
 [ ! -f "$HOME/.cargo/env" ] || . "$HOME/.cargo/env"
@@ -106,7 +107,7 @@ RUN_ID=sealed-v1-$(cat /proc/sys/kernel/random/uuid) || finish 1 "refused: canno
 cp -R "$PL" "$RES/plan"
 say() { echo "$*" | tee -a "$RES/progress.log"; }
 
-record_host_id "$model" >"$RES/host-id.txt" || finish 1 "refused: cannot record a valid machine and boot ID (results/host-id.txt)"
+printf '%s\n' "$host_id" >"$RES/host-id.txt" || finish 1 "refused: cannot save results/host-id.txt"
 
 # The counters, counted for a process that is attached to as a turn's server is, all at 100%.
 pf=$RES/preflight; mkdir -p "$pf"
