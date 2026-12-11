@@ -429,7 +429,7 @@ Smallest first, each pull request reviewable and readable alone.
    insert (estimated), on answers that lacked it, a correctness cost recorded as
    [CONTRIBUTING.md](../CONTRIBUTING.md#accepting-a-correctness-cost) asks.
 3. The startup halves, one a pull request, inside `App`, no word and no stage omitted:
-   1. The planned read for text answers ([Choice 28](design.md#choice-fixed-stages)): the security and cache lines written from
+   1. Built: the planned read for text answers ([Choice 28](design.md#choice-fixed-stages)). The security and cache lines are written from
       the scope's encoded block to the wire for a request that carries only `Host`, as the
       planned JSON read does. This is not the "compiled API header maps" variant measured at
       14 instructions more on `GET` and 48 more at depth 16
@@ -451,10 +451,11 @@ Smallest first, each pull request reviewable and readable alone.
    Values 1 and 6: the default path gets cheaper with no new concept. Tests: the planned and
    the ordinary path held equal for each answer class, as the JSON read's parity test does,
    and the security, cache and cancellation suites. Reading: counted for no regression, with
-   answers byte-identical; cycles for a claim of speed. Estimated benefit of item 1: the
-   kit's staged `get` costs 5,032 instructions and two allocations more than `unstaged` at
-   `c6d973c068` (measured), an upper bound for a text read since the staged handler also takes
-   a body; the JSON read took 5,356 of its 17,119 (measured). Cost: a planned path for each
+   answers byte-identical; cycles for a claim of speed. The two historical rows do not isolate
+   the benefit: staged `get` costs 5,032 instructions and two allocations more than `unstaged`
+   at `c6d973c068` (measured), but its handler also takes a body. The kit uses `text-planned`
+   to measure item 1 and `text-planned-cookie` to measure its declined path. The JSON read took
+   5,356 of its 17,119 instructions (measured). Cost: a planned path for each
    answer class, kept equal by its test, and binary size (0.83% for the JSON read, measured in
    its pull request).
 4. One stack value. `App` builds each route's plan as one value with a slot a layer;
@@ -575,7 +576,7 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 3. Measured: the planned JSON read's instructions in
    [design Choice 28](design.md#choice-fixed-stages) and its cycles in its pull request,
    linked above. The planned text read uses the same writer and is held against the ordinary
-   stages by its own wire tests ([Choice 28](design.md#choice-fixed-stages)).
+   stages by its own wire tests ([Choice 78](design.md#choice-own-http1)).
 4. Platform: a browser sends `Sec-Fetch-Site`, or `Origin`, on a cross-site write, as
    `Policy::same_origin` documents (read there, not probed for this page); HttpArena validates
    the lines named above and defines Standard as quoted.
@@ -624,7 +625,7 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 4. 2026-12-11, the planned JSON read's instructions as
    [design Choice 28](design.md#choice-fixed-stages) records them (`29c84c5a16` against
    `ba8aeb9643`), and its cycle readings as its pull request records them; read, not repeated.
-   [Choice 28](design.md#choice-fixed-stages) also records the evidence for planned text.
+   [Choice 78](design.md#choice-own-http1) records the planned text wire tests.
 5. 2026-12-11, the readers and their fallbacks, the `Answer` impls and `PAGE`, the app's
    error page and what it takes, `Middleware::call`, the lane, its submit-key rule and its
    header pass (which sends no `Strict-Transport-Security`), the kept answers' write count,

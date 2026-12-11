@@ -43,13 +43,14 @@ use crate::kept::Verdict;
 
 /// A request's answer on its way: what an [`Endpoint`] and the stages give.
 pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
+type ReadWriter = dyn Fn(Request) -> Answering + Sync;
 
 /// A route's handler for one or more methods, with its state: what the router calls.
 pub(crate) trait Endpoint: Send + Sync + 'static {
     fn call(&self, req: Request) -> Answering;
 
-    /// Use the compiled writer, or name the original handler for the ordinary stages.
-    fn planned<'a>(&'a self, _: &mut Option<Request>) -> Result<Answering, Option<&'a Route>> {
+    /// Select the compiled writer, or name the original handler for the ordinary stages.
+    fn planned(&self, _: &Request) -> Result<&ReadWriter, Option<&Route>> {
         Err(None)
     }
 
@@ -985,12 +986,9 @@ impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMetho
         self.ordinary.call(req)
     }
 
-    // Keep request eligibility and construction of the planned future out of ordinary dispatch.
-    // This method may be hot on an API, so it is not marked cold.
-    #[inline(never)]
-    fn planned<'a>(&'a self, held: &mut Option<Request>) -> Result<Answering, Option<&'a Route>> {
-        if self.plan.accepts(held.as_ref().expect("the stages have the request")) {
-            Ok((self.planned)(held.take().expect("the stages have the request")))
+    fn planned(&self, req: &Request) -> Result<&ReadWriter, Option<&Route>> {
+        if self.plan.accepts(req) {
+            Ok(&self.planned)
         } else {
             Err(Some(&self.ordinary))
         }

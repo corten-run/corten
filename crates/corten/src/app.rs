@@ -3394,18 +3394,18 @@ const _: fn() = || {
 /// every request (`Next`) on top of the future.
 impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED> {
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
-        // Capture the slot directly instead of moving a captured request into it.
-        let mut held = Some(req);
         let route = if PLANNED {
-            match route.planned(&mut held) {
-                Ok(answer) => return answer,
+            match route.planned(&req) {
+                Ok(answer) => return answer(req),
                 // Use this same stage Arc on a declined read, not a second Arc around it.
                 Err(ordinary) => ordinary.unwrap_or(route),
             }
         } else {
             route
-        }
-        .clone();
+        };
+        let route = route.clone();
+        // Capture the slot directly instead of moving a captured request into it.
+        let mut held = Some(req);
         Box::pin(async move {
             let mut pending = Inbound(&mut held);
             #[cfg(feature = "compress")]

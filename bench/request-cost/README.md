@@ -57,6 +57,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | --- | --- | --- | --- |
 | `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a body reader, a short `String` out | `3` |
 | `text-planned` | `planned-text` | The same GET with only `Host`, but to an API whose handler reads only the typed query | `3` |
+| `text-planned-cookie` | `planned-text` | The same request with `Cookie: probe=1`, which makes the route take the ordinary stages | `3` |
 | `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
 | `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |
@@ -240,9 +241,10 @@ inputs on both sides with the new probe; that is not a measurement of a framewor
 `get` and `unstaged` differ by more than the stages. The historical staged handler, which also
 answers `post`, takes the request's body; a handler of a route that says `unstaged` cannot (the
 compiler refuses it). `text-planned` reads only `Params`, so it qualifies for the built-in text
-read plan ([design Choice 28](../../docs/design.md#choice-fixed-stages)). It adds a capture,
-three instruction windows and one allocation window per build, without changing `get` or its
-controls. The chunked pair uses the historical handler: it collects the
+read plan ([design Choice 28](../../docs/design.md#choice-fixed-stages)). `text-planned-cookie`
+adds a header the plan declines, counting the ordinary stages on the same route. Each adds an
+answer capture, three instruction windows and one allocation window per build, without changing
+`get` or its controls. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any
 chunk or reordering chunks so the byte sequence changes gives a different answer. This reads
 per-chunk handling, 18 size lines and their line ends, not bulk body bytes; use a

@@ -337,6 +337,7 @@ const historicalCases = {
     request: offerRequests, body: "", type: "text/plain; charset=utf-8",
   },
   "text-planned": { configuration: "planned-text", request: get("/baseline11?a=1&b=2"), body: "3" },
+  "text-planned-cookie": { configuration: "planned-text", request: get("/baseline11?a=1&b=2", ["Cookie: probe=1"]), body: "3" },
 };
 
 /** Keep every reading slot, with the native request oracle and trace controls for each row. */
