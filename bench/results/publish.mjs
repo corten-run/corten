@@ -203,7 +203,8 @@ const render = {
 
 // Native reporters calculate the numbers. Keep only their public table fields,
 // recognized scopes and outcome classes, never arbitrary Markdown prose.
-const publicWords = new Set([...Object.keys({ ...allApps, ...catalogPeers, ...jsonPeers }),
+const adapterIds = new Set(Object.keys({ ...allApps, ...catalogPeers, ...jsonPeers }));
+const publicWords = new Set([...adapterIds,
   "app", "api", "load", "fixture", "fixture-page", "api-page", "fixture-json", "api-json", "fixed", "sat64", "sat256",
   "catalog-v1 / fixture", "catalog-v1 / api", "marketplace-v2 / fixture", "marketplace-v2 / api",
   "catalog-v1-fixture-neutral-json", "catalog-v1-api-neutral-json", "marketplace-v2-fixture-neutral-json", "marketplace-v2-api-neutral-json",
@@ -244,7 +245,7 @@ function nativeTables(markdown) {
         current.rows.push(cells.map((cell, i) => {
           if (isNativeCell(cell)) return cell;
           const mark = adapterMark.exec(cell);
-          if (current.columns[i] === "Framework" && mark && publicWords.has(mark.groups.app)) {
+          if (current.columns[i] === "Framework" && mark && adapterIds.has(mark.groups.app)) {
             return cell.includes(" * ") || cell.includes("(stopped:") ? "Fail: " + mark.groups.app : mark.groups.app;
           }
           return "not published";
@@ -270,28 +271,36 @@ function nativeTables(markdown) {
 function showNative({ status, tables }, group) {
   requireThat(Object.hasOwn(nativeVerdicts, status) && Array.isArray(tables) && tables.length, "invalid saved native tables");
   const validCell = (value) => typeof value === "string" && (isNativeCell(value)
-    || (value.startsWith("Fail: ") && publicWords.has(value.slice(6))));
+    || (value.startsWith("Fail: ") && adapterIds.has(value.slice(6))));
   for (const { scope, columns, rows } of tables) {
     requireThat(typeof scope === "string" && (!scope || scope.split(" / ").every((title) => scopeName.test(title)))
       && Array.isArray(columns) && columns.length && columns.every((c) => nativeColumns.has(c))
       && Array.isArray(rows) && rows.every((row) => Array.isArray(row) && row.length === columns.length && row.every(validCell)),
     "invalid saved native table");
   }
-  const hasRows = (first, metric) => tables.some(({ columns, rows }) => columns[0] === first
-    && columns.includes(metric) && rows.some(([app]) => publicWords.has(app) || app.startsWith("Fail: ")));
+  const adapterId = (label) => label.replace(/^Fail: /, "");
+  const catalogHeadlines = tables.filter(({ columns }) => columns[0] === "Framework"
+    && columns.some((c) => c === "Memory page successful req/s" || c === "Memory page req/s"));
+  const hasMetric = (table, metric) => {
+    const i = table.columns.indexOf(metric);
+    return i >= 0 && table.rows.some((row) => adapterIds.has(adapterId(row[0])) && numeric.test(row[i]));
+  };
   const hasComparison = group === "catalog-page"
-    ? ["Memory page successful req/s", "Memory page req/s"].some((metric) => hasRows("Framework", metric))
-    : group === "json-api" ? hasRows("App", "Verified passes") : hasRows("Framework", "req/s");
-  requireThat(hasComparison || (group === "localized-marketplace" && hasRows("Candidate", "Result")),
-    "native report has no comparison or admission rows");
+    ? catalogHeadlines.some((table) => table.columns.some((metric) => metric.startsWith("Memory page ") && hasMetric(table, metric)))
+    : group === "json-api"
+      ? tables.some((table) => table.columns[0] === "App" && hasMetric(table, "Verified passes"))
+      : tables.some((table) => table.columns[0] === "Framework" && hasMetric(table, "req/s"));
+  const hasAdmission = group === "localized-marketplace" && tables.some(({ columns, rows }) =>
+    columns[0] === "Candidate" && columns[1] === "Result"
+    && rows.some(([app, result]) => adapterIds.has(app) && ["admitted", "excluded, not timed"].includes(result)));
+  requireThat(hasComparison || hasAdmission, "native report has no comparison or admission rows");
   requireThat(status !== "complete" || hasComparison, "complete native report has no comparison rows");
   if (group === "catalog-page") {
     const outcomes = tables.find((t) => t.columns[3] === "Passed / failed / requested passes");
-    const headline = tables.find((t) => t.columns[0] === "Framework");
-    if (outcomes && headline) {
+    if (outcomes) for (const headline of catalogHeadlines) {
       headline.columns = [...headline.columns, "Timed result"];
       headline.rows = headline.rows.map((row) => {
-        const adapter = row[0].replace(/^Fail: /, "");
+        const adapter = adapterId(row[0]);
         const runs = outcomes.rows.filter(([app]) => app === adapter).map((r) => r[3].split("/").map(Number));
         const verdict = adapter !== row[0] || runs.some(([, failed]) => failed > 0) ? "Fail" :
           runs.length === 6 && runs.every(([pass, fail, asked]) => pass === asked && fail === 0 && asked > 0) ? "Pass" : "Incomplete";
