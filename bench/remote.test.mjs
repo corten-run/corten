@@ -5,7 +5,15 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { destroy, job, oldIds, options, plan, run, transport } from "./remote.mjs";
 
+import { options as clientHeavyOptions } from "./client-heavy/contract.mjs";
+
 const sha = "0".repeat(40);
+const apiError = (detail) => Object.assign(new Error("doctl failed"), { stdout: JSON.stringify({ errors: [{ detail }] }) });
+const gone = (id) => apiError(`GET https://api.digitalocean.com/v2/droplets/${id}: 404 (request "r") The resource you were accessing could not be found.`);
+const fakeClock = (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at });
+  return async (ms) => t.mock.timers.tick(ms);
+};
 const at = new Date("2026-12-10T01:02:03.456Z");
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const cases = [
@@ -29,6 +37,11 @@ test("every group selects its standalone entry point, round, placement and resul
     assert.match(p.output, new RegExp(`^bench/results-remote/2026-12-10T010203-456Z-${group}-0{10}$`));
     assert.equal(p.run.includes("--out"), result === "/results" || group === "hardening");
     assert.equal(p.run.includes("--build"), group !== "client-heavy");
+    if (group === "client-heavy") {
+      assert.deepEqual(p.run.slice(3), ["--profile", "client-heavy-comparison-v1", "--out", path]);
+      assert.match(job(p), /'--profile' 'client-heavy-comparison-v1'/);
+      assert.equal(clientHeavyOptions(p.run.slice(2)).invocation.effective.profile, "client-heavy-comparison-v1");
+    }
     const wire = transport(p, "192.0.2.10");
     assert.match(wire.pack.at(-1), new RegExp(`^tar -czf /root/corten-bench/results\\.tgz -C '${path}' \\.$`));
     assert.deepEqual(wire.results.slice(-2), ["root@192.0.2.10:/root/corten-bench/results.tgz", `${p.output}/.upload/results.tgz`]);
@@ -50,12 +63,15 @@ test("explicit layout overrides, timed groups and safe passthrough", () => {
   assert.throws(() => options(["--group", "json-api", "--receipts", "x.json"]), /Unknown option/);
   assert.throws(() => options(["--group", "hardening", "--", "--out", "/tmp/elsewhere"]), /output/);
   assert.throws(() => options(["--cleanup", "--age-hours", "0"]), /positive/);
+  assert.throws(() => options(["--cleanup", "--age-hours", "1", "--context", ""]), /context/);
 });
 
 test("dry-run prints SSH, SCP, create and exact-ID deletion without executing those programs", async (t) => {
   const log = t.mock.method(console, "log", () => {});
   for (const [group, layout] of [["json-api", "c-32"], ["fullstack-browser", "c-8"]]) {
-    const o = options(["--group", group, "--ssh-key", "42", "--dry-run"]);
+    const context = group === "json-api" ? "default" : "bench";
+    const o = options(["--group", group, "--ssh-key", "42", "--dry-run",
+      ...(context === "default" ? [] : ["--context", context])]);
     await run(o, new AbortController().signal, ([bin, ...args]) => {
       assert.equal(bin, "git");
       assert.ok(args.includes("rev-parse"));
@@ -67,7 +83,10 @@ test("dry-run prints SSH, SCP, create and exact-ID deletion without executing th
     assert.match(out, /'--tag-name' 'corten-bench-remote'/);
     assert.match(out, /'ssh'.*nohup/);
     assert.match(out, /'scp'.*run\.log/);
-    assert.match(out, /'delete' '<id>' '--force'\r?\n'doctl' 'compute' 'droplet' 'get' '<id>'/);
+    assert.match(out, /'delete' '<id>' '--force'\r?\n'doctl'.* 'get' '<id>'/);
+    const commands = out.split("\n").filter((line) => line.startsWith("'doctl'"));
+    assert.equal(commands.length, 4);
+    assert.ok(commands.every((line) => line.startsWith("'doctl' '--context' '" + context + "' ")));
   }
 });
 
@@ -100,16 +119,17 @@ for (const cancel of [false, true]) {
       }
       calls.push(bin);
       if (bin === "doctl") {
-        const [, , verb, name] = args;
+        assert.deepEqual(args.slice(0, 2), ["--context", "default"]);
+        const [, , , , verb, name] = args;
         if (verb === "create") {
-          assert.deepEqual(opts, { detached: true });
+          assert.equal(opts.detached, true);
           if (cancel) controller.abort();
           return JSON.stringify([{ id: 7, name }]);
         }
         assert.equal(name, "7");
         if (verb === "delete") { deleted = true; return ""; }
         assert.equal(verb, "get");
-        if (deleted) throw Object.assign(new Error("gone"), { stderr: "GET https://api.digitalocean.com/v2/droplets/7: 404" });
+        if (deleted) throw gone(7);
         return JSON.stringify([{ id: 7, status: "active", networks: { v4: [{ type: "public", ip_address: "192.0.2.1" }] } }]);
       }
       if (bin === "ssh" && args.at(-1).includes("then cat")) {
@@ -145,28 +165,85 @@ test("cleanup selects only old droplets with the exact tag", () => {
     { id: 5, tags: "corten-bench-remote-not", created_at }], +at), ["1"]);
 });
 
-test("retirement waits for a GET 404 naming the deleted ID, not a different ID or an auth error", async () => {
+for (const listFails of [false, true]) {
+  test(listFails ? "unavailable create recovery prints the exact name and account list command" :
+    "failed create polls past empty lists and removes every exact-name match", async (t) => {
+    const pause = fakeClock(t);
+    const log = t.mock.method(console, "error", () => {});
+    const root = resolve(repo, "bench/results-remote"), rootExisted = existsSync(root);
+    const output = resolve(root, "2026-12-10T010203-456Z-hardening-0000000000");
+    assert.ok(!existsSync(output));
+    const controller = new AbortController();
+    const deleted = [], gets = [];
+    let name, lists = 0;
+    t.after(() => {
+      if (existsSync(output)) rmSync(output, { recursive: true });
+      if (!rootExisted && existsSync(root)) rmdirSync(root);
+    });
+    const o = options(["--group", "hardening", "--ssh-key", "42", "--context", "bench"]);
+    await assert.rejects(run(o, controller.signal, async ([bin, ...args], opts) => {
+      if (bin === "git") return args.includes("rev-parse") ? sha : "";
+      if (bin === "tar") return "";
+      assert.equal(bin, "doctl");
+      assert.deepEqual(args.slice(0, 4), ["--context", "bench", "compute", "droplet"]);
+      assert.equal(opts.detached, true);
+      const [verb, value] = args.slice(4);
+      if (verb === "create") {
+        name = value;
+        controller.abort();
+        throw new Error("create timed out");
+      }
+      if (verb === "list") {
+        assert.deepEqual(args.slice(5), ["--output", "json"]);
+        lists++;
+        if (listFails || lists === 2) throw new Error("list failed");
+        const other = { name: name + "-other", id: 8, tags: ["corten-bench-remote"] };
+        return JSON.stringify(lists < 3 ? [other] : lists < 6
+          ? [other, { name, id: 7 }] : [other, { name, id: 7 }, { name, id: 9 }]);
+      }
+      if (verb === "delete") { deleted.push(value); return ""; }
+      assert.equal(verb, "get");
+      gets.push(value);
+      throw gone(value);
+    }, pause), /create not acknowledged/);
+    assert.ok(lists >= 6);
+    assert.equal(Date.now() - +at, 180_000);
+    assert.deepEqual(deleted, listFails ? [] : ["7", "9"]);
+    assert.deepEqual(gets, deleted);
+    const messages = log.mock.calls.flatMap(({ arguments: args }) => args).join("\n");
+    if (listFails) {
+      assert.ok(messages.includes(name));
+      assert.match(messages, /'doctl' '--context' 'bench' 'compute' 'droplet' 'list'/);
+    } else assert.equal(messages, "");
+    assert.ok(!existsSync(resolve(output, ".upload")));
+  });
+}
+
+test("retirement retries DELETE while the exact ID is present and stops at a JSON GET 404", async (t) => {
+  const pause = fakeClock(t);
   const calls = [];
-  const replies = [null, "GET https://api.digitalocean.com/v2/droplets/8: 404 (request id)",
-    "GET https://api.digitalocean.com/v2/droplets/7: 401 (request id)",
-    "GET https://api.digitalocean.com/v2/droplets/7: 404 (request id)"];
   await destroy({ context: "bench" }, "7", async (args) => {
-    calls.push(args);
-    const stderr = replies.shift();
-    if (stderr) throw Object.assign(new Error("provider replied"), { stderr });
-  }, async () => {});
-  assert.equal(calls.length, 4);
-  assert.deepEqual(calls[0], ["doctl", "--context", "bench", "compute", "droplet", "delete", "7", "--force"]);
-  assert.ok(calls.slice(1).every((call) => call.slice(-4).join(" ") === "get 7 --output json"));
+    assert.deepEqual(args.slice(0, 5), ["doctl", "--context", "bench", "compute", "droplet"]);
+    calls.push(args.slice(5, 7).join(" "));
+    if (calls.length === 1) throw new Error("DELETE timed out");
+    if (calls.length === 4) throw gone(7);
+    return JSON.stringify([{ id: 7 }]);
+  }, pause);
+  assert.deepEqual(calls, ["delete 7", "get 7", "delete 7", "get 7"]);
 });
 
-test("retirement reads doctl's JSON error, which --output json writes to stdout", async () => {
-  // Shape observed from doctl for a deleted droplet: exit 1, empty stderr, JSON on stdout.
-  const stdout = JSON.stringify({ errors: [{ detail:
-    "GET https://api.digitalocean.com/v2/droplets/7: 404 (request \"r\") The resource you were accessing could not be found." }] });
+test("retirement ignores non-JSON, wrong-ID, wrong-method and non-404 errors, then prints the exact delete command at deadline", async (t) => {
+  const pause = fakeClock(t);
+  const lookalikes = [
+    Object.assign(new Error("not JSON"), { stderr: "GET https://api.digitalocean.com/v2/droplets/7: 404" }),
+    gone(8),
+    apiError("DELETE https://api.digitalocean.com/v2/droplets/7: 404"),
+    apiError("GET https://api.digitalocean.com/v2/droplets/7: 401 (request \"404\")"),
+    apiError("failed GET https://api.digitalocean.com/v2/droplets/7: 404"),
+  ];
   let gets = 0;
-  await destroy({}, "7", async (args) => {
-    if (args.includes("get")) { gets++; throw Object.assign(new Error("doctl failed (1)"), { stdout, stderr: "" }); }
-  }, async () => { throw new Error("should not wait"); });
-  assert.equal(gets, 1);
+  await assert.rejects(destroy({ context: "bench" }, "7", async (args) => {
+    if (args.includes("get")) throw lookalikes[gets++ % lookalikes.length];
+  }, pause), /droplet 7.*'doctl' '--context' 'bench' 'compute' 'droplet' 'delete' '7' '--force'/s);
+  assert.ok(gets >= lookalikes.length);
 });
