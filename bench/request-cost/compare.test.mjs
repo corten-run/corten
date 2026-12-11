@@ -339,6 +339,11 @@ test("an ordinary pair selects the cookie answer on each side of the encoding co
   assert.equal(hasHistoricalCookiePath(merge), false);
   assert.throws(() => hasHistoricalCookiePath("0".repeat(40)), /needs a commit object/);
   assert.throws(() => hasHistoricalCookiePath(git("rev-parse", prior + "^{tree}")), /needs a commit object/);
+  // An annotated tag of a pre-encoding commit peels to it in merge-base, so it must be refused by identity.
+  const tag = spawnSync("git", ["hash-object", "-t", "tag", "-w", "--stdin"], { cwd: kit, encoding: "utf8",
+    input: `object ${prior}\ntype commit\ntag cookie-path-probe\ntagger Probe <probe@example.invalid> 0 +0000\n\nprobe\n` });
+  assert.equal(tag.status, 0, tag.stderr);
+  assert.throws(() => hasHistoricalCookiePath(tag.stdout.trim()), /needs a commit object/);
   const save = (dir, bytes) => {
     const file = join(dir, "answers", "cookie-path.http");
     writeFileSync(file, bytes);
