@@ -3075,21 +3075,15 @@ pub mod cookie {
                 return self;
             }
             let mut out = String::with_capacity(path.len() + 2 * encoded);
-            // Each run kept as it is is copied at once. A run is ASCII; between two encoded bytes
-            // of one character it is empty, and skipped there, as that is not a character boundary.
-            let mut start = 0;
-            for (i, b) in path.bytes().enumerate() {
+            for b in path.bytes() {
                 if CLASS[usize::from(b)] == ENCODE {
-                    if i > start {
-                        out.push_str(&path[start..i]);
-                    }
                     out.push('%');
                     out.push(char::from(b"0123456789ABCDEF"[usize::from(b >> 4)]));
                     out.push(char::from(b"0123456789ABCDEF"[usize::from(b & 15)]));
-                    start = i + 1;
+                } else {
+                    out.push(char::from(b));
                 }
             }
-            out.push_str(&path[start..]);
             self.path = out;
             self
         }
