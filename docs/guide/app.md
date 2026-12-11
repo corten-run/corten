@@ -3770,8 +3770,13 @@ upstream sets: pages another origin may frame are sent none (it cannot name one)
 the app may frame `SAMEORIGIN`. Who may frame a page stays enforced where the app's CSP is not: a
 relayed answer that brings its own CSP, and under `Policy::report_only` a page another origin may
 frame, are also sent an enforced `Content-Security-Policy` of their `frame-ancestors` alone.
-Staged API answers and early staged host refusals (such as `421`) rely on the enforced
-`frame-ancestors 'none'` alone, unless the CSP is report-only, when they keep `X-Frame-Options: DENY`.
+This split is intentional: pages keep the fallback for browsers that only read `X-Frame-Options`.
+Staged API answers and early staged host refusals (such as `421`) are not Corten pages and omit
+that extra header when Corten's `frame-ancestors 'none'` is enforced. With `Policy::report_only`,
+they keep `X-Frame-Options: DENY`; an API relay with an enforced CSP of its own also gets an
+enforced `frame-ancestors 'none'` beside that policy. A legacy browser can therefore frame an
+HTML answer from an API under the default policy if it does not enforce `frame-ancestors`
+([design Choice 80](../design.md#choice-api-security-headers)).
 Frame read-only pages: a
 parent on another site gets none of the app's `SameSite` cookies (Corten's cookie helper makes them
 `Lax`), so the page is drawn signed out there, but a parent on the same site (`blog.example.com`
@@ -3876,8 +3881,9 @@ their own shell key:
 ```
 
 Page routes send `Referrer-Policy: strict-origin-when-cross-origin` by default: other sites get
-only the origin, not the full address. Staged API answers and early staged host refusals do not
-repeat that browser default. A page whose address carries a secret (an OAuth consent's `?token=`, a password reset,
+only the origin, not the full address. Staged API answers and early staged host refusals omit the
+header at that default because browsers that follow the spec use the same policy without it.
+A page whose address carries a secret (an OAuth consent's `?token=`, a password reset,
 an invitation, a magic link) should not send it even to the app's own logs with the stylesheet and
 font requests it makes, so its area makes the policy stricter with `referrer(Referrer::StrictOrigin)`
 (the origin only, to everyone), `Referrer::SameOrigin` (nothing to other sites) or

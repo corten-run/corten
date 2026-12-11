@@ -1117,6 +1117,7 @@ async fn who_may_frame_a_page_is_enforced_whatever_else_its_answer_or_policy_doe
         .policy(policy)
         .api::<ApiRoot>(|api| {
             api.route::<ApiRates>(crate::Methods::reads(get(|| async { "rates" })))
+                .route::<ApiItems>(crate::Methods::reads(get(|| async { ([(header::X_FRAME_OPTIONS, "SAMEORIGIN")], "items") })))
                 .route::<ApiDown>(crate::Methods::reads(get(move || async move { relayed() })))
         })
         .router()
@@ -1165,11 +1166,28 @@ async fn who_may_frame_a_page_is_enforced_whatever_else_its_answer_or_policy_doe
     assert_eq!(all(&headers, header::CONTENT_SECURITY_POLICY), ["frame-ancestors https://partner.example"]);
     assert!(!headers.contains_key(header::X_FRAME_OPTIONS));
 
-    let (_, headers, _) = call_with(router, "GET", "/api/rates", None, None).await;
+    let (_, headers, _) = call_with(router.clone(), "GET", "/api/rates", None, None).await;
     assert_eq!(headers["content-security-policy-report-only"], "default-src 'none'; frame-ancestors 'none'");
     assert!(!headers.contains_key(header::CONTENT_SECURITY_POLICY));
     assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY", "the only enforced framing denial");
     assert!(!headers.contains_key(header::REFERRER_POLICY));
+
+    let (status, headers, _) = call_with(router.clone(), "GET", "/api/items", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!headers.contains_key(header::CONTENT_SECURITY_POLICY));
+    assert_eq!(all(&headers, header::X_FRAME_OPTIONS), ["DENY"], "replaces the handler's SAMEORIGIN");
+
+    let (status, headers, _) = call_with(router.clone(), "GET", "/api/down", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_SECURITY_POLICY_REPORT_ONLY], "default-src 'none'; frame-ancestors 'none'");
+    assert_eq!(all(&headers, header::CONTENT_SECURITY_POLICY), ["frame-ancestors *", "frame-ancestors 'none'"]);
+    assert_eq!(all(&headers, header::X_FRAME_OPTIONS), ["DENY"], "report-only keeps the fallback even beside enforced CSP");
+
+    let request = Request::get("/api/rates").header(header::HOST, "elsewhere.example").body(Body::empty()).unwrap();
+    let refusal = router.oneshot(request).await.unwrap();
+    assert_eq!(refusal.status(), StatusCode::MISDIRECTED_REQUEST);
+    assert!(!refusal.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+    assert_eq!(refusal.headers()[header::X_FRAME_OPTIONS], "DENY");
 
     // Without another origin, X-Frame-Options enforces it, and the policy's value replaces a handler's.
     let (_, headers, _) = call_with(app(crate::security::Policy::new().report_only()), "GET", "/", None, None).await;
