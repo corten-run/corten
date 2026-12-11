@@ -12087,13 +12087,15 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-10, `0c2be19f68` (the event-stream EOF exception): the focused
-    HTTP/1.1 test drops a waiting SSE body after FIN and keeps an ordinary stream and a
-    length-framed SSE response under the same FIN. Before the fix a clean close of an idle
-    benchmark feed held its reader for 30.009 s on local TCP. With the fix, all eight Corten-only
-    native Recoverable Live and Live Delivery journeys observed zero readers 0.6–1.3 ms after
-    detach, and the six 1/2/4-client measurement receipts replayed. This checks stream release,
-    not comparative cost or whole-group qualification;
+    Last checked: 2026-12-10, `b310f9e319` (feed-only EOF exception): the loopback test
+    observes the feed lose its subscriber after TCP FIN within the 5 s test bound, before any
+    keep-alive. Deterministic pipe tests deliver the tail of ordinary SSE in HTTP/1.0 and
+    HTTP/1.1 and drain a blocked subscription's ready bytes, including the chunk terminator
+    when the producer ends. The generic tail and slow-reader controls failed at `8cf531a332`.
+    The x86-64 Linux all-features debug connection future was 728 bytes at `8cf531a332`
+    and 720 bytes at `b310f9e319`. Before any fix, an idle benchmark feed held its reader
+    for 30.009 s on local TCP after a clean close. These are teardown and layout checks,
+    not comparative request cost or whole-group qualification;
     2026-12-09, `468ae42586351e24a2502bf42b3f7510053813e6`: the
     [hosted release check](https://github.com/corten-run/corten/actions/runs/48308596493/job/148319427749)
     ran the CONNECT admission tests and both canonical HTTP/1.1 comparisons. Each feature set
