@@ -4942,11 +4942,7 @@ async fn a_client_that_closes_its_side_behind_whole_requests_is_answered_each() 
                 // Right ahead of the last answer, behind the whole of every answer before it.
                 let last = got.rfind("HTTP/1.1 200").unwrap();
                 let ahead = last.checked_sub(probe.len()).expect("room for the probe ahead of the last answer");
-                assert_eq!(
-                    got.get(ahead..last),
-                    Some(probe),
-                    "{name}: the probe comes right ahead of the last answer: {got}"
-                );
+                assert_eq!(got.get(ahead..last), Some(probe), "{name}: the probe comes right ahead of the last answer: {got}");
                 format!("{}{}", &got[..ahead], &got[last..])
             } else {
                 got
