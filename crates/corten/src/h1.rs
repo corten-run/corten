@@ -1286,8 +1286,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 match step {
                     Step::Piece(piece) => {
                         // A piece of gathered chunks is a poll's worth of them: it fills the count.
-                        self.given += if gathered == 0 { 1 } else { PIECES };
-                        reading.gathered = reading.gathered.saturating_add(gathered);
+                        if gathered == 0 {
+                            self.given += 1;
+                        } else {
+                            self.given += PIECES;
+                            reading.gathered = reading.gathered.saturating_add(gathered);
+                        }
                         let whole = reading.decoder.given();
                         reading.cut = reading.decoder.partway() && self.inbox.filled;
                         let filled = self.given >= PIECES && !reading.decoder.ends_next(self.inbox.data());
