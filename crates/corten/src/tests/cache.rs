@@ -8455,34 +8455,43 @@ async fn an_unheld_exact_body_is_read_for_a_tag_only_when_the_request_names_one(
             req = req.header(header::IF_NONE_MATCH, tag);
         }
         let res = router.clone().oneshot(req.body(Body::empty()).unwrap());
-        async move {
-            tokio::time::timeout(Duration::from_millis(500), res)
-                .await
-                .unwrap_or_else(|_| panic!("{method} {uri}, {coding}: the head waited for the body"))
-                .unwrap()
-        }
+        async move { tokio::time::timeout(Duration::from_millis(500), res).await.ok().map(Result::unwrap) }
     };
     let whole = vec![b'x'; LENGTH];
+    let mut wrong = Vec::new();
     for uri in ["/pending", "/pending/no-store", "/ready", "/ready/no-store"] {
         for coding in ["identity", "gzip"] {
             for method in ["GET", "HEAD"] {
                 let case = format!("{method} {uri}, {coding}");
-                let res = ask(method, uri, coding, None).await;
-                assert_eq!(res.status(), StatusCode::OK, "{case}");
-                assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "{case}: {:?}", res.headers());
-                assert!(!res.headers().contains_key(header::ETAG), "{case}: {:?}", res.headers());
+                let Some(res) = ask(method, uri, coding, None).await else {
+                    wrong.push(format!("{case}: the head waited for the body"));
+                    continue;
+                };
+                let headers = res.headers();
+                if res.status() != StatusCode::OK {
+                    wrong.push(format!("{case}: {}", res.status()));
+                }
+                for name in [header::CONTENT_ENCODING, header::ETAG] {
+                    if let Some(value) = headers.get(&name) {
+                        wrong.push(format!("{case}: {name} {value:?}"));
+                    }
+                }
                 if method == "GET" && uri.starts_with("/ready") {
                     let (data, trailers, failed) = frames_of(res.into_body()).await;
-                    assert!(!failed, "{case}");
-                    assert_eq!(data.concat(), whole, "{case}");
-                    assert_eq!(trailers.expect("the body keeps its trailers")["x-result"], "complete", "{case}");
+                    if failed || data.concat() != whole {
+                        wrong.push(format!("{case}: the body changed"));
+                    }
+                    if trailers.is_none_or(|trailers| trailers["x-result"] != "complete") {
+                        wrong.push(format!("{case}: the trailers were lost"));
+                    }
                 }
             }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     // A request that names a tag, even one that does not match, has the body read for its tag.
     let other = HeaderValue::from_static("W/\"0000000000000000\"");
-    let res = ask("GET", "/ready", "gzip", Some(&other)).await;
+    let res = ask("GET", "/ready", "gzip", Some(&other)).await.expect("a ready body is read at once");
     assert_eq!(res.status(), StatusCode::OK);
     assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "{:?}", res.headers());
     let tag = res.headers()[header::ETAG].clone();
@@ -8490,7 +8499,7 @@ async fn an_unheld_exact_body_is_read_for_a_tag_only_when_the_request_names_one(
     let (data, trailers, failed) = frames_of(res.into_body()).await;
     assert!(!failed && trailers.is_none());
     assert_eq!(data.concat(), whole);
-    let res = ask("GET", "/ready", "gzip", Some(&tag)).await;
+    let res = ask("GET", "/ready", "gzip", Some(&tag)).await.expect("a ready body is read at once");
     assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(res.headers()[header::ETAG], tag);
 }
