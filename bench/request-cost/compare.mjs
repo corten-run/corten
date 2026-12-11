@@ -62,6 +62,7 @@ import { parseArgs } from "node:util";
 import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "./allocations.mjs";
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, answerConnection, builtNativeOnly, builtWithoutOwnHttp1 } from "./own-http1.mjs";
+import { hasHistoricalCookiePath, historicalExpected } from "./release-differences.mjs";
 import { casesFor, OFFER_REPLIES, postReadBounds, recorded } from "./requests.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
@@ -521,7 +522,11 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const evidence = (/** @type {"base" | "head"} */ side) => {
     const built = unbuilt[side] === undefined;
     const figures = new Map(runs.map((reading) => [reading.file, built ? taken(at[side], reading) : { figure: null, why: "", refused: [], unsupported: undefined }]));
-    const answers = new Map(namesOfCases.map((name) => [name, built ? captured(at[side], name, cases[name], native) : { bytes: Buffer.alloc(0), why: "no capture", unsupported: undefined }]));
+    const oldCookie = built && /^[0-9a-f]{40}$/.test(names[side]) && hasHistoricalCookiePath(names[side]);
+    const answers = new Map(namesOfCases.map((name) => {
+      const expected = name === "cookie-path" && oldCookie ? historicalExpected(name, native) : cases[name];
+      return [name, built ? captured(at[side], name, expected, native) : { bytes: Buffer.alloc(0), why: "no capture", unsupported: undefined }];
+    }));
     const recorded = built && builtWithoutOwnHttp1(join(at[side], "own-http1"));
     const refused = (/** @type {boolean} */ turnover) => {
       const needs = (/** @type {string | number} */ name) => cases[name]?.own === true && Boolean(cases[name]?.turnover) === turnover;

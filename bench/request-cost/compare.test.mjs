@@ -16,7 +16,7 @@ import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readin
 import { WARM, median } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import * as release from "./release.mjs";
-import { differences, historicalPlan, releaseAnswer } from "./release-differences.mjs";
+import { differences, hasHistoricalCookiePath, historicalPlan, releaseAnswer } from "./release-differences.mjs";
 import { cases, casesFor, postReadBounds } from "./requests.mjs";
 import { assembleShards, buildSeconds, compilerVersion, restoreProbes, sealShard } from "./shards.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
@@ -195,11 +195,12 @@ const readMeasured = "Read from the description: `Request path: measured`, at li
 /** The verdict's line of a table. @param {string} markdown */
 const verdict = (markdown) => /** @type {string} */ (markdown.split("\n").find((line) => line.startsWith("**")));
 
-const HISTORICAL = ["prefill-f32", "prefill-f64", "options-star", "connect-tunnel", "connect-portless"];
+const HISTORICAL = ["prefill-f32", "prefill-f64", "options-star", "connect-tunnel", "connect-portless", "cookie-path"];
 const RELEASE = { tag: "v0.3.1", base: "907da923b9088fde5f433be20d61613e41d91777", head: "a".repeat(40),
   kit: "b".repeat(40), historical: { base: HISTORICAL, head: [] } };
 const { releaseReadings, releaseReport } = release;
 const legacy = (name) => {
+  if (name === "cookie-path") return Buffer.from(answer(name).toString("utf8").replace("/caf%C3%A9", "/caf\u00e9"));
   if (!name.startsWith("prefill-")) {
     const body = '{"title":"Not Found","status":404}';
     return Buffer.from(`HTTP/1.1 404 Not Found\r\ncontent-type: application/problem+json\r\ncontent-length: ${body.length}\r\n${name.startsWith("connect-") ? "connection: close\r\n" : ""}vary: accept-encoding\r\ndate: -\r\n\r\n${body}`);
@@ -312,10 +313,45 @@ test("the exact v0.3.2 patch keeps the checked mixed-transport differences", (t)
   at.seal();
   const report = release.sealedReleaseReport(at.root, identity);
   assert.ok(report.casesCompared.includes("get"));
-  for (const name of changed) {
+  for (const name of ["cookie-path", ...changed]) {
     assert.ok(report.notCompared.some((row) => row.case === name && row.answers?.length === 2), name);
     assert.ok(!report.readings.some(({ file }) => file === `count-${name}.json`), name);
   }
+  const unrelated = releaseBuilds(t, { identity, headNative: true, beforeAnswers({ head }) {
+    const file = join(head, "answers", "cookie-path.http");
+    writeFileSync(file, readFileSync(file, "utf8").replace("date:", "x-other: different\r\ndate:"));
+  } });
+  assert.throws(unrelated.seal, /cookie-path: response differs outside the declared wire change/);
+});
+
+test("an ordinary pair selects the cookie answer on each side of the encoding commit", (t) => {
+  const { base, head } = builds(t);
+  const git = (...args) => {
+    const result = spawnSync("git", args, { cwd: kit, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const merge = "56ace22c0f66a7cddbd0d1943eb67ae388fde2d7";
+  const prior = git("rev-parse", merge + "^1");
+  const topic = git("rev-parse", merge + "^2");
+  assert.equal(hasHistoricalCookiePath(prior), true);
+  assert.equal(hasHistoricalCookiePath(topic), false);
+  assert.equal(hasHistoricalCookiePath(merge), false);
+  assert.throws(() => hasHistoricalCookiePath("0".repeat(40)), /cannot establish cookie-path source history/);
+  const save = (dir, bytes) => {
+    const file = join(dir, "answers", "cookie-path.http");
+    writeFileSync(file, bytes);
+    bindAnswer(file, bytes, false);
+  };
+  const compareHeads = (b, h) => compare(base, head, { names: { base: b, head: h } });
+  save(base, legacy("cookie-path"));
+  const crossed = compareHeads(prior, topic);
+  assert.equal(crossed.status, 0, crossed.markdown);
+  assert.ok(crossed.markdown.includes("The two builds answer differently in `cookie-path`"));
+  assert.match(compareHeads(merge, merge).markdown, /cookie-path.*wrong or duplicate Set-Cookie/);
+  save(head, legacy("cookie-path"));
+  assert.equal(compareHeads(prior, prior).status, 0);
+  assert.match(compareHeads(prior, topic).markdown, /cookie-path.*wrong or duplicate Set-Cookie/);
 });
 
 test("a mixed release counts matching historical answers while excluding both kinds of wire change", (t) => {

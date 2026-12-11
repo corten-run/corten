@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
 import { Answers, casesFor, prefill, recorded } from "./requests.mjs";
 
@@ -9,12 +11,16 @@ const cases = casesFor(false);
 const V031 = "907da923b9088fde5f433be20d61613e41d91777";
 // The 0.3.2 patch has the same server source and Hyper pins as 0.3.1.
 const V032 = "124aafa8c937672c9bdc8f856751e51b8bb8a7ec";
+// First commit with the encoded answer, also on the topic branch before the merge.
+const COOKIE_PATH_ENCODING = "3821852f148ef42e227ea80e438f13a457247938";
+const RAW_COOKIE_PATH = "a=1; Path=/caf\u00e9; SameSite=Lax; HttpOnly; Secure";
 const wireChanges = {
   "prefill-f32": "f87898e654d979a219a98a7892468c02b29a5826",
   "prefill-f64": "36ff37162a58ec612c5213527c94d47ec57ad6ac",
   "options-star": "72b3003c35ac7788829633fc53b16482d49d26ab",
   "connect-tunnel": "72b3003c35ac7788829633fc53b16482d49d26ab",
   "connect-portless": "72b3003c35ac7788829633fc53b16482d49d26ab",
+  "cookie-path": COOKIE_PATH_ENCODING,
 };
 const OLD_404 = { status: 404, type: "application/problem+json", body: '{"title":"Not Found","status":404}' };
 const change = (number, title) => ({ title, url: `https://github.com/corten-run/corten/pull/${number}` });
@@ -47,6 +53,12 @@ const prior = new Map([
     reason: "The server now requires a port in the authority target.",
     source: targets,
   }],
+  ["cookie-path", {
+    expected: { setCookie: RAW_COOKIE_PATH },
+    base: "200; Path=/café (raw UTF-8)", candidate: "200; Path=/caf%C3%A9",
+    reason: "A browser matches the cookie's path against its encoded request path byte for byte.",
+    source: change(3075, "Percent-encode a cookie path as a browser requests it"),
+  }],
 ]);
 const nativeRemoval = change(2959, "Serve every HTTP/1 connection with Corten's own connection and drop hyper as a runtime dependency");
 const transport = new Map([
@@ -76,6 +88,17 @@ const targetStatus = {
   "connect-tunnel": "HTTP/1.1 501 Not Implemented",
   "connect-portless": "HTTP/1.1 400 Bad Request",
 };
+
+/** Hosted PR comparisons also use the measured commits, not the kit checkout or the observed bytes. */
+export function hasHistoricalCookiePath(commit) {
+  assert.match(commit, /^[0-9a-f]{40}$/, "cookie-path answer selection needs the full source commit");
+  const repo = ["--no-replace-objects", "-C", fileURLToPath(new URL(".", import.meta.url))];
+  assert.equal(execFileSync("git", [...repo, "rev-parse", "--is-shallow-repository"], { encoding: "utf8" }).trim(),
+    "false", "cookie-path answer selection requires complete source history");
+  const result = spawnSync("git", [...repo, "merge-base", "--is-ancestor", COOKIE_PATH_ENCODING, commit]);
+  assert.ok(result.status === 0 || result.status === 1, "cannot establish cookie-path source history");
+  return result.status === 1;
+}
 
 /** Select from source history, before starting either probe. */
 export function historicalPlan(base, head, includes) {
@@ -145,6 +168,14 @@ export function verifyDeclaredDifference(name, base, head, markers) {
       const [a, b] = markers();
       assert.equal(normalize(normalizedReleaseAnswer(name, base, a), before, parts(base)[1].length),
         normalize(normalizedReleaseAnswer(name, head, b), after, parts(head)[1].length));
+    } else if (name === "cookie-path") {
+      const normalize = (bytes, value) => {
+        const [head, body] = parts(bytes);
+        const exact = Buffer.from(value).toString("latin1");
+        return once(head + "\r\n", "\r\nset-cookie: " + exact + "\r\n", "\r\nset-cookie: path-change\r\n") +
+          "\r\n" + body.latin1Slice();
+      };
+      assert.equal(normalize(base, RAW_COOKIE_PATH), normalize(head, cases[name].setCookie));
     } else if (transport.has(name)) {
       const afterPost = cases[name].afterPost;
       const [oldStatus, newStatus] = name === "empty-leading-lines" ? ["200 OK", "400 Bad Request"]

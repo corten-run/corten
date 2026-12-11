@@ -301,6 +301,27 @@ test("OPTIONS captures reject old answers and bytes after the final 204 without 
   assert.equal(unexpected("get", readFileSync(join(directory, "get.http"))), null);
 });
 
+test("cookie captures require the exact path for the measured source", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const options = ["--answers", directory, "--cases", "cookie-path"];
+  const merge = "56ace22c0f66a7cddbd0d1943eb67ae388fde2d7";
+  const earlier = spawnSync("git", ["rev-parse", merge + "^1"], { cwd: kit, encoding: "utf8" });
+  assert.equal(earlier.status, 0, earlier.stderr);
+  const file = join(directory, "cookie-path.http");
+  const raw = { REQUEST_COST_SOURCE_COMMIT: earlier.stdout.trim(), STAND_IN_COOKIE_PATH: "raw" };
+  const old = await running("count.mjs", options, raw);
+  assert.equal(old.status, 0, old.stderr);
+  assert.ok(readFileSync(file).includes(Buffer.from("/caf\u00e9")));
+  const wrong = await running("count.mjs", options, { ...raw, REQUEST_COST_SOURCE_COMMIT: merge });
+  assert.equal(wrong.status, 1, wrong.stderr);
+  assert.match(wrong.stderr, /cookie-path: wrong or duplicate Set-Cookie/);
+  assert.equal(existsSync(file), false);
+  const current = await running("count.mjs", options, { REQUEST_COST_SOURCE_COMMIT: merge });
+  assert.equal(current.status, 0, current.stderr);
+  assert.ok(readFileSync(file).includes(Buffer.from("/caf%C3%A9")));
+});
+
 test("an OPTIONS capture that stalls after the client's FIN expires without skipping a kept case", { skip }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
