@@ -7,6 +7,43 @@ frozen author lane, plus the two explicitly authorized Node recipe pins in
 It changes benchmark Node runtime inputs, not framework APIs, benchmark workloads,
 historical results, htmx, root tooling or CI. Integration and independent review are pending.
 
+## Node 26.14.0 refresh, 2026-12-11
+
+This partial refresh for [#2684 Framework CI and every Node benchmark image pin Node 26.13.1 while 26.14.0, the newest LTS release, has had official images since 2026-12-01](https://github.com/corten-run/corten/issues/2684)
+moves `.node-version`, the Fullstack and Live Express images, the Live Laravel
+asset stage, and non-Browser tools, upstreams, and probes to Node 26.14.0.
+This is the selected version for this change, not the newest stable Node release.
+Playwright and the later Node 26.15.0 security release are outside this refresh.
+
+| Previous image | Previous index digest | New image | Verified new index digest |
+|---|---|---|---|
+| `node:26.13.1-trixie-slim` | `sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067` | `node:26.14.0-trixie-slim` | `sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389` |
+| `node:26.13.1-alpine` (3.24) | `sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5` | `node:26.14.0-alpine3.25` | `sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb` |
+
+Checked the official `library/node` repository via the Docker Hub Registry v2 API.
+For each new tag, the SHA-256 of the returned index matched `Docker-Content-Digest`.
+The linux/amd64 manifest and config bytes matched their descriptors, and both
+configs declared `NODE_VERSION=26.14.0`. Their manifest digests are
+`sha256:978934d865338a577408d699044dc4a7adfad546af0114143d72c00589645247`
+(trixie-slim) and
+`sha256:25872ce423ce85ce4998f8add762111cafba01acd22447fb776e30ec0b11938b`
+(alpine3.25). This verifies registry metadata, not a container or app build.
+
+Fullstack Browser builds Astro, Next.js, Nuxt, React Router, SvelteKit Marketplace,
+TanStack Start, and Laravel from their shared Fullstack app recipes. Those Dockerfiles,
+the companion SvelteKit Dockerfile, their standalone build toolchains, and Browser's
+upstream stay on 26.13.1.
+Before refreshing those recipes, check emitted asset paths and bytes against the
+Browser verifier's bindings using the exact production builds, and run the
+corresponding production Chromium controls. The Debian 12 pin remains only as a
+historical replay-test input.
+
+**Comparison note.** New builds and runs using the refreshed inputs have a different
+Node runtime and base layers. The Alpine probes also move to Alpine 3.25, changing
+their musl and OS package inputs. Verify new app images and run the affected suites'
+conformance and correctness checks before new measurements. No performance change
+is inferred. Existing evidence stays bound to its measured checkout and image.
+
 ## Debian 13 refresh, 2026-11-24
 
 A later refresh, from main `799c6e56d`, moves bench's remaining Debian 12 images to

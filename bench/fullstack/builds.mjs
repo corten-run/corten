@@ -45,6 +45,7 @@ const htmx = (/** @type {string} */ dest) => `--checksum=sha256:a0abb04f2f45a1f8
 const hostTarget = '--target "$(rustc -vV | sed -n "s/^host: //p")"';
 
 const node = (/** @type {string} */ file, /** @type {Record<string, string>=} */ env) => ({
+  // Match the Browser-related Dockerfiles until their emitted assets are checked.
   tools: "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067",
   context: "",
   workdir: "/app",
@@ -241,7 +242,7 @@ export const recipes = {
     edit: "templates/item.html",
   },
   express: {
-    tools: "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067",
+    tools: "node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389",
     context: "",
     workdir: "/app",
     env: { NODE_ENV: "production" },

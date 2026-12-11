@@ -154,14 +154,14 @@ for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]
 docker("network", "create", network);
 docker("rm", "-f", "fsw-stall");
 // Accepts every connection and never writes a byte: an item API that hangs.
-const stall = docker("run", "-d", "--name", "fsw-stall", "--network", network, "node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5", "node", "-e", "require('net').createServer(() => {}).listen(8080)");
+const stall = docker("run", "-d", "--name", "fsw-stall", "--network", network, "node:26.14.0-alpine3.25@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb", "node", "-e", "require('net').createServer(() => {}).listen(8080)");
 if (stall.status !== 0) throw new Error("fsw-stall: " + stall.stderr);
 docker("rm", "-f", "fsw-items");
 // The fixture's items, and `brokenItem` answered 500 (conform-items.mjs).
-const items = docker("run", "-d", "--name", "fsw-items", "--network", network, "-v", here + ":/b:ro", "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067", "node", "/b/conform-items.mjs", "/b/fixtures/items.json");
+const items = docker("run", "-d", "--name", "fsw-items", "--network", network, "-v", here + ":/b:ro", "node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389", "node", "/b/conform-items.mjs", "/b/fixtures/items.json");
 if (items.status !== 0) throw new Error("fsw-items: " + items.stderr);
 docker("rm", "-f", "fsw-probe");
-const prober = docker("run", "-d", "--name", "fsw-probe", "--network", network, ...files, "-v", here + ":/b:ro", "node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5", "sleep", "infinity");
+const prober = docker("run", "-d", "--name", "fsw-probe", "--network", network, ...files, "-v", here + ":/b:ro", "node:26.14.0-alpine3.25@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb", "sleep", "infinity");
 if (prober.status !== 0) throw new Error("fsw-probe: " + prober.stderr);
 // The item API answers before any app is probed: one that did not start would make every read fail.
 {

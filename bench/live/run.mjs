@@ -66,7 +66,7 @@ for (const name of appsArg.split(",")) {
     const client = spawn("docker", ["run", "--rm", "--name", clientName, "--network", network, ...loadCpus, "--ulimit", "nofile=1048576:1048576", "-v", `${here}:/live`,
       "-e", `BASE=http://${container}:8080`, "-e", `STREAM=${app.path}`, "-e", `TRANSPORT=${app.transport}`, "-e", `WS_PORT=${app.wsPort ?? 8080}`,
       "-e", `PUBLISH=http://${container}:8080/live/publish`, "-e", `CLIENTS=${clients}`, "-e", `WORKERS=${process.env.BENCH_LIVE_WORKERS ?? 4}`, "-e", `RATE=${rate}`, "-e", `SECONDS=${seconds}`,
-      "-e", `OUT=/live/${out}`, "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067", "node", "/live/client.mjs"], { stdio: ["ignore", "pipe", "inherit"] });
+      "-e", `OUT=/live/${out}`, "node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389", "node", "/live/client.mjs"], { stdio: ["ignore", "pipe", "inherit"] });
     let connectedMiB = null;
     let sampler = null;
     let buffer = "";

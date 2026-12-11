@@ -12,7 +12,7 @@ export const maxStatsSamples = 1000;
 export const ownerLabel = "run.corten.marketplace";
 export const runtimeObservationsFile = "runtime-observations.json";
 export const runtimeObservationsSchema = "marketplace-runtime-observations/v1";
-export const nodeImage = "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067";
+export const nodeImage = "node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389";
 export { k6Image } from "../load-tool.mjs";
 export const upstreamInterpretation = "single-process upstream; a busy API may be the throughput limit, not the app";
 export const browserAcceptEncoding = "gzip, deflate, br, zstd";

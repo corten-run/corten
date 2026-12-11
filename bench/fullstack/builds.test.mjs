@@ -216,6 +216,7 @@ test("ASP.NET production recipes, rebuild timing and Catalog checks use the same
 
 test("the source image starts from the toolchain and copies the context", () => {
   assert.equal(sourceDockerfile("nextjs"), 'FROM node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067\nENV NEXT_TELEMETRY_DISABLED="1"\nWORKDIR /app\nCOPY . .\n');
+  assert.match(sourceDockerfile("express"), /^FROM node:26\.14\.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389\n/);
   assert.equal(contextOf("corten"), ".");
   assert.equal(contextOf("nextjs"), "bench/fullstack/apps/nextjs");
   assert.match(sourceDockerfile("gin"), /^FROM bb-tools-gin\nRUN apk add [^\n]+\nWORKDIR \/src\nCOPY \. \.\n$/);
