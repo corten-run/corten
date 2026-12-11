@@ -7126,25 +7126,31 @@ fn an_answer_s_type_says_whether_its_body_is_kept() {
 #[cfg(all(feature = "json", feature = "compress"))]
 #[tokio::test]
 async fn public_json_sends_one_cookie_and_encoding_vary_line_even_on_a_304() {
-    let items = || async { Public::new(Duration::from_secs(60), Ok::<_, JsonError>(Json("item ".repeat(300)))) };
-    let routes = Routes::from(Table::new().route("/items", crate::route::get(items).0));
-    let router = App::new(routes).kept_answers(0).router();
-    let zstd = ("accept-encoding", "zstd");
-    let (status, plain, _) = fetch(&router, "GET", "/items", &[("accept-encoding", "identity")]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(!plain.contains_key(header::CONTENT_ENCODING));
-    let (status, coded, _) = fetch(&router, "GET", "/items", &[zstd]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(coded[header::CONTENT_ENCODING], "zstd");
-    let tag = coded[header::ETAG].to_str().unwrap();
-    let (status, unchanged, body) = fetch(&router, "GET", "/items", &[zstd, ("if-none-match", tag)]).await;
-    assert_eq!(status, StatusCode::NOT_MODIFIED);
-    assert!(body.is_empty());
-    for headers in [&plain, &coded, &unchanged] {
-        assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
-        let mut lines = headers.get_all(header::VARY).iter();
-        assert_eq!(lines.next().unwrap(), "cookie, accept-encoding");
-        assert!(lines.next().is_none());
+    for keep in [false, true] {
+        let items = || async { Public::new(Duration::from_secs(60), Ok::<_, JsonError>(Json("item ".repeat(300)))) };
+        let routes = Routes::from(Table::new().route("/items", crate::route::get(items).0));
+        let app = App::new(routes);
+        let router = if keep { app } else { app.kept_answers(0) }.router();
+        let zstd = ("accept-encoding", "zstd");
+        let (status, plain, _) = fetch(&router, "GET", "/items", &[("accept-encoding", "identity")]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!plain.contains_key(header::CONTENT_ENCODING));
+        assert!(!plain.contains_key(header::AGE));
+        let (status, coded, _) = fetch(&router, "GET", "/items", &[zstd]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(coded[header::CONTENT_ENCODING], "zstd");
+        assert_eq!(coded.contains_key(header::AGE), keep);
+        let tag = coded[header::ETAG].to_str().unwrap();
+        let (status, unchanged, body) = fetch(&router, "GET", "/items", &[zstd, ("if-none-match", tag)]).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert!(body.is_empty());
+        assert_eq!(unchanged.contains_key(header::AGE), keep);
+        for headers in [&plain, &coded, &unchanged] {
+            assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+            let mut lines = headers.get_all(header::VARY).iter();
+            assert_eq!(lines.next().unwrap(), "cookie, accept-encoding", "keep={keep}");
+            assert!(lines.next().is_none(), "keep={keep}");
+        }
     }
 }
 

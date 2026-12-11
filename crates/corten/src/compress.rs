@@ -1482,6 +1482,8 @@ mod tests {
             (&["Cookie"], &["Cookie", "accept-encoding"]),
             (&["cookie", "origin"], &["cookie", "origin", "accept-encoding"]),
             (&["origin", "cookie"], &["origin", "cookie", "accept-encoding"]),
+            // Uppercase bypasses the literal-cookie scan shortcut but does not cover encoding.
+            (&["origin", "Cookie"], &["origin", "Cookie", "accept-encoding"]),
             (&["accept", "origin, ACCEPT-ENCODING"], &["accept", "origin, ACCEPT-ENCODING"]),
             (&["accept", "*"], &["accept", "*"]),
             (&[VARY], &[VARY, "accept-encoding"]),
