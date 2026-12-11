@@ -319,7 +319,6 @@ export function validateDeploymentBudget(group, budget) {
   assert.equal(typeof options.build, "boolean", "reservation build option must be explicit");
   assert.equal(options.checkOnly, false, "check-only apparatus is not a timed reservation");
   const argv = [options.round, "--group", group, ...["passes", "duration", "warmup", "rate", "startupTimeout"].flatMap((key) => [key === "startupTimeout" ? "--startup-timeout" : `--${key}`, String(options[key])]), ...(options.build ? ["--build"] : [])];
-  if (group === "json-api" && options.receipts !== null) { string(options.receipts, "reservation receipts"); argv.push("--receipts", options.receipts); }
   assert.deepEqual(options, native.parse(argv, Object.fromEntries(selectedApps(group).map((app) => [app, {}]))), "reservation must preserve exact native options and full selection");
   keys(budget.cpus, ["app", "api", "load"], "reservation CPU roles");
   const env = Object.fromEntries(Object.entries(budget.cpus).map(([role, value]) => {

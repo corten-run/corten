@@ -547,6 +547,7 @@ test("native reservations validate actual work, all container resources, process
     assert.equal(validateDeploymentBudget(group, pinned), pinned);
     const invalid = [
       (b) => { b.schema = "unknown"; }, (b) => { b.group = "hardening"; }, (b) => { b.runner = "bench/live/run.mjs"; },
+      (b) => { b.options.receipts = "old-audit.json"; },
       (b) => { delete b.options.duration; }, (b) => { b.options.rate = "150"; }, (b) => { b.options.passes = 2; },
       (b) => { b.options.duration = 301; }, (b) => { b.options.startupTimeout = -1; }, (b) => { b.options.checkOnly = true; },
       (b) => { b.options.apps.pop(); }, (b) => { b.options.unrelated = true; },
