@@ -1776,29 +1776,33 @@ fn has_ipv6_loopback() -> bool {
     std::net::TcpListener::bind("[::1]:0").is_ok()
 }
 
-/// All 1,024 clients finish connecting before the server accepts one, on a listener bound
-/// to an explicit host and on each of the loopback pair. At the old backlog of 511 the
-/// 513th connection would wait for a retransmission.
+/// A burst finishes connecting before the server accepts one, on a listener bound to an
+/// explicit host and on each of the loopback pair. Linux queues backlog plus one, so 1,025
+/// connections distinguish a backlog of 1,024 from a smaller one. At 511 the 513th would wait.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_burst_of_connections_waits_in_the_queue_not_for_a_retransmit() {
-    const BURST: usize = 1_024;
     let somaxconn: usize = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap().trim().parse().unwrap();
-    if somaxconn < BURST {
-        eprintln!("skipped: net.core.somaxconn is {somaxconn}, which caps the backlog below the burst");
+    let burst = if somaxconn >= 1_024 {
+        1_025
+    } else if somaxconn > 200 {
+        eprintln!("skipped the full burst: net.core.somaxconn is {somaxconn}; checking the smaller burst");
+        200
+    } else {
+        eprintln!("skipped: net.core.somaxconn is {somaxconn}, too low for the backlog check");
         return;
-    }
+    };
     for listeners in [crate::app::bind(Some("127.0.0.1"), 0).await.unwrap(), crate::app::bind(None, 0).await.unwrap()] {
         for listener in &listeners {
             let addr = listener.local_addr().unwrap();
             let wait = Duration::from_millis(900);
-            for n in 1..=BURST {
+            for n in 1..=burst {
                 let connected = tokio::time::timeout(wait, tokio::net::TcpStream::connect(addr)).await;
                 // Closing the client sends a FIN but leaves the connection queued for accept.
                 // This doesn't need a client descriptor for every slot in the queue.
                 drop(connected.unwrap_or_else(|_| panic!("{addr}: connection {n} waited for a retransmission")).unwrap());
             }
-            for n in 1..=BURST {
+            for n in 1..=burst {
                 tokio::time::timeout(wait, listener.accept())
                     .await
                     .unwrap_or_else(|_| panic!("{addr}: connection {n} was not queued"))

@@ -4015,7 +4015,13 @@ rules something out.
     Last checked: 2026-11-08, earlier k6 bursts on Linux 6.18 at `c65c10ec` (128), `3249bbed`
     (511) and `1a84048d` (4,096), and the Windows 11 loopback run recorded in `c62a8706`;
     2026-12-11, the synchronized TCP and TLS bursts, the one-CPU page runs and the full-queue
-    memory measurements on Linux release test builds from `6a5eb77a27e3ff858b90e7d2c894deec14c74c2c`.
+    memory measurements on Linux release builds without PGO, using Corten
+    `6a5eb77a27e3ff858b90e7d2c894deec14c74c2c`. For each depth the build set `BACKLOG` in
+    `crates/corten/src/app.rs` to that depth before building both the arena entry
+    (`http-arena/HttpArena@8bf890c9ba08e971cf8e2df3d424d2e7a7c608a3`) and the marketplace
+    Corten app. The entry used that Corten checkout as a path dependency and `corten::listeners`
+    for both ports instead of a hard-coded TLS backlog; the run selected the default or
+    `per_core` runtime without rebuilding.
 
 35. <a id="choice-runtime-terser"></a>**The runtime and its modules are minified by esbuild and then by
     terser.** Every page of every app loads the runtime, so its bytes are paid on each first
