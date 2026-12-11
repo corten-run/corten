@@ -45,7 +45,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), `chunked` (positive chunk sizes in bytes, with a body), and `batch` (identical requests per write, 1 to 256, default 1). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
 | `workloads[].status` | The status every compared answer must have. For a timed 4xx or 5xx, also set `request.countStatus` to the same integer. The load client then checks each response's status, not just its total number of HTTP errors. A different status, incomplete accounting or transport error still refuses the turn. This adds work on the load client, not the measured server. Compare builds within the same workload; do not infer identical load throughput to the default GET. |
 | `workloads[].mask` | The header values masked when two answers are compared: `{ "header": name }`, with `"range": [low, high]` for one the workload's cost depends on. `[]` when none. Every masked header must differ between two starts of the base, and one with a range (`low` under `high`) must also be within it in every answer; a single stated value could not do both, so the kit takes a range alone. A header with a range that the two starts send alike stops the run at `verify.sh`: see [what it does not do](#what-it-does-not-do), item 12. |
-| `workloads[].K` | `"pilot"`, the smallest K the sizing check passes from this plan's pilot, or a number from 5 to 254. |
+| `workloads[].K` | One of the [fixed PR classes](#fixed-pr-classes). For a previously declared plan or standing trend, `"pilot"` (the smallest K the sizing check passes from this plan's pilot) or a number from 5 to 254. |
 | `workloads[].sizedFrom` | With a number for K, and only then: which eligible A/A the number was sized from, in words a reader can follow to it (where it is kept, its run, its comparison). The declaration and the report print it. |
 | `workloads[].seed` | The seed of the order its placements run in. |
 | `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. In a pull request's comparison, one a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. The former requirement for making `App::own_http1` the default asked for the margin on every workload, with the reduction too on one read for a CPU-cost win; no single build would decide it. The maintainer waived that reading, not the kit's checks ([design Choice 78](../../docs/design.md#choice-own-http1)). |
@@ -116,6 +116,22 @@ bodies were the same, and `plan.mjs` now refuses both: record it again. Kept res
 the kit they ran under compared their answers, and their `kit-sha256.txt` names that kit's
 files: results of an earlier kit were held to the bodies' lengths, or to no body when the headers
 alone differed, not to the bodies.
+
+## Fixed PR classes
+
+For a new measured PR, use `"K": "ordinary"`, `"delay"`, `"pipeline"` or `"brotli"` as
+[Choice 72](../../docs/design.md#choice-placement-runs) specifies. Set `R` to 4 and use
+three-second turns of `wrk -t2 -c64`. For one host set `host.cpuModel` to `null` and report
+its recorded model. A split plan still records the assigned hosts and their common model.
+Declare `"margin"` in `reads`, with `"reduction"` as well
+when claiming a CPU-cost win. Set `recordsSpread` to `false` and omit `pilot`, `sizedFrom` and
+`balancedPhase`. Run the `gated` part without `--sized-from` or `--phase-from`; there is no
+separate pilot. The kit resolves the class's K, runs the change and its own two-direction A/A,
+and holds all three upper bounds strictly below +2% in total cycles. It reports the equivalent
+user-cycle percentage assuming kernel cycles are fixed. A missing or unresolved bound stays
+not passed. Declaring a class does not prove the workload belongs to it; review checks the
+actual work before accepting the comparison. Previously declared plans and the standing trend
+keep their sizing and +1% A/A rules.
 
 ## Balanced-phase blocks
 
@@ -215,7 +231,8 @@ A part is run once. `run.sh` refuses a work directory that already holds results
 that a part of a plan has not been run before, in another work directory or on another host, is
 the author's to keep, and so is keeping every run's results, a failed run's included.
 
-A plan in two parts, a pilot and then a gated run whose K the pilot gives:
+For a previously declared or standing plan in two parts, a pilot and then a gated run whose K
+that pilot gives:
 
 1. Run the `pilot` part as above. `node pilot.mjs <pilot work dir>/results` prints whether the A/A
    is eligible, the models kept and the smallest K that passes the sizing check. The scan takes
@@ -302,6 +319,9 @@ directory the command makes: an absolute path without white space, outside the c
 where it really is (a link is followed), not there yet, in a directory that is. Leave the host
 alone until the command ends. The row is then in `trend/README.md`, to be committed as it is,
 and `<run dir>` is what its figures are read from, to be kept as any run's results are.
+For [release evidence](../../RELEASING.md#readiness-checkpoints), verify the row's head and tag
+against the exact release candidate and last release. Keep `row.md` and its receipts with the
+release record before committing the page update, which would otherwise advance `main`.
 
 The trend's plan is a plan as [the plan file](#the-plan-file) above, less what only a run can
 give, with the rules that give it. A field that is not in this table is refused.

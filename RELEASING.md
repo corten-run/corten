@@ -27,27 +27,27 @@ keeping or changing the cadence. No schedule is in effect until approved.
    for the candidate and link the recovery issue in the release-preparation pull request, or
    keep the record private under [Urgent patches](#urgent-patches). This does not waive review,
    required checks, candidate-versus-tag evidence below, publication approval or any applicable
-   P0/P1 defect. Take
+   P0/P1 defect. For a release from `main`, the
+   [standing trend](bench/placement/trend/README.md) must read the exact candidate against
+   the last release's tag, with every standing workload complete, its A/A resolved and no
+   flagged regression. A row that is unread, flagged or for another commit or tag does not
+   qualify. The current threshold is a lower bound at or above +2% against the release.
+   Only after the runner adds a matched comparison with the previous row's head does a
+   row-over-row lower bound above +0.5% also block release; do not infer one from old rows.
+   Keep the exact candidate's row and its receipts with the release record before tagging;
+   do not advance the candidate by merging its results into `main` first. Publish the row
+   to the trend page separately. Request Cost's counts do not replace a required trend row.
+
+   For a patch from a release tag, use
    [Request Cost's release comparison](bench/request-cost/README.md#compare-a-release-with-its-candidate)
    of the candidate and the last release's tag and record both commits and the results in the
-   release-preparation pull request, or record that its probe does not build against that tag,
-   unless
-   [the trend's page](bench/placement/trend/README.md) has a row to cite in their place: its
-   base is the last release's tag, its head is the commit of `main` to which the candidate
-   adds that pull request alone, and every workload is read. The row stands in for the counts
-   only when that pull request adds no change to code a request runs. The 2026-11-26 row reads
-   both workloads at `056aba61c` against `v0.2.0`. The 2026-12-03 row reads only `unstaged` at
-   `380ead3e1` against `v0.3.1`; it says nothing about the cost of `plain` and cannot stand in
-   for the counts, even for a candidate made from that head. When no row meets the conditions
-   above, take the candidate and tag counts. Compare only equivalent rows. For an intentional
-   wire change, give both checked expectations and the reason the row was not compared.
-   An unexplained missing or different answer, missing figure, or failed tool is incomplete
-   evidence, not a release comparison. Report a `sameProbeInconsistent` row as
-   a disagreement between counts of identical probes, not a release regression.
-   A row past its threshold is no gate. The first
-   release to record the counts is the baseline: the changes before it were not counted.
-   From the release after it, a case that counts over 2% more is no gate: it reopens
-   [design Choice 76](docs/design.md#choice-counted-or-measured).
+   release record, or record that its probe does not build against that tag. Compare only
+   equivalent rows. For an intentional wire change, give both checked expectations and why
+   the row was not compared. An unexplained missing or different answer, missing figure, or
+   failed tool is incomplete evidence, not a release comparison. Report a `sameProbeInconsistent`
+   row as a disagreement between counts of identical probes, not a release regression. A case
+   that counts over 2% more reopens [Choice 76](docs/design.md#choice-counted-or-measured); it
+   does not by itself establish a regression in cycles.
 3. Make the changelog explain what users get and what they need to do. Ship related breaking
    changes as one coherent upgrade, with updated guides and migration steps, not successive
    releases that leave users between APIs. Before 1.0, a release that changes the API bumps the
@@ -116,7 +116,8 @@ publication.
 4. Record the resulting commit SHA on `main`. Confirm the release gates against that exact
    commit, including green CI, a passing
    [long HTTP/1.1 differential gate](docs/design.md#choice-own-http1) on that `main` tip,
-   the workspace publish dry run in the checks and
+   the workspace publish dry run in the checks, the resolved and unflagged trend row from
+   [Readiness checkpoints](#readiness-checkpoints) for that SHA, and
    `node scripts/changelog.mjs --check-release` from a clean checkout of that SHA. The command
    fails if any fragments or inline Unreleased entries remain. The pending-notes link may stay.
    If a fragment or an inline entry lands after collection, rerun preparation from the updated

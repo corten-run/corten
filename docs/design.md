@@ -9751,8 +9751,14 @@ rules something out.
     and nothing a page's `GET` runs. `tests/kept_memory.rs` at this change, with all features and
     with none.
 
-71. <a id="choice-layout-floor"></a>**The cycle gate allows a measured layout floor on a negative
-    control named before the run whose instructions are flat.** A request-path pull request holds a
+71. <a id="choice-layout-floor"></a>**The legacy single-build cycle gate allows a measured
+    layout floor on a negative control named before the run whose instructions are flat.**
+    This floor still applies where an already declared plan used it. It never applies to the
+    new fixed-class placement comparison. The proposed counted reach-map exception in
+    [Choice 76](#choice-counted-or-measured) is about executed machine code, not a layout floor
+    on measured cycles; it is unavailable until the kit provides the proof.
+
+    Under the historical rule, a request-path pull request holds a
     workload it should leave as fast as it was to a margin of +1% in paired cycles, declared before
     the run ([Pull requests](../CONTRIBUTING.md#pull-requests), item 2). Placement alone moves
     cycles by more than that: on a DigitalOcean c-8 whose CPU is a Xeon Platinum 8358, main built
@@ -9948,7 +9954,9 @@ rules something out.
     Verified, not assumed: the floor is measured with A/A builds rather than argued, and is held to
     the workload and setup it was measured on, README Values).
 
-    Revisit when: the gate runs on a CPU model it has no floor for (another droplet size, or a c-8
+    Revisit when: a new fixed-class PR plan relies on the historical single-build floor to clear
+    a miss, or a purported counted control reaches different machine code; for readings that
+    still use the legacy floor, the gate runs on a CPU model it has no floor for (another droplet size, or a c-8
     with another CPU: the c-8s used for the gate have also had a Xeon Platinum 8168 and 8280), whose
     own layout control then gives a floor to record here; the gate's load protocol changes (its
     starts, pinning, turn length, `wrk` threads or connections, pairs or statistic); the gate's
@@ -9964,20 +9972,82 @@ rules something out.
     here; an A/A's user instruction count moves by more than 0.02%, or a run cannot resolve that
     band; or a control that missed inside the floor is later measured as a real cost.
 
-    Last checked: 2026-11-22, the runs above at `14471284c` on a DigitalOcean c-8 in sfo3 (Xeon
+    Last checked: 2026-12-11, checked the new fixed-class rule against the legacy floor on
+    `ac299f4fc8` without recalibrating that floor; 2026-11-22, the runs above at `14471284c` on a DigitalOcean c-8 in sfo3 (Xeon
     Platinum 8358, one thread a core, Linux 6.12.117), rustc 1.100.0, LLD 23.1.5, perf 6.12.117,
     `wrk` 4.1.0 and Debian's libjemalloc2 5.3.0. The host's own record gives the CPU model, topology
     and versions, but not the droplet size and region, which come from the account that made it and
     which a later calibration records with the rest.
 
-72. <a id="choice-placement-runs"></a>**A measured pull request may read a touched workload
-    across declared placements, and must do so when the single-build bound's distance from
-    its threshold lands inside the applicable placement spread or the default band.** See
-    [Pull requests, item 2](../CONTRIBUTING.md#pull-requests) for the placement-run gate and
-    procedure. [Choice 76](#choice-counted-or-measured) decides which changes owe a measured
-    reading. The former [Choice 78](#choice-own-http1) requirement for making `App::own_http1`
-    the default would have been decided across placements alone; its waiver does not change
-    this Choice's procedure.
+72. <a id="choice-placement-runs"></a>**New measured pull requests read affected workloads
+    across a fixed number of placements, with their own A/A.** See
+    [Pull requests, item 2](../CONTRIBUTING.md#fixed-placement-gates) for the decision rule and
+    [Choice 76](#choice-counted-or-measured) for which changes owe it. The legacy single-build
+    and pilot rules below still govern already declared readings, including their binding
+    misses. The standing trend uses its own pilot and +1% A/A. The former
+    [Choice 78](#choice-own-http1) waiver stays with that historical reading.
+
+    **Fixed PR classes.** Classify the work the measured request actually does. `ordinary`
+    covers short nonwaiting requests served without pipelining or Brotli generation, including
+    plain pages, GET and POST API work. `pipeline` covers multiple requests sent before reading
+    their replies. `delay` covers a workload that intentionally waits or yields on the request
+    path. `brotli` covers responses compressed on the measured path with Brotli, not a hit that
+    sends already compressed bytes. Use the largest K among applicable classes; review checks
+    that the closest class is credible. If none covers the workload, record no reading and
+    return to the maintainer. The table is fixed for these class names; a future change must
+    select new names so old plans keep their K.
+
+    | Plan's `K` | Fixed placements per comparison | Eligible R = 4 pilots in cohort | Largest simulated A/A failure count of 200,000 at K | Estimated paired turn time |
+    | --- | ---: | ---: | ---: | ---: |
+    | `ordinary` | 23 | 22 of 31 archived, one archived at R = 8 | 6,641 | 30–31 min |
+    | `pipeline` | 33 | 6 of 6 | 9,023 | 43–44 min |
+    | `delay` | 51 | 2 of 3 | 9,614 | 67 min |
+    | `brotli` | 80 | 5 of 6 | 9,411 | 106–107 min |
+
+    To size each cohort, replay eligible R = 4 pilots with the same seeded normal (when kept)
+    and smoothed models below, using +2% instead of +1% in both A/A directions. Take the largest
+    of the pilots' first passing K values and check that exact K on every pilot in the cohort;
+    every retained model must have at most 10,000 failing draws in 200,000 (seed 1983). This
+    is an in-sample sizing estimate, not a held-out failure rate. Ineligible pilots contribute
+    no size. The turns estimate uses twice the observed mean seconds per pilot placement for
+    the change and its same-run A/A, excluding builds and verification. The new gate retains
+    the matched change and A/A, all checks, and the same one-sided nominal 95% rank. Both A/A
+    bounds must be strictly below +2% at the chosen K; an A/A that does not resolve stays not
+    passed. No new pilot, rerun or downgrade to counted clears it. A CPU win still needs the
+    separately declared reduction bound as well as the two A/A lower bounds. A short run's
+    confidence interval cannot reliably distinguish each individual +1% regression.
+
+    **Runtime and resolution.** In a retrospective replay of 24 complete ordinary gates,
+    take prefixes in execution order, after both comparisons at each index. Estimate elapsed
+    time by apportioning the recorded total turn time evenly across the index pairs. For each
+    prefix, recalculate the nominal 95% rank and take the larger of the two A/A upper bounds,
+    using the saved pair-reversed median, not the reciprocal of a forward median. The measured
+    observations are those archived medians; the prefix runtimes are estimates, not an early
+    stop rule or a simulated prospective pass rate.
+
+    | Estimated turn budget | Gates with both A/A bounds under +1% | Under +2% | Median larger A/A bound | Largest half-width around the change median |
+    | --- | ---: | ---: | ---: | ---: |
+    | 20 min | 6/24 | 19/24 | +1.34% | 6.47 points |
+    | 30 min | 13/24 | 24/24 | +0.93% | 6.19 points |
+    | 45 min | 19/24 | 24/24 | +0.77% | 5.15 points |
+    | 60 min | 21/24 | 24/24 | +0.61% | 5.15 points |
+    | 90 min | 23/24 | 24/24 | +0.65% | 4.55 points |
+    | Full recorded gates | 23/24 | 24/24 | +0.55% | 3.79 points |
+
+    The half-width is the larger distance from the change's median to the upper or lower rank.
+    The 24 gates are a selected set of completed comparisons, not all workloads that needed
+    a reading. On all 46 pilot controls (including those that could not size a gate), using the
+    same prefix calculation with twice the pilot's recorded mean placement time, 42/46 were
+    below +2% at 30 minutes and 45/46 at 45 minutes; the medians were +0.97% and +0.81%, but the
+    worst bounds were +4.55% and +4.01%. The cohorts include the archived runs for
+    [#2859 Let an app serve connections on one event loop per core](https://github.com/corten-run/corten/pull/2859),
+    [#2870 Let an app finish and flush each answer before Corten's own connection begins the next pipelined request](https://github.com/corten-run/corten/pull/2870),
+    [#3005 Reuse bounded scratch for small Brotli responses](https://github.com/corten-run/corten/pull/3005),
+    [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049), and
+    [#3055 Finish small Brotli bodies in a single encoder call](https://github.com/corten-run/corten/pull/3055).
+    +2% is an initial policy on total cycles, not a guarantee about runtime or user cycles.
+    With a 64% to 85% base kernel share it is about +5.6% to +13.3% of base user cycles if
+    the kernel cost is unchanged. Report the equivalent for the actual run beside the margin.
 
     Relink the same objects with never-called pads rather than shuffle function order or compile
     each placement afresh: the draw we want to vary is where the linker puts the code, not its
@@ -10014,10 +10084,10 @@ rules something out.
 
     **Release exclusions.** The unpadded release binary has a placement of its own. Its cost
     is not measured by this gate: the unpadded comparisons were diagnostics only. This Choice
-    adds no release-against-release gate. That comparison includes every change since the
-    previous release and cannot attribute cost to one pull request. The
-    [release policy](../RELEASING.md#readiness-checkpoints) is separate; a trend row is not a
-    pull-request placement verdict.
+    adds no release-against-release rule of its own. That comparison includes every change
+    since the previous release and cannot attribute cost to one pull request. The
+    [release policy](../RELEASING.md#readiness-checkpoints) requires its own exact-candidate trend
+    row; that row is not a pull-request placement verdict.
 
     **Workloads on separate hosts.** The placements are sampled within a workload, not across a
     pull request's list of workloads. A work directory holds one workload's part. Its K comes
@@ -10065,7 +10135,8 @@ rules something out.
     The [full historical entry](https://github.com/corten-run/corten/blob/6bb99172405e13fead92709ad4ceb729dd4babe3/docs/design.md#L9628-L11071)
     includes the original premises and evidence limits.
 
-    Stands on: measured (source pads on two hosts varied same-commit cycles from -4.5% to
+    Stands on: measured (the archived pilot and gate medians and elapsed turn times above;
+    source pads on two hosts varied same-commit cycles from -4.5% to
     +4.0%, one start per placement, which does not separate start from placement; the first
     relink run took 99 minutes of turns plus two minutes of checks, excluding setup and
     builds, and supplied the two 8358 spreads. Its weaker answer normalization is accepted
@@ -10129,7 +10200,11 @@ rules something out.
     read, not what it compares); value
     (Fast, and proven fast; Verified, not assumed, README Values).
 
-    Revisit when: a balanced-phase pilot shows dependence, drift or no eligible size, a gated
+    Revisit when: more than one in twenty of the first twenty complete, fixed-class A/As in
+    any class do not resolve, or a workload changes its result when read on another otherwise
+    eligible host with a resolved A/A. The fixed sizes traded away current-setup sizing; use
+    actual run outcomes to check that trade. Also revisit when a balanced-phase pilot shows
+    dependence, drift or no eligible size, a gated
     A/A at a sized K fails to resolve, or a same-phase cost at or above +1% recurs in independent
     declared runs whose block verdict passes, reopening whether the equal-weight average
     represents the costs that ship; a run's A/A on a workload does not resolve +1% at a K sized
@@ -10213,7 +10288,8 @@ rules something out.
     accepted with a machine or boot ID that does not match its posted assignment; or the
     release binary's own placement is asked to be checked.
 
-    Last checked: 2026-11-22 for the source pads of each side of
+    Last checked: 2026-12-11, replayed the 46 archived pilots and 24 complete gates with the
+    model and placement ranks of `ac299f4fc8` without a new campaign; 2026-11-22 for the source pads of each side of
     [#1955 Give a kept answer again with three fewer allocations](https://github.com/corten-run/corten/pull/1955)
     and main against main (`abbd6113f`, `9f628467d` and `ba72c5f23`, tag
     `evidence/cheaper-ask-1925`, as [design Choice 70](#choice-kept-pages) records them);
@@ -10607,9 +10683,9 @@ rules something out.
     for `fetch` in 86 and wholly in 87), electron/electron issues 6859 and 7931 and MDN's
     `web_accessible_resources` page, read at `49b6e79eb`.
 
-76. <a id="choice-counted-or-measured"></a>**A change around the handler is decided by a count
-    where a count can judge it and by cycles where it cannot, and `main` is read against the last
-    release for what adds up.** Pull requests (item 2) asked every change around the handler for
+76. <a id="choice-counted-or-measured"></a>**Counted decides by default, measured decides
+    what a count cannot, and the standing trend checks what adds up on `main`.** Historically,
+    Pull requests (item 2) asked every change around the handler for
     cycles a request, held to +1%. One build's cycles say where its code landed as much as what
     the change costs: the default band is -2.98% to +3.33%
     ([design Choice 72](#choice-placement-runs)), so for the margin one build decides only a
@@ -10629,23 +10705,39 @@ rules something out.
     decided and which one a change takes, counted, measured and the trend. They are not said
     again here; these are the reasons. See also
     [Workloads on separate hosts](../CONTRIBUTING.md#workloads-on-separate-hosts).
-    The counted way decides what a count can judge. The measured way is the reading in cycles that
-    [design Choice 71](#choice-layout-floor) and
-    [design Choice 72](#choice-placement-runs) give, unchanged in how it is made, and its list
-    names the kinds of change that can cost cycles on the same instructions, with a count over
-    the budget and any win claimed in cycles, time or requests a second. Code that ran only
-    with `App::own_http1` on had a temporary rule while the switch was off unless set; it
-    ended when the switch became the default and is kept below as history. The trend, `main` across
-    placements against the last release, is the run
-    [#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113)
-    asks for: [`bench/placement`](../bench/placement/README.md#the-trend) has its plan, its
-    command and the page a run adds a row to. The 2026-11-26 row reads both workloads and the
-    2026-12-03 row reads only `unstaged`. It gates no pull request, for the reason
-    [design Choice 72](#choice-placement-runs) gives against gating a release: for each workload
-    it compares the two trees it names, every difference between them together, and cannot
-    attribute a cost to one. `v0.3.1` (made on `patch/0.3.1`) is not an ancestor of
-    `380ead3e1`, the head of the 2026-12-03 row, so that row's difference need not be only what
-    `main` merged after the release.
+    The measured kinds remain, including uncovered paths and claimed CPU wins. A counted miss
+    sends the affected change to measurement, but a cycle pass does not replace the count or
+    clear a counted miss. The only prospective exception is an instruction movement within
+    base's own window span on a case with no executed function whose machine bytes differ
+    between builds. Source reachability is not enough: inlining, thin LTO and layout can change
+    the executable comparison. The reach map must use the counted windows of both binaries,
+    show all changed or unmatched functions and what cases hit them, and survive independent
+    review. Until the kit can print it, the exception is unavailable. The +0.5% instruction,
+    allocation and idle rules stay. New measured plans use [Choice 72](#choice-placement-runs)'s
+    fixed classes and +2% of total cycles; [Choice 71](#choice-layout-floor) applies only where
+    the legacy rule did. A reading already declared finishes under its original rules. A future
+    simulated cost estimate is report-only and cannot fail a pull request. Pin its geometry,
+    measure placement sensitivity and score independent archived pairs against measured user
+    cycles before reconsidering it as a decision metric.
+
+    The [standing trend](../bench/placement/README.md#the-trend), owned by maintainers, compares
+    `main` with the last release on its standing workloads across placements. No pull request
+    waits for it. [Releases from main](../RELEASING.md#readiness-checkpoints) require a resolved
+    row on the exact candidate, with no workload flagged against the release at +2% on the
+    lower bound. A row that resolves shows only the two trees and workloads it names; earlier
+    savings can hide a new cost. The 2026-12-10 row's measured medians were -7.43% and -8.38%;
+    it could not reveal an isolated +2% step concealed by those savings. A release tag need
+    not be an ancestor of `main`, as the 2026-12-03 row shows.
+
+    The planned next comparison is against the prior row's head, not a subtraction of rows.
+    It adds workload coverage and flags a resolved lower bound above +0.5%. That veto is
+    prospective until the runner implements it. Maintainers bisect a step with a lower bound
+    of at least +1% across first-parent merges with the same workload and resolved A/As, then
+    check attribution with a direct narrow comparison. Unresolved readings must not become
+    bisect verdicts. A weaker or diffuse drift has no single culprit established by a bisect;
+    the prospective per-merge counted series helps trace the counted part and does not measure
+    cycles. Another prospective check audits one randomly selected counted PR per week across
+    placements; neither new workload coverage nor this audit is in the standing run today.
 
     The performance verdict and the decision to ship a necessary fix answer different
     questions. Under the [correctness-cost policy](../CONTRIBUTING.md#accepting-a-correctness-cost),
@@ -10682,8 +10774,8 @@ rules something out.
     instructions "may be where the code was placed and not the change". The budget is 64 on
     `unstaged`, under twice that, so that a rise or a saving of that size is the change's is a
     bet (below), which can send a change that costs nothing to the measured way or pass one
-    that costs a few tens. It is half the +1% the measured way holds a request's cycles to. And
-    0.5% of user instructions is the line the fourth placement run's plan drew, for another
+    that costs a few tens. It was half the former +1% cycle margin, not a conversion from
+    instructions to cycles. And 0.5% of user instructions is the line the fourth placement run's plan drew, for another
     purpose, under which a nearby commit compiles a path nearly as its base. The calibration
     below does not establish the cost in cycles of a rise at that budget, so that a
     rise inside the budget costs under +1% is a bet too. Idle memory has a statistic of its
@@ -10736,26 +10828,14 @@ rules something out.
     [#2116 Name three ways a change around the handler is decided: counted, measured and the trend](https://github.com/corten-run/corten/pull/2116)
     records the decision.
 
-    What is given up: the counted way requires no cycles reading of the pull request. The gate
-    keeps +1% on a workload the change touches however flat its instructions, "since a change
-    to the data a request reads, its allocation, the kernel's work or its waiting can cost cycles
-    on the same instructions" ([design Choice 71](#choice-layout-floor), which turned down an
-    exception for flat instructions for that reason), and still holds every workload it reads
-    so. A counted change is not read by it: a cost in cycles that leaves its count inside the
-    budget is seen by no required reading of its pull request, the catalog's `page` and `json`
-    included, which only the measured way counts. Two things guard that. The list sends changes
-    to the measured way, and the author says why the counted way applies, which the review
-    accepts, as a negative control's declaration is accepted. The trend looks for what is left
-    as it adds up (twenty costs at the budget are about 10% more instructions), one row a run,
-    on the workloads each run can read. A release takes the kit's counts of its candidate
-    against the last release's tag, which anyone can take in minutes and which read
-    instructions, not cycles, unless a row of the trend reads the commit of `main` that
-    candidate is made from against that tag with every workload read
-    ([RELEASING.md](../RELEASING.md#readiness-checkpoints)): a row of an earlier commit, of
-    another release or with a workload not read stands in for no count. The 2026-12-03 row
-    therefore stands in for no count. No row does for a release-preparation pull request that
-    changes code a request runs. One kind on the
-    list cannot be told from a diff, a future's size. The test `staged_page_future_sizes`
+    What is given up: no required PR cycle reading sees a cost that leaves a counted change
+    within budget. The catalog's `page` and `json` are not measured for an ordinary counted
+    change. Changes to data access, allocation, kernel work or waiting can cost cycles on the
+    same instructions; the measured kinds guard known blind spots, not all regressions. Review
+    checks which kinds apply. The weekly standing comparison can detect aggregate costs on its
+    own paths, not guarantee that a 1% or 2% regression will be found within a week. The current
+    paths are `plain` and `unstaged` on one serving worker, not coverage of every path or scaling.
+    A future's size cannot be told from a diff. The test `staged_page_future_sizes`
     prints the stage's and the handler's, the only futures any test in the repository sizes,
     so a change that edits an `async` body gives those two for base and head, and that a
     future it does not print kept its size is a bet. A saving is claimed in instructions and
@@ -10867,8 +10947,8 @@ rules something out.
     instructions in a case there and the lower bound of cycles here. What it does not show:
     one run's bounds are not a limit on what a run of the plan can show, and no run shows what
     rise a release can carry, so the figure is a ruling and not a measured threshold, and it
-    stays among the bets below. Nothing gates on the trend, so the ruling decides what a row's
-    reading says and when the command drafts an issue, not what merges or ships. The figure is
+    stays among the bets below. At the time nothing gated on the trend, so the ruling then
+    decided what a row said and when the command drafted an issue, not what shipped. The figure is
     the plan's as it was (`threshold`, 0.02), so the row already published reads as it did.
     The Choice decides as it did, the count gating and the trend reporting, and under Revisit
     when the condition the ruling met gives way to the next: four weekly rows in the trend's
@@ -10976,12 +11056,11 @@ rules something out.
     fifty with four pages and one in ten with one page (The idle floor, above). These are
     modelled misses, not failures of the required check: the first ruling below makes one
     binary pass uncompared. Being required makes the check no more an attestation than it was.
-    A change goes from counted to measured when a count sends it there. A pull request that
-    declares a plan does not go from measured to counted, by item 2's rule that a declaration is never added or
-    changed after a run to clear its result. A reading published under the rule as it stood
-    stays published, since a reading taken back is a result chosen after it was read. One that
-    was not decided, inside the spread or the band or with an A/A not resolved, said nothing of
-    the change, and no longer keeps its pull request from being counted. A decided miss keeps
+    A change goes from counted to measured when a count sends it there; a measured reading
+    cannot retroactively make the counted miss pass. A pull request that declares a plan does
+    not go from measured to counted under the current rule. A reading published under the rule
+    as it stood stays published. Under the older transition, one that was not decided, inside
+    the spread or the band or with an A/A not resolved, did not by itself keep its PR measured. A decided miss keeps
     its pull request measured: item 2 says a placement run declared after such a miss does not
     clear it, and a count must not clear what that cannot. The maintainer may decide otherwise
     on one pull request, in the maintainer's own words, as for any reading. One kind of
@@ -11061,7 +11140,9 @@ rules something out.
     fail on its counts, from one that is counted, and leaves nobody saying a change is none of
     the kinds a count cannot judge.
 
-    Stands on: reasoned (verified behavior, representative affected and unaffected controls
+    Stands on: measured (the standing trend rows and the archived cycle evidence replayed in
+    [Choice 72](#choice-placement-runs)); bet (the estimated fixed-class resolution generalizes
+    beyond the saved models and pilots); reasoned (verified behavior, representative affected and unaffected controls
     and independent review inform a decision about the measured cost of a necessary fix,
     including when the cost falls on ordinary paths. Accepting that cost follows the ordering
     of values and requires an explicit decision. The controls do not prove that an unmeasured
@@ -11205,7 +11286,14 @@ rules something out.
     the change and cycles where only cycles do, README Values; correctness, security,
     privacy and reliability come before performance).
 
-    Revisit when: a fix accepted with a performance cost is later shown to regress paths not
+    Revisit when: the prospective simulator gets the sign wrong where measured user cycles
+    move by more than 1%, or does not improve over instructions alone on held-out readings;
+    leave it report-only. Revisit the margin when the prospective row-over-row lower bound is
+    above +0.5% two weeks running, a bisect cannot isolate a flagged step, or more than one in
+    eight of the randomly audited counted pull requests shows a regression of at least +1%.
+    If more than about 10% of counted pull requests need the future reach-map exception, fix
+    the noisy case instead of relying on it. These signals require the named follow-ups before
+    they can be observed. Also revisit when a fix accepted with a performance cost is later shown to regress paths not
     identified in its review or to cost materially more than the decision allowed for;
     the kit's counts of a release's candidate against the last release's tag,
     which [RELEASING.md](../RELEASING.md#readiness-checkpoints) has a release take, are over 2%
@@ -11232,8 +11320,8 @@ rules something out.
     met: The trend's first run and The threshold settled, above); another row leaves the same
     workload unread, or one row leaves all workloads unread, so check what accumulated costs
     the trend has not been able to read (the first unread workload was `plain` on 2026-12-03);
-    a release is made with no trend reading against the
-    one before it and no such count, so the guard this Choice leans on is not there; a future
+    a release from `main` is made without a resolved, unflagged standing row for exactly its
+    head and previous release, so the release guard is missing; a future
     no test sizes is found to have grown under a counted change; repeats of one binary differ
     by more than a quarter of the budget in a kept-connection case, or the medians of three
     windows do in a turnover case (single turnover windows already do, under Stands on), so a
@@ -11280,7 +11368,9 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-10, the upload-reset check above using probe `4986f1b30` and Valgrind
+    Last checked: 2026-12-11, checked the standing row's scope on `ac299f4fc8` against release
+    readiness and the archived margin replay in [Choice 72](#choice-placement-runs); 2026-12-10, the upload-reset
+    check above using probe `4986f1b30` and Valgrind
     3.26.0. Three local windows on one build spanned 568 total instructions a request. In a
     separate four-pair comparison, the ordinary windows spanned about 20 and those waiting
     for server-side close about 74. That does not resolve what varied on the hosted runner;

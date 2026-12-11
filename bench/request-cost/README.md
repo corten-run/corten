@@ -1078,8 +1078,11 @@ red check on a pull request that has since declared `measured` stands, with its 
 summary, until such a run: a maintainer reads the summary and the description as it now is,
 and the check's color only for the commit and description it ran with. The check is required
 on `main`, so unless the maintainer bypasses it with a written reason, that pull request does
-not merge until such a run has read the line and passed. Under `measured` the figures decide
-nothing, but an ordinary head build failure still fails the job.
+not merge until such a run has read the line and passed. Under `measured`, the figures do not
+set the hosted job's status; an ordinary head build failure still fails the job. A green job
+is not a pass in review: the original counted miss remains in the description, and a cycle
+pass cannot clear it under [item 2.1](../../CONTRIBUTING.md#pull-requests). The proposed
+unaffected-case exception is not available until this kit prints a reach map.
 
 **Build and reading exits.** GNU `timeout` returns 124 when it stops a command at its limit
 and 137 when it has to kill it. A command that exits 124 on its own or is killed by something

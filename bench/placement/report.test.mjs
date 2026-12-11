@@ -285,6 +285,54 @@ test("pass: the change's bound under +1% and the A/A resolved in both readings",
   near(r.json["change-plain"].measures["instructions, user"].recorded.bound, 0);
 });
 
+const fixed = (K = "ordinary") => (p) => {
+  p.R = 4;
+  p.load = { threads: 2, connections: 64, seconds: 3 };
+  p.host.cpuModel = null;
+  delete p.pilot;
+  Object.assign(p.workloads[0], { K, reads: ["margin"], recordsSpread: false });
+  delete p.workloads[0].sizedFrom;
+};
+
+test("fixed PR classes pin K, the measured load and the +2% margin without pilot sizing", () => {
+  for (const [kind, K] of Object.entries({ ordinary: 23, delay: 51, pipeline: 33, brotli: 80 })) {
+    const p = plan(fixed(kind));
+    assert.deepEqual(problems(p), []);
+    const gated = resolve(p, "gated", "plain", { K: 5 });
+    assert.deepEqual([gated.K, gated.fixedK, gated.margin, gated.schedule.length], [K, kind, 0.02, 2 * K]);
+    assert.match(declaration(gated).join("\n"), /the margin \(\+2%, no floor\)/);
+    assert.throws(() => resolve(p, "pilot", "plain"), /no pilot/);
+  }
+  for (const K of ["other", "constructor", ["ordinary"]]) has(problems(plan(fixed(K))), "a fixed PR class");
+  const refuse = (edit, reason) => has(problems(plan((p) => { fixed()(p); edit(p); })), reason);
+  refuse((p) => { p.R = 3; }, "needs R = 4");
+  refuse((p) => { p.load.seconds = 2; }, "3 s turns");
+  refuse((p) => { p.host.cpuModel = "Xeon"; }, "host.cpuModel: null");
+  refuse((p) => { p.pilot = { K: 100 }; }, "no pilot");
+  refuse((p) => { p.workloads[0].sizedFrom = "another run"; }, "only with such a K");
+  refuse((p) => { p.workloads[0].balancedPhase = true; }, "balanced blocks");
+  refuse((p) => { p.workloads[0].recordsSpread = true; }, "standing spread");
+  refuse((p) => { p.workloads[0].reads = ["reduction"]; p.workloads[0].reduction = 0.01; }, "reads the margin");
+});
+
+test("fixed K reports the user equivalent, enforces both upper bounds, and fails closed on tampering", () => {
+  const edit = fixed();
+  const read = (change, touch) => report(results({ edit, change, touch }));
+  const pass = read(() => 0.015);
+  assert.deepEqual([pass.json.K, pass.json.sized, pass.json.gated.fixedK, pass.json.gated.reading], [23, null, "ordinary", "pass"]);
+  near(pass.json.gated.userEquivalent, 0.02 / 0.75);
+  assert.match(pass.md, /of total cycles is \+2\.67% of base's user cycles if kernel cycles stay fixed/);
+  assert.equal(pass.json.gated.shadowCurtailment.checks.aaSwappedMargin.threshold, 0.02);
+  assert.equal(read((c) => c === "aa-plain" ? 0 : 0.021).json.gated.margin, "misses +2%");
+  for (const aa of [0.021, -0.021]) {
+    const not = read((c) => c === "aa-plain" ? aa : -0.05);
+    assert.equal(not.json.gated.reading, "not resolved");
+  }
+  const tampered = read(() => 0, (dir, put, r) => put(join("plan", "resolved.json"), JSON.stringify({ ...r, margin: 0.01 })));
+  assert.equal(tampered.exit, 2);
+  has(tampered.json.refused, "resolved.json's margin is not what plan.mjs gives");
+});
+
 test("shadow curtailment waits for the late placement that can flip the margin", () => {
   const seed = 3;
   const edit = (p) => { p.workloads[0].K = 8; p.workloads[0].seed = seed; };

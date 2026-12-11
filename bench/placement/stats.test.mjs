@@ -111,6 +111,17 @@ test("the margin: under +1% with a resolved A/A meets it; nothing else passes", 
   assert.equal(margin({ bound: null }, "resolved"), "no bound: does not pass");
 });
 
+test("the fixed PR margin is strict in the change and both A/A directions", () => {
+  const b = (bound) => ({ bound, lower: -0.002 });
+  assert.equal(resolution(b(0.0199), b(0.0199), 0.02), "resolved");
+  assert.equal(resolution(b(0.02), b(0.0199), 0.02), "not resolved");
+  assert.equal(resolution(b(0.0199), b(0.02), 0.02), "not resolved");
+  assert.equal(margin(b(0.0199), "resolved", 0.02), "meets +2%");
+  assert.equal(margin(b(0.02), "resolved", 0.02), "misses +2%");
+  assert.equal(win(b(-0.02), b(0.0199), b(0.0199), 0.02, 0.02), "reduction established");
+  assert.equal(win(b(-0.02), b(0.0199), b(0.02), 0.02, 0.02), "not resolved: no win");
+});
+
 test("a win needs the change's bound at or below minus the reduction and the A/A's lower bound above it in both readings", () => {
   const aa = (bound, lower) => ({ bound, lower });
   assert.equal(win({ bound: -0.02 }, aa(0.003, -0.004), aa(0.004, -0.003), 0.02), "reduction established");
