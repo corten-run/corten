@@ -722,9 +722,7 @@ files) or to `bench/catalog/corten` selects Corten. The standalone Corten Cargo 
 select Corten and both JSON jobs. The standalone multicore topology checker
 (`bench/workloads/multicore/topology.mjs`) and its dedicated `multicore-topology.test.mjs`
 use the same selection and retain the workload and Benchmark Evidence checks. The workload CI test (`ci.test.mjs`)
-and the bootstrap tests (`cloud-bootstrap.test.mjs` and
-`cloud-bootstrap-execution.test.mjs`) also select Corten and both JSON jobs. All three still run in
-`npm run check:workloads`; the Linux SSH ingress check still runs in Benchmark Evidence.
+also selects Corten and both JSON jobs and runs in `npm run check:workloads`.
 The [server dependency refresh note](../fullstack/server-refresh.md), Fullstack guide,
 standalone round helper (`round.mjs`), summary (`summarize.mjs`), paired counter (`count-pairs.mjs`, `count-perf.mjs`),
 and the `count-pairs.test.mjs` and `round.test.mjs` suites have the same selection. Both suites still
@@ -749,7 +747,7 @@ Shared Catalog source and other Catalog test files still select every adapter.
 The workload guide, its generator, the read-only `bench/workloads/plan.mjs` and
 its test keep the Catalog harness, Corten parity and both JSON jobs. The planner
 tests also run in `npm run check:workloads`; Benchmark Evidence and the kernel
-checks still run. Changes to the workload registry, dispatcher or shared
+checks still run. Changes to the workload registry or shared
 contracts still select all Catalog adapters.
 
 Fullstack Browser's `README.md`, `LIFECYCLE.md`, `native-responses.test.mjs` and
@@ -765,18 +763,14 @@ They do not select the Catalog harness, parity or JSON jobs; the scope job still
 The corresponding locks under `bench/fullstack/apps` still select their adapters.
 Benchmark Evidence and the kernel checks still see these files. Other files under
 `bench/live` use the shared-input rule except the Corten lock listed above and
-`bench/live/review.test.mjs`. That review test, the isolated `live-delivery.test.mjs`
-and the campaign tests' `test-fixtures/live-campaign.mjs` keep
-the Catalog harness, Corten parity and both JSON jobs, not other adapter builds.
-The review test still runs in `npm run check:groups:host`, the isolated tests run
-in Benchmark Evidence, and all three paths still select the kernel checks.
+`bench/live/review.test.mjs`. That review test keeps the Catalog harness, Corten
+parity and both JSON jobs, not other adapter builds. It runs in
+`npm run check:groups:host` and still selects the kernel checks.
 
-The workload-only `bench/workloads/deployments.test.mjs`,
-`bench/workloads/cloud-account-settlement.test.mjs` and the settlement test's
-`cloud-account-settlement-fixture.mjs` do not select Catalog harness, parity or JSON
-jobs. The tests still run in `npm run check:workloads`; all three paths still select
-Benchmark Evidence and the kernel checks. The production deployment and account
-code still use the shared-input rule.
+The workload-only `bench/workloads/deployments.test.mjs` does not select Catalog
+harness, parity or JSON jobs. It runs in `npm run check:workloads` and still
+selects Benchmark Evidence and the kernel checks. The production deployment
+code still uses the shared-input rule.
 
 
 
