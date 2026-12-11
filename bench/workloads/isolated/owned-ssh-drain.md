@@ -104,8 +104,11 @@ time for review. Portable disk/fixture results do not certify native SSH through
 A challenged local-monitor lease is checked by both the guardian and an independent
 campaign watchdog: 15 seconds for a reservation bound to a historical guardian and
 120 seconds for one bound to the new guardian. The established monitor connection
-uses SSH keepalives that allow the new lease to run; local registration and teardown
-still have 15-second bounds. Lease loss or apparatus change permanently invalidates
+uses SSH keepalives that allow the new lease to run. Local registration and teardown
+still have 15-second bounds, including the wait for local SSH close after a valid
+terminal frame. If SSH does not close, the controller revokes publication without
+claiming remote drainage.
+Lease loss or apparatus change permanently invalidates
 publication and triggers existing bounded native cancellation. It cannot resume a
 qualified attempt after reconnect. The 48-hour absolute service/stream bound remains.
 No new status server, provider credential, authentication or PAM configuration is used.

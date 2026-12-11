@@ -39,14 +39,14 @@ function helperPath(request) {
   assert.ok(Number.isSafeInteger(request.sequence) && request.sequence >= 0 && request.sequence < 4096);
   return `/run/corten-bench-control-${request.invocation.token}/helper.py`;
 }
-export function controlRequest(state, binary, args, timeout, epoch, seal) {
+export function controlRequest(state, binary, args, timeout, epoch, seal, helperSha256 = guardianSha256) {
   assert.ok(["ssh", "scp"].includes(binary));
   assert.ok(["bootstrap", "audit-json-api", "audit-mixed-production", "collection"].includes(epoch));
   const invocation = { schema: "benchmark-control-invocation/v1", round: state.round, commit: state.commit, token: state.token,
     id: randomBytes(16).toString("hex"), channel: binary === "ssh" ? "ssh" : "sftp",
     purpose: epoch.startsWith("audit-") ? "audit" : epoch,
     requestSha256: hash(binary === "ssh" ? `set -euo pipefail\n${args.at(-1)}\n` : JSON.stringify(args.slice(-2))), deadlineMs: timeout };
-  return { invocation, helperSha256: guardianSha256, epoch, sequence: state.control.ledger.length,
+  return { invocation, helperSha256, epoch, sequence: state.control.ledger.length,
     ...(seal ? { seal: [...seal, invocation].map((v) => ({ id: v.id, sha256: hash(JSON.stringify(v)) })) } : {}) };
 }
 export function guardianCommand(request) {

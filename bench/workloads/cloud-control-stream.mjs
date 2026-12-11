@@ -474,13 +474,19 @@ export function openControlStream({ repo, argv, env, expected, local, launch = s
       id: expected.id, binding: expected.binding, at: new Date().toISOString(), recoverAfterMs: Date.now() + 2 * leaseMs,
       publicationRevoked: true, remoteTerminal: false }));
   }
+  function rejectUnclosed() {
+    if (settled) return;
+    revoke(); closeSync(fd); settled = true; child?.stdin.destroy(); doneReject(uncertain());
+  }
   function fail() {
     if (settled || closing) return;
     if (file) { closeSync(file.fd); file = undefined; }
-    closing = true; revoke(); clearInterval(timer); child?.stdin.destroy();
+    closing = true; revoke(); child?.stdin.destroy();
     // Closing input requests cooperative EOF only. No guessed remote/local kill.
     readyReject(uncertain());
-    timer = setTimeout(() => { if (!settled) { closeSync(fd); settled = true; doneReject(uncertain()); } }, streamLimits.legacyLeaseMs);
+    if (!terminal) {
+      clearInterval(timer); timer = setTimeout(rejectUnclosed, streamLimits.legacyLeaseMs);
+    }
   }
   const replaceProgress = (frame) => {
     // Progress is append-only in the journal; a separate exclusive latest frame
@@ -582,7 +588,9 @@ export function openControlStream({ repo, argv, env, expected, local, launch = s
       else if (kind === "terminal") {
         assert.equal(audit, undefined, "terminal with incomplete audit export");
         assert.equal(payload.id, expected.id); assert.equal(payload.nativeTerminal, true); assert.match(payload.sealSha256, /^[a-f0-9]{64}$/);
-        terminal = payload; append(frame); send("close", {}); child.stdin.end();
+        terminal = payload;
+        clearInterval(timer); timer = setTimeout(rejectUnclosed, Math.min(streamLimits.legacyLeaseMs, deadline - Date.now()));
+        append(frame); send("close", {}); child.stdin.end();
       } else assert.fail("unknown control stream frame");
     }
   }
@@ -613,7 +621,7 @@ export function openControlStream({ repo, argv, env, expected, local, launch = s
           code, signal, remoteDrained: false, closedAtMs, recoverAfterMs: closedAtMs + 2 * leaseMs,
           ...(helperLine !== null ? { helperLine } : {}) }));
         if (late) return; // Uncertain result and closed journal stand; only add the actual local observation.
-        if (!terminal || closing || code !== 0 || signal !== null || buffer.length) {
+        if (!terminal || closing || interrupted() || closedAtMs >= deadline || code !== 0 || signal !== null || buffer.length) {
           revoke(); append({ kind: "local-closed", code, signal, remoteTerminal: false });
           readyReject(uncertain()); doneResolve({ terminal: false, remoteDrained: false, publicationRevoked: true });
         } else {

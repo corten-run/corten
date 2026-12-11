@@ -25,7 +25,7 @@ import { failedNativeArchive, failedNativeObservation, failedNativeScript, group
   interruptedFirstUpload, settledBootstrap, setupProofRefused, SetupWatcherProofMissing, setupWatcherFailures, terminalSetupScript, unusedBootstrap, unusedEvidence, unusedHostScript, verifyFailedNativeCustody, verifyFailedNativeReservation, verifyFailedNativeRetirement,
   verifyUnusedEvidence, createErroredBytes, createErroredCustody, createErroredReceipt, createErroredRecord, createRecheckLock, pendingCreateErroredReceipt,
   verifyCreateErrored, offlineNeverStarted, createContradiction, contradictionStages, createReappeared, createReappearedWitness, publicationStages } from "./cloud-retirement.mjs";
-import { acknowledgedBootstrapSeal, controlRequest, controlRegistration, guardianSha256, leaseMsFor } from "./cloud-control-runtime.mjs";
+import { acknowledgedBootstrapSeal, controlRequest, controlRegistration, guardianSha256, knownGuardianSource, leaseMsFor } from "./cloud-control-runtime.mjs";
 import { controlCheckpoint, controlResultFailure, pinnedHostOptions } from "./cloud-transport.mjs";
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -69,13 +69,14 @@ fi${after}`;
 
 export function requireSealedFirstDownloadLocal(local, state, holdingOperationLock) {
   handoffLocks(local, holdingOperationLock);
-  assert.equal(state.control.helperSha256, guardianSha256, "control source changed; preserve host");
+  const { helperSha256 } = state.control;
+  assert.ok(knownGuardianSource(helperSha256), "control source changed; preserve host");
   launchHostKey(local, state);
   assert.ok(!readdirSync(local).some(name => /^(?:results\.tgz(?:\.|$)|evidence-|failed-(?:native|setup)-|unused-host\.|state\.json\.)/i.test(name)),
     "unrecorded collection artifact; preserve host and local files");
   const files = remoteFiles(state);
   const bootstrap = state.control.ledger.filter(({ request }) => request.epoch === "bootstrap");
-  assert.ok(acknowledgedBootstrapSeal(bootstrap), "acknowledged bootstrap seal required");
+  assert.ok(acknowledgedBootstrapSeal(bootstrap, helperSha256), "acknowledged bootstrap seal required");
   const start = digest(`set -euo pipefail\nsystemctl start ${state.unit}\n`);
   const acknowledged = new Set();
   for (const { request, code } of bootstrap) {
@@ -861,9 +862,12 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       checkTransfer?.(true);
       let registration;
       if (state.control) {
-        assert.equal(state.control.helperSha256, guardianSha256, "control source changed; preserve host");
+        // The pinned first download uses only the already-installed guardian.
+        assert.ok(state.control.helperSha256 === guardianSha256
+          || sealedFirstDownload && controlEpoch === "collection" && state.control.ledger.length > 0 && knownGuardianSource(state.control.helperSha256),
+        "control source changed; preserve host");
         assert.ok(!state.control.sealed.includes(controlEpoch), "control epoch already sealed");
-        const intent = controlRequest(state, binary, args, timeout ?? 60000, controlEpoch, sealing);
+        const intent = controlRequest(state, binary, args, timeout ?? 60000, controlEpoch, sealing, state.control.helperSha256);
         state.control.ledger.push({ request: intent, localTerminal: false }); save();
         registration = controlRegistration(intent);
         if (beforeSshDispatch) {

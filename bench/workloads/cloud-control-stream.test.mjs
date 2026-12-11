@@ -23,7 +23,7 @@ function manifest(entries = [{ path: "", type: "directory" }, { path: "blobs", t
   return { ...body, sha256: deploymentSha256(body) };
 }
 
-function fixture(t, { autoClose = true, sealExec, peerLease, onInput, helperSha256 = guardianSha256, register = true } = {}) {
+function fixture(t, { autoClose = true, terminalClose = true, sealExec, peerLease, onInput, helperSha256 = guardianSha256, register = true } = {}) {
   const binding = { ...sample.binding, helperSha256 }, registration = { ...sample, binding };
   const local = mkdtempSync(join(tmpdir(), "corten-control-wire-")), child = new EventEmitter(), input = [], calls = [];
   let sequence = 0, ended = false;
@@ -32,7 +32,7 @@ function fixture(t, { autoClose = true, sealExec, peerLease, onInput, helperSha2
   child.stdin = new Writable({ write(bytes, encoding, next) {
     for (const line of bytes.toString().trimEnd().split("\n")) {
       const frame = JSON.parse(line); onInput?.(frame, local); input.push(frame);
-      if (frame.kind === "close") setImmediate(close);
+      if (terminalClose && frame.kind === "close") setImmediate(close);
     }
     next();
   } });
@@ -106,6 +106,25 @@ test("the new guardian stream still waits only 15 seconds for registration", asy
   assert.equal(existsSync(join(f.local, "monitor-invalid.json")), true);
   await refused;
 });
+
+for (const helperSha256 of [historicalGuardian, guardianSha256]) {
+  test(`a terminal frame with no SSH close is uncertain after 15 seconds (${helperSha256.slice(0, 8)})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: Date.now() });
+    const f = fixture(t, { helperSha256, autoClose: false, terminalClose: false }), { monitor } = await f.ready;
+    t.mock.timers.tick(10000); // The close deadline starts at the terminal frame, not registration.
+    f.frame("terminal", { id: f.registration.id, nativeTerminal: true, sealSha256: "f".repeat(64) });
+    assert.equal(f.input.at(-1).kind, "close");
+    t.mock.timers.tick(14999);
+    assert.equal(existsSync(join(f.local, "monitor-invalid.json")), false);
+    t.mock.timers.tick(1);
+    assert.equal(existsSync(join(f.local, "monitor-invalid.json")), true);
+    await assert.rejects(monitor.done, { controlTreeUncertain: true });
+    assert.equal(existsSync(join(f.local, "monitor-local-closed.json")), false);
+    f.close();
+    assert.equal(existsSync(join(f.local, "monitor-local-closed.json")), true);
+    assert.equal(existsSync(join(f.local, "monitor-terminal.json")), false);
+  });
+}
 
 test("production transport uses one fixed guardian exec, bounded journal, typed heartbeat and terminal close without remote-empty claims", async (t) => {
   const f = fixture(t), result = await f.ready;
