@@ -36,7 +36,7 @@ raw archives, credentials, host identifiers, or captured pages.
 | Group | What it measures | Measured commit | Date (UTC) | Result |
 |---|---|---|---|---|
 | catalog-page | Lean HTML rendering from memory and an HTTP upstream | `738e55967854` | 2026-12-11 | [Report](catalog-page/report.md) |
-| localized-marketplace | Localized HTML and neutral JSON under production load | Pending | — | [Pending](localized-marketplace/report.md) |
+| localized-marketplace | Localized HTML and neutral JSON under production load | `8c28806a331a` | 2026-12-11 | [Report](localized-marketplace/report.md) |
 | hardening | Bounded HTTP resilience, directly and through a deployed edge | `8c28806a331a` | 2026-12-11 | [Report](hardening/report.md) |
 | json-api | JSON API throughput, request latency, and server cost | Pending | — | [Pending](json-api/report.md) |
 | mixed-production | Mixed production journeys and steady operation rates | Pending | — | [Pending](mixed-production/report.md) |

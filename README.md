@@ -204,6 +204,12 @@ At 64 users in [Catalog Page](bench/results/catalog-page/report.md), Corten serv
 HTTP-backed case (12,766 versus 11,500). FastAPI's 256-user failures prevent treating the
 run as a complete baseline.
 
+In [Localized Marketplace](bench/results/localized-marketplace/report.md), Corten led three
+of the four 64-user throughput cases, including both HTML cases. Its HTTP-backed JSON
+case was the exception: Corten recorded 572 requests/s with 19.28% failed, versus Topcoat
+at 5,132 requests/s with no recorded failures at that load. The runner's pass does not
+mean every timed request passed.
+
 In [Client Heavy](bench/results/client-heavy/report.md), Corten had the lowest median time
 to create 1,000 rows (59.2 ms), but React mounted sooner (39.7 ms versus 50.6 ms). These
 are three diagnostic samples per adapter, not a ranking. In the four-client
