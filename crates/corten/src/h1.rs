@@ -142,7 +142,7 @@ use http::{header, HeaderMap, Method, StatusCode, Version};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use body::{Asks, Broken, Feed, Step};
-use head::{Asked, Coding, Head, Known, Refusal};
+use head::{Asked, Coding, Head, Refusal};
 
 use crate::{body::Body, upgrade::Offered, watch::Answered};
 
@@ -1629,14 +1629,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         closing: &AtomicBool,
         turn: &mut u32,
     ) -> Written {
-        use http_body::Body;
         // A latched EOF ends HTTP/1.0 persistence only after the last buffered request.
         if (closing.load(Relaxed) || self.unkept || !asked.http11 && self.eof && self.nothing_unread()) && self.switch.is_none() {
             asked.keep_alive = false;
         }
         let (mut parts, body) = answer.into_parts();
-        let known =
-            if body.is_end_stream() { Known::Nothing } else { body.size_hint().exact().map_or(Known::Unknown, Known::Exactly) };
+        let shape = body.body.framing();
         if self.waited {
             head::tick();
             self.waited = false;
@@ -1648,8 +1646,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // encoding as HEAD so the encoder does not synthesize Content-Length: 0; unlike
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
-        let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
-            .map(|(coding, last)| (coding, TUNNEL || last));
+        let written = match shape {
+            crate::body::Framing::Ordinary(known) => {
+                head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
+            }
+            crate::body::Framing::Json(read) => {
+                read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
+            }
+        }
+        .map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {
             // The next request's headers are built in this map: none of this answer's may remain.
             debug_assert!(parts.headers.is_empty());
@@ -1934,6 +1939,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// Writes a piece of an answer's body, which is not empty, as the answer's coding frames it;
     /// `ends`: it is the body's last. `Some` when the body is written to its end: whether the
     /// connection can go on to another request.
+    #[inline(always)]
     fn piece(&mut self, mut piece: Bytes, ends: bool, coding: &mut Coding) -> Option<bool> {
         match coding {
             Coding::Length(left) => {

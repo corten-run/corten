@@ -27,6 +27,15 @@ pub struct Body(Option<Pin<Box<dyn Piece>>>);
 
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
 trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
+    fn empty_for_head(self: Pin<&mut Self>) -> bool {
+        false
+    }
+
+    #[cfg(test)]
+    fn json_fields(&self) -> Option<&crate::app::JsonFields> {
+        None
+    }
+
     /// The rest of the body in its box. Only request reads include complete incoming frames.
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         None
@@ -40,10 +49,25 @@ trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
     fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
         None
     }
+
+    fn framing(&self) -> Framing<'_> {
+        use crate::h1::head::Known;
+        Framing::Ordinary(if self.is_end_stream() {
+            Known::Nothing
+        } else {
+            self.size_hint().exact().map_or(Known::Unknown, Known::Exactly)
+        })
+    }
+}
+
+/// The body supplies its framing in one virtual call. Only a matched read can supply fixed fields.
+pub(crate) enum Framing<'a> {
+    Ordinary(crate::h1::head::Known),
+    Json(&'a Whole<false, crate::app::JsonFields>),
 }
 
 /// The whole body, sent as one piece.
-struct Whole<const RECEIVED: bool, M = ()>(Bytes, M);
+pub(crate) struct Whole<const RECEIVED: bool, M = ()>(Bytes, M);
 
 impl<const RECEIVED: bool, M: Unpin> http_body::Body for Whole<RECEIVED, M> {
     type Data = Bytes;
@@ -90,7 +114,51 @@ impl Piece for Whole<false, Option<Box<PendingMatch>>> {
     }
 }
 
+impl Whole<false, crate::app::JsonFields> {
+    pub(crate) fn write(&self, out: crate::h1::head::Output<'_>) -> crate::h1::head::Written {
+        out.json(&self.1, self.0.len() as u64)
+    }
+}
+
+impl Piece for Whole<false, crate::app::JsonFields> {
+    fn framing(&self) -> Framing<'_> {
+        Framing::Json(self)
+    }
+
+    fn empty_for_head(self: Pin<&mut Self>) -> bool {
+        self.get_mut().0 = Bytes::new();
+        true
+    }
+
+    #[cfg(test)]
+    fn json_fields(&self) -> Option<&crate::app::JsonFields> {
+        Some(&self.1)
+    }
+}
+
 impl Body {
+    #[inline]
+    pub(crate) fn framing(&self) -> Framing<'_> {
+        self.0.as_ref().map_or(Framing::Ordinary(crate::h1::head::Known::Nothing), |piece| piece.framing())
+    }
+
+    #[cfg(feature = "json")]
+    pub(crate) fn planned_json(bytes: Bytes, fields: crate::app::JsonFields) -> Self {
+        Body(Some(Box::pin(Whole::<false, _>(bytes, fields))))
+    }
+
+    #[inline(never)]
+    pub(crate) fn empty_for_head(&mut self) {
+        if !self.0.as_mut().is_some_and(|piece| piece.as_mut().empty_for_head()) {
+            *self = Self::empty();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn json_fields(&self) -> Option<&crate::app::JsonFields> {
+        self.0.as_ref()?.json_fields()
+    }
+
     /// A body read from `body`, as it comes.
     pub fn new<B>(body: B) -> Self
     where

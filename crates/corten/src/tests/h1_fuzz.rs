@@ -293,7 +293,10 @@ pub(super) fn app() -> App {
         .route("/echo", crate::router::any(echo))
         .route("/seen", crate::router::any(seen))
         .route("/switch", get(switch));
-    App::new(Routes::from(table))
+    let app = App::new(Routes::from(table));
+    #[cfg(feature = "json")]
+    let app = app.dev(false).api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })));
+    app
 }
 
 const SWITCH_BYTES: usize = 16;
@@ -3581,6 +3584,26 @@ async fn run(
     for index in which {
         let stream = stream(seed, index, &bases);
         let (hyper, own) = &servers[index % 2];
+        // Exercise both eligible methods without changing the canonical corpus or its seeds.
+        #[cfg(feature = "json")]
+        if index == 0 {
+            use crate::h1::head::PLANNED_WRITES;
+            let read = Stream {
+                index,
+                writes: vec![
+                    b"GET /api/slow HTTP/1.1\r\nhost: localhost\r\n\r\nHEAD /api/slow HTTP/1.1\r\nhost: localhost\r\n\r\n"
+                        .to_vec(),
+                ],
+                closes: false,
+                pipe: WIDE,
+            };
+            let before = PLANNED_WRITES.get();
+            let expected = exchange(hyper, &read).await;
+            assert_eq!(PLANNED_WRITES.get(), before, "hyper uses the ordinary service");
+            let actual = exchange(own, &read).await;
+            assert_eq!(PLANNED_WRITES.get() - before, 2, "native GET and HEAD used the planned writer");
+            assert_eq!(actual, expected, "planned GET and HEAD must match hyper's ordinary replies");
+        }
         if index >= fixed && (index - fixed).is_multiple_of(257) {
             let (committed, opaque) = committed_stream(seed, index);
             let (theirs, ours) = (exchange(hyper, &committed).await, exchange(own, &committed).await);
