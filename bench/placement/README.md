@@ -131,12 +131,17 @@ separate pilot. The kit resolves the class's K, runs the change and its own two-
 and holds all three upper bounds strictly below +2% in total cycles. It reports the equivalent
 user-cycle percentage assuming kernel cycles are fixed. It prints the pilot's eligibility
 statistics on the same-run A/A as diagnostics, not as a separate gate. A missing or unresolved
-bound stays not passed. To retain a fallback, publish a second plan with `retry: true` and the
-same workload and class before the first turn. Run it at most once, only when the first plan's
-A/A did not give a usable reading, not to replace a decided miss. Retain both reports. The kit
-checks the larger K; review checks predeclaration and why the retry was taken. Declaring a class
-does not prove the workload belongs to it; review checks the actual work. Previously declared
-plans and the standing trend keep their sizing and +1% A/A rules.
+bound stays not passed. At most one retry is allowed. Declare the retry before the first plan's
+first turn. Run it only when the first run is complete and its A/A reads `not resolved`; an
+incomplete run goes to the maintainer. The retry plan differs only by `retry: true` on the
+workload; its K is 1.5 times the class K, rounded up. Pass `--retry-from <first run results dir>`
+to `plan.mjs` for a non-dry retry. It replays the first run, checks that the plan and inputs match,
+and records the first report's SHA-256 in the resolved retry plan. Keep both reports; review
+checks predeclaration and can verify the digest with `node report.mjs --recompute-digest <first run results dir>`.
+Declaring a class does not prove the workload belongs to it; review checks the actual work.
+Previously declared plans and the standing trend keep their sizing and +1% A/A rules. If
+[item 2.1's temporary fallback](../../CONTRIBUTING.md#pull-requests) takes effect, declare new
+measured plans with `K: "pilot"` and use the same plan's pilot to size K for the +1% gate.
 
 ## Balanced-phase blocks
 

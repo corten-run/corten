@@ -253,9 +253,9 @@ async function main(argv) {
     if (!value || value.startsWith("--") || argv.includes(name)) throw new Error(`${name} needs one results directory`);
     return value;
   };
-  const sizedFrom = option("--sized-from"), phaseFrom = option("--phase-from");
+  const sizedFrom = option("--sized-from"), phaseFrom = option("--phase-from"), retryFrom = option("--retry-from");
   const [file, part, workload, work] = argv;
-  if (!file || (argv.length !== 4 && (argv.length !== 1 || sizedFrom || phaseFrom))) throw new Error("usage: node plan.mjs <plan.json> [<pilot|gated> <workload> <work dir> [--sized-from <results dir>] [--phase-from <ordinary pilot results dir>]]");
+  if (!file || (argv.length !== 4 && (argv.length !== 1 || sizedFrom || phaseFrom || retryFrom))) throw new Error("usage: node plan.mjs <plan.json> [<pilot|gated> <workload> <work dir> [--sized-from <results dir>] [--phase-from <ordinary pilot results dir>] [--retry-from <first run results dir>]]");
   const bytes = readFileSync(file), plan = JSON.parse(bytes.toString("utf8")), why = problems(plan);
   if (why.length) throw new Error(`${file} is not a usable plan:\n  ${why.join("\n  ")}`);
   const sha = createHash("sha256").update(bytes).digest("hex"), dry = dryRun(process.env);
@@ -286,7 +286,15 @@ async function main(argv) {
   if (sizedFrom !== null && part !== "gated") throw new Error("--sized-from names what a gated part's K is sized from; a pilot is sized from nothing");
   if (fixedClass(w.K) && sizedFrom !== null) throw new Error("a fixed PR class does not take --sized-from");
   if (w.balancedPhase && !dry && part === "gated" && sizedFrom === null) throw new Error("a balanced-phase gated run needs --sized-from with results of a balanced-phase A/A");
+  if (retryFrom && (!w.retry || dry || part !== "gated")) throw new Error("--retry-from is only for a non-dry fixed-class retry");
+  if (w.retry && !dry && !retryFrom) throw new Error("a fixed-class retry needs its first run's results (--retry-from)");
   const src = named(w), list = src.list;
+  let retryAdmission;
+  if (retryFrom) {
+    const { admitRetry } = await import("./report.mjs");
+    retryAdmission = admitRetry(retryFrom, plan, w, list.sha256);
+    console.log(`fixed-class retry admission: first run ${retryAdmission.run}, report SHA-256 ${retryAdmission.report}`);
+  }
   let admitted;
   if (w.balancedPhase && !dry) {
     if (!w.phaseFrom || !phaseFrom) throw new Error("balancedPhase needs the ordinary pilot record's SHA-256 in phaseFrom and its results directory in --phase-from");
@@ -325,7 +333,7 @@ async function main(argv) {
   if (src.expect) copyFileSync(src.expect, join(out, "expect.txt"));
   writeFileSync(join(out, "inputs.sha256"), list.text);
   writeFileSync(join(out, "build-env.sh"), Object.entries(plan.probe.env).map(([k, v]) => `export ${k}=${quote(v)}\n`).join(""));
-  writeFileSync(join(out, "resolved.json"), JSON.stringify({ ...r, plan: sha, inputs: list.sha256, sized: sized && { from: sized.run, K: sized.K, models: sized.models, counts: sized.counts, model: sized.model, ...(r.balancedPhase ? { balancedPhase: true } : {}) }, ...setup(plan, w), host: plan.host, status: w.status, placementSeconds: plan.placementSeconds, phaseAdmission: admitted }, null, 1) + "\n");
+  writeFileSync(join(out, "resolved.json"), JSON.stringify({ ...r, plan: sha, inputs: list.sha256, sized: sized && { from: sized.run, K: sized.K, models: sized.models, counts: sized.counts, model: sized.model, ...(r.balancedPhase ? { balancedPhase: true } : {}) }, ...setup(plan, w), host: plan.host, status: w.status, placementSeconds: plan.placementSeconds, phaseAdmission: admitted, retryAdmission }, null, 1) + "\n");
   const c = plan.host.cpus, vars = {
     KIT: here, REPO: repo, WORK: path(work), PLAN_SHA: sha, INPUTS_SHA: list.sha256, SIZED_MODEL: sized?.model ?? "", NAME: plan.name, PART: part, W: workload, DRY: dry ? 1 : 0, K: r.K, R: r.R, TURN: r.seconds, SEED: r.seed,
     PADS_P: r.P.join(" "), PADS_Q: r.Q.join(" "), SIDES: r.sides.join(" "), CMPS: r.comparisons.join(" "), BASE: plan.base, HEAD: plan.head,

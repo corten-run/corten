@@ -850,10 +850,10 @@ establish a general ranking.
       For `body-reset-own`, if either build's instruction windows span more than the
       same +0.5% budget against the base median, the row is inconclusive: it cannot pass as
       counted even when the medians are close. Keep the figures and take the measured way,
-      not another collection to find a favorable spread. Until the reach map or
+      not another collection to find a favorable spread. Until the fix for
       [#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097)
-      lands, the measured cycles decide this inconclusive row as before; this is not a waiver
-      for a decided counted miss.
+      lands, measured cycles decide this inconclusive instruction row as before. This is not a
+      waiver for a decided counted miss.
       Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
       never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:
@@ -888,8 +888,9 @@ establish a general ranking.
       and per-pair results as below. The plan, its addenda and its notes belong to this way
       alone; the trend's standing plan is separate. Once declared, a plan stays measured.
 
-      <a id="fixed-placement-gates"></a>**New measured plans.** For each affected workload,
-      declare the fixed PR class from [Choice 72](docs/design.md#choice-placement-runs) before any
+      <a id="fixed-placement-gates"></a>**New measured plans.** Unless the temporary +1%
+      fallback below is in effect, declare the fixed PR class for each affected workload from
+      [Choice 72](docs/design.md#choice-placement-runs) before any
       turns. State why the actual request and server work fit the class. The
       [placement kit](bench/placement/README.md#fixed-pr-classes) resolves K from the class;
       there is no separate pilot or earlier sizing result. Use four recorded pairs, three-second
@@ -905,11 +906,13 @@ establish a general ranking.
       cycles as a fraction of base's user cycles, assuming unchanged kernel cycles; it is not
       a second threshold. A CPU-cost win still requires the predeclared worthwhile reduction,
       the change's bound at or below its negative, and both same-run A/A lower bounds above
-      that negative. Retain all figures. An unresolved reading needs the maintainer's recorded
-      decision, or, when the A/A is what made it unresolved, one larger plan predeclared before
-      any reading. A counted pass does not decide it. For that predeclared retry,
-      use the same class with `retry: true` (1.5 times its K, rounded up), keep both reports and
-      never repeat a decided miss. Review checks that the conditions for the retry were met.
+      that negative. Retain all figures. For a fixed class, at most one retry is allowed. Declare
+      the retry before the first plan's first turn. Run it only when the first run is complete
+      and its A/A reads `not resolved`; an incomplete run goes to the maintainer. Use the same
+      plan with `retry: true` on the affected workload (1.5 times its class K, rounded up) and
+      resolve it with `--retry-from` to bind the first report's digest. Keep both reports. An
+      unresolved reading without this retry needs the maintainer's recorded decision, not a
+      counted pass.
       The [correctness-cost policy](#accepting-a-correctness-cost) is unchanged.
 
       For a new plan, the placement comparison reads the affected path directly; a single-build
@@ -919,7 +922,8 @@ establish a general ranking.
       but complete A/A; the catalog's +1% threshold and outside-band miss still bind, and a
       missing bound is still a failure. Report the affected-route, memory and waiting readings
       as applicable. The older single-build and pilot rules below are retained for already
-      declared readings and the standing trend; they do not size a new fixed-class gate.
+      declared readings, the standing trend and the temporary +1% fallback below; they do not
+      size a fixed-class gate.
 
       <a id="accepting-a-correctness-cost"></a>**Accepting a correctness cost.** Correctness,
       security, privacy and reliability come before performance. Under item 2, a necessary fix
@@ -975,9 +979,11 @@ establish a general ranking.
       smallest narrowed interval with a direct comparison, and do not classify an unresolved
       midpoint. For smaller or diffuse drift, triage counted deltas and affected paths across
       the period instead of attributing the sum to one merge. The additional comparison and
-      automated bisect are not in the standing runner yet. If the previous-head comparison
-      is not running by the fourth weekly row after this policy merges, return new measured
-      plans to a +1% margin until it is running. Do not change a plan already declared.
+      automated bisect are not in the standing runner yet. If the previous-head comparison is
+      not running by the fourth weekly row or 35 days after this policy merges, whichever comes
+      first, new measured plans use the pilot-sized +1% mode until it is running: declare
+      `K: "pilot"` and use this plan's pilot to size K under the existing rules below. Do not
+      change a plan already declared.
 
       A reading published under the rule as it stood before this paragraph was on `main` stays
       published, is never withdrawn and is read by the rule it was made under. One that was not

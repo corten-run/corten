@@ -10013,9 +10013,11 @@ rules something out.
     the change and its same-run A/A, excluding builds and verification. The new gate retains
     the matched change and A/A, the checks on their turns and answers, and the same one-sided
     nominal 95% rank. Both A/A bounds must be strictly below +2% at the chosen K; an A/A that
-    does not resolve stays not passed. Only one retry is allowed, on a larger plan predeclared
-    before any reading. No new pilot or downgrade to counted clears it. A CPU win still needs the
-    separately declared reduction bound as well as the two A/A lower bounds. A short run's
+    does not resolve stays not passed. At most one retry is allowed. Declare the retry before
+    the first plan's first turn. Run it only when the first run is complete and its A/A reads
+    `not resolved`; an incomplete run goes to the maintainer. No new pilot or downgrade to
+    counted clears it. A CPU win still needs the separately declared reduction bound as well as
+    the two A/A lower bounds. A short run's
     confidence interval cannot reliably distinguish each individual +1% regression.
 
     What is given up is sizing on the current setup and the pilot's binding independence and
@@ -11311,8 +11313,9 @@ rules something out.
     Revisit when: the prospective simulator gets the sign wrong where measured user cycles
     move by more than 1%, or does not improve over instructions alone on held-out readings;
     leave it report-only. If the previous-head comparison is not running by the fourth weekly
-    row after this policy merges, return new measured plans to +1% until it is running; keep
-    declarations already made. Revisit the margin when the prospective row-over-row lower bound is
+    row or 35 days after this policy merges, whichever comes first, new measured plans use
+    `K: "pilot"` and the pilot-sized +1% gate until it is running; keep declarations already
+    made. Revisit the margin when the prospective row-over-row lower bound is
     above +0.5% two weeks running, a bisect cannot isolate a flagged step, or more than one in
     eight of the randomly audited counted pull requests shows a regression of at least +1%.
     If more than about 10% of counted pull requests need the future reach-map exception, fix
@@ -11333,7 +11336,13 @@ rules something out.
     a change that merged counted is later read, by the trend or by any reading
     across placements, to cost a request more than +1% of its cycles, so the list misses a kind
     or the budget is too wide; the trend moves past its threshold with every change since the
-    last release counted inside the budget; another row leaves the same
+    last release counted inside the budget; the trend's table holds four weekly rows, when its
+    threshold, settled at +2% on the lower bound by the maintainer on 2026-11-27, is read
+    again against what those runs resolved and read, including which workloads they left
+    unread (this entry first named the trend's first run with every workload read, which the
+    run of 2026-11-26 met, showing what a run of the plan resolves and not what rise a release
+    can carry, and then the maintainer settling the threshold, which the ruling of 2026-11-27
+    met: The trend's first run and The threshold settled, above); another row leaves the same
     workload unread, or one row leaves all workloads unread, so check what accumulated costs
     the trend has not been able to read (the first unread workload was `plain` on 2026-12-03);
     a release from `main` ships without a candidate trend record that meets the release policy,

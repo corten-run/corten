@@ -40,12 +40,13 @@ import { createHash } from "node:crypto";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { checkedPlacement, regularBytes, replayStarts, turn } from "./answers.mjs";
 import { mapText, readMap, record, refusals } from "./map.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
 import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
-import { EVENTS, inputs, K_MAX, K_MIN, problems, resolve, setup } from "./plan.mjs";
+import { EVENTS, inputs, K_MAX, K_MIN, PR_PLACEMENTS, problems, resolve, setup } from "./plan.mjs";
 import { answerProof, checkGetInputs, checkScript } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
 import { across, block, margin, MARGIN, marginLabel, median, ord, pct, phaseEffect, placement, resolution, shadowCurtailment, win } from "./stats.mjs";
@@ -142,6 +143,11 @@ export function read(dir) {
   try { r = resolve(plan, saved.part, saved.workload, { K: saved.declaredK === "pilot" ? saved.sized?.K : undefined, dry }); } catch (e) { return { refused: [...refused, `plan.mjs gives no run for the results' plan: ${e.message}`] }; }
   for (const k of ["K", "R", "seconds", "seed", "P", "Q", "schedule", "balancedPhase", "phaseFrom", "fixedK", "margin", "retry"]) if (!same(r[k], saved[k])) refused.push(`resolved.json's ${k} is not what plan.mjs gives for the plan`);
   if (r.fixedK && saved.sized != null) refused.push("a fixed PR class does not have a pilot sizing record");
+  const retry = saved.retryAdmission;
+  if (r.retry && !dry) {
+    if (!retry || typeof retry.run !== "string" || !runIdPattern.test(retry.run) || retry.run === runId ||
+        typeof retry.report !== "string" || !/^[0-9a-f]{64}$/.test(retry.report)) refused.push("no usable first report digest for the fixed-class retry");
+  } else if (retry !== undefined) refused.push("only a non-dry fixed-class retry names a first report digest");
   if (text("schedule.txt") !== scheduleLines(r.schedule)) refused.push(`schedule.txt is not the seeded order of ${r.part} ${r.workload}, K = ${r.K}, seed ${r.seed}`);
   const { part, workload: W, K, R, P, Q, balancedPhase } = r, count = P.length;
   if (balancedPhase && !dry) {
@@ -247,7 +253,7 @@ export function read(dir) {
   }
   const order = placementOrderError(times);
   if (order) return { refused: [order] };
-  return { ...r, plan, planSha, inputs: list, setup: setup(plan, workload), wire, sealedAnswers, runId, hostId, records, second, secondPads, results, sized: saved.sized ?? null, phaseAdmission: saved.phaseAdmission };
+  return { ...r, plan, planSha, inputs: list, setup: setup(plan, workload), wire, sealedAnswers, runId, hostId, records, second, secondPads, results, sized: saved.sized ?? null, phaseAdmission: saved.phaseAdmission, retryAdmission: retry };
 }
 
 const padPhase = (binary) => Number(binary.split("-p").at(-1)) % 64;
@@ -395,7 +401,8 @@ export function report(dir, { phaseFrom = null } = {}) {
     : "The original GET mask check is not replayed; this report reads the saved placement verdicts.", "");
   // A K nothing checked is said in every reading: no bare pass for a K nobody checked.
   const unchecked = run.sized || run.fixedK ? "" : "; K not checked by the kit";
-  if (part === "gated") out.push(dry ? `K = ${K} is the dry run's, not one the plan declares or the sizing check passed.` : run.fixedK ? `K = ${K} is fixed by the declared PR class ${run.fixedK}; there is no separate pilot. The same-run A/A still has to resolve.` : run.sized ? `K = ${K} is ${run.declaredK === "pilot" ? "the smallest at which the sizing check passes" : `the plan's number (which it says was sized from: ${run.sizedFrom}), checked at that K itself`} from run ${run.sized.from}: ${run.sized.counts.map((m) => `${m.model} ${m.failing} failing draws of ${DRAWS}`).join(", ")}, against at most ${LIMIT}.` : `K = ${K} is the plan's number, which the plan says was sized from: ${run.sizedFrom}. **The kit did not check it**: plan.mjs was given no results to check it from (--sized-from), so whether this K meets the sizing rule is the author's to show, and each reading below says so.`, "");
+  const fixedSize = run.retry ? `K = ${K} is the retry size for PR class ${run.fixedK} (class K = ${PR_PLACEMENTS[run.fixedK]}).` : `K = ${K} is fixed by the declared PR class ${run.fixedK}; there is no separate pilot.`;
+  if (part === "gated") out.push(dry ? `K = ${K} is the dry run's, not one the plan declares or the sizing check passed.` : run.fixedK ? `${fixedSize} The same-run A/A still has to resolve.` : run.sized ? `K = ${K} is ${run.declaredK === "pilot" ? "the smallest at which the sizing check passes" : `the plan's number (which it says was sized from: ${run.sizedFrom}), checked at that K itself`} from run ${run.sized.from}: ${run.sized.counts.map((m) => `${m.model} ${m.failing} failing draws of ${DRAWS}`).join(", ")}, against at most ${LIMIT}.` : `K = ${K} is the plan's number, which the plan says was sized from: ${run.sizedFrom}. **The kit did not check it**: plan.mjs was given no results to check it from (--sized-from), so whether this K meets the sizing rule is the author's to show, and each reading below says so.`, "");
   const json = { exit: 0, name: plan.name, run: run.runId, plan: run.planSha, inputs: run.inputs.sha256, part, workload: W, dry: Boolean(dry), K, sizedFrom: run.sizedFrom, sized: part === "gated" ? run.sized : undefined, R, seed: run.seed, host: run.hostId, base: run.base, head: part === "gated" ? run.head : null, complete: {}, problems: {}, records: run.records, secondPads: [...run.secondPads.values()].map((x) => x.line) };
   if (run.wire) json.wire = run.wire;
   if (balancedPhase) {
@@ -442,7 +449,11 @@ export function report(dir, { phaseFrom = null } = {}) {
       json.gated.fixedK = run.fixedK;
       if (run.retry) {
         json.gated.retry = true;
-        out.push("- Predeclared fixed-class retry: verify the first A/A did not resolve and keep both reports.");
+        out.push('- Declare the retry before the first plan\'s first turn. Run it only when the first run is complete and its A/A reads `not resolved`; an incomplete run goes to the maintainer. Keep both reports.');
+        if (run.retryAdmission) {
+          json.gated.retryAdmission = run.retryAdmission;
+          out.push(`- First run ${run.retryAdmission.run}, report SHA-256 ${run.retryAdmission.report} (recorded at resolution; compare with the first report).`);
+        }
       }
       json.gated.aaDiagnostics = el;
       out.push("- Same-run A/A pilot diagnostics (not a second gate):", ...eligibilityLines(el, aaResult.complete, unit).map((line) => `  - ${line}`));
@@ -540,6 +551,22 @@ export function report(dir, { phaseFrom = null } = {}) {
   return { exit: json.exit, json, md: out.join("\n") };
 }
 
+// Match the predeclared retry to the original run, not to an edited copy of its report.
+export function admitRetry(dir, plan, workload, inputSha) {
+  const { exit, json } = report(dir);
+  if (exit !== 0 || json.dry || json.workload !== workload.name || json.gated?.fixedK !== workload.K ||
+      json.gated.retry || json.gated.resolution !== "not resolved") throw new Error('the first run must be complete and its A/A must read "not resolved"');
+  const bytes = regularBytes(join(dir, "plan", "plan.json"));
+  const expected = structuredClone(plan);
+  delete expected.workloads.find((w) => w.name === workload.name).retry;
+  if (hash(bytes) !== json.plan || !isDeepStrictEqual(JSON.parse(bytes.toString("utf8")), expected) || json.inputs !== inputSha) {
+    throw new Error("the retry must match the first run's plan and inputs except for retry: true on this workload");
+  }
+  return { run: json.run, report: hash(reportBytes(json)) };
+}
+
+const reportBytes = (json) => JSON.stringify(json, null, 1) + "\n";
+
 export function phaseDiagnostic(dir) {
   const { run, pilot, record } = ordinaryPilot(dir);
   const { counts, explained, followsPhase } = checkedPhase(pilot);
@@ -563,7 +590,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   let r;
   try { r = report(args[0], { phaseFrom }); } catch (e) { console.error(e.stack ?? String(e)); process.exit(3); }
-  const bytes = JSON.stringify(r.json, null, 1) + "\n";
+  const bytes = reportBytes(r.json);
   if (recompute) {
     if (r.exit === 0) console.log(hash(bytes));
     process.exit(r.exit);

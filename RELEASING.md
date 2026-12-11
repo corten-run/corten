@@ -36,15 +36,18 @@ keeping or changing the cadence. No schedule is in effect until approved.
    A row for another commit or tag does not qualify, except for the preparation-only allowance
    below. Keep the row and its receipts with the release record before tagging; do not advance
    the candidate by merging its results into `main` first. Publish the row to the trend page
-   separately. Request Cost's counts do not replace the row.
+   separately. Request Cost's counts do not replace the row. An unread row may be taken again
+   on a later date only if no workload was flagged; keep both rows.
 
-   For an urgent patch or a fix with an accepted correctness cost, still take and record the row.
-   An unread or flagged row goes to the maintainer for a recorded decision rather than blocking
-   release. If the patch cannot wait for the turns to finish, record the row as unread at the
+   For an urgent patch prepared on `main` or a fix there with an accepted correctness cost, still
+   take and record the row. An unread or flagged row goes to the maintainer for a recorded
+   decision rather than automatically blocking release. For an accepted correctness cost, the
+   exception covers only the cost accepted under the correctness-cost policy; unrelated findings
+   still block. If the patch cannot wait for the turns to finish, record the row as unread at the
    decision and attach its result when it finishes. Record why shipping without a pass is
-   necessary, with the evidence and follow-up as above. An unread row may be taken again on
-   a later date only if no workload was flagged. For an embargoed fix keep the row, receipts
-   and decision in the private record.
+   necessary, with the evidence and follow-up as above. If a row finishes after shipping and is
+   flagged, open the performance follow-up. For an embargoed fix keep the row, receipts,
+   decision and follow-up in the private record until disclosure.
 
    For a patch from a release tag, use
    [Request Cost's release comparison](bench/request-cost/README.md#compare-a-release-with-its-candidate)
