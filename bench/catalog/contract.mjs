@@ -19,18 +19,25 @@ export function recordedLeanApps(summary) {
 // The longest run.mjs gives one app's image build.
 export const imageBuildTimeoutMs = 60 * 60 * 1000;
 // The wider placement is for k6 only. Probes/checkers run on the original client cores.
+// Dedicated-host generator layouts: k6 alone gets these CPUs at this quota. Corten's
+// fixture page saturates a 12-CPU k6 on one app CPU, so a 32-vCPU host doubles it.
+export const loadLayouts = Object.freeze({
+  "c16-generator-v1": Object.freeze({ cpus: "4-15", quota: 12 }),
+  "c32-generator-v1": Object.freeze({ cpus: "4-27", quota: 24 }),
+});
+export const wideLayout = (loadLayout) => typeof loadLayout === "string" && Object.hasOwn(loadLayouts, loadLayout);
 export function probeCpu(measurement) {
-  return measurement.loadLayout === "c16-generator-v1"
+  return wideLayout(measurement.loadLayout)
     ? cpuSettings({ CATALOG_LOAD_CPUS: "4-7" }).load : measurement.cpus.load;
 }
 export function cpuSettings(env, loadLayout) {
   if (loadLayout !== undefined) {
-    assert.equal(loadLayout, "c16-generator-v1", "unknown catalog generator layout");
-    for (const [role, pins] of [["APP", "1"], ["API", "2-3"], ["LOAD", "4-15"]]) {
-      assert.equal(env[`CATALOG_${role}_CPUS`], pins, `c16 generator layout requires ${role} on ${pins}`);
+    assert.ok(wideLayout(loadLayout), "unknown catalog generator layout");
+    for (const [role, pins] of [["APP", "1"], ["API", "2-3"], ["LOAD", loadLayouts[loadLayout].cpus]]) {
+      assert.equal(env[`CATALOG_${role}_CPUS`], pins, `${loadLayout} requires ${role} on ${pins}`);
     }
   }
-  const quotas = { app: 1, load: loadLayout === undefined ? 4 : 12, api: 2 };
+  const quotas = { app: 1, load: loadLayout === undefined ? 4 : loadLayouts[loadLayout].quota, api: 2 };
   const used = new Map();
   return Object.fromEntries(Object.entries(quotas).map(([role, quota]) => {
     const key = `CATALOG_${role.toUpperCase()}_CPUS`;

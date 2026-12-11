@@ -4403,6 +4403,8 @@ struct Named {
 }
 
 impl crate::handler::Handler<(), ()> for Named {
+    type Output = crate::response::Response;
+
     fn keeps(&self) -> Option<crate::kept::Shape> {
         Some(crate::kept::Shape::Body)
     }
@@ -6550,6 +6552,89 @@ async fn a_later_vary_line_after_the_page_s_own_survives_and_is_not_kept() {
     }
 }
 
+/// The same constant error page with and without a caller extractor. Neither puts visitor data
+/// in the answer; only one reads who the page is for.
+fn denied_page_app(read_caller: bool) -> Router {
+    let routes = Table::new().route("/", get(|| async { "home" }).post(|| async { "saved" }));
+    let app = App::new(Routes::from(routes)).api(|routes| api_module::api(routes, 100));
+    let page = |req: Req| req.test_page("Denied", html! { <p>"Write declined."</p> });
+    if read_caller {
+        app.error_page(move |_: Failure, req: Req, _: Option<crate::Caller<Viewer>>| async move { page(req) }, ()).router()
+    } else {
+        app.error_page(move |_: Failure, req: Req| async move { page(req) }, ()).router()
+    }
+}
+
+async fn denied_write(router: &Router, path: &str, accept: &'static str) -> Response {
+    let req = Request::post(path).header("sec-fetch-site", "cross-site").header(header::ACCEPT, accept);
+    router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_refused_write_marks_only_the_error_page_that_read_the_caller() {
+    for read_caller in [false, true] {
+        let router = denied_page_app(read_caller);
+        for (path, accept, html) in
+            [("/", "text/html", true), ("/", "application/json", false), ("/v1/items/7", "text/html", false)]
+        {
+            let (parts, body) = denied_write(&router, path, accept).await.into_parts();
+            let body = body.collect().await.unwrap().to_bytes();
+            assert_eq!(parts.status, StatusCode::FORBIDDEN);
+            assert_eq!(String::from_utf8_lossy(&body).contains("Write declined."), html);
+            assert_eq!(parts.headers[header::CACHE_CONTROL], "private, no-cache");
+            assert!(CDN_OVERRIDES.iter().all(|name| !parts.headers.contains_key(*name)));
+            assert!(parts.extensions.get::<crate::cache::Unshared>().is_some());
+            assert_eq!(parts.extensions.get::<crate::cache::Personal>().is_some(), read_caller && html, "{path} {accept}");
+        }
+    }
+}
+
+#[derive(Clone, Hash)]
+struct ThrottledCaller;
+
+impl<S: Sync> crate::Identify<S> for ThrottledCaller {
+    async fn identify(_: &http::request::Parts, _: &S) -> Result<Self, crate::Refused> {
+        Err(throttled())
+    }
+}
+
+fn throttled() -> crate::Refused {
+    crate::Refused::too_many(std::time::Duration::from_secs(2))
+}
+
+fn throttled_app(read_caller: bool) -> Router {
+    let routes = if read_caller {
+        Table::new().route("/", get(async |_: Caller<ThrottledCaller>| -> StatusCode { unreachable!("the caller is refused") }))
+    } else {
+        Table::new().route("/", get(|| async { throttled() }))
+    };
+    App::new(Routes::from(routes)).kept_answers(0).router()
+}
+
+async fn throttled_answer(router: &Router) -> http::response::Parts {
+    let req = Request::get("/").header(header::ACCEPT, "text/html").body(Body::empty()).unwrap();
+    let (parts, body) = router.clone().oneshot(req).await.unwrap().into_parts();
+    // The HTML error page has a Content-Type and keeps Retry-After, so it takes the full stages
+    // rather than the one-pass shortcut (which accepts at most one header).
+    assert_eq!(parts.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(parts.headers[header::RETRY_AFTER], "2");
+    assert_eq!(parts.headers[header::CACHE_CONTROL], "private, no-cache");
+    assert!(parts.headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+    let body = body.collect().await.unwrap().to_bytes();
+    assert!(std::str::from_utf8(&body).unwrap().contains("Too many requests"));
+    parts
+}
+
+#[tokio::test]
+async fn a_staged_refusal_keeps_the_mark_only_if_the_request_read_a_caller() {
+    for read_caller in [false, true] {
+        let parts = throttled_answer(&throttled_app(read_caller)).await;
+        assert!(CDN_OVERRIDES.iter().all(|name| !parts.headers.contains_key(*name)));
+        assert!(parts.extensions.get::<crate::cache::Unshared>().is_some());
+        assert_eq!(parts.extensions.get::<crate::cache::Personal>().is_some(), read_caller);
+    }
+}
+
 /// A cross-site write refused with the app's error page, which reads its messages after it built
 /// its page, names `Accept-Language` as any other answer does.
 #[tokio::test]
@@ -7560,7 +7645,11 @@ async fn settle_unstaged_private() -> String {
 /// runs, and is watched for a key, on every request. With
 /// `SETTLE_CDN` set, a staged middleware writes the six caching headers
 /// a CDN reads first on every answer, and each answer is checked to keep them (`kept`) or not
-/// (`dropped`), so the count includes their removal. Counting it under callgrind at two numbers of
+/// (`dropped`), so the count includes their removal. `denied-html` and `denied-caller` count a
+/// constant HTML error page for a refused write, without and with a caller read respectively.
+/// Neither runs the staged middleware. `throttled` and `throttled-caller` count the same staged
+/// HTML 429 with `Retry-After`, from the handler and from the `Caller` extractor respectively.
+/// Counting under callgrind at two numbers of
 /// requests gives the instructions per request. Run in release:
 /// `cargo test --release -p corten-run --all-features --lib --no-run`, then
 /// `SETTLE_REQUESTS=1200 LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2 valgrind --tool=callgrind <that binary> --ignored --exact tests::cache::what_settling_a_page_costs`
@@ -7602,6 +7691,29 @@ fn what_settling_a_page_costs() {
     let case = std::env::var("SETTLE_CASE").unwrap_or_else(|_| "public".to_string());
     let cdn = std::env::var("SETTLE_CDN").ok();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    if matches!(case.as_str(), "denied-html" | "denied-caller") {
+        assert!(cdn.is_none(), "a refused write does not run the staged middleware");
+        let router = denied_page_app(case == "denied-caller");
+        runtime.block_on(async {
+            for _ in 0..requests {
+                let (parts, body) = denied_write(&router, "/", "text/html").await.into_parts();
+                assert_eq!(parts.status, StatusCode::FORBIDDEN);
+                assert_eq!(parts.headers[header::CACHE_CONTROL], "private, no-cache");
+                assert!(String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).contains("Write declined."));
+            }
+        });
+        return;
+    }
+    if matches!(case.as_str(), "throttled" | "throttled-caller") {
+        assert!(cdn.is_none(), "these refusals use only the default stages");
+        let router = throttled_app(case == "throttled-caller");
+        runtime.block_on(async {
+            for _ in 0..requests {
+                let _ = throttled_answer(&router).await;
+            }
+        });
+        return;
+    }
     if case == "unstaged" || case == "control" {
         let router = App::new(settle_unstaged::router()).router();
         let control = tower::service_fn(|req: Request| async move {
@@ -8036,8 +8148,8 @@ async fn compression_keeps_the_bytes_and_headers_for_whole_and_exact_frame_bodie
     let mut frames = Frames::new(&[], None);
     frames.length = length;
     frames.frames.extend([left, right].map(|bytes| Ok(http_body::Frame::data(bytes))));
-    let whole = finish(make(Body::from(original)), accepts, None).await;
-    let split = finish(make(Body::new(frames)), accepts, None).await;
+    let whole = finish(make(Body::from(original)), accepts, None, None).await;
+    let split = finish(make(Body::new(frames)), accepts, None, None).await;
     for res in [whole, split] {
         let (parts, body) = res.into_parts();
         assert_eq!(parts.status, StatusCode::OK);
@@ -8066,7 +8178,7 @@ async fn compression_leaves_empty_and_drained_bodies_uncoded() {
     assert_eq!(drained.frame().await.unwrap().unwrap().into_data().unwrap(), "held");
     for body in [Body::empty(), drained] {
         let res = Response::builder().header(header::CONTENT_TYPE, "text/plain").body(body).unwrap();
-        let answer = finish(res, accepts, None).await;
+        let answer = finish(res, accepts, None, None).await;
         assert_eq!(answer.status(), StatusCode::OK);
         assert_eq!(answer.headers()[header::VARY], "accept-encoding");
         assert!(!answer.headers().contains_key(header::CONTENT_ENCODING));
@@ -8087,17 +8199,17 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     let mut request = http::HeaderMap::new();
     request.insert(header::ACCEPT_ENCODING, http::HeaderValue::from_static("br, zstd"));
     let accepts = negotiate(&request);
-    assert_eq!(finish(fresh(), accepts, None).await.headers()[header::CONTENT_ENCODING], "zstd");
-    finish(fresh(), accepts, None).await;
+    assert_eq!(finish(fresh(), accepts, None, None).await.headers()[header::CONTENT_ENCODING], "zstd");
+    finish(fresh(), accepts, None, None).await;
     raw.wait_stored();
-    let stored = finish(fresh(), accepts, None).await;
+    let stored = finish(fresh(), accepts, None, None).await;
     assert_eq!(stored.headers()[header::CONTENT_ENCODING], "br");
     let stored = stored.into_body().collect().await.unwrap().to_bytes();
 
     let tagged = crate::cache::tag(fresh(), &[], None).await;
     assert_eq!(tagged.body().held().unwrap().as_ptr(), raw.as_bytes().as_ptr());
     let tag = tagged.headers()[header::ETAG].clone();
-    let sent = finish(tagged, accepts, None).await;
+    let sent = finish(tagged, accepts, None, None).await;
     assert_eq!(sent.headers()[header::CONTENT_ENCODING], "br");
     assert_eq!(sent.headers()[header::ETAG], tag);
     assert_eq!(sent.into_body().collect().await.unwrap().to_bytes(), stored);
@@ -8108,7 +8220,7 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     let shortened = original.slice(..original.len() - 1);
     assert_eq!(shortened.as_ptr(), original.as_ptr());
     *changed.body_mut() = Body::from(shortened.clone());
-    let sent = finish(changed, accepts, None).await;
+    let sent = finish(changed, accepts, None, None).await;
     assert_eq!(sent.headers()[header::CONTENT_ENCODING], "zstd");
     let coded = sent.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(zstd::bulk::decompress(&coded, shortened.len()).unwrap(), shortened.as_ref());

@@ -1,0 +1,1 @@
+- Start the Next.js native parity app and fixture upstream on child-owned loopback ports, so a competing listener cannot be mistaken for the test app.

@@ -37,17 +37,18 @@
 //   gated        the A/A read twice and whether it resolves; the change's bound and whether the
 //                workload meets +1%; the benefit side when the plan declares a reduction
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkedVerdict, regularBytes, replayWireStarts, turn } from "./answers.mjs";
+import { checkedPlacement, regularBytes, replayStarts, turn } from "./answers.mjs";
 import { mapText, readMap, record, refusals } from "./map.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
+import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
 import { EVENTS, inputs, K_MAX, K_MIN, problems, resolve, setup } from "./plan.mjs";
-import { checkScript } from "./request.mjs";
+import { answerProof, checkGetInputs, checkScript } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
-import { across, block, margin, MARGIN, median, ord, pct, phaseEffect, placement, resolution, win } from "./stats.mjs";
+import { across, block, margin, MARGIN, median, ord, pct, phaseEffect, placement, resolution, shadowCurtailment, win } from "./stats.mjs";
 
 const COLUMNS = `pair,version,requests,${EVENTS.replace(/[^A-Za-z0-9,]/g, "_")}`;
 const MEASURES = {
@@ -65,9 +66,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const phaseReview = ["the maintainer approved this reading", "the whole plan was published before its first turn", "no prior binding reading of this comparison missed"];
 
-export function readPairs(file, onBytes) {
-  const bytes = readFileSync(file);
-  onBytes?.(bytes);
+function readPairs(bytes) {
   const [header, ...rest] = bytes.toString("utf8").trim().split(/\r?\n/);
   if (header !== COLUMNS) throw new Error("not this kit's counts CSV");
   const rows = rest.map((l) => {
@@ -86,6 +85,8 @@ export function readPairs(file, onBytes) {
     return { pair, base: one("base"), head: one("head") };
   });
 }
+
+const runIdPattern = /^(?:sealed-v1-)?[0-9a-f-]{36}$/;
 
 // New exact-304 measurements retain the same raw log and CSV as other turns.
 // Re-derive the CSV from the expected one warm pair and every counted turn.
@@ -114,8 +115,8 @@ export function read(dir) {
   const need = ["run-id", "schedule.txt", "sha256.txt", "host-id.txt", join("plan", "plan.json"), join("plan", "resolved.json"), join("plan", "request.lua"), join("verify", "verdicts.txt")];
   const missing = need.filter((f) => !existsSync(join(dir, f)));
   if (missing.length) return { refused: [`no ${missing.join(", ")} in the results: not a complete record of a run`] };
-  const text = (f) => readFileSync(join(dir, f), "utf8");
-  const bytes = readFileSync(join(dir, "plan", "plan.json")), planSha = createHash("sha256").update(bytes).digest("hex");
+  const text = (f) => regularBytes(join(dir, f)).toString("utf8");
+  const bytes = regularBytes(join(dir, "plan", "plan.json")), planSha = createHash("sha256").update(bytes).digest("hex");
   let plan, saved;
   try { plan = JSON.parse(bytes.toString("utf8")); saved = JSON.parse(text(join("plan", "resolved.json"))); } catch (e) { return { refused: [`the results' plan is not JSON: ${e.message}`] }; }
   const bad = problems(plan, { historical: true });
@@ -132,7 +133,9 @@ export function read(dir) {
   const hostId = Object.fromEntries(text("host-id.txt").replace(/\n$/, "").split("\n").map((l) => [l.split(" ")[0], l.slice(l.indexOf(" ") + 1).trim()]));
   if (saved.sized && saved.sized.model !== hostId.model) refused.push(`K was checked from an A/A read on "${saved.sized.model}", and this run's host is "${hostId.model}": an A/A sizes a run on its own setup`);
   const runId = text("run-id").trim();
-  if (!/^[0-9a-f-]{36}$/.test(runId)) refused.push("run-id is not a run's id");
+  if (!runIdPattern.test(runId)) refused.push("run-id is not a run's id");
+  // The placement records must name this same ID, so a missing sidecar cannot turn a new run into a legacy read.
+  const markedAnswers = runId.startsWith("sealed-v1-");
   const dry = saved.dry ?? null;
   if (existsSync(join(dir, "DRYRUN")) !== Boolean(dry)) refused.push("the results and their plan do not agree on whether this is a dry run");
   let r;
@@ -145,27 +148,31 @@ export function read(dir) {
     if (a?.run === runId || a?.plan === planSha) refused.push("balanced-phase admission cites the run itself or its own plan");
     else if (!a || a.record !== r.phaseFrom || !Number.isFinite(a.explained) || a.explained < 0.5 || a.explained > 1 || a.eligible !== true || a.noSizeThrough !== K_MAX ||
         !Array.isArray(a.counts) || a.counts.length !== 16 || a.counts.some((n) => !Number.isInteger(n) || n < 3) ||
-        typeof a.cpuModel !== "string" || !a.cpuModel || typeof a.run !== "string" || !/^[0-9a-f-]{36}$/.test(a.run) ||
+        typeof a.cpuModel !== "string" || !a.cpuModel || typeof a.run !== "string" || !runIdPattern.test(a.run) ||
         typeof a.plan !== "string" || !/^[0-9a-f]{64}$/.test(a.plan)) refused.push("no usable ordinary pilot admission for the declared phaseFrom record");
     else if (a.cpuModel !== hostId.model) refused.push(`the qualifying ordinary pilot was read on '${a.cpuModel}', not this run's CPU model '${hostId.model}'`);
     if (part === "gated" && (saved.sized?.K !== K || saved.sized.balancedPhase !== true)) refused.push("a balanced-phase gated run needs a K checked from a balanced-phase A/A");
   }
   const workload = plan.workloads.find((x) => x.name === W);
-  let wire, expected;
+  let wire, proof, expected;
   try {
     wire = checkScript(workload.request, script);
-    if (wire && workload.mask.length) replayWireStarts(dir, workload, wire);
-    if (wire && workload.expect) expected = regularBytes(expect);
+    if (!wire && markedAnswers) checkGetInputs(workload, workload.request.path, saved.status,
+      regularBytes(join(dir, "plan", "headers.txt")), regularBytes(join(dir, "plan", "mask.json")));
+    proof = markedAnswers ? answerProof(workload) : wire;
+    if ((wire || markedAnswers) && workload.mask.length) replayStarts(dir, workload, wire, markedAnswers ? runId : undefined);
+    if ((wire || markedAnswers) && workload.expect) expected = regularBytes(expect);
   } catch (e) { return { refused: [...refused, `${W}: ${e.message}`] }; }
+  const sealedAnswers = Boolean(wire || markedAnswers);
 
   // Each side's record of code aligned beyond 16 bytes, from its unpadded link's map.
   const records = {};
   for (const side of r.sides) {
     const m = join(dir, "maps", `${side}.map.gz`), rec = join(dir, `record-${side}.json`);
     if (!existsSync(m) || !existsSync(rec)) { refused.push(`${side}: no unpadded map or no record from it; a run without that record has no reading across placements`); continue; }
-    const map = readMap(mapText(readFileSync(m)));
+    const map = readMap(mapText(regularBytes(m)));
     records[side] = record(map);
-    if (!same(records[side], JSON.parse(readFileSync(rec, "utf8")))) refused.push(`${side}: record-${side}.json is not what its map gives`);
+    if (!same(records[side], JSON.parse(regularBytes(rec).toString("utf8")))) refused.push(`${side}: record-${side}.json is not what its map gives`);
     for (const why of refusals(map)) refused.push(`${side} has no reading across placements: ${why}`);
   }
   const second = Object.values(records).some((x) => x.aligned.length > 0);
@@ -177,8 +184,8 @@ export function read(dir) {
       if (m) secondPads.set(m[1], { pad: +m[2], second: +m[4], data: m[5], line: l });
     }
   }
-  const shas = new Map();
-  for (const l of text("sha256.txt").trim().split("\n")) { const [name, s] = l.split(" "); shas.set(name, s); }
+  let shas;
+  try { shas = binaryDigests(dir); } catch (e) { return { refused: [...refused, e.message] }; }
   const verified = new Map();
   for (const l of text(join("verify", "verdicts.txt")).trim().split("\n")) {
     const m = /^(\S+) as (\S+): answers: same;/.exec(l);
@@ -195,8 +202,8 @@ export function read(dir) {
     const side = b.replace(/-p\d+$/, ""), pad = Number(b.replace(/^.*-p/, ""));
     if (!shas.has(b)) { refused.push(`${b}: not in sha256.txt`); continue; }
     if (verified.get(b) !== side) refused.push(`${b}: not verified to answer as its unpadded binary (verify/verdicts.txt)`);
-    if (wire) try {
-      checkedVerdict(join(dir, "verify", b, "answers"), regularBytes(join(dir, "verify", `${b}.log`)).toString("utf8"), `turns: ${W}`, ["same"], wire, workload.status);
+    if (sealedAnswers) try {
+      verificationRecord(dir, b, W, proof, shas, markedAnswers ? runId : null, workload.status);
     } catch (e) { refused.push(`${b}: ${e.message}`); }
     if (!check(join("layout", `${b}.txt`), { pad, second })) refused.push(`${b}: no passing layout check for a pad of ${pad} bytes (layout/${b}.txt)`);
     if (second && !(secondPads.get(b)?.pad === pad && check(join("layout", `${b}-map.txt`), { pad, second: secondPads.get(b).second }))) refused.push(`${b}: no second pad's line with a passing map check (second-pads.txt, layout/${b}-map.txt)`);
@@ -207,49 +214,39 @@ export function read(dir) {
   const results = {}, times = [];
   for (const c of r.comparisons) {
     const placements = [], why = [], cdir = join(dir, c);
-    const want = new Set(Array.from({ length: count }, (_, i) => `p${String(i + 1).padStart(3, "0")}`));
-    for (const x of existsSync(cdir) ? readdirSync(cdir) : []) if (!want.has(x)) why.push(`${x}: not a placement of the plan`);
+    for (const x of unexpectedPlacements(cdir, count)) why.push(`${x}: not a placement of the plan`);
     for (let i = 1; i <= count; i++) {
-      const name = `p${String(i).padStart(3, "0")}`, p = join(cdir, name), [A, B] = sides(c, i, P, Q, balancedPhase), seq = seqOf.get(`${c} ${i}`);
+      const name = placementName(i), p = join(cdir, name), seq = seqOf.get(`${c} ${i}`);
       const gone = ["placement.txt", `counts-${W}.csv`, join("answers", "verdict.txt")].filter((f) => !existsSync(join(p, f)));
       if (gone.length) { why.push(`${name}: no ${gone.join(", ")}`); continue; }
-      const recordBytes = readFileSync(join(p, "placement.txt"));
-      const got = recordBytes.toString("utf8").replace(/\n$/, "").split("\n");
-      const head = [`comparison ${c} placement ${i} workload ${W}`, `A ${A} ${shas.get(A)}`, `B ${B} ${shas.get(B)}`, `run ${runId}`, `plan ${planSha}`, `seq ${seq}`];
-      const off = head.findIndex((l, j) => got[j] !== l);
-      const started = /^started (\S+Z)$/.exec(got[6] ?? ""), ended = /^ended (\S+Z)$/.exec(got[7] ?? "");
-      if (off >= 0) { why.push(`${name}: placement.txt line ${off + 1} is "${got[off] ?? ""}", not "${head[off]}"`); continue; }
-      if (got.length !== 8 || !started || !ended) { why.push(`${name}: placement.txt has no started and ended lines: its pairs were not all in`); continue; }
-      if (!wire && !/^answers: (same|differ only as the plan's expected difference says)\s*$/.test(readFileSync(join(p, "answers", "verdict.txt"), "utf8"))) { why.push(`${name}: its two binaries' answers were not compared and passed`); continue; }
-      if (wire) try {
-        const a = join(p, "answers"), want = c === `change-${W}` && expected;
-        const h = checkedVerdict(a, regularBytes(join(a, "confirmed.txt")).toString("utf8"), `turns: ${W}`, [want ? "expected" : "same"], wire, workload.status);
-        if (want && !want.equals(h.diff)) throw new Error("its sealed difference is not the plan's expected difference");
+      let receipt;
+      try { receipt = placementRecord(p, { comparison: c, i, seq }, r, { run: runId, plan: planSha, shas, sealed: markedAnswers }); }
+      catch (e) { why.push(`${name}: ${e.message}`); continue; }
+      const { A, B, bytes: recordBytes, started } = receipt;
+      if (!sealedAnswers && !/^answers: (same|differ only as the plan's expected difference says)\s*$/.test(regularBytes(join(p, "answers", "verdict.txt")).toString("utf8"))) { why.push(`${name}: its two binaries' answers were not compared and passed`); continue; }
+      if (sealedAnswers) try {
+        checkedPlacement(join(p, "answers"), W, proof, c === `change-${W}` ? expected : null, receipt, workload.status);
       } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       let pairs, csvHash;
       const capture = part === "pilot" && !balancedPhase;
       try {
-        pairs = readPairs(join(p, `counts-${W}.csv`), csv => {
-          if (wire && workload.status === 304) replay304Counts(regularBytes(join(p, `raw-${W}.log`)), csv, R);
-          if (capture) csvHash = hash(csv);
-        });
+        const file = join(p, `counts-${W}.csv`), csv = markedAnswers ? checkedCounts(file, receipt) : regularBytes(file);
+        pairs = readPairs(csv);
+        if (wire && workload.status === 304) replay304Counts(regularBytes(join(p, `raw-${W}.log`)), csv, R);
+        if (capture) csvHash = hash(csv);
       } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       if (pairs.length !== R || pairs.some((x, j) => x.pair !== String(j + 1))) { why.push(`${name}: pairs ${pairs.map((x) => x.pair).join(",") || "none"}, not 1..${R}`); continue; }
-      times.push({ seq, c, i, started: started[1], ended: ended[1] });
+      times.push(receipt);
       const costs = Object.fromEntries(Object.entries(MEASURES).map(([m, f]) => [m, [pairs.map((x) => f(x.base)), pairs.map((x) => f(x.head))]]));
       const stats = Object.fromEntries(Object.entries(costs).map(([m, cost]) => [m, placement(...cost)]));
-      placements.push({ i, seq, A, B, started: started[1], requests: pairs.reduce((s, x) => s + x.base.requests + x.head.requests, 0), stats, ...(balancedPhase ? { costs } : {}), ...(capture ? { recordHashes: [hash(recordBytes), csvHash] } : {}) });
+      placements.push({ i, seq, A, B, started, requests: pairs.reduce((s, x) => s + x.base.requests + x.head.requests, 0), stats, ...(balancedPhase ? { costs } : {}), ...(capture ? { recordHashes: [hash(recordBytes), csvHash] } : {}) });
     }
     const observations = balancedPhase ? readBlocks(placements, K, why) : placements;
     results[c] = { complete: observations.length === K && why.length === 0, why, placements, observations };
   }
-  times.sort((a, b) => a.seq - b.seq);
-  for (let j = 0; j < times.length; j++) {
-    const t = times[j];
-    if (t.ended < t.started) return { refused: [`${t.c} p${t.i}: ended before it started`] };
-    if (j && times[j - 1].ended > t.started) return { refused: [`${t.c} p${t.i} (seq ${t.seq}) started before ${times[j - 1].c} p${times[j - 1].i} (seq ${times[j - 1].seq}) ended: the placements did not run one after another`] };
-  }
-  return { ...r, plan, planSha, inputs: list, setup: setup(plan, workload), wire, runId, hostId, records, second, secondPads, results, sized: saved.sized ?? null, phaseAdmission: saved.phaseAdmission };
+  const order = placementOrderError(times);
+  if (order) return { refused: [order] };
+  return { ...r, plan, planSha, inputs: list, setup: setup(plan, workload), wire, sealedAnswers, runId, hostId, records, second, secondPads, results, sized: saved.sized ?? null, phaseAdmission: saved.phaseAdmission };
 }
 
 const padPhase = (binary) => Number(binary.split("-p").at(-1)) % 64;
@@ -290,8 +287,10 @@ function reading(r, m) {
  * K the pads allow at which it passes. ok: the A/A is eligible and the check passes at K.
  */
 export function sizing(dir, K, { balancedPhase } = {}) {
-  const run = read(dir);
-  if (run.refused) return { ok: false, refused: true, lines: ["sizing: these results are refused:", ...run.refused.map((x) => `  ${x}`)] };
+  const refuse = (why) => ({ ok: false, refused: true, lines: ["sizing: these results are refused:", ...why.map((x) => `  ${x}`)] });
+  let run;
+  try { run = read(dir); } catch (e) { if (e.code !== "ENOTREG" && e.code !== "ELOOP") throw e; return refuse([e.message]); }
+  if (run.refused) return refuse(run.refused);
   if (balancedPhase !== undefined && Boolean(run.balancedPhase) !== balancedPhase) return { ok: false, refused: true, lines: ["sizing: the A/A used a different reading (individual placements versus balanced-phase blocks)"] };
   const c = run.comparisons[0], r = run.results[c], unit = run.balancedPhase ? "block" : "placement";
   const out = { ok: false, lines: [], K: null, workload: run.workload, R: run.R, plan: run.planSha, inputs: run.inputs, setup: run.setup, model: run.hostId.model, run: run.runId, models: null, counts: null };
@@ -364,7 +363,12 @@ const section = (s) => (s.archive ? `${s.archive}(${s.member})` : s.object);
 
 export function report(dir, { phaseFrom = null } = {}) {
   const refuse = (why) => ({ exit: 2, json: { exit: 2, refused: why }, md: ["# Refused: these results are not read", "", ...why.map((r) => `- ${r}`), ""].join("\n") });
-  const run = read(dir);
+  let run;
+  try { run = read(dir); }
+  catch (e) {
+    if (e.code === "ENOTREG" || e.code === "ELOOP") return refuse([e.message]);
+    throw e;
+  }
   if (run.refused) return refuse(run.refused);
   const { dry, part, workload: W, K, R, results, plan, balancedPhase } = run, w = plan.workloads.find((x) => x.name === W);
   const reverified = phaseFrom !== null;
@@ -383,6 +387,7 @@ export function report(dir, { phaseFrom = null } = {}) {
   if (run.wire) out.push(`Answer checks use the generated ${w.request.method ?? "GET"} request: ${run.wire.replies} ${run.wire.replies === 1 ? "reply" : "replies"} in order per connection write (request.lua SHA-256 ${run.wire.script}).`, "");
   if (w.mask.length) out.push(run.wire
     ? "Replay checked the original two-start mask proof at every reply position."
+    : run.sealedAnswers ? "Replay checked the original two-start GET mask proof."
     : "The original GET mask check is not replayed; this report reads the saved placement verdicts.", "");
   // A K nothing checked is said in every reading: no bare pass for a K nobody checked.
   const unchecked = run.sized ? "" : "; K not checked by the kit";
@@ -446,6 +451,28 @@ export function report(dir, { phaseFrom = null } = {}) {
     out.push(w.recordsSpread
       ? `- The spread: the plan declares that this A/A records a placement spread for the workload. ${canRecord ? `It is complete and resolved, so it gives ${fmt(aa.recorded.min)} to ${fmt(aa.recorded.max)}, which is recorded only by a pull request that changes the Choice.` : "It is not a complete, resolved A/A, so it records none."}`
       : "- The spread: the plan declares that this A/A records no placement spread, so it records none whatever it read.", "");
+    const aaResult = results[`aa-${W}`], changeResult = results[`change-${W}`];
+    if (!dry && !balancedPhase && aaResult.complete && changeResult.complete) {
+      // The checked schedule puts the comparisons back to back at each index. Look
+      // once per index in execution order, not in the saved observations' index order.
+      const paired = run.schedule.filter((s) => s.comparison === `aa-${W}`).map(({ i }) => {
+        const a = aaResult.observations[i - 1].stats[GATE], c = changeResult.observations[i - 1].stats[GATE];
+        return [a.median, a.swapped, c.median];
+      });
+      const shadow = shadowCurtailment(paired, { rank: run.rank, lowerRank: run.lowerRank, readsMargin: reads("margin"), reduction: reads("reduction") ? w.reduction : null });
+      if (shadow) {
+        json.gated.shadowCurtailment = shadow;
+        const labels = {
+          aaRecordedMargin: "A/A as recorded: resolution", aaSwappedMargin: "A/A labels swapped: resolution", changeMargin: "Change: margin",
+          aaRecordedReduction: "A/A as recorded: reduction", aaSwappedReduction: "A/A labels swapped: reduction", changeReduction: "Change: reduction",
+        };
+        out.push("## Fixed-K curtailment (shadow only)", "",
+          `The A/A resolution and declared gate outcomes were fixed after paired placement ${shadow.settledAt} of ${K} (${Object.entries(shadow.outcomes).map(([name, turn]) => `${name}: ${turn}`).join("; ")}) if the remaining placements are valid. All ${K} paired placements ran; the shadow does not pass, fail or stop a run, decide a trend row or size a run.`, "",
+          "| Check | Fixed rank test (fraction) | First paired placement fixed | Holds | Gate outcomes fixed by then |",
+          "| --- | --- | ---: | --- | --- |",
+          ...Object.entries(shadow.checks).map(([name, x]) => `| ${labels[name]} | ${ord(x.rank)} value \`${x.operator} ${x.threshold}\` | ${x.turn} | ${x.holds ? "yes" : "no"} | ${x.verdictSettled ? "yes" : "no"} |`), "");
+      }
+    }
   }
   for (const c of run.comparisons) {
     const r = results[c];
@@ -504,17 +531,22 @@ export function phaseDiagnostic(dir) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const args = process.argv.slice(2), diagnostic = args[0] === "--phase-diagnostic";
-  if (diagnostic) args.shift();
-  const phaseFrom = !diagnostic && args.length === 3 && args[1] === "--phase-from" ? args.splice(1)[1] : null;
-  if (args.length !== 1 || !existsSync(args[0]) || !statSync(args[0]).isDirectory()) { console.error("usage: node report.mjs <results dir> [--phase-from <ordinary pilot results dir>] | node report.mjs --phase-diagnostic <results dir>"); process.exit(3); }
+  const args = process.argv.slice(2), diagnostic = args[0] === "--phase-diagnostic", recompute = args[0] === "--recompute-digest";
+  if (diagnostic || recompute) args.shift();
+  const phaseFrom = !diagnostic && !recompute && args.length === 3 && args[1] === "--phase-from" ? args.splice(1)[1] : null;
+  if (args.length !== 1 || !existsSync(args[0]) || !statSync(args[0]).isDirectory()) { console.error("usage: node report.mjs <results dir> [--phase-from <ordinary pilot results dir>] | node report.mjs [--phase-diagnostic|--recompute-digest] <results dir>"); process.exit(3); }
   if (diagnostic) {
     try { console.log(phaseDiagnostic(args[0])); } catch (e) { console.error(`phase diagnostic: ${e.message}`); process.exit(2); }
     process.exit(0);
   }
   let r;
   try { r = report(args[0], { phaseFrom }); } catch (e) { console.error(e.stack ?? String(e)); process.exit(3); }
-  writeFileSync(join(args[0], "report.json"), JSON.stringify(r.json, null, 1) + "\n");
+  const bytes = JSON.stringify(r.json, null, 1) + "\n";
+  if (recompute) {
+    if (r.exit === 0) console.log(hash(bytes));
+    process.exit(r.exit);
+  }
+  writeFileSync(join(args[0], "report.json"), bytes);
   console.log(r.md);
   process.exit(r.exit);
 }

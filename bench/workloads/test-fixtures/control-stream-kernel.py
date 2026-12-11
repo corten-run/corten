@@ -37,6 +37,7 @@ wire, received = bytearray(), bytearray()
 largest_queue = 0
 diagnostic = bytearray()
 clock, next_fd = 1000000, 2
+registered_at, pending_renewal, delayed_renewal_ns = None, None, None
 session = '/user.slice/user-0.slice/session-7.scope'
 
 def add(pid, parent, group):
@@ -101,9 +102,11 @@ def read(path, limit=8388608):
     value = data[str(path)]; assert len(value) <= limit; return value
 def send(kind, payload): incoming.extend(encoded({'id': identifier, 'kind': kind, 'payload': payload}))
 def emit(frame):
+    global registered_at, pending_renewal
     output.append(frame)
     kind = frame['kind']
     if kind == 'registered':
+        registered_at = int(frame['payload']['createdMonoNs'])
         assert not data.get(root + '/seal-bootstrap.json') and not data.get(root + '/campaign-active.json')
         if mode == 'early-job-exit':
             data['/bench/exit-code'] = b'2\n'
@@ -113,6 +116,7 @@ def emit(frame):
         put('campaign-active.json', {'owner': {'pid': 40}})
         put('stream-state.json', {'kind': 'progress', 'payload': {'state': 'active'}})
     elif kind == 'progress':
+        if mode == 'delayed-renewal': return
         if mode == 'new-child': add(22, 21, session)
         if mode == 'namespace': rows[20]['net'] = '999'
         if mode == 'affinity': rows[20]['cpus'] = '0-1'
@@ -122,6 +126,9 @@ def emit(frame):
             put('stream-state.json', {'kind': 'seal', 'payload': {}})
         elif mode != 'lost-lease': put('stream-state.json', {'kind': 'audit-ready', 'payload': {'campaign': campaign, 'group': 'json-api', 'subjectSha256': subject}})
     elif kind == 'challenge':
+        if mode == 'delayed-renewal' and frame['payload']['sequence'] == 1:
+            pending_renewal = frame['payload']
+            return
         if mode == 'exit-after-renewals' and frame['payload']['sequence'] == 3:
             data['/bench/exit-code'] = b'2\n'
         if mode == 'audit-renewal-stopped' and any(row['kind'] == 'audit-data' for row in output):
@@ -174,9 +181,15 @@ def readlink(path):
 def pin(pid, cpus):
     assert pid in (10, 20, 21) and cpus == {0}; pinned.append(pid); rows[pid]['cpus'] = '0'
 def select(readers, writers, errors, timeout):
-    global clock
+    global clock, pending_renewal, delayed_renewal_ns
     clock += 100000000
-    assert clock < (90000000000 if slow_receiver else 30000000000), 'fixture producer did not terminate'
+    limit = 150_000_000_000 if mode in ('lost-lease', 'audit-renewal-stopped', 'scan-lost-lease', 'delayed-renewal') else (90_000_000_000 if slow_receiver else 30_000_000_000)
+    assert clock < limit, 'fixture producer did not terminate'
+    if pending_renewal is not None and clock - registered_at == 119_900_000_000:
+        delayed_renewal_ns = clock - registered_at
+        send('renew', pending_renewal)
+        pending_renewal = None
+        put('stream-state.json', {'kind': 'seal', 'payload': {}})
     if slow_receiver:
         received.extend(wire[:4096])
         del wire[:4096]
@@ -221,7 +234,8 @@ if terminal:
     assert data.get(root + '/stream-drain.json', b'') == drain_output
 print(json.dumps({'binding': binding, 'registration': next((v['payload'] for v in output if v['kind'] == 'registered'), None),
     'frames': [v['kind'] for v in output], 'pinned': pinned, 'terminal': terminal, 'failed': failed, 'reason': reason, 'drain': drain,
-    'drainStatus': drain_status,
+    'drainStatus': drain_status, 'elapsedNs': clock - registered_at if registered_at is not None else None,
+    'delayedRenewalNs': delayed_renewal_ns,
     'renewal': json.loads(data[root + '/stream-lease.json'])['renewal'] if root + '/stream-lease.json' in data else None,
     'invalid': root + '/stream-invalid.json' in data, 'diagnostic': diagnostic.decode(),
     'auditPublished': folder + '/json-audit-delivery-pending.json' in data,

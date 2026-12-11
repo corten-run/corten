@@ -572,6 +572,13 @@ to `{event,at,seq}`:
 | remove | kind:container/network/image/volume, id, code |
 | inventory | kind, scope:all/owned, code, ids |
 
+New isolated runs use `native-browser-execution/v3`. Container removal receipts
+must say `mode: stopped` (ordinary non-force removal) or `mode: forced`
+(failed-run cleanup, never qualified). Ordinary teardown gives the inspections,
+observer waits and removal one 30-second deadline; the live stop still has a
+shorter mutation slot. Saved isolated v2 execution with paired monotonic windows
+still replays with a v2 host subject and its original checks.
+
 Roles are application/upstream/artifact. Application app/case must be fixed
 candidate/registry keys; upstream app/case are null; artifact app is a candidate,
 case null. Artifacts stay stopped. Record created snapshot before start, exact
@@ -669,6 +676,14 @@ Owner forms hostSubject only from replayed leaves, never saved claims:
  participants:[{id,role,app,case,imageId,window,terminal}],
  subjectSha256, filesSha256}
 ```
+
+The v3 host subject also carries each participant's acknowledged
+`removal: {mode, at}` from the bound execution ledger. Before an ordinary
+removal, the host journal must independently show the exact container exited
+(or still created if it never started). A removing row or disappearance alone
+is not that proof. An inspect started after acknowledgement cannot show that
+container, and the closing census must confirm absence. This absence rule also
+applies to acknowledged forced cleanup, which never qualifies an isolated run.
 
 Browser windows must be actual journal bounds converted with actual timeOrigin;
 participant window conservatively spans created through pre-removal terminal

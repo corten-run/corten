@@ -326,7 +326,7 @@ async function coldStart(name, source, target, image, raw) {
     assert.equal(exit, "0", `cold probe: ${output}`);
     const result = JSON.parse(output.split("\n").findLast((line) => line.startsWith("{")));
     const info = await inspect(name);
-    if (loadLayout === "c16-generator-v1") {
+    if (contract.wideLayout(loadLayout)) {
       const observed = await inspect(probe);
       writeFileSync(join(raw, "cold-probe.json"), JSON.stringify({ ...containerEvidence(observed),
         name: observed.Name, command: observed.Config.Cmd, finishedAt: observed.State.FinishedAt }, null, 2));

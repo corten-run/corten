@@ -67,6 +67,7 @@ const imageBase = ["docker", "run", "--rm", "--network", "host", "--ipc", "host"
 const dockerBoundary = ["--group-add", "$(stat -c %g /var/run/docker.sock)", "-v", "/tmp:/tmp",
   "-v", "$(command -v docker):/usr/local/bin/docker:ro", "-v", "/var/run/docker.sock:/var/run/docker.sock"];
 const forward = (...names) => names.flatMap((name) => ["-e", name]);
+const hostNetworkWrapper = "python3 scripts/ci-compiled-alert-network-events.py";
 // The complete argument list of each command a job's image step exports.
 const expectedCommands = {
   harness: {
@@ -74,7 +75,7 @@ const expectedCommands = {
     PLAYWRIGHT_WITH_DOCKER: [...imageBase, ...dockerBoundary, ...forward("CATALOG_DOCKER_TESTS", "RUNNER_ENVIRONMENT"), "$image"],
   },
   parity: {
-    PLAYWRIGHT_WITH_DOCKER: [...imageBase, ...dockerBoundary, ...forward("RUNNER_ENVIRONMENT"), "$image"],
+    PLAYWRIGHT_WITH_DOCKER: [...imageBase, ...dockerBoundary, ...forward("RUNNER_ENVIRONMENT", "COMPILED_ALERTS_HOST_NETWORK_LOG"), "$image"],
     PLAYWRIGHT_IMAGE: ["$image"],
   },
 };
@@ -174,17 +175,29 @@ test("catalog CI takes Chromium from Playwright's image, not the runner's apt mi
   assert.deepEqual(parity.commands, expectedCommands.parity);
   const browserChecks = [
     { name: "Test native compiled alert forms and independent readback", if: compiled,
-      run: "${PLAYWRIGHT_WITH_DOCKER:?} node bench/fullstack/apps/gin/check-alerts.mjs ${{ matrix.app }} cb-catalog-${{ matrix.app }}" },
+      run: hostNetworkWrapper + " ${PLAYWRIGHT_WITH_DOCKER:?} \\\n  node bench/fullstack/apps/gin/check-alerts.mjs ${{ matrix.app }} cb-catalog-${{ matrix.app }}\n" },
     { name: "Qualify the matched Drogon marketplace image with both sources", if: "matrix.app == 'drogon'",
       run: "${PLAYWRIGHT_WITH_DOCKER:?} node bench/fullstack/apps/drogon/tests/marketplace-matched.mjs cb-marketplace-drogon bench/marketplace/results/w1/drogon-matched" },
     { name: "Test native Gin production boundaries and matched forms", if: "matrix.app == 'gin'",
-      run: "node bench/fullstack/apps/gin/check-production.mjs cb-catalog-gin bench/fullstack/apps/gin/production-results\n"
-        + "${PLAYWRIGHT_WITH_DOCKER:?} node bench/fullstack/apps/gin/check-alerts.mjs gin cb-catalog-gin matched\n" },
+      run: "python3 -B scripts/ci-compiled-alert-network-events.test.py\n"
+        + "node bench/fullstack/apps/gin/check-production.mjs cb-catalog-gin bench/fullstack/apps/gin/production-results\n"
+        + hostNetworkWrapper + " ${PLAYWRIGHT_WITH_DOCKER:?} \\\n  node bench/fullstack/apps/gin/check-alerts.mjs gin cb-catalog-gin matched\n" },
   ];
   for (const expected of browserChecks) {
     const step = after("parity", parity.at, (candidate) => candidate.name === expected.name, expected.name);
     assert.deepEqual(step, expected);
   }
+  const networkControl = "Prove the compiled-alert observer captures real network notifications";
+  assert.deepEqual(after("parity", parity.at, (step) => step.name === networkControl, networkControl), {
+    name: networkControl, if: "matrix.app == 'gin'", "timeout-minutes": 1,
+    run: [
+      "parent_net=$(readlink /proc/self/ns/net)",
+      "sudo -n -- unshare --net -- env \\",
+      '  "CORTEN_ALERT_TEST_PARENT_NET=${parent_net:?}" "CORTEN_ALERT_TEST_NODE=$(command -v node)" \\',
+      '  "$(command -v python3)" -B scripts/ci-compiled-alert-network-events.test.py \\',
+      "  SanitizedNetworkEvents.test_real_network_notifications_survive_to_the_node_receipt", "",
+    ].join("\n"),
+  });
 });
 
 test("matched Topcoat HTTP and Chromium parity use the built Marketplace bundle after image setup", () => {
@@ -333,8 +346,11 @@ test("each browser check receives exactly its image command from the image step,
     `#!${process.execPath}`,
     'const args = process.argv.slice(2);',
     'require("node:fs").appendFileSync(process.env.DOCKER_LOG, JSON.stringify(args) + "\\n");',
+    'if (args.includes("bench/fullstack/apps/gin/check-alerts.mjs") !== (process.env.COMPILED_ALERTS_HOST_NETWORK_LOG === "fixture")) process.exit(9);',
     'if (args[0] === "run" && args.at(-2) === "node" && args.at(-1) === "--version") console.log("v26.13.1");',
   ]);
+  tool("python3", ["#!/bin/sh", '[ "$1" = "scripts/ci-compiled-alert-network-events.py" ] || exit 9',
+    "shift", "export COMPILED_ALERTS_HOST_NETWORK_LOG=fixture", 'exec "$@"']);
   // A runner's uid and gid, and its Docker socket's group.
   tool("id", ["#!/bin/sh", 'case "$*" in -u) echo 1001 ;; -g) echo 127 ;; *) echo "unexpected id $*" >&2; exit 1 ;; esac']);
   tool("stat", ["#!/bin/sh", '[ "$*" = "-c %g /var/run/docker.sock" ] || { echo "unexpected stat $*" >&2; exit 1; }', "echo 118"]);
@@ -369,11 +385,11 @@ test("each browser check receives exactly its image command from the image step,
     const exported = readGithubEnv(readFileSync(githubEnv, "utf8"));
     assert.deepEqual(Object.keys(exported).sort(), Object.keys(expectedCommands[job]).sort(), `${job}: exported names`);
 
-    const checks = steps.slice(at + 1).flatMap((step) => (step.run ?? "").split("\n")
-      .filter((line) => line.startsWith("${PLAYWRIGHT")).map((line) => ({ step, line })));
+    const checks = steps.slice(at + 1).flatMap((step) => (step.run ?? "").replaceAll(/[ \t]+\\\n[ \t]*/g, " ").split("\n")
+      .filter((line) => line.startsWith("${PLAYWRIGHT") || line.startsWith(hostNetworkWrapper + " ")).map((line) => ({ step, line })));
     assert.equal(checks.length, job === "harness" ? 2 : 3, `${job}: guarded browser-check lines`);
     for (const { step, line } of checks) {
-      const guarded = /^\$\{(PLAYWRIGHT\w*):\?\} (.+)$/.exec(line);
+      const guarded = /^(?:python3 scripts\/ci-compiled-alert-network-events\.py )?\$\{(PLAYWRIGHT\w*):\?\} (.+)$/.exec(line);
       assert.ok(guarded, `${job}: ${line}`);
       // Actions substitutes the matrix value before bash runs the line; any compiled app will do.
       const command = line.replaceAll("${{ matrix.app }}", "gin");

@@ -1,0 +1,1 @@
+- The hosted Fullstack Browser smoke reports coarse Chromium target observations when worker-absence proof refuses an uncovered target, without printing URLs or identities. See [#3019 Benchmark Evidence browser row fails on an uncovered Chromium target type again](https://github.com/corten-run/corten/issues/3019).

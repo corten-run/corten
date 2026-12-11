@@ -543,6 +543,50 @@ function setStoppedRows(f, status, finishedAt, from = 3700) {
   }
 }
 
+for (const [mode, kept, passed] of [
+  ["stopped", "exited", true],
+  ["stopped", "removing", false],
+  ["stopped", null, false],
+  ["forced", null, true],
+])
+test(`Browser removal replay: ${mode} needs the matching observation (last: ${kept})`, (t) => {
+  const f = lifecycleBoundaryFixture(t, { exited: true });
+  const subject = f.native.hostSubject;
+  subject.schema = "native-browser-host-subject/v3";
+  subject.participants[0].removal = { mode, at: 3890 };
+  if (kept !== "exited") {
+    const sample = f.observation.samples.find((s) => s.at === 3800);
+    if (kept === "removing") sample.docker.participants[0].container.state.Status = "removing";
+    else f.observation.samples = f.observation.samples.filter((s) => s !== sample);
+    f.observation.samples = f.observation.samples.filter((s) => s.at !== 3700);
+  }
+  assert.equal(inspectBrowserParticipants(subject, replayBrowser(f)), passed);
+});
+
+for (const [Status, Dead] of [["exited", false], ["removing", false], ["removing", true]])
+test(`Browser replay refuses ${Status} with Dead=${Dead} after its exact ID was absent`, (t) => {
+  const f = lifecycleBoundaryFixture(t, { exited: true });
+  const samples = f.observation.samples, absent = samples[39];
+  const sample = structuredClone(samples[38]);
+  sample.at = 3875;
+  const [record] = sample.docker.participants;
+  Object.assign(record, { startedAt: 3876, endedAt: 3878 });
+  Object.assign(record.container.state, { Status, Dead });
+  samples.splice(39, 0, sample);
+  const legacy = structuredClone(f.native.hostSubject), subject = f.native.hostSubject;
+  subject.schema = "native-browser-host-subject/v3";
+  subject.participants[0].removal = { mode: "stopped", at: 3890 };
+  const proof = (value = subject) => inspectBrowserParticipants(value, replayBrowser(f));
+  assert.equal(proof(), true, "same stopped ID can be observed throughout a slow removal");
+  if (Dead) assert.throws(() => proof(legacy), { code: "ERR_ASSERTION" }, "v2 still refuses Dead");
+  else assert.equal(proof(legacy), true);
+  sample.at = 3950;
+  Object.assign(record, { startedAt: 3951, endedAt: 3953 });
+  [samples[39], samples[40]] = [absent, sample];
+  assert.throws(() => proof(), { code: "ERR_ASSERTION" }, "confirmed absence cannot be followed by another stopped observation");
+  if (!Dead) assert.equal(proof(legacy), true, "v2 did not add this reappearance check");
+});
+
 for (const workload of ["fullstack-browser", "live-delivery"]) {
   const proof = (f) => {
     const observation = replayBrowser(f), { participants, toolIdentities: { node, browser } } = f.native.hostSubject;
@@ -581,6 +625,17 @@ for (const workload of ["fullstack-browser", "live-delivery"]) {
       if (status === "removing") removing = r.container.state;
     }
     assert.equal(proof(f), true, "exited then removing with the same outcome is valid");
+    if (workload === "fullstack-browser") {
+      removing.Dead = true;
+      assert.throws(() => proof(f), "v2 still refuses Dead");
+      f.native.hostSubject.schema = "native-browser-host-subject/v3";
+      f.native.hostSubject.participants[0].removal = { mode: "stopped", at: 3890 };
+      assert.equal(proof(f), true, "v3 permits Docker marking the same stopped instance dead while removing it");
+    } else {
+      removing.Dead = true;
+      assert.throws(() => proof(f), "Live's stopped-state policy does not change");
+      removing.Dead = false;
+    }
     removing[field] = different;
     assert.throws(() => proof(f), { code: "ERR_ASSERTION", message: "stopped Docker observations disagree" });
   });
@@ -761,8 +816,13 @@ test("a never-started artifact has no running OS claim, but cannot conceal actua
   const d = f.observation.samples[1].docker;
   d.participants[0].kernel = null; d.participants[0].container.state = structuredClone(p.terminal.state);
   assert.equal(inspectBrowserParticipants(f.native.hostSubject, f.observation), true);
+  const stoppedSubject = structuredClone(f.native.hostSubject);
+  stoppedSubject.schema = "native-browser-host-subject/v3";
+  stoppedSubject.participants[0].removal = { mode: "stopped", at: stoppedSubject.executionWindow.endedAt };
+  assert.equal(inspectBrowserParticipants(stoppedSubject, f.observation), true);
   d.participants = []; d.inventory = [];
   assert.equal(inspectBrowserParticipants(f.native.hostSubject, f.observation), true);
+  assert.equal(inspectBrowserParticipants(stoppedSubject, f.observation), false, "a new ordinary removal needs a created sample");
   for (const [key, value] of [["StartedAt", "2026-11-14T00:00:00Z"], ["FinishedAt", "2026-11-14T00:00:01Z"],
     ["Status", "exited"], ["Pid", 300], ["Running", true], ["Paused", true], ["Restarting", true], ["OOMKilled", true]]) {
     const before = p.terminal.state[key]; p.terminal.state[key] = value;
@@ -771,6 +831,63 @@ test("a never-started artifact has no running OS claim, but cannot conceal actua
   p.terminal.restartCount = 1; assert.throws(() => inspectBrowserParticipants(f.native.hostSubject, f.observation));
   p.terminal.restartCount = 0; f.observation.context.dockerBaseline.push(p.id);
   assert.throws(() => inspectBrowserParticipants(f.native.hostSubject, f.observation), "baseline resources cannot be adopted");
+});
+
+test("a never-started artifact must have a created sample before it can be seen removing", (t) => {
+  const f = browserFixture(t), p = f.native.hostSubject.participants[0], samples = f.observation.samples;
+  const zero = "0001-01-01T00:00:00Z";
+  p.role = "artifact"; p.window = null;
+  Object.assign(p.terminal.state, { Status: "created", Running: false, Pid: 0, StartedAt: zero, FinishedAt: zero });
+  const original = samples[1].docker.participants[0];
+  const setState = (index, Status) => {
+    const sample = samples[index], record = structuredClone(original);
+    Object.assign(record, { kernel: null, startedAt: sample.at, endedAt: sample.at });
+    record.container.state = { ...p.terminal.state, Status };
+    sample.docker = { inventory: [p.id], participants: [record], gaps: [] };
+  };
+  setState(0, "created");
+  setState(1, "removing");
+  samples[1].docker.participants[0].container.state.Dead = true;
+  const legacy = f.native.hostSubject, subject = structuredClone(legacy);
+  subject.schema = "native-browser-host-subject/v3";
+  subject.participants[0].removal = { mode: "stopped", at: subject.executionWindow.endedAt };
+  const proof = (value = subject) => inspectBrowserParticipants(value, f.observation);
+  assert.throws(() => proof(legacy), { code: "ERR_ASSERTION" }, "v2 never admitted a removing artifact");
+  assert.equal(proof(), true);
+  samples[0].docker = { inventory: [], participants: [], gaps: [] };
+  assert.equal(proof(), false, "no prior stopped observation");
+  setState(0, "created");
+  setState(2, "created");
+  const absent = { inventory: [], participants: [], gaps: [] };
+  samples.push({ at: 110, docker: absent });
+  assert.equal(proof(), false, "removing cannot return to created");
+  samples[1].docker = absent;
+  assert.equal(proof(legacy), true, "v2 admitted a created observation after an absence");
+  assert.throws(() => proof(), /reappeared after removal/);
+});
+
+test("Browser removal replay allows an in-flight inspect, not presence in a later inspect or final inventory", (t) => {
+  const f = browserFixture(t), subject = f.native.hostSubject, [p] = subject.participants, samples = f.observation.samples;
+  subject.schema = "native-browser-host-subject/v3";
+  p.removal = { mode: "stopped", at: 90 };
+  p.role = "artifact"; p.window = null;
+  const zero = "0001-01-01T00:00:00Z";
+  Object.assign(p.terminal.state, { Status: "created", Running: false, Pid: 0, StartedAt: zero, FinishedAt: zero });
+  const [seen] = samples[1].docker.participants;
+  seen.kernel = null; seen.container.state = structuredClone(p.terminal.state);
+  const inFlight = structuredClone(samples[1]);
+  inFlight.at = 89;
+  const [late] = inFlight.docker.participants;
+  late.startedAt = 89; late.endedAt = 93;
+  samples.splice(2, 0, inFlight);
+  assert.equal(inspectBrowserParticipants(subject, f.observation), true);
+  late.startedAt = 91;
+  assert.equal(inspectBrowserParticipants(subject, f.observation), false, "the next inspect cannot still see the removed ID");
+  late.startedAt = 89;
+  samples.at(-1).at = 93;
+  samples.at(-1).docker = inFlight.docker;
+  samples.splice(2, 1);
+  assert.equal(inspectBrowserParticipants(subject, f.observation), false, "the closing census must show absence");
 });
 
 for (const [name, change, invalid] of [

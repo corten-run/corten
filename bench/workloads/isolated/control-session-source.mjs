@@ -1,6 +1,6 @@
 import streamSource from "./control-stream-source.mjs";
 
-export default function controlSessionSource(paceAudit, monitoredListener) { return String.raw`"""Fixed SSH/SFTP guardian and outside-session observer. No provider or kill API."""
+export default function controlSessionSource(paceAudit, monitoredListener, leaseMs) { return String.raw`"""Fixed SSH/SFTP guardian and outside-session observer. No provider or kill API."""
 import contextlib
 import errno
 import hashlib
@@ -646,7 +646,7 @@ def custody(root):
             write(target, data, limit=64 * 1024 * 1024 if path.name == 'stream-observations.jsonl' else LIMIT)
 
 
-${streamSource(paceAudit, monitoredListener)}
+${streamSource(paceAudit, monitoredListener, leaseMs)}
 
 
 def main(args):

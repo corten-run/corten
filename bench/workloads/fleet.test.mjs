@@ -1,6 +1,7 @@
 // Synthetic orchestration only: no provider, credentials, SSH or native benchmark.
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { setImmediate as turn, setTimeout as delay } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
@@ -9,7 +10,7 @@ import { isDeepStrictEqual } from "node:util";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { accountId, archive, commit, context, harness, syntheticCatalogProvider, syntheticInspection, syntheticPlacement } from "./cloud-fixtures.mjs";
+import { accountId, archive, commit, context, expireMonitorClose, harness, syntheticCatalogProvider, syntheticInspection, syntheticPlacement } from "./cloud-fixtures.mjs";
 import { fleetCli, fleetMain, fleetWorkerPaths, parseFleetArgs, productionChild, stagedChildIntent, watchSupervisedHost } from "./fleet.mjs";
 import { fleetPlan, reservation, savedLoadLayout, savedPlacement, stagedFleet, tags } from "./cloud-contract.mjs";
 import { digest, fileHash, treeHash } from "./cloud-local.mjs";
@@ -18,7 +19,7 @@ import { readFleet, readGroup, readRemainingIntent, verifyCollectedGroup, verify
 import { inspectContinuation } from "./group-continuation.mjs";
 import { localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { groupNames } from "./registry.mjs";
-import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
+import { controlRequest, guardianSha256, leaseMsFor } from "./cloud-control-runtime.mjs";
 import { registration } from "./test-fixtures/control-stream-fixture.mjs";
 
 // The fake committed tree is fixed for this process, like the captured loader.
@@ -77,7 +78,8 @@ function fixture(t, flags = {}) {
       const closedAtMs = Date.now(), terminal = { id: reg.id, binding, nativeTerminal: true, localClosed: true, remoteDrained: false,
         campaign: `r21-${state.token}`, sealSha256: digest("synthetic native seal") };
       writeFileSync(join(local, "monitor-terminal.json"), JSON.stringify(terminal));
-      writeFileSync(join(local, "monitor-local-closed.json"), JSON.stringify({ ...terminal, code: 0, signal: null, closedAtMs, recoverAfterMs: closedAtMs + 30000 }));
+      writeFileSync(join(local, "monitor-local-closed.json"), JSON.stringify({ ...terminal, code: 0, signal: null, closedAtMs,
+        recoverAfterMs: closedAtMs + 2 * leaseMsFor(binding.helperSha256) }));
     }
     change(state); writeFileSync(join(local, "state.json"), JSON.stringify(state)); return state;
   }
@@ -363,6 +365,102 @@ test("independent locked-plan error keeps identity, uncertainty and lock custody
   await assert.rejects(fleetMain(f.approved, f.p.deps, stages), (actual) => actual === error && actual.controlUncertain === true);
   assert.equal(stages.get(error), "locked-plan");
   f.notDispatched(true);
+});
+
+test("independent placement uncertainty retains locks when intent appears or ownership changes", async (t) => {
+  for (const changed of ["launch-intent.json", "remaining-intent.json", "attempt owner", "continuation owner",
+    "attempt replacement", "continuation replacement"]) await t.test(changed, async (t) => {
+    const f = await independentDetach(t), { catalogProvider } = f.p.deps;
+    const intent = changed.endsWith(".json") ? changed : undefined;
+    const attempt = join(f.root, ".fleet-operation.lock"), outer = join(f.p.h.base, ".continuation-operation.lock");
+    const file = intent ? join(f.root, intent) : changed.startsWith("attempt") ? attempt : outer;
+    const replacement = changed.endsWith(" replacement");
+    let other;
+    f.p.deps.catalogProvider = (options) => {
+      const run = catalogProvider(options), close = run.close;
+      run.close = async () => {
+        await close();
+        other = replacement ? readFileSync(file) : Buffer.from('{"synthetic":"custody changed"}\n');
+        if (replacement) renameSync(file, join(f.p.h.temp, "original-lock"));
+        writeFileSync(file, other, { flag: intent || replacement ? "wx" : "w" });
+        throw Object.assign(new Error("SYNTHETIC_PRIVATE_CLOSE_FAILURE"), { controlTreeUncertain: true });
+      };
+      return run;
+    };
+    assert.equal(await f.cli(), 2);
+    assert.deepEqual(f.errors, ["fleet-placement-preflight-failed: transport-close; custody-uncertain"]);
+    assert.deepEqual(f.p.children, []);
+    assert.deepEqual(readdirSync(f.root).sort(), [".fleet-operation.lock", "fleet-r21.json", ...(intent ? [intent] : [])]);
+    assert.ok(existsSync(outer));
+    assert.deepEqual(readFileSync(file), other);
+  });
+});
+
+test("independent placement cleanup detects same-byte lock replacement during rechecks", async (t) => {
+  for (const stage of ["closing the attempt owner read", "opening the manifest", "after unlinking the attempt"]) await t.test(stage, async (t) => {
+    const f = await independentDetach(t), { catalogProvider } = f.p.deps;
+    const attempt = join(f.root, ".fleet-operation.lock"), outer = join(f.p.h.base, ".continuation-operation.lock");
+    const manifest = join(f.root, "fleet-r21.json"), late = stage === "after unlinking the attempt";
+    const swapped = stage === "closing the attempt owner read" ? attempt : outer;
+    let armed = false, reads = 0, ownerFd, replacement;
+    const replace = () => {
+      replacement = readFileSync(swapped);
+      renameSync(swapped, join(f.p.h.temp, "original-lock"));
+      writeFileSync(swapped, replacement, { flag: "wx" });
+    };
+    f.p.deps.catalogProvider = (options) => {
+      const run = catalogProvider(options), close = run.close;
+      run.close = async () => {
+        await close();
+        armed = true;
+        throw Object.assign(new Error("SYNTHETIC_PRIVATE_CLOSE_FAILURE"), { controlTreeUncertain: true });
+      };
+      return run;
+    };
+    const { openSync: open, closeSync: close, unlinkSync: unlink } = fs;
+    t.mock.method(fs, "openSync", (file, ...args) => {
+      if (armed && stage === "opening the manifest" && file === manifest) replace();
+      const fd = open(file, ...args);
+      // The first read is the locked-attempt recheck; the second is the unlink helper's owner check.
+      if (armed && swapped === attempt && file === attempt && ++reads === 2) ownerFd = fd;
+      return fd;
+    });
+    t.mock.method(fs, "closeSync", (fd) => {
+      close(fd);
+      if (fd === ownerFd) { ownerFd = undefined; replace(); }
+    });
+    t.mock.method(fs, "unlinkSync", (file) => {
+      unlink(file);
+      if (armed && late && file === attempt) replace();
+    });
+    syncBuiltinESMExports();
+    try { assert.equal(await f.cli(), 2); }
+    finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+    assert.deepEqual(f.errors, ["fleet-placement-preflight-failed: transport-close; custody-uncertain"]);
+    assert.ok(replacement, "the lock was replaced at the intended boundary");
+    assert.deepEqual({ attempt: existsSync(attempt), outer: existsSync(outer) }, { attempt: !late, outer: true });
+    assert.deepEqual(readFileSync(swapped), replacement);
+    assert.equal(existsSync(join(f.root, "launch-intent.json")), false);
+    assert.deepEqual(f.p.children, []);
+  });
+});
+
+test("independent child list-request uncertainty after launch intent retains both locks", async (t) => {
+  const f = await independentDetach(t);
+  const lock = join(f.root, ".fleet-operation.lock"), outer = join(f.p.h.base, ".continuation-operation.lock");
+  const intent = join(f.root, "launch-intent.json");
+  f.p.deps.main = async () => {
+    assert.ok(existsSync(intent));
+    throw Object.assign(new Error("SYNTHETIC_PRIVATE_CHILD_FAILURE"), {
+      controlTreeUncertain: true, providerDiagnostic: { code: "list-request" },
+    });
+  };
+  assert.equal(await f.cli(), 2);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.p.output.at(-1).groups[0].uncertain, true);
+  assert.deepEqual(f.p.output.at(-1).groups[0].providerDiagnostic, { code: "list-request" });
+  assert.equal(existsSync(join(f.root, "mixed-production", "groups-r21", "state.json")), false);
+  for (const file of [intent, lock, outer]) assert.ok(existsSync(file), file);
 });
 
 test("independent detach does not label a failure after intent as a pre-intent refusal", async (t) => {
@@ -1048,8 +1146,7 @@ test("a finished child can be collected with its own approval while a sibling ke
     // standard recovery lease. Production still extracts, validates and deletes.
     const bytes = archive([{ name: "run.log" }, { name: "host.txt" }, { name: "exit-code", body: "0\n" }, { name: "campaign/" }]);
     writeFileSync(join(local, "results.tgz"), bytes); state.archiveSha256 = digest(bytes); writeFileSync(statePath, JSON.stringify(state));
-    const closed = join(local, "monitor-local-closed.json"), receipt = JSON.parse(readFileSync(closed));
-    receipt.closedAtMs -= 60000; receipt.recoverAfterMs -= 60000; writeFileSync(closed, JSON.stringify(receipt));
+    expireMonitorClose(join(local, "monitor-local-closed.json"));
     await assert.rejects(productionMain([...collect, "--approve-reviewed-merged-ready", approved.at(-1)], opts), /exact action required/);
     const plan = await productionPlan(parseProductionArgs(collect).options, { repo: p.h.repo, run: p.deps.spawn });
     assert.equal(await productionMain([...collect, "--approve-reviewed-merged-ready", plan.approvalSha256], opts), 0);
