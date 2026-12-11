@@ -1275,7 +1275,8 @@ fn private<'a>(field: &[u8], first_len: usize, rest: impl Iterator<Item = &'a He
     let mut out = b"private".to_vec();
     let mut start = 0;
     let mut kept_opt_out = false;
-    for raw in directives(field) {
+    let mut quotes = Quotes::default();
+    for raw in field.split(|&b| quotes.separator(b, b',')) {
         let first = start < first_len;
         start += raw.len() + 1;
         let directive = raw.trim_ascii();
@@ -1288,6 +1289,10 @@ fn private<'a>(field: &[u8], first_len: usize, rest: impl Iterator<Item = &'a He
             out.extend_from_slice(b", no-transform");
             kept_opt_out = true;
         }
+    }
+    // Never send a partial page with a malformed quoted value hiding later cache directives.
+    if quotes.open {
+        return HeaderValue::from_static(if kept_opt_out { "private, no-transform" } else { "private" });
     }
     if !kept_opt_out && no_transform(rest) {
         out.extend_from_slice(b", no-transform");

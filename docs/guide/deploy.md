@@ -756,6 +756,8 @@ To keep Corten from compressing a generated response, set the `no-transform` dir
 case. Use the directive without a value: neither `no-transform=off` nor text inside another directive's quoted value turns compression off.
 `NoStore` and a route's `no_store` forbid storage, not compression. They keep the answer's
 bare `no-transform` alongside `private, no-store` when the handler opts out.
+A typed public or immutable policy replaces the previous `Cache-Control` field; add the
+opt-out after applying that policy so the outgoing field still contains it.
 
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for
