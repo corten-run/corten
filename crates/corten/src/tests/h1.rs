@@ -4852,9 +4852,9 @@ async fn a_slow_reader_gets_the_produced_feed_bytes_after_fin() {
                 Body::wrap_feed(feed, |feed| {
                     let mut feed = Body::new(feed).into_data_stream();
                     Body::from_stream(
-                        stream::once(async move { feed.next().await.unwrap().map(|first| (first, feed)) }).flat_map(|first| {
-                            let (first, feed) = first.unwrap();
-                            stream::iter([Ok(first)])
+                        stream::once(async move {
+                            let first = feed.next().await.expect("the feed's open frame");
+                            stream::iter([first])
                                 .chain(stream::once(async move {
                                     next.await.unwrap();
                                     Ok(bytes)
@@ -4867,7 +4867,8 @@ async fn a_slow_reader_gets_the_produced_feed_bytes_after_fin() {
                                         Poll::Pending
                                     }
                                 }))
-                        }),
+                        })
+                        .flatten(),
                     )
                 })
             })

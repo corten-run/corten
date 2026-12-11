@@ -1437,7 +1437,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// While an answer's body waits, check for a read error before writing more, as hyper
     /// reads before it writes. If [`Conn::poll_body`] already looked on this poll (`waited`),
     /// do not look twice. Flush the answer so far and bound any quiet wait.
-    fn poll_meanwhile(&mut self, cx: &mut Context<'_>, _body: &Body, _coding: Coding) -> io::Result<()> {
+    fn poll_meanwhile(&mut self, cx: &mut Context<'_>, _body: &Body, _coding: &Coding) -> io::Result<()> {
         if !self.waited {
             self.poll_left(cx)?;
         }
@@ -1658,8 +1658,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // encoding as HEAD so the encoder does not synthesize Content-Length: 0; unlike
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
-        let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing);
-        let written = written.map(|(coding, last)| (coding, TUNNEL || last));
+        let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
+            .map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {
             // The next request's headers are built in this map: none of this answer's may remain.
             debug_assert!(parts.headers.is_empty());
@@ -1821,7 +1821,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         cx: &mut Context<'_>,
         body: &mut Answered,
         late: bool,
-        coding: Coding,
+        coding: &Coding,
     ) -> Poll<io::Result<Option<Bytes>>> {
         if late {
             if let Poll::Ready(Err(error)) = self.poll_send(cx) {
