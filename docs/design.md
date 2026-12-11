@@ -12505,8 +12505,9 @@ rules something out.
 
     Stands on: measured (the Recoverable Live run in
     [#3096 Corten's live feed waits about 1 s before its first reconnect, where every other Recoverable Live adapter recovers in 11 to 82 ms](https://github.com/corten-run/corten/issues/3096)
-    reported 1,004.7 ms median recovery at `7a048b8688`; one baseline Chromium watchlist
-    smoke drop took 1,007 ms until a replayed patch applied. The checked-in smoke verifies
+    reported 1,004.7 ms median recovery at `7a048b8688`. From the stream error to the
+    replayed patch, the local Chromium watchlist smoke took 1,007 ms before and 71 ms
+    after (one drop each, same fixture; not a grouped benchmark). The checked-in smoke verifies
     that the prompt timer resumes the last applied cursor, and that HTTP failures and a
     short empty stream keep the longer schedule); reasoned
     (independent draws spread the first attempts instead of intentionally aligning them).
@@ -12514,8 +12515,8 @@ rules something out.
     Revisit when: measured first-retry bursts still overwhelm recovery, or real quiet streams
     repeatedly hit the slow retry despite the server being available for replay.
 
-    Last checked: 2026-12-11, the baseline Chromium watchlist recovery smoke on `de9d1e5108`
-    and the Playwright 1.65.1 browser controls for this Choice.
+    Last checked: 2026-12-11, the Chromium watchlist recovery smoke on `de9d1e5108` before
+    and `27b604297` after, with Playwright 1.65.1.
 
 ## Rules
 

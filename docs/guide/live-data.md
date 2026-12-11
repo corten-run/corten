@@ -530,12 +530,13 @@ on up to 30 s. A stream that applies a new patch or stays open for at least 1 s 
 prompt retry; repeatedly opening and immediately dropping an empty stream does not. A failed
 snapshot fetch uses the same growing waits. A loaded snapshot resets the count before the first
 prompt retry but does not rearm it. A fresh snapshot followed by another empty drop still backs
-off. The time for
-requests, browser scheduling and any necessary snapshot is additional. Aborting the subscription's
+off. The time for requests, browser scheduling and any necessary snapshot is additional.
+Aborting the subscription's
 `signal` cancels a scheduled retry as well as live work. See the
 [reconnect choice](../design.md#choice-feed-reconnect).
 
-Before this change, with 20 Chromium pages and a local server that answered every request 502 for 5, 8.5 and 20 s and
+With the earlier native retry, 20 Chromium pages and a local server that answered every request
+502 for 5, 8.5 and 20 s and
 came back with a new epoch, the median page had the new snapshot 6.2, 12.3 and 24.4 s after the
 cut at `074398815`, against 8.2, 16.2 and 32.3 s at `42b474017` (medians of two runs and of
 three); after 90 s, the median of five pages had it at 94.2 s, against 92.2 s (one run each).
