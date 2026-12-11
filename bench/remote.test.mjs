@@ -58,10 +58,14 @@ test("explicit layout overrides, timed groups and safe passthrough", () => {
   assert.ok(!p.run.includes("--check-only"));
   assert.deepEqual(plan(options(["--group", "catalog-page"]), sha, at).run.slice(0, 5), ["env", "CATALOG_APP_CPUS=1",
     "CATALOG_API_CPUS=2-3", "CATALOG_LOAD_LAYOUT=c32-generator-v1", "CATALOG_LOAD_CPUS=4-27"]);
-  assert.ok(plan(options(["--group", "mixed-production"]), sha, at).run.includes("--measure"));
+  assert.deepEqual(plan(options(["--group", "mixed-production"]), sha, at).run, ["env", "MIXED_PRODUCTION_APP_CPUS=1",
+    "MIXED_PRODUCTION_API_CPUS=2-3", "MIXED_PRODUCTION_LOAD_CPUS=4-7", "node", "bench/mixed-production/run.mjs", "w1", "--build", "--measure"]);
   assert.deepEqual(plan(options(["--group", "live-delivery"]), sha, at).run.slice(-3), ["--profile", "native-feed", "--measure"]);
   assert.throws(() => options(["--group", "json-api", "--receipts", "x.json"]), /Unknown option/);
   assert.throws(() => options(["--group", "hardening", "--", "--out", "/tmp/elsewhere"]), /output/);
+  for (const args of [["--part", "1/2"], ["--part=1/2"]]) {
+    assert.throws(() => options(["--group", "localized-marketplace", "--", ...args]), /complete group/);
+  }
   assert.throws(() => options(["--cleanup", "--age-hours", "0"]), /positive/);
   assert.throws(() => options(["--cleanup", "--age-hours", "1", "--context", ""]), /context/);
   const client = ["--group", "client-heavy"];

@@ -11,10 +11,10 @@ import { assembleRecovery } from "./dependency-recovery-capture.mjs";
 import { assembleBounded, boundedProbeConfig } from "./request-capture.mjs";
 import { boundedReadPlan } from "./bounded-requests.mjs";
 import { recoverySchedule } from "./dependency-recovery-contract.mjs";
-import { artifacts, digest, savedFiles, savedProofVersion, phaseInputs, verifyArtifacts } from "./evidence.mjs";
+import { artifacts, digest, savedFiles, savedProofVersion, verifyArtifacts } from "./evidence.mjs";
 import { ownedContainerRecorder, terminalHealthPaths } from "./lifecycle.mjs";
 import { assessNative } from "./native.mjs";
-import { apps, budgets, matrix, nativeGroup, parseArgs, registryDigest, schema, boundedRequestsVersion, deploymentQualificationVersion, phases } from "./plan.mjs";
+import { budgets, matrix, nativeGroup, parseArgs, registryDigest, schema, boundedRequestsVersion, deploymentQualificationVersion } from "./plan.mjs";
 import { verify } from "./verify.mjs";
 import { finalizeCell } from "./run.mjs";
 
@@ -293,4 +293,67 @@ test("a server error during health discovery is not an absent endpoint", () => {
   const assessment = assessNative(raw, boundedQualification(q.probes, "api"));
   assert.deepEqual(assessment.targetFunctionalFailures, [{ control: "liveness-discovery", path: livePaths[0], status: 503 }]);
   assert.notEqual(assessment.liveness, "missing");
+});
+
+test("standalone replay distinguishes an undiscovered endpoint from a terminal HTTP failure", (t) => {
+  const prefix = join(tmpdir(), "dependency-recovery-replay-"), folder = mkdtempSync(prefix);
+  t.after(() => { assert.ok(folder.startsWith(prefix)); rmSync(folder, { recursive: true }); });
+  const input = fixture(), cells = matrix(), cell = cells.find((c) => c.app === "corten" && c.phase === phase && c.mode === "direct" && c.source === "api");
+  const options = parseArgs(["w17", "--build", "--review", subjectSha256]);
+  const runId = "recovery-replay-fixture", tools = Object.fromEntries(["node", "checker", "edge", "cert"].map((name) => [name, { Id: "sha256:" + digest(name) }]));
+  const sourceHash = digest("fixture application source");
+  const out = join(folder, cell.key); mkdirSync(out, { recursive: true }); mkdirSync(join(folder, "fixtures"));
+  const put = (name, value) => writeFileSync(join(out, name), JSON.stringify(value));
+  const writeSummary = (capture, q, controls, terminalHealthy = capture.terminal.healthy) => {
+    Object.assign(cell, { status: "observed", parity: "passed", apparatusValid: true, nativeMissingFeatures: q.missing, nativeAssessment: assessNative(controls, q),
+      dependencyRecovery: capture.assessment, dependencyTerminalHealthy: terminalHealthy });
+    writeFileSync(join(folder, "summary.json"), JSON.stringify({ schema, options, budget, cells, runId, tools, commit, registryDigest, complete: false,
+      groupReady: false, failures: [], cleanupFailures: [], nativeGroup: nativeGroup(cells), fixtureSha256: digest(readFileSync(join(folder, "fixtures/marketplace.json"))),
+      savedProofVersion, boundedRequestsVersion, lifecycleVersion: 4, nativeControlsVersion: 1, deploymentQualificationVersion }));
+    writeFileSync(join(folder, "run-manifest.json"), JSON.stringify(savedFiles(folder).filter((f) => f.path !== "run-manifest.json")));
+  };
+  writeFileSync(join(folder, "fixtures/marketplace.json"), JSON.stringify(records()));
+  const deployment = { processes: [], provenance: input.provenance, totalBudget: budget.resources, network: { Name: runId + "-net", Id: digest(runId), Containers: {} } };
+  for (const p of input.settings.deployment.processes) {
+    const life = input.lifecycle[p.id], origin = input.provenance.find(({ id }) => id === p.id), before = life.before;
+    deployment.processes.push({ ...p, containerId: before.Id }); deployment.network.Containers[before.Id] = {};
+    if (p.id === "application") {
+      before.Config = { Labels: { "run.corten.marketplace.commit": commit, "run.corten.marketplace.dirty": "false", "run.corten.marketplace.profile": featureProfile,
+        "run.corten.hardening.source": sourceHash }, Env: ["PROFILE=" + qualificationSettings.nativeProfile, "MAX_CONNECTIONS=" + qualificationSettings.maxConnections, "MARKETPLACE_SOURCE=api"] };
+      origin.source = commit + ":sha256:" + sourceHash;
+    } else {
+      before.Image = tools.node.Id; origin.image = before.Image; origin.source = commit + ":bench/hardening/dependency-recovery-upstream.mjs";
+    }
+    life.after = structuredClone(before);
+    put(p.id + "-before.json", { info: before, top: "PID COMMAND\n42 fixture\n" });
+    origin.config = digest(readFileSync(join(out, p.id + "-before.json")));
+  }
+  put("deployment.json", deployment);
+  put("native-parity.json", input.parity); put("parity.json", input.parity); put("cleanup.json", input.cleanup);
+  writeFileSync(join(out, "raw.jsonl"), input.raw.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  const applicationHealth = structuredClone(input.lifecycle.application.health);
+  for (const [missingLive, status, terminalDisposition] of [
+    [false, 200, "recovered"], [false, 503, "not-recovered"], [true, 200, "missing-liveness"], [true, 503, "not-recovered"],
+  ]) {
+    const q = apiQualification(missingLive), controls = apiControls(missingLive);
+    const terminalHealthy = terminalDisposition === "recovered";
+    input.settings.terminalHealthPaths = terminalHealthPaths(q);
+    input.lifecycle.application.health = missingLive ? { path: null, response: null } : structuredClone(applicationHealth);
+    input.lifecycle[missingLive ? "upstream" : "application"].health.response.status = status;
+    put("settings.json", input.settings); put("qualification.json", q); put("native-controls.json", controls);
+    for (const [id, life] of Object.entries(input.lifecycle)) put(id + "-lifecycle.json", life);
+    const capture = assembleRecovery(input); put("capture.json", capture); put("manifest.json", artifacts(out)); writeSummary(capture, q, controls);
+    assert.equal(capture.assessment.status, "recovered");
+    const verified = verify(folder);
+    assert.equal(verified.connectionFloodResistance, "Connection-flood resistance: not measured.");
+    assert.deepEqual(verified.dependencyRecovery, [{ key: cell.key, assessment: capture.assessment, terminalHealthy, terminalDisposition }]);
+    if (missingLive && status === 503) {
+      put("capture.json", { ...capture, terminal: { ...capture.terminal, disposition: "missing-liveness" } });
+      put("manifest.json", artifacts(out)); writeSummary(capture, q, controls);
+      assert.throws(() => verify(folder), /saved capture differs from raw observations/);
+    } else if (!terminalHealthy) {
+      writeSummary(capture, q, controls, true);
+      assert.throws(() => verify(folder), /saved dependency terminal health differs from replay/);
+    }
+  }
 });
