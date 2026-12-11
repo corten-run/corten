@@ -2,36 +2,76 @@
 // on thread 1, and the driver opens the next connection only after reading this reply.
 
 export const resetDumpStart = Symbol("counted reset dump requested");
+export const warmDumpStart = Symbol("warm reset dump requested");
+export const warmDumpEnd = Symbol("warm reset dump returned");
+
+/** @typedef {typeof warmDumpStart | typeof warmDumpEnd | typeof resetDumpStart} DumpCut */
+/** @typedef {{name:string, args?:string[], result?:number, blocking?:boolean}} ResetRecord */
+
+// Linux x86-64: verify the number as well as Valgrind's decoded call name.
+const resetNumbers = { accept4: 288, epoll_ctl: 233, setsockopt: 54, recvfrom: 45,
+  clock_gettime: 228, epoll_wait: 232, write: 1, sendto: 44, shutdown: 48, close: 3 };
+
+// Unlike the socket-only readers below, the reset witness consumes the unfiltered
+// Valgrind syscall log. Start at the first accept entry; never resynchronize after it.
+/** @param {Iterable<string | DumpCut> | AsyncIterable<string | DumpCut>} lines
+ * @returns {AsyncGenerator<ResetRecord>} */
+export async function* resetRecords(lines) {
+  let pid, pending;
+  for await (const line of lines) {
+    if (typeof line !== "string") {
+      if (line === warmDumpStart) yield { name: "warm-start" };
+      else if (line === warmDumpEnd) yield { name: "warm-end" };
+      else if (line === resetDumpStart) yield { name: "counted-start" };
+      else throw new Error("body reset trace has an unknown cut");
+      continue;
+    }
+    const row = /^SYSCALL\[(\d+),(\d+)\]\((\d+)\) (.*)$/.exec(line);
+    if (!pid) {
+      if (row?.[2] !== "1" || !/^sys_accept4?\b/.test(row[4])) continue;
+      pid = row[1];
+    }
+    if (!row || row[1] !== pid) throw new Error("body reset trace has an unidentified record");
+    if (row[2] !== "1") continue;
+    const [, , , nr, body] = row;
+    const entry = /^sys_(\w+)\s*\(\s*([^()]*)\s*\)\s*(.*)$/.exec(body);
+    let tail;
+    if (entry) {
+      if (pending) throw new Error("body reset trace has an entry before the pending result");
+      const [, name, fields, rest] = entry;
+      if (String(resetNumbers[/** @type {keyof typeof resetNumbers} */ (name)]) !== nr) throw new Error("body reset trace has an unsupported syscall");
+      const blocking = /^--> \[async\] \.\.\.\s*$/.test(rest);
+      yield { name, args: fields.trim().split(/\s*,\s*/), blocking };
+      if (blocking) { pending = nr; continue; }
+      if (!rest.startsWith("[sync]")) throw new Error("body reset trace has an invalid syscall entry");
+      tail = rest.slice(6);
+    } else {
+      if (pending !== nr || !body.startsWith("... [async]")) throw new Error("body reset trace has an unmatched syscall result");
+      pending = undefined;
+      tail = body.slice("... [async]".length);
+    }
+    const result = /^ --> (Success|Failure)\((0x[\da-f]+|\d+)\)\s*$/.exec(tail);
+    if (!result || (result[1] === "Failure" && !(Number(result[2]) > 0 && Number(result[2]) <= 4095))) {
+      throw new Error("body reset trace has an invalid syscall result");
+    }
+    yield { name: "result", result: Number(result[2]) * (result[1] === "Success" ? 1 : -1) };
+  }
+}
 
 /** Yield events for accepted sockets, not for any other descriptor. Closing drains can
  * still own their socket after the client sees EOF and opens the next connection.
- * @param {Iterable<string | typeof resetDumpStart> | AsyncIterable<string | typeof resetDumpStart>} lines
- * @param {{ overlapping?: boolean, strictReset?: boolean }} [options] */
-export async function* socketEvents(lines, { overlapping = false, strictReset = false } = {}) {
+ * @param {Iterable<string> | AsyncIterable<string>} lines
+ * @param {{ overlapping?: boolean }} [options] */
+export async function* socketEvents(lines, { overlapping = false } = {}) {
   const sockets = new Set();
   let pending;
   for await (const line of lines) {
-    if (line === resetDumpStart) {
-      if (strictReset) yield { event: "dump", fd: -1, size: 0 };
-      continue;
-    }
-    if (strictReset) {
-      const wait = /^(SYSCALL\[\d+,1\]\(\d+\)) sys_epoll_((?:p?wait)\w*)\b/.exec(line);
-      if (wait) {
-        const timeout = /^\s*\([^,]+,[^,]+,[^,]+,\s*(-?\d+|0x[\da-f]+)\s*[,)]/i.exec(line.slice(wait[0].length));
-        if ((wait[2] !== "wait" && wait[2] !== "pwait") || !timeout) {
-          throw new Error("body reset trace has an unsupported epoll wait");
-        }
-        pending = { id: wait[1], event: "wake", fd: -1 };
-        yield { event: "poll", fd: -1, size: Number(timeout[1]) };
-      }
-    }
     const start = /^(SYSCALL\[\d+,1\]\(\d+\)) sys_(accept4?|recvfrom|writev?|sendto|sendmsg|shutdown|close)\s*\(\s*(\d+)(?:,|\s*\))/.exec(line);
     if (start) {
       const [, id, kind, rawFd] = start;
       const fd = Number(rawFd);
       pending = undefined;
-      if (kind === "accept" || kind === "accept4") pending = { id, event: "accept", listener: fd };
+      if (kind === "accept" || kind === "accept4") pending = { id, event: "accept" };
       else if (sockets.has(fd)) {
         if (kind === "close") pending = { id, fd, event: "close" };
         else if (kind === "shutdown") {
@@ -49,12 +89,10 @@ export async function* socketEvents(lines, { overlapping = false, strictReset = 
     if (!pending || !line.startsWith(pending.id)) continue;
     const result = /--> (Success|Failure)\((0x[\da-f]+|\d+)\)/i.exec(line);
     if (!result) continue;
-    const { event, limit, listener, fd = Number(result[2]) } = pending;
+    const { event, limit, fd = Number(result[2]) } = pending;
     pending = undefined;
     const size = Number(result[2]);
     if (result[1] !== "Success") {
-      if (event === "wake") yield { event: "pollError", fd, size };
-      if (event === "accept" && strictReset) yield { event: "acceptError", fd: listener ?? -1, size };
       if (event === "receive") yield { event: "receiveError", fd, size, limit };
       continue;
     }
@@ -62,6 +100,6 @@ export async function* socketEvents(lines, { overlapping = false, strictReset = 
       if (!overlapping) sockets.clear();
       sockets.add(fd);
     } else if (event === "close") sockets.delete(fd);
-    yield { event, fd, size, limit, ...(strictReset && event === "accept" && { listener }) };
+    yield { event, fd, size, limit };
   }
 }

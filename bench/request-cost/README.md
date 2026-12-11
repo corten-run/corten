@@ -622,21 +622,30 @@ The body reset uses the ordinary route that reads a full text body. After exactl
 `100 Continue`, the client sends one byte, waits for it to be read, then resets the TCP
 connection instead of sending FIN. The count requires the serving thread to read that
 byte and then get Linux `ECONNRESET` on the same accepted socket while the declared body
-is still incomplete. In counted windows (`parked-upload-reset/v3`), each successful accept
-is followed by one would-block accept on the same listener before the accepted socket's
-first read. The client holds the head until that socket reads would-block and the reactor
+is still incomplete. In counted windows (`parked-upload-reset/v4`), each successful accept
+is followed by epoll registration, TCP socket setup and one would-block accept on the same
+listener before the accepted socket's first read. The client holds the head until that socket reads would-block and the reactor
 finishes its first ready turn and waits again. It holds the body byte through the same two
 waits after the interim write. After the byte is read, the next blocking poll releases the reset.
 Each intervening poll must return one ready event. Between connections, the trace must
 show a close, a blocking poll and its one-event result before the next accept, without
-an extra poll. At the warmup/count cut only, the Callgrind dump may interrupt that poll
-once with `EINTR`; the replacement blocking poll still needs a one-event result. The
-final close must reach a blocking poll with no wake before the counted dump request.
-The kit reads the trace extent before and after that dump, before stopping the probe.
-It allows one `EINTR` and a return to blocking during the dump, but no ready event
-or further turn; shutdown is not part of the proof. The trace refuses unsupported
-epoll wait forms and any other failed accept. It must prove this sequence for every warm
-and counted connection; older receipts need their original kit.
+an extra poll. The kit records byte offsets immediately before and after **both** dump
+requests. Each cut must fall between whole trace lines. Only inside each dump may the
+blocked wait return `EINTR` once; it must be blocked again by the end of that dump.
+After warmup, that same pending poll must return one event before the next accept.
+After the last close, no ready result is allowed through the counted dump's end.
+
+The witness reads Valgrind's `--trace-syscalls=yes` log with no syscall-name filter.
+From the first accept entry through the counted dump it checks every serving-thread
+entry **and** result against the Linux x86-64 sequence in [body-reset.mjs](body-reset.mjs).
+That includes the monotonic clock reads around each turn, the 8-byte wake write before
+the interim send, the failed write-side shutdown after reset, epoll removal and close.
+One coarse-clock read can occur between the listener's would-block and the first socket
+read. Only the decoded `epoll_wait` form with a nonzero wait is supported; another
+reactor call, an unknown trace form, or an unmatched completion refuses the count.
+This is guest syscall evidence, not a trace of arbitrary userspace work, other threads,
+startup before the first accept, or shutdown after the final cut. Earlier receipts
+require their original kit.
 The count includes these turns: do not compare it to a pre-change count as a server cost.
 Corten reports a read failure to the pending body reader. The
 trace must end with that socket closed. An answer-only capture holds just the interim

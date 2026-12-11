@@ -1050,6 +1050,7 @@ test("every body reset reading binds its warm and counted connections to the req
       for (const wrong of [undefined, { ...receipt, case: "close-own" }, { ...receipt, port: 80 },
         { ...receipt, sequence: undefined }, { ...receipt, sequence: "parked-upload-reset/v1" },
         { ...receipt, sequence: "parked-upload-reset/v2" },
+        { ...receipt, sequence: "parked-upload-reset/v3" },
         { ...receipt, sequence: "other" },
         { ...receipt, head: receipt.head - 1 }, { ...receipt, first: 0 }, { ...receipt, connections: receipt.connections - 1 }]) {
         reading.resetReads = wrong;

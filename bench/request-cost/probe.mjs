@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { checkDiscardReads, discardPlan, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains, closingDrainPlan } from "./closing-drain.mjs";
 import { checkBodyResetTrace, followBodyResets, resetPlan } from "./body-reset.mjs";
+import { warmDumpStart, warmDumpEnd } from "./socket-events.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { checkPostReads, checkRefusalClose, checkSplitReads, followReads } from "./split-reads.mjs";
@@ -489,7 +490,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     if (written(part).length === 0) throw new Error(`callgrind_control did not make the probe write dump ${part}`);
   };
   let seconds = 0;
-  const resetTrace = { before: 0, after: 0 };
+  const resetTrace = { warmBefore: 0, warmAfter: 0, before: 0, after: 0 };
   let reads;
   const uploadPlan = discardUpload ? discardPlan(port) : undefined;
   /** @type {ReturnType<typeof followBodyResets> | undefined} */
@@ -525,7 +526,9 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     await requests(WARM);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();
+    if (bodySteps) resetTrace.warmBefore = bodySteps.cut(warmDumpStart);
     dump(1);
+    if (bodySteps) resetTrace.warmAfter = bodySteps.cut(warmDumpEnd);
     await requests(COUNTED, pace);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     if (bodyReset) resetTrace.before = statSync(trace).size;
