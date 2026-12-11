@@ -8580,6 +8580,64 @@ async fn an_unheld_exact_event_stream_is_sent_uncoded() {
 
 #[cfg(feature = "compress")]
 #[tokio::test]
+async fn relayed_head_of_an_exact_unheld_body_matches_get() {
+    relayed_head_matches_get(true).await;
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn relayed_head_of_an_unsized_body_matches_get() {
+    relayed_head_matches_get(false).await;
+}
+
+#[cfg(feature = "compress")]
+async fn relayed_head_matches_get(exact: bool) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let route = get(move || async move {
+        let body = if exact {
+            Exact::body(4096, false)
+        } else {
+            Body::from_stream(futures_util::stream::iter([Ok::<_, std::io::Error>("data: hello\n\n")]))
+        };
+        Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap()
+    });
+    let inner = App::new(Routes::from(Table::new().route("/", route))).router();
+    let outer = App::new(Routes::from(Table::new().route("/", get(|| async { "not relayed" })))).middleware(RelaysAnotherApp(inner));
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, outer, async {
+        let _ = stopped.await;
+    }));
+
+    for offer in ["gzip", "identity"] {
+        for method in ["GET", "HEAD"] {
+            let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let request = format!("{method} / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept-Encoding: {offer}\r\n\r\n");
+            socket.write_all(request.as_bytes()).await.unwrap();
+            let mut wire = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
+            let mut fields = [httparse::EMPTY_HEADER; 64];
+            let mut res = httparse::Response::new(&mut fields);
+            let end = res.parse(&wire).unwrap().unwrap();
+            assert_eq!(res.code, Some(200));
+            let field = |name| res.headers.iter().find(|h| h.name.eq_ignore_ascii_case(name)).map(|h| h.value);
+            let framing = (field("content-length"), field("content-encoding"), field("transfer-encoding"));
+            assert_eq!(wire.len() == end, method == "HEAD", "{method} {offer}: content");
+            assert_eq!(
+                framing,
+                (exact.then_some(b"4096".as_slice()), (!exact && offer == "gzip").then_some(b"gzip".as_slice()), (!exact).then_some(b"chunked".as_slice())),
+                "{method} {offer}"
+            );
+        }
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
 async fn an_unheld_empty_event_stream_stays_uncoded_after_a_tag_miss() {
     use http_body::Body as _;
 
