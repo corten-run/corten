@@ -16,7 +16,7 @@ import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readin
 import { WARM, median } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import * as release from "./release.mjs";
-import { differences, historicalPlan, releaseAnswer, verifyDeclaredDifference } from "./release-differences.mjs";
+import { differences, hasHistoricalCookiePath, historicalPlan, releaseAnswer, verifyDeclaredDifference } from "./release-differences.mjs";
 import { cases, casesFor, postReadBounds } from "./requests.mjs";
 import { assembleShards, buildSeconds, compilerVersion, restoreProbes, sealShard } from "./shards.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
@@ -198,11 +198,12 @@ const verdict = (markdown) => /** @type {string} */ (markdown.split("\n").find((
 
 const STATIC_HISTORICAL = ["static-match-range", "static-stale-range", "static-match-range-pass",
   "static-match-unsatisfiable", "static-304-zstd", "static-304-zstd-pass"];
-const HISTORICAL = ["prefill-f32", "prefill-f64", "options-star", "connect-tunnel", "connect-portless", ...STATIC_HISTORICAL];
+const HISTORICAL = ["prefill-f32", "prefill-f64", "options-star", "connect-tunnel", "connect-portless", "cookie-path", ...STATIC_HISTORICAL];
 const RELEASE = { tag: "v0.3.1", base: "907da923b9088fde5f433be20d61613e41d91777", head: "a".repeat(40),
   kit: "b".repeat(40), historical: { base: HISTORICAL, head: [] } };
 const { releaseReadings, releaseReport } = release;
 const legacy = (name) => {
+  if (name === "cookie-path") return Buffer.from(answer(name).toString("utf8").replace("/caf%C3%A9", "/caf\u00e9"));
   if (name === "static-stale-range") return answer("static-range");
   if (name === "static-match-unsatisfiable") {
     return Buffer.from(answer(name).toString("latin1").replace("vary: accept-encoding\r\n", ""), "latin1");
@@ -327,10 +328,56 @@ test("the exact v0.3.2 patch keeps the checked mixed-transport differences", (t)
   at.seal();
   const report = release.sealedReleaseReport(at.root, identity);
   assert.ok(report.casesCompared.includes("get"));
-  for (const name of changed) {
+  for (const name of ["cookie-path", ...changed]) {
     assert.ok(report.notCompared.some((row) => row.case === name && row.answers?.length === 2), name);
     assert.ok(!report.readings.some(({ file }) => file === `count-${name}.json`), name);
   }
+  const unrelated = releaseBuilds(t, { identity, headNative: true, beforeAnswers({ head }) {
+    const file = join(head, "answers", "cookie-path.http");
+    writeFileSync(file, readFileSync(file, "utf8").replace("date:", "x-other: different\r\ndate:"));
+  } });
+  assert.throws(unrelated.seal, /cookie-path: response differs outside the declared wire change/);
+});
+
+test("an ordinary pair selects the cookie answer on each side of the encoding commit", (t) => {
+  const { base, head } = builds(t);
+  const git = (...args) => {
+    const result = spawnSync("git", args, { cwd: kit, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const merge = "56ace22c0f66a7cddbd0d1943eb67ae388fde2d7";
+  const prior = git("rev-parse", merge + "^1");
+  const topic = git("rev-parse", merge + "^2");
+  assert.equal(hasHistoricalCookiePath(prior), true);
+  assert.equal(hasHistoricalCookiePath(topic), false);
+  assert.equal(hasHistoricalCookiePath(merge), false);
+  assert.throws(() => hasHistoricalCookiePath("0".repeat(40)), /needs a commit object/);
+  assert.throws(() => hasHistoricalCookiePath(git("rev-parse", prior + "^{tree}")), /needs a commit object/);
+  // An annotated tag of a pre-encoding commit peels to it in merge-base, so it must be refused by identity.
+  const tag = spawnSync("git", ["hash-object", "-t", "tag", "-w", "--stdin"], { cwd: kit, encoding: "utf8",
+    input: `object ${prior}\ntype commit\ntag cookie-path-probe\ntagger Probe <probe@example.invalid> 0 +0000\n\nprobe\n` });
+  assert.equal(tag.status, 0, tag.stderr);
+  assert.throws(() => hasHistoricalCookiePath(tag.stdout.trim()), /needs a commit object/);
+  const save = (dir, bytes) => {
+    const file = join(dir, "answers", "cookie-path.http");
+    writeFileSync(file, bytes);
+    bindAnswer(file, bytes, false);
+  };
+  const compareHeads = (b, h) => compare(base, head, { sourceCommits: { base: b, head: h } });
+  save(base, legacy("cookie-path"));
+  const crossed = compareHeads(prior, topic);
+  assert.equal(crossed.status, 0, crossed.markdown);
+  writeFileSync(join(base, "commit"), prior + "\n");
+  writeFileSync(join(head, "commit"), topic + "\n");
+  const cli = spawnSync(process.execPath, [join(kit, "compare.mjs"), base, head, "--source-commits"], { encoding: "utf8" });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.equal(cli.stdout, crossed.markdown);
+  assert.ok(crossed.markdown.includes("The two builds answer differently in `cookie-path`"));
+  assert.match(compareHeads(merge, merge).markdown, /cookie-path.*wrong or duplicate Set-Cookie/);
+  save(head, legacy("cookie-path"));
+  assert.equal(compareHeads(prior, prior).status, 0);
+  assert.match(compareHeads(prior, topic).markdown, /cookie-path.*wrong or duplicate Set-Cookie/);
 });
 
 test("a mixed release counts matching historical answers while excluding both kinds of wire change", (t) => {
@@ -483,7 +530,7 @@ test("a compatible patch seals, replays and counts the cases that keep the old a
   at.seal();
   const report = release.sealedReleaseReport(at.root, identity);
   assert.deepEqual(report.casesCompared.filter((name) => HISTORICAL.includes(name)),
-    Object.keys(cases).filter((name) => HISTORICAL.includes(name)));
+    names.filter((name) => HISTORICAL.includes(name)));
   for (const name of HISTORICAL) {
     const expected = readings().filter(({ expect }) => expect.case === name);
     assert.ok(expected.length);
