@@ -304,6 +304,33 @@ test("shadow curtailment waits for the late placement that can flip the margin",
   assert.equal(incomplete.json.gated.shadowCurtailment, undefined);
 });
 
+test("the shadow report includes reduction rows only when the run reads the reduction", () => {
+  const read = (reads) => report(results({
+    edit: (p) => Object.assign(p.workloads[0], { reads, reduction: 0.02 }),
+    change: (c) => c === "change-plain" ? -0.03 : 0,
+  }));
+  const both = read(["margin", "reduction"]), margin = read(["margin"]);
+  for (const r of [both, margin]) assert.equal(r.exit, 0);
+
+  const reductionChecks = (r) => Object.fromEntries(
+    Object.entries(r.json.gated.shadowCurtailment.checks).filter(([name]) => name.endsWith("Reduction")),
+  );
+  const check = (rank, operator) => ({ rank, operator, threshold: -0.02, turn: 5, holds: true, verdictSettled: true });
+  assert.deepEqual(reductionChecks(both), {
+    aaRecordedReduction: check(1, ">"),
+    aaSwappedReduction: check(1, ">"),
+    changeReduction: check(5, "<="),
+  });
+  assert.equal(both.json.gated.shadowCurtailment.outcomes.reduction, 5);
+  assert.deepEqual(reductionChecks(margin), {});
+  assert.deepEqual(margin.json.gated.shadowCurtailment.outcomes, { resolution: 5, margin: 5 });
+  for (const label of ["A/A as recorded", "A/A labels swapped", "Change"]) {
+    const row = `| ${label}: reduction |`;
+    assert.ok(both.md.includes(row), row);
+    assert.ok(!margin.md.includes(row), row);
+  }
+});
+
 test("an undeclared workload keeps the fixture's resolution, schedule and non-shadow reports byte for byte", () => {
   // Keep the original compiler label in this byte fixture when the runnable example advances.
   const res = results({ edit: (p) => { p.probe.toolchain = "1.100.0"; },

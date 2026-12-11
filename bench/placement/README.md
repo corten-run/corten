@@ -565,6 +565,10 @@ for its eligibility and sizing checks. The shadow does not predict failures or d
 suffix or establish a spread or numeric bound from a prefix. It is omitted for incomplete or
 refused evidence, non-finite gate medians, pilots, dry runs and balanced-phase blocks.
 
+For gates that now get a shadow section, `report.mjs --recompute-digest` will not match stock
+report digests published before the section was added. Use the original kit version to verify
+those digests.
+
 ## What it does not do
 
 1. It does not declare a plan. Posting the plan on the pull request or issue, or pushing it under
