@@ -558,10 +558,12 @@ fixed. Each check's `verdictSettled` says whether that turn had already been rea
 check itself became fixed.
 
 This is a replay diagnostic, not a stopping rule. The runner still attempts all K paired
-placements, and the saved verdicts, numerical bounds, sizing and trend decisions are unchanged.
-The shadow does not predict failures or drift in a suffix that did not run and does not establish
-a spread or numeric bound from a prefix. It is omitted for incomplete or refused evidence,
-non-finite gate medians, pilots, dry runs and balanced-phase blocks.
+placements, and the saved verdicts and numerical bounds are unchanged. The trend row's own
+decision compares the change's lower bound against the trend threshold; it is not one of the
+shadow outcomes and still needs all K. A gated A/A reused to size another run also needs all K
+for its eligibility and sizing checks. The shadow does not predict failures or drift in an unrun
+suffix or establish a spread or numeric bound from a prefix. It is omitted for incomplete or
+refused evidence, non-finite gate medians, pilots, dry runs and balanced-phase blocks.
 
 ## What it does not do
 

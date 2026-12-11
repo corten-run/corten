@@ -467,8 +467,8 @@ export function report(dir, { phaseFrom = null } = {}) {
           aaRecordedReduction: "A/A as recorded: reduction", aaSwappedReduction: "A/A labels swapped: reduction", changeReduction: "Change: reduction",
         };
         out.push("## Fixed-K curtailment (shadow only)", "",
-          `The final threshold verdict was fixed after paired placement ${shadow.settledAt} of ${K} (${Object.entries(shadow.outcomes).map(([name, turn]) => `${name}: ${turn}`).join("; ")}). This holds only over valid numerical completions. All ${K} paired placements ran; the shadow does not pass, fail or stop a run.`, "",
-          "| Check | Fixed rank test (fraction) | First paired placement fixed | Holds | Final verdict fixed by then |",
+          `The A/A resolution and declared gate outcomes were fixed after paired placement ${shadow.settledAt} of ${K} (${Object.entries(shadow.outcomes).map(([name, turn]) => `${name}: ${turn}`).join("; ")}) if the remaining placements are valid. All ${K} paired placements ran; the shadow does not pass, fail or stop a run, decide a trend row or size a run.`, "",
+          "| Check | Fixed rank test (fraction) | First paired placement fixed | Holds | Gate outcomes fixed by then |",
           "| --- | --- | ---: | --- | --- |",
           ...Object.entries(shadow.checks).map(([name, x]) => `| ${labels[name]} | ${ord(x.rank)} value \`${x.operator} ${x.threshold}\` | ${x.turn} | ${x.holds ? "yes" : "no"} | ${x.verdictSettled ? "yes" : "no"} |`), "");
       }
