@@ -5,12 +5,25 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { definition, selectedApps } from "../workloads/registry.mjs";
-import { appArgs, buildPlan, cpuSettings, descriptor, loadConfig, parseArgs, route, runtimeContext, runtimeReceipt, scheduledProducerSchema, timedSchema, timingPlan, verifyRuntime } from "./contract.mjs";
+import { appArgs, buildPlan, cpuSettings, descriptor, loadConfig, parseArgs, route, runtimeContext, runtimeReceipt, scheduledProducerSchema, summarizeResourceWindow, timedSchema, timingPlan, verifyRuntime } from "./contract.mjs";
 import { result, runtimeInfo } from "./test-fixtures.mjs";
 import { executeMatrix } from "./matrix.mjs";
 import { producerProvenance, verifyProducer } from "./production.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
+test("Docker resource statistics need usable samples at both edges, not a cadence", () => {
+  const early = { t: 1000, cpu: 20, mem: 8 }, late = { t: 29000, cpu: 40, mem: 10 };
+  const padding = [{ t: -1, cpu: 100, mem: 100 }, { t: 30001, cpu: 200, mem: 200 }, { t: 100, cpu: 0, mem: 0 }];
+  const rows = [late, ...padding, early, { ...early }];
+  assert.deepEqual(summarizeResourceWindow(rows, 0, 30000), {
+    samples: 3, cpuAvgPct: 80 / 3, cpuMaxPct: 40, memAvgMiB: 26 / 3, memMaxMiB: 10,
+  });
+  assert.equal(rows[0], late, "the recorded rows are not changed");
+  for (const insufficient of [[], padding, [early], [late]])
+    assert.throws(() => summarizeResourceWindow(insufficient, 0, 30000), /do not cover timed window/);
+  assert.throws(() => summarizeResourceWindow([early, { ...late, cpu: -1 }], 0, 30000), /invalid CPU\/memory sample/);
+});
+
 test("explicit registry JSON selection includes ten native apps, four cases and both distinct ASP.NET rows", () => {
   const group = descriptor(), options = parseArgs(["j1", "--group", "json-api"]);
   assert.deepEqual(options.apps, ["corten", "aspnet", "fastapi", "express", "spring", "axum-maud", "drogon", "gin", "aspnet-aot", "ntex"]);

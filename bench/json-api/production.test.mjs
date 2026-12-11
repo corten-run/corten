@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
-import { inspectJson, renderJson } from './report.mjs';
+import { inspectJson, recheckSavedPhases, renderJson } from './report.mjs';
 import { descriptor, runtimeContext, loadConfig, deriveLoad, timingPlan, scheduledProducerSchema } from './contract.mjs';
 import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -55,6 +55,24 @@ test('marked scheduled production replay requires app sysctls in cold and each t
   assert.equal(report.baseline, true);
   assert.equal(report.apps[app][profile.key].timedOutcome, 'passed');
 
+  const stopped = structuredClone(f.summary), stoppedRun = stopped.apps[app].runs[profile.key][0];
+  const warmup = f.load(stoppedRun.warmup.raw);
+  warmup.captureErrors = ['resource sample order/gap differs'];
+  warmup.samples.app.unshift({ ...warmup.samples.app[0] });
+  stoppedRun.warmup = { raw: f.put(warmup), metrics: null };
+  stoppedRun.complete = false;
+  stoppedRun.phases = {};
+  const diagnose = () => recheckSavedPhases(stopped, f.load).rows.filter(r => r.app === app && r.case === profile.key);
+  assert.deepEqual(diagnose().map(r => r.state), ['passed', 'missing', 'missing', 'missing']);
+  assert.equal(inspectJson(stopped, { load: f.load, commit }).baseline, false);
+  warmup.captureErrors.push('failed resource capture');
+  stoppedRun.warmup.raw = f.put(warmup);
+  assert.match(diagnose()[0].reason, /capture recorded apparatus errors/);
+  warmup.captureErrors.pop();
+  warmup.files.summary.sha256 = '0'.repeat(64);
+  stoppedRun.warmup.raw = f.put(warmup);
+  assert.match(diagnose()[0].reason, /raw byte digest differs/);
+
   for (const [[stage, side]] of receipts) {
     const pass = structuredClone(run);
     const saved = stage === 'cold' || stage === 'warmup' ? pass[stage] : pass.phases[stage];
@@ -99,7 +117,7 @@ test('production full official matrix retains normal99, continues and independen
     ['stderr truncation', r => r.command.stderrBytes = 67], ['recorded capture fault', r => r.captureErrors.push('sampler')],
     ['source runtime', r => r.before.runtime.source = 'fixture'], ['load execution', r => r.after.participants.load.configuration.args.push('override')],
     ['load budget', r => r.before.participants.load.quota = 1], ['missing generator resources', r => delete r.samples.load],
-    ['memory at budget', r => r.samples.app[0].mem = 1024], ['counter missing', r => delete r.counters.app],
+    ['invalid memory', r => r.samples.app[0].mem = -1], ['counter missing', r => delete r.counters.app],
     ['counter decrease', r => r.counters.upstream.after = 0], ['lifetime OOM', r => r.after.liveness.app.oomKilled = true],
     ['lifetime restart', r => r.after.liveness.upstream.restartCount = 1], ['lifetime start', r => r.after.liveness.load.startedAt = '2026-11-18T00:00:00Z'],
     ['tail read', r => r.upstreamReads.settled = { synthetic: 99 }], ['missing settle clock', r => delete r.settledAt],
@@ -108,6 +126,10 @@ test('production full official matrix retains normal99, continues and independen
     ['raw receipt', r => r.events.sha256 = 'f'.repeat(64)], ['raw stdout count', r => r.command.stdoutBytes++],
   ]) { const bad = structuredClone(raw); mutate(bad); assert.throws(() => derive(bad), undefined, name); }
   stage('raw-negatives-done');
+  const batched = structuredClone(raw), sample = batched.samples.app[0];
+  batched.samples.app.push({ ...sample, mem: 1024 }, { ...sample, t: batched.before.at - 1, mem: 2048 });
+  assert.equal(derive(batched).targetOutcome, 'failed', 'resource cadence must not hide failed requests');
+  assert.equal(derive(batched).memMaxMiB, 1024);
   for (const mutate of [r => r.samples.load[0].cpu = 320, r => r.samples.upstream[0].cpu = 80,
     r => r.counters.upstream.after = r.counters.upstream.before + 1000000]) {
     const busy = structuredClone(raw); mutate(busy); const observed = derive(busy);

@@ -242,6 +242,21 @@ export function upstreamReadDelta(counts) {
   }
   assert.ok(Number.isSafeInteger(delta), "upstream read delta overflow"); return delta;
 }
+// Docker stats timestamps mark receipt by the Node reader, not collection by
+// Docker. A pipe chunk can bring several rows at once, so cadence is not evidence.
+export function summarizeResourceWindow(rows, start, end) {
+  assert.ok(Array.isArray(rows), "missing resource samples");
+  const samples = rows.filter((s) => {
+    assert.ok(Number.isFinite(s?.t), "invalid resource sample timestamp");
+    return s.t >= start && s.t <= end && (s.cpu !== 0 || s.mem !== 0);
+  }).sort((a, b) => a.t - b.t);
+  assert.ok(samples.length && samples[0].t - start <= 5000 && end - samples.at(-1).t <= 5000,
+    "resource samples do not cover timed window");
+  assert.ok(samples.every((s) => Number.isFinite(s.cpu) && s.cpu >= 0 && Number.isFinite(s.mem) && s.mem > 0),
+    "invalid CPU/memory sample");
+  return summarizeSamples(samples);
+}
+
 export function deriveLoad(raw, expected, phase, options, tools, context) {
   context = { ...context, load: loadConfig(options, phase) };
   assert.deepEqual(raw.identity, expected, "wrong raw load identity");
@@ -284,26 +299,20 @@ export function deriveLoad(raw, expected, phase, options, tools, context) {
   const roles = expected.source === "api" ? ["app", "upstream"] : ["app"];
   assert.deepEqual(Object.keys(raw.counters).sort(), [...roles].sort(), "wrong CPU counter roles");
   assert.deepEqual(Object.keys(raw.samples).sort(), [...roles].sort(), "wrong stats roles");
+  const stats = {};
   for (const role of roles) {
     const counter = raw.counters[role];
     assert.ok(Number.isSafeInteger(counter.before) && counter.before >= 0 && Number.isSafeInteger(counter.after) && counter.after > counter.before, "invalid CPU counters");
-    assert.ok(Array.isArray(raw.samples[role]) && raw.samples[role].length > 0, "missing raw stats");
-    const samples = raw.samples[role];
-    for (const [i, s] of samples.entries()) {
-      assert.ok(Number.isFinite(s.cpu) && s.cpu >= 0 && Number.isFinite(s.mem) && s.mem > 0
-        && Number.isFinite(s.t) && s.t >= start && s.t <= end, "invalid/out-of-window raw CPU/memory sample");
-      if (i) assert.ok(s.t > samples[i - 1].t && s.t - samples[i - 1].t <= 5000, "stats sample order/gap differs");
-    }
-    assert.ok(samples[0].t - start <= 5000 && end - samples.at(-1).t <= 5000, "stats samples do not cover phase window");
+    stats[role] = summarizeResourceWindow(raw.samples[role], start, end);
   }
-  const stats = summarizeSamples(raw.samples.app), cpuUsec = raw.counters.app.after - raw.counters.app.before;
-  const upstream = expected.source === "api" ? { ...summarizeSamples(raw.samples.upstream),
+  const cpuUsec = raw.counters.app.after - raw.counters.app.before;
+  const upstream = expected.source === "api" ? { ...stats.upstream,
     cpuUsec: raw.counters.upstream.after - raw.counters.upstream.before } : null;
   {
     const delta = upstreamReadDelta(raw.upstreamReads);
     assert.equal(delta, upstream ? metrics.requests : 0, upstream ? "load requires exactly one upstream read per JSON request" : "fixture timing must perform zero upstream reads");
   }
-  return { ...metrics, ...stats, cpuUsec, perCpuSecond: metrics.requests / (cpuUsec / 1e6), upstream };
+  return { ...metrics, ...stats.app, cpuUsec, perCpuSecond: metrics.requests / (cpuUsec / 1e6), upstream };
 }
 
 // Receipts attest source inspection, not wire formatting. The operator supplies an

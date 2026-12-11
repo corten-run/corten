@@ -2,11 +2,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { appUpstreamSocketPolicy, loadConfig, scheduledProducerSchema, sha256, upstreamReadDelta, verifyParticipants, verifyRuntime } from "./contract.mjs";
+import { appUpstreamSocketPolicy, loadConfig, scheduledProducerSchema, sha256, summarizeResourceWindow, upstreamReadDelta, verifyParticipants, verifyRuntime } from "./contract.mjs";
 import { deriveTimedObservation } from "./timed-outcomes.mjs";
 import { streamLimits, timestampNs } from "./fixed-stream.mjs";
 import { replayScheduledLoadResources } from "./load-resource-proof.mjs";
-import { summarizeSamples } from "../catalog/stats.mjs";
 
 const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
@@ -135,20 +134,8 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
   assert.ok(scheduled === Object.hasOwn(raw, "loadResources"), "load resource evidence differs from producer schema");
   const stats = {};
   for (const role of Object.keys(raw.samples)) {
-    const all = raw.samples[role]; assert.ok(Array.isArray(all) && all.length > 0, "missing timed resource samples");
-    for (const [i, s] of all.entries()) {
-      assert.ok(Number.isFinite(s.cpu) && s.cpu >= 0 && Number.isFinite(s.mem) && s.mem >= 0 && count(s.t)
-        && s.t >= raw.before.at && s.t <= raw.after.at, "invalid resource sample/window");
-      if (i) assert.ok(s.t > all[i - 1].t && s.t - all[i - 1].t <= 5000, "resource sample order/gap differs");
-    }
     const begin = role === "load" ? Date.parse(loadLife.startedAt) : start, finish = role === "load" ? Date.parse(loadLife.finishedAt) : end;
-    const samples = all.filter((s) => s.t >= begin && s.t <= finish);
-    if (role === "load") assert.ok(all.every((s) => s.t >= begin && s.t <= finish || s.cpu === 0 && s.mem === 0),
-      "active load resource sample outside native load lifetime");
-    assert.ok(samples.length && samples[0].t - begin <= 5000 && finish - samples.at(-1).t <= 5000, "resource samples do not cover timed window");
-    const budget = role === "app" ? raw.before.runtime : raw.before.participants[role];
-    assert.ok(samples.every((s) => s.mem > 0 && s.mem * 2 ** 20 < budget.memoryBytes), "participant memory missing/at budget");
-    stats[role] = summarizeSamples(samples);
+    stats[role] = summarizeResourceWindow(raw.samples[role], begin, finish);
   }
   if (scheduled) stats.load = replayScheduledLoadResources(raw.loadResources, loadLife, {
     memoryBytes: raw.before.participants.load.memoryBytes, quota: expected.cpus.load.quota,

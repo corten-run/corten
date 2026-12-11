@@ -114,7 +114,7 @@ test("check-only replays all qualification attempts and no executed timing", asy
   assert.equal(bad.apps.corten[key].functionalComplete, false);
 });
 
-test("load lifetime encloses measured nanoseconds, fixed events and active generator samples; upstream is continuous", async (t) => {
+test("load lifetime encloses measured nanoseconds and fixed events, and scopes generator stats; upstream is continuous", async (t) => {
   const group = descriptor(), app = group.apps[0], profile = group.cases.find((p) => p.source === "api"), key = profile.key;
   const f = await productionFixture(scratch(t, "json-v2-life-"), { cells: [`${app}/${key}`],
     failure: { app, key, pass: 1, phase: "fixed", responses: ["ok", "http429", "http503"] } });
@@ -150,7 +150,9 @@ test("load lifetime encloses measured nanoseconds, fixed events and active gener
   life.startedAt = ns(11); life.finishedAt = ns(11 + duration); assert.throws(() => derive(r), /fixed event outside/);
   life.startedAt = ns(1); life.finishedAt = ns(1 + duration);
   assert.equal(derive(r).targetOutcome, null, "399% generator remains an apparatus limit");
-  r.samples.load[0].t = start; assert.throws(() => derive(r), /active load resource sample outside/);
+  r.samples.load[0].t = start;
+  assert.equal(derive(r).apparatus.load.samples, 1, "sample outside the exact load lifetime does not contribute");
+  assert.equal(derive(r).targetOutcome, null, "in-window busy generator still refuses the measurement");
   for (const change of [(s) => { s.completed[200]--; s.completed[503] = 1; }, (s) => s.completed[200]--,
     (s) => s.aborted++, (s) => { s.status = 503; }, (s) => { delete s.completed; }]) {
     const bad = structuredClone(raw); change(bad.after.upstreamResponses); change(bad.settledResponses);
