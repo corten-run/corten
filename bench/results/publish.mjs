@@ -222,7 +222,12 @@ function showMixed(s, _group, { commit }) {
     }
     const rates = windows.filter(({ outcome }) => mixedRateRecorded(outcome)).map(({ rate }) => rate);
     const accepted = count(windows, ({ outcome }) => outcome === "measured");
-    return range(rates, 3) + " (" + rates.length + "/" + s.planned + " recorded; " + accepted + " accepted)"
+    const failed = count(windows, ({ outcome }) => outcome === "failed");
+    const notRun = count(windows, ({ outcome }) => outcome === "not-run");
+    const missing = s.planned - windows.length;
+    return range(rates, 3) + " (" + rates.length + "/" + s.planned + " recorded; " + accepted + " accepted"
+      + (failed ? "; " + failed + " failed" : "") + (notRun ? "; " + notRun + " not run" : "")
+      + (missing ? "; " + missing + " missing" : "") + ")"
       + mixedCalibration[calibration];
   };
   return (s.functionalPassed ? "The run passed the functional gate." : "The run did not pass the functional gate.")
@@ -429,6 +434,7 @@ async function publish(group, input, reporterRoot) {
   requireThat(recordedGroup === group && /^[a-f0-9]{40}$/.test(commit) && id(size) && id(region)
     && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(startedAt)
     && Number.isInteger(exitCode), "invalid or incomplete run metadata");
+  requireThat(fromRemote || metadataSource === undefined || metadataSource === "manual", "invalid saved run metadata source");
   const manualMetadata = fromRemote ? note === "launcher died; collected manually" : metadataSource === "manual";
   const meta = { group, commit, size, region, startedAt, exitCode, ...(manualMetadata ? { metadataSource: "manual" } : {}) };
   const results = join(dir, "results");
