@@ -97,7 +97,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `static-match-range`, `static-stale-range` | Same as `static-range` | The same range with a matching or stale strong If-Match | 206 with the same slice, or empty 412 with no-store; the file's strong tag is checked, not masked |
 | `static-match-range-pass` | Same file with pass-through App middleware | Same as `static-match-range`, through final representation selection | The same 206, fields and bytes |
 | `static-match-unsatisfiable` | `static` | Matching strong If-Match with `bytes=4096-` | Empty 416, `Content-Range: bytes */3520`, no tag |
-| `static-304-identity`, `static-304-zstd`, and each with `-pass` | `static` and `static-pass` | If-None-Match for the identity file or its dynamically coded representation with a zstd-only offer | Before capture, check the whole 200 including decoded bytes and selected encoding; then require a bodyless 304, respectively strong or weak file tag, Date and Vary: accept-encoding |
+| `static-304-identity`, `static-304-zstd`, and each with `-pass` | `static` and `static-pass` | If-None-Match for the identity file or its dynamically coded representation with a zstd-only offer | Before capture, require the whole 200 with and without a stale validator, including decoded bytes and selected encoding; then require a bodyless 304 with a strong or weak file tag, respectively, an IMF-fixdate Date, and Vary: accept-encoding |
 | `screen-json` | `screen` | `GET /listing` with `Accept: application/json`, to a typed route using `Req::screen` | 200, one `Content-Type: application/json`, exactly `{"title":"Listing","data":{"name":"Ashen"}}` |
 | `get-browser`, `text-browser`, `page-browser` | as above | The same with the seven header lines a browser sends with a navigation | The same; the page compressed with zstd |
 | `get-any`, `unstaged-any` | `api`, `HOSTS=*` | As `get` and `unstaged` | `3` |
@@ -985,7 +985,9 @@ permits it when it equals the size of the corresponding 200 content.
 Static ETags are retained; only other cases' ETags and the Date are masked. Static
 answers must not advertise `Accept-Ranges` ([Choice 37](../../docs/design.md#choice-asset-ranges)).
 The static 206 and 304 must both retain `Vary: accept-encoding`, and the 304 must
-send one nonempty `Date` before masking it. Both identity 304s settle in the
+send one IMF-fixdate `Date` before masking it to `-` for saved replay. The
+unconditional and stale-validator controls must both return the whole `200`
+with the same encoding offer as the matching request. Both identity 304s settle in the
 asset handler: the pass-through App marks an identity offer before middleware
 and the middleware keeps that mark. The zstd case without middleware also
 settles in the asset handler, which selects the weak tag for the unchanged

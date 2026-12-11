@@ -309,13 +309,15 @@ export async function connect(name, port, from, deadline) {
   }
 }
 
-/** Prove the whole representation before a revalidation capture, outside the counted window.
+/** Prove the whole representation and the nonmatching validator before a revalidation capture.
  * @param {Connection} connection @param {string} name @param {number} port */
 export async function checkFileRepresentation(connection, name, port) {
   const zstd = name.startsWith("static-304-zstd");
-  connection.write(fileControl(port, zstd));
-  const wrong = unexpectedFileControl(await connection.answer(), zstd);
-  if (wrong) throw new Error(`${name} whole-file control: ${wrong}`);
+  for (const stale of [false, true]) {
+    connection.write(fileControl(port, zstd, stale));
+    const wrong = unexpectedFileControl(await connection.answer(), zstd);
+    if (wrong) throw new Error(`${name} ${stale ? "stale-validator" : "whole-file"} control: ${wrong}`);
+  }
 }
 
 /**

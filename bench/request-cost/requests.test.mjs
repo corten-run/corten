@@ -36,14 +36,24 @@ test("saved static file replies bind the full tag, selected range, bytes and bod
   }
 });
 
-test("a static 304 requires exactly one nonempty Date before masking", async () => {
+test("a static 304 requires one IMF-fixdate before masking and accepts the saved mask", async () => {
   const { answer: fixture } = await import("./test-answer.mjs");
   const name = "static-304-identity";
   const wire = fixture(name).latin1Slice();
-  for (const date of ["", "date: \r\n", "date: -\r\ndate: -\r\n"]) {
-    const bytes = Buffer.from(wire.replace("date: -\r\n", date), "latin1");
-    assert.match(recorded(name, bytes).why, /Date/);
+  const withDate = (field) => Buffer.from(wire.replace("date: -\r\n", field), "latin1");
+  const live = withDate("Date:Sun, 06 Nov 1994 08:49:37 GMT\r\n");
+  assert.equal(unexpected(name, live), null);
+  const saved = recorded(name, live, undefined, { live: true });
+  assert.equal(saved.why, null);
+  assert.match(saved.bytes.latin1Slice(), /\r\nDate: -\r\n/);
+  assert.equal(recorded(name, saved.bytes).why, null);
+  for (const date of ["", "date: \r\n", "date: -\r\ndate: -\r\n", "date: not-an-http-date\r\n",
+    "date: Sunday, 06-Nov-94 08:49:37 GMT\r\n", "date: Sun, 31 Nov 1994 08:49:37 GMT\r\n"]) {
+    assert.match(unexpected(name, withDate(date)), /Date/);
+    assert.match(recorded(name, withDate(date)).why, /Date/);
   }
+  assert.match(unexpected(name, fixture(name)), /Date/);
+  assert.match(recorded(name, fixture(name), undefined, { live: true }).why, /Date/);
 });
 
 test("a static 206 retains Vary before masking", async () => {

@@ -442,6 +442,16 @@ test("a declared static field move does not allow a changed reason phrase", () =
   }
 });
 
+test("the declared stale range status change requires both exact reason phrases", () => {
+  const name = "static-stale-range";
+  const old = legacy(name), current = answer(name);
+  const markers = () => [{}, {}];
+  const withReason = (bytes) => Buffer.from(bytes.latin1Slice().replace(/^(HTTP\/1\.1 \d+) [^\r\n]+/, "$1 Other Reason"), "latin1");
+  assert.doesNotThrow(() => verifyDeclaredDifference(name, old, current, markers));
+  assert.throws(() => verifyDeclaredDifference(name, withReason(old), current, markers), /outside the declared wire change/);
+  assert.throws(() => verifyDeclaredDifference(name, old, withReason(current), markers), /outside the declared wire change/);
+});
+
 test("the release seals the source-selected static differences without counting them", (t) => {
   const identity = { ...RELEASE, tag: "v0.3.2", base: "124aafa8c937672c9bdc8f856751e51b8bb8a7ec" };
   const at = releaseBuilds(t, { identity, headNative: true });

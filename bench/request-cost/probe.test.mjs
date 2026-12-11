@@ -3,11 +3,12 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import net from "node:net";
+import { zstdCompressSync } from "node:zlib";
 import test from "node:test";
 import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Connection, connect, send, sendEach } from "./probe.mjs";
+import { Connection, checkFileRepresentation, connect, send, sendEach } from "./probe.mjs";
 import { checkDiscardReads, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains } from "./closing-drain.mjs";
 import { checkBodyResets } from "./body-reset.mjs";
@@ -562,9 +563,9 @@ test("half-close and closing-drain cases send the complete request and FIN, and 
 });
 
 /**
- * A server that answers each GET it reads with `answer(n)`, n counting from 0 over the
+ * A server that answers each GET it reads with `answer(n, request)`, n counting from 0 over the
  * connection, and notes how many requests each read brought.
- * @param {(n: number) => string | null} answer null closes the connection instead
+ * @param {(n: number, request: string) => string | null} answer null closes the connection instead
  */
 async function standIn(answer) {
   /** @type {number[]} */
@@ -577,8 +578,8 @@ async function standIn(answer) {
       const requests = unread.split("\r\n\r\n");
       unread = /** @type {string} */ (requests.pop());
       reads.push(requests.length);
-      for (const _ of requests) {
-        const next = answer(n++);
+      for (const request of requests) {
+        const next = answer(n++, request);
         if (next === null) return void socket.destroy();
         socket.write(Buffer.from(next, "latin1"));
       }
@@ -624,14 +625,56 @@ test("an ordinary kept count refuses an unsolicited 304 in the same read as the 
   }
 });
 
+test("the whole-file control refuses a stand-in that revalidates any tag", async () => {
+  for (const name of ["static-304-identity", "static-304-zstd"]) {
+    const zstd = name.endsWith("-zstd");
+    const reply = answer(name).latin1Slice().replace("date: -", "date: Sun, 06 Nov 1994 08:49:37 GMT");
+    let whole = answer("static-get").latin1Slice();
+    if (zstd) {
+      const end = whole.indexOf("\r\n\r\n") + 4;
+      const encoded = zstdCompressSync(Buffer.from(whole.slice(end), "latin1"));
+      whole = whole.slice(0, end)
+        .replace(/content-length: \d+/, "content-length: " + encoded.length)
+        .replace("etag: ", "content-encoding: zstd\r\netag: W/") + encoded.latin1Slice();
+    }
+    for (const ignoresValue of [true, false]) {
+      const requests = [];
+      const server = await standIn((_, request) => {
+        requests.push(request);
+        const tag = /\r\nIf-None-Match: ([^\r\n]+)/.exec(request)?.[1];
+        const match = /\r\nIf-None-Match: ([^\r\n]+)/.exec(cases[name].request(0).latin1Slice())?.[1];
+        return tag && (ignoresValue || tag === match) ? reply : whole;
+      });
+      const connection = await connect(name, server.port);
+      try {
+        if (ignoresValue) {
+          await assert.rejects(checkFileRepresentation(connection, name, server.port), /stale.*not a 200/);
+        } else {
+          await checkFileRepresentation(connection, name, server.port);
+          assert.deepEqual(await send(connection, name, 1), answer(name));
+          await connection.finishAnswers();
+        }
+        assert.equal(requests.length, ignoresValue ? 2 : 3);
+        for (const request of requests) assert.equal(request.includes("\r\nAccept-Encoding: zstd"), zstd);
+        assert.doesNotMatch(requests[0], /\r\nIf-None-Match:/);
+        assert.match(requests[1], /\r\nIf-None-Match: "stale"/);
+      } finally {
+        connection.socket.destroy();
+        await server.close();
+      }
+    }
+  }
+});
+
 test("only the revalidation cases read header-only 304s and a kept count refuses leftover bytes", async () => {
   for (const name of Object.keys(cases).filter((name) => cases[name].status === 304)) {
-    const reply = answer(name).latin1Slice();
+    const saved = answer(name).latin1Slice();
+    const reply = saved.replace("date: -", "date: Sun, 06 Nov 1994 08:49:37 GMT");
     for (const extra of ["", reply, "HTTP/1.1 "]) {
       const server = await standIn(() => reply + extra);
       const connection = await connect(name, server.port);
       try {
-        assert.equal((await send(connection, name, 1)).latin1Slice(), reply);
+        assert.equal((await send(connection, name, 1)).latin1Slice(), saved);
         if (extra) await assert.rejects(connection.finishAnswers(), /bytes after the last answer/, name);
         else await connection.finishAnswers();
       } finally {

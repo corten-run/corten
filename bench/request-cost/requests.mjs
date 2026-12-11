@@ -384,10 +384,10 @@ export function unexpected(name, answer, expected = /** @type {typeof cases[stri
   return checkAnswer(name, expected, answer);
 }
 
-// Before recording a conditional 304, prove the unconditional GET on this App actually
-// selects that representation, including the decompressed bytes for a zstd-only offer.
-export const fileControl = (/** @type {number} */ port, /** @type {boolean} */ zstd) =>
-  get(FILE_URL, zstd ? ["Accept-Encoding: zstd"] : [])(port);
+// Before recording a conditional 304, prove both whole-file controls select that
+// representation, including the decompressed bytes for a zstd-only offer.
+export const fileControl = (/** @type {number} */ port, /** @type {boolean} */ zstd, stale = false) =>
+  get(FILE_URL, [...(stale ? ['If-None-Match: "stale"'] : []), ...(zstd ? ["Accept-Encoding: zstd"] : [])])(port);
 
 export function unexpectedFileControl(/** @type {Buffer} */ answer, /** @type {boolean} */ zstd) {
   return checkAnswer(zstd ? "static-304-zstd-control" : "static-get", {
@@ -414,8 +414,17 @@ const hasFraming = (head) => fieldValues(head, "content-length:").length > 0 || 
 /** @param {string} head */
 const hasValidFields = (head) => head.split("\r\n").slice(1).every((line) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+:/.test(line));
 
-/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "allow" | "setCookie" | "location"> & { status?: number, fileTag?: string }} expected @param {Buffer} answer */
-function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, allow, setCookie, location, fileTag }, answer, kept = false) {
+/** Check the canonical IMF-fixdate spelling, including the weekday and calendar date.
+ * @param {string} value */
+function isImfFixdate(value) {
+  // ECMAScript Date does not parse leap seconds. Check the spelling against second 59.
+  const date = value.replace(/23:59:60 GMT$/, "23:59:59 GMT");
+  return date.length === 29 && new Date(date).toUTCString() === date;
+}
+
+/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "allow" | "setCookie" | "location"> & { status?: number, fileTag?: string }} expected @param {Buffer} answer
+ * @param {{ kept?: boolean, saved?: boolean }} [options] */
+function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, allow, setCookie, location, fileTag }, answer, { kept = false, saved = false } = {}) {
   if (turnover === "no-answer") return answer.length === 0 ? null : "expected no answer bytes";
   const end = answer.indexOf("\r\n\r\n");
   if (end === -1) return "not a whole answer head";
@@ -441,7 +450,8 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     if ((status === 206 || status === 304) && !one("vary:", "accept-encoding", true)) return "wrong file Vary";
     if (status === 304) {
       const dates = fieldValues(head, "date:");
-      if (dates.length !== 1 || !dates[0]) return "expected a single nonempty Date on a static 304";
+      const date = dates.length === 1 ? dates[0] : undefined;
+      if (date === undefined || !(saved && date === "-") && !isImfFixdate(date)) return "expected a single IMF-fixdate Date on a static 304";
       if (hasFraming(head) || answer.length !== end + 4) return "not the file's bodyless revalidation";
     }
   }
@@ -546,8 +556,9 @@ export class Answers {
 
 /** Verify an entire capture before masking each HTTP head independently.
  * @param {string} name @param {Buffer} bytes
- * @param {Omit<Case, "status"> & { status?: number }} [expected] The release-only reader may name a historical expectation. */
-export function recorded(name, bytes, expected = cases[name]) {
+ * @param {Omit<Case, "status"> & { status?: number }} [expected] The release-only reader may name a historical expectation.
+ * @param {{ live?: boolean }} [options] A live capture cannot supply a previously masked Date. */
+export function recorded(name, bytes, expected = cases[name], { live = false } = {}) {
   if (expected?.turnover === "no-answer") return { bytes, why: checkAnswer(name, expected, bytes) };
   if (expected?.bodyReset) return { bytes, why: bytes.equals(Buffer.from(CONTINUE)) ? null : "not one exact 100 Continue before the reset" };
   if (expected?.turnover === "switch") {
@@ -571,10 +582,10 @@ export function recorded(name, bytes, expected = cases[name]) {
     return { bytes: Buffer.concat(frames.map((frame) => masked(frame))), why: null };
   }
   if (expected?.afterPost) {
-    const wrong = checkAnswer("post", /** @type {Case} */ (cases.post), /** @type {Buffer} */ (frames[0]), true);
+    const wrong = checkAnswer("post", /** @type {Case} */ (cases.post), /** @type {Buffer} */ (frames[0]), { kept: true });
     if (wrong) return { bytes, why: `the first answer: ${wrong}` };
   }
-  const why = checkAnswer(name, expected, /** @type {Buffer} */ (frames[count - 1]));
+  const why = checkAnswer(name, expected, /** @type {Buffer} */ (frames[count - 1]), { saved: !live });
   return { why, bytes: why ? bytes : Buffer.concat([...(interim ? [interim] : []), ...frames.map((frame) => masked(frame, name.startsWith("static-")))]) };
 }
 
@@ -584,6 +595,6 @@ export function recorded(name, bytes, expected = cases[name]) {
  */
 export function masked(answer, stableTag = false) {
   const end = answer.indexOf("\r\n\r\n");
-  const head = answer.latin1Slice(0, end).replace(stableTag ? /^(date): .*$/gim : /^(date|etag): .*$/gim, "$1: -");
+  const head = answer.latin1Slice(0, end).replace(stableTag ? /^(date):[^\r\n]*$/gim : /^(date|etag): .*$/gim, "$1: -");
   return Buffer.concat([Buffer.from(head, "latin1"), answer.subarray(end)]);
 }

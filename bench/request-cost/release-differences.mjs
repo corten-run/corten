@@ -139,9 +139,9 @@ export function historicalExpected(name, native = false) {
   return { ...row, ...prior.get(name).expected };
 }
 
-export function releaseAnswer(identity, side, name, bytes, native = false) {
+export function releaseAnswer(identity, side, name, bytes, native = false, options) {
   const expected = identity.historical[side].includes(name) ? historicalExpected(name, native) : casesFor(native)[name];
-  return recorded(name, bytes, expected);
+  return recorded(name, bytes, expected, options);
 }
 
 const DOCUMENTS = new Set(["page", "page-public", "page-browser", "page-browser-own", "prefill-f32-exact", ...Object.keys(prefillChanges)]);
@@ -169,6 +169,7 @@ function staticRemainder(name, bytes, old) {
   let kept = "\r\n" + fields.join("\r\n") + "\r\n";
   const omit = (field) => { kept = once(kept, `\r\n${field}\r\n`, "\r\n"); };
   if (name === "static-stale-range") {
+    assert.equal(status, old ? "HTTP/1.1 206 Partial Content" : "HTTP/1.1 412 Precondition Failed");
     omit(`content-length: ${body.length}`);
     omit(`cache-control: ${old ? "no-cache" : "private, no-store"}`);
     omit("cross-origin-opener-policy: same-origin");

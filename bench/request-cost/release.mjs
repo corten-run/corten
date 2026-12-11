@@ -147,7 +147,7 @@ async function captureChanges(identity, side, binary, cpu, directory, collection
           for (let i = 0; i < 3; i += 1) {
             connection.write(request(port));
             const bytes = await connection.answer();
-            const { why, bytes: clean } = releaseAnswer(identity, side, name, bytes, native);
+            const { why, bytes: clean } = releaseAnswer(identity, side, name, bytes, native, { live: true });
             assert.equal(why, null, `${side} ${name}: ${why}`);
             first ??= clean;
             assert.ok(first.equals(clean), `${side} ${name}: answer not repeatable`);
