@@ -597,8 +597,10 @@ difference prevents a clear replay result.
 The map lists raw code differences (including changes no row reached), and where changed
 extents ran before or inside each replay window. It uses exact ELF identities and recognizes
 certain x86-64 PC-relative branches, RIP-relative references and data relocations to unique
-symbols as layout-only when the remaining bytes and identities match. It does not guess at
-unnamed targets. Read-only and initialized data (including initialization arrays) are inspected
+symbols as layout-only when the remaining bytes and identities match. GNU startup labels
+without sizes are compared through the next function or section end, including padding;
+other unsized functions remain unmatched. It does not guess at unnamed targets. Read-only and
+initialized data (including initialization arrays) are inspected
 for differences; a difference not shown to be layout-only blocks every row. Libraries, runtime
 state and inputs outside the fixture are not compared. Replays cannot authorize an exception
 or replace a missing figure, missing answer, allocation miss or idle-memory miss. Each case

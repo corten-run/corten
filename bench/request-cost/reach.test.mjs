@@ -201,3 +201,19 @@ table: .quad ${target}
   assert.ok(compared(switched).data.some(section => section.status === "unattributable data difference" && section.name === ".data.rel.ro"));
   assert.ok(compared(changedData).data.some(section => section.status === "unattributable data difference" && section.name === ".rodata"));
 });
+
+test("attribute GNU startup code through its next boundary, not arbitrary unsized symbols", () => {
+  const symbols = `
+ [ 8] .text PROGBITS 00000100 000020 000040 00 AX 0 0 16
+Symbol table '.symtab' contains 3 entries:
+ 1: 00000100 0 FUNC LOCAL DEFAULT 8 register_tm_clones
+ 2: 00000110 0 FUNC LOCAL DEFAULT 8 no_extent
+ 3: 00000120 8 FUNC LOCAL DEFAULT 8 main
+`;
+  const bytes = Buffer.alloc(0x60, 0xcc);
+  const code = executableCode(symbols, bytes);
+  assert.equal(code[0].size, 0x10);
+  assert.equal(code[1].digest, null);
+  const reach = windowReach({ binary: "/probe", code, ends: [0x110, 0x110, 0x128] }, [profile(["ob=/probe", "0x109 0 1", "0x112 0 1"], 2)], 2);
+  assert.deepEqual(reach, { functions: [0], mapped: 1, outside: 0, unknown: 1 });
+});

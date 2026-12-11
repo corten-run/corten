@@ -40,7 +40,7 @@ export function executableCode(elf, bytes) {
     if (![start, file, size, start + size, file + size].every(Number.isSafeInteger) || file + size > bytes.length) {
       throw new Error("invalid executable ELF section extent");
     }
-    sections.set(index, { name, start, file, size, sized: false, unsized: false });
+    sections.set(index, { name, start, file, size, entries: [] });
   }
   for (const line of lines) {
     const symbol = /^\s*\d+:\s+([0-9a-f]+)\s+(\d+)\s+(?:FUNC|IFUNC)\s+\S+\s+\S+\s+(\d+)\s+(\S+)\s*$/.exec(line);
@@ -54,22 +54,36 @@ export function executableCode(elf, bytes) {
       throw new Error("invalid executable ELF function extent");
     }
     const key = `${start}:${size}`;
-    if (size) section.sized = true;
-    else section.unsized = true;
     let entry = functions.get(key);
     if (!entry) {
       entry = { kind: "function", names: new Set(), start, size, digest: size ? sha256(bytes.subarray(section.file + offset, section.file + offset + size)) : null };
       functions.set(key, entry);
+      section.entries.push(entry);
     }
     entry.names.add(name);
   }
   if (!functions.size) throw new Error("probe ELF has no executable function symbols");
-  const code = Array.from(functions.values(), (entry) => ({ ...entry, names: [...entry.names].sort() }));
-  // Linker stubs such as .plt often have no ELF function symbols. Compare the entire section
-  // in that case, not a guess at its function names or which bytes of a stub matter.
-  for (const { name, start, file, size, sized, unsized } of sections.values()) {
-    if (sized || unsized || !size) continue;
-    code.push({ kind: "section", names: [name], start, size, digest: sha256(bytes.subarray(file, file + size)) });
+  const code = [];
+  const crt = new Set(["deregister_tm_clones", "register_tm_clones", "__do_global_dtors_aux", "frame_dummy", "_init", "_fini"]);
+  for (const { name, start, file, size, entries } of sections.values()) {
+    let end = start;
+    entries.sort((a, b) => a.start - b.start || b.size - a.size);
+    for (const [i, entry] of entries.entries()) {
+      const names = [...entry.names].sort();
+      const next = entries[i + 1]?.start ?? start + size;
+      if (!entry.size && entry.start >= end && entry.start < next && names.every(name => crt.has(name))) {
+        // GNU start files omit sizes. Compare the whole interval to the next symbol,
+        // including padding. Ordinary unsized functions still have no proven range.
+        const offset = file + entry.start - start;
+        const length = next - entry.start;
+        code.push({ kind: "function", names, start: entry.start, size: length, digest: sha256(bytes.subarray(offset, offset + length)) });
+      } else {
+        code.push({ ...entry, names });
+      }
+      end = Math.max(end, entry.start + entry.size);
+    }
+    // Linker stubs such as .plt may have no ELF function symbols; compare the whole section.
+    if (!entries.length && size) code.push({ kind: "section", names: [name], start, size, digest: sha256(bytes.subarray(file, file + size)) });
   }
   return code.sort((a, b) => a.start - b.start || a.size - b.size);
 }

@@ -30,13 +30,16 @@ export function normalizedData(path, elf, bytes, code) {
     sections.set(index, { name, start, end, raw, normalized: Buffer.from(raw), relocations: [], symbols: [] });
   }
   for (const line of elf.split("\n")) {
-    const symbol = /^\s*\d+:\s+([0-9a-f]+)\s+([1-9]\d*)\s+OBJECT\s+\S+\s+\S+\s+(\d+)\s+(\S+)\s*$/.exec(line);
-    const section = symbol && sections.get(symbol[3]);
+    const symbol = /^\s*\d+:\s+([0-9a-f]+)\s+(\d+)\s+(OBJECT|NOTYPE)\s+\S+\s+\S+\s+(\d+)\s+(\S+)\s*$/.exec(line);
+    const section = symbol && sections.get(symbol[4]);
     if (!section) continue;
     const address = hex(symbol[1]), size = Number(symbol[2]);
-    if (!Number.isSafeInteger(address + size) || address < section.start || address + size > section.end) throw new Error("invalid initialized ELF object extent");
-    nameAt(address, JSON.stringify([section.name, symbol[4]]));
-    section.symbols.push({ name: symbol[4], start: address - section.start, size });
+    if (!Number.isSafeInteger(address + size) || address < section.start || address + size > section.end) {
+      if (size && symbol[3] === "OBJECT") throw new Error("invalid initialized ELF object extent");
+      continue;
+    }
+    nameAt(address, JSON.stringify([section.name, symbol[5]]));
+    if (size && symbol[3] === "OBJECT") section.symbols.push({ name: symbol[5], start: address - section.start, size });
   }
   const targets = new Map();
   for (const [at, names] of locations) {
