@@ -2195,6 +2195,17 @@ impl Render for f32 {
     }
 }
 
+/// A stepped bound checks the digits of this exact Display spelling. Below 2^24,
+/// integers are exact and any tie between shortest decimals must be fractional.
+/// Widen only for the tie check: format the original binary32, not its f64 value.
+pub(crate) fn push_f32_hint(value: f32, out: &mut String) {
+    if value.abs() < 16_777_216.0 && !may_tie(f64::from(value)) {
+        push_float(value, out);
+    } else {
+        value.render(out);
+    }
+}
+
 impl Render for f64 {
     #[inline]
     fn render(&self, out: &mut String) {
@@ -2237,7 +2248,7 @@ fn may_tie(value: f64) -> bool {
 /// The digits come from zmij (a dependency with none of its own), several times faster
 /// than `core::fmt`'s float path; zmij writes `1e+21` and `3.0` where `Display` writes
 /// `1000000000000000000000` and `3`, so the digits are laid out again here.
-fn push_float(value: f64, out: &mut String) {
+fn push_float(value: impl zmij::Float, out: &mut String) {
     let mut buffer = zmij::Buffer::new();
     let text = buffer.format(value);
     let Some((mantissa, exponent)) = text.split_once('e') else {
