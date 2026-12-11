@@ -433,8 +433,14 @@ async function reportSource(group, path, meta, fromRemote, reporterRoot) {
   const script = realpathSync(join(reporterRoot, "bench", native[group], "report.mjs"));
   const reader = execFileSync("git", ["-C", reporterRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   requireThat(/^[a-f0-9]{40}$/.test(reader), "reporter checkout has no commit");
-  const dirty = execFileSync("git", ["-C", reporterRoot, "status", "--porcelain", "--untracked-files=no", "--", "bench"], { encoding: "utf8" }).trim();
-  requireThat(!dirty, "reporter checkout has local changes under bench/; use a clean checkout so the cited commit is the code that ran");
+  // The native reporters also import scripts/ and read the root package.json, so the whole checkout must match HEAD.
+  const dirty = execFileSync("git", ["-C", reporterRoot, "status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" }).trim();
+  requireThat(!dirty, "reporter checkout has local changes; use a clean checkout so the cited commit is the code that ran");
+  try {
+    execFileSync("git", ["-C", reporterRoot, "ls-files", "--error-unmatch", "--", `bench/${native[group]}/report.mjs`], { stdio: "ignore" });
+  } catch {
+    throw new Error("reporter entry point is not tracked at the cited commit");
+  }
   if (group === "localized-marketplace") {
     requireThat(!saved.split && !saved.options.part, "expected one Marketplace host");
     const { report } = await import(pathToFileURL(script).href);
