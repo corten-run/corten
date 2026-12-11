@@ -455,9 +455,9 @@ Smallest first, each pull request reviewable and readable alone.
    the benefit: staged `get` costs 5,032 instructions and two allocations more than `unstaged`
    at `c6d973c068` (measured), but its handler also takes a body. The kit uses `text-planned`
    to measure item 1 and `text-planned-cookie` to measure its declined path. The JSON read took
-   5,356 of its 17,119 instructions (measured). Cost: a planned path for each
-   answer class, kept equal by its test, and binary size (0.83% for the JSON read, measured in
-   its pull request).
+   5,356 of its 17,119 instructions (measured). Cost: a planned path for each answer class,
+   kept equal by its test, and larger probes: 0.83% for JSON in its pull request and 1.17% for
+   text at `5d305f092a` against `68decebf5d` (measured).
 4. One stack value. `App` builds each route's plan as one value with a slot a layer;
    `unstaged`'s lane is that value with every slot empty and planned JSON and text reads shapes
    of it. No surface. Values 6: the default is built from the pieces. Tests: every kit case's
