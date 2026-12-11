@@ -21,7 +21,7 @@ runner arguments.
 | Group | Entry under `bench/` | Default size | Wall limit |
 | --- | --- | --- | --- |
 | `json-api` | `json-api/run.mjs` | c-32 | 12 h |
-| `catalog-page` | `catalog/run.mjs` | c-16 | 12 h |
+| `catalog-page` | `catalog/run.mjs` | c-32 | 12 h |
 | `localized-marketplace` | `marketplace/run.mjs` | c-8 | 12 h |
 | `fullstack-browser` | `fullstack-browser/run.mjs` | c-8 | 8 h |
 | `mixed-production` | `mixed-production/run.mjs` | c-8 | 8 h |
@@ -30,25 +30,24 @@ runner arguments.
 | `recoverable-live` | `recoverable-live/run.mjs` | c-8 | 4 h |
 | `client-heavy` | `client-heavy/run.mjs` | c-8 | 3 h |
 
-The [registry](workloads/registry.mjs) supplies the group names; the sizes follow
-the [dedicated host guide](workloads/CLOUD.md#dedicated-group-hosts) and its
-[JSON API c-32 placement](workloads/CLOUD.md#json-api-c-32-placement-opt-in).
+The [registry](workloads/registry.mjs) supplies the group names. JSON API and
+Catalog run on 32 dedicated vCPUs so the load generator, not Corten, has the
+headroom: Corten's catalog fixture page saturated a 12-CPU k6 on one app CPU.
 All default to `sfo2`; override with `--size` and `--region`. The wall limits
 are launcher defaults, not measured durations. Each includes guest setup.
 
 The script uploads committed files and a shallow Git directory so the native
 runners see the real commit, not a synthetic commit. Use only source and runner
 arguments you trust: the job runs as root on a disposable host. Arguments after
-`--` go to the native runner. JSON API defaults to `--check-only` unless
-`--receipts` is present; the runner can still refuse unaudited checks and return
-nonzero. Mixed defaults to functional capture; its native `--measure` gates
-are unchanged. Receipt files passed to either runner must already be in the
-archived source, at a path readable on the host. Nothing makes an official
-result or relaxes a native gate.
+`--` go to the native runner. Every group runs its full timed comparison:
+Mixed and both Live groups get `--measure`, and Live Delivery uses the
+`native-feed` profile so the Corten port is included.
 
 SSH is polled every 30 seconds; a disconnection during polling does not stop
-the job. Results, the runner's own summary, `run.log` and `remote.json` land
-under `bench/results-remote/`. A failure may leave only partial results or a
+the job. The host packs its results into one archive, which is copied back and
+unpacked under `bench/results-remote/` with `run.log` and `remote.json`.
+`remote.json` records the runner's exit code; Client Heavy's runner exits 2
+even on a pass, so read each group's own verifier for the verdict. A failure may leave only partial results or a
 log; an unobserved exit has a null exit code. Ctrl-C requests cleanup, not
 collection. Cleanup uses the exact droplet ID and checks for a 404. A killed
 launcher or an unreachable provider can still leave a droplet behind: preview

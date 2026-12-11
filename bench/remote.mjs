@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -13,13 +13,14 @@ const tag = "corten-bench-remote";
 const hour = 3_600_000;
 const groups = {
   "json-api": ["json-api", "c-32", 12, "j1", "results/j1", "summary.json", ["--group", "json-api", "--build"]],
-  "catalog-page": ["catalog", "c-16", 12, "c1", "results/c1", "summary.json", ["--group", "catalog-page", "--build"]],
+  "catalog-page": ["catalog", "c-32", 12, "c1", "results/c1", "summary.json", ["--group", "catalog-page", "--build"]],
   "localized-marketplace": ["marketplace", "c-8", 12, "w1", "results/w1", "summary.json", ["--group", "localized-marketplace", "--build"]],
   "fullstack-browser": ["fullstack-browser", "c-8", 8, "w1", null, "summary.json", ["--build"]],
-  "live-delivery": ["live", "c-8", 4, "remote", "results/parity/remote", "coverage.json", ["--group", "live-delivery", "--build", "--measure"]],
+  "live-delivery": ["live", "c-8", 4, "remote", "results/parity/remote", "coverage.json", ["--group", "live-delivery", "--build", "--profile", "native-feed", "--measure"]],
   "recoverable-live": ["recoverable-live", "c-8", 4, "remote", "results/remote", "coverage.json", ["--build", "--profile", "native-feed", "--measure"]],
-  "mixed-production": ["mixed-production", "c-8", 8, "w1", "results/w1", "summary.json", ["--build"]],
-  "hardening": ["hardening", "c-8", 6, "w1", null, "summary.json", ["--build", "--review", "standalone-remote"]],
+  "mixed-production": ["mixed-production", "c-8", 8, "w1", "results/w1", "summary.json", ["--build", "--measure"]],
+  "hardening": ["hardening", "c-8", 6, "remote", "results/remote", "summary.json",
+    ["--build", "--review", "standalone-remote", "--out", "bench/hardening/results/remote"]],
   "client-heavy": ["client-heavy", "c-8", 3, "remote", null, "result.json", []],
 };
 const usage = `Usage: node bench/remote.mjs --group <name> [--size <slug>] [--region <slug>]
@@ -42,7 +43,7 @@ function command([bin, ...args], { timeout = 90_000, signal, detached } = {}) {
     child.on("close", (code) => {
       if (!failure && code === 0) resolve(stdout.trim());
       else reject(Object.assign(new Error(`${bin} failed (${limit.aborted ? "timeout" : failure?.code ?? code ?? "signal"})`),
-        { code, stderr, timedOut: limit.aborted }));
+        { code, stdout, stderr, timedOut: limit.aborted }));
     });
   });
 }
@@ -50,7 +51,7 @@ function command([bin, ...args], { timeout = 90_000, signal, detached } = {}) {
 export function options(argv) {
   const separator = argv.indexOf("--");
   const extra = separator < 0 ? [] : argv.slice(separator + 1);
-  const strings = ["group", "size", "region", "commit", "ssh-key", "context", "age-hours", "receipts"];
+  const strings = ["group", "size", "region", "commit", "ssh-key", "context", "age-hours"];
   const flags = ["cleanup", "dry-run", "help"];
   const { values: o } = parseArgs({ args: separator < 0 ? argv : argv.slice(0, separator),
     options: Object.fromEntries([...strings.map((key) => [key, { type: "string" }]),
@@ -64,9 +65,8 @@ export function options(argv) {
     if (!Object.hasOwn(groups, o.group) || o["age-hours"] !== undefined) throw new Error(usage);
     for (const key of ["size", "region"])
       if (o[key] !== undefined && !/^[a-z0-9][a-z0-9-]*$/.test(o[key])) throw new Error(`invalid --${key}`);
-    if (o.receipts !== undefined && o.group !== "json-api") throw new Error("--receipts applies only to json-api");
-    if (extra.some((arg) => /^--(?:out|group|build-ref|isolated|receipts)(?:=|$)/.test(arg)))
-      throw new Error("runner output, group and source are set by remote.mjs; --isolated requires the official apparatus");
+    if (extra.some((arg) => /^--(?:out|group|build-ref)(?:=|$)/.test(arg)))
+      throw new Error("runner output, group and source are set by remote.mjs");
   }
   return { ...o, extra };
 }
@@ -86,15 +86,13 @@ export function plan(o, commit, now = new Date(), suffix = randomBytes(4).toStri
       `JSON_API_LOAD_CPUS=${size === "c-32" ? "4-23" : "4-15"}`);
   } else if (o.group === "catalog-page") {
     env = ["CATALOG_APP_CPUS=1", "CATALOG_API_CPUS=2-3", "CATALOG_LOAD_CPUS=4-7"];
-    if (size === "c-16") env.splice(2, 1, "CATALOG_LOAD_LAYOUT=c16-generator-v1", "CATALOG_LOAD_CPUS=4-15");
+    if (size === "c-32" || size === "c-16") env.splice(2, 1,
+      `CATALOG_LOAD_LAYOUT=${size.replace("-", "")}-generator-v1`,
+      `CATALOG_LOAD_CPUS=${size === "c-32" ? "4-27" : "4-15"}`);
   }
-  // JSON timing needs the audited native receipts; without them the runner can only check.
-  const receipts = o.receipts !== undefined;
-  const checkOnly = o.group === "json-api" && !receipts && !o.extra.includes("--check-only");
   const run = [...(env.length ? ["env", ...env] : []), "node", `bench/${dir}/run.mjs`, round, ...flags,
-    ...(!nested ? ["--out", result] : []), ...(checkOnly ? ["--check-only"] : []),
-    ...(receipts ? ["--receipts", `${remote}/receipts.json`] : []), ...o.extra];
-  return { group: o.group, commit, size, region, name, output, result, summary, hours, run, receipts };
+    ...(!nested ? ["--out", result] : []), ...o.extra];
+  return { group: o.group, commit, size, region, name, output, result, summary, hours, run };
 }
 
 const doctl = (o, ...args) => ["doctl", ...(o.context ? ["--context", o.context] : []), ...args];
@@ -107,8 +105,9 @@ const create = (o, p, key) => droplet(o, "create", p.name, "--image", "ubuntu-24
   "--size", p.size, "--region", p.region, "--ssh-keys", key, "--tag-name", tag, "--droplet-agent=false",
   "--output", "json", "--http-retry-max", "0");
 const validId = (id) => /^[1-9]\d*$/.test(String(id));
+// doctl writes its error to stdout under --output json and to stderr otherwise.
 const notFound = (error, id) =>
-  new RegExp(`(?:GET|DELETE) https?://[^\\s]+/v2/droplets/${id}: 404(?:\\s|$)`).test(error.stderr ?? "");
+  new RegExp(`(?:GET|DELETE) https?://[^\\s"]+/v2/droplets/${id}: 404(?:\\s|$)`).test(`${error.stderr ?? ""}\n${error.stdout ?? ""}`);
 const json = async (args, opts) => JSON.parse(await command(args, opts));
 
 export async function destroy(o, id, invoke = command, pause = sleep) {
@@ -226,11 +225,14 @@ export function transport(p, ip) {
   const scp = (...args) => ["scp", ...flags, ...args];
   return {
     ready: ssh(`umask 077; mkdir -p ${remote}`),
-    upload: scp(...["source.tgz", "git.tgz", "job.sh", ...(p.receipts ? ["receipts.json"] : [])].map((file) => `${dir}/${file}`), `${login}:${remote}/`),
+    upload: scp(...["source.tgz", "git.tgz", "job.sh"].map((file) => `${dir}/${file}`), `${login}:${remote}/`),
     start: ssh(`nohup bash ${remote}/job.sh >${remote}/run.log 2>&1 </dev/null &`),
     status: ssh(`if test -f ${remote}/status; then cat ${remote}/status; else echo running; fi`),
     log: scp(`${login}:${remote}/run.log`, `${p.output}/run.log`),
-    results: scp("-r", `${login}:${p.result}`, `${p.output}/results`),
+    // One archive: copying tens of thousands of small files one by one takes hours.
+    pack: ssh(`tar -czf ${remote}/results.tgz -C ${quote(p.result)} .`),
+    results: scp(`${login}:${remote}/results.tgz`, `${dir}/results.tgz`),
+    unpack: ["tar", "-xzf", `${dir}/results.tgz`, "-C", `${p.output}/results`],
   };
 }
 
@@ -266,7 +268,6 @@ export async function run(o, signal, invoke = command, pause = sleep) {
     mkdirSync(local(".upload"), { mode: 0o700 });
     for (const args of sourceCommands(p)) await invoke(args, { signal, timeout: 15 * 60_000 });
     writeFileSync(local(".upload/job.sh"), job(p));
-    if (p.receipts) copyFileSync(resolve(o.receipts), local(".upload/receipts.json"));
     signal.throwIfAborted();
     // Finish the create response on Ctrl-C, so finally still has the ID to delete.
     try {
@@ -321,10 +322,14 @@ export async function run(o, signal, invoke = command, pause = sleep) {
     }
     receipt.endedAt ??= new Date().toISOString();
     const errors = [];
-    for (const [key, timeout] of [["log", 120_000], ["results", 30 * 60_000]]) {
-      try { await invoke(wire[key], { signal, timeout }); }
-      catch { errors.push(`could not download ${key}`); }
-    }
+    try { await invoke(wire.log, { signal, timeout: 120_000 }); }
+    catch { errors.push("could not download log"); }
+    try {
+      await invoke(wire.pack, { signal, timeout: 30 * 60_000 });
+      await invoke(wire.results, { signal, timeout: 30 * 60_000 });
+      mkdirSync(local("results"));
+      await invoke(wire.unpack, { signal, timeout: 30 * 60_000 });
+    } catch { errors.push("could not download results"); }
     if (existsSync(local(`results/${p.summary}`))) receipt.summary = `results/${p.summary}`;
     if (errors.length) throw new Error(errors.join("; "));
     if (receipt.exitCode === null) throw new Error("wall-clock limit passed without a remote exit status");
