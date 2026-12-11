@@ -12,6 +12,7 @@
 //        `--json` with either of the first two prints, in place of the table, a line of JSON a
 //          case: what was measured, unrounded (each window's instructions, the allocator's calls
 //          and the requests they are over), for compare.mjs to read
+//        `--json --reach` includes the probe's reach from each counted instruction dump.
 //        A case whose name ends in `-own` is sent with `App::own_http1` on (requests.mjs, `OWN`).
 //
 // A count is one run of the probe under callgrind: any uncounted first request, 240 warm-up

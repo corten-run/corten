@@ -40,6 +40,15 @@ export function report(builds, joined) {
     return probe;
   });
   const native = sides.some((side) => read(joined, `${side}/own-http1`) === "native\n");
+  const mapped = mapCases(images, native, (side, file) => read(joined, `${side}/${file}`));
+  return {
+    probes: Object.fromEntries(sides.map((side, i) => [side, { commit: commits[i], sha256: images[i].sha256 }])),
+    connection: native ? "native" : "historical", ...mapped, seconds: (performance.now() - began) / 1000,
+  };
+}
+
+/** @param {import('./reach.mjs').Image[]} images @param {boolean} native @param {(side: Side, file: string) => string} receipt */
+export function mapCases(images, native, receipt) {
   const changed = differences(images[0].code, images[1].code);
   const changedIds = sides.map((side) => {
     /** @type {Map<number, number>} */
@@ -57,7 +66,7 @@ export function report(builds, joined) {
     if (expect.kind !== "instructions") continue;
     const changedHere = new Set();
     const [base, head] = sides.map((side, i) => {
-      const found = figure(read(joined, `${side}/${file}`), expect);
+      const found = figure(receipt(side, file), expect);
       if (!found) return null;
       const map = new Map();
       const windows = found.windows.map((/** @type {{ instructions: number, reach?: unknown }} */ window, /** @type {number} */ index) => {
@@ -89,10 +98,7 @@ export function report(builds, joined) {
     const id = change[side];
     return id === undefined ? [] : [[side, { ...images[i].code[id], reached: reaches[i].get(id) ?? [] }]];
   })) }));
-  return {
-    probes: Object.fromEntries(sides.map((side, i) => [side, { commit: commits[i], sha256: images[i].sha256 }])),
-    connection: native ? "native" : "historical", cases, code, seconds: (performance.now() - began) / 1000,
-  };
+  return { cases, code };
 }
 
 /** @param {ReturnType<typeof report>} value */

@@ -429,7 +429,7 @@ test("hosted distinct probes still capture two sets and clear the prior marker",
   const read = job({ STOP_AT: later() }, "read", builds, "3", "--reuse-identical");
   assert.equal(read.status, 0, read.stderr);
   assert.equal(left("collection"), `pair ${left("base/sha256")?.trim()} ${left("head/sha256")}`);
-  assert.deepEqual(called().filter((call) => call.endsWith("--json --cases get")), [`${base} --json --cases get`, `${head} --json --cases get`]);
+  assert.deepEqual(called().filter((call) => / --json --cases get(?: |$)/.test(call)), [`${base} --json --cases get --reach`, `${head} --json --cases get --reach`]);
 });
 
 test("each hosted part captures only its cases and keeps distinct probe readings paired", { skip }, (t) => {
@@ -444,8 +444,8 @@ test("each hosted part captures only its cases and keeps distinct probe readings
     assert.deepEqual(called(), [
       `${base} --answers ${join(builds, "base", "answers")} --cases ${group}`,
       `${head} --answers ${join(builds, "head", "answers")} --cases ${group}`,
-      `${base} --json --cases ${name}`,
-      `${head} --json --cases ${name}`,
+      `${base} --json --cases ${name} --reach`,
+      `${head} --json --cases ${name} --reach`,
       ...(part === "kept" ? [`${base} --json --silent`, `${head} --json --silent`] : []),
     ]);
     for (const side of ["base", "head"]) {

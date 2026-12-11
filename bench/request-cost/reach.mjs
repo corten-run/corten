@@ -12,7 +12,7 @@ const sha256 = (/** @type {Buffer} */ bytes) => createHash("sha256").update(byte
 export function image(binary) {
   const path = realpathSync(binary);
   const bytes = readFileSync(path);
-  const elf = execFileSync("readelf", ["-WSs", "--", path], {
+  const elf = execFileSync("readelf", ["-WSs", "--sym-base=10", "--", path], {
     encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, maxBuffer: 16 * 1024 * 1024,
   });
   const code = executableCode(elf, bytes);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { differences, executableCode, windowReach } from "./reach.mjs";
-import { validatedReach } from "./reach-report.mjs";
+import { mapCases, validatedReach } from "./reach-report.mjs";
 
 function fixture(head = false) {
   // Reorder the unchanged symbol; change bytes in one reached and one unreached function.
@@ -28,7 +28,7 @@ function fixture(head = false) {
   const code = executableCode(elf, bytes);
   let end = 0;
   const ends = code.map(({ start, size }) => (end = Math.max(end, start + size)));
-  return { binary: "/probe", sha256: "test", code, ends };
+  return { binary: "/probe", sha256: head ? "head" : "base", code, ends };
 }
 
 const profile = (/** @type {string[]} */ lines, /** @type {number} */ sum) => [
@@ -68,6 +68,33 @@ test("reach uses only self costs and accounts for other objects and unattributed
   assert.equal(validatedReach({ ...turnover, functions: [1, 1] }, 221, base.code.length), null);
   assert.equal(validatedReach({ ...turnover, functions: [base.code.length] }, 221, base.code.length), null);
   assert.equal(validatedReach(null, 221, base.code.length), null);
+});
+
+test("the report binds each sighting and span to the corresponding probe and window", () => {
+  const probes = [fixture(), fixture(true)];
+  const result = mapCases(probes, false, (side, file) => {
+    if (!["count-get.json", "count-unstaged.json"].includes(file)) return "";
+    const isBase = side === "base";
+    const counts = isBase ? [4, 6, 5] : [6, 7, 6];
+    return JSON.stringify({
+      kind: "instructions", case: file.slice(6, -5), depth: 1, requests: 1000, connection: "historical",
+      probeSha256: file === "count-get.json" ? side : "wrong binary", counts, median: isBase ? 5 : 6,
+      windows: counts.map((n, at) => ({
+        instructions: n * 1000, seconds: 1, others: 0, threads: 0,
+        reach: { functions: at === (isBase ? 0 : 2) ? [0, 1] : [isBase ? 0 : 1], mapped: n * 1000, outside: 0, unknown: 0 },
+      })),
+    });
+  });
+  const get = result.cases.find((row) => row.file === "count-get.json");
+  assert.deepEqual([get?.status, get?.baseSpan, get?.movement, get?.changedExtents], ["different code ran", 2, 1, 1]);
+  for (const [name, status] of [["unstaged", "missing reach"], ["page", "missing figure"]]) {
+    assert.equal(result.cases.find((row) => row.file === `count-${name}.json`)?.status, status);
+  }
+  const reached = (name, side) => result.code.find((entry) => entry[side]?.names.includes(name))?.[side]?.reached;
+  assert.deepEqual(reached("hot", "base"), [{ file: "count-get.json", sequence: [1] }]);
+  assert.deepEqual(reached("hot", "head"), [{ file: "count-get.json", sequence: [3] }]);
+  assert.deepEqual(reached("cold", "base"), []);
+  assert.deepEqual(reached("cold", "head"), []);
 });
 
 test("an unnamed address is external only with the same file mapping at both boundaries", () => {
