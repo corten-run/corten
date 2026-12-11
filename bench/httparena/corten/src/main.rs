@@ -3,6 +3,8 @@
 //! Everything goes through Corten's documented API: typed routes for the paths and their
 //! parameters, `Json` for the JSON, Corten's own compression for json-comp and
 //! `tokio::time::sleep` for the waits. All routes keep Corten's default stages.
+use std::io;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -185,14 +187,45 @@ fn tls() -> Option<tokio_rustls::TlsAcceptor> {
     Some(tokio_rustls::TlsAcceptor::from(Arc::new(config)))
 }
 
-/// Port 8080 is HTTP and port 8081 is the same app over TLS, using Corten's listeners.
+/// Bind TLS independently of PORT, keeping Corten's addresses and listen backlog.
+async fn tls_listeners() -> io::Result<Vec<tokio::net::TcpListener>> {
+    const PORT: u16 = 8081;
+    fn listen(addr: SocketAddr) -> io::Result<tokio::net::TcpListener> {
+        let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4()? } else { tokio::net::TcpSocket::new_v6()? };
+        #[cfg(unix)]
+        socket.set_reuseaddr(true)?;
+        socket.bind(addr)?;
+        socket.listen(511)
+    }
+
+    if let Ok(host) = std::env::var("HOST") {
+        let mut last = io::Error::new(io::ErrorKind::InvalidInput, format!("HOST {host} resolves to no address"));
+        for addr in tokio::net::lookup_host((host.as_str(), PORT)).await? {
+            match listen(addr) {
+                Ok(listener) => return Ok(vec![listener]),
+                Err(error) => last = error,
+            }
+        }
+        return Err(last);
+    }
+
+    let mut listeners = vec![listen(SocketAddr::from((Ipv4Addr::LOCALHOST, PORT)))?];
+    match listen(SocketAddr::from((Ipv6Addr::LOCALHOST, PORT))) {
+        Ok(listener) => listeners.push(listener),
+        Err(error) if error.kind() == io::ErrorKind::AddrInUse => return Err(error),
+        Err(_) => {} // IPv4 is enough on systems without IPv6.
+    }
+    Ok(listeners)
+}
+
+/// HTTP uses PORT (8080 by default); the same app serves TLS on 8081.
 #[tokio::main]
-async fn main() -> std::io::Result<()> {
+async fn main() -> io::Result<()> {
     LazyLock::force(&DATASET);
     let plain = corten::serve_on(corten::listeners(8080).await?, app());
     let Some(acceptor) = tls() else {
         return plain.await;
     };
-    let secure = corten::serve_wrapped(corten::listeners(8081).await?, move |tcp| acceptor.accept(tcp), app());
+    let secure = corten::serve_wrapped(tls_listeners().await?, move |tcp| acceptor.accept(tcp), app());
     tokio::try_join!(plain, secure).map(|_| ())
 }
