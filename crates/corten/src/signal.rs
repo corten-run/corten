@@ -759,7 +759,7 @@ pub(crate) fn follow(res: Response, watch: Watch, #[cfg_attr(not(feature = "zone
     #[cfg(not(feature = "zones"))]
     let zone = None;
     let (parts, body) = res.into_parts();
-    Response::from_parts(parts, Body::new(Followed { body, watch, zone }))
+    Response::from_parts(parts, Body::piece(Followed { body, watch, zone }))
 }
 
 struct Followed {
@@ -769,6 +769,13 @@ struct Followed {
     /// between polls once it has been looked up.
     #[cfg_attr(not(feature = "zones"), allow(dead_code))]
     zone: Option<crate::i18n::Scope>,
+}
+
+impl crate::body::Piece for Followed {
+    #[cfg(feature = "feed")]
+    fn is_live_feed(&self) -> bool {
+        self.body.is_live_feed()
+    }
 }
 
 impl HttpBody for Followed {

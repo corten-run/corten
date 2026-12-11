@@ -218,10 +218,13 @@ read|read-release|diagnose)
     fi
   fi
   collect() {
-    local side=$1
+    local side=$1 source
     shift
     if [ "$releasing" = yes ]; then
       REQUEST_COST_NATIVE=${release_modes[$side]} within "$@"
+    elif [ "$2" = "$kit/count.mjs" ]; then
+      source=$(cat "$builds/$side/commit") || return
+      REQUEST_COST_SOURCE_COMMIT=$source within "$@"
     else
       within "$@"
     fi
@@ -340,7 +343,7 @@ read|read-release|diagnose)
             return 1
           fi
           printf '%s\n' "$digests" | within node "$kit/release.mjs" record-answers "$builds" "$side" "$phase" "$release_id" || return 1
-        elif ! within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" < /dev/null; then
+        elif ! collect "$side" node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" < /dev/null; then
           echo "::warning::not every answer from $side"
         fi
       done

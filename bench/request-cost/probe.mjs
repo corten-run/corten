@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 import { instructions, watchProfile, watchSweep } from "./allocations.mjs";
 import { COUNTED, TURNOVER_ALLOCATION_PACE, WARM, alone } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
-import { abandonedUpload, Answers, cases, masked, OFFER_REPLIES, postReadBounds, recorded, resetUpload, unexpected } from "./requests.mjs";
+import { abandonedUpload, Answers, cases, fileControl, masked, OFFER_REPLIES, postReadBounds, recorded, resetUpload, unexpected, unexpectedFileControl } from "./requests.mjs";
 
 /**
  * The allocator every reading runs with: jemalloc preloaded with the thread cache the image
@@ -196,7 +196,7 @@ export async function start(binary, configuration, { cpu, port, hosts, own, stri
 
 /** One connection to the probe: requests written, answers read one at a time. */
 export class Connection {
-  #answers = new Answers();
+  #answers;
   /** @type {Buffer[]} */
   #whole = [];
   /** @type {(() => void) | null} */
@@ -208,8 +208,9 @@ export class Connection {
   /** How long `answer` waits with nothing read, in milliseconds: as long as Corten waits for a request. */
   patience = 30_000;
 
-  /** @param {net.Socket} socket @param {number} port @param {AbortSignal} [deadline] */
-  constructor(socket, port, deadline) {
+  /** @param {net.Socket} socket @param {number} port @param {AbortSignal} [deadline] @param {boolean} [bodyless304] */
+  constructor(socket, port, deadline, bodyless304 = false) {
+    this.#answers = new Answers({ bodyless304 });
     this.socket = socket;
     this.port = port;
     this.deadline = deadline;
@@ -233,11 +234,11 @@ export class Connection {
     });
   }
 
-  /** @param {number} port @param {string} [from] the client's own address, another of 127.0.0.0/8 @param {AbortSignal} [deadline] */
-  static async open(port, from, deadline) {
+  /** @param {number} port @param {string} [from] the client's own address, another of 127.0.0.0/8 @param {AbortSignal} [deadline] @param {boolean} [bodyless304] */
+  static async open(port, from, deadline, bodyless304 = false) {
     const socket = net.connect({ host: "127.0.0.1", port, localAddress: from, noDelay: true, signal: deadline });
     await once(socket, "connect");
-    return new Connection(socket, port, deadline);
+    return new Connection(socket, port, deadline, bodyless304);
   }
 
   /** @param {Buffer} bytes */
@@ -286,8 +287,8 @@ export class Connection {
     this.socket.resetAndDestroy();
   }
 
-  /** For an untimed capture, require the replies already taken to account for every byte. */
-  async finishCapture() {
+  /** Close after a capture or count, requiring the replies already taken to account for every byte. */
+  async finishAnswers() {
     await this.close();
     if (this.#failed) throw this.#failed;
     if (this.#whole.length || this.#answers.pending) throw new Error("bytes after the last answer");
@@ -297,7 +298,7 @@ export class Connection {
 /** Opens a connection and checks the case's uncounted first request, if any.
  * @param {string} name @param {number} port @param {string} [from] @param {AbortSignal} [deadline] */
 export async function connect(name, port, from, deadline) {
-  const connection = await Connection.open(port, from, deadline);
+  const connection = await Connection.open(port, from, deadline, cases[name]?.status === 304);
   const before = cases[name]?.before;
   try {
     if (before) await send(connection, before, 1);
@@ -305,6 +306,17 @@ export async function connect(name, port, from, deadline) {
   } catch (error) {
     connection.socket.destroy();
     throw error;
+  }
+}
+
+/** Prove the whole representation and the nonmatching validator before a revalidation capture.
+ * @param {Connection} connection @param {string} name @param {number} port */
+export async function checkFileRepresentation(connection, name, port) {
+  const zstd = name.startsWith("static-304-zstd");
+  for (const stale of [false, true]) {
+    connection.write(fileControl(port, zstd, stale));
+    const wrong = unexpectedFileControl(await connection.answer(), zstd);
+    if (wrong) throw new Error(`${name} ${stale ? "stale-validator" : "whole-file"} control: ${wrong}`);
   }
 }
 
@@ -339,7 +351,7 @@ export async function send(connection, name, count, depth = 1, reads, expected) 
       const wrong = unexpected(name, answer, expected);
       if (wrong) throw new Error(`${name}: ${wrong}\n${answer.subarray(0, 400).latin1Slice()}`);
       // A compressed body may differ between answers; an answer's length does not.
-      const same = masked(answer);
+      const same = masked(answer, name.startsWith("static-"));
       first ??= same;
       if (same.length !== first.length) throw new Error(`${name}: an answer of another length than the first`);
     }
@@ -510,7 +522,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     dump(2);
     seconds = (performance.now() - began) / 1000;
-    await connection?.close();
+    await connection?.finishAnswers();
   } finally {
     reads?.close();
     await probe.stop();
@@ -553,7 +565,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
+  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */
