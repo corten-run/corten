@@ -8591,9 +8591,7 @@ async fn relayed_head_of_an_unsized_body_matches_get() {
 }
 
 #[cfg(feature = "compress")]
-async fn relayed_head_matches_get(exact: bool) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
+fn relayed_events(exact: bool) -> App<RelaysAnotherApp> {
     let route = get(move || async move {
         let body = if exact {
             Exact::body(4096, false)
@@ -8603,7 +8601,29 @@ async fn relayed_head_matches_get(exact: bool) {
         Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap()
     });
     let inner = App::new(Routes::from(Table::new().route("/", route))).router();
-    let outer = App::new(Routes::from(Table::new().route("/", get(|| async { "not relayed" })))).middleware(RelaysAnotherApp(inner));
+    App::new(Routes::from(Table::new().route("/", get(|| async { "not relayed" })))).middleware(RelaysAnotherApp(inner))
+}
+
+/// Count 1,200 requests less 200 under Callgrind, as for the router_cost integration probe.
+#[cfg(feature = "compress")]
+#[tokio::test]
+#[ignore]
+async fn relayed_head_cost() {
+    let router = relayed_events(std::env::var_os("EXACT_HEAD").is_some()).router();
+    let count: usize = std::env::var("ROUTER_REQUESTS").unwrap().parse().unwrap();
+    for _ in 0..count {
+        let req = Request::head("/").header(header::ACCEPT_ENCODING, "gzip").body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        std::hint::black_box(res);
+    }
+}
+
+#[cfg(feature = "compress")]
+async fn relayed_head_matches_get(exact: bool) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let outer = relayed_events(exact);
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -8627,7 +8647,11 @@ async fn relayed_head_matches_get(exact: bool) {
             assert_eq!(wire.len() == end, method == "HEAD", "{method} {offer}: content");
             assert_eq!(
                 framing,
-                (exact.then_some(b"4096".as_slice()), (!exact && offer == "gzip").then_some(b"gzip".as_slice()), (!exact).then_some(b"chunked".as_slice())),
+                (
+                    exact.then_some(b"4096".as_slice()),
+                    (!exact && offer == "gzip").then_some(b"gzip".as_slice()),
+                    (!exact).then_some(b"chunked".as_slice())
+                ),
                 "{method} {offer}"
             );
         }
