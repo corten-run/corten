@@ -741,14 +741,14 @@ the body (Corten's HTTP/1 connection does not send an answer's trailers; a layer
 the body can). That holds for an event stream of known length too. When Corten compresses an
 event stream of no stated length, it compresses event by event and drops trailer frames. A request
 body the app sends back is not one it made whole, so it goes out uncompressed too. If a request's
-`If-None-Match` names a tag, the ETag step reads that body whole to compare tags, with no
-deadline of its own, when its exact size is at most 2 MiB; a larger one is sent untagged and
-unread, so a conditional request holds at most that much of it in memory. On a successful read,
-the head waits until the body ends (its trailers too), its trailer frames and `Trailer` header
-are dropped, and it is still sent uncompressed. A body that fails while read gives an empty
-`private, no-store` answer instead ([design Limit 21](../design.md#limit-etag)). An
-`If-None-Match` of `*` is answered `304` without reading the body. An empty `If-None-Match`, or
-one that names no tag, does not count. Use `Media::stream` or `Media::stream_sized` for a download Corten can
+`If-None-Match` names a tag (or is `*`), the ETag step reads that body whole to compare tags, with
+no deadline of its own, when its exact size is at most 2 MiB; a larger one is sent untagged and
+unread, so a conditional request reads at most 2 MiB of it. On a successful read, the head waits
+until the body ends (its trailers too), its trailer frames and `Trailer` header are dropped, and
+it is still sent uncompressed. A body that fails while read, or goes on past 2 MiB after giving a
+smaller size, gives an empty `private, no-store` answer instead
+([design Limit 21](../design.md#limit-etag)). An empty `If-None-Match`, or one that names no
+tag, does not count. Use `Media::stream` or `Media::stream_sized` for a download Corten can
 compress chunk by chunk. If the app sets a `Transfer-Encoding` other than bare `chunked` itself,
 or one Corten cannot parse, Corten does not add a content coding under it; a bare `chunked` only
 frames the bytes, so a content coding goes inside it as usual.

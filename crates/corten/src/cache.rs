@@ -866,16 +866,17 @@ pub(crate) struct Unrepeatable;
 /// whole body, which costs the client far more to receive than the hash costs here.
 ///
 /// A body of exact size that Corten does not hold whole (an app's own `Body::new`, a received
-/// frame sent back) is read only for a request that names a tag ([`names_any`]), and only when
-/// its size is at most [`READ_FOR_A_TAG`]. A `GET` that only accepts a coding, a `HEAD`, an
-/// `If-None-Match` that names no tag (empty, commas alone, a list that does not parse), or a
-/// larger body leaves it untagged and unread, so its head is not held back for its last byte and
-/// its trailers are kept (#2560). An `If-None-Match` of `*` matches any answer, so it is given the
-/// `304` without the body being read and without a tag. A conditional request for a body it reads
-/// waits for the whole body, with no deadline of its own: a body that never ends holds the head
-/// back until the client leaves. What it read is sent as read, without its trailers, and is not
-/// held for compression, so it goes out uncoded as it does to the request without the condition.
-/// A body that goes on past the bound though its size said less fails as read (#3120).
+/// frame sent back) is read only for a request that names a tag (a line of `has` names one or is
+/// `*`, [`names_any`]), and only when its size is at most [`READ_FOR_A_TAG`]. A `GET` that only
+/// accepts a coding, a `HEAD`, an `If-None-Match` that names no tag (empty, commas alone, a list
+/// that does not parse), or a larger body leaves it untagged and unread, so its head is not held
+/// back for its last byte and its trailers are kept (#2560). `*` is read for a tag too, though it
+/// matches any answer: a `304` without one would have a cache that holds an untagged copy freshen
+/// it (RFC 9111 4.3.4). A conditional request for a body it reads waits for the whole body, with
+/// no deadline of its own: a body that never ends holds the head back until the client leaves.
+/// What it read is sent as read, without its trailers, and is not held for compression, so it goes
+/// out uncoded as it does to the request without the condition. A body that goes on past the bound
+/// though its size said less fails as read (#3120).
 ///
 /// `given` is what the answer's scope's lines say of themselves ([`BesideATag`]) when it was
 /// given them in one pass ([`crate::security::Applied::ready`]): it brought its `Content-Type` at
@@ -902,12 +903,6 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
     // An exact size is not necessarily one frame. Only a body held whole can be hashed in place.
     let (hashed, body, collected) = if let Some(bytes) = body.held() {
         (hash(&parts.extensions, bytes), if bytes.is_empty() { Body::empty() } else { body }, None)
-    } else if has.iter().any(|line| line.as_bytes().trim_ascii() == b"*") {
-        // `*` names any answer there is (RFC 9110 13.1.2): no tag decides it, so none is made and
-        // the body is never read. The `200` this request could be sent would have no tag either.
-        parts.headers.remove(header::TRAILER);
-        not_modified(&mut parts, None);
-        return Response::from_parts(parts, Body::new(Unsized));
     } else if !has.iter().any(|line| names_any(line.as_bytes()))
         || http_body::Body::size_hint(&body).exact().is_none_or(|size| size > READ_FOR_A_TAG as u64)
     {
@@ -921,7 +916,19 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
     };
     let tag = tagged(hashed, &parts.headers, ready);
     if has.iter().any(|line| names(line.as_bytes(), &tag[2..])) {
-        not_modified(&mut parts, Some(&tag));
+        parts.status = StatusCode::NOT_MODIFIED;
+        // What a cache updates its copy with (RFC 9110 15.4.5): not the body's type or length, and
+        // the `Vary` compression would have given the `200`.
+        #[cfg(feature = "compress")]
+        if crate::compress::varies(
+            parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or(""),
+            &parts.headers,
+        ) {
+            crate::compress::vary(&mut parts.headers);
+        }
+        parts.headers.remove(header::CONTENT_TYPE);
+        parts.headers.remove(header::CONTENT_LENGTH);
+        parts.headers.insert(header::ETAG, HeaderValue::from_bytes(&tag).expect("hex is a header value"));
         return Response::from_parts(parts, Body::new(Unsized));
     }
     parts.headers.insert(header::ETAG, HeaderValue::from_bytes(&tag).expect("hex is a header value"));
@@ -933,33 +940,14 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
     Response::from_parts(parts, body)
 }
 
-/// The most of a body Corten does not hold whole that it reads to make a tag ([`tag`]): the 2 MiB
-/// a request's own body is read to by default ([`crate::extract::BODY_LIMIT`]). So a request that
-/// names a tag makes Corten hold no more of an answer it did not make whole than a request may
-/// make it hold of the body it sends, by default. A body whose exact size is more is not read: it
-/// goes out as it does to a request without the condition, untagged and uncoded (#3120).
+/// The most of a body Corten does not hold whole that it reads to make a tag ([`tag`]): 2 MiB, the
+/// default of what a request's own body is read to ([`crate::extract::BODY_LIMIT`]), so a request
+/// that names a tag makes Corten read no more of an answer it did not make whole than a request may
+/// by default make it read of the body it sends. It is fixed: it does not follow an app's
+/// `body_limit`, which an app raises for its uploads, not for its answers. A body whose exact size
+/// is more is not read: it goes out as it does to a request without the condition, untagged and
+/// uncoded (#3120).
 pub(crate) const READ_FOR_A_TAG: usize = crate::extract::BODY_LIMIT;
-
-/// Makes `parts`, those of a `200`, those of the `304 Not Modified` sent in its place, with `tag`:
-/// what a cache updates its copy with (RFC 9110 15.4.5), not the body's type or length, and the
-/// `Vary` compression would have given the `200`. In line: called, a matched tag's `304` counted
-/// 11 instructions more a request (callgrind, a held 12,000-byte page, at `b06528b51`).
-#[inline(always)]
-fn not_modified(parts: &mut http::response::Parts, tag: Option<&[u8; 20]>) {
-    parts.status = StatusCode::NOT_MODIFIED;
-    #[cfg(feature = "compress")]
-    if crate::compress::varies(
-        parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or(""),
-        &parts.headers,
-    ) {
-        crate::compress::vary(&mut parts.headers);
-    }
-    parts.headers.remove(header::CONTENT_TYPE);
-    parts.headers.remove(header::CONTENT_LENGTH);
-    if let Some(tag) = tag {
-        parts.headers.insert(header::ETAG, HeaderValue::from_bytes(tag).expect("hex is a header value"));
-    }
-}
 
 /// A `304`'s empty body, of no stated size: a `304`'s `Content-Length` may only be the `200`'s
 /// (RFC 9110 8.6), which compression has not decided, so nothing after this reads a length of
@@ -1074,11 +1062,11 @@ pub(crate) fn names(line: &[u8], opaque: &[u8]) -> bool {
     line.trim_ascii() == b"*" || names_list::<false>(line, |tag| tag == opaque).unwrap_or(false)
 }
 
-/// Whether an `If-None-Match` line names a tag: [`names`] would compare at least one tag in it.
-/// An empty line, commas alone or a list that does not parse where its first tag should be names
-/// none, so no body is read to make a tag for it; nor is one for `*`, which [`tag`] answers first.
+/// Whether an `If-None-Match` line could name any tag: it is `*`, or [`names`] would compare at
+/// least one tag in it. An empty line, commas alone or a list that does not parse where its
+/// first tag should be names none, so no body is read to make a tag for it.
 fn names_any(line: &[u8]) -> bool {
-    names_list::<false>(line, |_| true).unwrap_or(false)
+    line.trim_ascii() == b"*" || names_list::<false>(line, |_| true).unwrap_or(false)
 }
 
 /// A list in `If-Match` names this representation only by a strong tag. A malformed list is
