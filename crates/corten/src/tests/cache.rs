@@ -1530,12 +1530,13 @@ impl crate::Middleware for WritesShared {
 
 /// #3106: the app's error page runs after the route, and its extractors see the request again,
 /// so one of the app's own can replace or take away its signal there too. The error page's work
-/// is polled in custody of the request's signal as a route's is (`page::error_page`): a key
+/// is polled in custody of the request's signal as a route's is (`signal::InCustody`): a key
 /// drawn through a `Req` whose signal was replaced or taken, or a caller read after it, still
-/// keeps the error page from shared caches, and a locale negotiated in a task through a signal
-/// made there names `Accept-Language` in its `Vary`, behind a route and a cross-site refusal, though the page wrote `public` caching, a tag, a date
-/// and the CDN headers itself. One that reads nothing keeps them all: an error page in place of a
-/// handler's own failure (here a `429`) can reach a shared cache.
+/// keeps the error page from shared caches, though the page wrote `public` caching, a tag, a
+/// date and the CDN headers itself, and a locale negotiated in a task through a signal made there
+/// names `Accept-Language` in its `Vary`, behind a route and a cross-site refusal. One that reads
+/// nothing keeps them all: an error page in place of a handler's own failure (here a `429`) can
+/// reach a shared cache.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn marks_an_error_page_made_through_a_replaced_signal_reach_the_answer() {
     use crate::extract::FromRequestParts;

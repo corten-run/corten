@@ -9207,10 +9207,14 @@ rules something out.
     there and here; its rows for a key pass at both; it also fails there for a locale negotiated
     in a task through a signal made in the error page's poll, behind a route and behind a write
     refused as cross-site, whose refusal reads the marks itself). Its work is polled in
-    custody of the request's signal too, in the poll the error page's submit-key watch already
-    makes (`page::error_page`), and gathers the signals tied to it as it ends, before the app
-    reads the marks it settles the error page by. The request's signal is cloned for it, on error
-    pages alone. This costs every error page, measured below.
+    custody of the request's signal too, by a future that wraps it in its box
+    (`signal::InCustody`, made in `page::error_page_fn` with the request's signal from its
+    extensions), which gathers the signals tied to it as it ends, before the app reads the marks
+    it settles the error page by. Holding the custody in `page::error_page`'s own poll instead
+    (around the submit-key watch it already makes) put the signal in that future, which a staged
+    request's future holds whether it fails or not, and cost every ordinary request 44 to 56
+    instructions (0.41% to 0.52%, counted as below); in the box only error pages pay, measured
+    below.
 
     The first fix for that issue (`9049646e4`, not merged) instead made private, with no tag, every
     answer of a staged route whose handler took an extractor of the app's own, drew or not, since

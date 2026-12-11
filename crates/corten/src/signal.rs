@@ -231,8 +231,8 @@ std::thread_local! {
     /// [`SAW_LANGUAGE`]) made on this thread, of whatever signal. A signal travels in the
     /// request's extensions, which an extractor of the app's own, or a handler that takes the
     /// whole request and makes a `Req` of it, can replace (#2205); which thread a mark was made
-    /// on it cannot change. Read only by [`Custody`] (for a route's poll, or the error page's),
-    /// which clears it first, so a mark left by anything else (an app's
+    /// on it cannot change. Read only by [`Custody`] (for a route's poll, or the error page's,
+    /// [`InCustody`]), which clears it first, so a mark left by anything else (an app's
     /// middleware, another request) is never counted for a route.
     static SEEN: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// The address of the stages' signal while [`Custody`] holds a poll of their route on this
@@ -303,7 +303,7 @@ fn take(stages: usize, signal: &Signal) {
 /// caller read or a locale negotiated through a `Req` whose signal an extractor or the handler
 /// replaced still reaches the stages, and the answer goes out as if it had been marked on theirs.
 /// A route's extractors and handler run inside these polls, and the app's error page inside
-/// polls of its own (`page::error_page`), which gathers what is tied as it ends. A `Req` made in one with another signal, and a signal made
+/// polls of its own ([`InCustody`]). A `Req` made in one with another signal, and a signal made
 /// in one ([`Signal::default`]), is tied to the stages' ([`taken`]), so a mark made on it outside
 /// the polls (by a task the handler moved it to) reaches them too; any other mark made outside
 /// them (with no `Req`, or through a signal made outside the polls) is not seen, as the handler's watch does not see a key
@@ -346,6 +346,45 @@ impl Drop for Custody<'_> {
         if self.before != 0 {
             saw(self.before);
         }
+    }
+}
+
+pin_project_lite::pin_project! {
+    /// Work polled in custody of a request's signal ([`Custody`]) after its route has answered: the
+    /// app's error page (`page::error_page_fn`), whose extractors and handler see the request
+    /// again. What it marks on any signal, or with none (an extractor of the app's own that
+    /// replaced or took the request's, #3106), reaches the request's signal, which the stages read
+    /// as they settle the answer, and a `Req` or signal it made with another is tied to the
+    /// request's and gathered as it ends. Without a signal (a bare router's error page in a test)
+    /// it polls the work alone.
+    pub(crate) struct InCustody<F> {
+        #[pin]
+        work: F,
+        stages: Option<Signal>,
+    }
+}
+
+impl<F> InCustody<F> {
+    pub(crate) fn new(work: F, stages: Option<Signal>) -> Self {
+        InCustody { work, stages }
+    }
+}
+
+impl<F: std::future::Future> std::future::Future for InCustody<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let this = self.project();
+        let Some(stages) = this.stages.as_ref() else {
+            return this.work.poll(cx);
+        };
+        let custody = Custody::start(stages);
+        let polled = this.work.poll(cx);
+        drop(custody);
+        if polled.is_ready() {
+            stages.gather();
+        }
+        polled
     }
 }
 
