@@ -12387,7 +12387,64 @@ rules something out.
     not when only the writer is blocked. There is no lookup in the response head and no app
     option. A feed's finite resync reply, length-framed answers and other streams, even SSE,
     keep the ordinary rule. Revisit the exception if feed clients need to keep reading a subscription
-    after half-closing, or the transport can reliably distinguish those peers from departed readers.
+    after half-closing, or a started answer gains a way to tell those peers from departed readers
+    (the probe below can only go before an answer).
+
+    <a id="own-http1-fin-probe"></a>**A client that closed the whole connection.** A browser
+    that aborts a fetch over HTTP/1.1, and a proxy whose own client left, close their socket, and
+    the FIN that arrives is the one a half-close sends. Under the rule above such a handler ran
+    until it answered, its deadline or the quiet bound:
+    [#3085 Corten keeps a cancelled request's upstream call running after the client's FIN, where ASP.NET and Express cancel it](https://github.com/corten-run/corten/issues/3085)
+    found Mixed Production's slow-cancel cells with the app's upstream call still pending 500 ms
+    after the abort at `1b85419f64`, where ASP.NET and Express had cancelled theirs.
+    *Decision (2026-12-11): keep answering a client that closed only its sending side, as the
+    [2026-11-29 decision](https://github.com/corten-run/corten/issues/2406#issuecomment-7257327472)
+    requires, and tell the two apart rather than take every FIN for a cancellation.* On plain
+    TCP on Linux, when a handler waits behind a known EOF on an HTTP/1.1 request whose body the
+    connection no longer holds for the app (it had none, it came whole with the head, or it was
+    read to its end or given up) and none of its answer has been written, the connection writes
+    one `HTTP/1.1 100 Continue` ahead of that answer, once a connection. Every HTTP/1.1 client must
+    accept an interim answer it did not ask for (RFC 9110, section 15.2). A peer that has closed
+    its socket answers those bytes with a reset (RFC 1122, section 4.2.2.13). After a FIN a read
+    keeps returning EOF, but Linux leaves the reset's error in `SO_ERROR`; the connection asks for
+    it 1 ms after the probe flushes, then at waits that double up to the quiet bound, and a reset
+    ends the connection as any reset does, dropping the handler with `Disconnected`. A client
+    still reading gets the `100` and then its answer. Nothing changes for a handler that answers
+    without waiting, on the ordinary path or for a client that keeps its side open.
+
+    Not chosen: cancelling on any FIN before an answer begins, as Kestrel, Node and hyper's
+    default (Corten's former connection) do, which gives up the half-closed client RFC 9112
+    section 9.6 and the 2026-11-29 decision keep; an app option to choose either rule, a second
+    way where the transport can say which applies; looking by reading, since the read after a
+    FIN returns EOF before any error and Tokio keeps a closed read side ready, so nothing waits
+    for the reset; waiting on the socket's error event instead of looking, which needs a second
+    registration of a duplicated descriptor.
+
+    Limits. The handler is dropped a round trip after the client closes plus up to the next
+    look: about twice the round trip, never under 1 ms. Only HTTP/1.1 (no `1xx` may go to
+    HTTP/1.0), only plain TCP (TLS takes a TCP FIN without `close_notify` for a read error
+    already; other transports keep the rule above), only Linux, where the reset's `SO_ERROR` on a
+    socket that read a FIN was confirmed in the kernel's `tcp_reset` and by test; only before
+    an answer begins (a started answer's own writes meet the reset); and only once the
+    connection no longer holds the request's body, so a handler that waits before it reads a
+    body that did not come whole with its head (a chunked one, one behind
+    `Expect: 100-continue`, one not all there yet) is not probed until that body has been read,
+    and a body still arriving fails its read at the EOF. A half-closed reader is sent one `100`
+    it did not ask for (two where it asked with `Expect: 100-continue` and its handler waits
+    after reading the body, which RFC 9110 allows too), and a client that reads only the first
+    status line of what it is sent takes that for the answer. The reset reaches Corten only
+    where Corten's socket is the closed one: nginx before 1.29.7 speaks HTTP/1.0 to an upstream
+    unless `proxy_http_version 1.1` is set, so its requests get no probe, and a TCP relay that
+    passes the FIN on as a half-close (Docker's userland port proxy, a TCP-mode load balancer)
+    takes the reset on its own socket and leaves Corten's open. Those, a peer that vanished
+    without a reset, and a middlebox that drops resets, are still held to the deadline and the
+    quiet bound. The differential gate runs
+    over in-memory pipes, which carry no reset and get no probe, so its streams and pins are
+    unchanged; fixed tests over TCP hold the rule. No committed browser test holds it: the
+    browser smoke tests reach their example servers through Docker's published ports, which
+    Docker's userland proxy carries by default and which take the reset as any relay does, so a
+    browser's abort there is the relay case; the three engines' aborts were checked by hand
+    (Last checked). No Mixed Production round has been run on this rule.
 
     Bound quiet work after EOF or an exhausted abandoned-upload discard, and treat
     a reset as an error, not EOF. A reset ends processing after one best-effort offer of completed
@@ -12608,7 +12665,9 @@ rules something out.
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
     header watch; the public-server regressions cover both waits);
     platform (RFC 9110 and RFC 9112 for the tunnel boundary and differences
-    from hyper, and RFC 9931 for closing refused CONNECT); reasoned (the release waiver rests
+    from hyper, and RFC 9931 for closing refused CONNECT); platform (RFC 9110 section 15.2 and
+    RFC 1122 section 4.2.2.13 for the FIN probe, and Linux's `tcp_reset`, which leaves `EPIPE` in
+    `SO_ERROR` for a socket that has read its peer's FIN); reasoned (the release waiver rests
     on native behavior and differential checks rather than first publishing the default);
     value (proven user performance, correctness and deliberate dependencies, with the direct
     `socket2` use already in Tokio's dependency tree).
@@ -12643,6 +12702,11 @@ rules something out.
     bound; a write or flush stalls past its send timeout, a quiet handler or stream waits past
     that timeout after a known EOF or the discard cap, a live pipeline is cut by the quiet
     timer, or the bound cuts off useful half-closed answers often enough to change policy;
+    a client that half-closes is found that cannot take the FIN probe's unrequested `100`, a
+    common proxy or middlebox is found not to return its reset, another platform is shown to
+    keep the reset in `SO_ERROR` the same way (extend the probe there), or Tokio offers a wait
+    for a socket's error without a second registration (wait for it instead of looking), or the
+    browser smoke tests reach an example server without a relay (hold the probe there);
     a FIN still hidden by buffered input or an active upload leaves abandoned work often
     enough, or clients are found holding handlers with a byte sent behind their requests, to
     reopen the read-ahead rule; the 60-second floor under `send_timeout(None)` cuts
@@ -12669,7 +12733,26 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-11, `84157f40c`: the tiny-chunk flood's new-client wait and the
+    Last checked: 2026-12-11, `a3784887a4` (FIN probe), Linux over TCP: a handler left waiting
+    by a client that closed its socket, with no deadline and a 30-second send timeout, was dropped
+    with `Disconnected` within the test's 2-second bound, whether the close came before or after
+    the handler started, and the only connection place came back. The same test failed at base
+    `de9d1e5108`. A half-closed client read `100 Continue` and then its 300 ms answer over
+    HTTP/1.1, and its answer alone over HTTP/1.0. At `a4208dd1d7`, on one Linux host over
+    loopback, a server with no deadline and a 20-second send timeout and a handler that never
+    answers: a `fetch` aborted 200 ms after it began had its handler dropped with `Disconnected`
+    2 to 4 ms after the abort from Node 22 (the client Mixed Production's cancel cases use),
+    4 to 6 ms from Chromium, 3 to 30 ms from Firefox and 3 to 4 ms from WebKit (Playwright
+    1.65.1, three aborts each). Through Docker's userland port proxy the same Node abort was
+    dropped only by the 20-second bound, 20,002 to 20,004 ms after it. No Mixed Production round
+    has been run. Its native capture runs that Node client in the app container's network
+    namespace against `127.0.0.1:8080` (`bench/mixed-production/run.mjs`), the direct case, with
+    no relay between them. The branch's commits after `a4208dd1d7` change only tests, documents
+    and a debug-build assertion. Main merged in at `9775f49abe` brought the body-piece count
+    (`84157f40c`), which leaves the probe's conditions as they were, and the FIN tests pass on
+    the merged head.
+    These are behavior checks, not cost readings;
+    2026-12-11, `84157f40c`: the tiny-chunk flood's new-client wait and the
     request-cost counts above; 2026-12-11, the head-limit class's first-write and replay control at
     `c100de80c8`; 2026-12-10, standalone checks at `08409a5f7` for held bodies, half-close
     and reset, buffered delivery, readiness at shutdown and expiry, a second head under the

@@ -1619,7 +1619,9 @@ impl<M: Middleware> App<M> {
     /// which reads answers as they come reaches; with [`App::header_timeout`] also `None`, the
     /// clock and its per-request work are gone. The send timeout also bounds
     /// a quiet wait for the handler or response body after a clean read-side EOF (a client
-    /// that closed its sending side) or after the server reaches its discard limit on an
+    /// that closed its sending side, or one that closed its socket where no reset to the
+    /// interim `100` Corten sends on plain TCP on Linux showed it gone, as
+    /// [`crate::Abort::Disconnected`] describes) or after the server reaches its discard limit on an
     /// abandoned upload. A started live feed subscription is cut on EOF once its producer
     /// waits and its output has flushed. Unread bytes can hide EOF, but do not otherwise
     /// start the timer. When
@@ -1713,7 +1715,9 @@ impl<M: Middleware> App<M> {
     /// Without strict ordering, handlers in a pipeline can run before earlier answers flush,
     /// even for a client that reads nothing. Strict ordering is not a limit on how much work a
     /// client can request. Even a single complete request can run after the client's clean TCP
-    /// half-close (FIN). Bound costly or state-changing work per client or by concurrency.
+    /// half-close (FIN), and a client that closed its socket is seen only by a reset (on Linux,
+    /// the one an interim `100` draws). Bound costly or state-changing work per client or by
+    /// concurrency.
     /// A successful flush does not mean the client read the answer. This is not a guarantee
     /// that a retried request runs only once.
     pub fn strict_pipelining(mut self, enabled: bool) -> Self {
