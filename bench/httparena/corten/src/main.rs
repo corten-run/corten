@@ -1,8 +1,8 @@
 //! The HttpArena entry for Corten (https://www.http-arena.com).
 //!
-//! Everything goes through Corten's documented API: typed routes for the paths and their
-//! parameters, `Json` for the JSON, Corten's own compression for json-comp and
-//! `tokio::time::sleep` for the waits. All routes keep Corten's default stages.
+//! Requests use Corten's typed routes, `Json` responses and per-request compression.
+//! All routes keep Corten's default stages. The entry uses Tokio for waits and to bind
+//! the separate TLS listeners, and rustls for TLS.
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, LazyLock};
@@ -187,7 +187,8 @@ fn tls() -> Option<tokio_rustls::TlsAcceptor> {
     Some(tokio_rustls::TlsAcceptor::from(Arc::new(config)))
 }
 
-/// Bind TLS independently of PORT, keeping Corten's addresses and listen backlog.
+/// Reproduce `corten::listeners(8081)` without reading `PORT`: the profiling copy is given
+/// `PORT` for HTTP, and reusing it for TLS would bind the same port twice.
 async fn tls_listeners() -> io::Result<Vec<tokio::net::TcpListener>> {
     const PORT: u16 = 8081;
     fn listen(addr: SocketAddr) -> io::Result<tokio::net::TcpListener> {
