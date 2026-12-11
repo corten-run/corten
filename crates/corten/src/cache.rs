@@ -469,7 +469,9 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
     } else if cookie {
         Some("it sets a cookie")
     } else if drew_key {
-        Some("its answer may hold a form's new submit key (SubmitKey::field), which is this request's alone")
+        // The mark that keeps its tag off and the app from keeping it: each visitor needs a key
+        // of their own, and the browser one it has not sent.
+        Some("it draws a form's new submit key (SubmitKey::field), and each visitor needs a key of their own")
     } else {
         None
     };
@@ -606,15 +608,19 @@ pub(crate) fn drop_cdn_caching(headers: &mut HeaderMap) {
 }
 
 /// Removes from an answer that drew a form's new submit key what would let it be given again: the
-/// caching headers a CDN reads first ([`drop_cdn_caching`]) and a tag, whoever set it (the app, a
-/// middleware, an upstream it relays). Corten makes no tag for one ([`tag`]); one it was given
-/// names a body whose key a browser may already have sent, and a `304` to it would keep that body.
-/// One pass over the names finds both, as [`drop_cdn_caching`]'s does: the usual answer has none.
+/// caching headers a CDN reads first ([`drop_cdn_caching`]) and its validators, a tag or a date,
+/// whoever set them (the app, a middleware, an upstream it relays). Corten makes no tag for one
+/// ([`tag`]) and answers no `If-Modified-Since` itself; a validator it was given names a body whose
+/// key a browser may already have sent, and a `304` to the browser's `If-None-Match` or
+/// `If-Modified-Since` (one the app answers itself) would keep that body. One pass over the names
+/// finds them all, as [`drop_cdn_caching`]'s does: the usual answer has none.
 pub(crate) fn drop_keyed_reuse(headers: &mut HeaderMap) {
-    let (mut cdn, mut tag) = (false, false);
+    let (mut cdn, mut tag, mut dated) = (false, false, false);
     for name in headers.keys() {
         if *name == header::ETAG {
             tag = true;
+        } else if *name == header::LAST_MODIFIED {
+            dated = true;
         } else if CDN_CACHING.contains(&name.as_str()) {
             cdn = true;
         }
@@ -626,6 +632,9 @@ pub(crate) fn drop_keyed_reuse(headers: &mut HeaderMap) {
     }
     if tag {
         headers.remove(header::ETAG);
+    }
+    if dated {
+        headers.remove(header::LAST_MODIFIED);
     }
 }
 
@@ -801,7 +810,7 @@ pub(crate) fn accepts_a_coding(headers: &HeaderMap) -> bool {
 /// make two bodies share a tag.
 static TAG_KEY: std::sync::LazyLock<std::hash::RandomState> = std::sync::LazyLock::new(std::hash::RandomState::new);
 
-/// Marks `res` as an answer that may hold a form's new submit key ([`Unrepeatable`]), where the mark
+/// Marks `res` as an answer that drew a form's new submit key ([`Unrepeatable`]), where the mark
 /// is not on it already: a second insert into a full map would grow it. The stages call it too
 /// where the request says its answer drew one and a middleware made a new response of that
 /// answer, with its body and without its extensions.
@@ -813,15 +822,13 @@ pub(crate) fn unrepeatable(res: &mut Response) {
     }
 }
 
-/// Marks an answer that holds, or cannot be proven not to hold, a [`crate::SubmitKey`]'s new
-/// key: no tag is made; no cache may give it to another
+/// Marks an answer whose body holds a value drawn for this request alone (a [`crate::SubmitKey`]'s
+/// new key): its tag would never match, so it is not made; no cache may give it to another
 /// visitor or reuse it unasked ([`settle`]), and the app does not keep it ([`crate::kept`]).
 /// The render that draws the key sets it on a page, a patch or the layout's reads, and the watch
 /// around the handler of a route whose answer may be `Public` sets it on any answer whose handler
 /// drew one, rendered to a string included (`answer::Made`; an unstaged route's `route::Watched`,
 /// whose mark another Corten app that relays the answer inline reads, as it reads [`Personal`]).
-/// Staged routes with an opaque extractor set it without attempting to prove which request any
-/// nested extraction used (`router::Unproven`).
 /// A render also marks the request's signal ([`crate::Signal::mark_key_drawn`]); the watch marks
 /// the answer alone. The route's answer, with the mark, marks the signal the stages hold as it
 /// comes back past the app's middleware (`middleware::Keyed`, on whatever thread polled it), which

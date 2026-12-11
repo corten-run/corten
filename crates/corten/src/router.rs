@@ -132,29 +132,6 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
     }
 }
 
-/// The staged handler can run an app extractor whose request identity is unproven. Give its
-/// answer the same no-reuse policy as a possible submit-key draw. The stages receive the mark
-/// before middleware sees the response, even when the middleware forwards a rebuilt request.
-#[derive(Clone)]
-struct Unproven<H>(H);
-
-impl<H: Handler<T, S>, T, S> Handler<T, S> for Unproven<H> {
-    type Output = Response;
-
-    const ACTION_PATCHES: bool = H::ACTION_PATCHES;
-    const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
-    const PRESERVES_IDENTITY: bool = H::PRESERVES_IDENTITY;
-
-    #[inline]
-    fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
-        use futures_util::FutureExt as _;
-        self.0.call(req, state).map(|mut res| {
-            crate::cache::unrepeatable(&mut res);
-            res
-        })
-    }
-}
-
 /// An answer that is a status alone: the router's `404`. No handler answered it, so it
 /// is marked so as it is made ([`crate::cache::Unshared`]): the error page in its place, and the
 /// answer in any form a middleware turns it into (another status, a redirect, a body of its own),
@@ -508,16 +485,12 @@ impl<S> Clone for Slot<S> {
 }
 
 impl<S: Clone + Send + Sync + 'static> Slot<S> {
-    fn handler<H: Handler<T, S>, T: 'static>(handler: H, staged: bool) -> Self {
+    fn handler<H: Handler<T, S>, T: 'static>(handler: H) -> Self {
         // Known when the route is made, so no other route's requests ask.
         let keeps = handler.keeps();
         let public = handler.public();
         let held = Held::Unbound(Arc::new(move |state| {
-            let handled: Route = if staged && !H::PRESERVES_IDENTITY {
-                Arc::new(Handled::<_, T, _> { handler: Unproven(handler.clone()), state, types: PhantomData })
-            } else {
-                Arc::new(Handled::<_, T, _> { handler: handler.clone(), state, types: PhantomData })
-            };
+            let handled: Route = Arc::new(Handled { handler: handler.clone(), state, types: PhantomData });
             match keeps {
                 Some(shape) => {
                     let unkept = (shape == crate::kept::Shape::Body).then(Default::default);
@@ -687,10 +660,10 @@ impl<S> Default for MethodSet<S> {
 }
 
 impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
-    fn on<H: Handler<T, S>, T: 'static>(mut self, at: usize, handler: H, staged: bool) -> Self {
+    fn on<H: Handler<T, S>, T: 'static>(mut self, at: usize, handler: H) -> Self {
         assert!(self.slots[at].is_none(), "corten: a route has two handlers for {}", NAMES[at]);
         self.keeps |= handler.keeps().is_some();
-        self.slots[at] = Some(Slot::handler(handler, staged));
+        self.slots[at] = Some(Slot::handler(handler));
         let names: &[&'static str] = if at == GET { &["GET", "HEAD"] } else { &NAMES[at..=at] };
         if let Allow::Methods(allowed) = &mut self.allow {
             for name in names {
@@ -778,7 +751,7 @@ macro_rules! methods {
             /// own routes and the tests'; an app's go through [`crate::route::get`] and the others).
             #[inline]
             pub(crate) fn $method<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static>(handler: H) -> MethodSet<S> {
-                MethodSet::default().on($at, handler, true)
+                MethodSet::default().on($at, handler)
             }
         )*
 
@@ -788,7 +761,7 @@ macro_rules! methods {
                 /// This route's handler for this method too.
                 #[inline]
                 pub(crate) fn $method<H: Handler<T, S>, T: 'static>(self, handler: H) -> Self {
-                    self.on($at, handler, true)
+                    self.on($at, handler)
                 }
             )*
         }
@@ -796,17 +769,12 @@ macro_rules! methods {
 }
 methods!(get => GET, head => HEAD, post => POST, put => PUT, delete => DELETE, patch => PATCH, options => OPTIONS, trace => TRACE);
 
-/// An unstaged route has no staged request identity or cache settlement.
-pub(crate) fn unstaged_get<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static>(handler: H) -> MethodSet<S> {
-    MethodSet::default().on(GET, handler, false)
-}
-
 /// A route's handler for every method, those a route never names included; its answers say no
 /// `Allow`.
 #[inline]
 pub(crate) fn any<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static>(handler: H) -> MethodSet<S> {
     let keeps = handler.keeps().is_some();
-    MethodSet { fallback: Some(Slot::handler(handler, true)), allow: Allow::Any, keeps, ..MethodSet::default() }
+    MethodSet { fallback: Some(Slot::handler(handler)), allow: Allow::Any, keeps, ..MethodSet::default() }
 }
 
 /// Routes being gathered for an app (its own, its areas', its APIs', Corten's), each path with its

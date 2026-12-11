@@ -20,14 +20,17 @@ use crate::{
 /// A request as a handler or a middleware takes it whole.
 pub type Request<T = crate::body::Body> = http::Request<T>;
 
-/// The framework knows what its own extractor does with the request it was given. It cannot
-/// make that claim for an app's extractor: even identical parts at return do not prove what
-/// parts a nested extraction used. The private module keeps apps from naming the type in an impl.
-pub struct RequestIdentity(bool);
+/// Which implementation fills an extractor: Corten's own, which reads only what Corten knows it
+/// reads, or the app's, which may read any header. The kept store answers in a handler's place
+/// only when Corten fills every argument (`Handler::FILLED_BY_CORTEN`), so an extractor of the
+/// app's own for one of Corten's types (`State<T>` of a state of the app's) does not let a page
+/// that reads a header be kept for everyone (#2031). An app cannot name the type, so it cannot
+/// claim Corten's.
+pub struct Filled(bool);
 
-impl RequestIdentity {
-    pub(crate) const PRESERVED: Self = Self(true);
-    const UNPROVEN: Self = Self(false);
+impl Filled {
+    pub(crate) const BY_CORTEN: Self = Self(true);
+    const BY_APP: Self = Self(false);
 }
 
 /// Private-module proof; an app cannot classify its extractor as a built-in URL reader.
@@ -52,7 +55,8 @@ pub struct UrlOnly(pub(crate) bool);
     note = "a handler's arguments are Corten's extractors (Req, Params, Form, Caller, ..), State<T> of the routes' state, or an extractor of the app's own that implements corten::extract::FromRequestParts; axum's extractors are not read by Corten's router"
 )]
 pub trait FromRequestParts<S>: Sized {
-    /// This is not an opt-in for application extractors.
+    /// Which implementation fills it ([`Filled`]): the app's, unless it is Corten's own. An app's
+    /// extractor cannot say otherwise:
     ///
     /// ```compile_fail,E0326
     /// use corten::{extract::FromRequestParts, http::request::Parts};
@@ -60,7 +64,7 @@ pub trait FromRequestParts<S>: Sized {
     ///
     /// struct AppInput;
     /// impl FromRequestParts<()> for AppInput {
-    ///     const __IDENTITY: bool = true;
+    ///     const __FILLED: bool = true;
     ///     type Rejection = Infallible;
     ///     async fn from_request_parts(_: &mut Parts, _: &()) -> Result<Self, Infallible> {
     ///         Ok(Self)
@@ -69,10 +73,10 @@ pub trait FromRequestParts<S>: Sized {
     /// ```
     ///
     /// ```compile_fail,E0603
-    /// use corten::handler::RequestIdentity;
+    /// use corten::handler::Filled;
     /// ```
     #[doc(hidden)]
-    const __IDENTITY: RequestIdentity = RequestIdentity::UNPROVEN;
+    const __FILLED: Filled = Filled::BY_APP;
 
     /// What answers the request when the value cannot be read.
     type Rejection: IntoResponse;
@@ -89,7 +93,7 @@ pub trait FromRequestParts<S>: Sized {
 /// where the request does not have it, a refusal (`Rejection`) where it has it and it is wrong.
 pub trait OptionalFromRequestParts<S>: Sized {
     #[doc(hidden)]
-    const __IDENTITY: RequestIdentity = RequestIdentity::UNPROVEN;
+    const __FILLED: Filled = Filled::BY_APP;
 
     /// What answers the request when what it has cannot be read.
     type Rejection: IntoResponse;
@@ -117,7 +121,7 @@ mod private {
 )]
 pub trait FromRequest<S, M = private::ViaRequest>: Sized {
     #[doc(hidden)]
-    const __IDENTITY: RequestIdentity = RequestIdentity::UNPROVEN;
+    const __FILLED: Filled = Filled::BY_APP;
 
     /// What answers the request when the value cannot be read.
     type Rejection: IntoResponse;
@@ -130,7 +134,7 @@ pub trait FromRequest<S, M = private::ViaRequest>: Sized {
 }
 
 impl<S: Send + Sync, T: FromRequestParts<S>> FromRequest<S, private::ViaParts> for T {
-    const __IDENTITY: RequestIdentity = <T as FromRequestParts<S>>::__IDENTITY;
+    const __FILLED: Filled = <T as FromRequestParts<S>>::__FILLED;
     type Rejection = <T as FromRequestParts<S>>::Rejection;
     const URL_ONLY: UrlOnly = T::URL_ONLY;
 
@@ -141,7 +145,7 @@ impl<S: Send + Sync, T: FromRequestParts<S>> FromRequest<S, private::ViaParts> f
 }
 
 impl<S: Send + Sync, T: OptionalFromRequestParts<S>> FromRequestParts<S> for Option<T> {
-    const __IDENTITY: RequestIdentity = <T as OptionalFromRequestParts<S>>::__IDENTITY;
+    const __FILLED: Filled = <T as OptionalFromRequestParts<S>>::__FILLED;
     type Rejection = <T as OptionalFromRequestParts<S>>::Rejection;
 
     #[inline]
@@ -153,7 +157,7 @@ impl<S: Send + Sync, T: OptionalFromRequestParts<S>> FromRequestParts<S> for Opt
 /// The value, or the refusal that would have answered the request, for a handler that answers
 /// it itself.
 impl<S: Send + Sync, T: FromRequestParts<S>> FromRequestParts<S> for Result<T, T::Rejection> {
-    const __IDENTITY: RequestIdentity = <T as FromRequestParts<S>>::__IDENTITY;
+    const __FILLED: Filled = <T as FromRequestParts<S>>::__FILLED;
     type Rejection = Infallible;
 
     #[inline]
@@ -165,7 +169,7 @@ impl<S: Send + Sync, T: FromRequestParts<S>> FromRequestParts<S> for Result<T, T
 
 /// The value read from the whole request, or the refusal that would have answered it.
 impl<S: Send + Sync, T: FromRequest<S>> FromRequest<S> for Result<T, T::Rejection> {
-    const __IDENTITY: RequestIdentity = <T as FromRequest<S>>::__IDENTITY;
+    const __FILLED: Filled = <T as FromRequest<S>>::__FILLED;
     type Rejection = Infallible;
 
     #[inline]
@@ -176,7 +180,7 @@ impl<S: Send + Sync, T: FromRequest<S>> FromRequest<S> for Result<T, T::Rejectio
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Method {
-    const __IDENTITY: RequestIdentity = RequestIdentity::PRESERVED;
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
@@ -185,7 +189,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Method {
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Uri {
-    const __IDENTITY: RequestIdentity = RequestIdentity::PRESERVED;
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
@@ -194,7 +198,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Uri {
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Version {
-    const __IDENTITY: RequestIdentity = RequestIdentity::PRESERVED;
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
@@ -204,7 +208,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Version {
 
 /// The request's headers, copied.
 impl<S: Send + Sync> FromRequestParts<S> for HeaderMap {
-    const __IDENTITY: RequestIdentity = RequestIdentity::PRESERVED;
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
@@ -215,7 +219,7 @@ impl<S: Send + Sync> FromRequestParts<S> for HeaderMap {
 /// The whole request, for a handler that reads it as it came (its body with
 /// [`crate::extract::bytes_up_to`]).
 impl<S: Send + Sync> FromRequest<S> for Request {
-    const __IDENTITY: RequestIdentity = RequestIdentity::PRESERVED;
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, Infallible> {
@@ -226,7 +230,7 @@ impl<S: Send + Sync> FromRequest<S> for Request {
 /// The whole body as [`crate::http::Bytes`], refused with a `413` over the route's limit
 /// ([`crate::App::body_limit`], 2 MiB unless set; [`BodyRejection`]).
 impl<S: Send + Sync> FromRequest<S> for bytes::Bytes {
-    const __IDENTITY: RequestIdentity = RequestIdentity::PRESERVED;
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = BodyRejection;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
@@ -238,7 +242,7 @@ impl<S: Send + Sync> FromRequest<S> for bytes::Bytes {
 /// The whole body as text, refused with a `400` when it is not UTF-8 and a `413` over the
 /// route's limit ([`crate::App::body_limit`], 2 MiB unless set; [`BodyRejection`]).
 impl<S: Send + Sync> FromRequest<S> for String {
-    const __IDENTITY: RequestIdentity = RequestIdentity::PRESERVED;
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = BodyRejection;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
@@ -256,7 +260,7 @@ impl<S: Send + Sync> FromRequest<S> for String {
 /// The body as it comes, unread, for a handler that reads it itself
 /// ([`crate::extract::pieces_up_to`]).
 impl<S: Send + Sync> FromRequest<S> for crate::http::Body {
-    const __IDENTITY: RequestIdentity = RequestIdentity::PRESERVED;
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, Infallible> {
@@ -285,7 +289,7 @@ impl<T: Clone> FromRef<T> for T {
 pub struct State<S>(pub S);
 
 impl<Outer: Send + Sync, Inner: FromRef<Outer>> FromRequestParts<Outer> for State<Inner> {
-    const __IDENTITY: RequestIdentity = RequestIdentity::PRESERVED;
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(_: &mut Parts, state: &Outer) -> Result<Self, Infallible> {
@@ -324,8 +328,10 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
     /// Calling this handler with no request extensions cannot expose the request to app code.
     const DISCARDS_BARE_REQUEST: bool = false;
 
-    /// The staged route can rely on its normal submit-key marks through all its extractors.
-    const PRESERVES_IDENTITY: bool;
+    /// Corten's own implementation fills every argument ([`Filled`]), so what the handler reads
+    /// is what Corten knows its extractors read, and the kept store may answer in its place
+    /// (`answer::Endpoint::public`). No default: each handler, wrapper and stand-in says.
+    const FILLED_BY_CORTEN: bool;
 
     /// The typed route's answer is one that is the same for everyone (`Public`), a page or a
     /// whole body (JSON, text, a file), which the app keeps and gives again
@@ -360,7 +366,7 @@ where
     type Output = Res;
 
     const DISCARDS_BARE_REQUEST: bool = true;
-    const PRESERVES_IDENTITY: bool = true;
+    const FILLED_BY_CORTEN: bool = true;
     const URL_ONLY: bool = true;
 
     #[allow(clippy::manual_async_fn)]
@@ -408,9 +414,9 @@ macro_rules! handlers {
         {
             type Output = Res;
 
-            const PRESERVES_IDENTITY: bool =
-                <$last as FromRequest<S, M>>::__IDENTITY.0
-                    $(&& <$ty as FromRequestParts<S>>::__IDENTITY.0)*;
+            const FILLED_BY_CORTEN: bool =
+                <$last as FromRequest<S, M>>::__FILLED.0
+                    $(&& <$ty as FromRequestParts<S>>::__FILLED.0)*;
 
             const URL_ONLY: bool = $($ty::URL_ONLY.0 &&)* $last::URL_ONLY.0;
 

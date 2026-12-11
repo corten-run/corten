@@ -583,7 +583,7 @@ async fn find_mut<S: Sync, T: Identify<S>>(parts: &mut Parts, state: &S) -> Resu
 }
 
 impl<S: Send + Sync, T: Identify<S>> FromRequestParts<S> for Caller<T> {
-    const __IDENTITY: crate::handler::RequestIdentity = crate::handler::RequestIdentity::PRESERVED;
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
@@ -650,7 +650,7 @@ fn refused(status: StatusCode, message: Option<std::sync::Arc<str>>, header: Opt
 }
 
 impl<S: Send + Sync, T: Identify<S>> OptionalFromRequestParts<S> for Caller<T> {
-    const __IDENTITY: crate::handler::RequestIdentity = crate::handler::RequestIdentity::PRESERVED;
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Option<Self>, Response> {

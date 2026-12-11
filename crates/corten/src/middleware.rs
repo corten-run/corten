@@ -335,9 +335,7 @@ pin_project_lite::pin_project! {
     /// drew a form's new submit key (`crate::cache::Unrepeatable`, put on by the render that drew
     /// it or the watch around a `Public` handler, which marks only the answer, or by [`handle`] for
     /// a request a middleware rebuilt, from the signal its `Req`s mark: `req.rendered` marks only
-    /// that one, in an answer no watch is around, text or `Json<T>`). A staged route with an
-    /// opaque extractor is marked even when no key draw is observed (`router::Unproven`).
-    /// A render marks the
+    /// that one, in an answer no watch is around, text or `Json<T>`). A render marks the
     /// signal its request carries too, and a middleware may have given it one it made, with no
     /// signal or another one: the stages read theirs before they settle the answer, so a middleware
     /// that then makes a new response of this one, without its extensions, takes the mark away no
@@ -345,6 +343,11 @@ pin_project_lite::pin_project! {
     /// not a thread's, so the mark reaches them on whatever thread the answer comes back: a
     /// middleware may poll `next`, or call it, on a scoped thread of its own (a [`Next`] and its
     /// future are `Send`). The usual answer has no extensions, so the look is a null check.
+    /// Each poll also gives the stages' signal what the route's work marked on the thread it ran
+    /// on, a key drawn, a caller read or a locale negotiated, of whatever signal it marked
+    /// (`crate::signal::Custody`): an extractor of the app's own, or a handler that takes the
+    /// whole request, can give its `Req`s another signal, but cannot move a mark off the poll it
+    /// was made in (#2205).
     struct Keyed<'a, F> {
         #[pin]
         answer: F,
@@ -360,7 +363,10 @@ impl<F: Future<Output = Response>> Future for Keyed<'_, F> {
     #[inline(always)]
     fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Response> {
         let this = self.project();
+        // What the route's work marks on this thread, of whatever signal, reaches the stages'.
+        let custody = crate::signal::Custody::start();
         let mut polled = this.answer.poll(cx);
+        custody.settle(this.ends.signal);
         if let std::task::Poll::Ready(res) = &mut polled {
             if res.extensions().get::<crate::cache::Unrepeatable>().is_some() {
                 keyed(this.ends.signal);

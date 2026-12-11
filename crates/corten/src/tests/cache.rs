@@ -1446,83 +1446,150 @@ fn only_framework_state_extraction_can_enable_the_kept_store() {
     assert!(!app_impl.keeps(), "a downstream implementation for AppState is not a store key");
 }
 
-/// Conservative caching does not require observing a mutation or a submit key. Exercise the
-/// policy with harmless extractors that leave the request alone.
+/// An extractor of the app's own that gives the rest of the request a signal of its own, as one
+/// that rebuilds the request's extensions may (#2205).
+struct SwapsSignal;
+
+impl<S: Send + Sync> crate::extract::FromRequestParts<S> for SwapsSignal {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
+        parts.extensions.insert(crate::Signal::default());
+        Ok(SwapsSignal)
+    }
+}
+
+/// An extractor of the app's own that takes the request's signal away, and the one the end of the
+/// chain made for a rebuilt request (`signal::Detached`): each `Req` after it has one of its own.
+struct DropsSignal;
+
+impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignal {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
+        parts.extensions.remove::<crate::Signal>();
+        parts.extensions.remove::<crate::signal::Detached>();
+        Ok(DropsSignal)
+    }
+}
+
+/// #2205: a key drawn through a `Req` whose signal an extractor of the app's own replaced or took
+/// away, or that a handler made itself from the whole request with another signal, into text or
+/// `Json<T>`, which no watch is around, still keeps the answer from shared caches: the end of the
+/// chain gives the stages what each poll of the route marked on its thread, of whatever signal
+/// (`signal::Custody`). So does a key a field drew with no request at all (`to_html`). A route
+/// with an extractor of the app's own that draws nothing keeps the lifetime, CDN headers and tag
+/// a middleware wrote, as before #2205's first fix made every such route private. A locale
+/// negotiated through a replaced signal still puts `Accept-Language` in the answer's `Vary`.
 #[tokio::test]
-async fn staged_answers_with_unproven_extraction_are_not_reused() {
-    use crate::extract::{FromRequest, OptionalFromRequestParts};
+async fn marks_made_through_a_replaced_signal_reach_the_stages() {
+    let mut wrong = Vec::new();
+    wrong.extend(replaced_signal_answers("rebuilt answer", || (WritesShared, RebuiltAnswer)).await);
+    for hop in [Hop::Called, Hop::Polled] {
+        let label = format!("{hop:?}, rebuilt request");
+        wrong.extend(replaced_signal_answers(&label, || (WritesShared, RebuiltAnswer, Rebuilds::Fresh, OnAThread(hop))).await);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Staged middleware that writes a shared `Cache-Control` and a tag on whatever `next` gave.
+struct WritesShared;
+
+impl crate::Middleware for WritesShared {
+    async fn call(&self, req: Request, next: impl crate::middleware::Next) -> Response {
+        let mut res = next.run(req).await;
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=60"));
+        res.headers_mut().insert(header::ETAG, HeaderValue::from_static("\"given\""));
+        res.headers_mut().insert(header::LAST_MODIFIED, HeaderValue::from_static("Tue, 01 Dec 2026 00:00:00 GMT"));
+        res
+    }
+}
+
+/// What [`marks_made_through_a_replaced_signal_reach_the_stages`] finds wrong behind `steps()`.
+async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl Fn() -> M) -> Vec<String> {
+    use crate::extract::{FromRequestParts, OptionalFromRequestParts};
     use crate::route::get as typed;
-    use std::convert::Infallible;
 
     struct MaybeInput;
     impl<S: Sync> OptionalFromRequestParts<S> for MaybeInput {
-        type Rejection = Infallible;
+        type Rejection = std::convert::Infallible;
 
-        async fn from_request_parts(_: &mut http::request::Parts, _: &S) -> Result<Option<Self>, Infallible> {
+        async fn from_request_parts(_: &mut http::request::Parts, _: &S) -> Result<Option<Self>, Self::Rejection> {
             Ok(None)
         }
     }
 
-    struct Whole;
-    impl<S: Sync> FromRequest<S> for Whole {
-        type Rejection = Infallible;
-
-        async fn from_request(_: Request, _: &S) -> Result<Self, Infallible> {
-            Ok(Self)
-        }
-    }
-
-    // Both visible caching headers and validators are deliberately allowed on the control.
-    // RebuiltAnswer discards response extensions; OnAThread moves the route poll across threads.
-    struct Caches;
-    impl crate::Middleware for Caches {
-        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> Response {
-            let no_store = req.uri().path() == "/no-store";
-            let mut res = next.run(req).await;
-            let cache = if no_store { "public, max-age=60, no-store" } else { "public, max-age=60" };
-            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-            res.headers_mut().insert(header::ETAG, HeaderValue::from_static("\"given\""));
-            res
-        }
-    }
-
     let minute = Duration::from_secs(60);
+    let field = || crate::SubmitKey::field(KeyedWrite::FIELDS.submit);
     let routes = Table::new()
-        .route("/public", typed(|_: http::Method, _: Req| async { "framework inputs" }).0)
-        .route("/parts", typed(move |_: Device, _: Req| async move { Public::new(minute, "opaque parts") }).0)
-        .route("/optional", typed(|_: Option<MaybeInput>| async { "optional input" }).0)
-        .route("/no-store", typed(|_: Result<Whole, Infallible>| async { "opaque whole request" }).0)
-        // A route for every method (`any`), whose handler sits in the route's fallback slot.
-        .route("/any", crate::router::any(|_: Device| async { "any method" }));
+        .route("/swapped", typed(move |_: SwapsSignal, req: Req| async move { req.rendered(field()).into_string() }).0)
+        .route("/dropped", typed(move |_: DropsSignal, req: Req| async move { req.rendered(field()).into_string() }).0)
+        .route(
+            "/handler-body",
+            typed(move |req: Request| async move {
+                let (mut parts, _) = req.into_parts();
+                parts.extensions.insert(crate::Signal::default());
+                let Ok(req) = <Req as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
+                req.rendered(field()).into_string()
+            })
+            .0,
+        )
+        .route("/to-html", typed(move |_: Device| async move { field().to_html() }).0)
+        .route("/swapped-quiet", typed(|_: SwapsSignal, _: Req| async { "quiet" }).0)
+        .route("/device", typed(move |_: Device| async move { Public::new(minute, "device") }).0)
+        .route("/optional", typed(|_: Option<MaybeInput>| async { "optional" }).0)
+        .route("/any", crate::router::any(|_: Device| async { "any method" }))
+        .route(
+            "/language",
+            typed(|_: SwapsSignal, req: Req| async move {
+                let t: WordsMsg = req.t();
+                t.item_listings().to_string()
+            })
+            .0,
+        );
     #[cfg(feature = "json")]
-    let routes = routes.route("/json", typed(|_: Device, _: Req| async { Json("opaque JSON") }).0);
-    // Do not put a fresh or artificial signal into an extractor; prove the guard independent of
-    // which request extensions the middleware forwards.
-    let app = App::new(Routes::from(routes)).middleware((Caches, RebuiltAnswer, Rebuilds::Fresh, OnAThread(Hop::Polled)));
-    let router = app.router();
-    let (status, headers, body) = fetch(&router, "GET", "/public", &[]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, "framework inputs");
-    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
-    assert_eq!(headers[header::ETAG], "\"given\"");
-    assert!(CDN_OVERRIDES.iter().all(|name| headers.contains_key(*name)));
-
-    for (uri, cache, expected) in [
-        ("/parts", "private, no-cache", "opaque parts"),
-        ("/optional", "private, no-cache", "optional input"),
-        ("/no-store", "private, no-store", "opaque whole request"),
-        ("/any", "private, no-cache", "any method"),
-        #[cfg(feature = "json")]
-        ("/json", "private, no-cache", "\"opaque JSON\""),
-    ] {
-        let (status, headers, body) = fetch(&router, "GET", uri, &[("if-none-match", "\"given\"")]).await;
-        assert_eq!(status, StatusCode::OK, "{uri}");
-        assert_eq!(body, expected, "{uri}");
-        assert_eq!(headers[header::CACHE_CONTROL], cache, "{uri}");
-        assert!(!headers.contains_key(header::ETAG), "{uri}");
-        assert!(!headers.contains_key(header::AGE), "{uri}");
-        assert!(CDN_OVERRIDES.iter().all(|name| !headers.contains_key(*name)), "{uri}");
+    let routes = routes.route("/swapped-json", typed(move |_: SwapsSignal, req: Req| async move { Json(req.rendered(field()).into_string()) }).0);
+    let keyed: &[&str] = if cfg!(feature = "json") {
+        &["/swapped", "/dropped", "/handler-body", "/to-html", "/swapped-json"]
+    } else {
+        &["/swapped", "/dropped", "/handler-body", "/to-html"]
+    };
+    let router = App::new(Routes::from(routes)).middleware(steps()).router();
+    let asks = [("if-none-match", "\"other\""), ("accept-language", "fr")];
+    let mut wrong = Vec::new();
+    for path in keyed {
+        let (status, headers, body) = fetch(&router, "GET", path, &asks).await;
+        assert_eq!(status, StatusCode::OK, "{label}: {path}");
+        assert!(String::from_utf8_lossy(&body).contains("data-submit value="), "{label}: {path}");
+        if headers[header::CACHE_CONTROL] != "private, no-cache" {
+            wrong.push(format!("{label}: {path}: Cache-Control {:?}", headers[header::CACHE_CONTROL]));
+        }
+        for name in [header::ETAG, header::LAST_MODIFIED] {
+            if headers.contains_key(&name) {
+                wrong.push(format!("{label}: {path}: kept {name}"));
+            }
+        }
+        let kept: Vec<_> = CDN_OVERRIDES.into_iter().filter(|name| headers.contains_key(*name)).collect();
+        if !kept.is_empty() {
+            wrong.push(format!("{label}: {path}: kept {kept:?}"));
+        }
     }
+    for path in ["/swapped-quiet", "/device", "/optional", "/any", "/language"] {
+        let (status, headers, _) = fetch(&router, "GET", path, &asks).await;
+        assert_eq!(status, StatusCode::OK, "{label}: {path}");
+        let validators = headers.contains_key(header::ETAG) && headers.contains_key(header::LAST_MODIFIED);
+        if headers[header::CACHE_CONTROL] != "public, max-age=60" || !validators {
+            wrong.push(format!("{label}: {path}: made private with nothing drawn: {headers:?}"));
+        }
+        if !CDN_OVERRIDES.iter().all(|name| headers.contains_key(*name)) {
+            wrong.push(format!("{label}: {path}: lost the CDN headers with nothing drawn"));
+        }
+        let language = vary_names(&headers).iter().any(|name| name == "accept-language");
+        if language != (path == "/language") {
+            wrong.push(format!("{label}: {path}: Vary {:?}", vary_names(&headers)));
+        }
+    }
+    wrong
 }
 
 /// The keyed answers `steps()`'s middleware sends open to a CDN (`private, no-cache` is the only
@@ -4511,7 +4578,7 @@ struct Named {
 impl crate::handler::Handler<(), ()> for Named {
     type Output = crate::response::Response;
 
-    const PRESERVES_IDENTITY: bool = true;
+    const FILLED_BY_CORTEN: bool = true;
 
     fn keeps(&self) -> Option<crate::kept::Shape> {
         Some(crate::kept::Shape::Body)

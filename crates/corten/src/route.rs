@@ -1296,7 +1296,7 @@ pub(crate) struct NoStoreHandler<H>(pub(crate) H);
 impl<H: crate::handler::Handler<T, S>, T, S> crate::handler::Handler<T, S> for NoStoreHandler<H> {
     type Output = crate::response::Response;
 
-    const PRESERVES_IDENTITY: bool = H::PRESERVES_IDENTITY;
+    const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
 
     #[inline]
     fn call(
@@ -3892,7 +3892,7 @@ where
     R::Path: __private::ReadPath,
     R::Params: Send,
 {
-    const __IDENTITY: crate::handler::RequestIdentity = crate::handler::RequestIdentity::PRESERVED;
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = ParamsRejection;
     const URL_ONLY: crate::handler::UrlOnly = crate::handler::UrlOnly(true);
 
@@ -4719,7 +4719,7 @@ pub(crate) struct Watched<H>(pub(crate) H);
 impl<H: crate::handler::Handler<T, S>, T, S> crate::handler::Handler<T, S> for Watched<H> {
     type Output = crate::response::Response;
 
-    const PRESERVES_IDENTITY: bool = H::PRESERVES_IDENTITY;
+    const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
 
     #[inline]
     fn call(
@@ -4898,9 +4898,9 @@ pub mod __private {
         let handler = handler.into_handler();
         // Known from the answer's type, folded in a release build.
         if <<H as crate::answer::Signature<T>>::Out as crate::response::IntoResponse>::may_share().0 {
-            UnstagedMethods(crate::router::unstaged_get(super::Watched(handler)))
+            UnstagedMethods(crate::router::get(super::Watched(handler)))
         } else {
-            UnstagedMethods(crate::router::unstaged_get(handler))
+            UnstagedMethods(crate::router::get(handler))
         }
     }
 

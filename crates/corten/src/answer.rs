@@ -2888,7 +2888,7 @@ where
     const ACTION_PATCHES: bool = <O::Kind as AnswerKind>::PATCHES;
     const JSON_READ: bool = O::FIXED_JSON.0 && H::URL_ONLY;
     const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
-    const PRESERVES_IDENTITY: bool = H::PRESERVES_IDENTITY;
+    const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
 
     fn keeps(&self) -> Option<crate::kept::Shape> {
         self.public()?.ok()
@@ -2899,7 +2899,7 @@ where
         if !self.shared {
             return None;
         }
-        Some(if !self.keyed || !H::PRESERVES_IDENTITY {
+        Some(if !self.keyed || !H::FILLED_BY_CORTEN {
             Err(Verdict::Unkeyed)
         } else if O::PAGE {
             Ok(Shape::Page)

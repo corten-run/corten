@@ -1110,7 +1110,7 @@ pub struct LiveSince(pub Option<String>);
 /// A feed's cursor ([`feed::Since`]), read by [`feed::Since::read`].
 #[cfg(feature = "feed")]
 impl<S: Send + Sync> crate::extract::FromRequestParts<S> for corten_feed::Since {
-    const __IDENTITY: crate::handler::RequestIdentity = crate::handler::RequestIdentity::PRESERVED;
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> std::result::Result<Self, Self::Rejection> {
@@ -1119,7 +1119,7 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for corten_feed::Since 
 }
 
 impl<S: Send + Sync> crate::extract::FromRequestParts<S> for LiveSince {
-    const __IDENTITY: crate::handler::RequestIdentity = crate::handler::RequestIdentity::PRESERVED;
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> std::result::Result<Self, Self::Rejection> {

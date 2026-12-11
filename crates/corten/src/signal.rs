@@ -187,9 +187,83 @@ const WROTE_EARLY: usize = usize::MAX;
 /// [`Inner::drawn`]: the page rendered the request's notice ([`crate::Req::notice`]), so a
 /// navigation's answer does not send it to the runtime as well.
 const NOTICE_DRAWN: u8 = 1;
-/// [`Inner::drawn`]: the answer may hold a form's new submit key, drawn for this request: no cache
+/// [`Inner::drawn`]: the answer holds a form's new submit key, drawn for this request: no cache
 /// may give it to another visitor ([`Signal::mark_key_drawn`]).
 const KEY_DRAWN: u8 = 2;
+
+/// [`SEEN`]: a form's new submit key was drawn (`form::SubmitField`), whatever request's signal
+/// the render had, or none.
+const SAW_KEY: u8 = 1;
+/// [`SEEN`]: something read who is asking ([`Signal::mark_personal`], [`Signal::mark_caller`]).
+const SAW_PERSONAL: u8 = 2;
+/// [`SEEN`]: a locale was negotiated from `Accept-Language` ([`Signal::ask_language`]).
+const SAW_LANGUAGE: u8 = 4;
+
+std::thread_local! {
+    /// The marks that decide how an answer is cached ([`SAW_KEY`], [`SAW_PERSONAL`],
+    /// [`SAW_LANGUAGE`]) made on this thread, of whatever signal. A signal travels in the
+    /// request's extensions, which an extractor of the app's own, or a handler that takes the
+    /// whole request and makes a `Req` of it, can replace (#2205); which thread a mark was made
+    /// on it cannot change. Read only by [`Custody`], which clears it first, so a mark left by
+    /// anything else (an app's middleware, an error page) is never counted for a route.
+    static SEEN: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Notes `mark` on this thread ([`SEEN`]).
+#[inline]
+fn saw(mark: u8) {
+    SEEN.with(|seen| seen.set(seen.get() | mark));
+}
+
+/// A form's new submit key was drawn on this thread ([`SEEN`]), for whichever request.
+#[inline]
+pub(crate) fn saw_key() {
+    saw(SAW_KEY);
+}
+
+/// One poll of a staged route's work, at the end of the stages' chain (`middleware::Keyed`): what
+/// that poll marked on its thread ([`SEEN`]), of any signal, is marked on the signal the stages
+/// hold, by reference, whatever thread the poll ran on. So a key drawn, a caller read or a locale
+/// negotiated through a `Req` whose signal an extractor or the handler replaced still reaches the
+/// stages, and the answer goes out as if it had been marked on theirs. A route's extractors and
+/// handler run inside these polls; a mark made outside them (by a task the handler spawned or a
+/// thread of its own, with a replaced signal) is not seen, as the handler's watch does not see a
+/// key drawn there (`form::KeyWatch`). Before the poll the thread's marks are cleared, and after
+/// it (also when it unwinds) they are left set where they were before or the poll made them, so
+/// a route polled inside another's (a handler that answers a request of another app in process)
+/// marks the outer one too: an answer made private that could have been shared, never the other
+/// way round.
+#[must_use = "the thread's marks are put back where this is dropped"]
+pub(crate) struct Custody {
+    before: u8,
+    /// The marks are the thread's, so this is not `Send`.
+    thread: std::marker::PhantomData<*const ()>,
+}
+
+impl Custody {
+    #[inline(always)]
+    pub(crate) fn start() -> Self {
+        Custody { before: SEEN.replace(0), thread: std::marker::PhantomData }
+    }
+
+    /// Marks `stages` with what the poll noted: nothing, for the usual poll.
+    #[inline(always)]
+    pub(crate) fn settle(self, stages: &Signal) {
+        let seen = SEEN.get();
+        if seen != 0 {
+            stages.in_custody(seen);
+        }
+    }
+}
+
+impl Drop for Custody {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if self.before != 0 {
+            saw(self.before);
+        }
+    }
+}
 
 /// [`Inner::late`]: a write eligible for late fill, so a whole page the app's or an area's
 /// middleware makes with `Req` carries the head it was made with.
@@ -501,6 +575,7 @@ impl Signal {
     /// key once, however many caller types hash the same. Past the first four distinct hashes a
     /// repeat is mixed in again, which changes the key (a full load), never takes a caller out.
     pub(crate) fn mark_caller(&self, hash: u64) {
+        saw(SAW_PERSONAL);
         for slot in &self.0.marked {
             match slot.compare_exchange(0, hash, Ordering::Relaxed, Ordering::Relaxed) {
                 Ok(_) => break,
@@ -526,6 +601,7 @@ impl Signal {
     /// Marks the answer as differing by something of the visitor's that does not change the page
     /// around `<main>` (their time zone): private, but not part of the page's key.
     pub(crate) fn mark_personal(&self) {
+        saw(SAW_PERSONAL);
         self.0.personal.store(true, Ordering::Relaxed);
     }
 
@@ -557,18 +633,34 @@ impl Signal {
         self.0.drawn.load(Ordering::Relaxed) & NOTICE_DRAWN != 0
     }
 
-    /// The request's answer may hold a form's new submit key ([`crate::cache::Unrepeatable`]): a
+    /// The request's answer holds a form's new submit key ([`crate::cache::Unrepeatable`]): a
     /// page's render that drew one, or the route's answer with that mark (a render's or the watch
-    /// around a handler's, `answer::Made`, or an opaque extractor's, `router::Unproven`) as it comes
-    /// back to the stages' own signal, from whatever thread polled it (`middleware::Keyed`).
-    /// Held by the request, not the response, so
+    /// around a handler's, `answer::Made`) as it comes back to the stages' own signal, from
+    /// whatever thread polled it (`middleware::Keyed`). Held by the request, not the response, so
     /// the stages still see it after a middleware made a new response of the one it was given, to
     /// a request it may have rebuilt, and send it to no shared cache.
     pub(crate) fn mark_key_drawn(&self) {
+        saw(SAW_KEY);
         self.0.drawn.fetch_or(KEY_DRAWN, Ordering::Relaxed);
     }
 
-    /// Whether the request's answer may hold a form's new submit key ([`Signal::mark_key_drawn`]).
+    /// What a poll of the route's work marked on its thread, whichever signal it marked
+    /// ([`Custody`]), marked on this one, the stages'.
+    #[cold]
+    #[inline(never)]
+    fn in_custody(&self, seen: u8) {
+        if seen & SAW_KEY != 0 {
+            self.0.drawn.fetch_or(KEY_DRAWN, Ordering::Relaxed);
+        }
+        if seen & SAW_PERSONAL != 0 {
+            self.0.personal.store(true, Ordering::Relaxed);
+        }
+        if seen & SAW_LANGUAGE != 0 {
+            self.0.asked_language.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the request's answer drew a form's new submit key ([`Signal::mark_key_drawn`]).
     pub(crate) fn key_drawn(&self) -> bool {
         self.0.drawn.load(Ordering::Relaxed) & KEY_DRAWN != 0
     }
@@ -638,6 +730,7 @@ impl Signal {
     /// The request's locale was negotiated from its `Accept-Language`: the answer's `Vary` names
     /// the header, however late it was read (`crate::page::vary_on_language`).
     pub(crate) fn ask_language(&self) {
+        saw(SAW_LANGUAGE);
         self.0.asked_language.store(true, Ordering::Relaxed);
     }
 
@@ -715,7 +808,7 @@ impl std::fmt::Debug for Signal {
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Signal {
-    const __IDENTITY: crate::handler::RequestIdentity = crate::handler::RequestIdentity::PRESERVED;
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
@@ -804,6 +897,38 @@ impl HttpBody for Followed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A poll in custody gives the stages' signal what it marked on any signal, and only that: a
+    /// mark made before it (an app's middleware's) is left on the thread for a watch around it,
+    /// not counted for the route. A route polled inside it that unwinds leaves it its marks.
+    #[test]
+    fn custody_gives_the_stages_what_a_poll_marked_on_any_signal() {
+        SEEN.set(0);
+        let (stages, other) = (Signal::default(), Signal::default());
+        other.mark_personal();
+        let custody = Custody::start();
+        other.ask_language();
+        saw_key();
+        custody.settle(&stages);
+        assert!(stages.asked_language() && stages.key_drawn(), "the poll's marks");
+        assert!(!stages.is_personal(), "a mark made before the poll");
+        assert_eq!(SEEN.get(), SAW_PERSONAL | SAW_LANGUAGE | SAW_KEY, "left for a watch around it");
+
+        SEEN.set(0);
+        let outer = Signal::default();
+        let custody = Custody::start();
+        other.mark_caller(7);
+        let unwound = std::panic::catch_unwind(|| {
+            let _inner = Custody::start();
+            saw_key();
+            panic!("the inner route");
+        });
+        assert!(unwound.is_err());
+        custody.settle(&outer);
+        assert!(outer.is_personal() && outer.key_drawn() && !outer.asked_language());
+        assert_eq!(outer.callers(), 0, "a caller's hash stays with the signal that read it");
+        SEEN.set(0);
+    }
 
     #[tokio::test]
     async fn the_first_reason_wins_and_wakes_every_waiter() {

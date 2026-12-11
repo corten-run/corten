@@ -121,7 +121,7 @@ fn connection_upgrades(headers: &HeaderMap) -> bool {
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Upgrade {
-    const __IDENTITY: crate::handler::RequestIdentity = crate::handler::RequestIdentity::PRESERVED;
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
@@ -139,7 +139,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Upgrade {
 /// `None` for a request that does not ask to switch; one that asks is held to what [`Upgrade`]
 /// is (a switch from another site's page is a 403).
 impl<S: Send + Sync> OptionalFromRequestParts<S> for Upgrade {
-    const __IDENTITY: crate::handler::RequestIdentity = crate::handler::RequestIdentity::PRESERVED;
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Option<Self>, Response> {
