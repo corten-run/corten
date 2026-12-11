@@ -1321,7 +1321,7 @@ fn default_error_document(req: &Req, failure: Failure) -> impl crate::view::Docu
             <body>
                 <main>
                     <h1>{title}</h1>
-                    <p>{text}</p>
+                    <p data-reach-validation="distinct-probe">{text}</p>
                     if let Some(detail) = failure.detail() {
                         <pre>{detail}</pre>
                     }
