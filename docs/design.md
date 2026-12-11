@@ -2734,7 +2734,9 @@ rules something out.
     place an app's step could run and a reader of the app would have to check; what must see the
     raw request first is a tower layer around the whole app ([Limit 12](#limit-fixed-stages)).
     Nor presets or flags that keep some stages and drop others, each another path to
-    read and test. The lean catalog page met the old Revisit-when in letter: it needed the host
+    read and test. [Choice 80](#choice-route-layers) decides how a route is to name the stages
+    it goes without, as a subset of this one order and step by step on the readings it lists;
+    this Choice describes Corten until a pull request lands such a step and rewrites it. The lean catalog page met the old Revisit-when in letter: it needed the host
     check and the document's headers, but not a tag or a cache rule that looks for a caller's
     credentials. Nearly all the cost of the work it did not need was the tag. The tag is now
     decided from the request
@@ -12471,6 +12473,312 @@ rules something out.
     supervisor-socket check at `2c5cd740ca` waited for every worker's accept to end before its
     probe and found the supervisor's socket usable after both shutdown and cancellation.
 
+80. <a id="choice-route-layers"></a>**A route's stages are layers it may go without by name;
+    `App` composes all of them, and a router without `App` keeps the floor.** Decided, not
+    built: [Choice 28](#choice-fixed-stages) and [Limit 12](#limit-fixed-stages) say what Corten
+    does until a pull request lands a step below and rewrites them with it. The goal is that an
+    app composes only what it uses, with `App` the default composition and no private path
+    ([#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030),
+    steps 2 to 5;
+    [#3047 Design a typed router that is safe to serve without App](https://github.com/corten-run/corten/issues/3047)).
+    The names below are this Choice's; the pull request that adds one may spell it better and
+    says so here.
+
+    The floor. What every route keeps is not a stage, and no word removes it: the host check (a
+    name the server does not answer to gets `421`, a request HTTP does not allow `400`); a panic
+    logged and answered `500`; `X-Content-Type-Options: nosniff` and
+    `Content-Security-Policy: sandbox` on an answer the security headers stage does not finish;
+    `private` on an answer that sets a cookie or says `NoStore`, with a CDN's caching lines
+    taken off; and, under an API, the API's JSON for a failure. It is what an `unstaged` route
+    keeps today. A router without `App` keeps it as well: the `Server` of
+    [#3046 Serve a tower service on Corten's HTTP/1 connection without an App](https://github.com/corten-run/corten/pull/3046)
+    checks framing, the target and the authority's syntax and nothing of policy, so a router
+    that dropped the host check there would answer to a rebound name. That pull request took
+    its bare router out for this reason.
+
+    Layers. Each stage of [Choice 28](#choice-fixed-stages)'s order is a layer with two
+    halves: what it resolves once at startup from the route's declaration (its methods, its
+    handler's argument and answer types, its scope's settings), and what is left for a request.
+
+    | Layer | Resolved at startup | Left for a request |
+    |---|---|---|
+    | Host check (the floor) | The names the server answers to | The `Host` line or the target's authority |
+    | Same-origin check | Nothing to run for a method that changes no state | `Sec-Fetch-Site`, then `Origin`, on a write |
+    | Deadline and signal | The scope's deadline and body limit; whether a reader takes the body or a `Signal`, or the answer can stream | The connection's timer once the handler is pending ([Choice 77](#choice-deadline-timer)); a `Signal` only where one is read or the answer streams |
+    | Middleware | Whether the app's, the area's and the API's tuples are all empty | The steps |
+    | Error pages | The scope's page or JSON shape | A failure, when there is one |
+    | Security headers | The scope's lines as one encoded block for each class of answer | A document's nonce |
+    | Cache rule | Whether a reader can see the caller or the request's credentials, and whether the answer type can be shared or tagged; the fixed line where neither | A cookie set, a `NoStore` or submit-key mark, and the tag and `304` where the answer type tags |
+    | Compression | Whether the answer type can ever be coded, and its `Vary` line | `Accept-Encoding`, where it can |
+    | Allowed origins | Whether the API names an origin | `Origin` and the preflight, where it does |
+
+    The order is not an app's to change. A stack is a subset of these layers in that one
+    order, so no route runs an order that no other route runs, which is what
+    [Choice 28](#choice-fixed-stages) refused in presets and flags ("each another path to read
+    and test"): the paths to test are each layer present and absent, not every permutation. A
+    line resolved at startup is written from the scope's encoded block only where nothing after
+    the layer can read or change the answer's `HeaderMap` (no middleware in the scope and no
+    layer around the app, as the planned JSON read decides today); elsewhere it is inserted
+    into the map as now. The startup halves come first, inside `App`, with no route allowed to
+    omit anything (step 2 below): [Choice 28](#choice-fixed-stages)'s Revisit when asks that
+    the work a route's declaration shows the answer cannot use be taken out before a flag is
+    judged, and the planned JSON read was the first of them.
+
+    Naming a stack. A route keeps every stage unless it names the ones it goes without, where
+    it is declared: `#[route("/api/figure", get = figure, without(security_headers, cache_rule))]`.
+    The words are `same_origin`, `deadline`, `middleware`, `error_pages`, `security_headers`,
+    `cache_rule`, `compression` and `allowed_origins`. `unstaged` stays: it is all eight, on a
+    route that answers reads only. The route says what it goes without, not what it keeps, so
+    a word forgotten keeps a protection, and a stage Corten adds later reaches every route that
+    did not name it. Only the route says it, so a route's stack is read in one place and no
+    route has to take back what its module gave away. Settings stay where
+    [Rule 7](#rule-app-and-areas) puts them, on `App`, `Area` and `Api`: a route names stages,
+    never a setting. `App::new(routes)` is every layer with the app's settings, built through
+    the constructors a router without `App` is given, and a test holds the two equal: an API's
+    module answers byte for byte the same mounted in an `App` and served alone with the same
+    stack and `Policy`.
+
+    What the type system holds. The route macro writes the stack as a type from the words
+    (`stage::Stack`, one parameter a stage, kept or gone) and its constructors carry the
+    bounds, as `unstaged`'s do today (`answer::Unstaged` over `Signature::Args`, and
+    constructors that exist for `get` alone). Each bound has a `#[diagnostic::on_unimplemented]`
+    message naming the reader, the word and the fix, and a `compile_fail` doctest beside it
+    ([Rule 8](#rule-compile-errors)):
+
+    1. A write keeps the same-origin check. The constructors for `post`, `put`, `patch`,
+       `delete` and `any` exist only for a stack that keeps `same_origin` (`S: stage::Writes`).
+       An API's allowed origins widen that check; nothing replaces it, and no word lets a write
+       through from any origin, because a caller that is not a browser sends neither
+       `Sec-Fetch-Site` nor `Origin` and passes already. Doctests: `post = save` with
+       `without(same_origin)`, and with `unstaged` (today's).
+    2. A body is read under a deadline and a limit. `Bytes`, `String`, `Form<T>`, `Json<T>`,
+       `Body` and `Request` are `stage::Within<S>` only for a stack that keeps `deadline`,
+       which owns the body limit and the deadline while a body arrives
+       ([Choice 30](#choice-deadline-body)). Doctest: a handler taking `String` on a route
+       `without(deadline)`.
+    3. A reader's context comes from the stage that makes it. `Signal` needs `deadline`;
+       `Nonce` needs `security_headers`; `Req` needs both and `error_pages`; `Caller<T>` and
+       `Req` need an `App`. Doctests: each on a stack without its stage, and `Req` in a
+       `standalone` module. Where types cannot reach (a `Router` driven by another server or a
+       test that skips its stages), the reader answers `500` and logs the stage that was
+       missing, as `ClientIp` does without Corten's connection. Today `Signal` falls back to a
+       signal nothing cancels, `Req` to a shared default and `Nonce` to a fresh nonce no
+       header carries.
+    4. A reader of credentials keeps the cache rule. `HeaderMap`, `Request` and `Caller<T>`
+       are `Within<S>` only for a stack that keeps `cache_rule`: with it gone nothing would
+       mark an answer made from a cookie or an `Authorization` line as personal. Doctest: a
+       handler taking `HeaderMap` on a route `without(cache_rule)`.
+    5. An answer keeps the stage that finishes it (`stage::Answers<S>` over `Signature::Out`).
+       A document keeps `security_headers` and `error_pages`, so no word takes away a
+       document's policy, which [Choice 28](#choice-fixed-stages) rules out; `Public<A>` keeps
+       `cache_rule`, which writes what it says; an answer that streams or patches keeps
+       `deadline`. Doctests: a page on a route `without(security_headers)`, and `Public<A>` on
+       one `without(cache_rule)`.
+    6. The floor has no word. `without(host)`, or any word not in the list, is the macro's
+       error naming the eight; `Router::of` takes the `Policy` that names the hosts and there
+       is no constructor without one. Doctests: both.
+    7. A router without `App` serves only what needs no app. A routes module that says
+       `standalone` (an API's: a page needs the app's nonce, error pages, runtime and assets)
+       has every handler checked against a stack with no app in it, and `Router::of(policy)`
+       takes only such a module (`.api(prices::api)`, the function `App::api` takes, with the
+       same `Api` settings). An `App` mounts a `standalone` module as any other. A router
+       served alone has none of the app's own paths (`/health`, `/corten`). Doctests: `.api`
+       given a module that does not say it, and a `standalone` handler taking `Caller<T>`.
+
+    An `unstaged` route keeps today's further limits ([Limit 12](#limit-fixed-stages)): its
+    path cannot meet Corten's own or an area's, and it cannot sit in a module that says
+    `caller = T`.
+
+    Typed or boxed. A route answers through one boxed future for its stages around one boxed
+    future for its handler ([Choice 28](#choice-fixed-stages)). Two prototypes on
+    `c6d973c068` changed only how an `unstaged` route's lane is put together, and the
+    request-cost kit counted them on one kept connection and one serving thread (the median
+    of three counts of 1,000 requests, two rounds agreeing within one instruction, the three
+    builds' answers byte-identical, measured):
+
+    | Build | `unstaged` | `pipeline` | `unstaged`, depth 16 | `pipeline`, depth 16 | Staged `get`, untouched | Allocations (`unstaged`, `pipeline`) | Stripped probe, bytes |
+    |---|---|---|---|---|---|---|---|
+    | `c6d973c068`: the lane's future around the handler's boxed future | 10,545 | 9,204 | 8,138 | 6,796 | 15,577 | 10, 8 | 5,353,024 |
+    | Boxed layers: the lane's panic catch and its header pass each a boxed layer chosen at startup | 10,956 | 9,619 | 8,550 | 7,212 | 15,576 | 12, 10 | 5,362,976 |
+    | Typed: the lane's future holds the handler's concrete future, in one box | 10,582 | 9,084 | 8,175 | 6,674 | 15,593 | 9, 7 | 5,471,024 |
+
+    A boxed boundary between two layers costs about 207 instructions and one allocation a
+    request (411 to 416 for two), so nine layers chained that way would add about 1,860
+    instructions and nine allocations to a route that keeps them all (estimated from the
+    two). Holding the handler's future inline takes one allocation off and does not pay
+    evenly: 120 to 122 fewer instructions for a handler that answers a `&'static str`, 37
+    more for one that reads `Params` and answers a `String`, 16 more on the staged route the
+    change does not touch (where code was placed, not what it does), and 118,000 bytes (2.2%)
+    on the probe, where the prototype instantiates the lane for every handler. That agrees
+    with what [Choice 28](#choice-fixed-stages) records of generic combinators, and with the
+    typed stack prototyped for the issue above and reported there, whose saving on a JSON read
+    (17,465 to 10,879 instructions, 14 to 10 allocations, measured on a prototype not on
+    `main`) came mostly from what it resolved at
+    startup (1,736 of shared header and extension maps, 1,481 of policy and security lines)
+    and less from futures it no longer boxed (733), at 387,192 bytes for one route. So:
+
+    1. Layers are never boxed one by one. The stack is one value with a slot a layer, resolved
+       at startup, and the request runs one future over it whose steps are shared functions
+       that are not generic over the handler, as the stage future and the lane are now.
+    2. A stack is typed over its handler's future one shape at a time, where a counted reading
+       shows every kit case that takes the shape lower by more than
+       [Choice 76](#choice-counted-or-measured)'s budget and no other case over it, with the
+       binary's size and the build's time recorded beside it, and a cycle reading before any
+       claim of speed. The planned JSON read is the one such shape on `main`: 11,763
+       instructions in place of 17,119 and 9 allocations in place of 14 (measured, in
+       [Choice 28](#choice-fixed-stages)), and 11.1% fewer cycles a request on its `core`
+       workload
+       ([#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049)).
+       By the table the `unstaged` lane does not qualify as measured, and stays as it is.
+    3. A stack with middleware, error pages or a document stays one boxed stage future: its
+       steps are the app's own types, and a failure's future is boxed apart so no answer pays
+       for it.
+
+    The HttpArena entry. Its routes are an API's, each naming what it goes without; it keeps
+    the floor everywhere and what a guarantee above requires:
+
+    | Route | Goes without | Keeps beyond the floor | Lines beyond the status line, `content-type`, `content-length` and `date` |
+    |---|---|---|---|
+    | `GET /pipeline` | `unstaged` | Nothing | `nosniff`, `sandbox` |
+    | `GET` and `POST /baseline11`, the body a `String` | `security_headers`, `cache_rule`, `compression` | Same-origin on the `POST`; deadline and body limit | `nosniff`, `sandbox` |
+    | `GET /delay/{ms}` | `security_headers`, `cache_rule`, `compression` | Deadline: its handler waits | `nosniff`, `sandbox` |
+    | `GET /json/{count}` | `security_headers`, `cache_rule` | Deadline; compression, which the compressed profile asks for | `nosniff`, `sandbox`, `vary: accept-encoding`, and `content-encoding` when coded |
+    | `POST /echo`, the body `Bytes` | `security_headers`, `cache_rule`, `compression` | Same-origin; deadline and body limit | `nosniff`, `sandbox` |
+    | `GET`, `POST` and `OPTIONS /spec` | `security_headers`, `cache_rule`, `compression` | Same-origin on the `POST`; deadline | `nosniff`, `sandbox`, and `allow` on `OPTIONS` |
+    | `GET` and `POST /spec/headers`, which reads `HeaderMap` | `security_headers`, `compression` | Same-origin on the `POST`; deadline; the cache rule (guarantee 4) | `nosniff`, `sandbox`, `cache-control: private, no-cache` |
+
+    HttpArena's validation reads `Content-Type` on the text and JSON routes, `Content-Encoding`
+    on the compressed profile, `Allow` on `OPTIONS /spec` and the echoed headers, and no other line
+    (`http-arena/HttpArena@dad3e5792d`). The baseline answer is 391 bytes at `628589f586`
+    (measured) and would be 185 (estimated from that answer's measured lines: the document
+    policy's 69, `Referrer-Policy` 50, `X-Frame-Options` 23,
+    `Cross-Origin-Opener-Policy` 41, `Cache-Control` 34 and `Vary` 23 gone, `sandbox` 34
+    added), against 103 for the same answer from ntex 4.12.1 (measured). Of the 82 that remain, 67 are
+    the floor's two lines and 15 are `; charset=utf-8`. The target was what HttpArena checks
+    and nothing more, and the floor's lines are more. They stay: Corten cannot see from a
+    route whether a browser reaches it, and an answer a browser sniffs or runs is what the
+    floor is for, which the order of the [values](../README.md#values) puts before speed.
+    Taking them off is not this Choice's to decide (Revisit when, below).
+
+    The entry counts as HttpArena's Standard when the guide recommends the composition for a
+    real case: Standard allows a setting that is not the default only where the framework's
+    production guide recommends it, and none that disables validation or error handling
+    (`http-arena/HttpArena@dad3e5792d`). The guide can say it honestly for an API whose
+    callers are services, behind a gateway that owns what a browser is told: go without
+    `security_headers` (a page's policy, framing and referrer lines protect a document, and
+    the floor's two remain), without `cache_rule` where the handler reads no caller,
+    credentials or headers (which the compiler holds), and without `compression` where the
+    answers are small or the gateway codes them. The host check, the same-origin check on
+    writes, the deadline, the body limit and the handling of a panic or a failure all stay,
+    so nothing that validates or handles errors is off. The guide does not recommend it for a
+    route a browser calls. Until that section is written (step 7) the entry is not moved.
+
+    The order it is built in, smallest first, each pull request reviewable and readable alone:
+
+    1. Missing context fails with its reason (guarantee 3's runtime half). Values 4: what the
+       compiler cannot see fails where it is seen. Tests: each reader through a `Router`
+       driven without its stages; the existing suites. Reading: counted. Estimated cost: none
+       to about 10 instructions on `get` (the lookups exist; a default becomes a branch),
+       none on `unstaged`, whose handlers cannot take these readers. Benefit: closes what took
+       the bare router out of the standalone `Server`'s pull request, and step 6 needs it. It
+       changes what a test that calls a handler outside an app sees, so it carries a changelog
+       note.
+    2. The startup halves, one layer a pull request, inside `App`, no word and no stage
+       omitted: no negotiation for an answer type that can never be coded; the security and
+       cache lines of text and byte answers from the scope's encoded block, as JSON's are; no
+       `Signal` made where no reader takes one and the answer cannot stream; a write's plan
+       for buffered readers. Values 1 and 6: the default path gets cheaper with no new
+       concept. Tests: the planned and the ordinary path held equal for each answer class, as
+       the JSON read's parity test does, and the security, cache and cancellation suites.
+       Reading: counted for no regression, with answers byte-identical; cycles for a claim of
+       speed. Estimated benefit: the kit's staged `get` costs 5,032 instructions and two
+       allocations more than `unstaged` at `c6d973c068` (measured), an upper bound for a text
+       read since the staged handler also takes a body; the JSON read took 5,356 of its 17,119
+       (measured). Cost: a planned path for each answer class, kept equal by its test, and
+       binary size (0.83% for the JSON read, measured in its pull request).
+    3. One stack value. `App` builds each route's plan as one value with a slot a layer;
+       `unstaged`'s lane is that value with every slot empty and the planned JSON read one
+       shape of it. No surface. Values 6: the default is built from the pieces. Tests: every
+       kit case's answer byte-identical; `router::tests::staged_page_future_sizes`. Reading:
+       counted, every case inside the budget (0.5%: about 53 instructions on `unstaged` and 78
+       on `get` as counted at `c6d973c068`), allocations and idle live bytes unchanged. Benefit: none a
+       request; steps 4 to 6 become one path, not three. If the lane goes over its budget it
+       stays its own function over the same steps.
+    4. `without(...)` on a read, with guarantees 3 to 6 and their doctests. This is the pull
+       request that rewrites [Choice 28](#choice-fixed-stages) and
+       [Limit 12](#limit-fixed-stages). Values 4, 5 and 7: one spelling, the default
+       unchanged, each mistake a compile error. Tests: each word alone and all together
+       against the full stack's answer less that layer's lines; the doctests; a smoke check in
+       `examples/card-market`. Reading: counted for routes that name nothing (unchanged), a
+       kit case for a named stack, and cycles before the guide recommends it, which is what
+       [Choice 28](#choice-fixed-stages)'s Revisit when asks of a flag. A word that saves
+       nothing measurable after step 2 is not added. Estimated benefit after step 2: what a
+       request alone decides, and bytes, 206 of the baseline answer's 391 (estimated).
+    5. Writes and bodies on a named stack, with guarantees 1 and 2. `unstaged` still answers
+       reads only. Tests: the doctests; a cross-site write refused on a route without security
+       headers; the body limit and the deadline while a body arrives on a named stack.
+       Reading: counted (`post` unchanged, a kit case for a named write).
+    6. A router without `App`: `Router::of(policy)` and `standalone`, with guarantees 6 and
+       7, on the standalone `Server` once its pull request merges; protocol handoff stays with
+       [#3048 Design protocol handoff for standalone Server](https://github.com/corten-run/corten/issues/3048).
+       Values 6. Tests: the HTTP/1 differential suite through the router on `Server`; the
+       floor (421, 400, a panic, its lines); byte equality with the same module in an `App`;
+       the doctests. Reading: counted: a route served alone costs no more than the same stack
+       in an `App`, within the budget.
+    7. The guide's section for an API behind a gateway (`docs/guide/app.md`,
+       `docs/guide/deploy.md`) and the HttpArena entry moved to it. Tests: HttpArena's
+       validation and the entry's captured answers. Reading: measured, server CPU a request on
+       each profile against the entry as it was, with the bytes on the wire recorded.
+    8. A typed stack for a shape that earns it (rule 2 above), a shape a pull request.
+
+    Not chosen: a list of the stages a route keeps (`stages(host, deadline)`), where a stage
+    forgotten is a protection missing and a stage added later is skipped in silence. Stages
+    as tower layers or any chain of boxed layers: no stage is a tower service
+    ([Choice 25](#choice-axum-router)), and a boxed boundary measured about 207 instructions
+    and an allocation. An order a route or an app chooses. `without` on a routes module, an
+    area or the app, which would have a route's stack read in two places. A word for the
+    floor, or a router that serves without a host policy. A word that lets a write through
+    from any origin. A setting on a route. A second builder for the router served alone: it
+    takes the `Policy` and the `Api` an app takes. Every route's stack typed over its handler:
+    measured uneven above, and paid in the binary by every handler. The page layer behind a
+    feature, the last step of the issue above, is not part of this Choice.
+
+    Stands on: measured (the three builds above, instructions and allocations counted on one
+    build host with no cycle reading, so they rank shapes and do not claim speed); measured,
+    of a prototype not on main (the typed stack's 17,465 to 10,879 instructions and where
+    its profile put the saving, reported on the issue this Choice answers); measured (the
+    planned JSON read's instructions in [Choice 28](#choice-fixed-stages) and its cycles in its
+    pull request, linked above); platform
+    (browsers send `Sec-Fetch-Site` or `Origin` on a cross-site write and a client that is
+    not a browser sends neither; HttpArena validates the lines named above and defines
+    Standard as quoted); reasoned (a stack that is a subset in one order adds a present and
+    an absent case a layer, not an order; a word that takes away keeps a protection when it
+    is forgotten); bet (the apps that want part of the stages are APIs called by services,
+    behind a gateway, and an API served alone does not need `Caller<T>`); value (Values 6:
+    higher-level features built from the pieces an app can use directly; Values 7: the
+    default stays production-ready; Values 4: each combination the defaults prevent fails to
+    compile; correctness and security before speed, which keeps the floor).
+
+    Revisit when: a step's reading goes against it, in which case the step is not landed and
+    this Choice says so: step 2 leaves no word in step 4 a saving in cycles beyond the spread
+    of alternated rounds, or step 3 puts the `unstaged` lane or the staged `get` over
+    [Choice 76](#choice-counted-or-measured)'s budget; or an app needs a stage order this
+    one cannot give, or a route needs to go without the same-origin check on a write for a
+    caller that is a browser; or an API served alone needs `Caller<T>` or the app's health
+    paths; or the floor's two lines are measured to cost a route no browser can reach more in
+    cycles a request than the spread of alternated rounds and the maintainer accepts a named
+    declaration that the route is not browser-reachable; or HttpArena changes what Standard
+    allows or what its validation reads; or a counted reading shows a stack shape other than
+    the JSON read that pays typed.
+
+    Last checked: 2026-12-11, the three request-cost builds on `c6d973c068` (the kit's
+    `unstaged`, `pipeline` and `get` cases at depth 1 and the first two at depth 16, three
+    counts of 1,000 requests in each of two rounds, allocations once, answers compared with
+    `Date` masked) and the baseline answer's lines captured at `628589f586`; 2026-12-11,
+    HttpArena's `scripts/validate.sh` and its Standard rules read at
+    `http-arena/HttpArena@dad3e5792d`; 2026-12-11, the readers' fallbacks, the lane and the
+    stage future read at `c6d973c068`.
+
 ## Rules
 
 1. <a id="rule-html-macro"></a>Markup is written in `html!`, never built from strings in a script. A script makes new
@@ -12836,7 +13144,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     request before every stage is a tower layer around the whole app (`.layer(l)`), and there is
     no step for one route, whose needs are its handler's arguments and return type. A route
     takes every stage or, with `unstaged`, none. Planning a buffered JSON read changes where
-    the fixed work runs, not what a route may omit. An unstaged route has
+    the fixed work runs, not what a route may omit. [Choice 80](#choice-route-layers) decides
+    how a route is to name the stages it goes without; none of it is built, and this limit
+    holds until a pull request lands a step of it. An unstaged route has
     no same-origin check, deadline, middleware,
     error page, security headers but `nosniff` and `sandbox`, cache rule but `private` on a
     cookie, or allowed origins, which its handler gives itself if it needs them; the host check
