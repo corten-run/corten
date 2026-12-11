@@ -223,11 +223,15 @@ A plan in two parts, a pilot and then a gated run whose K the pilot gives:
 2. `node plan.mjs <plan.json> gated <workload> <work dir> --sized-from <pilot work dir>/results`
    takes that K, and refuses when the pilot ran under another plan file or on other files than
    the plan now names by path, is not eligible or sizes no K. Then `build.sh` and `run.sh` on the
-   new work directory. Under the [machine-and-boot rules](../../CONTRIBUTING.md#workloads-on-separate-hosts),
-   a plan's own pilot and gate use the same assigned machine and boot, not just the same CPU
-   model. Those rules apply even if parts run serially or the plan omits `split`. If a gate
-   uses an earlier eligible A/A from another machine, post the gate host's IDs before the new
-   plan's first turn. `run.sh` still refuses a CPU model other than the sizing A/A's.
+   new work directory, on a host of the pilot's CPU model. Under the
+   [machine-and-boot rules](../../CONTRIBUTING.md#workloads-on-separate-hosts), a split plan
+   keeps a workload's pilot and gated part on its assigned machine and boot.
+
+   A plan run on one machine posts no host assignment and may reboot between parts.
+   If any part runs on another machine, whether for a split plan or for a gate run on another
+   machine of the pilot's CPU model, post each machine's machine ID fingerprint and Linux
+   boot ID before its first turn under the plan, including a dry-run turn. A part whose saved
+   IDs do not match the posted IDs for its machine is not read.
 
 With a number for K the plan's `sizedFrom` says which A/A it was sized from. When that A/A is
 results of this kit, `--sized-from <results dir>` checks the number: the A/A must be eligible, K
@@ -571,14 +575,14 @@ side's aligned sections, its list and the second pads' lines.
 10. It does not know whether a part of a plan has been run before. It refuses a work directory
     that already holds results; a second run in another work directory or on another host, or
     results thrown away, it cannot see. Running each part once and keeping what it left is the
-    author's. For [workloads on separate hosts](../../CONTRIBUTING.md#workloads-on-separate-hosts),
-    run `sh run.sh --host-id` from the kit directory on each host before any turn. It prints the
-    same fields as `results/host-id.txt` without running a probe: model, microcode, kernel, OS,
-    `machine-id` (the SHA-256 of `corten-placement/v1`, a newline, the Linux machine ID, and a final
-    newline) and `boot-id` (the Linux boot UUID). Put those two IDs alongside each host label in
-    the posted plan or amended assignment, not in `plan.json`. The kit enforces the exact CPU
-    model in `plan.json` for a split plan but does not enforce the posted assignments. Do not
-    read a part whose IDs do not match its posted assignment. Match each `placement.txt` to its
+    author's. When the [machine-and-boot rules](../../CONTRIBUTING.md#workloads-on-separate-hosts)
+    call for posted IDs, run `sh run.sh --host-id` from the kit directory on each host before that
+    host's first turn. It prints the same fields as `results/host-id.txt` without running a probe:
+    model, microcode, kernel, OS, `machine-id` (the SHA-256 of `corten-placement/v1`, a newline,
+    the Linux machine ID, and a final newline) and `boot-id` (the Linux boot UUID). Put those two
+    IDs in the posted plan or assignment, alongside the host label if assigned, not in
+    `plan.json`. The kit enforces the exact CPU model in `plan.json` for a split plan but does
+    not enforce the posted assignments. Match each `placement.txt` to its
     part's run ID and check its UTC `started` and `ended` lines for overlap between parts on one
     host. Two labels with one boot ID share one running kernel: their parts must not overlap.
     Equal fingerprints alone do not identify one machine: cloned images can carry the same
