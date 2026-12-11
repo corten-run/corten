@@ -119,6 +119,8 @@ test("strict JSON replay reads the producer policy and blobs from the exact comm
   assert.throws(() => verifyProducer(unmarked), /timed producer source\/I\/O\/caps differ from verifier/);
   unmarked.sources["load-resource-proof.mjs"] = sha256(predecessorSource("load-resource-proof.mjs"));
   unmarked.sources["load-resource-capture.mjs"] = sha256(predecessorSource("load-resource-capture.mjs"));
+  assert.throws(() => verifyProducer(unmarked), /timed producer source\/I\/O\/caps differ from verifier/, "the old runner must also use its old phase capture");
+  unmarked.sources["phase.mjs"] = sha256(predecessorSource("phase.mjs"));
   verifyProducer(unmarked); // Valid predecessor, but never interchangeable with its successor.
   assert.throws(() => verifyProducerAtCommit(unmarked, measured, root), /differs from measured commit: run\.mjs/);
   writeFileSync(join(dirname(path), "process.mjs"), "different command process source\n");

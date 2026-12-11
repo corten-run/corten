@@ -20,6 +20,7 @@ const scheduledSources = Object.freeze([...producerSources, "run.mjs", "phase.mj
 // directly rather than requiring a new field in historical evidence.
 const beforeAppSocketPolicy = {
   "run.mjs": "51666369108b3e4db5c1d8e155ed0444334c25b9ecc297ffbfea194e6de7aca8",
+  "phase.mjs": "3cb7f04e8aede863040db6940c5f94df98149aaa673d2a1b113fc0644cd9ef78",
   "contract.mjs": "76027a3624cb3db7ea9fcac1537b0338686ac293b87b8e4248dc37f1dc9b2ab4",
   "load-resource-capture.mjs": "fd8a50fc8665b0d234c43d86607d0c403cd0fe156c007aaeb05c90c4f7dd0f30",
   "load-resource-proof.mjs": "3f82c686d5343d8dab64148eed57155dd4388489d8cc4ce10625f5600db1fa70",
@@ -41,8 +42,8 @@ export function verifyProducer(value) {
       && value.sources?.["run.mjs"] === beforeAppSocketPolicy["run.mjs"]) {
     delete expected.appUpstreamSockets;
     delete expected.sources["contract.mjs"];
-    expected.sources["run.mjs"] = beforeAppSocketPolicy["run.mjs"];
-    for (const name of ["load-resource-capture.mjs", "load-resource-proof.mjs"]) expected.sources[name] = beforeAppSocketPolicy[name];
+    for (const name of ["run.mjs", "phase.mjs", "load-resource-capture.mjs", "load-resource-proof.mjs"])
+      expected.sources[name] = beforeAppSocketPolicy[name];
   }
   same(value, expected, "timed producer source/I/O/caps differ from verifier");
 }
