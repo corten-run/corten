@@ -487,8 +487,10 @@ Corten's native Catalog and Marketplace record routes use one direct HTTP/1.1 GE
 and drive its connection in the request future. The existing ten-second deadline
 covers connecting and reading. A 404 denotes a missing record only after its HTTP
 body is complete; other unsuccessful statuses likewise consume and discard their
-bodies. The request return or deadline drops the local socket without waiting for
-a background task. This does not prove the peer finished its own work. Page and
+bodies. Only a completed HTTP exchange can return its connection to the source’s idle pool
+(up to 256 connections, checked for expiry after four seconds at checkout). A failed,
+cancelled or timed-out exchange drops its socket without waiting for a background task.
+A send that loses a race with a peer close is not retried. This does not prove the peer finished its own work. Page and
 form reads keep their existing pooled clients.
 
 Express's native Catalog and Marketplace record routes discard an upstream 404's

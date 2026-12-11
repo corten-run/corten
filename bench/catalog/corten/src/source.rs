@@ -39,6 +39,7 @@ pub enum Source {
     /// `base` is parsed once, at startup: a request clones it and adds the record's path.
     Api {
         client: reqwest::Client,
+        native: crate::source_http::Pool,
         base: Arc<reqwest::Url>,
     },
 }
@@ -69,7 +70,7 @@ impl Source {
         if let Some(idle) = idle {
             client = client.pool_idle_timeout(idle);
         }
-        Ok(Self::Api { client: client.build()?, base: Arc::new(base) })
+        Ok(Self::Api { client: client.build()?, native: Default::default(), base: Arc::new(base) })
     }
 
     pub async fn record(&self, id: &str) -> corten::Result<Option<Arc<Record>>> {
@@ -83,10 +84,11 @@ impl Source {
     async fn fetch(&self, id: &str, native_json: bool) -> corten::Result<Option<Arc<Record>>> {
         match self {
             Self::Fixture(records) => Ok(records.get(id).cloned()),
-            Self::Api { client, base } => {
+            Self::Api { client, native, base } => {
                 let url = record_url(base, id)?;
                 let (status, bytes) = if native_json {
-                    crate::source_http::get(&url, None, UPSTREAM_TIMEOUT)
+                    native
+                        .get(&url, None, UPSTREAM_TIMEOUT, UPSTREAM_IDLE)
                         .await
                         .map_err(|error| error.with_status(reqwest::StatusCode::INTERNAL_SERVER_ERROR))?
                 } else {

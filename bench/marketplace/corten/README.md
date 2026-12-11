@@ -50,9 +50,10 @@ Client disconnect still drops the handler's awaited reqwest future; no spawned
 fetch, shared renderer or framework change is involved. The app's existing
 request deadline and matched connection limit remain unchanged.
 
-With the API source, the native record JSON route opens a fresh connection per read and
-disables Reqwest retries. The fresh connection also rules out Hyper's separate
-canceled-request retry on a pooled connection. Page and alert reads keep their
+With the API source, the native record JSON route reuses a completed HTTP/1.1 exchange’s connection
+for up to four seconds idle. It sends exactly one GET, even if a reused connection fails.
+The read owns its socket through the last body frame; cancelling it or reaching its
+deadline closes the socket without another task. Page and alert reads keep their
 existing upstream pool.
 
 `tests/lifetime.mjs` exercises real native production images for Corten, ASP.NET
