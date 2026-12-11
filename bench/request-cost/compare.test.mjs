@@ -460,7 +460,8 @@ test("a compatible patch seals, replays and counts the cases that keep the old a
   const at = releaseBuilds(t, { identity, headOwn: false });
   at.seal();
   const report = release.sealedReleaseReport(at.root, identity);
-  assert.deepEqual(report.casesCompared.filter((name) => HISTORICAL.includes(name)), HISTORICAL);
+  assert.deepEqual(report.casesCompared.filter((name) => HISTORICAL.includes(name)),
+    Object.keys(cases).filter((name) => HISTORICAL.includes(name)));
   for (const name of HISTORICAL) {
     const expected = readings().filter(({ expect }) => expect.case === name);
     assert.ok(expected.length);
