@@ -447,9 +447,10 @@ Every saved metric, aggregate and pass-cell projection is recomputed. Reports re
 failed and missing passes, response counts and min/median/max ranges. Each saved pass
 replays on its own, so an invalid pass cannot hide later ones. Phases that independently
 replay keep their request counts, including failures. When the report-wide checks pass,
-a row with incomplete attribution or a saved timing mismatch excludes only its app,
+a row with incomplete app attribution or a saved timing mismatch excludes only its app,
 as does a supported timed target failure. The report names excluded apps and lists only
-apps whose every row passed in `comparisonEligibleApps`. Report-wide problems, including
+apps whose every row passed in `comparisonEligibleApps`, even if the attempt itself is
+incomplete. Report-wide problems, including load-generator or upstream evidence,
 configuration, provenance, execution continuity (including a missing window), cleanup
 or suite outcome, still make the attempt incomplete and every app incomparable.
 `--require-complete` still requires the whole group to be a baseline.

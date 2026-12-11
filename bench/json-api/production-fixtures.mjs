@@ -52,7 +52,7 @@ export function phaseFixture(phase, responses = ["ok", "ok", "ok"], offset = 0, 
 
 // `fault` makes one phase's native command time out as process.mjs reports it, saved as
 // run.mjs saves it. `cells` limits timing to "app/key" cells so multi-pass controls stay small.
-// `loadCpu(stage)` sets the sampled k6 CPU percent per phase; without it every sample is 10.
+// `loadCpu(stage, { app, profile, pass })` sets sampled k6 CPU; by default every sample is 10.
 export async function productionFixture(folder, { failure, fault, passes = 1, cells, commit, placement, loadCpu = () => 10, paceApiWarmup = false, scheduled = false } = {}) {
   const f = result(["--duration", "1", "--warmup", "1", "--rate", "3"], { artifacts: new ByteStore(), commit, ...(placement ? { placement } : {}) }), s = f.summary;
   s.schema = timedSchema; s.producer = producerProvenance(scheduled ? scheduledProducerSchema : undefined); s.options.passes = passes;
@@ -137,7 +137,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
             },
             async copy(source, target) { writeFileSync(target, JSON.stringify(source.includes("summary") ? synthetic.summary : synthetic.clock)); },
             async counters() { const value = counter + counted++ * 100000; return Object.fromEntries((profile.source === "api" ? ["app", "upstream"] : ["app"]).map((r) => [r, value])); },
-            sample() { return { async stop() { return Object.fromEntries((scheduled ? ["app", "upstream"] : ["app", "upstream", "load"]).map((r) => [r, [100, 800].map((t) => ({ t: synthetic.command.clock.startedAt + t, cpu: r === "load" ? loadCpu(stage) : 10, mem: 8 }))])); } }; },
+            sample() { return { async stop() { return Object.fromEntries((scheduled ? ["app", "upstream"] : ["app", "upstream", "load"]).map((r) => [r, [100, 800].map((t) => ({ t: synthetic.command.clock.startedAt + t, cpu: r === "load" ? loadCpu(stage, { app, profile, pass }) : 10, mem: 8 }))])); } }; },
             ...(scheduled ? { sampleLoad(id) {
               const start = synthetic.command.clock.startedAt, pid = 42;
               const participant = { pid, processObject: "1:2", startTicks: "1234", path: `/system.slice/docker-${id}.scope`,

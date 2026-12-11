@@ -14,6 +14,12 @@ import { timedSummarySchema, timedCaseProjection } from "./timed-outcomes.mjs";
 import { deriveProductionPhase, legacyProducerSchema, verifyProducer, verifyProducerSources } from "./production.mjs";
 import { describePlacement, recordedPlacement } from "./placement.mjs";
 
+const appAttributionReasons = new Set([
+  "failed-API-request-without-observed-upstream-completion",
+  "client-timeout-lacks-application-request-completion-tail-observation",
+  "prior-phase-application-tail-unobserved",
+]);
+
 function gitAtMeasuredCheckout(repo, args, options) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
   return spawnSync("git", ["--no-replace-objects", "-C", repo, ...args], {
@@ -104,13 +110,13 @@ function inspectReport(summary, { load, commit, verifySource }) {
   assert.ok(typeof load === "function", "raw evidence reader required");
   const warnings = [], apps = {}, cases = summary.group.cases, preparationGates = [], execution = new Map();
   const appProblems = new Set();
-  let attemptComplete = true, replayedAttempt = true, replayedComplete = true;
+  let sharedChecksPassed = true, replayedAttempt = true, replayedComplete = true;
   const gated = summary.timingDisposition === "gated-functional";
   const preparation = timed && summary.options.checkOnly === true;
   const replayTiming = timed && !gated && !preparation;
   const problem = (label, error, app) => {
     warnings.push(`${label}: ${error.message ?? error}`);
-    if (app === undefined) attemptComplete = false;
+    if (app === undefined) sharedChecksPassed = false;
     else appProblems.add(app);
   };
   const check = (label, fn, { preparation = true, app } = {}) => {
@@ -252,8 +258,12 @@ function inspectReport(summary, { load, commit, verifySource }) {
         replayedAttempt &&= row.functionalComplete && producerTiming;
         replayedComplete &&= row.functional && producerTiming && !targetFailed;
         row.timedOutcome = gated ? "not-run-functional-gate" : preparation ? "not-run-check-only" : !observationComplete ? "incomplete" : targetFailed ? "failed" : "passed";
-        if (!observed && timing && replayTiming) problem(`${app} ${key} attribution`,
-          derivedRuns.flatMap((r) => Object.values(r.phases).flatMap((p) => p.incompleteReasons)).join("; "), app);
+        if (!observed && replayTiming) {
+          const reasons = derivedRuns.flatMap((r) => Object.values(r.phases).flatMap((p) => p.incompleteReasons));
+          // Shared or new reasons block every comparison, even alongside a saved timing mismatch.
+          if (reasons.length) problem(`${app} ${key} attribution`, reasons.join("; "),
+            reasons.every((reason) => appAttributionReasons.has(reason)) ? app : undefined);
+        }
       }
       // Partial values are retained and labeled, never zero-filled or a complete comparison.
       const available = timed ? derivedRuns.filter((r) => r.phases.sat64).map((r) => ({ phases: Object.fromEntries(Object.entries(r.phases).map(([p, metrics]) => [p, { metrics }])) }))
@@ -296,26 +306,27 @@ function inspectReport(summary, { load, commit, verifySource }) {
     assert.deepEqual(summary.failures, [], "recorded runner failures"); assert.deepEqual(summary.cleanupFailures, [], "recorded cleanup failures");
     assert.notEqual(summary.options.checkOnly, true, "check-only evidence is not a timed baseline");
   }, { preparation: false });
+  const attemptComplete = sharedChecksPassed && (!timed || replayedAttempt);
   const functionalAttemptComplete = preparationGates.every(Boolean);
-  const outcomes = summary.group.apps.map((app) => ({ app, outcome: timed && (!attemptComplete || appProblems.has(app)) ? "incomplete"
+  const outcomes = summary.group.apps.map((app) => ({ app, outcome: timed && (!sharedChecksPassed || appProblems.has(app)) ? "incomplete"
     : Object.values(apps[app]).some((r) => r.functionalComplete && !r.functional || r.timedOutcome === "failed") ? "failed"
     : Object.values(apps[app]).some((r) => !r.functionalComplete || timed && !r.attemptComplete) ? "incomplete" : "passed" }));
-  const comparisonEligibleApps = attemptComplete && !gated && !negative
+  const comparisonEligibleApps = sharedChecksPassed && !gated && !negative
     ? outcomes.filter(({ outcome }) => outcome === "passed").map(({ app }) => app) : [];
   const baseline = comparisonEligibleApps.length === summary.group.apps.length;
   for (const [app, rows] of Object.entries(apps)) for (const row of Object.values(rows)) {
     const eligible = comparisonEligibleApps.includes(app);
     if (row.rps) row.rps.unverifiedPartial = !eligible;
     if (timed) row.comparisonEligible = eligible ? true : null;
-    if (timed && !attemptComplete && ["passed", "failed"].includes(row.timedOutcome)) row.timedOutcome = "incomplete";
+    if (timed && !sharedChecksPassed && ["passed", "failed"].includes(row.timedOutcome)) row.timedOutcome = "incomplete";
   }
-  const excluded = outcomes.filter((o) => o.outcome !== "passed").map(({ app, outcome }) => `${app} ${outcome}`).join(", ");
+  const excluded = outcomes.filter((o) => o.outcome !== "passed").map(({ app, outcome }) => `${app} excluded (${outcome})`).join(", ");
   return { group: summary.group, round: summary.round, commit: summary.commit, baseline, attemptComplete, functionalAttemptComplete,
     outcomes, comparisonEligibleApps, apps, warnings,
     config: { options: summary.options, measurement: summary.measurement, timingPlan: summary.timingPlan, commitAfter: summary.commitAfter, dirty: summary.dirty, dirtyAfter: summary.dirtyAfter },
-    status: baseline ? "COMPLETE" : !attemptComplete ? "INCOMPLETE: not a baseline"
+    status: baseline ? "COMPLETE" : !sharedChecksPassed ? "INCOMPLETE: not a baseline"
       : gated ? "COMPLETE ATTEMPT: functional failure; not a baseline"
-      : `COMPLETE ATTEMPT: ${excluded}; comparison eligible: ${comparisonEligibleApps.join(", ") || "none"}`,
+      : `NOT A BASELINE: ${excluded}; comparison eligible: ${comparisonEligibleApps.join(", ") || "none"}`,
     fixtureHashes: Object.fromEntries(Object.entries(fixtures).map(([p, f]) => [p, sha256(JSON.stringify(f))])) };
 }
 

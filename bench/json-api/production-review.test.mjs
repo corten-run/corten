@@ -83,7 +83,7 @@ test("review F1: a coherent timed target failure leaves only independently compl
     assert.equal(row.rps.unverifiedPartial, app === failure.app, app);
   }
   assert.equal(report.apps[failure.app][failure.key].timedOutcome, "failed");
-  assert.equal(report.status, `COMPLETE ATTEMPT: ${failure.app} failed; comparison eligible: ${peers.join(", ")}`);
+  assert.equal(report.status, `NOT A BASELINE: ${failure.app} excluded (failed); comparison eligible: ${peers.join(", ")}`);
   assert.match(renderJson(report), new RegExp(`Comparison-eligible apps: ${peers.join(", ")}\\.`));
   // A missing observed functional artifact for any peer makes the attempt incomplete.
   const checked = f.summary.apps[peers[0]].checks[group.cases[0].key];
@@ -105,8 +105,8 @@ test("a FastAPI client timeout without upstream completion excludes only FastAPI
   const report = inspectJson(f.summary, { load: f.load }), peers = group.apps.filter((id) => id !== app);
   assert.equal(f.summary.attemptComplete, false); assert.equal(f.summary.complete, false);
   assert.deepEqual(report.warnings, [`${app} ${key} attribution: failed-API-request-without-observed-upstream-completion; client-timeout-lacks-application-request-completion-tail-observation`]);
-  assert.equal(report.attemptComplete, true); assert.equal(report.baseline, false);
-  assert.equal(report.status, `COMPLETE ATTEMPT: fastapi incomplete; comparison eligible: ${peers.join(", ")}`);
+  assert.equal(report.attemptComplete, false); assert.equal(report.baseline, false);
+  assert.equal(report.status, `NOT A BASELINE: fastapi excluded (incomplete); comparison eligible: ${peers.join(", ")}`);
   assert.deepEqual(report.comparisonEligibleApps, peers);
   assert.deepEqual(report.outcomes, group.apps.map((id) => ({ app: id, outcome: id === app ? "incomplete" : "passed" })));
   assert.equal(report.apps.fastapi[key].timedOutcome, "incomplete");
@@ -122,6 +122,26 @@ test("a FastAPI client timeout without upstream completion excludes only FastAPI
   assert.ok(badSuite.warnings.some((w) => w.startsWith("suite outcome: runner attempt outcome differs")));
   assert.equal(badSuite.status, "INCOMPLETE: not a baseline");
   assert.deepEqual(badSuite.comparisonEligibleApps, []);
+});
+
+test("one cell at the k6 headroom bound disqualifies the full roster", async (t) => {
+  const app = "fastapi", key = "marketplace-v2-api-neutral-json";
+  const f = await productionFixture(scratch(t, "json-v2-generator-"), {
+    loadCpu: (stage, cell) => stage === "sat256" && cell.app === app && cell.profile.key === key ? 320 : 10,
+  });
+  const report = inspectJson(f.summary, { load: f.load });
+  const warning = `${app} ${key} attribution: load-generator-with-added-stock-output-lacks-observed-headroom`;
+  assert.deepEqual(report.warnings, [warning]);
+  assert.equal(report.attemptComplete, false); assert.equal(report.baseline, false);
+  assert.equal(report.status, "INCOMPLETE: not a baseline");
+  assert.deepEqual(report.comparisonEligibleApps, []);
+  assert.ok(report.outcomes.every(({ outcome }) => outcome === "incomplete"));
+
+  // A saved projection mismatch must not hide the independently replayed apparatus fault.
+  delete f.summary.apps[app].projections[key].loadOutcome;
+  const mismatched = inspectJson(f.summary, { load: f.load });
+  assert.ok(mismatched.warnings.includes(warning));
+  assert.deepEqual(mismatched.comparisonEligibleApps, []);
 });
 
 test("a saved pass metric mismatch excludes its app without discarding the proved execution window", async (t) => {
