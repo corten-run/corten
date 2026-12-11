@@ -40,8 +40,11 @@ jobs:
   deploy:
     # Only main is shipped, whatever ref the workflow is run from by hand.
     if: vars.SITE_HOST != '' && github.ref == 'refs/heads/main'
-    # The machine runs Ubuntu 24.04 too, so the binary finds the C library it was linked against.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    # The machine runs Ubuntu 24.04. The job runs in that release's image, pinned by digest, so
+    # the binary is linked against the C library the machine has, whatever the runner's release.
+    container:
+      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
     # The deploy key is this environment's secret. Give the environment a deployment branch rule
     # for main (deploy/README.md), so no other branch's workflow can read it.
     environment: site
@@ -54,10 +57,18 @@ jobs:
       - name: The repository names the site as well as the machine
         run: |
           [ -n "$SITE_DOMAIN" ] || { echo "set the repository variable SITE_DOMAIN beside SITE_HOST"; exit 1; }
+      # The image has none of the tools the build and the deploy use. Rust comes from Ubuntu's
+      # rustup package, which installs the toolchain the next steps choose. That rustup is
+      # Ubuntu's to update, and a toolchain install that tries to update it fails.
+      - name: The build's and the deploy's tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl git openssh-client rustup
       # The job that holds the deploy key runs its actions at the commits read, not at tags that
       # can move.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # CI tests a pull request before it merges; this tests the commit that is about to be served.
       - name: The site's tests
