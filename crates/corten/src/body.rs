@@ -222,7 +222,8 @@ impl Body {
     }
 
     /// A complete incoming frame. If the app returns it as its answer, it is still a received
-    /// stream, not an app-created whole answer for `held` or `held_mut`.
+    /// stream, not an app-created whole answer for `held` or `held_mut`. The tag stage sends the
+    /// bytes it read from a body it did not hold in one too ([`crate::cache::tag`]).
     pub(crate) fn received(bytes: Bytes) -> Self {
         Body(Some(Box::pin(Whole::<true>(bytes, ()))))
     }

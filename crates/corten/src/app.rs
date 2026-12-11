@@ -3326,7 +3326,7 @@ impl JsonRead {
                     layer.policy.headers(&mut res, None, &scope.csp, false);
                     cache::settle_refused(&mut res);
                     #[cfg(feature = "compress")]
-                    let res = crate::compress::finish(res, _offer, None, None).await;
+                    let res = crate::compress::finish(res, _offer, None, None);
                     res
                 }) as crate::router::Answering
             })
@@ -3440,7 +3440,7 @@ impl<S: Steps> crate::router::Stages for At<S> {
                 given,
             } = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref()).await;
             #[cfg(feature = "compress")]
-            let res = crate::compress::finish(res, coding, asset, given).await;
+            let res = crate::compress::finish(res, coding, asset, given);
             #[cfg(not(feature = "compress"))]
             let res = {
                 let mut res = res;
