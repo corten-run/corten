@@ -476,11 +476,11 @@ export function allocatorReport(directory) {
 /**
  * The table and the verdict for two builds' directories (or one observed set from identical probes).
  * @param {string} base @param {string} head
- * @param {{ description?: string, names?: { base: string, head: string }, collection?: string, native?: boolean }} [given]
- *   The pull request's description, build names and hosted collection receipt, if any.
+ * @param {{ description?: string, names?: { base: string, head: string }, sourceCommits?: { base: string, head: string }, collection?: string, native?: boolean }} [given]
+ *   Display names are distinct from the source commits used to select the exact answer.
  * @returns {{ markdown: string, status: 0 | 1, holds: boolean }}
  */
-export function compare(base, head, { description = "", names = { base: "base", head: "head" }, collection, native: askedNative = false } = {}) {
+export function compare(base, head, { description = "", names = { base: "base", head: "head" }, sourceCommits, collection, native: askedNative = false } = {}) {
   const at = { base, head };
   const native = askedNative || SIDES.some((side) => builtNativeOnly(join(at[side], "own-http1")));
   if (native && SIDES.some((side) => builtWithoutOwnHttp1(join(at[side], "own-http1")))) {
@@ -522,7 +522,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const evidence = (/** @type {"base" | "head"} */ side) => {
     const built = unbuilt[side] === undefined;
     const figures = new Map(runs.map((reading) => [reading.file, built ? taken(at[side], reading) : { figure: null, why: "", refused: [], unsupported: undefined }]));
-    const oldCookie = built && /^[0-9a-f]{40}$/.test(names[side]) && hasHistoricalCookiePath(names[side]);
+    const oldCookie = built && sourceCommits !== undefined && hasHistoricalCookiePath(sourceCommits[side]);
     const answers = new Map(namesOfCases.map((name) => {
       const expected = name === "cookie-path" && oldCookie ? historicalExpected(name, native) : cases[name];
       return [name, built ? captured(at[side], name, expected, native) : { bytes: Buffer.alloc(0), why: "no capture", unsupported: undefined }];
@@ -781,21 +781,21 @@ export function compare(base, head, { description = "", names = { base: "base", 
 function main() {
   let parsed;
   try {
-    parsed = parseArgs({ allowPositionals: true, options: { readings: { type: "boolean", default: false }, allocator: { type: "boolean", default: false }, part: { type: "string" }, description: { type: "string" }, base: { type: "string" }, head: { type: "string" }, collection: { type: "string" } } });
+    parsed = parseArgs({ allowPositionals: true, options: { readings: { type: "boolean", default: false }, allocator: { type: "boolean", default: false }, part: { type: "string" }, description: { type: "string" }, base: { type: "string" }, head: { type: "string" }, collection: { type: "string" }, "source-commits": { type: "boolean" } } });
   } catch (error) {
     parsed = null;
     console.error(/** @type {Error} */ (error).message);
   }
-  const usage = "usage: node compare.mjs --readings [--allocator] | node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>] [--collection <receipt>] | node compare.mjs <diagnostic directory> --allocator; --readings may instead use --part kept|turnover";
+  const usage = "usage: node compare.mjs --readings [--allocator] | node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>] [--collection <receipt>] [--source-commits] | node compare.mjs <diagnostic directory> --allocator; --readings may instead use --part kept|turnover";
   const part = parsed?.values.part;
-  if (parsed?.values.readings && parsed.positionals.length === 0 && parsed.values.collection === undefined &&
+  if (parsed?.values.readings && parsed.positionals.length === 0 && parsed.values.collection === undefined && !parsed.values["source-commits"] &&
       (part === undefined || (!parsed.values.allocator && (part === "kept" || part === "turnover")))) {
     for (const { file, script, options } of readings({ allocator: parsed.values.allocator, part })) console.log([file, script, ...options].join(" "));
     return;
   }
   const [base, head] = parsed?.positionals ?? [];
   const valid = parsed?.values.allocator
-    ? parsed.positionals.length === 1 && [parsed.values.description, parsed.values.base, parsed.values.head, parsed.values.collection].every((value) => value === undefined)
+    ? parsed.positionals.length === 1 && !parsed.values["source-commits"] && [parsed.values.description, parsed.values.base, parsed.values.head, parsed.values.collection].every((value) => value === undefined)
     : head && parsed?.positionals.length === 2;
   if (!parsed || !base || !valid || parsed.values.readings || part !== undefined) {
     console.error(usage);
@@ -804,13 +804,16 @@ function main() {
   }
   const { description, allocator, base: baseName, head: headName, collection: receipt } = parsed.values;
   const names = { base: baseName ?? "base", head: headName ?? "head" };
+  const sourceCommits = parsed.values["source-commits"]
+    ? { base: readFileSync(join(base, "commit"), "utf8").trim(), head: readFileSync(join(head, "commit"), "utf8").trim() }
+    : undefined;
   if (receipt !== undefined && !existsSync(receipt)) {
     console.error("missing collection receipt");
     process.exitCode = 1;
     return;
   }
   const { markdown, status } = allocator ? allocatorReport(base)
-    : compare(base, head, { description: description === undefined ? "" : readFileSync(description, "utf8"), names,
+    : compare(base, head, { description: description === undefined ? "" : readFileSync(description, "utf8"), names, sourceCommits,
       collection: receipt === undefined ? undefined : readFileSync(receipt, "utf8"), native: receipt === undefined && process.env.REQUEST_COST_NATIVE === "1" });
   process.stdout.write(markdown);
   process.exitCode = status;

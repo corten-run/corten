@@ -217,10 +217,11 @@ The `response-fields` configuration keeps its own route tree. `cookie-path` retu
 `redirect-target` returns a 301 with a typed URI and keeps the raw UTF-8 in its `Location` path and
 query. Both require one exact header value and one `Content-Length` with no `Transfer-Encoding`.
 Paired pull request runs select the cookie answer from each measured commit's ancestry, so a
-pre-encoding build must still send the raw UTF-8 path. Release comparisons record that exact
-wire difference instead of comparing its counts. Each adds one capture,
-three depth-one instruction windows and one allocation window per build to the hosted job, with no
-added idle or hosted depth-16 runs.
+pre-encoding build must still send the raw UTF-8 path. For a direct comparison of a pair saved by
+`job.sh`, give `compare.mjs` the `--source-commits` flag to use the saved commit records.
+Release comparisons record that exact wire difference instead of comparing its counts.
+Each case adds one capture, three depth-one instruction windows and one allocation window per
+build to the hosted job, with no added idle or hosted depth-16 runs.
 
 The screen has its own route tree. Before saving its JSON answer, `--answers` requests the
 same listing without an `Accept` line and requires the HTML document with its title and name.

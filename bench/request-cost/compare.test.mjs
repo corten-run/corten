@@ -343,10 +343,15 @@ test("an ordinary pair selects the cookie answer on each side of the encoding co
     writeFileSync(file, bytes);
     bindAnswer(file, bytes, false);
   };
-  const compareHeads = (b, h) => compare(base, head, { names: { base: b, head: h } });
+  const compareHeads = (b, h) => compare(base, head, { sourceCommits: { base: b, head: h } });
   save(base, legacy("cookie-path"));
   const crossed = compareHeads(prior, topic);
   assert.equal(crossed.status, 0, crossed.markdown);
+  writeFileSync(join(base, "commit"), prior + "\n");
+  writeFileSync(join(head, "commit"), topic + "\n");
+  const cli = spawnSync(process.execPath, [join(kit, "compare.mjs"), base, head, "--source-commits"], { encoding: "utf8" });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.equal(cli.stdout, crossed.markdown);
   assert.ok(crossed.markdown.includes("The two builds answer differently in `cookie-path`"));
   assert.match(compareHeads(merge, merge).markdown, /cookie-path.*wrong or duplicate Set-Cookie/);
   save(head, legacy("cookie-path"));
@@ -456,7 +461,7 @@ test("a compatible patch seals, replays and counts the cases that keep the old a
   const at = releaseBuilds(t, { identity, headOwn: false });
   at.seal();
   const report = release.sealedReleaseReport(at.root, identity);
-  assert.deepEqual(report.casesCompared.filter((name) => HISTORICAL.includes(name)), HISTORICAL);
+  assert.deepEqual(report.casesCompared.filter((name) => HISTORICAL.includes(name)), names.filter((name) => HISTORICAL.includes(name)));
   for (const name of HISTORICAL) {
     const expected = readings().filter(({ expect }) => expect.case === name);
     assert.ok(expected.length);
