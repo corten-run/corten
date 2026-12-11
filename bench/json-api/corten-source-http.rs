@@ -171,8 +171,21 @@ mod pool_tests {
     async fn close_between_checkout_and_first_read_is_not_a_deadline() {
         let pool = Pool::default();
         let (conn, peer, observer) = idle_connection().await;
-        pool.put(conn, IDLE, MAX_IDLE);
-        let conn = pool.take(IDLE).unwrap();
+        // Hyper distinguishes EOF before the first response (an error) from EOF after a
+        // completed exchange (a clean driver exit). Exercise the latter, as the source does.
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let mut peer = BufReader::new(peer);
+        let warm = async {
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert_ne!(peer.read_line(&mut head).await.unwrap(), 0);
+            }
+            peer.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+        };
+        let request = Request::get("/warm").body(Body::new()).unwrap();
+        let (answer, ()) = tokio::join!(pool.send(conn, request, IDLE), warm);
+        assert_eq!(answer.unwrap().0, StatusCode::OK);
+        let conn = pool.take(IDLE).expect("the completed first exchange was reusable");
         drop(peer);
         assert_eq!(observer.peek(&mut [0]).await.unwrap(), 0);
         let answer = pool.send(conn, Request::get("/").body(Body::new()).unwrap(), IDLE);
