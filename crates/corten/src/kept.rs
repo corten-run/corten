@@ -1652,7 +1652,7 @@ where
         return res;
     }
     let kept = Verdict::Kept { lifetime, read: true };
-    res.map(|body| Body::new(Reading { body, kept, tell: Some(tell) }))
+    res.map(|body| Body::piece(Reading { body, kept, tell: Some(tell) }))
 }
 
 /// Under `corten dev`, the body of an answer a release build would keep once it reads it
@@ -1661,6 +1661,13 @@ struct Reading<F> {
     body: Body,
     kept: Verdict,
     tell: Option<F>,
+}
+
+impl<F: FnOnce(Verdict) + Send + Unpin + 'static> crate::body::Piece for Reading<F> {
+    #[cfg(feature = "feed")]
+    fn is_live_feed(&self) -> bool {
+        self.body.is_live_feed()
+    }
 }
 
 impl<F: FnOnce(Verdict) + Unpin> http_body::Body for Reading<F> {

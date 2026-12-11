@@ -2781,7 +2781,7 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   assert.match(report, /^build_seconds=\$\(node bench\/request-cost\/shards\.mjs build-seconds "\$builds"\)$/m);
   assert.ok(report.indexOf("shards.mjs build-seconds") < report.indexOf("shards.mjs assemble"));
   assert.ok(report.indexOf("shards.mjs assemble") < report.indexOf("compare.mjs"));
-  assert.match(report, /^node bench\/request-cost\/compare\.mjs .* --collection "\$joined\/collection" >/m);
+  assert.match(report, /^node bench\/request-cost\/compare\.mjs .* --collection "\$joined\/collection" --source-commits >/m);
   assert.match(report, /^ +echo "Run \$GITHUB_RUN_ID, attempt \$GITHUB_RUN_ATTEMPT, on /m);
   assert.match(report, /Build seconds: \$build_seconds\./);
   assert.match(report, /^ +printf 'Compiler: %s\.\\n' "\$BUILD_RUSTC"$/m);
