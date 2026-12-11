@@ -3,8 +3,7 @@
 # SHA-256 is $TOFU_SHA256, the digest the Site machine workflow pins beside the version. Used by
 # both of that workflow's jobs, which have no other way to install OpenTofu.
 #   TOFU_VERSION=1.13.11 TOFU_SHA256=<digest> RUNNER_TEMP=/tmp GITHUB_PATH=/dev/null bash install-tofu.sh
-# The release's own SHA256SUMS is not read, since a missing manifest would then mean no check at
-# all; a version bump brings the new archive's digest (../README.md).
+# ../README.md says why the digest is pinned here, and how it changes with a version.
 set -euo pipefail
 
 : "${TOFU_VERSION:?}" "${TOFU_SHA256:?}" "${RUNNER_TEMP:?}" "${GITHUB_PATH:?}"
@@ -16,7 +15,8 @@ work=$(mktemp -d "$RUNNER_TEMP/tofu.XXXXXX")
 curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --max-time 120 -o "$work/$archive" \
   "https://github.com/opentofu/opentofu/releases/download/v$TOFU_VERSION/$archive"
 # Nothing is unpacked, and nothing is put on the PATH, before this passes.
-if ! printf '%s  %s\n' "$TOFU_SHA256" "$work/$archive" | sha256sum --check --strict --status; then
+# In its directory, so that no character of RUNNER_TEMP is read as part of the checksum line.
+if ! (cd "$work" && printf '%s  %s\n' "$TOFU_SHA256" "$archive" | sha256sum --check --strict --status); then
   echo "Refusing OpenTofu $TOFU_VERSION: $archive does not have the SHA-256 the workflow pins." >&2
   exit 1
 fi

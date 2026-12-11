@@ -48,7 +48,9 @@ Linux amd64 archive beside it (`TOFU_VERSION` and `TOFU_SHA256`). Both jobs down
 install it only if it has that digest (`infra/install-tofu.sh`): a release with no checksum file
 cannot be installed unchecked. Change the digest in the same commit as any change of `TOFU_VERSION`,
 taking it from the release's `SHA256SUMS` and confirming it against the archive you download; a bump
-without it fails both jobs. The pull request check
+without it fails both jobs. The pin makes the archive the one that was reviewed; it does not check the
+release's signature, so the release is trusted as the digest's source, as it was before.
+The pull request check
 initializes with the backend disabled and the provider lock read-only; merging a workflow pin
 change into `main` still triggers the normal apply.
 

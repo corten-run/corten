@@ -63,9 +63,12 @@ grep -q 'does not have the SHA-256' "$t/out" || fail "a mismatch was refused for
 # not a digest at all (a missing pin is not a pass).
 archive="$t/release.zip" run "$(printf '%064d' 0)"
 [ "$status" != 0 ] && [ ! -s "$t/path" ] || fail "an archive was installed under another pinned digest"
-for bad in "" "${good^^}" "${good:1}" "sha256:$good"; do
+grep -q 'does not have the SHA-256' "$t/out" || fail "another pinned digest was refused for another reason"
+run ""
+[ "$status" != 0 ] && [ ! -s "$t/path" ] && grep -q 'TOFU_SHA256' "$t/out" || fail "an empty pin was taken, or refused for another reason"
+for bad in "${good^^}" "${good:1}" "sha256:$good"; do
   run "$bad"
-  [ "$status" != 0 ] && [ ! -s "$t/path" ] || fail "the pin '$bad' was taken"
+  [ "$status" != 0 ] && [ ! -s "$t/path" ] && grep -q 'not a lowercase SHA-256' "$t/out" || fail "the pin '$bad' was taken, or refused for another reason"
 done
 
 # A download that fails installs nothing.

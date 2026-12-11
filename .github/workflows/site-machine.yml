@@ -58,8 +58,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # Not an action that installs OpenTofu unchecked when a release has no checksum file: the archive
-      # is refused unless it has the digest pinned above.
+      # Not setup-opentofu, which installs unchecked, with a warning, when it cannot read the release's
+      # SHA256SUMS or finds no entry in it: the archive is refused unless it has the digest pinned above.
       - name: OpenTofu, from the archive with the pinned digest
         run: bash install-tofu.sh
       - run: tofu fmt -check -diff
@@ -128,8 +128,7 @@ jobs:
       TF_VAR_handover_key: ${{ vars.SITE_HANDOVER_KEY_PUBLIC }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # Not an action that installs OpenTofu unchecked when a release has no checksum file: the archive
-      # is refused unless it has the digest pinned above.
+      # As in the check job: only an archive with the pinned digest.
       - name: OpenTofu, from the archive with the pinned digest
         run: bash install-tofu.sh
       - name: The bucket the state is kept in, with each version of it
