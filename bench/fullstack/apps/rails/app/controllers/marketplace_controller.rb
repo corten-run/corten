@@ -4,7 +4,12 @@ class MarketplaceController < ApplicationController
 
   def show
     return head(:bad_request) unless MarketplaceFormat::LOCALES.key?(params[:locale])
-    @record = MarketplaceSource.get(params[:id]) or return head(:not_found)
+    @record = MarketplaceSource.get(params[:id])
+    unless @record
+      return render "items/not_found", status: :not_found if request.get? && request.format.html?
+
+      return head(:not_found)
+    end
     if request.post? && [params[:email], params[:target_price]].any? { |value| !value.nil? && !value.is_a?(String) }
       return head(:bad_request)
     end

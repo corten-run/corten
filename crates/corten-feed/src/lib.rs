@@ -36,6 +36,7 @@
 //! feed; over HTTP/2 those share one connection.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     convert::Infallible,
     marker::PhantomData,
@@ -46,12 +47,12 @@ use std::{
 };
 
 use bytes::Bytes;
-use corten_protocol::{apply_ops, check_seq, Patch, SnapshotRef};
+use corten_protocol::{apply_ops, check_seq, Op, Patch, SnapshotRef};
 pub use corten_protocol::{patch_json, Applied, ApplyError, Change, Cursor, Row, SyncReason};
 use futures_util::{stream, Stream, StreamExt};
 use http::{header, request::Parts, HeaderName, HeaderValue, Response};
 use http_body::{Frame, SizeHint};
-use serde::de::DeserializeOwned;
+use serde::{de::DeserializeOwned, Deserialize};
 use tokio::sync::{
     broadcast::{
         self,
@@ -110,6 +111,9 @@ struct Inner<T> {
 
 struct State<T> {
     seq: u64,
+    // Keep the touched keys until commit, including on a panic during an existing unwind
+    // that does not poison the mutex.
+    write_keys: Option<Vec<String>>,
     rows: BTreeMap<String, T>,
     log: VecDeque<Arc<Batch>>,
     log_bytes: usize,
@@ -139,6 +143,47 @@ struct Batch {
     ends: bool,
 }
 
+fn check_patch_row_ids<T: Row>(patch: &Patch<T>) -> Result<(), ApplyError> {
+    if patch.changes.iter().any(|op| matches!(op, Op::Upsert { id, value } if id != value.id())) {
+        return Err(ApplyError::RowIdMismatch);
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum RetainedOp<'a, T> {
+    Upsert {
+        #[serde(borrow)]
+        id: Cow<'a, str>,
+        value: T,
+    },
+    Remove {
+        #[serde(borrow, rename = "id")]
+        _id: Cow<'a, str>,
+    },
+}
+
+#[derive(Deserialize)]
+struct RetainedPatch<'a, T> {
+    seq: u64,
+    #[serde(borrow)]
+    changes: Vec<RetainedOp<'a, T>>,
+}
+
+fn retained_seq<T: Row + DeserializeOwned>(json: &str) -> Result<u64, ApplyError> {
+    if json.contains('\n') {
+        return Err(ApplyError::Invalid("patch JSON must be one line".into()));
+    }
+    // Backfill keeps the original JSON, not these temporary operation keys. Deserialize all
+    // the changes and trailing input before calling the app's row accessor.
+    let patch: RetainedPatch<'_, T> = serde_json::from_str(json).map_err(|e| ApplyError::Invalid(e.to_string()))?;
+    if patch.changes.iter().any(|op| matches!(op, RetainedOp::Upsert { id, value } if id != value.id())) {
+        return Err(ApplyError::RowIdMismatch);
+    }
+    Ok(patch.seq)
+}
+
 impl<T: Row> Feed<T> {
     pub fn new(rows: impl IntoIterator<Item = T>) -> Self {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
@@ -166,7 +211,7 @@ impl<T: Row> Feed<T> {
         );
         let rows = rows.into_iter().map(|r| (r.id().to_string(), r)).collect();
         let (tx, _) = broadcast::channel(BACKLOG);
-        let state = State { seq, rows, log: VecDeque::new(), log_bytes: 0, snapshot: Cached::default() };
+        let state = State { seq, write_keys: None, rows, log: VecDeque::new(), log_bytes: 0, snapshot: Cached::default() };
         Feed { inner: Arc::new(Inner { epoch, state: Mutex::new(state), tx }) }
     }
 
@@ -176,8 +221,25 @@ impl<T: Row> Feed<T> {
     }
 
     fn lock(&self) -> MutexGuard<'_, State<T>> {
-        // A panic inside `write` leaves the rows as the closure left them; keep serving them.
-        self.inner.state.lock().unwrap_or_else(|e| e.into_inner())
+        match self.inner.state.lock() {
+            Ok(state) if state.write_keys.is_none() => state,
+            Ok(state) => self.recover_state(state),
+            Err(error) => self.recover_state(error.into_inner()),
+        }
+    }
+
+    #[cold]
+    fn recover_state<'a>(&self, mut state: MutexGuard<'a, State<T>>) -> MutexGuard<'a, State<T>> {
+        // An interrupted write can leave changed rows behind. Without a write marker,
+        // recovering a poisoned lock does not need to call Row::id.
+        let ids_agree = state
+            .write_keys
+            .as_ref()
+            .is_none_or(|keys| keys.iter().all(|id| state.rows.get(id).is_none_or(|row| id == row.id())));
+        assert!(ids_agree, "a feed with a changed row id must be reset");
+        state.write_keys = None;
+        self.inner.state.clear_poison();
+        state
     }
 
     /// Reads the current rows (for server-rendering the first page, for example).
@@ -185,9 +247,9 @@ impl<T: Row> Feed<T> {
         f(&self.lock().rows)
     }
 
-    /// The sequence number of the last write.
+    /// The last committed sequence, available even if an interrupted write requires recovery.
     pub fn seq(&self) -> u64 {
-        self.lock().seq
+        self.inner.state.lock().unwrap_or_else(|error| error.into_inner()).seq
     }
 
     /// Open live streams on this feed.
@@ -198,32 +260,50 @@ impl<T: Row> Feed<T> {
     /// Changes rows and publishes the result as one patch. Every row the closure inserted,
     /// removed or borrowed mutably is sent with its final value (or as a removal). Returns the
     /// closure's result. Writes are serialized, so read-modify-write is safe.
+    ///
+    /// # Panics
+    ///
+    /// If a row still in the feed returns a different id from its key, the write panics before
+    /// publishing. The feed will not serve those rows; replace them with [`Feed::recover`]
+    /// or start a new generation. An exhausted cursor panics before calling the closure; the
+    /// current rows remain readable, but further writes need a new generation.
     pub fn write<R>(&self, f: impl FnOnce(&mut Tx<'_, T>) -> R) -> R {
         let mut state = self.lock();
         let state = &mut *state;
-        let mut tx = Tx { rows: &mut state.rows, snapshot: &mut state.snapshot, touched: Vec::new(), seen: HashSet::new() };
+        let seq = state.seq.checked_add(1).expect("feed cursor exhausted; start a new generation");
+        let mut tx = Tx {
+            rows: &mut state.rows,
+            snapshot: &mut state.snapshot,
+            touched: state.write_keys.insert(Vec::new()),
+            seen: HashSet::new(),
+        };
         let out = f(&mut tx);
         let Tx { rows, touched, .. } = tx;
         if touched.is_empty() {
+            state.write_keys = None;
             return out;
         }
         let changes: Vec<Change<'_, T>> = touched
             .iter()
             .map(|id| match rows.get(id) {
-                Some(value) => Change::Upsert { id, value },
+                Some(value) => {
+                    assert!(id == value.id(), "remove and insert a feed row to change its id");
+                    Change::Upsert { id, value }
+                }
                 None => Change::Remove { id },
             })
             .collect();
-        let seq = state.seq + 1;
         let json = patch_json(seq, &changes);
         self.publish(state, seq, &json);
+        state.write_keys = None;
         out
     }
 
     /// Applies one patch from the log this feed follows, as written by [`patch_json`]. The JSON is
     /// sent to clients byte for byte, so every instance streams identical events. A patch at or
     /// below the current `seq` is a duplicate and is ignored; one further ahead is a gap, and the
-    /// caller should load fresh rows and call [`Feed::reset`].
+    /// caller should load fresh rows and call [`Feed::reset`]. If an upsert in the next patch
+    /// has a different key from the row's id, the whole patch is invalid and nothing changes.
     pub fn apply(&self, json: &str) -> Result<Applied, ApplyError>
     where
         T: DeserializeOwned,
@@ -233,6 +313,7 @@ impl<T: Row> Feed<T> {
         if check_seq(state.seq, patch.seq)? == Applied::Duplicate {
             return Ok(Applied::Duplicate);
         }
+        check_patch_row_ids(&patch)?;
         // Before the rows change, as in a write.
         state.snapshot.stale();
         apply_ops(&mut state.rows, patch.changes);
@@ -243,44 +324,79 @@ impl<T: Row> Feed<T> {
     /// Replaces every row (after a gap, for example). Live clients get `sync` and load a snapshot.
     /// The new rows are indexed before the feed's lock is taken and the old ones freed after it is
     /// let go, so a large reset holds up readers and writers only for the swap.
+    /// To replace committed rows in this generation, pass a sequence later than the last
+    /// published sequence, so a disconnected client must fetch those rows too.
     pub fn reset(&self, seq: u64, rows: impl IntoIterator<Item = T>) {
         let rows: BTreeMap<String, T> = rows.into_iter().map(|r| (r.id().to_string(), r)).collect();
         let old = {
-            let mut state = self.lock();
-            let old = (std::mem::replace(&mut state.rows, rows), std::mem::take(&mut state.log));
-            state.seq = seq;
-            state.snapshot.stale();
-            state.log_bytes = 0;
-            let _ = self.inner.tx.send(Arc::new(Batch { seq, frame: sync_frame(SyncReason::CursorExpired), ends: true }));
-            old
+            let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            self.replace_rows(&mut state, seq, rows)
         };
         drop(old);
+    }
+
+    /// Replaces the rows after an interrupted write and advances the cursor. Take `expected`
+    /// from [`Feed::seq`] before loading trusted replacement rows. Returns false without changing
+    /// the feed if no write is interrupted, the sequence differs, or it cannot be advanced.
+    /// Two recovery calls for the same sequence cannot install different rows at the same cursor.
+    pub fn recover(&self, expected: u64, rows: impl IntoIterator<Item = T>) -> bool {
+        let Some(next) = expected.checked_add(1) else { return false };
+        let rows: BTreeMap<String, T> = rows.into_iter().map(|r| (r.id().to_string(), r)).collect();
+        let old = {
+            let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.seq != expected || state.write_keys.is_none() {
+                return false;
+            }
+            self.replace_rows(&mut state, next, rows)
+        };
+        drop(old);
+        true
+    }
+
+    fn replace_rows(
+        &self,
+        state: &mut State<T>,
+        seq: u64,
+        rows: BTreeMap<String, T>,
+    ) -> (BTreeMap<String, T>, VecDeque<Arc<Batch>>) {
+        let old = (std::mem::replace(&mut state.rows, rows), std::mem::take(&mut state.log));
+        state.seq = seq;
+        state.write_keys = None;
+        state.snapshot.stale();
+        state.log_bytes = 0;
+        self.inner.state.clear_poison();
+        let _ = self.inner.tx.send(Arc::new(Batch { seq, frame: sync_frame(SyncReason::CursorExpired), ends: true }));
+        old
     }
 
     /// Adds patches the rows already include (as [`patch_json`] wrote them, oldest first) to the
     /// front of the replay log, so a cursor from before this feed was loaded still resumes. They
     /// must be consecutive and end right before the oldest patch in the log (at `seq` when the log
-    /// is empty). Returns how many were kept; the log's limits still apply, newest first.
-    pub fn backfill(&self, patches: impl IntoIterator<Item = String>) -> Result<usize, ApplyError> {
+    /// is empty). Every upsert's key must match the id of its decoded row. An invalid batch is
+    /// refused without changing replay history. Returns how many were kept; the log's limits
+    /// still apply, newest first.
+    pub fn backfill(&self, patches: impl IntoIterator<Item = String>) -> Result<usize, ApplyError>
+    where
+        T: DeserializeOwned,
+    {
         let mut parsed = Vec::new();
         for json in patches {
-            let patch: Patch<serde::de::IgnoredAny> = Patch::parse(&json)?;
-            parsed.push((patch.seq, json));
+            parsed.push((retained_seq::<T>(&json)?, json));
         }
         let mut state = self.lock();
-        let end = state.log.front().map_or(state.seq, |b| b.seq - 1);
-        let start = (end + 1).checked_sub(parsed.len() as u64).filter(|s| *s > 0);
-        let consecutive = parsed.iter().zip(start.into_iter().flat_map(|s| s..)).all(|((seq, _), want)| *seq == want);
         if parsed.is_empty() {
             return Ok(0);
         }
+        let end = state.log.front().map_or(state.seq, |b| b.seq - 1);
+        let start = end.checked_sub((parsed.len() - 1) as u64).filter(|s| *s > 0);
+        let consecutive = parsed.iter().zip(start.into_iter().flat_map(|s| s..=end)).all(|((seq, _), want)| *seq == want);
         if start.is_none() || !consecutive {
             let (first, last) = (parsed[0].0, parsed[parsed.len() - 1].0);
             return Err(ApplyError::Invalid(format!("backfill {first}..={last} does not end at {end}")));
         }
         let mut kept = 0;
         for (seq, json) in parsed.into_iter().rev() {
-            let frame = self.frame(seq, &json);
+            let frame = self.backfill_frame(seq, &json);
             if state.log.len() >= REPLAY || state.log_bytes + frame.len() > REPLAY_BYTES {
                 break;
             }
@@ -294,6 +410,16 @@ impl<T: Row> Feed<T> {
     fn frame(&self, seq: u64, json: &str) -> Bytes {
         // Compact JSON has no raw newlines, so it fits one `data:` line.
         Bytes::from(format!("event: patch\nid: {}-{seq}\ndata: {json}\n\n", self.inner.epoch))
+    }
+
+    fn backfill_frame(&self, seq: u64, json: &str) -> Bytes {
+        use std::fmt::Write as _;
+
+        let prefix = "event: patch\nid: -\ndata: \n\n";
+        let digits = 1 + seq.checked_ilog10().unwrap_or_default() as usize;
+        let mut frame = String::with_capacity(prefix.len() + digits + self.inner.epoch.len() + json.len());
+        write!(frame, "event: patch\nid: {}-{seq}\ndata: {json}\n\n", self.inner.epoch).expect("writing a string cannot fail");
+        Bytes::from(frame)
     }
 
     /// Records patch `seq` (already applied to the rows) and sends it to live clients.
@@ -334,8 +460,8 @@ impl<T: Row> Feed<T> {
 
     /// Keeps a snapshot body written from the rows at `version`, unless they changed since.
     fn keep_snapshot(&self, version: u64, body: &Bytes) {
-        let mut state = self.lock();
-        if state.snapshot.version == version {
+        let mut state = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.write_keys.is_none() && state.snapshot.version == version {
             state.snapshot.body = Some(body.clone());
         }
     }
@@ -359,8 +485,8 @@ impl<T: Row> Feed<T> {
                 }
             }
             Some(Cursor { epoch, seq }) if epoch == self.inner.epoch => {
-                let oldest = state.log.front().map_or(last + 1, |b| b.seq);
-                if seq + 1 < oldest {
+                let before_oldest = state.log.front().map_or(last, |b| b.seq.saturating_sub(1));
+                if seq < before_oldest {
                     Err(SyncReason::CursorExpired)
                 } else {
                     Ok((state.log.iter().filter(|b| b.seq > seq).cloned().collect::<Vec<_>>(), last))
@@ -385,7 +511,7 @@ impl<T: Row> Feed<T> {
             let _held = &guard;
             chunk
         });
-        let mut res = Response::new(FeedBody(Kind::Live(Box::pin(chunks))));
+        let mut res = Response::new(FeedBody(Kind::Live(Box::pin(chunks), !done)));
         let headers = res.headers_mut();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
@@ -423,7 +549,15 @@ pub struct FeedBody(Kind);
 
 enum Kind {
     Whole(Option<Bytes>),
-    Live(Pin<Box<dyn Stream<Item = Bytes> + Send>>),
+    Live(Pin<Box<dyn Stream<Item = Bytes> + Send>>, bool),
+}
+
+impl FeedBody {
+    /// Whether this producer is an open subscription, not a finite snapshot or resync.
+    #[doc(hidden)]
+    pub fn is_subscription(&self) -> bool {
+        matches!(self.0, Kind::Live(_, true))
+    }
 }
 
 impl http_body::Body for FeedBody {
@@ -433,7 +567,7 @@ impl http_body::Body for FeedBody {
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
         match &mut self.0 {
             Kind::Whole(bytes) => Poll::Ready(bytes.take().map(|bytes| Ok(Frame::data(bytes)))),
-            Kind::Live(events) => events.as_mut().poll_next(cx).map(|chunk| chunk.map(|chunk| Ok(Frame::data(chunk)))),
+            Kind::Live(events, _) => events.as_mut().poll_next(cx).map(|chunk| chunk.map(|chunk| Ok(Frame::data(chunk)))),
         }
     }
 
@@ -444,7 +578,7 @@ impl http_body::Body for FeedBody {
     fn size_hint(&self) -> SizeHint {
         match &self.0 {
             Kind::Whole(bytes) => SizeHint::with_exact(bytes.as_ref().map_or(0, |bytes| bytes.len() as u64)),
-            Kind::Live(_) => SizeHint::default(),
+            Kind::Live(..) => SizeHint::default(),
         }
     }
 }
@@ -591,7 +725,7 @@ fn snapshot_response(body: Bytes) -> Response<FeedBody> {
 pub struct Tx<'a, T> {
     rows: &'a mut BTreeMap<String, T>,
     snapshot: &'a mut Cached,
-    touched: Vec<String>,
+    touched: &'a mut Vec<String>,
     seen: HashSet<String>,
 }
 
@@ -608,7 +742,8 @@ impl<T: Row> Tx<'_, T> {
         self.rows.get(id)
     }
 
-    /// A row to change. It is published even if the closure leaves it as it was.
+    /// A row to change. It is published even if the closure leaves it as it was. Do not change
+    /// its id in place; remove it under the old id and insert it under the new one instead.
     pub fn get_mut(&mut self, id: &str) -> Option<&mut T> {
         if !self.rows.contains_key(id) {
             return None;
@@ -753,6 +888,213 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changing_a_stored_row_id_cannot_publish_a_patch_or_snapshot() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let feed = feed();
+        feed.write(|tx| tx.get_mut("i1").unwrap().n = 10);
+        let _ = body_text(feed.snapshot()).await;
+        let mut live = feed.live(cursor(&feed, 1)).into_body();
+        assert_eq!(read_events(&mut live, 1).await, "retry: 1000\n\n");
+        let write = catch_unwind(AssertUnwindSafe(|| {
+            feed.write(|tx| tx.get_mut("i2").unwrap().id = "moved".into());
+        }));
+        assert!(write.is_err(), "an in-place id change must be refused");
+        let committed = feed.seq();
+        assert_eq!(committed, 1);
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.snapshot())).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.live(cursor(&feed, committed)))).is_err());
+
+        assert!(feed.recover(committed, [Item { id: "restored".into(), n: 2 }]));
+        let events = read_events(&mut live, 1).await;
+        assert!(events.contains("event: sync"), "{events}");
+        assert!(!events.contains("event: patch"), "{events}");
+        assert!(body_text(feed.live(cursor(&feed, committed))).await.contains("cursor-expired"));
+        assert_eq!(snapshot_of(&feed).await, (2, vec![Item { id: "restored".into(), n: 2 }]));
+        feed.write(|tx| tx.get_mut("restored").unwrap().n = 3);
+        assert_eq!(snapshot_of(&feed).await, (3, vec![Item { id: "restored".into(), n: 3 }]));
+    }
+
+    #[tokio::test]
+    async fn two_recoveries_do_not_use_the_same_cursor_for_different_rows() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let feed = feed();
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            feed.write(|tx| tx.get_mut("i2").unwrap().id = "moved".into());
+        }))
+        .is_err());
+        let first = feed.seq();
+        let second = feed.seq();
+        assert!(!feed.recover(first + 1, [Item { id: "stale".into(), n: 0 }]));
+        assert!(feed.recover(first, [Item { id: "first".into(), n: 1 }]));
+        let (seq, rows) = snapshot_of(&feed).await;
+        assert_eq!(seq, first + 1);
+        assert!(!feed.recover(second, [Item { id: "second".into(), n: 2 }]));
+        let (after, current) = snapshot_of(&feed).await;
+        assert_eq!((seq, rows), (after, current));
+    }
+
+    #[test]
+    fn recovery_refuses_when_the_cursor_cannot_advance() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let feed = Feed::follow("test", u64::MAX, [Item { id: "old".into(), n: 0 }]);
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            feed.write(|tx| tx.get_mut("old").unwrap().id = "moved".into());
+        }))
+        .is_err());
+        assert!(!feed.recover(u64::MAX, [Item { id: "replacement".into(), n: 1 }]));
+        assert_eq!(feed.seq(), u64::MAX);
+        assert!(feed.read(|rows| rows.contains_key("old")));
+    }
+
+    #[tokio::test]
+    async fn recovery_to_the_last_cursor_expires_the_old_stream() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let previous = u64::MAX - 1;
+        let feed = Feed::follow("test", previous, [Item { id: "old".into(), n: 0 }]);
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            feed.write(|tx| tx.get_mut("old").unwrap().id = "moved".into());
+        }))
+        .is_err());
+        assert!(feed.recover(previous, [Item { id: "replacement".into(), n: 1 }]));
+        assert!(body_text(feed.live(cursor(&feed, previous))).await.contains("cursor-expired"));
+        let mut terminal = feed.live(cursor(&feed, u64::MAX)).into_body();
+        assert_eq!(read_events(&mut terminal, 1).await, "retry: 1000\n\n");
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            feed.write(|tx| tx.get_mut("replacement").unwrap().n = 2);
+        }))
+        .is_err());
+        assert_eq!(snapshot_of(&feed).await, (u64::MAX, vec![Item { id: "replacement".into(), n: 1 }]));
+    }
+
+    #[derive(Clone, Serialize)]
+    struct CheckedRow {
+        key: &'static str,
+        #[serde(skip)]
+        checks: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Row for CheckedRow {
+        fn id(&self) -> &str {
+            self.checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.key
+        }
+    }
+
+    #[test]
+    fn a_panicking_read_does_not_recheck_row_ids() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        let checks = Arc::new(AtomicUsize::new(0));
+        let feed = Feed::new(["a", "b"].map(|key| CheckedRow { key, checks: checks.clone() }));
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.read(|_| panic!("read failed")))).is_err());
+        let before = checks.load(Relaxed);
+        assert_eq!(feed.read(|rows| rows.len()), 2);
+        assert_eq!(checks.load(Relaxed), before);
+    }
+
+    #[test]
+    fn changing_an_id_before_unwinding_still_refuses_to_serve_the_split_row() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let feed = feed();
+        let write = catch_unwind(AssertUnwindSafe(|| {
+            feed.write(|tx| {
+                tx.get_mut("i2").unwrap().id = "moved".into();
+                panic!("mid-write");
+            })
+        }));
+        assert!(write.is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.read(|rows| rows.len()))).is_err());
+    }
+
+    #[test]
+    fn changing_an_id_during_an_outer_unwind_still_refuses_the_split_row() {
+        use std::{
+            cell::Cell,
+            panic::{catch_unwind, AssertUnwindSafe},
+        };
+
+        struct WriteDuringUnwind<'a>(&'a Feed<Item>, &'a Cell<bool>);
+
+        impl Drop for WriteDuringUnwind<'_> {
+            fn drop(&mut self) {
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    self.0.write(|tx| tx.get_mut("i2").unwrap().id = "moved".into());
+                }));
+                self.1.set(result.is_err());
+            }
+        }
+
+        let feed = feed();
+        let refused = Cell::new(false);
+        let outer = catch_unwind(AssertUnwindSafe(|| {
+            let _during_unwind = WriteDuringUnwind(&feed, &refused);
+            panic!("outer unwind");
+        }));
+        assert!(outer.is_err());
+        assert!(refused.get(), "the split write must panic");
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.read(|rows| rows.len()))).is_err());
+    }
+
+    #[test]
+    fn an_interrupted_write_rechecks_only_its_touched_keys() {
+        use std::{
+            panic::{catch_unwind, AssertUnwindSafe},
+            sync::atomic::{AtomicUsize, Ordering::Relaxed},
+        };
+
+        let touched = Arc::new(AtomicUsize::new(0));
+        let untouched = Arc::new(AtomicUsize::new(0));
+        let feed = Feed::new([
+            CheckedRow { key: "touched", checks: touched.clone() },
+            CheckedRow { key: "untouched", checks: untouched.clone() },
+        ]);
+        touched.store(0, Relaxed);
+        untouched.store(0, Relaxed);
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.write(|_| panic!("before a change")))).is_err());
+        assert_eq!(feed.read(|rows| rows.len()), 2);
+        assert_eq!(touched.load(Relaxed), 0);
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.write(|tx| {
+            assert!(tx.get_mut("touched").is_some());
+            panic!("after borrowing a row");
+        })))
+        .is_err());
+        assert!(feed.read(|rows| rows.contains_key("touched")));
+        assert_eq!(touched.load(Relaxed), 1);
+        assert_eq!(untouched.load(Relaxed), 0);
+        assert_eq!(feed.read(|rows| rows.len()), 2);
+        assert_eq!(touched.load(Relaxed), 1, "a successful recovery clears the interrupted write");
+    }
+
+    #[tokio::test]
+    async fn removing_and_inserting_under_a_new_id_publishes_both_in_one_patch() {
+        let feed = feed();
+        let mut live = feed.live(cursor(&feed, 0)).into_body();
+        assert_eq!(read_events(&mut live, 1).await, "retry: 1000\n\n");
+        feed.write(|tx| {
+            let mut row = tx.remove("i2").unwrap();
+            row.id = "moved".into();
+            tx.insert(row);
+        });
+        let events = read_events(&mut live, 1).await;
+        let patch = Patch::<Item>::parse(events.lines().find_map(|line| line.strip_prefix("data: ")).unwrap()).unwrap();
+        assert_eq!(patch.seq, 1);
+        assert_eq!(
+            patch.changes,
+            [
+                corten_protocol::Op::Remove { id: "i2".into() },
+                corten_protocol::Op::Upsert { id: "moved".into(), value: Item { id: "moved".into(), n: 2 } },
+            ]
+        );
+        assert_eq!(snapshot_of(&feed).await.1.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["i1", "i3", "moved"]);
+    }
+
+    #[tokio::test]
     async fn a_follower_s_snapshot_follows_apply_and_reset() {
         let (feed, _) = followers();
         assert_eq!(snapshot_of(&feed).await.0, 10);
@@ -781,6 +1123,23 @@ mod tests {
         let version = feed.lock().snapshot.version;
         feed.keep_snapshot(version, &Bytes::from_static(b"current rows"));
         assert!(kept(&feed));
+    }
+
+    #[test]
+    fn an_in_flight_snapshot_is_not_kept_after_a_refused_write() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let feed = feed();
+        let version = feed.lock().snapshot.version;
+        // The write lands after the snapshot has cloned valid rows but before it keeps the body.
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            feed.write(|tx| tx.get_mut("i1").unwrap().id = "moved".into());
+        }))
+        .is_err());
+        feed.keep_snapshot(version, &Bytes::from_static(b"old rows"));
+        let state = feed.inner.state.lock().unwrap_or_else(|error| error.into_inner());
+        assert!(state.snapshot.body.is_none());
+        assert!(state.write_keys.is_some());
     }
 
     #[test]
@@ -816,6 +1175,7 @@ mod tests {
             feed.write(|tx| tx.get_mut("i1").unwrap().n = n * 100);
         }
         let res = feed.live(cursor(&feed, 1)).into_http();
+        assert!(res.body().is_subscription());
         assert_eq!(res.headers()["x-accel-buffering"], "no", "a proxy passes each frame on");
         let mut body = res.into_body();
         feed.write(|tx| tx.get_mut("i2").unwrap().n = 7);
@@ -832,7 +1192,9 @@ mod tests {
         let feed = feed();
         feed.write(|tx| tx.get_mut("i1").unwrap().n = 1);
         for since in [Since(None), Since(Some(Cursor::new("other", 1))), cursor(&feed, 2 + AHEAD)] {
-            let text = body_text(feed.live(since)).await;
+            let response = feed.live(since);
+            assert!(!response.0.body().is_subscription(), "a finite sync is not a subscription");
+            let text = body_text(response).await;
             assert_eq!(text, "event: sync\ndata: {\"reason\":\"cursor-expired\"}\n\n", "stream ends after sync");
         }
         for n in 0..REPLAY as i32 + 1 {
@@ -961,6 +1323,127 @@ mod tests {
         assert!(matches!(a.apply("{\"seq\":12}"), Err(ApplyError::Invalid(_))));
         assert_eq!(a.read(|rows| rows["i2"].n), 1);
         assert_eq!(a.seq(), 11);
+    }
+
+    #[tokio::test]
+    async fn replay_boundary_follower_refuses_an_entire_split_patch() {
+        let (feed, _) = followers();
+        let before = snapshot_of(&feed).await;
+        let cached_version = feed.lock().snapshot.version;
+        let good = Item { id: "i1".into(), n: 20 };
+        let split = Item { id: "new".into(), n: 21 };
+        let invalid = patch_json(11, &[Change::Upsert { id: "i1", value: &good }, Change::Upsert { id: "old", value: &split }]);
+        assert_eq!(feed.apply(&invalid), Err(ApplyError::RowIdMismatch));
+        assert_eq!(snapshot_of(&feed).await, before);
+        assert_eq!(
+            feed.read(|rows| rows.get("i1").map(|row| row.n)),
+            before.1.iter().find(|row| row.id == "i1").map(|row| row.n)
+        );
+        assert!(feed.read(|rows| !rows.contains_key("old") && !rows.contains_key("new")));
+        assert!(feed.lock().log.is_empty());
+        assert_eq!(feed.lock().snapshot.version, cached_version);
+        assert_eq!(feed.apply(&patch(11, "i1", 20)), Ok(Applied::Applied));
+        assert_eq!(feed.apply(&invalid), Ok(Applied::Duplicate));
+    }
+
+    #[tokio::test]
+    async fn replay_boundary_backfill_refuses_a_split_patch_without_losing_good_history() {
+        let feed = Feed::follow("g7", 12, [Item { id: "i1".into(), n: 12 }]);
+        let newest = patch(13, "i1", 13);
+        assert_eq!(feed.apply(&newest), Ok(Applied::Applied));
+        let split = patch_json(12, &[Change::Upsert { id: "old", value: &Item { id: "new".into(), n: 12 } }]);
+        assert_eq!(feed.backfill([patch(11, "i1", 11), split]), Err(ApplyError::RowIdMismatch));
+        assert_eq!(snapshot_of(&feed).await, (13, vec![Item { id: "i1".into(), n: 13 }]));
+        assert!(body_text(feed.live(cursor(&feed, 10))).await.contains("cursor-expired"));
+        let mut replay = feed.live(cursor(&feed, 12)).into_body();
+        assert!(read_events(&mut replay, 2).await.contains(&newest));
+        assert_eq!(feed.backfill([patch(11, "i1", 11), patch(12, "i1", 12)]), Ok(2));
+    }
+
+    #[test]
+    fn replay_boundary_malformed_patch_does_not_read_any_row_id() {
+        #[derive(Clone, Serialize, Deserialize)]
+        struct GuardedRow {
+            id: String,
+        }
+
+        impl Row for GuardedRow {
+            fn id(&self) -> &str {
+                assert_ne!(self.id, "unreachable", "malformed history must not call Row::id");
+                &self.id
+            }
+        }
+
+        let feed = Feed::<GuardedRow>::follow("g7", 12, []);
+        for tail in [r#",{"op":"invalid"}]}"#, r#",{"op":"upsert","id":"later","value":{}}]}"#, r#"],"seq":12}"#, r#"]} null"#] {
+            let malformed =
+                format!(r#"{{"seq":12,"changes":[{{"op":"upsert","id":"unreachable","value":{{"id":"unreachable"}}}}{tail}"#);
+            assert!(matches!(feed.backfill([malformed]), Err(ApplyError::Invalid(_))), "{tail}");
+            assert!(feed.lock().log.is_empty(), "{tail}");
+        }
+        let valid = r#"{"seq":12,"changes":[{"op":"upsert","id":"ok","value":{"id":"ok"}}]}"#;
+        assert_eq!(feed.backfill([valid.into()]), Ok(1));
+    }
+
+    #[test]
+    fn retained_keys_borrow_plain_strings_and_keep_patch_acceptance() {
+        let plain = r#"{"seq":12,"changes":[{"op":"upsert","id":"i1","value":{"id":"i1","n":3}}]}"#;
+        let patch: RetainedPatch<'_, Item> = serde_json::from_str(plain).unwrap();
+        assert!(matches!(patch.changes.as_slice(), [RetainedOp::Upsert { id: Cow::Borrowed("i1"), .. }]));
+        for json in [
+            plain,
+            r#"{"changes":[{"value":{"id":"i1","n":3},"id":"i\u0031","op":"upsert"}],"seq":12}"#,
+            r#"[12,[{"op":"remove","id":"i1","value":{"ignored":true}}]]"#,
+            r#"{"seq":12,"changes":[{"op":"upsert","id":"split","value":{"id":"i1","n":3}}]}"#,
+            r#"{"seq":12,"changes":[{"op":"remove","id":"i1","id":"i2"}]}"#,
+            r#"{"seq":12,"changes":[{"op":"remove"}]}"#,
+        ] {
+            let owned = Patch::<Item>::parse(json).and_then(|p| check_patch_row_ids(&p).map(|()| p.seq));
+            match owned {
+                Err(ApplyError::Invalid(_)) => {
+                    assert!(matches!(retained_seq::<Item>(json), Err(ApplyError::Invalid(_))), "{json}")
+                }
+                _ => assert_eq!(retained_seq::<Item>(json), owned, "{json}"),
+            }
+        }
+    }
+
+    #[test]
+    fn replay_boundary_backfill_frame_matches_live_published_bytes() {
+        let feed = Feed::<Item>::follow("long_epoch", u64::MAX, []);
+        let short = r#"{"seq":12,"changes":[]}"#;
+        let large = format!(r#"{{"seq":12,"changes":[{{"op":"remove","id":"{}"}}]}}"#, "\u{5b57}".repeat(8192));
+        for seq in [0, 1, 9, 10, 999, 1000, u64::MAX] {
+            for json in [short, &large] {
+                assert_eq!(feed.backfill_frame(seq, json), feed.frame(seq, json));
+            }
+        }
+    }
+
+    #[test]
+    fn replay_boundary_empty_backfill_at_the_last_sequence() {
+        let feed = Feed::<Item>::follow("g7", u64::MAX, []);
+        assert_eq!(feed.backfill([]), Ok(0));
+    }
+
+    #[tokio::test]
+    async fn replay_boundary_backfill_keeps_noncanonical_json_bytes() {
+        let feed = Feed::follow("g7", 12, [Item { id: "i1".into(), n: 3 }]);
+        let json = r#"{ "changes": [{"value":{"n":3,"id":"i1"},"id":"i\u0031","op":"upsert"}], "seq":12 }"#;
+        assert_eq!(feed.backfill([json.into()]), Ok(1));
+        let mut replay = feed.live(cursor(&feed, 11)).into_body();
+        assert_eq!(read_events(&mut replay, 2).await, format!("retry: 1000\n\nevent: patch\nid: g7-12\ndata: {json}\n\n"));
+    }
+
+    #[tokio::test]
+    async fn replay_boundary_backfill_replays_a_suffix_ending_at_the_last_sequence() {
+        let feed = Feed::follow("g7", u64::MAX, [Item { id: "i1".into(), n: 13 }]);
+        let before = patch(u64::MAX - 1, "i1", 12);
+        let last = patch(u64::MAX, "i1", 13);
+        assert_eq!(feed.backfill([before.clone(), last.clone()]), Ok(2));
+        let mut replay = feed.live(cursor(&feed, u64::MAX - 2)).into_body();
+        let replay = read_events(&mut replay, 3).await;
+        assert!(replay.contains(&before) && replay.contains(&last), "{replay}");
     }
 
     #[tokio::test]

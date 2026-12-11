@@ -87,6 +87,9 @@ pub enum Format {
     note = "return `HtmlResult` (a page, a patch, a redirect), `JsonResult<T>`, or `Public<..>` of one; `Response` and `impl IntoResponse` hide what the route answers"
 )]
 pub trait Answer: IntoResponse + Sized {
+    /// The unwrapped, buffered JSON value. Other answers may set arbitrary response fields.
+    #[doc(hidden)]
+    const FIXED_JSON: sealed::Whole = sealed::Whole(false);
     /// How the route's failures are answered.
     const FORMAT: Format;
     /// What the handler may read: [`AnyInputs`], or [`AnonymousInputs`] for an answer that is
@@ -743,6 +746,7 @@ pub(crate) mod sealed {
     /// What `ToJson::__into_response` gives, the response `Json` sends. Only Corten can name it,
     /// so a `ToJson` of the app's own writes its value and no more: no whole response of its own
     /// (a `Public` one it converted) from a `Json<T>` route, whose handler is not watched.
+    #[cfg(feature = "json")]
     pub struct JsonBody(pub(crate) crate::response::Response);
 
     impl MayShare {
@@ -1431,6 +1435,7 @@ impl<A: Answer> Answer for std::result::Result<A, JsonError> {
 
 #[cfg(feature = "json")]
 impl<T: crate::json::ToJson> Answer for crate::Json<T> {
+    const FIXED_JSON: sealed::Whole = T::__KEPT;
     const FORMAT: Format = Format::Json;
     const WHOLE: sealed::Whole = T::__KEPT;
     type Inputs = AnyInputs;
@@ -1616,7 +1621,7 @@ impl Media {
         use http::HeaderValue;
         let mut res = Response::new(crate::body::Body::from(bytes.into()));
         // Room for the headers `App` adds too, so the map is allocated once.
-        res.headers_mut().reserve(crate::response::APP_HEADERS);
+        *res.headers_mut() = http::HeaderMap::with_capacity(crate::response::APP_HEADERS);
         res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(media_type));
         Media(res)
     }
@@ -1724,7 +1729,7 @@ impl Media {
         });
         let mut res = Response::new(crate::body::Body::from_stream(checked));
         // Room for the headers `App` adds too, as `Media::new` leaves.
-        res.headers_mut().reserve(crate::response::APP_HEADERS);
+        *res.headers_mut() = http::HeaderMap::with_capacity(crate::response::APP_HEADERS);
         res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(media_type));
         res.extensions_mut().insert(Streamed);
         Media(res)
@@ -2049,7 +2054,7 @@ impl<T> IntoResponse for corten_feed::FeedResponse<T> {
     }
 
     fn into_response(self) -> Response {
-        self.into_http().map(Body::new)
+        self.into_http().map(|body| Body::wrap_feed(body, std::convert::identity))
     }
 }
 
@@ -2581,6 +2586,9 @@ pub trait Anonymous {
     ///
     /// Corten's own inputs are keyed only as Corten fills them: a `Form` of a type its extractor
     /// cannot read, which only an extractor of the app's own could fill, is not one at all.
+    /// `State<T>` is keyed for any `T`, as this cannot see the router's state; a page whose
+    /// `State<T>` an extractor of the app's own fills for that state is not kept all the same,
+    /// since the router asks which implementation fills each argument when the route is built.
     ///
     /// ```
     /// fn input<T: corten::answer::Anonymous>() {}
@@ -2878,7 +2886,12 @@ where
     S: Send + 'static,
     T: 'static,
 {
+    type Output = Response;
+
     const ACTION_PATCHES: bool = <O::Kind as AnswerKind>::PATCHES;
+    const JSON_READ: bool = O::FIXED_JSON.0 && H::URL_ONLY;
+    const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
+    const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
 
     fn keeps(&self) -> Option<crate::kept::Shape> {
         self.public()?.ok()
@@ -2889,7 +2902,7 @@ where
         if !self.shared {
             return None;
         }
-        Some(if !self.keyed {
+        Some(if !self.keyed || !H::FILLED_BY_CORTEN {
             Err(Verdict::Unkeyed)
         } else if O::PAGE {
             Ok(Shape::Page)
@@ -2898,6 +2911,11 @@ where
         } else {
             Err(Verdict::NotWhole)
         })
+    }
+
+    #[inline]
+    fn read(self, req: Request, state: S, fields: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
+        Made::<_, O>::new(self.handler.read(req, state, fields))
     }
 
     #[inline]

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { cpuEnv as catalogCpuEnv, host as catalogHost } from "../catalog/droplet-contract.mjs";
-import { contractSha256, groupNames, registrySchema, selectedApps } from "./registry.mjs";
+import { contractSha256, groupNames, liveGroup, registrySchema, selectedApps } from "./registry.mjs";
 
 const legacyHost = Object.freeze({ ...catalogHost, region: "sfo2" });
 export const host = Object.freeze({ ...catalogHost, region: "sfo3" });
@@ -126,9 +126,13 @@ function fleetHost(region, regions = fleetRegions) {
 function fleetSelection(single) {
   const current = selection();
   if (!single) return current;
-  exact(single, ["group", "indexSha256", "checkout", ...["offlineHandoff", "loadLayout", "replacesQuarantineSha256"].filter((key) => single[key] !== undefined)]);
+  exact(single, ["group", "indexSha256", "checkout",
+    ...["offlineHandoff", "loadLayout", "replacesQuarantineSha256", "runtimeObservations"].filter((key) => single[key] !== undefined)]);
   if (single.offlineHandoff !== undefined) assert.equal(single.offlineHandoff, true, "offline handoff marker");
   assert.ok(groupNames.includes(single.group), "unknown independent group");
+  if (Object.hasOwn(single, "runtimeObservations"))
+    assert.ok(single.runtimeObservations === true && liveGroup(single.group) && !single.offlineHandoff,
+      "runtime observations require a monitored Live group");
   if (single.loadLayout !== undefined) assert.ok(jsonFleetPlacementFor(single.group, single.loadLayout), "unknown independent group load layout");
   if (single.replacesQuarantineSha256 !== undefined) full(single.replacesQuarantineSha256, /[a-f0-9]{64}/, "create quarantine replacement digest");
   full(single.indexSha256, /[a-f0-9]{64}/, "continuation index digest");
@@ -179,6 +183,7 @@ export function requireStagedFleet(plan) {
 // Only derive placement from a validated fleet, never from free-form launch options.
 const jobHost = (fleet, job, region) => job.host ?? (stagedFleet(fleet) && !fleet.single ? fleetHost(region) : fleet.host);
 export const savedLoadLayout = (s) => s.fleet?.jobs.find((job) => job.group === s.group)?.loadLayout;
+export const savedRuntimeObservations = (s) => s.fleet?.single?.runtimeObservations;
 export function savedPlacement(s) {
   if (s.fleet?.schema !== launchFleetSchema && !stagedFleet(s.fleet)) return;
   const mode = fleetCreateMode(s.group, s.fleet, s.remainingPlacement?.region);
@@ -234,13 +239,17 @@ export function fleetRegion(catalog, reservedRegion, { remainingOnly = false, st
     : `reserved fleet placement not advertised: c-8/${reservedRegion}`);
   return options[0];
 }
+// Only the local approval recheck can mark a peer for the named replacement.
+// A provider response or saved host-state JSON cannot carry this symbol.
+export const retainedDownloadReplacement = Symbol("retained download replacement round");
 export function assertFleetCensus(droplets, plan, remainingRegion, peers = []) {
   validateLaunchFleet(plan); assert.ok(Array.isArray(droplets));
   if (plan.single?.offlineHandoff) assert.deepEqual(peers, [], "offline handoff requires no live peer");
   const peerRows = new Set(peers.map((s) => {
     assert.ok(!s.fleet.single?.offlineHandoff, "offline handoff cannot authorize a parallel host");
     assert.ok(plan.single && s.fleet.single?.indexSha256 === plan.single.indexSha256
-      && s.group !== plan.single.group && s.provider.accountId === plan.provider.accountId,
+      && (s.group !== plan.single.group || s[retainedDownloadReplacement] === plan.round)
+      && s.provider.accountId === plan.provider.accountId,
       "peer belongs to a different reservation or account");
     const d = ownedDroplet(droplets, s, { priorSelection: true });
     assert.equal(d.networks.v4.filter((n) => n.type === "public").length, 1, "ambiguous peer public address");
@@ -319,6 +328,20 @@ export function validateState(s, round, options) {
   if (s.quietBootstrap !== undefined)
     assert.ok([true, "after-start", "prelogin"].includes(s.quietBootstrap) && dedicated
       && (s.control?.monitor || s.fleet.single?.offlineHandoff), "quiet bootstrap requires a registered group");
+  if (Object.hasOwn(s, "boundedBootstrapApt"))
+    assert.ok(s.boundedBootstrapApt === true && dedicated && stagedFleet(s.fleet)
+      && s.quietBootstrap === "prelogin" && s.control, "bounded bootstrap APT requires a controlled prelogin v5 reservation");
+  if (Object.hasOwn(s, "suspendBootstrapNeedrestart"))
+    assert.ok(s.suspendBootstrapNeedrestart === true && Object.hasOwn(s, "boundedBootstrapApt"),
+      "needrestart suspension requires a reservation with bounded bootstrap APT");
+  if (Object.hasOwn(s, "nobleSecurityMirror"))
+    assert.ok(s.nobleSecurityMirror === true && Object.hasOwn(s, "boundedBootstrapApt")
+      && s.host.image === "ubuntu-24-04-x64" && s.control?.monitor,
+    "Noble security mirror requires a monitored Noble reservation with bounded bootstrap APT");
+  if (Object.hasOwn(s, "rootSessionDiagnostic"))
+    assert.ok(s.rootSessionDiagnostic === true && dedicated && s.group === "catalog-page"
+      && s.fleet.single?.group === s.group && !s.fleet.single.offlineHandoff && s.control?.monitor
+      && s.quietBootstrap === "prelogin", "root session diagnostic requires monitored single Catalog prelogin");
   if (s.fleet?.single?.offlineHandoff && (s.control || s.status !== "reserved"))
     assert.ok(s.control && !s.control.monitor && s.quietBootstrap === "prelogin",
     "offline handoff requires the prelogin policy and no monitor");
@@ -389,7 +412,9 @@ export function validateState(s, round, options) {
       exact(s.retirement, ["kind", "evidenceSha256"]);
       assert.ok(["unused", "setup-failed", "native-failed"].includes(s.retirement.kind));
       full(s.retirement.evidenceSha256, /[a-f0-9]{64}/, "retirement evidence hash");
-      assert.ok(s.deletionIntentAt, "retirement requires deletion intent");
+      assert.ok(s.deletionIntentAt || s.retirement.kind === "setup-failed" && s.destroyedAt
+        && s.control?.monitor?.phase === "pending" && !s.control.monitor.registrationSha256 && !s.control.sealed.length,
+      "retirement requires deletion intent or confirmed pre-registration absence");
     } else {
       assert.equal(s.status, "collected");
       assert.ok(s.collectedAt && s.archiveSha256 && s.evidenceSha256 && s.evidence, "deletion requires preserved evidence");
@@ -670,6 +695,129 @@ const observeRootManager = `    echo "root-manager: querying ActiveState" >&2
     [[ "$main_pid" =~ ^[0-9]{1,10}$ ]] || { echo "root-manager: invalid MainPID" >&2; exit 1; }
     echo "root-manager: ActiveState=$state MainPID=$main_pid" >&2`;
 
+// The guardian archive namespace admits only its own records. Compare in memory
+// against the live source of those records and emit only fixed classes/counts.
+function rootSessionDiagnostic(s) {
+  return String.raw`    import pathlib, re, select, stat, subprocess
+    def diagnostic():
+        end = min(observed + 1_000_000_000, (int(sys.argv[1]) + ${(rootManagerDrainSeconds + rootManagerCheckSeconds) * 1_000_000}) * 1000)
+        def remaining():
+            seconds = (end - time.monotonic_ns()) / 1e9
+            if seconds <= 0:
+                raise TimeoutError
+            return seconds
+        def boot_id():
+            with open("/proc/sys/kernel/random/boot_id", "rb") as stream:
+                raw = stream.read(38)
+            assert re.fullmatch(rb"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\n", raw)
+            return raw[:-1].decode("ascii")
+        def registrations(boot):
+            scopes = {}
+            root = pathlib.Path("/run/corten-bench-control-${s.token}")
+            info = root.lstat()
+            assert stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077
+            with os.scandir(root) as entries:
+                names = []
+                for index, entry in enumerate(entries):
+                    assert index < 256
+                    if re.fullmatch(r"registration-[0-9a-f]{32}\.json", entry.name):
+                        names.append(entry.name)
+                        assert len(names) <= 32
+            for name in names:
+                remaining()
+                fd = os.open(root / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    assert stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077 and info.st_nlink == 1
+                    raw = stream.read(65537)
+                    assert len(raw) == info.st_size and len(raw) <= 65536
+                value = json.loads(raw)
+                invocation, session, first = value["invocation"], value["session"], value["first"]
+                assert [invocation[k] for k in ("schema", "round", "commit", "token", "id", "purpose")] == [
+                    "benchmark-control-invocation/v1", "${s.round}", "${s.commit}", "${s.token}",
+                    name.removeprefix("registration-").removesuffix(".json"), "bootstrap"]
+                assert value["host"]["bootId"] == first["bootId"] == boot
+                assert re.fullmatch(r"[1-9][0-9]{0,19}", first["monoNs"]) and int(first["monoNs"]) <= observed
+                scope, at = session["scope"], int(first["monoNs"])
+                assert re.fullmatch(r"/user\.slice/user-0\.slice/session-c?[1-9][0-9]{0,19}\.scope", scope)
+                assert first["scope"]["path"] == scope and first["scope"]["exists"] is True
+                scopes[scope] = max(scopes.get(scope, 0), at)
+            return scopes
+        def session_properties(session_id):
+            remaining()
+            keys = ("Id", "User", "Scope", "State", "TimestampMonotonic")
+            with subprocess.Popen(["loginctl", "--no-pager", "--all", *("--property=" + key for key in keys),
+                                   "show-session", session_id],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+                data = bytearray()
+                try:
+                    while len(data) <= 1024:
+                        if not select.select([child.stdout], [], [], remaining())[0]:
+                            raise TimeoutError
+                        chunk = os.read(child.stdout.fileno(), 1025 - len(data))
+                        if not chunk:
+                            break
+                        data.extend(chunk)
+                    assert len(data) <= 1024 and child.wait(timeout=remaining()) == 0
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+            lines = data.decode("ascii").splitlines()
+            props = dict(line.split("=", 1) for line in lines)
+            assert len(lines) == len(keys) and props.keys() == set(keys)
+            assert props["Id"] == session_id and props["User"] == "0"
+            created = props["TimestampMonotonic"]
+            assert re.fullmatch(r"[1-9][0-9]{0,19}", created) and int(created) <= observed // 1000
+            assert props["Scope"] == "session-" + session_id + ".scope"
+            return "/user.slice/user-0.slice/" + props["Scope"], props["State"], int(created) * 1000
+        roots = [row for row in sessions if row[1] == 0]
+        if len(roots) > 16:
+            return "unavailable=row-limit"
+        if not all(isinstance(row, list) and isinstance(row[0], str) for row in roots) or len({row[0] for row in roots}) != len(roots):
+            return "unavailable=list-identity"
+        remaining()
+        boot = boot_id()
+        try:
+            scopes = registrations(boot)
+            records = "read"
+        except TimeoutError:
+            raise
+        except Exception:
+            scopes, records = None, "unavailable"
+        states = dict.fromkeys(("opening", "online", "active", "closing"), 0)
+        unknown = matched = unmatched = 0
+        for session_id, _, _, _, path in roots:
+            try:
+                assert re.fullmatch(r"c?[1-9][0-9]{0,19}", session_id)
+                label = ("_%02x" % ord(session_id[0]) + session_id[1:]) if session_id[0].isdigit() else session_id
+                assert path == "/org/freedesktop/login1/session/" + label
+                scope, state, created = session_properties(session_id)
+                assert state in states
+            except (TimeoutError, subprocess.TimeoutExpired):
+                raise
+            except (OSError, ValueError, AssertionError):
+                unknown += 1
+                continue
+            states[state] += 1
+            if scopes is not None:
+                match = scopes.get(scope, 0) >= created
+                matched += match
+                unmatched += not match
+        remaining()
+        assert boot_id() == boot
+        remaining()
+        return (f"registrations={records} scope-match={matched} scope-no-record={unmatched} row-unavailable={unknown} "
+                + " ".join(f"{state}={size}" for state, size in states.items()))
+    try:
+        result = diagnostic()
+    except (TimeoutError, subprocess.TimeoutExpired):
+        result = "unavailable=deadline"
+    except Exception:
+        result = "unavailable=observation"
+    print("root-manager: session diagnostic " + result, file=sys.stderr)
+    sys.exit("root-manager: root session before provisioning")`.replace(/[\\"]/g, "\\$&");
+}
+
 export function installBenchmarkUnit(s) {
   const install = `bash -n /bench/job.sh && bash -n /bench/pack.sh && install -m 644 /bench/${s.unit} /etc/systemd/system/${s.unit} && systemd-analyze verify /etc/systemd/system/${s.unit}`;
   const binding = rootManagerBinding(s);
@@ -758,8 +906,126 @@ CORTEN_GIT_CHECK
 )
 `;
 
+const nobleSecuritySource = String.raw`configure_noble_security_source() {
+  local targets
+  python3 -I - /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null <<'CORTEN_NOBLE_SECURITY' || return 1
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+import os, re, sys
+
+path = Path(sys.argv[1])
+if path.is_symlink() or not path.is_file():
+    sys.exit(1)
+parts = re.split(rb"(\n(?:[ \t]*\n)+)", path.read_bytes())
+
+def fields(stanza, name):
+    return list(re.finditer(rb"(?im)^" + name + rb":[ \t]*([^\n]*(?:\n[ \t]+[^\n]+)*)", stanza))
+
+security = [i for i in range(0, len(parts), 2)
+            if [m[1].strip() for m in fields(parts[i], b"Suites")] == [b"noble-security"]]
+if len(security) != 1:
+    sys.exit(1)
+i, = security
+stanza = parts[i]
+uris = fields(stanza, b"URIs")
+types = fields(stanza, b"Types")
+signing = [m[1].strip() for m in fields(stanza, b"Signed-By")]
+keys = re.findall(rb"(?im)^([a-z][a-z0-9-]*):", stanza)
+if (len(uris) != 1 or len(types) != 1 or b"deb" not in types[0][1].split()
+    or signing != [b"/usr/share/keyrings/ubuntu-archive-keyring.gpg"]
+    or any(key.lower() not in {b"types", b"uris", b"suites", b"components", b"signed-by"} for key in keys)):
+    sys.exit(1)
+uri = uris[0]
+mirror = b"https://azure.archive.ubuntu.com/ubuntu/"
+if uri[1].rstrip(b" \t") in (b"http://security.ubuntu.com/ubuntu", b"http://security.ubuntu.com/ubuntu/"):
+    parts[i] = stanza[:uri.start(1)] + mirror + stanza[uri.end(1):]
+    # Keep the original source file intact if staging the replacement fails.
+    stage = NamedTemporaryFile(dir=path.parent, prefix=".ubuntu.sources-", delete=False)
+    try:
+        with stage:
+            stage.write(b"".join(parts))
+            os.fchmod(stage.fileno(), path.stat().st_mode & 0o777)
+        os.replace(stage.name, path)
+    finally:
+        Path(stage.name).unlink(missing_ok=True)
+elif uri[1].strip() != mirror:
+    sys.exit(1)
+CORTEN_NOBLE_SECURITY
+  targets=$(LC_ALL=C timeout -k 1 5 apt-get --print-uris update 2>/dev/null) || return 1
+  awk -F"'" -v prefix='https://azure.archive.ubuntu.com/ubuntu/dists/noble-security/' '
+    $2 ~ /\/noble-security\// {
+      if (index($2, prefix) != 1) mismatch = 1
+      if ($2 == prefix "InRelease") inrelease++
+    }
+    END { exit (mismatch || inrelease != 1) }
+  ' <<<"$targets"
+}
+if ! configure_noble_security_source; then
+  echo 'bootstrap: step=apt-security-source outcome=failed' >&2
+  exit 1
+fi
+echo 'bootstrap: step=apt-security-source outcome=ok'`;
+
+const boundedIndexUpdate = String.raw`run_index_update_attempt() {
+  local result session status extra snapshot sid state pending check
+  result=$(mktemp) || return 125
+  # Keep the timeout and any APT helpers in a new group. The leader records
+  # the status and kills its own group even if apt-get has already exited.
+  { setsid --fork --wait /bin/bash -c '
+    exec 2>&3 3>&-
+    if timeout --foreground -k 5 60 apt-get -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=0 update -qq --error-on=any; then
+      status=0
+    else
+      status=$?
+    fi
+    printf "%s %s\n" "$$" "$status" >"$1" || :
+    kill -KILL 0
+  ' apt-index-update "$result"; } 3>&2 2>/dev/null || :
+  read -r session status extra <"$result" || status=
+  rm -f -- "$result" || return 125
+  [[ "$session" =~ ^[1-9][0-9]*$ && "$status" =~ ^[0-9]{1,3}$ && -z "$extra" ]] || return 125
+  # Waiting for the leader alone does not prove its helpers released resources.
+  # Observe every thread in the session: a zombie leader can have live threads.
+  for check in 1 2 3 4 5; do
+    snapshot=$(LC_ALL=C /usr/bin/timeout -k 0.1 0.25 ps -eL -o sid=,stat=) || return 125
+    pending=
+    while read -r sid state; do
+      if [[ "$sid" == "$session" && "$state" != [ZX]* ]]; then
+        pending=1
+        break
+      fi
+    done <<<"$snapshot"
+    [[ -n "$pending" ]] || return "$status"
+    sleep 0.05 || return 125
+  done
+  return 125
+}
+update_package_indexes() {
+  local attempt status outcome
+  for attempt in 1 2; do
+    printf 'bootstrap: step=apt-index-update attempt=%s outcome=started\n' "$attempt"
+    if run_index_update_attempt; then
+      printf 'bootstrap: step=apt-index-update attempt=%s outcome=ok\n' "$attempt"
+      return 0
+    else
+      status=$?
+    fi
+    case "$status" in
+      124) outcome=timeout ;;
+      125) outcome=unconfirmed ;;
+      137) outcome=killed ;;
+      *) outcome=failed ;;
+    esac
+    printf 'bootstrap: step=apt-index-update attempt=%s outcome=%s\n' "$attempt" "$outcome"
+    if (( status == 125 )); then return "$status"; fi
+  done
+  return "$status"
+}
+update_package_indexes`;
+
 export function remoteFiles(s) {
   validateRemoteFileState(s);
+  const suspendNeedrestart = Object.hasOwn(s, "suspendBootstrapNeedrestart");
   const loadLayout = savedLoadLayout(s);
   const placement = savedPlacement(s);
   const sshIngress = bootstrapWorkspaceScript(s) === dedicatedWorkspace;
@@ -803,7 +1069,9 @@ ${observeRootManager}
     esac
   done'
 ` : "";
-  const requireIdleUserManager = (stage) => `bootstrap_stage=${stage}
+  const requireIdleUserManager = (stage) => {
+    const diagnose = stage === "root-manager-idle" && s.rootSessionDiagnostic === true;
+    return `bootstrap_stage=${stage}
 timeout ${rootManagerCheckSeconds} bash -e -o pipefail -c '
     test -f "$1" && test ! -L "$1" || exit 1
     test -f "$2" && test ! -L "$2" || exit 1
@@ -818,10 +1086,10 @@ sys.exit(not (reply[\\"type\\"] == \\"a(sbbsi)\\" and any(row[:4] == expected fo
 " "\${3#ConditionPathExists=!}" ||
       { echo "root-manager: effective binding condition missing" >&2; exit 1; }
 ${observeRootManager}
-${prelogin ? `    busctl --json=short call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListSessions |
+${prelogin ? `    busctl --json=short call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListSessions${diagnose ? " 2>/dev/null" : ""} |
       python3 -I -c "
 import json, os, sys, time
-raw = sys.stdin.buffer.read(8193)
+${diagnose ? 'sys.excepthook = lambda *_: print(\\"root-manager: session diagnostic unavailable=list-sessions\\", file=sys.stderr)\n' : ""}raw = sys.stdin.buffer.read(8193)
 assert len(raw) <= 8192
 reply = json.loads(raw)
 assert reply[\\"type\\"] == \\"a(susso)\\"
@@ -830,10 +1098,14 @@ assert isinstance(sessions, list) and all(len(s) == 5 and type(s[1]) is int for 
 count = sum(s[1] == 0 for s in sessions)
 linger = os.path.exists(\\"/var/lib/systemd/linger/root\\")
 print(f\\"root-manager: monotonic-us={time.monotonic_ns() // 1000} root-sessions={count} linger-file={int(linger)}\\", file=sys.stderr)
-${stage === "root-manager-idle" ? 'if count: sys.exit(\\"root-manager: root session before provisioning\\")' : "# The registered monitor may now have a session."}"
+${diagnose ? `if count:
+    observed = time.monotonic_ns()
+${rootSessionDiagnostic(s)}" "$4"`
+      : `${stage === "root-manager-idle" ? 'if count: sys.exit(\\"root-manager: root session before provisioning\\")' : "# The registered monitor may now have a session."}"`}
 ` : ""}    test "$state" = inactive && test "$main_pid" = 0
-' root-manager '${marker}' '${rootManagerDropIn}' 'ConditionPathExists=!${marker}'
+' root-manager '${marker}' '${rootManagerDropIn}' 'ConditionPathExists=!${marker}'${diagnose ? ' "$start_us"' : ""}
 `;
+  };
   const pack = `#!/bin/bash
 set -euo pipefail
 cd /bench
@@ -862,8 +1134,8 @@ bootstrap_stage=package-services
 ${sshIngress ? "timeout -k 5 30 " : ""}systemctl disable --now apt-daily.timer apt-daily-upgrade.timer${sshIngress ? "" : " || true"}
 timeout 900 systemd-run --quiet --property=After=apt-daily.service --property=After=apt-daily-upgrade.service --wait /bin/true
 export DEBIAN_FRONTEND=noninteractive
-bootstrap_stage=package-prerequisites
-timeout 900 apt-get update -qq
+${suspendNeedrestart ? "export NEEDRESTART_SUSPEND=1\n" : ""}bootstrap_stage=package-prerequisites
+${Object.hasOwn(s, "nobleSecurityMirror") ? nobleSecuritySource + "\n" : ""}${Object.hasOwn(s, "boundedBootstrapApt") ? boundedIndexUpdate : "timeout 900 apt-get update -qq"}
 timeout 900 apt-get install -y -qq gnupg curl ca-certificates build-essential
 ${sshIngress ? `bootstrap_stage=ssh-ingress-install
 ${installSshIngress}
@@ -907,7 +1179,7 @@ timeout 900 npm --prefix bench ci --no-audit --no-fund
 timeout 900 npm --prefix bench/browser ci --no-audit --no-fund
 ${s.skipHostChromium ? "" : `bootstrap_stage=browser-install
 timeout 900 npx --no-install playwright install --with-deps chromium
-`}bootstrap_stage=upstream-image
+`}${suspendNeedrestart ? "unset NEEDRESTART_SUSPEND\n" : ""}bootstrap_stage=upstream-image
 timeout 900 docker pull ${s.trixieUpstream ? upstreamImages.trixie : upstreamImages.bookworm}
 bootstrap_stage=rust-install
 timeout 900 bash -o pipefail -c 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal'
@@ -946,7 +1218,7 @@ unset BENCH_APPS BENCH_TIER BENCH_EDGE PROFILE
 ${s.quietBootstrap ? requireIdleUserManager("root-manager-verification") : waitForIdleUserManager}${sshIngress ? `bootstrap_stage=ssh-ingress-verification
 ${verifySshIngress}
 ` : ""}bootstrap_stage=native-entry
-node bench/workloads/isolated/campaign-entry.mjs ${s.round} --commit ${s.commit} --state-dir /bench/campaign${s.group === undefined ? "" : ` --group ${s.group}`}${loadLayout ? ` --load-layout ${loadLayout}` : ""}${placement ? ` --placement ${placement}` : ""}
+node bench/workloads/isolated/campaign-entry.mjs ${s.round} --commit ${s.commit} --state-dir /bench/campaign${s.group === undefined ? "" : ` --group ${s.group}`}${loadLayout ? ` --load-layout ${loadLayout}` : ""}${placement ? ` --placement ${placement}` : ""}${savedRuntimeObservations(s) ? " --runtime-observations" : ""}
 `;
   return { "job.sh": job, "pack.sh": pack, [s.unit]: `[Unit]
 Description=Official grouped benchmark ${s.round}, pinned ${s.commit}

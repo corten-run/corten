@@ -6,7 +6,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { controlEnvironment } from "./cloud-transport.mjs";
-import { catalogClosureDetails, erroredCreate, pendingCreate, providerDiagnostic, unsentCreate, unsentDelete } from "./cloud-options.mjs";
+import { erroredCreate, pendingCreate, providerBaseMode, providerDiagnostic, readClosureDetails, unsentCreate, unsentDelete } from "./cloud-options.mjs";
 import { fleetCatalogCommand, providerCreateHost } from "./cloud-contract.mjs";
 
 const directory = dirname(fileURLToPath(import.meta.url));
@@ -32,7 +32,7 @@ const keys = (value, names) => value && typeof value === "object" && !Array.isAr
 // Entry dependency injection is for local tests, not a CLI/path/URL option.
 export function providerTransport({ repo, interrupted = () => false, launch = spawn, createMode = null } = {}) {
   assert.equal(resolve(repo), repo);
-  const host = providerCreateHost(createMode);
+  const host = providerCreateHost(providerBaseMode(createMode));
   const env = controlEnvironment("doctl");
   let child, pending, sequence = 0, closed = false, failed = false, exited = false, exitPromise, drainPromise, closing;
   let diagnostic, terminal, mutationStarted = false;
@@ -70,18 +70,21 @@ export function providerTransport({ repo, interrupted = () => false, launch = sp
       }
       const accountFailure = message?.schema === "cloud-provider-account-failed/v2";
       const catalogFailure = message?.schema === "cloud-provider-catalog-failed/v1";
-      if (accountFailure || catalogFailure) {
-        if (!(accountFailure ? pending?.account : pending?.catalog && pending.allowFail && host && createMode !== "legacy" && !mutationStarted)
+      const getFailure = message?.schema === "cloud-provider-get-failed/v1";
+      if (accountFailure || catalogFailure || getFailure) {
+        if (!(accountFailure ? pending?.account : getFailure ? pending?.exactGet && pending.allowFail
+          : pending?.catalog && pending.allowFail && host && createMode !== "legacy" && !mutationStarted)
           || pending.sequence <= 0 || failed || interrupted()
           || !keys(message, ["schema", "nonce", "sequence", "disposition", "diagnostic"])
           || message.nonce !== nonce || message.sequence !== pending.sequence || message.disposition !== "resources-closed"
           || !inBudget(pending)) { fail(); return; }
         const value = providerDiagnostic(message.diagnostic);
         if (!(accountFailure ? ["account-request", "account-http"].includes(value?.code)
-          : value?.code === "catalog-request" && catalogClosureDetails.includes(value.detail))) { fail(); return; }
+          : value?.code === (getFailure ? "get-request" : "catalog-request") && readClosureDetails.includes(value.detail))) { fail(); return; }
         const slot = pending; pending = undefined; diagnostic = value;
         const error = Object.assign(new Error(accountFailure ? "provider account observation failed; operation not accepted"
-          : "fleet catalog request failed; operation not accepted"), { providerDiagnostic: { ...value } });
+          : getFailure ? "exact host observation failed; operation not accepted" : "fleet catalog request failed; operation not accepted"),
+        { providerDiagnostic: { ...value } });
         terminal = { error, last: slot.last, deadline: slot.deadline }; closed = true;
         slot.reject(error); return;
       }
@@ -157,7 +160,7 @@ export function providerTransport({ repo, interrupted = () => false, launch = sp
     })();
     return closing;
   }
-  const run = async (args, timeout = 60000, allowFail = false, deleteProofExpiresAtMs) => {
+  const run = async (args, timeout = 60000, allowFail = false, deleteProofExpiresAtMs, _registration, beforeDispatch) => {
     if (closed || failed) throw uncertain();
     const creating = allowFail && args?.[0] === "compute" && args[1] === "droplet" && args[2] === "create";
     if (interrupted()) {
@@ -176,13 +179,17 @@ export function providerTransport({ repo, interrupted = () => false, launch = sp
         if (creating && !pending) return unsentCreate;
         throw uncertain();
       }
+      if (creating && beforeDispatch?.() === false) return unsentCreate;
       const id = ++sequence;
       const scoped = args.at(-2) === "--context" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(args.at(-1));
       const command = JSON.stringify(args.slice(0, -2));
       const account = scoped && command === JSON.stringify(["account", "get", "--output", "json"]);
       const catalog = scoped && command === JSON.stringify(fleetCatalogCommand);
       const started = Date.now();
-      const result = new Promise((resolve, reject) => { pending = { sequence: id, resolve, reject, allowFail, get: args[2] === "get", create: args[2] === "create", account, catalog,
+      const exactGet = scoped && args.length === 8 && args[0] === "compute" && args[1] === "droplet" && args[2] === "get"
+        && /^[1-9]\d*$/.test(args[3]) && Number.isSafeInteger(Number(args[3])) && args[4] === "--output" && args[5] === "json";
+      const result = new Promise((resolve, reject) => { pending = { sequence: id, resolve, reject, allowFail, get: args[2] === "get", exactGet,
+        create: args[2] === "create", account, catalog,
         fencedDelete: args[2] === "delete" && deleteProofExpiresAtMs !== undefined, last: started, deadline: started + timeout }; });
       if (args[2] === "create" || args[2] === "delete") mutationStarted = true;
       child.send({ schema: "cloud-provider-action/v1", sequence: id, args, timeout, allowFail,

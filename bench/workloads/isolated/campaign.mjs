@@ -8,9 +8,10 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { validateCampaign, freeze, jsonPhase, mixedPhase, offlineAuditRemainingMs, verifyOfflineAuditStart } from "./campaign-contract.mjs";
+import { liveRuntimeRecipe } from "./contract.mjs";
 import { verifyWorkingSources } from "./worker.mjs";
 import { copyEvidence, digest, durable, inside, phaseSnapshot, physical, publishDurable, readRegular, syncDirectory, transferEvidence, tree } from "./evidence.mjs";
-import { startupOutcome, supervise } from "./process.mjs";
+import { browserSealRefusal, browserSealUnsettled, startupOutcome, supervise } from "./process.mjs";
 import { observeHost, readLiveWorkloadEnd, sampleAuditClock, terminalClockPolicy, udevSettleCandidates, udevSettleMs, verifyHostBoundary, verifySettledHostBoundary } from "./host-observation.mjs";
 import { auditSubject, imageProof, inspectPreparation, snapshotSources, validateAuditDelivery, validateTimingAudit } from "./json-staging.mjs";
 import { inspectNative } from "./native-replay.mjs";
@@ -135,13 +136,16 @@ export function createCampaign({ authorize }) {
       if (compilerTarget) compilerTarget.settled = false;
       const group = binding.request.group;
       const browserDockerGate = process.platform === "linux"
-        && (group === "fullstack-browser" || liveGroup(group) && binding.request.recipe === "native-feed-measure")
+        && (group === "fullstack-browser" || liveGroup(group) && ["native-feed-measure", liveRuntimeRecipe].includes(binding.request.recipe))
         && invocation === binding.execution.invocation ? { fd, identity: browserDockerGateIdentity(fd) } : undefined;
       if (browserDockerGate) browserDockerFd = reopenBrowserDockerGate(browserDockerGate);
       result = await supervise({ ...invocation, shell: false }, { cwd: repo,
         env: { PATH: "/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME: os.homedir(), LANG: "C.UTF-8", TZ: "UTC",
           GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0", ...binding.resources.requestedCpuEnv, ...compilerTarget?.env,
           ...(browserDockerGate && { [browserDockerGateEnv]: browserDockerGate.identity }) }, signal: commandSignal, browserDockerFd,
+        ...(browserDockerGate && group === "fullstack-browser" && {
+          onBrowserExecutableSeal: (request, signal) => observer.sealBrowserExecutables(request, signal),
+        }),
         log(bytes) { let offset = 0; while (offset < bytes.length) { const n = writeSync(fd, bytes, offset, bytes.length - offset); assert.ok(n > 0); offset += n; } },
         onStartupRejected(outcome) {
           try { disposeObserver(); }
@@ -181,13 +185,15 @@ export function createCampaign({ authorize }) {
       }
     }
     const settled = compilerTarget ? () => { compilerTarget.settled = true; } : undefined;
-    if (startupOutcome(result) === "accepted") {
+    const sealUnsettled = browserSealUnsettled(result);
+    if (sealUnsettled) disposeObserver();
+    else if (startupOutcome(result) === "accepted") {
       const manifest = await observer.finish(result, retainTerminalClock, settled); hostManifestSha256 = manifest.sha256;
       for (const file of manifest.entries.filter((e) => e.type === "file")) c.files.push({
         path: `${directory}/command-${number}-host/${file.path}`, sha256: file.sha256 });
     } else if (result.terminal && !attachmentComplete) settled?.(); // No completed attachment owns setup.
     event(c, "command-exited", { ...result, ...(hostManifestSha256 ? { hostManifestSha256 } : {}) });
-    assert.equal(result.terminal, true, "native process is not observed terminal");
+    assert.equal(result.terminal, true, sealUnsettled ? browserSealRefusal : "native process is not observed terminal");
     const lifetime = hostManifestSha256 ? inspectLifetime(binding, invocation,
       join(c.directory, directory, `command-${number}-host`), { campaign: c.handle.id, command: number, pid, result, phase }) : null;
     if (lifetime) assert.equal(lifetime.manifestSha256, hostManifestSha256, "command lifetime seal differs");
@@ -301,6 +307,8 @@ export function createCampaign({ authorize }) {
   return Object.freeze({
     async begin(plan, { stateRoot, signal, control } = {}) {
       plan = freeze(structuredClone(plan)); validateCampaign(plan);
+      if (plan.runtimeObservations) assert.ok(control?.stream && control.admission?.apparatus && !control.offlineHandoff,
+        "runtime observations require a monitored Live group");
       assert.equal(os.platform(), "linux"); assert.ok(os.availableParallelism() >= 8);
       assert.ok(Number(process.versions.node.split(".")[0]) >= 24); assert.ok(!signal?.aborted);
       verifyWorkingSources(plan.bindings[0]);

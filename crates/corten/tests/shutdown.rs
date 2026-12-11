@@ -4,7 +4,11 @@
 
 use std::{net::SocketAddr, time::Duration};
 
-use corten::{http::StatusCode, Abort, App, Signal};
+use corten::{
+    http::{HeaderMap, StatusCode},
+    upgrade::{Switch, Upgrade},
+    Abort, App, Signal,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -21,6 +25,19 @@ mod url {
 
     #[route("/slow", get = slow)]
     pub struct Slow;
+
+    #[route("/switch", get = switch)]
+    pub struct SwitchProtocol;
+}
+
+async fn switch(upgrade: Upgrade) -> Switch {
+    upgrade.switch(HeaderMap::new(), |mut stream, signal| async move {
+        assert_eq!(signal.aborted().await, Abort::Shutdown);
+        stream.write_all(b"draining").await.unwrap();
+        // The public server must return before the client lets this work finish.
+        assert_eq!(stream.read_u8().await.unwrap(), b'x');
+        stream.shutdown().await.unwrap();
+    })
 }
 
 /// What a supervisor calls: the shutdown begins, and this answer is still sent.
@@ -62,6 +79,18 @@ async fn the_app_begins_the_shutdown_a_signal_would() {
         let _ = told.send(signal.aborted().await);
     });
     let server = tokio::spawn(corten::serve_on(vec![listener], app));
+    let mut switched =
+        send(addr, "GET /switch HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: echo\r\n\r\n").await;
+    let response = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            bytes.push(switched.read_u8().await.unwrap());
+        }
+        bytes
+    })
+    .await
+    .unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 101 "), "{response:?}");
 
     let mut live = send(addr, "GET /live HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
     assert_eq!(head(&mut live).await, "HTTP/1.1 200");
@@ -83,4 +112,13 @@ async fn the_app_begins_the_shutdown_a_signal_would() {
     assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("done"), "a request in progress finishes: {answer}");
     tokio::time::timeout(Duration::from_secs(5), server).await.expect("serve_on did not return").unwrap().unwrap();
     assert!(TcpStream::connect(addr).await.is_err(), "the listener is closed");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut notice = [0; 8];
+        switched.read_exact(&mut notice).await.unwrap();
+        assert_eq!(&notice, b"draining");
+        switched.write_all(b"x").await.unwrap();
+        assert_eq!(switched.read(&mut notice).await.unwrap(), 0);
+    })
+    .await
+    .expect("switched work is told to stop but does not hold up shutdown");
 }

@@ -2,8 +2,9 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { contractSha256, definition, registrySchema, selectedApps } from "../workloads/registry.mjs";
-// Keep this version check local: the observation reader imports this contract.
-const timedSchema = "catalog-saved-evidence/v3";
+// Keep this version check local: the sealed provider worker imports this contract,
+// but does not load the Catalog apparatus or its observation reader.
+const timedSchemas = ["catalog-saved-evidence/v3", "catalog-saved-evidence/v4", "catalog-saved-evidence/v5"];
 
 export const groupResultSchema = "catalog-group-results/v1";
 // The pre-header catalog-page contract, not an alias for the current one.
@@ -69,7 +70,7 @@ export function inspectGroupEvidence(summary, phases, aggregate) {
   assert.deepEqual(summary.group, group, "catalog group descriptor/contract differs");
   assert.deepEqual(summary.options.apps, group.apps, "group requires the exact registry apps");
   const warnings = [];
-  const timed = [timedSchema, "catalog-saved-evidence/v4"].includes(summary.savedEvidence?.schema);
+  const timed = timedSchemas.includes(summary.savedEvidence?.schema);
   let targetFailed = false;
   const missing = (message) => warnings.push(message);
   if (!/^[0-9a-f]{40}$/.test(summary.commitAfter ?? "") || summary.commitAfter !== summary.commit

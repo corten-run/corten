@@ -2121,9 +2121,18 @@ async fn a_handler_reads_its_routes_parameters_as_the_link_wrote_them() {
     assert_eq!((status, &body[..]), (StatusCode::OK, "s|1|None|[]|false|None|{}"), "{}", plain.href());
     let (_, _, body) = call_with(router.clone(), "GET", "/shops/s/items/1?sortBy=&other=1", None, None).await;
     assert_eq!(body, "s|1|None|[]|false|None|{}", "a blank value is none, and a parameter the route does not have is ignored");
-    for uri in
-        ["/shops/s/items/seven", "/shops/s/items/1?mine=maybe", "/shops/s/items/1?page=x", "/shops/s/items/1?sortBy=a&sortBy=b"]
-    {
+    for query in ["tags=z&%74ags=a%26b", "tags=z&%74ags=a%26b&other=1"] {
+        let uri = format!("/shops/s/items/1?{query}");
+        let (status, _, body) = call_with(router.clone(), "GET", &uri, None, None).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, r#"s|1|None|["z", "a&b"]|false|None|{}"#), "{uri}");
+    }
+    for uri in [
+        "/shops/s/items/seven",
+        "/shops/s/items/1?mine=maybe",
+        "/shops/s/items/1?page=x",
+        "/shops/s/items/1?sortBy=a&%73ortBy=b",
+        "/shops/s/items/1?sortBy=a&%73ortBy=b&other=1",
+    ] {
         let (status, _, _) = call_with(router.clone(), "GET", uri, None, None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
     }

@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { mkdir, open, readlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 export const diagnosticLimits = Object.freeze({ events: 32, eventBytes: 12 * 1024,
@@ -23,6 +25,55 @@ const resourceTypes = ['document', 'stylesheet', 'image', 'media', 'font', 'scri
   'eventsource', 'websocket', 'manifest'];
 const containerActions = ['create', 'start', 'restart', 'die', 'kill', 'stop', 'destroy', 'oom', 'pause', 'unpause'];
 const networkActions = ['create', 'connect', 'disconnect', 'destroy', 'remove'];
+const hostNetworkKinds = ['link', 'address', 'route'];
+const hostNetworkBytes = 8 * 1024;
+const hostNetworkEventLimit = 128;
+// On Linux libuv's precise clock is CLOCK_MONOTONIC, the same clock as the listener.
+const hostClockMs = () => Number(process.hrtime.bigint() / 1_000_000n);
+const hostTimeNamespace = () => readlink('/proc/self/ns/time');
+
+// Only the hosted wrapper's private, atomic snapshots are an input. Check descriptor type
+// without following a final symlink or waiting on a FIFO; the capture also has its own deadline.
+export function hostNetworkReader(env = process.env) {
+  const path = env.COMPILED_ALERTS_HOST_NETWORK_LOG;
+  if (path === undefined) return undefined;
+  return async () => {
+    if (process.platform !== 'linux' || typeof path !== 'string'
+      || !/^\/tmp\/corten-alert-net-[a-z0-9_]{8}\/network\.json$/.test(path)) return undefined;
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (!(await file.stat()).isFile()) return undefined;
+      const data = Buffer.alloc(hostNetworkBytes + 1);
+      const { bytesRead } = await file.read(data, 0, data.length, 0);
+      if (bytesRead <= hostNetworkBytes) return data.toString('utf8', 0, bytesRead);
+    } finally { await file.close(); }
+  };
+}
+
+function projectHostNetwork(text, origin, failed, anchor, timeNamespace) {
+  if (typeof text !== 'string' || Buffer.byteLength(text) > hostNetworkBytes) return;
+  const raw = JSON.parse(text);
+  const at = value => Number.isSafeInteger(value) && value >= 0;
+  if (raw?.timeNamespace !== timeNamespace || !at(raw.startedAt) || !at(raw.publishedAt) || raw.publishedAt < raw.startedAt
+    || count(raw.dropped) === null || typeof raw.overflow !== 'boolean' || !Array.isArray(raw.events)
+    || !at(raw.received) || raw.events.length !== Math.min(raw.received, hostNetworkEventLimit)) return;
+  const fromMs = anchor - origin - 2000, untilMs = Math.min(anchor + 500, failed) - origin, events = [];
+  let index = raw.received - raw.events.length;
+  let previous = raw.startedAt;
+  for (const event of raw.events) {
+    if (!Array.isArray(event) || event.length !== 2) return;
+    const [timestamp, kind] = event;
+    if (!at(timestamp) || timestamp < previous || timestamp > raw.publishedAt || !hostNetworkKinds.includes(kind)) return;
+    previous = timestamp;
+    const ms = timestamp - origin;
+    if (ms >= fromMs && ms <= untilMs) events.push([index, { ms, kind }]);
+    index++;
+  }
+  return { startedAt: raw.startedAt, publishedAt: raw.publishedAt, received: raw.received, events,
+    receipt: { history: 'best-effort', timestampSource: 'listener-receive', fromMs, untilMs,
+    listenerStartedMs: offset(raw.startedAt - origin), snapshotPublishedMs: offset(raw.publishedAt - origin),
+    dropped: raw.dropped, overflow: raw.overflow } };
+}
 
 export function hydrationArtifactPath(app, source, profile) {
   if (!['gin', 'drogon', 'topcoat', 'leptos'].includes(app)
@@ -198,6 +249,42 @@ async function bounded(operation, milliseconds, controller = new AbortController
   } finally { clearTimeout(timer); }
 }
 
+async function hostNetworkContext(read, origin, failed, anchor, clockNamespace) {
+  if (![origin, anchor, failed].every(Number.isSafeInteger) || origin < 0 || anchor < origin || failed < anchor) return { unavailable: true };
+  let best;
+  let events = [];
+  try {
+    await bounded(async signal => {
+      const timeNamespace = await clockNamespace();
+      if (typeof timeNamespace !== 'string' || !/^time:\[\d+\]$/.test(timeNamespace)) return;
+      while (!signal.aborted) {
+        const text = await read(signal);
+        if (signal.aborted) return;
+        const snapshot = projectHostNetwork(text, origin, failed, anchor, timeNamespace);
+        if (!snapshot) return;
+        if (!best || (snapshot.startedAt === best.startedAt && snapshot.received >= best.received
+          && snapshot.publishedAt >= best.publishedAt)) {
+          // Snapshot indexes count parsed notifications, including evicted ones. Keep
+          // earlier eligible reads without duplicating an overlapping ring entry.
+          for (const [index, event] of snapshot.events) {
+            if (!best || index >= best.received) events.push(event);
+          }
+          // The newest snapshot already accounts for ring evictions.
+          if (events.length > hostNetworkEventLimit) events = events.slice(-hostNetworkEventLimit);
+          best = snapshot;
+        }
+        // Wait for publication of eligible reads, not proof the socket was drained.
+        // A later read stamped after the inclusive cutoff is outside the receipt,
+        // even if the datagram was already queued when the browser failed.
+        if (best.publishedAt - origin > best.receipt.untilMs) return;
+        // The listener publishes asynchronously; do not widen the window or budget.
+        await delay(100, undefined, { signal });
+      }
+    }, diagnosticLimits.snapshotMs);
+  } catch { /* Keep the latest valid snapshot, even if the next read stalled. */ }
+  return best ? { ...best.receipt, events } : { unavailable: true };
+}
+
 async function save(path, text, signal) {
   await mkdir(dirname(path), { recursive: true });
   signal.throwIfAborted();
@@ -216,9 +303,13 @@ async function save(path, text, signal) {
 // (the default off a GitHub-hosted runner, see hostEventsEnabled) the artifact's docker field is
 // { disabled: true }.
 export function observeHydration(page, { artifactPath, app, source, profile, write = save,
-  log = summary => console.error(JSON.stringify(summary)), timeline, dockerEvents, now = () => performance.now(), wall = Date.now }) {
+  log = summary => console.error(JSON.stringify(summary)), timeline, dockerEvents, hostNetworkEvents,
+  now = () => performance.now(), wall = Date.now, hostClock = hostClockMs, clockNamespace = hostTimeNamespace }) {
+  const networkEnabled = typeof hostNetworkEvents === 'function';
+  const readClocks = () => ({ mono: now(), wall: wall(), network: networkEnabled ? hostClock() : undefined });
   let events = [], eventBytes = 2, dropped = 0, sequence = 0, navigation = null, navigationIndex = 1, stage = 'idle';
-  let origin = { mono: now(), wall: wall() };
+  let origin = readClocks();
+  let networkFailure = null;
   const listeners = [];
   const add = event => {
     const record = { sequence: sequence = Math.min(sequence + 1, 1e9), ...event };
@@ -228,10 +319,12 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
     }
     events.push(record); eventBytes += bytes;
   };
-  const listen = (name, callback) => {
+  const listen = (name, callback, onFull) => {
     const handler = value => {
       if (name !== 'response' && events.length >= diagnosticLimits.events) {
-        sequence = Math.min(sequence + 1, 1e9); dropped = Math.min(dropped + 1, 1e9); return;
+        sequence = Math.min(sequence + 1, 1e9); dropped = Math.min(dropped + 1, 1e9);
+        try { onFull?.(value); } catch { /* The dropped record still stays dropped. */ }
+        return;
       }
       try { callback(value); } catch { dropped = Math.min(dropped + 1, 1e9); }
     };
@@ -243,12 +336,19 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
     add({ kind: 'console', level: ['error', 'warning', 'info', 'log', 'debug'].includes(level) ? level : 'other' });
   });
   listen('pageerror', error => add({ kind: 'pageerror', errorClass: errorClass(error) }));
+  const requestCode = request => {
+    try { return requestFailureCode(request.failure()?.errorText); } catch { return 'other'; }
+  };
+  const rememberNetworkFailure = () => { networkFailure ??= hostClock(); };
   listen('requestfailed', request => {
-    let failure = 'other', resourceType = 'other';
-    try { failure = requestFailureCode(request.failure()?.errorText); } catch { /* A broken accessor is 'other'. */ }
-    try { resourceType = category(request.resourceType(), resourceTypes); } catch { /* Likewise. */ }
-    add({ kind: 'requestfailed', resourceKind: resourceKind(request.url()), resourceType, failure, stage, ms: offset(now() - origin.mono) });
-  });
+    const failure = requestCode(request), mono = now(), ms = offset(mono - origin.mono);
+    if (failure === 'ERR_NETWORK_CHANGED' && networkEnabled) rememberNetworkFailure();
+    let resourceType = 'other';
+    try { resourceType = category(request.resourceType(), resourceTypes); } catch { /* A broken accessor is 'other'. */ }
+    add({ kind: 'requestfailed', resourceKind: resourceKind(request.url()), resourceType, failure, stage, ms });
+  }, networkEnabled ? request => {
+    if (networkFailure === null && requestCode(request) === 'ERR_NETWORK_CHANGED') rememberNetworkFailure();
+  } : undefined);
   listen('response', response => {
     if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
       navigation = { status: status(response.status()) };
@@ -278,6 +378,14 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
         .then(text => projectDockerEvents(text, origin.wall, ownIds, failed.wall)).catch(() => ({ unavailable: true }))
         : Promise.resolve({ unavailable: true });
     }
+    // Only a goto's own error is read, and only for its net error code. A later readiness
+    // deadline does not become the anchor when a browser request already named the class.
+    let failure = null;
+    if (failedStage === 'goto') { try { failure = gotoFailureCode(error?.message); } catch { failure = 'other'; } }
+    const anchor = networkFailure ?? (failure === 'ERR_NETWORK_CHANGED' ? failed.network : null);
+    const network = networkEnabled && anchor !== null
+      ? hostNetworkContext(hostNetworkEvents, origin.network, failed.network, anchor, clockNamespace)
+      : undefined;
     let state;
     try {
       state = safeState(await bounded(() => page.evaluate(() => {
@@ -311,21 +419,21 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
         };
       }), diagnosticLimits.snapshotMs));
     } catch { state = { unavailable: true }; }
-    // Only a goto's own error is read, and only for its net error code.
-    let failure = null;
-    if (failedStage === 'goto') { try { failure = gotoFailureCode(error?.message); } catch { failure = 'other'; } }
     let docker;
     try { docker = await replay; } catch { docker = { unavailable: true }; }
+    const hostNetwork = await network;
     const detail = { schema: 'compiled-alerts-hydration/v3',
       app: ['gin', 'drogon', 'topcoat', 'leptos'].includes(app) ? app : 'unknown',
       source: ['fixture', 'api'].includes(source) ? source : 'unknown',
       profile: ['defaults', 'matched'].includes(profile) ? profile : 'unknown',
       navigationIndex, stage: failedStage, failureMs: offset(failed.mono - origin.mono), failure, navigation,
-      errorClass: errorClass(error), state, events, dropped, containers, docker };
+      errorClass: errorClass(error), state, events, dropped, containers, docker, ...(hostNetwork ? { hostNetwork } : {}) };
     let text = JSON.stringify(detail, null, 2) + '\n';
     // Also cap the complete encoding, including JSON escaping and pretty printing.
-    while (Buffer.byteLength(text) > diagnosticLimits.artifactBytes && (events.length || docker.events?.length)) {
-      if (events.length) { events.pop(); detail.dropped++; } else { docker.events.shift(); docker.dropped++; }
+    while (Buffer.byteLength(text) > diagnosticLimits.artifactBytes && (events.length || docker.events?.length || hostNetwork?.events?.length)) {
+      if (hostNetwork?.events?.length) { hostNetwork.events.shift(); hostNetwork.dropped++; }
+      else if (events.length) { events.pop(); detail.dropped++; }
+      else { docker.events.shift(); docker.dropped++; }
       text = JSON.stringify(detail, null, 2) + '\n';
     }
     if (Buffer.byteLength(text) > diagnosticLimits.artifactBytes) { detail.state = { unavailable: true }; text = JSON.stringify(detail) + '\n'; }
@@ -337,7 +445,7 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
 
   async function fail(error, failedStage) {
     let failed;
-    try { failed = { mono: now(), wall: wall() }; } catch { failed = { mono: NaN, wall: NaN }; }
+    try { failed = readClocks(); } catch { failed = { mono: NaN, wall: NaN }; }
     stage = 'idle';
     try { dispose(); } catch { /* Original error wins even if the page is broken. */ }
     try { await capture(error, failedStage, failed); } catch { /* Diagnostics must never replace the gate's exception. */ }
@@ -347,12 +455,12 @@ export function observeHydration(page, { artifactPath, app, source, profile, wri
   return {
     dispose,
     reset() {
-      events = []; eventBytes = 2; dropped = 0; sequence = 0; navigation = null; navigationIndex++; stage = 'idle';
-      origin = { mono: now(), wall: wall() };
+      events = []; eventBytes = 2; dropped = 0; sequence = 0; navigation = null; networkFailure = null; navigationIndex++; stage = 'idle';
+      origin = readClocks();
     },
     // Runs the caller's own navigation unchanged and returns its result.
     async goto(navigate) {
-      origin = { mono: now(), wall: wall() }; stage = 'goto';
+      origin = readClocks(); stage = 'goto';
       let response;
       try { response = await navigate(); } catch (error) { return fail(error, 'goto'); }
       stage = 'idle';

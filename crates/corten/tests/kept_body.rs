@@ -101,11 +101,17 @@ async fn get(stream: &mut TcpStream, read: &mut Vec<u8>, path: &str) -> (bool, V
     (text.lines().any(|line| line.starts_with("age:")), read[head..head + length].to_vec())
 }
 
+/// Count what one app holds while serving over HTTP/1.1.
 #[tokio::test]
 async fn a_page_made_in_a_larger_buffer_is_kept_at_its_length() {
+    kept_at_its_length().await;
+}
+
+async fn kept_at_its_length() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(corten::serve_on(vec![listener], App::new(url::router()).dev(false).kept_answers(64 << 20)));
+    let app = App::new(url::router()).dev(false).kept_answers(64 << 20);
+    let server = tokio::spawn(corten::serve_on(vec![listener], app));
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let mut read = Vec::with_capacity(512 << 10);
     // What a request leaves behind that is no kept page (a connection's buffers, the store's
@@ -124,7 +130,9 @@ async fn a_page_made_in_a_larger_buffer_is_kept_at_its_length() {
         length = made.len();
     }
     let held = LIVE.load(Ordering::Relaxed).saturating_sub(before);
+    drop(stream);
     server.abort();
+    let _ = server.await;
     println!("{PAGES} pages of {length} bytes, each made after one of {} bytes, hold {held} bytes", large.len());
     // Each page's bytes and what holds them, and not the buffer of the large page before it.
     assert!(held < PAGES * length * 2, "{PAGES} pages of {length} bytes hold {held} bytes");

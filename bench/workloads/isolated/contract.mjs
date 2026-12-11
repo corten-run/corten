@@ -53,8 +53,7 @@ const exact = (value, keys, at) => {
 // below cannot silently survive a change to their actual default/CLI implementation.
 const snapshotPins = freeze({
   ...(!clientParser ? { "bench/client-heavy/run.mjs": "71fc21c81f109b4ae43eb6585c675fe3e9eb49fa526de57ab20e8d4f48edbb8e" } : {}),
-  // Native live CLI/defaults are unchanged by the bound Docker teardown gate.
-  "bench/live/parity.mjs": "f26375c75b652abc6745ef0a213bac6962786a744481e0d4dc926c68944f53d6",
+  "bench/live/parity.mjs": "cd1f457d70fd7f072e85f0edb97efafc6a4369d112454fd0fb3eea323d064edb",
 });
 const clientSourceRoots = Object.freeze([...(clientParser?.sourceRoots ?? [])]);
 export const sourceRoots = Object.freeze([...new Set(["Cargo.toml", "Cargo.lock", "package.json", "package-lock.json", ".dockerignore", ".gitignore",
@@ -108,6 +107,7 @@ export function captureSources(commit, group) {
   return freeze({ commit, files, sha256: deploymentSha256(files), byteConvention: "committed Git blob bytes (before checkout conversion)" });
 }
 
+export const liveRuntimeRecipe = "native-feed-runtime-observations";
 export const recipes = freeze({
   "native-defaults": [...groupNames],
   "marketplace-short-window": ["localized-marketplace"],
@@ -116,6 +116,7 @@ export const recipes = freeze({
   [djangoAsgi.recipe]: ["mixed-production"],
   [springWebflux.recipe]: ["mixed-production"],
   "native-feed-measure": ["live-delivery", "recoverable-live"],
+  [liveRuntimeRecipe]: ["live-delivery", "recoverable-live"],
   ...(clientComparisonRecipe ? { [clientComparisonRecipe]: ["client-heavy"] } : {}),
 });
 function request(value) {
@@ -227,9 +228,13 @@ export function nativeExecution(group, round, recipe, reviewId) {
     defaults = { apps: selectedApps(group), build: false, profile: "bounded", measure: false };
     args.push("--build", "--isolated");
     effective = { ...defaults, build: true, isolated: true };
-    if (recipe === "native-feed-measure") {
+    if (recipe === "native-feed-measure" || recipe === liveRuntimeRecipe) {
       args.push("--profile", "native-feed", "--measure"); effective.profile = "native-feed"; effective.measure = true;
       changes.push({ profile: "native-feed", measure: true, reason: "explicit profile for every candidate, not a per-app fallback" });
+    }
+    if (recipe === liveRuntimeRecipe) {
+      args.push("--runtime-observations"); effective.runtimeObservations = true;
+      changes.push({ runtimeObservations: true, reason: "record versions after the measured windows" });
     }
     settings = { inventory: inventory(group, effective.profile), workload: workloadFor(effective.profile),
       scenarios: scenarios(group), settings: scenarios(group).map((s) => settingsFor(group, s, effective.profile)),
@@ -287,11 +292,12 @@ function preparation(group) {
     environment: { refuseNonempty: ["BENCH_APPS", "BENCH_TIER", "BENCH_EDGE", "PROFILE"],
       toolIdentity: "record resolved native/tool image IDs, dependency locks and browser executable/version; tags alone are insufficient" } };
 }
-function validation(group, rootPath) {
+function validation(group, rootPath, recipe) {
+  const runtime = recipe === liveRuntimeRecipe;
   const runner = group === "catalog-page" ? { executable: "node", argv: ["bench/catalog/report.mjs", `${rootPath}/summary.json`, "--require-complete"], commitOption: "--commit" }
     : group === "json-api" ? { executable: "node", argv: ["bench/json-api/report.mjs", `${rootPath}/summary.json`, "--require-complete"], commitOption: "--commit" }
       : group === "localized-marketplace" ? { executable: "node", argv: ["bench/marketplace/report.mjs", `${rootPath}/summary.json`], commitOption: null }
-        : ["live-delivery", "recoverable-live"].includes(group) ? { executable: "node", argv: ["bench/live/verify.mjs", rootPath], commitOption: null }
+        : liveGroup(group) && !runtime ? { executable: "node", argv: ["bench/live/verify.mjs", rootPath], commitOption: null }
           : group === "hardening" ? { executable: "node", argv: ["bench/hardening/verify.mjs", rootPath], commitOption: null } : null;
   const required = group === "client-heavy" ? ["result.json", "native/build.json"]
     : ["live-delivery", "recoverable-live"].includes(group) ? ["plan.json", "coverage.json"] : ["summary.json"];
@@ -306,9 +312,10 @@ function validation(group, rootPath) {
     "recoverable-live": ["all seven registered native ports", "six native recovery/fault journeys", "requested measured fan-out levels; complete coverage and owned cleanup"],
     hardening: ["both-source direct and TLS-edge production/browser gates", "all native scenario cells with matching replayable evidence", "charged process topology, terminal state, source observations and owned cleanup"],
   }[group];
-  return { artifactRoot: rootPath, required, entireTreeRequired: true, validator: runner,
-    validatorState: runner ? "native-validator-not-run" : "blocked-missing-standalone-validator",
-    requirements: gates.map((requirement) => ({ requirement, state: "unknown" })),
+  return { artifactRoot: rootPath, required: runtime ? [...required, "runtime-observations.json"] : required, entireTreeRequired: true, validator: runner,
+    validatorState: runtime ? "requires-bound-native-replay" : runner ? "native-validator-not-run" : "blocked-missing-standalone-validator",
+    requirements: [...gates, ...(runtime ? ["post-window versions replayed against the measured binding"] : [])]
+      .map((requirement) => ({ requirement, state: "unknown" })),
     outcomePolicy: "retain failed/unsupported/not-run cells and target outcomes; unavailable measurements are never numeric zero; exit zero/complete flags alone cannot establish readiness" };
 }
 
@@ -316,7 +323,7 @@ function build(r, sources, review, campaignMode) {
   const subject = subjectFor(r, sources, campaignMode), subjectSha256 = deploymentSha256(subject);
   const declaredReview = reviewDeclaration(review, subjectSha256);
   const execution = nativeExecution(r.group, r.round, r.recipe, subjectSha256);
-  const checks = validation(r.group, execution.operationalOptions.artifactRoot);
+  const checks = validation(r.group, execution.operationalOptions.artifactRoot, r.recipe);
   if (checks.validator?.commitOption) checks.validator.argv.push(checks.validator.commitOption, r.commit);
   const body = { ...subject, subjectSha256, sources, review: declaredReview, execution,
     preparation: preparation(r.group), resources: resources(r.group, r.recipe, campaignMode), validation: checks,
@@ -324,7 +331,8 @@ function build(r, sources, review, campaignMode) {
       blockers: ["offline binding has not executed a native worker or collected evidence", "merged-source and independent parity/deployment review not established",
         "fresh host, actual runtime configuration, isolation and cleanup evidence not observed",
         ...(declaredReview.state === "unknown" ? ["exact-recipe review declaration missing"] : ["review declaration is not authenticated independent review evidence"]),
-        ...(checks.validator === null ? ["standalone complete native evidence validator not integrated"] : []),
+        ...(checks.validator === null ? [r.recipe === liveRuntimeRecipe ? "runtime observations require bound native replay"
+          : "standalone complete native evidence validator not integrated"] : []),
         ...(["live-delivery", "recoverable-live"].includes(r.group)
           ? inventory(r.group, execution.effectiveOptions.profile).flatMap((p) => p.implementation !== "implemented"
             ? [`missing native registration: ${p.app}`] : !portFor(p.app, execution.effectiveOptions.profile)

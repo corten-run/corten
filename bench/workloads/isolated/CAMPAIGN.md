@@ -275,18 +275,43 @@ Docker census and the start of the next; a gap over one second still fails.
 
 In the bound Linux Browser invocation, the observer takes the shared `flock`
 before its cgroup census and sample timestamp, and holds it through the Docker
-census. This keeps post-removal absence out of samples dated before the runner's
-terminal receipt. The observer reserves 50 ms for
-capture and 50 ms for storage yield when waiting; inside that reserve it only
-tries a nonblocking lock, and never renews an expired periodic deadline. After a
+census. This fences a live stop and forced cleanup of already-failed runs. A periodic Browser sample can wait for the gate until its
+original one-second deadline, but its full census and pre-enqueue check must
+still pass within that same deadline. Ordinary startup and final captures, and
+Live and Recoverable Live intervals, keep their 50 ms capture and 50 ms storage
+reserve when waiting, trying only a nonblocking lock within that reserve. After a
 recorded fault, or if the settled command's ordinary final capture misses its
 deadline, finish gets one fresh gate budget of at most one second to record drain.
 Finish records faults without requesting another command stop. The original sample
 times and first fault remain; there is no clean terminal clock or qualification.
-The runner holds its exclusive lock from before the terminal participant receipt
-through the Docker CLI's `close`, including after a client timeout. That is not
-daemon acknowledgement: a late daemon removal can still create an observation
-gap, which fails closed.
+For ordinary Browser teardown, the runner records the terminal receipt before
+stopping the exact owned container in the existing short mutation slot, if
+it is running. A bounded inspect under that lock must still match the receipt
+before stop is sent. After checking the stopped state it waits at most two seconds for
+a clean sample to independently see that same task and full ID stopped. It
+then rechecks the exact state and invokes `docker rm -v <id>`, without force
+or the observer lock. One 30-second cutoff spans the ordinary teardown from its
+first inspect through observer admission and removal. A live stop must also
+finish before the sample's shorter mutation slot expires.
+The observer keeps sampling at its unchanged one-second continuity bound;
+it can accept the admitted stopped ID disappearing between list and inspect
+only if another complete list confirms its absence and no other change.
+Other inspection failures and changes beyond Docker's `removing` status and
+its associated `Dead` flag still fault the observer. Replay still needs the original
+container's acknowledged removal and all-inventory absence for a v3 host
+subject. An ID seen gone
+after its stopped observation cannot reappear. A never-started container
+observed removing must first have been observed created. After the initial
+inspect succeeds, any failed teardown retains the ID and refuses retry or
+further resource mutation. A late daemon effect does not qualify the run.
+Cancellation delivered during capture export or evidence sealing is checked
+before the final summary can qualify.
+An initial inspect failure also refuses the case, but failed-run cleanup may
+recheck ownership because no teardown was dispatched. If that recheck permits
+a forced removal, dispatch retains the ID until Docker acknowledges it too.
+Deadline faults use fixed codes for
+lock wait, list, inspect and post-capture (`deadline-lock-wait`, `deadline-list`,
+`deadline-inspect`, `deadline-post-capture`).
 
 The exact bound Linux Live Delivery and Recoverable Live `native-feed-measure`
 invocations use the same gate. Live keeps its 100 ms interval and its existing
@@ -387,15 +412,51 @@ the actual `/proc/<observed-pid>/exe` inode,
 records its device/inode/size/nanosecond modification/change identity and rechecks it
 with the live PID/start/cgroup bookends. It pins that descriptor while continuing raw
 sampling; it does not hash executable contents synchronously in a sampling interval.
-After the final resource sample, a fixed local Node helper hashes only those inherited
-descriptors. Before/after descriptor identity must equal the original sampled identity.
-The helper must exit successfully within the existing 30-second bootstrap bound before
-finish returns or another command starts. Descriptor closure is unconditional. Unresolved,
-changed or unsealed hashes cannot qualify; `executables.json` binds the resolved digest
-to its sampled reference. When sealing fails, `terminal.json` distinguishes starting or
+The official Fullstack Browser command has one bounded cleanup checkpoint after the
+journeys, Chromium and owned containers have closed, before removing original built
+images. A fresh ordinary census must show those participants absent and only the command
+leader in its scope. The observer checks original image IDs and run-owner labels against
+Docker. Only references seen exclusively in this run's registered create IDs from those
+exact original images can be sealed at this boundary. Common-process pins and pins seen
+in a foreign, retained or unidentified participant keep the strict final seal. This
+attributes a sampled process to its container, not an inode to an image layer, and
+does not inspect storage-driver mounts. The helper runs without holding the Docker gate
+or pausing the sampler. It inherits the pinned descriptors and checks the complete
+sampled identity before and after hashing and on return. Recurrence of a retired
+participant or inode refuses proof. The runner's acknowledgement wait and the
+supervisor's checkpoint each have a fixed five-minute limit. A refused checkpoint
+or an acknowledgement after the deadline blocks qualification. Runtime expiry or
+caller cancellation aborts a pending checkpoint and sends one refusal immediately
+on the connected channel rather than spending the stop grace waiting for the hash.
+The runner still attempts owned container and network cleanup. If the checkpoint
+refuses, it leaves owned images intact, retaining their exact IDs in the native
+execution cleanup inventories for separate verified cleanup. The native cleanup
+receipt still requires original-ID removal and confirmed absence. After runner
+cleanup the supervisor allows up to five seconds for an outstanding image
+inspect or hash helper to close. If still unconfirmed, it does not finalize host
+observation or advance the campaign. These helpers cannot keep the supervisor
+alive past that bound. Disconnect retains the existing watchdog and can stop
+the runner before cleanup completes.
+
+After the final resource sample, a fixed local Node helper hashes only the inherited
+descriptors. Before/after descriptor identity must equal the original sampled identity,
+except that a strictly sealed pin may now have zero links and a new ctime after the
+checkpoint. Its other identity fields must still match, and hashing under that stable
+post-cleanup identity must reproduce the early digest. This does not establish which
+operation unlinked the descriptor. The saved sidecar still binds the original observation.
+The final Browser hash runs asynchronously with a separate five-minute limit, so a
+watchdog revocation or cancellation received during the hash stops it before executable
+or terminal proof is published. An already-cancelled command can still retain its old
+nonqualifying drain evidence. The observer waits for the helper's close, allowing up
+to five seconds after stopping it; without close it does not publish terminal evidence
+or advance. Other groups' final hashes and initial readiness stay at 30 seconds.
+The observer always closes its own descriptors. Unresolved, changed or unsealed hashes
+cannot qualify; `executables.json` binds the resolved digest to its sampled reference.
+When the helper closes but sealing fails, `terminal.json` distinguishes starting or
 running the helper, reading an inherited descriptor, rechecking its identity, and publishing
 the proof. An identity failure can name its sampled reference, not the executable path or
-arbitrary helper output. A ctime-only mismatch is still a failure, not proof of unlink.
+arbitrary helper output. A ctime-only mismatch without the early seal, zero links and
+matching digest is still a failure, not proof of unlink.
 Sample timestamps and the one-second gap gate are not rewritten
 or relaxed. This post-sampling work is not benchmark timing and is not an OS authority
 claim by the saved JSON. The existing pre-gated bootstrap executable check is unchanged.

@@ -3,7 +3,7 @@ import test from "node:test";
 import { summaryFixture, writeSavedFixture } from "./saved-fixture.mjs";
 import { report, validateSummary } from "./report.mjs";
 import { validateSaved } from "./validate.mjs";
-import { containerReceipt, evidenceVersion, imageReceipt, k6Image, nodeImage, producerSchema, sourceTree } from "./raw-contract.mjs";
+import { containerReceipt, evidenceVersion, imageReceipt, k6Image, nodeImage, producerEvidence, producerSchema, runtimeObservationsFile, sourceTree } from "./raw-contract.mjs";
 import { ImagePinRefusal } from "../load-tool.mjs";
 import { inspect } from "node:util";
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
@@ -15,7 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { passPlan, resultSchema, stageAggregate, timedProfiles, v5Schema } from "./run-contract.mjs";
+import { browserRowsSchema, passPlan, resultSchema, stageAggregate, timedProfiles, v5Schema } from "./run-contract.mjs";
+import { compare } from "./compare.mjs";
 import { boundedFeatureProfile, featureProfile } from "./feature-contract.mjs";
 import { sampleStats, summarizeSamples } from "../catalog/stats.mjs";
 
@@ -29,8 +30,9 @@ function temporary(t) {
 
 // Real Git reads even on a depth-one checkout. Only redirect their working
 // directory; no objects are added to the checkout.
-function measuredSource(t, schema, declaration = "  export\tconst resultSchema  =\n 'marketplace-results/v5' ;\n") {
-  if (schema === resultSchema) return { commit, tree: sourceTree(commit) };
+function measuredSource(t, schema, declaration) {
+  if (schema === resultSchema && declaration === undefined) return { commit, tree: sourceTree(commit) };
+  declaration ??= "  export\tconst resultSchema  =\n 'marketplace-results/v5' ;\n";
   const repo = temporary(t), exec = childProcess.execFileSync;
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
   const git = (args, input) => exec("git", args, { cwd: repo, env, input, encoding: "utf8", windowsHide: true }).trim();
@@ -51,6 +53,200 @@ function measuredSource(t, schema, declaration = "  export\tconst resultSchema  
 
 test("a summary-only native round passes the read-only summary reader", () => {
   assert.equal(validateSummary(summaryFixture("a".repeat(40))).complete, true);
+});
+
+test("a current producer requires runtime observations from its exact images after load", (t) => {
+  const folder = temporary(t), args = { folder, round: "r17", commit }, tree = sourceTree(commit);
+  assert.deepEqual(producerEvidence(tree), { schema: resultSchema, runtimeObservations: true });
+  const summary = writeSavedFixture(folder, commit, tree, { whole: true });
+  assert.deepEqual(validateSaved(args), summary);
+  assert.match(report(summary), /Runtime evidence: 1\/8 candidate images reported installed versions after timing/);
+  const path = join(folder, runtimeObservationsFile), original = readFileSync(path, "utf8");
+  for (const [change, message] of [
+    [row => { row.apps.nextjs.imageId = "sha256:" + "c".repeat(64); }, /image binding differs/],
+    [row => { row.apps.nextjs.observation.version = "26.14.0"; }, /summary runtime observation differs/],
+    [row => { row.startedAt = summary.startedAt; }, /must follow load/],
+  ]) {
+    const row = JSON.parse(original); change(row); writeFileSync(path, JSON.stringify(row));
+    assert.throws(() => validateSaved(args), message);
+  }
+  unlinkSync(path);
+  assert.throws(() => validateSaved(args), /runtime observation receipt missing or unreadable/);
+  // Removing the sidecar and all summary fields must not turn a new producer back into a legacy one.
+  for (const app of Object.values(summary.apps)) delete app.runtimeObservation;
+  writeFileSync(join(folder, "summary.json"), JSON.stringify(summary));
+  assert.throws(() => validateSaved(args), /differ from the measured producer requirement/);
+});
+
+test("an older v6 producer replays without runtime evidence and the report remains unchanged", (t) => {
+  const { commit: measured, tree } = measuredSource(t, resultSchema, `export const resultSchema = "${resultSchema}";\n`);
+  const folder = temporary(t), args = { folder, round: "r17", commit: measured };
+  assert.deepEqual(producerEvidence(tree), { schema: resultSchema, runtimeObservations: false });
+  const summary = writeSavedFixture(folder, measured, tree, { whole: true });
+  assert.deepEqual(validateSaved(args), summary);
+  assert.doesNotMatch(report(summary), /Runtime evidence:/);
+  for (const [name, app] of Object.entries(summary.apps)) app.runtimeObservation = { status: "unavailable",
+    reason: ["nextjs", "aspnet", "django"].includes(name) ? "probe-failed" : "no-runtime-probe" };
+  writeFileSync(join(folder, "summary.json"), JSON.stringify(summary));
+  assert.throws(() => validateSaved(args), /differ from the measured producer requirement/);
+});
+
+test("standalone v7 replays the selected commit, both offers and paired samples; no evidence is invented", async (t) => {
+  const folder = temporary(t), args = { folder, round: "r17", commit }, tree = sourceTree(commit);
+  assert.equal(producerSchema(tree), resultSchema);
+  assert.equal(producerSchema(tree, { browserRows: true }), browserRowsSchema);
+  const saved = writeSavedFixture(folder, commit, tree, { schema: browserRowsSchema });
+  const summary = validateSaved(args);
+  assert.deepEqual(summary, saved);
+  const peer = summary.options.apps.at(-1), markdown = report(summary);
+  assert.match(markdown, /Memory source · Identity offer/);
+  assert.match(markdown, /HTTP source · Browser offer/);
+  assert.match(markdown, /HTTP 200 declared coding counts \(corten, pass 1, fixed\): identity=0, gzip=0, deflate=0, br=0, zstd=2250, unsupported=0; unobserved=0/);
+  assert.match(markdown, /identity fallback \(unmatched compression\)/);
+  assert.match(markdown, /not decoded bytes, wire totals, averages, or timed k6 totals/);
+  assert.match(markdown, /coding is declared by the header; the sampler does not decode or verify the body/);
+  const cli = (name, ...argv) => spawnSync(process.execPath, [join("bench", "marketplace", name), ...argv], { encoding: "utf8", timeout: 60000 });
+  const validation = cli("validate.mjs", folder, "r17", commit);
+  assert.equal(validation.status, 0, validation.stderr);
+  assert.match(validation.stdout, /raw saved evidence valid/);
+  const rendered = cli("report.mjs", join(folder, "summary.json"));
+  assert.equal(rendered.status, 0, rendered.stderr);
+  assert.equal(rendered.stdout.replaceAll("\r\n", "\n"), markdown + "\n");
+  const hostFields = { platform: "linux", release: "synthetic", node: "v26.13.1", docker: "synthetic" };
+  Object.assign(summary.host, hostFields);
+  const next = structuredClone(summary);
+  next.round = next.options.round = "r18";
+  writeFileSync(join(folder, "compare-baseline.json"), JSON.stringify(summary));
+  writeFileSync(join(folder, "compare-current.json"), JSON.stringify(next));
+  const compared = cli("compare.mjs", join(folder, "compare-current.json"), join(folder, "compare-baseline.json"), "--unchanged-apps", peer);
+  assert.equal(compared.status, 0, compared.stderr);
+  const comparison = JSON.parse(compared.stdout);
+  assert.equal(comparison.compatible, true);
+  const fixed = (app, profile) => comparison.rows.find((r) => r.app === app && r.profile === profile && r.phase === "fixed");
+  assert.equal(fixed("corten", "api-rotating-page-browser").metrics.rps.percentChange, 0);
+  assert.equal(fixed(peer, "api-rotating-page-browser").metrics, null);
+  assert.match(fixed(peer, "api-rotating-page-browser").warnings.join(" "), /Identity fallback: unmatched/);
+  assert.equal(fixed(peer, "api-rotating-page").metrics.rps.percentChange, 0);
+  const legacy = summaryFixture(commit, { whole: true });
+  Object.assign(legacy.host, hostFields);
+  assert.match(compare(next, legacy).warnings.join(" "), /v7 identity-plus-browser matrix/);
+  const unsupported = structuredClone(next);
+  const p = unsupported.apps.corten.runs["api-neutral-json-browser"][0].phases.fixed;
+  p.codingCounts.zstd--; p.codingCounts.unsupported++;
+  const missingDelta = compare(unsupported, summary).rows.find((row) => row.profile === "api-neutral-json-browser" && row.phase === "fixed");
+  assert.equal(missingDelta.metrics, null);
+  assert.match(missingDelta.warnings.join(" "), /Unsupported declared response coding observed/);
+
+  const zero = structuredClone(next);
+  const noObservation = zero.apps.corten.runs["api-neutral-json-browser"][0].phases.fixed;
+  noObservation.unobserved200s = noObservation.codingCounts.zstd;
+  noObservation.codingCounts.zstd = 0;
+  const noCoverage = compare(zero, summary).rows.find((row) => row.profile === "api-neutral-json-browser" && row.phase === "fixed");
+  // Later passes declaring zstd do not stand in for the pass without observations.
+  assert.deepEqual(noCoverage.responseCodings, { current: ["zstd"], baseline: ["zstd"] });
+  assert.equal(noCoverage.metrics, null);
+  assert.match(noCoverage.warnings.join(" "), /Incomplete or zero declared coding coverage/);
+
+  const base = "fixture/corten/p1-rotating-page-browser", sample = "fixture/corten/encoding-samples.json";
+  await t.test("a bounded cutoff preserves traffic, reports the gap, and withholds only the affected stage deltas", () => {
+    const rawFile = join(folder, base, "fixed.json"), summaryFile = join(folder, "summary.json");
+    const priorRaw = readFileSync(rawFile), priorSummary = readFileSync(summaryFile);
+    const raw = JSON.parse(priorRaw), cutoff = JSON.parse(priorSummary);
+    for (const name of ["iterations", "marketplace_coding_zstd"]) {
+      const m = raw.metrics[name];
+      m.rate *= (m.count - 1) / m.count;
+      m.count--;
+    }
+    raw.root_group.checks["marketplace status 200"].passes--;
+    raw.root_group.checks["marketplace content type"].passes--;
+    raw.metrics.checks.passes -= 2;
+    const phase = cutoff.apps.corten.runs["fixture-rotating-page-browser"][0].phases.fixed;
+    phase.codingCounts.zstd--;
+    phase.unobserved200s = 1;
+    try {
+      writeFileSync(rawFile, JSON.stringify(raw));
+      writeFileSync(summaryFile, JSON.stringify(cutoff));
+      const replayed = validateSaved(args);
+      assert.deepEqual(replayed, cutoff);
+      assert.equal(phase.requests, 2250);
+      assert.match(report(replayed), /zstd=2249, unsupported=0; unobserved=1/);
+      const earlier = { ...replayed, host: { ...replayed.host, ...hostFields } };
+      for (const comparison of [compare(next, earlier), compare({ ...earlier, round: "r18", options: next.options }, summary)]) {
+        const row = (profile, stage) => comparison.rows.find((r) => r.profile === profile && r.phase === stage);
+        const affected = row("fixture-rotating-page-browser", "fixed");
+        assert.deepEqual(affected.responseCodings, { current: ["zstd"], baseline: ["zstd"] });
+        assert.equal(affected.metrics, null);
+        assert.match(affected.warnings.join(" "), /Incomplete or zero declared coding coverage/);
+        assert.equal(row("fixture-rotating-page-browser", "sat64").metrics.rps.percentChange, 0);
+        assert.equal(row("fixture-rotating-page", "fixed").metrics.rps.percentChange, 0);
+      }
+      phase.unobserved200s = 0;
+      assert.throws(() => validateSummary(cutoff), /must partition HTTP 200s/);
+      delete phase.unobserved200s;
+      assert.throws(() => validateSummary(cutoff), /must partition HTTP 200s/);
+      phase.codingCounts.zstd++;
+      phase.unobserved200s = 0;
+      validateSummary(cutoff); // A plausible summary still cannot overrule replay.
+      writeFileSync(summaryFile, JSON.stringify(cutoff));
+      assert.throws(() => validateSaved(args), /summary metrics differ from raw/);
+    } finally { writeFileSync(rawFile, priorRaw); writeFileSync(summaryFile, priorSummary); }
+  });
+  const canary = "PrivateEncodingCanary";
+  const afterStart = (successor) => (sample) => {
+    const start = Date.parse(JSON.parse(readFileSync(join(folder, successor))).state.StartedAt);
+    sample.startedAt = new Date(start + 100).toISOString();
+    sample.finishedAt = new Date(start + 200).toISOString();
+    sample.checkedAfter.observedAt = new Date(start + 300).toISOString();
+  };
+  for (const [name, path, mutate, expected] of [
+    ["false opt-in", "summary.json", (s) => { s.options.browserRows = false; }, /true-only/],
+    ["missing opt-in", "summary.json", (s) => { delete s.options.browserRows; }, /true-only/],
+    ["saved split", "summary.json", (s) => { s.split = { [canary]: canary }; }, /do not support split/],
+    ["legacy downgrade", "summary.json", () => ({ ...legacy, evidenceVersion }), /saved source and browser rows selection differ/],
+    ["missing source marker", "source.json", (s) => { delete s.browserRows; }, /saved source and browser rows selection differ/],
+    ["wrong sample image", sample, (s) => { s.identity.imageId = `sha256:${"d".repeat(64)}`; }, /encoding sample app\/source differs/],
+    ["wrong sample source", sample, (s) => { s.identity.source = "api"; }, /encoding sample app\/source differs/],
+    ["wrong sample container", sample, (s) => { s.identity.appId = "d".repeat(64); }, /encoding sample app\/source differs/],
+    ["wrong sample case", sample, (s) => { s.samples.samples[1].locale = "en-US"; }, /wrong encoding sample case/],
+    ["extra saved header text", sample, (s) => { s.samples.samples[0].browser[canary] = canary; }, /unsupported sampled content coding/],
+    ["changed bytes", sample, (s) => { s.samples.samples[0].identity.codedBodyBytes++; }, /samples differ from raw/],
+    ["nonscalar sample clock", sample, (s) => { s.startedAt = [s.startedAt]; }, /invalid encoding sample clock/],
+    ["impossible sample clock", sample, (s) => { s.finishedAt = saved.finishedAt; }, /bounded untimed observation/],
+    ["qualification after the sample", "fixture/corten/qualification-container.json", (c) => {
+      const after = Date.parse(JSON.parse(readFileSync(join(folder, sample))).checkedAfter.observedAt);
+      c.state.StartedAt = new Date(after + 100).toISOString(); c.state.FinishedAt = new Date(after + 200).toISOString();
+    }, /qualification did not finish before parity/],
+    ["qualification still running when parity starts", "fixture/corten/qualification-container.json", (c) => {
+      c.state.FinishedAt = JSON.parse(readFileSync(join(folder, "fixture/corten/check-container.json"))).state.StartedAt.replace("Z", "000001Z");
+    }, /qualification did not finish before parity/],
+    ["sample starts before parity exits", "fixture/corten/check-container.json", (c) => {
+      c.state.FinishedAt = JSON.parse(readFileSync(join(folder, sample))).startedAt.replace("Z", "000001Z");
+    }, /bounded untimed observation/],
+    ["missing recheck", sample, (s) => { delete s.checkedAfter; }, /invalid encoding sample receipt/],
+    ["wrong recheck container", sample, (s) => { s.checkedAfter.appId = "d".repeat(64); }, /did not recheck the same app lifetime/],
+    ["recheck after restart", sample, (s) => { s.checkedAfter.startedAt = s.finishedAt; }, /did not recheck the same app lifetime/],
+    ["recheck before end", sample, (s) => { s.checkedAfter.observedAt = s.startedAt; }, /outside the checked app's available lifetime/],
+    ["fixture sample after API successor", sample, afterStart("api/corten/app-container.json"), /outside the checked app's available lifetime/],
+    ["last-source sample after next app", "api/corten/encoding-samples.json", afterStart(`api/${summary.options.apps[1]}/app-container.json`), /outside the checked app's available lifetime/],
+    ["last gate sample after CPU sidecar start", `api/${peer}/encoding-samples.json`, afterStart("cpu-container.json"), /outside the checked app's available lifetime/],
+    ["wrong phase", `${base}/fixed-receipt.json`, (r) => { r.identity.phase = "warmup"; }, /raw phase identity differs/],
+    ["wrong variant", `${base}/fixed-receipt.json`, (r) => { r.identity.encoding = "identity"; }, /raw phase identity differs/],
+    ["identity argv in browser row", `${base}/fixed-receipt.json`, (r) => { r.load.cmd[4] = "/bench/marketplace/load.js"; }, /k6 argv differs/],
+    ["missing coding counts", `${base}/fixed.json`, (s) => { delete s.metrics.marketplace_coding_zstd; }, /do not cover checked HTTP 200s/],
+    ["wrong coding partition", `${base}/fixed.json`, (s) => { s.metrics.marketplace_coding_zstd.count++; }, /exceed HTTP 200s/],
+    ["wrong native coding rate", `${base}/fixed.json`, (s) => { s.metrics.marketplace_coding_zstd.rate = 1; }, /count\/rate differs/],
+    ["raw coding contradicts summary", `${base}/fixed.json`, (s) => { s.metrics.marketplace_coding_gzip = s.metrics.marketplace_coding_zstd; delete s.metrics.marketplace_coding_zstd; }, /summary metrics differ/],
+  ]) await t.test(name, () => {
+    const file = join(folder, path), prior = readFileSync(file);
+    try {
+      const body = JSON.parse(prior);
+      writeFileSync(file, JSON.stringify(mutate(body) ?? body));
+      assert.throws(() => validateSaved(args), (err) => err.code === "MARKETPLACE_EVIDENCE_INVALID" && expected.test(err.message) && !err.message.includes(canary));
+    } finally { writeFileSync(file, prior); }
+  });
+  const file = join(folder, sample), prior = readFileSync(file);
+  try { unlinkSync(file); invalid(() => validateSaved(args)); }
+  finally { writeFileSync(file, prior); }
 });
 
 test("marketplace Docker projections retain omitted optional defaults as null without replacing commands", () => {
@@ -149,6 +345,62 @@ test("a saved k6 image other than the pin is refused by the pin and hint, and a 
     probe("tools.json", edit, (cause) => cause.message === "tools.json has a missing or unexpected tool" && !inspect(cause).includes("SAVEDKEYCANARY"));
   }
   assert.ok(validateSaved(args), "restored evidence replays");
+});
+
+test("marketplace command refusals name the role and field without printing saved argv", (t) => {
+  const folder = temporary(t), args = { folder, round: "r17", commit };
+  writeSavedFixture(folder, commit, sourceTree(commit));
+  assert.ok(validateSaved(args));
+  const argv = ["/usr/local/bin/receipt-canary", "--mode=fixture", "first line\nRECEIPTCANARYSECOND"];
+  const base = "fixture/corten/p1-rotating-page";
+  for (const [path, role, field, peer] of [
+    ["upstream-container.json", "upstream", "entrypoint"], ["upstream-container.json", "upstream", "cmd"],
+    ["cpu-container.json", "CPU sidecar", "entrypoint"], ["cpu-container.json", "CPU sidecar", "cmd"],
+    ["fixture/corten/check-container.json", "checker", "entrypoint"], ["fixture/corten/check-container.json", "checker", "cmd"],
+    [base + "/cold-container.json", "app", "entrypoint"], [base + "/cold-container.json", "app", "cmd"],
+    [base + "/probe-container.json", "cold probe", "entrypoint"], [base + "/probe-container.json", "cold probe", "cmd"],
+    [base + "/fixed-receipt.json", "k6", "entrypoint", "load"], [base + "/fixed-receipt.json", "k6", "cmd", "load"],
+    ["images.json", "app", "cmd", "corten"],
+  ]) {
+    const file = join(folder, path), bytes = readFileSync(file), receipt = JSON.parse(bytes);
+    const message = role + " " + (field === "cmd" ? role === "k6" ? "argv" : "command" : field) + " differs";
+    (peer ? receipt[peer] : receipt)[field] = argv;
+    try {
+      writeFileSync(file, JSON.stringify(receipt));
+      assert.throws(() => validateSaved(args), (e) => e.code === "MARKETPLACE_EVIDENCE_INVALID"
+        && e.message.startsWith("invalid marketplace saved evidence: " + message)
+        && !inspect(e).includes("receipt-canary") && !inspect(e).includes("RECEIPTCANARYSECOND"), role + " " + field);
+    } finally { writeFileSync(file, bytes); }
+  }
+  assert.ok(validateSaved(args), "unaltered receipts still replay");
+});
+
+test("later receipts refuse changed commands and entrypoints privately in both API and CLI", async (t) => {
+  const folder = temporary(t), args = { folder, round: "r17", commit };
+  const summary = writeSavedFixture(folder, commit, sourceTree(commit));
+  const base = join(folder, "fixture/corten/p1-rotating-page");
+  const file = join(base, "fixed-receipt.json"), original = readFileSync(file);
+  assert.equal(JSON.parse(original).app.id, JSON.parse(readFileSync(join(base, "cold-container.json"))).id);
+  const cli = () => spawnSync(process.execPath, ["bench/marketplace/validate.mjs", folder, args.round, commit], { encoding: "utf8", timeout: 30000 });
+  const message = "invalid marketplace saved evidence: container configuration changed";
+  for (const field of ["cmd", "entrypoint"]) await t.test(field, () => {
+    const later = JSON.parse(original);
+    later.app[field] = ["/usr/local/bin/continuity-canary", "--mode=demo\nCONTINUITYSECOND"];
+    try {
+      writeFileSync(file, JSON.stringify(later));
+      const run = cli();
+      assert.equal(run.status, 1);
+      assert.equal(run.stdout, "");
+      assert.equal(run.stderr.trimEnd(), message);
+      assert.throws(() => validateSaved(args), (e) => e.code === "MARKETPLACE_EVIDENCE_INVALID"
+        && e.message === message && e.cause?.message === "container configuration changed"
+        && !/continuity-canary|CONTINUITYSECOND/.test(inspect(e, { depth: null })));
+    } finally { writeFileSync(file, original); }
+  });
+  assert.deepEqual(validateSaved(args), summary);
+  const restored = cli();
+  assert.equal(restored.status, 0); assert.equal(restored.stderr, "");
+  assert.match(restored.stdout, /raw saved evidence valid/);
 });
 
 test("the stats sampler rejects malformed terminal displays and keeps the original rows", async (t) => {
@@ -324,7 +576,8 @@ for (const schema of [v5Schema, resultSchema]) test(`native ${schema} binds page
   probe(`${page}/fixed-receipt.json`, (v) => { v.load.env.LOCALE = rotating ? "en-US" : "rotating"; }, /LOCALE/);
   const wrongCold = "/marketplace/fr-FR/item_1";
   probe("summary.json", (v) => { v.apps.corten.runs[`fixture-${locale}-page`][0].cold.path = wrongCold; }, /item_1/);
-  probe(`${page}/probe-container.json`, (v) => { v.cmd[3] = wrongCold; }, /item_1/);
+  probe(`${page}/probe-container.json`, (v) => { v.cmd[3] = wrongCold; }, (e) => e.code === "MARKETPLACE_EVIDENCE_INVALID"
+    && e.message === "invalid marketplace saved evidence: cold probe command differs" && !inspect(e).includes(wrongCold));
   if (!rotating) {
     probe(`${page}/fixed.json`, (v) => { v.metrics.marketplace_locale_en_US = v.metrics.http_reqs; }, /unexpected locale counter/);
     return;

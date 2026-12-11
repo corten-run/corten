@@ -6,6 +6,16 @@ import { pathToFileURL } from "node:url";
 import { terminalUnit, unitProperties } from "./cloud-contract.mjs";
 import { archiveLimit, digest, physical, regular } from "./cloud-local.mjs";
 import { full } from "./cloud-options.mjs";
+import { remoteFiles } from "./cloud-remote.mjs";
+
+// Reconstruct the historical shell on the controller, outside the replay graph.
+export async function loadSealedCollectionMonitor() {
+  const { sealedMonitorForCollection } = await import("./cloud-control-stream.mjs");
+  return (local, state) => sealedMonitorForCollection(local, state, (bootId) => {
+    const query = idleArchiveScript(state, bootId, digest(remoteFiles(state)[state.unit]));
+    return digest(`set -euo pipefail\n${query}\n`);
+  });
+}
 
 const measured = "4225a2837e04795c11c1b45b3d6af72b7eb5ddc3";
 export function ownedR21(s) {

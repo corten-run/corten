@@ -24,13 +24,22 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-export function pads(K = 100) {
+export const LINE_PHASES = [0, 16, 32, 48];
+
+function padAllocator() {
   const used = new Set();
-  const place = (n) => {
-    while (n === 0 || used.has(n)) n = n + 4096 > 40960 ? n - 4096 * 9 : n + 4096;
-    used.add(n);
-    return n;
+  return (n) => {
+    // Ten usable sizes at each offset; the zero offset first skips size zero.
+    for (let page = 0; page <= 10; page++) {
+      if (n !== 0 && !used.has(n)) { used.add(n); return n; }
+      n = n + 4096 > 40960 ? n - 4096 * 9 : n + 4096;
+    }
+    throw new Error("pads: no free size at this page offset");
   };
+}
+
+export function pads(K = 100) {
+  const place = padAllocator();
   const P = [], Q = [];
   for (let i = 0; i < K; i++) P.push(place(4096 * ((3 * i) % 10) + 64 * ((39 * i + 5) % 64) + 16 * (i % 4)));
   const diffs = new Set();
@@ -55,8 +64,25 @@ export function pads(K = 100) {
   return { P, Q };
 }
 
+// In pad-list order, a block is indexed by its rotation and round. Each block's four
+// differences are one per page quarter; 16 rounds exhaust all 256 aligned page differences
+// before reuse. Whole-page moves to avoid reusing a size keep both phases.
+export function balancedPads(K) {
+  const P = [], Q = [], place = padAllocator();
+  for (let b = 0; b < K; b++) {
+    const rotation = b % 4, round = Math.floor(b / 4);
+    for (let l = 0; l < 4; l++) {
+      const offset = 64 * ((39 * b + 5 + 17 * l) % 64) + 16 * l;
+      const diff = 64 * ((29 * round + 16 * l + 13) % 64) + 16 * rotation;
+      P.push(place(4096 * ((3 * b + l) % 10) + offset));
+      Q.push(place(4096 * ((7 * b + 5 + l) % 10) + ((offset + diff) % 4096)));
+    }
+  }
+  return { P, Q };
+}
+
 export function coverage(P, Q) {
-  const line = (xs) => [0, 16, 32, 48].map((p) => xs.filter((x) => x % 64 === p).length);
+  const line = (xs) => LINE_PHASES.map((p) => xs.filter((x) => x % 64 === p).length);
   const quarters = (xs) => [0, 1, 2, 3].map((q) => xs.filter((x) => Math.floor((x % 4096) / 1024) === q).length);
   const pages = (xs) => Array.from({ length: 10 }, (_, m) => xs.filter((x) => Math.floor(x / 4096) === m).length);
   const combos = new Set(P.map((p, i) => `${p % 64}/${Q[i] % 64}`)).size;
@@ -72,14 +98,27 @@ export function coverage(P, Q) {
 }
 
 /** Why two lists do not meet the rule for an A/A's lists, or [] when they do. */
-export function problems(P, Q) {
+export function problems(P, Q, balancedPhase = false) {
   const K = P.length, why = [], all = [...P, ...Q], c = coverage(P, Q);
   if (Q.length !== K) why.push("the lists differ in length");
   if (new Set(all).size !== all.length) why.push("a size repeats");
   if (all.some((x) => !Number.isInteger(x) || x % 16 || x < 16 || x > 40960)) why.push("a size is not a multiple of 16 from 16 to 40,960");
   if (c.linePairCombos !== Math.min(16, K)) why.push(`the line phases take ${c.linePairCombos} ordered combinations, not ${Math.min(16, K)}`);
-  if (c.distinctDiffs !== K) why.push(`q - p mod 4096 takes ${c.distinctDiffs} values, not ${K}`);
-  if (c.diffQuarters.some((n) => n < Math.floor(K / 8))) why.push(`q - p mod 4096 by quarter of a page is ${c.diffQuarters.join(", ")}: fewer than ${Math.floor(K / 8)} in one`);
+  if (balancedPhase) {
+    if (K % 4) why.push("a block does not have four placements");
+    for (let i = 0; i < K; i += 4) {
+      const rotation = (i / 4) % 4, ps = P.slice(i, i + 4), ds = c.diffs.slice(i, i + 4);
+      if (new Set(ps.map((p) => p % 64)).size !== 4 || ds.some((d) => d % 64 !== 16 * rotation)) why.push(`block ${i / 4 + 1}: not all four phases with rotation ${rotation}`);
+      if (new Set(ds.map((d) => Math.floor(d / 1024))).size !== 4) why.push(`block ${i / 4 + 1}: the page differences do not visit all four quarters`);
+    }
+    for (let i = 0; i < K; i += 256) {
+      const ds = c.diffs.slice(i, i + 256);
+      if (new Set(ds).size !== ds.length) why.push(`page differences repeat before all 256 have been used in pad-list order (starting at placement ${i + 1})`);
+    }
+  } else {
+    if (c.distinctDiffs !== K) why.push(`q - p mod 4096 takes ${c.distinctDiffs} values, not ${K}`);
+    if (c.diffQuarters.some((n) => n < Math.floor(K / 8))) why.push(`q - p mod 4096 by quarter of a page is ${c.diffQuarters.join(", ")}: fewer than ${Math.floor(K / 8)} in one`);
+  }
   return why;
 }
 

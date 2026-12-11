@@ -126,6 +126,23 @@ test("a new ungrouped run of only header-checked apps is uniform but still a sub
   assert.match(text, /not checked for no reported app/); assert.ok(!/###|Mixed correctness/.test(text));
 });
 
+test("a standalone Proa check records both sources' headers without admitting a timed baseline", () => {
+  const s = mixedResult();
+  s.options.apps = ["proa"];
+  s.options.checkOnly = true;
+  s.apps = { proa: { checks: s.apps.corten.checks, runs: {} } };
+  s.measurement.leanProfile.apps.push("proa");
+  s.measurement.documentHeaders.apps.push("proa");
+  const report = inspectCatalog(s);
+  assert.deepEqual(report.documentHeaders.checked, ["proa"]);
+  assert.equal(report.baseline, false);
+  assert.ok(!report.warnings.some((w) => w.startsWith("proa ")));
+  s.apps.proa.checks.api.documentHeaders.pop();
+  assert.ok(inspectCatalog(s).warnings.includes("proa api: missing or invalid document header observations."));
+  s.options.checkOnly = false;
+  assert.throws(() => inspectCatalog(s), /catalog lean configuration differs/);
+});
+
 // Summary-only synthetic fixtures, not raw evidence or native measurements.
 function timedResult(grouped, failed) {
   const s = result(), group = groupDescriptor("catalog-page", { historical: true }), imageId = `sha256:${"b".repeat(64)}`;

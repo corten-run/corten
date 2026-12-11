@@ -128,10 +128,13 @@ macro_rules! paths {
 }
 
 /// A hand-built route's one path parameter, read as `Params` reads one: the tests' stand-in for a
-/// route struct of its own.
+/// route struct of its own. It reads the path alone, through what `Params` reads it with, so it
+/// is filled as Corten fills `Params` too (`handler::Filled`), which an app's own extractor cannot
+/// claim, and a route that takes it may be kept as one that takes `Params` is.
 struct Num<T>(T);
 
 impl<S: Send + Sync, T: serde::de::DeserializeOwned + Send> crate::extract::FromRequestParts<S> for Num<T> {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = crate::ParamsRejection;
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
@@ -591,11 +594,11 @@ struct KeyedWrite {
 }
 
 /// Log lines written to memory, for a test that reads what was logged.
-#[cfg(feature = "log")]
+#[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
 #[derive(Clone)]
-struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+pub(super) struct Lines(pub(super) std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
-#[cfg(feature = "log")]
+#[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
 impl std::io::Write for Lines {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0.lock().unwrap().extend_from_slice(bytes);
@@ -606,26 +609,32 @@ impl std::io::Write for Lines {
     }
 }
 
-/// What a test logs to [`Lines`] while it is held: the lines logged on this thread.
-#[cfg(feature = "log")]
-struct Logging {
-    _logging: tracing::subscriber::DefaultGuard,
-    _beside: tracing::Dispatch,
-}
-
-/// Logs what this thread logs to `lines`, without the time, until the [`Logging`] is dropped: a
-/// test matches what a line says, and a time's digits would match by chance. A second subscriber,
-/// which logs nothing, stays registered beside it for as long: while one subscriber alone is
-/// registered, `tracing` decides once for the whole process whether a log line is wanted, by the
-/// subscriber of the first thread to reach it, so a test running beside this one with none would
-/// have this one's lines dropped (`tracing_core::callsite`, 0.1.36). With two, it decides per
-/// line, by the subscriber of the thread that logs it.
-#[cfg(feature = "log")]
-fn log_to(lines: &Lines) -> Logging {
-    let _beside = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+/// Logs what this thread logs to `lines`, without the time, until the guard is dropped: a
+/// test matches what a line says, and a time's digits would match by chance.
+#[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+pub(super) fn log_to(lines: &Lines) -> tracing::subscriber::DefaultGuard {
     let writer = lines.clone();
     let subscriber = tracing_subscriber::fmt().with_ansi(false).without_time().with_writer(move || writer.clone()).finish();
-    Logging { _logging: tracing::subscriber::set_default(subscriber), _beside }
+    log_with(subscriber)
+}
+
+/// Keep two silent dispatchers registered even between captures. In tracing-core 0.1.36,
+/// first registration with just one dispatcher can cache the emitting thread's interest after
+/// a capture has already rebuilt it. With two, first registration and dispatcher registration
+/// take the same registry's read and write locks. Keep the max level OFF while installing the
+/// pair so no logging macro can start registration in the one-dispatcher window. Ordinary unit
+/// tests register their subscribers here; the standalone ignored measurements use their own.
+#[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+pub(super) fn log_with(subscriber: impl tracing::Subscriber + Send + Sync + 'static) -> tracing::subscriber::DefaultGuard {
+    static QUIET: std::sync::LazyLock<[tracing::Dispatch; 2]> = std::sync::LazyLock::new(|| {
+        use tracing_subscriber::layer::SubscriberExt;
+        std::array::from_fn(|_| {
+            let quiet = tracing::subscriber::NoSubscriber::new().with(tracing::level_filters::LevelFilter::OFF);
+            tracing::Dispatch::new(quiet)
+        })
+    });
+    std::sync::LazyLock::force(&QUIET);
+    tracing::subscriber::set_default(subscriber)
 }
 
 mod actions;
@@ -636,6 +645,12 @@ mod bodies;
 mod cache;
 mod caller;
 mod forms;
+mod h1;
+mod h1_body;
+mod h1_compare;
+mod h1_fuzz;
+mod h1_outcomes;
+mod h1_switch;
 #[cfg(feature = "json")]
 mod json_answers;
 mod layout;

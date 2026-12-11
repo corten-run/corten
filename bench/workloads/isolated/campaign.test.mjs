@@ -119,7 +119,7 @@ function jsonPhase(plan, phase, receiptPath) {
   const b = structuredClone(plan.bindings.find((b) => b.request.group === "json-api"));
   b.request.round = phase === "prepare" ? jsonPreparationRound(plan.round) : campaignRounds(plan.round)["json-api"];
   b.execution.invocation.argv = ["bench/json-api/run.mjs", b.request.round, "--group", "json-api",
-    ...(phase === "prepare" ? ["--build", "--check-only"] : ["--receipts", receiptPath])];
+    ...(phase === "prepare" ? ["--build", "--check-only"] : ["--pace-api-warmup", "--receipts", receiptPath])];
   b.validation.artifactRoot = relative(repo, join(temporary, `native-r${round}`, `json-${phase}`)).replaceAll("\\", "/");
   return b;
 }
@@ -199,6 +199,8 @@ function expectedDockerGate(argv) {
   return process.platform === "linux" && (argv[0] === "bench/fullstack-browser/run.mjs"
     || ["bench/live/run.mjs", "bench/recoverable-live/run.mjs"].includes(argv[0]) && argv.includes("--measure"));
 }
+const browserSealProbe = { type: "browser-executable-seal", task: "browser-01234567-abc",
+  images: ["sha256:" + "a".repeat(64)], containers: ["b".repeat(64)] };
 function lateLiveDockerObservation(observer, directory) {
   return { ...observer, finish(...args) {
     observer.finish(...args);
@@ -239,7 +241,11 @@ mock.module("./host-lifetime.mjs", { exports: {
     const { directory, command, startupSignal } = args;
     const startup = lifetimeStartup;
     mkdirSync(directory); writeFileSync(join(directory, "raw.json"), "{}");
-    const observer = { attach() { if (startup) { startup.attached++; startup.onAttach?.(); } }, dispose() {
+    const observer = { sealBrowserExecutables(request, signal) {
+      assert.equal(gated && args.invocation.argv[0] === "bench/fullstack-browser/run.mjs", true);
+      assert.deepEqual(request, browserSealProbe);
+      assert.ok(signal instanceof AbortSignal && !signal.aborted);
+    }, attach() { if (startup) { startup.attached++; startup.onAttach?.(); } }, dispose() {
       if (startup) { startup.disposed++; startup.onDispose?.(); }
     }, finish(result, retainTerminalClock, settled) {
       const checks = { accounting: true, terminal: result.terminal, empty: true, observer: true,
@@ -333,6 +339,8 @@ mock.method(childProcess, "spawn", (binary, args, options) => {
     }));
     child.close(workloadEnd ? 0 : 1);
   });
+  const sealsBrowser = gated && invocation[0] === "bench/fullstack-browser/run.mjs";
+  let finishAfterSeal;
   const child = fakeChild((child) => {
     if (lifetimeRun) { lifetimeRun.started = true; lifetimeRun.start(); return; }
     const native = !invocation[0].endsWith("fixtures.mjs");
@@ -370,8 +378,24 @@ mock.method(childProcess, "spawn", (binary, args, options) => {
         : mode === "udev-settle" && settleNativeFails && native ? 1
         : liveOutput && native ? liveOutput.exit : mode === "complete" && group === "client-heavy" ? 2 : mode === "complete" && group === "live-delivery" ? 1 : 0);
     };
-    if (mode === "pending") { release = finish; pendingStarted(); } else finish();
+    const complete = () => {
+      if (!sealsBrowser) return finish();
+      finishAfterSeal = finish;
+      child.emit("message", structuredClone(browserSealProbe));
+    };
+    if (mode === "pending") { release = complete; pendingStarted(); } else complete();
   });
+  if (sealsBrowser) {
+    const send = child.send.bind(child);
+    child.send = (message, callback) => {
+      if (message.type !== "browser-executable-seal-ack") return send(message, callback);
+      assert.equal(message.ok, true);
+      assert.equal(typeof finishAfterSeal, "function");
+      const finish = finishAfterSeal; finishAfterSeal = undefined;
+      callback?.(null);
+      queueMicrotask(finish);
+    };
+  }
   if (lifetimeRun) {
     const run = lifetimeRun, send = child.send.bind(child);
     child.pid = 4242; run.child = child;
@@ -636,18 +660,21 @@ test("isolated Live fixture drains a setup fault without OS signaling", { timeou
 
 for (const [group, offline, scenario] of [["live-delivery", false], ["live-delivery", true],
   ["recoverable-live", false], ["recoverable-live", true], ["live-delivery", true, "early"],
-  ["live-delivery", false, "late-docker"], ["recoverable-live", false, "late-docker"]]) {
-  const early = scenario === "early", lateDocker = scenario === "late-docker";
-  const suffix = early ? " refuses unproved early settle" : lateDocker ? " refuses late terminal Docker census" : "";
+  ["live-delivery", false, "late-docker"], ["recoverable-live", false, "late-docker"],
+  ["live-delivery", false, "runtime"], ["recoverable-live", false, "runtime"]]) {
+  const early = scenario === "early", lateDocker = scenario === "late-docker", runtimeObservations = scenario === "runtime";
+  const suffix = early ? " refuses unproved early settle" : lateDocker ? " refuses late terminal Docker census"
+    : runtimeObservations ? " binds runtime receipt" : "";
   test(`isolated Live round trip: ${group} ${offline ? "offline" : "monitored"}${suffix}`, lateDocker ? { timeout: 20000 } : {}, async (t) => {
     forbidLiveSignals(t);
     const { campaign, plan } = setupGroup(group), proof = syntheticBootstrap(t);
     plan.round = proof.binding.round;
-    const capture = await isolatedLiveCapture(t, group, campaignRounds(plan.round)[group]);
+    const capture = await isolatedLiveCapture(t, group, campaignRounds(plan.round)[group], { runtimeObservations });
     const output = join(temporary, `native-r${round}`, group);
     capture.binding.validation = { artifactRoot: relative(repo, output).replaceAll("\\", "/") };
     capture.binding.latestStable = plan.bindings[0].latestStable;
     plan.bindings[0] = capture.binding;
+    if (runtimeObservations) plan.runtimeObservations = true;
     delete plan.campaignSha256; plan.campaignSha256 = deploymentSha256(plan);
     admittedHost = proof.admission.host;
     settleWorkerTicks = early ? "10304" : "10601"; settleSurvives = false;
@@ -655,6 +682,7 @@ for (const [group, offline, scenario] of [["live-delivery", false], ["live-deliv
     const clock = { ...udevClock(), monoNs: String(boot + 4000000n) };
     const events = offline ? fakeOfflineFenceCommands(t, proof.binding, 0, 1) : [];
     const control = offline ? { ...proof, offlineHandoff: true } : monitoredSettlementControl(proof, liveActorCpus, events);
+    if (runtimeObservations) await assert.rejects(begin({ campaign, plan }), /require a monitored Live group/);
     const offlineClock = offline ? [0n, 0n, 2000000n, 5000000n, 5015000000n].map((offset) => String(boot + offset)) : null;
     const workloadEnd = early ? { bootId: clock.bootId, uptime: "103.03 1277.00\n", monoNs: String(boot + 3500000n) } : undefined;
     liveRoundTrip = { capture, output, clock, workloadEnd, offlineClock, events, nativeReads: [], lateDocker };
@@ -718,6 +746,7 @@ for (const [group, offline, scenario] of [["live-delivery", false], ["live-deliv
     const saved = await validateSavedCampaign({ folder: root, round: plan.round, commit: plan.commit });
     assert.equal(saved.status, "verified", JSON.stringify(saved));
     assert.equal(saved.collectionIntegrity, "manifest-verified");
+    assert.equal(saved.runtimeObservations, runtimeObservations ? true : undefined);
     assert.deepEqual(saved.groups[0].appOutcomes, status.outcomes[0].appOutcomes);
     assert.ok(saved.groups[0].appOutcomes.every(({ outcome, comparisonEligible }) => outcome === "failed" && !comparisonEligible));
     assert.deepEqual(liveRoundTrip.nativeReads.map(({ resources, cleanupComplete }) => [resources, cleanupComplete]),

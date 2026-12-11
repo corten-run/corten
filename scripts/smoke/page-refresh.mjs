@@ -1,4 +1,5 @@
-import { base, shadowing, skip, check, within, steps, pollFor, cleanUp } from "./helpers.mjs";
+import { errors as playwrightErrors } from "@playwright/test";
+import { base, shadowing, skip, check, within, steps, pollFor, cleanUp, driverStep, withCleanup, reportChecksAfter, withPage } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
 /** Capture the document's slot before allowing the read. A new message element means the
@@ -116,33 +117,244 @@ export function alertsReadFixture(/** @type {string} */ url) {
   };
 }
 
+/** Read a whole page, not its parts. @param {import("@playwright/test").APIResponse} response */
+async function wholeAlertsAnswer(response) {
+  const headers = response.headers();
+  delete headers["content-encoding"];
+  delete headers["content-length"];
+  return { status: response.status(), headers, body: asWhole(await response.text()) };
+}
+
+/** @param {string} body */
+const asWhole = (body) => body.replace(/<template data-corten-read-again[^>]*><\/template>/g, "");
+
+/** Seed the visit, not the page's own read or a fallback document load.
+ * @param {import("@playwright/test").Page} page @param {string} url */
+export async function wholeAlertsNavigation(page, url) {
+  const { step } = steps(15_000, "whole alerts navigation did not settle in 15 s");
+  const fixture = new URL(url);
+  fixture.pathname = "/smoke/alerts/saving";
+  /** @param {import("@playwright/test").Request} request */
+  const visit = (request) => {
+    const headers = request.headers();
+    return request.url() === url && request.method() === "GET" && !request.isNavigationRequest() &&
+      headers.corten === "nav" && headers.purpose !== "prefetch" && request.frame() === page.mainFrame();
+  };
+  let seed, serving, closing = false;
+  const failures = [];
+  const reread = Promise.withResolvers();
+  /** @param {import("@playwright/test").Response} response */
+  const answered = (response) => {
+    const request = response.request();
+    if (seed && request !== seed && response.ok() && visit(request)) reread.resolve(true);
+  };
+  /** @param {import("@playwright/test").Route} route */
+  const serve = (route) => {
+    const request = route.request();
+    if (seed || closing || !visit(request)) return route.fallback();
+    seed = request;
+    serving = (async () => {
+      const response = await route.fetch({ url: fixture.href, headers: { ...request.headers(), "accept-encoding": "identity" }, timeout: 6000 });
+      await withCleanup(async () => {
+        const answer = await wholeAlertsAnswer(response);
+        if (closing) await route.abort();
+        else await route.fulfill(answer);
+      }, () => response.dispose());
+    })().catch(async (error) => {
+      failures.push(error);
+      await route.abort().catch(() => {});
+    });
+    return serving;
+  };
+  return withCleanup(async () => {
+    page.on("response", answered);
+    await step(() => page.route(url, serve));
+    const initial = await step(() => page.evaluate(async (url) => {
+      const before = history.length;
+      (/** @type {any} */ (window)).__marker = 6;
+      // Read the initial draw when this navigation finishes, before its timer can read again.
+      const { committed, finished } = navigation.navigate(url);
+      committed.catch(() => {});
+      await finished;
+      return { before, key: navigation.currentEntry?.key, status: document.getElementById("alert-status")?.textContent, at: location.href };
+    }, url));
+    if (!seed || initial.at !== url || initial.status !== "Saving...") throw new Error(`the seeded alerts visit did not draw Saving... at ${url}`);
+    const read = await step(async () => {
+      let timer;
+      try {
+        return await Promise.race([reread.promise, new Promise((resolve) => { timer = setTimeout(() => resolve(false), 6000); })]);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+    const saved = read && await step(() =>
+      page.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saved.", null, { timeout: 6000 }).catch(error => {
+        if (error instanceof playwrightErrors.TimeoutError) return null;
+        throw error;
+      }),
+    );
+    if (saved) await step(() => saved.dispose());
+    // A missing response or draw still needs a snapshot; a failed driver is not a failed assertion.
+    const final = await step(() => page.evaluate(() => ({
+      at: location.href, status: document.getElementById("alert-status")?.textContent,
+      sameDocument: (/** @type {any} */ (window)).__marker === 6,
+      entries: history.length, key: navigation.currentEntry?.key,
+    })));
+    return { initial, final, read, drawn: !!saved };
+  }, async () => {
+    closing = true;
+    await cleanUp(
+      () => page.off("response", answered),
+      () => driverStep("whole alerts navigation: remove seed route", page.unroute(url, serve)),
+      () => serving && within(6000, "drain the alerts navigation seed", serving),
+      () => { if (failures.length) throw failures[0]; },
+    );
+  });
+}
+
+/** The receipt of a write, whose normal page waits for it to land. */
+async function pendingAlert(page, origin) {
+  const from = await page.evaluate(async () => {
+    const res = await fetch("/alerts", { method: "POST", headers: { corten: "action", "content-type": "application/x-www-form-urlencoded" }, body: "id=ACME&above=175" });
+    return /data-from="([^"]+)"/.exec(await res.text())?.[1];
+  });
+  if (!from) throw new Error("the alerts write returned no receipt");
+  return new URL(from, origin).href;
+}
+
+/** Run in a disposable page: its clock and fetch observer live until that page closes.
+ * @param {import("@playwright/test").Page} page @param {string} url */
+export async function newsLeaveRead(page, url, leave = true) {
+  const step = (name, run) => steps(5000, `News leave: ${name} did not settle in 5 s`).step(run);
+  const now = Date.now();
+  const frozen = now + 60_000;
+  await step("install clock", () => page.clock.install({ time: now }));
+  await step("pause clock", () => page.clock.pauseAt(frozen));
+  const wait = await step("draw and qualify the alerts visit", () => page.evaluate(async ({ url, frozen, leave }) => {
+    const visit = {}, signals = new WeakMap();
+    let seed, newsSignal, seeded = false, pressed = false;
+    const starts = [];
+    navigation.addEventListener("navigate", (event) => {
+      signals.set(event.signal, event.navigationType);
+      if (event.info === visit) seed = event.signal;
+      if (pressed && event.destination.url === new URL("/news", location.origin).href) newsSignal = event.signal;
+    });
+    const send = window.fetch;
+    window.fetch = async (input, init) => {
+      const at = new URL(input instanceof Request ? input.url : String(input), location.href);
+      const signal = init?.signal;
+      if (!signal || signal.aborted || !signals.has(signal) || at.origin !== location.origin ||
+          (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() !== "GET")
+        return send(input, init);
+      if (signal === newsSignal && at.pathname === "/news") {
+        const response = await send(input, init);
+        // Keep the old draw live through its timer. An already drawn News page would
+        // disarm the timer even if the runtime forgot about the pending navigation.
+        await new Promise((release) => { window.__smokeReleaseNews = release; });
+        return response;
+      }
+      if (at.pathname !== "/alerts") return send(input, init);
+      if (!seeded && signal === seed && at.href === url && new Headers(init?.headers).get("corten") === "nav") {
+        seeded = true;
+        // Only this visit gets the real still-saving fixture, without its part tags. Nothing is
+        // tagged on the wire; an independent request even for the same URL is left alone.
+        at.pathname = "/smoke/alerts/saving";
+        const res = await send(at, init);
+        if (!res.ok || res.redirected) throw new Error("the still-saving alerts fixture did not answer directly");
+        const body = (await res.text()).replace(/<template data-corten-read-again[^>]*><\/template>/g, "")
+          .replace('<p id="alert-status">', '<p id="alert-status" data-smoke-news-leave>');
+        const headers = new Headers(res.headers);
+        headers.delete("content-encoding");
+        headers.delete("content-length");
+        return new Response(body, { status: res.status, headers });
+      }
+      const start = { url: at.href, pressed, title: document.title, type: signals.get(signal), answered: false };
+      starts.push(start);
+      const res = await send(input, init);
+      start.answered = res.ok;
+      return res;
+    };
+    // This receipt is about starts, not responses, which may arrive after the press for a read
+    // begun earlier. Neither route-delivery order nor the News title defines the cutoff.
+    window.__smokeNewsLeave = starts;
+    const { committed, finished } = navigation.navigate(url, { info: visit });
+    committed.catch(() => {});
+    await finished;
+    const tag = document.head.querySelector("noscript[data-corten-read-again]");
+    const delay = Number(tag?.getAttribute("data-corten-read-again")) * 1000;
+    if (!seeded || location.href !== url || document.querySelector("#alert-status[data-smoke-news-leave]")?.textContent !== "Saving..." ||
+        !Number.isFinite(delay) || !(delay > 0) || document.querySelector("main template[data-corten-read-again][data-from]") ||
+        Date.now() !== frozen || starts.length)
+      throw new Error("the seeded alerts draw was not armed on the paused clock");
+    if (leave) {
+      const news = document.querySelector('header a[href="/news"]');
+      if (!(news instanceof HTMLAnchorElement)) throw new Error("the News link is missing");
+      pressed = true;
+      news.click();
+    }
+    return delay;
+  }, { url, frozen, leave }));
+  if (!leave) {
+    await step("advance to just before the alerts timer", () => page.clock.runFor(wait - 1));
+    if (await step("check before the alerts timer", () => page.evaluate(() => window.__smokeNewsLeave.length)))
+      throw new Error("the alerts draw started a read before its timer was due");
+    await step("advance through the alerts timer", () => page.clock.runFor(1));
+    return steps(5000, "News leave: the armed draw's read was not answered in 5 s").poll(() => page.evaluate((url) => {
+      const starts = window.__smokeNewsLeave;
+      if (starts.length && (starts[0].url !== url || starts[0].pressed || starts[0].type !== "replace"))
+        throw new Error("the timer read was not a replacement of this alerts draw");
+      return starts[0]?.answered && starts[0];
+    }, url));
+  }
+  const readAfterPress = () => {
+    const read = window.__smokeNewsLeave.find((start) => start.pressed);
+    if (read) throw new Error(`an alerts read started after pressing News (title: ${read.title})`);
+    return location.pathname === "/news" && document.title === "News | Watchlist";
+  };
+  await steps(5000, "News leave: the pressed News response was not held in 5 s").poll(() =>
+    page.evaluate(() => typeof window.__smokeReleaseNews === "function"));
+  await step("advance through the alerts timer with News pending", () => page.clock.runFor(wait));
+  await step("check the pending navigation", () => page.evaluate(readAfterPress));
+  await step("release News after the alerts timer", () => page.evaluate(() => {
+    if (document.querySelector("#alert-status[data-smoke-news-leave]")?.textContent !== "Saving...")
+      throw new Error("the seeded alerts draw did not survive until the timer was due");
+    window.__smokeReleaseNews();
+  }));
+  await steps(5000, "News leave: News was not drawn in the same document within 5 s").poll(() => page.evaluate(readAfterPress));
+  await step("advance past the next alerts timer", () => page.clock.runFor(2 * wait));
+  if (!await step("check for reads after pressing News", () => page.evaluate(readAfterPress))) throw new Error("News did not stay drawn");
+}
+
+/** Both arms start from a fresh document; the timer must actually read when we do not leave. */
+async function newsLeaveCheck(browser) {
+  for (const leave of [false, true]) {
+    await withPage(browser, leave ? "leave alerts for News" : "stay on the armed alerts draw", async (page) => {
+      const { step } = steps(10_000, "News leave: setup did not settle in 10 s");
+      await step(() => page.goto(new URL("/alerts", base).href));
+      const url = await step(() => pendingAlert(page, base));
+      await newsLeaveRead(page, url, leave);
+    }, 5000);
+  }
+}
+
 export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
   // A page that waits for a write (ReadAgain) reads itself again until the write is in,
   // however it was reached: a full load, or the runtime's navigation (a link, or a data-patch
   // form's corten-location, which navigates the same way). Each read is the same URL in place of
   // the history entry, and a navigation away stops it.
-  {
-    // A write that has not landed: an alert saved as the form saves one, whose answer names the
-    // page that waits for it (`/alerts?saved=..`); the store's reads see it 1.5 s later.
-    const pending = async () => {
-      const from = await page.evaluate(async () => {
-        const res = await fetch("/alerts", { method: "POST", headers: { corten: "action", "content-type": "application/x-www-form-urlencoded" }, body: "id=ACME&above=175" });
-        return /data-from="([^"]+)"/.exec(await res.text())?.[1];
-      });
-      return `${base}${from}`;
-    };
-    /** Navigates the runtime's way, and waits until the page is there, still saving. @param {string} url */
-    const go = async (url) => {
-      await page.evaluate((url) => (/** @type {any} */ (window)).navigation.navigate(url), url);
-      await page.waitForFunction((url) => location.href === url && document.getElementById("alert-status")?.textContent === "Saving...", url);
-    };
-    const saved = () => page.textContent("#alert-status");
-    const savedSoon = () =>
-      page.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saved.", null, { timeout: 6000 }).catch(() => {});
-    /** @type {string[]} */
-    const reads = [];
-    const onSaved = (/** @type {import("@playwright/test").Request} */ r) => r.url().includes("/alerts") && reads.push(r.url());
+  // A write that has not landed: an alert saved as the form saves one, whose answer names the
+  // page that waits for it (`/alerts?saved=..`); the store's reads see it 1.5 s later.
+  const pending = () => pendingAlert(page, base);
+  /** Navigates the runtime's way, and waits until the page is there, still saving. @param {string} url */
+  const go = async (url) => {
+    await page.evaluate((url) => (/** @type {any} */ (window)).navigation.navigate(url), url);
+    await page.waitForFunction((url) => location.href === url && document.getElementById("alert-status")?.textContent === "Saving...", url);
+  };
+  const saved = () => page.textContent("#alert-status");
+  const savedSoon = () =>
+    page.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saved.", null, { timeout: 6000 }).catch(() => {});
 
+  {
     // The alerts page asks for its status line and list to be read again (ReadAgain::from in the
     // page): with JavaScript only they are read, from their route as a patch, however the page was
     // reached, and the form beside them stays as the user has it. Its head's ReadAgain is for a
@@ -242,23 +454,21 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       }
       page.off("request", onPart);
     }
+  }
 
-    // The rest reads the page whole: the page as one that asks only that (its head's ReadAgain,
-    // without the part's tag). Fetched uncompressed: Playwright does not decode zstd, which
-    // Firefox asks for.
-    /** A page's markup without its parts' read-again tags, so it asks to be read whole. @param {string} body */
-    const asWhole = (body) => body.replace(/<template data-corten-read-again[^>]*><\/template>/g, "");
-    const wholeOnly = async (/** @type {import("@playwright/test").Route} */ route) => {
-      if (route.request().headers()["corten"] === "action") return route.fallback();
-      const res = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
-      const headers = res.headers();
-      delete headers["content-encoding"];
-      delete headers["content-length"];
-      const body = asWhole(await res.text());
-      await route.fulfill({ status: res.status(), headers, body });
-    };
-    await page.route("**/alerts?saved=*", wholeOnly);
+  // These read the page whole: its head asks to read again, without the part's tag.
+  // Fetched uncompressed: Playwright does not decode zstd, which Firefox asks for.
+  const wholeOnly = async (/** @type {import("@playwright/test").Route} */ route) => {
+    if (route.request().headers()["corten"] === "action") return route.fallback();
+    const res = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
+    await route.fulfill(await wholeAlertsAnswer(res));
+  };
+  /** @type {string[]} */
+  const reads = [];
+  const onSaved = (/** @type {import("@playwright/test").Request} */ r) => r.url().includes("/alerts") && reads.push(r.url());
+  await withCleanup(async () => {
     page.on("request", onSaved);
+    await driverStep("whole alerts read: install route **/alerts?saved=*", page.route("**/alerts?saved=*", wholeOnly));
     await page.goto(await pending());
     const waiting = await saved();
     await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 5));
@@ -400,7 +610,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       page.on("requestfinished", onFinished);
       try {
         // Armed inside the guard: the read the route holds is let go however the steps end.
-        try {
+        await reportChecksAfter((record) => withCleanup(async () => {
           const got = await capture();
           const body = got?.status === 200 ? asSaving(got.body) : null;
           if (!got || !body) stopped = `the fixture drew no page for its write: ${got ? `${got.status}` : "no receipt"}`;
@@ -412,7 +622,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
             served = { status: got.status, headers: Object.fromEntries(got.headers.filter(([header]) => !/^content-(encoding|length)$/i.test(header))), body };
             await page.goto("about:blank");
             recording = true;
-            await page.route(alerts, slow);
+            await driverStep("slow alerts read: install route", page.route(alerts, slow));
             await page.goto(address);
             await page.evaluate(() => ((/** @type {any} */ (window)).__replayed = 7));
             waiting = (await saved()) ?? "";
@@ -453,11 +663,16 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
               else if (failedShut !== "after") stopped = "the held read failed before the script replaced the address";
             }
           }
-        } finally {
+        }, async () => {
           shut = false;
           release();
-          await page.unroute(alerts, slow);
-        }
+          try {
+            await driverStep("slow alerts read: remove route", page.unroute(alerts, slow));
+          } catch (error) {
+            if (stopped) record(name, false, stopped);
+            throw error;
+          }
+        }));
         if (!stopped) {
           const drawn = await pollFor(6000, () =>
             page.evaluate(() => document.getElementById("alert-status")?.textContent === "Saved." && (/** @type {any} */ (window)).__replayed === 7),
@@ -493,40 +708,30 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       skip("a read a script's replaceState cancels on its way is made again", noSwaps);
     }
     if (swaps) {
-      await page.evaluate(() => (/** @type {any} */ (window)).__marker = 6);
-      const entries = await page.evaluate(() => history.length);
-      await go(await pending());
-      const reached = await saved();
-      await savedSoon();
+      const url = await pending();
+      const { initial, final, read, drawn } = await wholeAlertsNavigation(page, url);
+      const missing = read ? "a successful alerts reread did not draw Saved. within 6 s" : "no successful alerts read after the seeded navigation";
       check(
         "a page reached by the runtime's navigation reads itself again in place",
-        reached === "Saving..." && (await saved()) === "Saved." && (await page.evaluate(() => (/** @type {any} */ (window)).__marker === 6)),
-        `${reached} -> ${await saved()}`,
+        drawn && final.status === "Saved." && final.at === url && final.sameDocument,
+        drawn ? `${initial.status} -> ${final.status} at ${final.at}; same document: ${final.sameDocument}` : missing,
       );
-      check("each read replaces the history entry", (await page.evaluate(() => history.length)) === entries + 1, `${entries} -> ${await page.evaluate(() => history.length)}`);
-      // Away while a write lands: once the page is in and has armed its read again (the head's
-      // read-again tag), it is left at once, with no wait for its text. A write that landed before
-      // the page came in arms nothing, so another is tried.
-      let armed = false;
-      for (let tries = 0; tries < 3 && !armed; tries++) {
-        const leaving = await pending();
-        await page.evaluate(() => document.getElementById("alert-status")?.setAttribute("data-old", ""));
-        await page.evaluate((url) => (/** @type {any} */ (window)).navigation.navigate(url), leaving);
-        await page.waitForFunction((url) => location.href === url && !document.querySelector("#alert-status[data-old]"), leaving);
-        armed = await page.evaluate(() => !!document.head.querySelector("noscript[data-corten-read-again]"));
-      }
-      await page.click('header a[href="/news"]');
-      await page.waitForFunction(() => document.title === "News | Watchlist");
-      const left = reads.length;
-      await page.waitForTimeout(2200);
-      if (armed) check("navigating away stops the reads", reads.length === left, `${reads.length - left} more reads`);
-      else skip("navigating away stops the reads", "each write landed before its page came in");
+      check(
+        "each read replaces the history entry",
+        drawn && !!initial.key && final.key === initial.key && final.entries === initial.before + 1,
+        drawn ? `${initial.before} -> ${final.entries}; kept entry: ${final.key === initial.key}` : missing,
+      );
+      await newsLeaveCheck(page.context().browser());
+      check("navigating away stops the reads", true);
     } else {
       for (const name of ["a page reached by the runtime's navigation reads itself again in place", "each read replaces the history entry", "navigating away stops the reads"]) skip(name, noSwaps);
     }
-    page.off("request", onSaved);
-    await page.unroute("**/alerts?saved=*", wholeOnly);
+  }, () => cleanUp(
+    () => page.off("request", onSaved),
+    () => driverStep("whole alerts read: remove route **/alerts?saved=*", page.unroute("**/alerts?saved=*", wholeOnly)),
+  ));
 
+  {
     // A data-patch write answered in place while its read catches up (ReadAgain::from): the
     // status line is patched, then read again from its route (`corten: action`) until the write
     // is in, with no navigation; the button keeps focus, and a navigation away stops the reads.
@@ -560,23 +765,28 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       submit.click();
       return below;
     });
-    await page.waitForSelector('input[name=above][aria-invalid="true"]', { timeout: 5000 }).catch(() => {});
-    const refused = await page.evaluate(() => {
-      const field = /** @type {HTMLInputElement | null} */ (document.querySelector("input[name=above]"));
-      const rect = field?.getBoundingClientRect();
-      const result = {
-        message: document.getElementById("alert-form-above-error")?.textContent,
-        focused: document.activeElement === field,
-        value: field?.value,
-        inView: !!rect && rect.bottom > 0 && rect.top < innerHeight && scrollY > 0,
-      };
-      document.getElementById("smoke-refusal-spacer")?.remove();
-      return result;
-    });
+    const refused = await withCleanup(
+      async () => {
+        const handle = await driverStep("refused patch field: observe the marked field, message, focus and scroll", page.waitForFunction(() => {
+          const field = /** @type {HTMLInputElement | null} */ (document.querySelector('input[name=above][aria-invalid="true"]'));
+          if (!field || document.activeElement !== field || field.value !== "1.234") return false;
+          const rect = field.getBoundingClientRect();
+          return rect.bottom > 0 && rect.top < innerHeight && scrollY > 0
+            && document.getElementById("alert-form-above-error")?.textContent === "Enter a price in dollars and cents, such as 129.99.";
+        }, undefined, { timeout: 5000 }).catch((error) => {
+          if (error instanceof playwrightErrors.TimeoutError) return null;
+          throw error;
+        }), 10_000);
+        if (!handle) return false;
+        await driverStep("refused patch field: release observation", handle.dispose());
+        return true;
+      },
+      () => driverStep("refused patch field: remove spacer", page.evaluate(() => document.getElementById("smoke-refusal-spacer")?.remove())),
+    );
     check(
       "a refused patch field below the fold comes back marked, with its message and focus in view",
-      belowFold && refused.inView && refused.message === "Enter a price in dollars and cents, such as 129.99." && refused.focused && refused.value === "1.234",
-      JSON.stringify({ belowFold, ...refused }),
+      belowFold && refused,
+      `below fold before submit: ${belowFold}; marked, message, focus and in view within 5 s: ${refused}`,
     );
     // The browser logs the 422 as a failed resource; Corten adds nothing.
     const refusedLogs = errors.slice(errorsAtRefusal);
@@ -652,7 +862,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
     const errorsBefore = errors.length;
     const failRead = (/** @type {import("@playwright/test").Route} */ route) =>
       route.request().headers()["corten"] === "action" ? route.fulfill({ status: 502, contentType: "text/html", body: "<p>Bad gateway</p>" }) : route.fallback();
-    await page.route("**/alerts?saved=*", failRead);
+    await driverStep("failed alerts read: install route **/alerts?saved=*", page.route("**/alerts?saved=*", failRead));
     await page.goto(`${base}/alerts`);
     const readsBefore = again.length;
     await submit();
@@ -667,7 +877,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       `${failedAt - readsBefore} then ${again.length - failedAt} reads, ${logged.join(" | ")}`,
     );
     errors.splice(errorsBefore);
-    await page.unroute("**/alerts?saved=*", failRead);
+    await driverStep("failed alerts read: remove route **/alerts?saved=*", page.unroute("**/alerts?saved=*", failRead));
     page.off("request", onAgain);
   }
 

@@ -5,7 +5,7 @@ import { shelf } from "../lib/api";
 // Corten's home page: cards with items in memory, links by id from the item API.
 const cards = shelf();
 ---
-<Base title="Popular items | Card Market">
+<Base title="Popular items | Card Market" clientNavigation={false}>
   <h1>Popular items</h1>
   {cards.length > 0 ? (
     <ul class="item-list__list">

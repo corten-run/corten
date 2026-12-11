@@ -717,9 +717,7 @@ mod layout_reads {
     #[tokio::test]
     async fn a_501_status_alone_is_not_logged_as_an_error() {
         let lines = Lines(Arc::default());
-        let writer = lines.clone();
-        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-        let _logging = tracing::subscriber::set_default(subscriber);
+        let _logging = log_to(&lines);
         let text = || String::from_utf8(std::mem::take(&mut *lines.0.lock().unwrap())).unwrap();
         for accept in [None, Some("application/json")] {
             let (status, _, _) = call_with(not_built(CartCount::default()), "PROPFIND", "/", None, accept).await;

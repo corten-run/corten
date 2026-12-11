@@ -11,7 +11,7 @@ import { spread } from "../fullstack/passes.mjs";
 import { verifyK6Provenance } from "../load-tool.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { timedSummarySchema, timedCaseProjection } from "./timed-outcomes.mjs";
-import { legacyProducerSchema, producerSourceNames, verifyProducer } from "./production.mjs";
+import { legacyProducerSchema, verifyProducer, verifyProducerSources } from "./production.mjs";
 import { replayTimedRun } from "./evidence.mjs";
 import { describePlacement, recordedPlacement } from "./placement.mjs";
 
@@ -38,11 +38,11 @@ export function producerPolicyAtCommit(commit, repo = process.cwd()) {
 
 export function verifyProducerAtCommit(producer, commit, repo = process.cwd()) {
   requireMeasuredCommit(commit);
-  for (const name of producerSourceNames(producer?.schema)) {
+  verifyProducerSources(producer, (name) => {
     const result = gitAtMeasuredCheckout(repo, ["cat-file", "blob", `${commit}^{commit}:bench/json-api/${name}`], { maxBuffer: 1024 ** 2 });
     assert.ok(result.status === 0 && !result.error, `cannot read measured JSON producer file: ${name}`);
-    assert.ok(producer.sources?.[name] === sha256(result.stdout), `JSON producer differs from measured commit: ${name}`);
-  }
+    return sha256(result.stdout);
+  }, "measured");
 }
 
 export function inspectJson(summary, { load, commit } = {}) {
@@ -94,6 +94,8 @@ function inspectReport(summary, { load, commit, verifySource }) {
   if (verifySource) check("producer provenance", verifySource);
   check("configuration", () => {
     if (timed) verifyProducer(summary.producer);
+    if (Object.hasOwn(summary.options, "paceApiWarmup"))
+      assert.ok(timed && summary.options.paceApiWarmup === true, "invalid API warmup pacing");
     assert.deepEqual(summary.timingPlan, timingPlan(summary.options, summary.group.contractSha256), "missing/wrong effective timing plan");
     for (const [key, max] of [["duration", 300], ["warmup", 120], ["rate", 10000], ["startupTimeout", 300]]) {
       assert.ok(Number.isSafeInteger(summary.options[key]) && summary.options[key] >= 1 && summary.options[key] <= max, `invalid ${key}`);
@@ -288,6 +290,7 @@ export function renderJson(report) {
     `Registry: \`${report.group.registrySchema}\`; contract SHA-256: \`${report.group.contractSha256}\`.`, "",
     `After-run commit: \`${config.commitAfter ?? "missing"}\`; dirty before/after: ${config.dirty ?? "missing"}/${config.dirtyAfter ?? "missing"}.`,
     `Requested passes: ${config.options.passes}; duration/warmup: ${config.options.duration}/${config.options.warmup} s; fixed rate: ${config.options.rate} req/s; encoding: ${config.measurement?.encoding ?? "missing"}.`,
+    ...(config.options.paceApiWarmup === true ? ["Requested API warmup: paced (32 users, minimum 214 ms per iteration); fixture warmup and measured phases unchanged."] : []),
     "Timing order: pass, registry profile, then rotated app order; rotation offset is floor((pass - 1) * apps / passes). The exact effective schedule is retained in summary.timingPlan, not proof it executed.",
     "Native JSON only: catalog-v1 and marketplace-v2 stay distinct, with fixture/API sources. No HTML, forms or browser qualification.",
     "Functional checks do not prove native serialization. A separate audited native source receipt is required for every app/case.",

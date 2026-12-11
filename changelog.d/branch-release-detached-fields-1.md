@@ -1,0 +1,1 @@
+- Typing in a field no longer keeps its removed screen alive until navigation. Back and forward still restore edits when the same field returns before the page is left. [#2480 Typing in a field keeps its detached screen reachable until main is redrawn](https://github.com/corten-run/corten/issues/2480).

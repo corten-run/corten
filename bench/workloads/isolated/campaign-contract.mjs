@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { alternateCampaignPlacements, bindExecution, clientComparisonRecipe, sharedSourceSha256 } from "./contract.mjs";
-import { campaignRounds, groupNames, jsonPreparationInvocation, jsonPreparationRound, jsonTimingInvocation, nativeArtifactRoot } from "../registry.mjs";
+import { alternateCampaignPlacements, bindExecution, clientComparisonRecipe, liveRuntimeRecipe, sharedSourceSha256 } from "./contract.mjs";
+import { campaignRounds, groupNames, jsonPreparationInvocation, jsonPreparationRound, jsonTimingInvocation, liveGroup, nativeArtifactRoot } from "../registry.mjs";
 import { catalogFleetPlacement, jsonFleetPlacementFor } from "../cloud-contract.mjs";
 import { deploymentSha256 } from "../deployments.mjs";
 import { parseArgs } from "../../json-api/contract.mjs";
@@ -65,9 +65,11 @@ export function bindCampaign(input) {
   return bindNativeCampaign(input, groupNames, campaignSchema, "legacy");
 }
 export function bindGroupCampaign(input, mode = "dedicated") {
-  exact(input, ["round", "commit", "group"]);
+  const observed = Object.hasOwn(input, "runtimeObservations");
+  exact(input, ["round", "commit", "group", ...(observed ? ["runtimeObservations"] : [])]);
   const { group, ...request } = input;
   assert.ok(groupNames.includes(group), "unknown registry group");
+  if (observed) assert.ok(request.runtimeObservations === true && liveGroup(group), "runtime observations require one Live group");
   assert.ok(mode === "dedicated" || alternateCampaignPlacements.includes(mode) && group !== "catalog-page"
     || mode === catalogFleetPlacement.loadLayout && group === "catalog-page"
     || jsonFleetPlacementFor(group, mode), "unknown group placement");
@@ -75,7 +77,8 @@ export function bindGroupCampaign(input, mode = "dedicated") {
 }
 function bindNativeCampaign(input, order, schema, mode) {
   const rounds = campaignRounds(input.round);
-  const dedicatedRecipe = schema === groupCampaignSchema && (order[0] === "mixed-production" ? springWebflux.recipe
+  const dedicatedRecipe = input.runtimeObservations ? liveRuntimeRecipe
+    : schema === groupCampaignSchema && (order[0] === "mixed-production" ? springWebflux.recipe
     : order[0] === "client-heavy" ? clientComparisonRecipe : null);
   const recipes = dedicatedRecipe ? { ...productionRecipes, [order[0]]: dedicatedRecipe } : productionRecipes;
   const bindings = order.map((group) => bindExecution({ group, round: rounds[group], commit: input.commit,
@@ -97,7 +100,8 @@ function bindNativeCampaign(input, order, schema, mode) {
 }
 export function validateCampaign(plan) {
   assert.ok([campaignSchema, groupCampaignSchema].includes(plan?.schema), "campaign differs from fixed native bindings");
-  const request = { round: plan?.round, commit: plan?.commit };
+  const request = { round: plan?.round, commit: plan?.commit,
+    ...(Object.hasOwn(plan, "runtimeObservations") ? { runtimeObservations: plan.runtimeObservations } : {}) };
   const expected = plan?.schema === groupCampaignSchema
     ? bindGroupCampaign({ ...request, group: plan.order?.[0] }, plan.bindings?.[0]?.campaignMode) : bindCampaign(request);
   // A full plan includes every group's source manifest. Keep exact comparison

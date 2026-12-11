@@ -3,7 +3,7 @@ import fs from "node:fs";
 import childProcess, { spawn } from "node:child_process";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { hostDurableWriter, storageLimits } from "./host-durable-writer.mjs";
@@ -488,15 +488,31 @@ test("many distinct records retain at most two actual writer file descriptors", 
 });
 
 test("real sampler timestamps stay continuous during a 1500ms asynchronous record-sync completion delay", async (t) => {
-  const f = await samplingControl(t), pause = f.pause("sync", isRecord);
+  const f = await samplingControl(t), traceStart = f.trace.length;
+  const sampled = () => f.trace.slice(traceStart).some(({ name, phase, path }) =>
+    name === "write" && phase === "end" && isSamples(path));
+  const deadline = performance.now() + 5000;
+  while (!sampled() && performance.now() < deadline) await delay(10);
+  assert.ok(sampled(), "the periodic sampler wrote an extra sample before the pause");
+  const pause = f.pause("sync", isRecord);
   f.members.push(5000); await pause.entered;
+  const recordSync = f.trace.findLast(({ name, phase, path }) => name === "sync" && phase === "begin" && isRecord(path));
+  assert.ok(recordSync);
+  const ref = basename(recordSync.path, ".json");
+  const samplesPath = join(f.directory, "samples.jsonl"), prefix = fs.readFileSync(samplesPath, "utf8");
+  const published = f.samples();
+  assert.ok(published.length >= 3, "startup samples and at least one periodic sample are already published");
+  assert.ok(!published.some((sample) => sample.processes.includes(ref)), "the paused process has no published reference");
   const before = f.procReads; await delay(1500);
   assert.ok(f.procReads >= before + 4, "real sampling continues off the storage chain");
-  assert.equal(f.samples().length, 2, "no reference is appended ahead of its record fsync");
+  assert.equal(fs.readFileSync(samplesPath, "utf8"), prefix, "published samples stay unchanged until the record is synced");
   let completed = false; const finish = f.finish().then((value) => { completed = true; return value; });
   await delay(25); assert.equal(completed, false); assert.equal(fs.existsSync(join(f.directory, "terminal.json")), false);
+  assert.equal(fs.readFileSync(samplesPath, "utf8"), prefix, "terminal drain does not publish before record sync");
   pause.release(); const proof = await finish;
   assert.equal(proof.status, "verified"); assert.equal(proof.checks.accounting, true);
+  assert.ok(f.samples().slice(published.length).some((sample) => sample.processes.includes(ref)),
+    "a new sample references the process after the record sync completes");
   assert.ok(proof.samples.length > 5); assert.equal(f.removed, true); assert.equal(f.live.size, 0);
   assert.ok(Math.max(...proof.samples.slice(1).map((s, i) => s.at - proof.samples[i].at)) <= 1000);
 });

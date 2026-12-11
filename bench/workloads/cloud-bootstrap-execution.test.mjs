@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { bootstrapWorkspaceScript, fleetPlan, installBenchmarkUnit, preloginUserData, remoteFiles, reservation } from "./cloud-contract.mjs";
 import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
 import { digest } from "./cloud-local.mjs";
+import { preloginUserDataFor } from "./cloud-options.mjs";
 import { remoteFiles as productionFiles } from "./cloud-remote.mjs";
 import { settledBootstrap } from "./cloud-retirement.mjs";
 import { groupNames } from "./registry.mjs";
@@ -126,6 +127,7 @@ const fleet = fleetPlan({ round: state.round, commit: state.commit, token: "f".r
 const group = groupNames[0];
 const dedicated = reservation({ round: state.round, commit: state.commit, token: tokens[group], group, fleet });
 const ledger = { schema: "benchmark-control-ledger/v1", helperSha256: guardianSha256, ledger: [], sealed: [] };
+const historicalGuardianSha256 = "bef1442e38eac8fa4b65d503a7d334ca2a005559a44e8cd49801cbf6a25e0924";
 const control = { ...ledger, monitor: { schema: "benchmark-supervised-control/v1", id: "b".repeat(32), phase: "pending" } };
 const supervised = { ...dedicated, control };
 const binding = "/run/corten-bench-control-" + dedicated.token + "/binding.json";
@@ -133,11 +135,12 @@ const dropin = "/run/systemd/system/user@0.service.d/90-corten-benchmark.conf";
 const policy = "[Unit]\nConditionPathExists=!" + binding + "\n";
 const optOut = "unset BENCH_APPS BENCH_TIER BENCH_EDGE PROFILE\n";
 
-function ingressState() {
+function ingressState(helperSha256 = guardianSha256) {
   const saved = structuredClone(supervised);
+  saved.control.helperSha256 = helperSha256;
   const workspace = bootstrapWorkspaceScript(saved, { launch: true });
   for (const [script, timeout] of [["true", 30000], [workspace, 60000]]) {
-    const request = controlRequest(saved, "ssh", [script], timeout, "bootstrap");
+    const request = { ...controlRequest(saved, "ssh", [script], timeout, "bootstrap"), helperSha256 };
     saved.control.ledger.push({ request, localTerminal: true, code: 0 });
   }
   return saved;
@@ -266,9 +269,128 @@ function preloginBootCommand(data) {
   const lines = data.split("\n");
   assert.deepEqual(lines.splice(0, 3), ["#cloud-config", "bootcmd:", "  - |"]);
   assert.equal(lines.pop(), "");
-  assert.ok(lines.length && lines.every(line => /^    \S[^\r]*$/.test(line)));
+  assert.ok(lines.length && lines.every(line => /^ {4,}\S[^\r]*$/.test(line)));
   return lines.map(line => line.slice(4)).join("\n") + "\n";
 }
+
+test("marked early boot checks the actual SSH config before the service or socket starts", {
+  skip: process.platform !== "linux",
+}, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "corten-ssh-keepalive-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const directory = join(root, "sshd_config.d"), dropIn = join(directory, "00-corten-benchmark-keepalive.conf");
+  const base = join(root, "sshd_config"), include = `Include ${directory}/*.conf\n`;
+  mkdirSync(directory);
+  const marked = preloginUserDataFor(true);
+  assert.ok(marked.startsWith(preloginUserData));
+  const bootScript = (policy) => preloginBootCommand(preloginUserDataFor(policy)).replaceAll("/run/systemd/system", join(root, "run/systemd/system"))
+    .replaceAll("/etc/ssh/sshd_config.d", directory).replaceAll("/etc/ssh/sshd_config", base).replaceAll("/usr/sbin/sshd", "sshd");
+  function run({ service = "inactive", socket = "inactive", status = 0, check = 0, interval = 10, count = 2, config = include } = {}, policy = true) {
+    writeFileSync(base, config);
+    return spawnSync("/bin/sh", [], { input: `timeout() {
+      test "$1 $2 $3" = '-k 2s 5s' || return 125
+      shift 3; "$@"
+    }
+    systemctl() {
+      printf 'systemctl: %s\\n' "$*" >&2
+      case "$*" in
+        daemon-reload) return 0 ;;
+        'show --property=ActiveState --value ssh.service') printf '%s\\n' '${service}'; return ${status} ;;
+        'show --property=ActiveState --value ssh.socket') printf '%s\\n' '${socket}'; return ${status} ;;
+        *) return 126 ;;
+      esac
+    }
+    sshd() {
+      test "$#" = 3 && test "$1 $2" = '-G -f' || return 126
+      grep -Fxq 'Include ${directory}/*.conf' "$3" || return 126
+      if test -f '${dropIn}'; then
+        if grep -Fq 'Include ${directory}/.corten-benchmark-keepalive.' "$3"; then return 126; fi
+      else
+        grep -Fq 'Include ${directory}/.corten-benchmark-keepalive.' "$3" || return 126
+      fi
+      printf '%s\\n' 'checked real include order' >&2
+      printf 'clientaliveinterval %s\\nclientalivecountmax %s\\n' ${interval} ${count}
+      return ${check}
+    }
+    ${bootScript(policy)}`, encoding: "utf8", timeout: 3000 });
+  }
+  const inactive = run();
+  assert.equal(inactive.status, 0, inactive.stderr);
+  assert.match(inactive.stderr, /^systemctl: daemon-reload\nsystemctl: show .*ssh\.service\nsystemctl: show .*ssh\.socket\nchecked real include order\n$/);
+  assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 10\nClientAliveCountMax 2\n");
+  const removeVolatile = () => rmSync(join(root, "run/systemd/system/user@0.service.d/90-corten-benchmark.conf"));
+  removeVolatile();
+  const existing = run();
+  assert.equal(existing.status, 0, existing.stderr);
+  assert.match(existing.stderr, /\nchecked real include order\n$/);
+  removeVolatile();
+  writeFileSync(dropIn, "ClientAliveInterval 0\n");
+  const collision = run();
+  assert.equal(collision.status, 0, collision.stderr);
+  assert.match(collision.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+  assert.doesNotMatch(collision.stderr, /reload ssh/);
+  assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 0\n");
+  for (const [mode, options] of [
+    ["status timeout", { status: 124 }], ["service starting", { service: "activating" }],
+    ["service active", { service: "active" }], ["socket active", { socket: "active" }],
+    ["parser refusal", { check: 1 }], ["not included", { config: "# no include\n" }],
+    ["mixed settings", { count: 1, config: `ClientAliveCountMax 1\n${include}` }],
+    ["root match", { config: `${include}Match User root\n  ClientAliveInterval 0\n` }],
+    ["duplicate include", { config: include.repeat(2) }],
+  ]) {
+    removeVolatile(); rmSync(dropIn, { force: true });
+    const failed = run(options);
+    assert.equal(failed.status, 0, mode);
+    assert.match(failed.stderr, /Optional benchmark SSH keepalive was not confirmed/, mode);
+    assert.doesNotMatch(failed.stderr, /reload ssh/, mode);
+    assert.equal(existsSync(dropIn), false, mode);
+    assert.deepEqual(readdirSync(directory), [], mode);
+    assert.equal(readFileSync(base, "utf8"), options.config ?? include, mode);
+    if (mode === "root match") assert.doesNotMatch(failed.stderr, /checked real include order/);
+  }
+  const later = join(directory, "99-later.conf");
+  for (const config of [" \tmaTCh=User root\n ClientAliveInterval 0\n", '"Match" User root\n ClientAliveInterval 0\n',
+    "Include /other/ssh.conf\n", '"Include" /other/ssh.conf\n']) {
+    removeVolatile();
+    writeFileSync(later, config);
+    const unsupported = run();
+    assert.equal(unsupported.status, 0);
+    assert.match(unsupported.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+    assert.doesNotMatch(unsupported.stderr, /checked real include order/);
+    assert.deepEqual(readdirSync(directory), ["99-later.conf"]);
+    assert.equal(readFileSync(later, "utf8"), config);
+  }
+  rmSync(later);
+  removeVolatile();
+  const earlier = join(directory, "00-before.conf");
+  writeFileSync(earlier, "ClientAliveCountMax 1\n");
+  const order = run();
+  assert.equal(order.status, 0);
+  assert.match(order.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+  assert.deepEqual(readdirSync(directory), ["00-before.conf"]);
+  assert.equal(readFileSync(earlier, "utf8"), "ClientAliveCountMax 1\n");
+  rmSync(earlier);
+  removeVolatile();
+  const legacyEffective = run({}, "browser-5s");
+  assert.equal(legacyEffective.status, 0, legacyEffective.stderr);
+  assert.match(legacyEffective.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+  assert.equal(existsSync(dropIn), false);
+  removeVolatile();
+  const browserEffective = run({ interval: 5 }, "browser-5s");
+  assert.equal(browserEffective.status, 0, browserEffective.stderr);
+  assert.doesNotMatch(browserEffective.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+  assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 5\nClientAliveCountMax 2\n");
+  removeVolatile(); rmSync(dropIn);
+  const shortMonitor = run({ interval: 5 }, "monitor-120s");
+  assert.equal(shortMonitor.status, 0, shortMonitor.stderr);
+  assert.match(shortMonitor.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+  assert.equal(existsSync(dropIn), false);
+  removeVolatile();
+  const monitorEffective = run({ interval: 5, count: 24 }, "monitor-120s");
+  assert.equal(monitorEffective.status, 0, monitorEffective.stderr);
+  assert.doesNotMatch(monitorEffective.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+  assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 5\nClientAliveCountMax 24\n");
+});
 
 function executeRootManager(t, script, { mode = "drain", marker = true, prior, quiet } = {}) {
   const root = mkdtempSync(join(tmpdir(), "corten-root-manager-"));
@@ -298,8 +420,8 @@ def sleep(seconds):
     assert seconds == 119
     open("elapsed", "x").close()
     if os.environ["MODE"] not in ("busy", "reactivated"): open("drained", "x").close()
-time.sleep = sleep
-time.monotonic_ns = lambda: (201 if not os.path.exists("elapsed") else 335 if os.environ["MODE"] == "late-window" else 320) * 10**9
+if os.environ.get("FIXTURE_DRAIN") == "1": time.sleep = sleep
+time.monotonic_ns = lambda: (201 if not os.path.exists("elapsed") else 335 if os.environ["MODE"] in ("late-window", "diagnostic-late") else 320) * 10**9
 exec(source)
 `, { mode: 0o700 });
   else symlinkSync("/usr/bin/python3", join(bin, "python3"));
@@ -308,8 +430,22 @@ set -eu
 if test "$*" = "--json=short call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListSessions"; then
   echo ListSessions >> trace
   if test "$MODE" = unknown-sessions; then exit 1; fi
-  if test "$MODE" = held-session; then echo '{"type":"a(susso)","data":[[["7",0,"root","","/session/7"]]]}'
-  else echo '{"type":"a(susso)","data":[[]]}'; fi
+  case "$MODE" in
+    held-session) echo '{"type":"a(susso)","data":[[["7",0,"root","","/session/7"]]]}' ;;
+    diagnostic-bad-list) echo 'PRIVATE_LIST_CANARY' >&2; echo '"PRIVATE_LIST_CANARY"' ;;
+    diagnostic-many)
+      printf '{"type":"a(susso)","data":[['
+      i=1
+      while test "$i" -le 17; do
+        if test "$i" -gt 1; then printf ','; fi
+        printf '["c%s",0,"root","","/org/freedesktop/login1/session/c%s"]' "$i" "$i"
+        i=$((i+1))
+      done
+      printf ']]}'
+      ;;
+    diagnostic-*) echo '{"type":"a(susso)","data":[[["73421",0,"root","","/org/freedesktop/login1/session/_373421"],["c91237",0,"root","","/org/freedesktop/login1/session/c91237"],["c1",1000,"user","","/org/freedesktop/login1/session/c1"]]]}' ;;
+    *) echo '{"type":"a(susso)","data":[[]]}' ;;
+  esac
   exit
 fi
 test "$*" = "--json=short get-property org.freedesktop.systemd1 /org/freedesktop/systemd1/unit/user_400_2eservice org.freedesktop.systemd1.Unit Conditions"
@@ -317,6 +453,40 @@ echo Conditions >> trace
 if test "$MODE" = shadowed; then trigger=true; else trigger=false; fi
 printf '{"type":"a(sbbsi)","data":[["ConditionPathExists",%s,true,"%s",0]]}\\n' "$trigger" "$BINDING"
 `, { mode: 0o700 });
+  if (quiet?.rootSessionDiagnostic) {
+    const bootId = "01234567-89ab-cdef-0123-456789abcdef";
+    const proc = join(root, "proc/sys/kernel/random");
+    mkdirSync(proc, { recursive: true });
+    writeFileSync(join(proc, "boot_id"), bootId + "\n");
+    chmodSync(join(root, dirname(binding.slice(1))), 0o700);
+    const id = "e".repeat(32), scope = "/user.slice/user-0.slice/session-73421.scope";
+    const registration = join(root, dirname(binding.slice(1)), "registration-" + id + ".json");
+    if (mode === "diagnostic-registration-link") symlinkSync("unreadable", registration);
+    else writeFileSync(registration, JSON.stringify({ invocation: { schema: "benchmark-control-invocation/v1", round: quiet.round, commit: quiet.commit,
+        token: quiet.token, id, purpose: "bootstrap" }, host: { bootId },
+        session: { scope }, first: { bootId: mode === "diagnostic-registration" ? "foreign" : bootId,
+          monoNs: mode === "diagnostic-old-scope" ? "299000000000" : "310000000000",
+          scope: { path: scope, exists: true } } }), { mode: 0o600 });
+    writeFileSync(join(bin, "loginctl"), `#!/bin/sh
+set -eu
+test "$#" = 9
+test "$1 $2 $3 $4 $5 $6 $7 $8" = "--no-pager --all --property=Id --property=User --property=Scope --property=State --property=TimestampMonotonic show-session"
+echo session-properties >> trace
+case "$9" in
+  73421) state=closing ;;
+  c91237) state=active ;;
+  *) exit 2 ;;
+esac
+if test "$MODE" = diagnostic-stalled; then exec /bin/sleep 10; fi
+if test "$MODE" = diagnostic-oversized; then printf '%1025s' PRIVATE_DIAGNOSTIC_CANARY; exit 0; fi
+if test "$MODE" = diagnostic-malformed; then state=PRIVATE_DIAGNOSTIC_CANARY; fi
+printf 'Id=%s\nUser=0\nScope=session-%s.scope\nState=%s\nTimestampMonotonic=300000000\n' "$9" "$9" "$state"
+echo PRIVATE_DIAGNOSTIC_CANARY >&2
+if test "$MODE" = diagnostic-unreadable; then exit 1; fi
+# EOF can precede exit. Make the matching case exercise Python's timed child wait.
+if test "$MODE" = diagnostic-match; then exec 1>&-; exec /bin/sleep 0.1; fi
+`, { mode: 0o700 });
+  }
   writeFileSync(join(bin, "systemctl"), `#!/bin/sh
 set -eu
 printf '%s\\n' "$*" >> trace
@@ -371,13 +541,17 @@ exec "$@"
     : mode === "drain" ? ": > drained\n" : "";
   const boot = prelogin && mode !== "missing-boot" ? preloginBootCommand(preloginUserData) +
     (mode === "wrong-boot" ? 'echo foreign > "$DROPIN"\n' : "") : "";
-  const shell = quiet ? boot + install + drain + stages[0] + (late[mode] ?? "") + stages[1]
+  // Only the drain stage advances the fake clock by sleeping. Later Python helpers need
+  // their native sleep, including subprocess.wait(timeout) after loginctl closes stdout.
+  const shell = quiet ? boot + install + "export FIXTURE_DRAIN=1\n" + drain + "unset FIXTURE_DRAIN\n" + stages[0] + (late[mode] ?? "") + stages[1]
     : stages.join("");
   // Run only the extracted root-manager stages and policy installation.
   // Redirect their paths into the fixture except the literal condition.
   assert.doesNotMatch(shell, /\/(?:usr\/)?(?:s?bin|etc)\//);
   const result = spawnSync("/bin/bash", ["-c", "set -Eeuo pipefail\n" +
     shell.replace(/(?<!!)\/run\//g, "./run/").replaceAll("/var/lib/systemd/linger/root", "./linger-root")
+      .replaceAll("/proc/sys/kernel/random/boot_id", "./proc/sys/kernel/random/boot_id")
+      .replaceAll("info.st_uid == 0", "info.st_uid == " + process.getuid())
       .replace("= 0:0:600:1", `= ${process.getuid()}:${process.getgid()}:600:1`) + "printf 'NATIVE_ENTRY_REACHED\\n'\n"], {
     cwd: root, env: { PATH: bin, LANG: "C", MODE: mode, DROPIN: "." + dropin, BINDING: binding },
     encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024,
@@ -389,7 +563,7 @@ exec "$@"
   const handoffQueries = afterStart ? [`show ${quiet.unit} --property=ExecMainStartTimestampMonotonic --value`,
     "show user@0.service --all --property=ActiveState,MainPID,ActiveEnterTimestampMonotonic"] : [];
   assert.ok(calls.every((call) => handoffQueries.includes(call)
-    || /^(daemon-reload|timeout (120|15)|Conditions|ListSessions|sleep 1|show user@0\.service --property=(ActiveState|MainPID) --value)$/.test(call)), calls.join("\n"));
+    || /^(daemon-reload|timeout (120|15)|Conditions|ListSessions|session-properties|sleep 1|show user@0\.service --property=(ActiveState|MainPID) --value)$/.test(call)), calls.join("\n"));
   return { ...result, calls, contents: existsSync(path) ? readFileSync(path, "utf8") : null };
 }
 
@@ -424,7 +598,7 @@ for (const [name, generate] of [["contract", remoteFiles], ["production", produc
 }
 
 test("new dedicated reservations check the manager before cloud-init and native entry", () => {
-  const saved = ingressState();
+  const saved = ingressState(historicalGuardianSha256);
   const original = productionFiles(saved)["job.sh"];
   // This unmarked, ingress-bound fixture's job as generated by the pre-fix controller.
   assert.equal(digest(original), "1c1ea65ff651f99a2742309c295e5f52b486d769a176af3f553b74aa3ef88290");
@@ -494,16 +668,93 @@ test("prelogin condition precedes guardian custody; both idle gates survive the 
   assert.equal(unbound.contents, "[Unit]\nConditionPathExists=!" + dropin + "\n");
 });
 
-function offlineInstallState() {
+function singlePreloginState({ selected = group, offline = false } = {}) {
   const plan = fleetPlan({ round: state.round, commit: state.commit, token: "f".repeat(16),
-    tokens: { [group]: dedicated.token }, provider: fleet.provider, sshKey: fleet.sshKey }, fleet.createdAt, fleet.host.region,
-  { stagedPlacement: true, single: { group, indexSha256: "a".repeat(64), checkout: "/synthetic-measured", offlineHandoff: true } });
-  const saved = { ...reservation({ round: state.round, commit: state.commit, token: dedicated.token, group, fleet: plan }),
-    quietBootstrap: "prelogin", control: structuredClone(ledger) };
+    tokens: { [selected]: tokens[selected] }, provider: fleet.provider, sshKey: fleet.sshKey }, fleet.createdAt, fleet.host.region,
+  { stagedPlacement: true, single: { group: selected, indexSha256: "a".repeat(64), checkout: "/synthetic-measured",
+    ...(offline ? { offlineHandoff: true } : {}) } });
+  const saved = { ...reservation({ round: state.round, commit: state.commit, token: tokens[selected], group: selected, fleet: plan }),
+    quietBootstrap: "prelogin", control: structuredClone(offline ? ledger : control) };
   for (const [script, ms] of [["true", 30000], [bootstrapWorkspaceScript(saved, { launch: true }), 60000]])
     saved.control.ledger.push({ request: controlRequest(saved, "ssh", [script], ms, "bootstrap"), localTerminal: true, code: 0 });
   return saved;
 }
+const offlineInstallState = () => singlePreloginState({ offline: true });
+
+test("only monitored single Catalog prelogin accepts the true-only diagnostic marker", () => {
+  const prelogin = singlePreloginState(), enabled = { ...prelogin, rootSessionDiagnostic: true };
+  for (const generate of [remoteFiles, productionFiles]) {
+    const plain = generate(prelogin), marked = generate(enabled);
+    assert.equal(marked["pack.sh"], plain["pack.sh"]);
+    assert.equal(marked[prelogin.unit], plain[prelogin.unit]);
+    assert.notEqual(marked["job.sh"], plain["job.sh"]);
+    const stripEarly = (job) => {
+      const [{ offset, shell }] = rootManagerStages(job, true);
+      return job.slice(0, offset) + job.slice(offset + shell.length);
+    };
+    assert.equal(stripEarly(marked["job.sh"]), stripEarly(plain["job.sh"]));
+    for (const rootSessionDiagnostic of [false, null, undefined, "true", 1])
+      assert.throws(() => generate({ ...prelogin, rootSessionDiagnostic }), /root session diagnostic/);
+    for (const ineligible of [state, { ...prelogin, quietBootstrap: "after-start" },
+      { ...ingressState(), quietBootstrap: "prelogin" }, offlineInstallState(), singlePreloginState({ selected: "recoverable-live" })])
+      assert.throws(() => generate({ ...ineligible, rootSessionDiagnostic: true }), /root session diagnostic/);
+  }
+});
+
+test("the historical prelogin job, pack and unit regenerate exactly", () => {
+  const quiet = { ...ingressState(historicalGuardianSha256), quietBootstrap: "prelogin" };
+  // Recorded from fa914642 before adding the marker.
+  assert.deepEqual(Object.values(productionFiles(quiet)).map(digest), [
+    "8e9b661cbed7a2ef0824929d9c964e9958c8e446bcfc13362177d03afee58d2f",
+    "cb3d79e0c49dec95256acf39ac2b2a3484edbadcd325dc2c808ae965cf04c30a",
+    "a711ea9c145f36721052581abb489ca389a54c55f601e902aa7351d821d0fc8a",
+  ]);
+});
+
+test("early root-session diagnostic compares scope only, never admits or leaks identities", {
+  skip: process.platform !== "linux",
+}, (t) => {
+  const plain = singlePreloginState(), quiet = { ...plain, rootSessionDiagnostic: true };
+  const job = productionFiles(quiet)["job.sh"];
+  const zero = executeRootManager(t, job, { quiet });
+  assert.equal(zero.status, 0, zero.stderr);
+  assert.match(zero.stdout, /NATIVE_ENTRY_REACHED\n$/);
+  assert.equal(zero.calls.filter(call => call === "ListSessions").length, 2);
+  assert.ok(!zero.calls.includes("session-properties"));
+  assert.doesNotMatch(zero.stderr, /session diagnostic/);
+
+  const unmarked = executeRootManager(t, productionFiles(plain)["job.sh"], { quiet: plain, mode: "diagnostic-match" });
+  assert.equal(unmarked.status, 1, unmarked.stderr);
+  assert.match(unmarked.stderr, /root session before provisioning/);
+  assert.ok(!unmarked.calls.includes("session-properties"));
+  assert.doesNotMatch(unmarked.stderr, /session diagnostic/);
+
+  for (const [mode, expected, calls] of [
+    ["diagnostic-match", /registrations=read scope-match=1 scope-no-record=1 row-unavailable=0 opening=0 online=0 active=1 closing=1/, 2],
+    ["diagnostic-old-scope", /registrations=read scope-match=0 scope-no-record=2 row-unavailable=0/, 2],
+    ["diagnostic-registration", /registrations=unavailable scope-match=0 scope-no-record=0 row-unavailable=0.*active=1 closing=1/, 2],
+    ["diagnostic-registration-link", /registrations=unavailable scope-match=0 scope-no-record=0 row-unavailable=0.*active=1 closing=1/, 2],
+    ["diagnostic-unreadable", /scope-match=0 scope-no-record=0 row-unavailable=2.*active=0 closing=0/, 2],
+    ["diagnostic-malformed", /scope-match=0 scope-no-record=0 row-unavailable=2.*active=0 closing=0/, 2],
+    ["diagnostic-oversized", /scope-match=0 scope-no-record=0 row-unavailable=2.*active=0 closing=0/, 2],
+    ["diagnostic-stalled", /unavailable=deadline/, 1],
+    ["diagnostic-late", /unavailable=deadline/, 0],
+    ["diagnostic-bad-list", /unavailable=list-sessions/, 0],
+    ["diagnostic-many", /unavailable=row-limit/, 0],
+  ]) {
+    const refused = executeRootManager(t, job, { quiet, mode });
+    assert.equal(refused.status, 1, mode + ": " + refused.stderr);
+    assert.doesNotMatch(refused.stdout, /NATIVE_ENTRY_REACHED/);
+    assert.match(refused.stderr, expected, mode);
+    if (mode !== "diagnostic-bad-list") {
+      assert.ok(refused.stderr.includes(mode === "diagnostic-many" ? "root-sessions=17" : "root-sessions=2"));
+      assert.match(refused.stderr, /root session before provisioning/);
+    }
+    assert.doesNotMatch(refused.stderr, /PRIVATE_|73421|c91237|01234567-89ab|\/user\.slice|Traceback/);
+    assert.equal(refused.calls.filter(call => call === "session-properties").length, calls);
+    assert.equal(refused.calls.filter(call => call === "ListSessions").length, 1);
+  }
+});
 
 test("generated offline installer requires the exact guardian binding, not a monitor", () => {
   const install = installBenchmarkUnit(offlineInstallState());

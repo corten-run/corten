@@ -101,8 +101,14 @@ unchanged 65536-byte frame cap. Payload alone therefore needs about 1917 wire
 bytes/second averaged over the entire audit wait; usable transfer must also leave
 time for review. Portable disk/fixture results do not certify native SSH throughput.
 
-A challenged 15-second local-monitor lease is checked by both the guardian and an
-independent campaign watchdog. Lease loss or apparatus change permanently invalidates
+A challenged local-monitor lease is checked by both the guardian and an independent
+campaign watchdog: 15 seconds for a reservation bound to a historical guardian and
+120 seconds for one bound to the new guardian. The established monitor connection
+uses SSH keepalives that allow the new lease to run. Local registration and teardown
+still have 15-second bounds, including the wait for local SSH close after a valid
+terminal frame. If SSH does not close, the controller revokes publication without
+claiming remote drainage.
+Lease loss or apparatus change permanently invalidates
 publication and triggers existing bounded native cancellation. It cannot resume a
 qualified attempt after reconnect. The 48-hour absolute service/stream bound remains.
 No new status server, provider credential, authentication or PAM configuration is used.
@@ -129,8 +135,9 @@ The saved [#2051 Marketplace r65 completes timing but the post-terminal drain pr
 predates these categories. Its `campaign drain probe refused` line does not identify
 which check or process failed, and this diagnostic does not qualify that round.
 
-The collector waits for actual local closure plus a two-lease (30-second) embargo,
-then may attempt guarded collection. The embargo is not proof that remote work stopped.
+The collector waits for actual local closure plus two leases of silence (30 seconds
+for a historical guardian or 240 seconds for the new guardian), then may attempt
+guarded collection. The embargo is not proof that remote work stopped.
 Remote guard admission additionally requires actual stream-drain evidence, or permanent
 lease invalidation plus observed remote lease expiry for failed-only recovery. Existing
 unit-terminal, exact provider ownership, archive/evidence and pre-delete unit checks

@@ -52,3 +52,54 @@ no application rendering, middleware, session or write behavior. A local pass
 would establish only this loopback HTTP/1.1 behavior, not a specific native Netty
 transport. The unchanged Mixed driver, all locales, and production qualification
 still need separate evidence.
+
+## MVC JSON response completion
+
+Run the separate raw HTTP/1.1 control on a disposable MVC copy with the same JDK
+and Maven. From the Spring app directory:
+
+```sh
+(
+    set -eu
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    cp -R pom.xml .mvn src "$work/"
+    cp transport-proof/mvc/JsonUpstreamCompletionTest.java "$work/src/test/java/bench/itempage/"
+    cd "$work"
+    mvn -B -Dtest=JsonUpstreamCompletionTest test
+)
+```
+
+Each route checks one upstream GET and the unchanged gzip/deflate offer.
+Complete 200 (identity, gzip or deflate), 404 and 503 messages need their last
+declared byte or chunk terminator without peer EOF. The fixture advertises
+`Connection: close` so each case gets a new connection, but leaves the peer
+open through the response check. A 302 with valid record JSON is refused without
+visiting the redirect target, and malformed JSON is refused. The truncated 200 contains
+complete JSON but not a complete HTTP body. Truncation and an upstream abort
+before headers return 500.
+
+The JDK client can fail the header future before closing its channel, and the
+public async future does not identify the receive task that must finish. Only
+the JSON API reads use Apache HttpClient's classic pooled HTTP/1.1 client,
+created by each API-mode source at startup. Automatic retries, redirects and
+authentication are disabled. The blocking exchange owns its connection; a
+deadline cancels only that request, and MVC waits for that cancel to return.
+The page and form clients are unchanged.
+
+A test-only wrapper pauses the real connection close for the exact socket and
+checks that MVC has not started responding. It then releases the close and
+checks peer EOF or reset and the MVC error. This covers a silent upstream,
+stalled 200 and 404 bodies, and upstream half-closes before headers and during
+short fixed-length and chunked 404s on both routes. A two-request control holds
+both pre-header closes on the same client: A must wait for its own close, then
+answer while B's close is still held. Nothing waits on the shared pool's work
+as a fence for an individual reply.
+
+Two additional loopback controls hold the real timer's dispatched abort callback
+and then send the final framed byte of a 200 or 404 after ten seconds. The read
+must already have refused with a timeout before the test releases the callback.
+This checks the final monotonic deadline even when its cancellation callback runs late.
+None of these controls establishes that remote work stopped or gives closure
+ordering for other failures or TLS. They neither generate a production
+v2 native audit nor qualify a run.

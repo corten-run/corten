@@ -210,6 +210,7 @@ async fn native_http_form_preserves_same_origin_and_headerless_posts_without_fet
         assert!(html.contains("person@example.test"), "plain form must render its successful alert");
         assert!(html.contains("$12.34"));
         assert!(html.contains("method=\"post\""), "no-JavaScript form remains available");
+        assert!(html.contains("data-leptos-alert-action=\"/api/marketplace-alert\""));
     }
     assert_eq!(fetched.load(Ordering::SeqCst), 4, "each accepted POST fetches its record once");
 

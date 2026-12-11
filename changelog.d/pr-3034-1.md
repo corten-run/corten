@@ -1,0 +1,1 @@
+- Let [an independently retired failed benchmark](https://github.com/corten-run/corten/issues/3031) admit a fresh attempt without reopening its archived results at launch.

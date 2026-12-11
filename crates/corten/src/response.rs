@@ -59,9 +59,9 @@ pub trait IntoResponse {
     /// one it converted among them. A type of the app's own always does, since Corten cannot see what its
     /// `into_response` makes (a `Public` answer on one branch): its route's handler is watched
     /// for a form's new submit key, as a `Public` one's is, and an answer whose handler drew one is
-    /// sent to no shared cache. A raw `Response`, a `[(name, value)]` of headers and a
-    /// [`crate::Relay`] say no: what caching their headers say is the app's or the upstream's, and
-    /// the stages settle it as any answer's ([`crate::cache`]). Not a public API: its type is one
+    /// sent to no shared cache. A raw `Response` says yes: it could be a converted `Public`
+    /// answer. A header array alone and a [`crate::Relay`] say no. As a tuple part, a header
+    /// array can refuse with a raw `Response`, so the tuple says yes. Not a public API: its type is one
     /// an app cannot name, so an app's own type cannot say no, nor say what one of Corten's does.
     ///
     /// A function of the type, not a constant: an associated constant would make the trait one no
@@ -127,6 +127,15 @@ pub trait IntoResponse {
 
     /// The response.
     fn into_response(self) -> Response;
+
+    /// Only the native buffered JSON method binds fixed fields to its answer.
+    #[doc(hidden)]
+    fn __json_read(self, _: crate::app::JsonOutput) -> Response
+    where
+        Self: Sized,
+    {
+        self.into_response()
+    }
 }
 
 /// A part of a response set on one another value makes, in a tuple before it: headers
@@ -173,11 +182,8 @@ where
     B: http_body::Body<Data = Bytes> + Send + 'static,
     B::Error: Into<BoxError>,
 {
-    #[inline]
-    fn may_share() -> MayShare {
-        MayShare::NO
-    }
-
+    // Keep the conservative default: the body type cannot tell whether this was a
+    // Public answer before conversion, including when a tuple part returns it as its error.
     #[inline]
     fn into_response(self) -> Response {
         self.map(Body::new)
@@ -261,12 +267,12 @@ impl<T: IntoResponse, E: IntoResponse> IntoResponse for Result<T, E> {
 
 /// `body` as a response with `content_type`.
 #[inline]
-fn typed(body: Body, content_type: &'static str) -> Response {
+pub(crate) fn typed(body: Body, content_type: &'static str) -> Response {
     let mut res = Response::new(body);
     let headers = res.headers_mut();
     // Room for the headers `App` adds too, so the map is allocated once, as a page's and JSON's
     // are: a map made by its first header holds six, and grew when the security headers came.
-    headers.reserve(APP_HEADERS);
+    *headers = HeaderMap::with_capacity(APP_HEADERS);
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     res
 }
@@ -279,7 +285,7 @@ fn typed(body: Body, content_type: &'static str) -> Response {
 /// answer's before.
 pub(crate) const APP_HEADERS: usize = 12;
 
-const TEXT: &str = "text/plain; charset=utf-8";
+pub(crate) const TEXT: &str = "text/plain; charset=utf-8";
 const OCTETS: &str = "application/octet-stream";
 
 macro_rules! bodies {

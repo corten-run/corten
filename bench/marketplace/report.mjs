@@ -8,9 +8,9 @@ import { locales, workload } from "./contract.mjs";
 import { records } from "./fixtures.mjs";
 import { groupApps } from "./groups.mjs";
 import { admitted, boundedFeatureProfile, boundedQualificationSettings, featureProfile, qualificationSettings, validateActiveQualification, validateQualification } from "./feature-contract.mjs";
-import { aggregateCold, cpuSettings, inventory, loadPhases, parsePart, phases, readableSchemas, resultSchema, roundIdentity, sources, splitApps, splitSubject, stageAggregate, timedProfilesFor, v3Schema, v5Schema } from "./run-contract.mjs";
+import { aggregateCold, browserRowsSchema, cpuSettings, inventory, loadPhases, parsePart, phases, profileEncoding, readableSchemas, resultSchema, roundIdentity, sources, splitApps, splitSubject, stageAggregate, timedProfilesFor, v3Schema, v5Schema, validateBrowserRowsOptions } from "./run-contract.mjs";
 import { betweenDroplets, cleanOutcome, differText, outcomeFields, subjectMetrics } from "./split.mjs";
-import { maxStatsSamples } from "./raw-contract.mjs";
+import { browserAcceptEncoding, codingCategories, maxStatsSamples, runtimeObservationsFile, validateCodingCoverage, validateEncodingSamples, verifyAppRuntimeObservation } from "./raw-contract.mjs";
 const finite = (n, min = 0) => assert.ok(Number.isFinite(n) && n >= min, "missing/invalid measurement");
 const time = (s) => { const n = Date.parse(s); assert.ok(Number.isFinite(n), "missing/invalid timestamp"); return n; };
 /**
@@ -28,7 +28,7 @@ export function validateColdStart(cold, path, startupTimeout) {
   assert.ok(Number.isSafeInteger(cold.attempts) && cold.attempts > 0);
   finite(cold.successfulRequestMs); assert.ok(Number.isSafeInteger(cold.bytes) && cold.bytes > 0);
 }
-function loadEvidence(p) {
+function loadEvidence(p, browser) {
   assert.ok(Number.isSafeInteger(p.requests) && p.requests > 0);
   finite(p.rps, Number.MIN_VALUE);
   for (const key of ["p50", "p95", "p99"]) finite(p[key]);
@@ -39,8 +39,19 @@ function loadEvidence(p) {
   assert.ok(Number.isSafeInteger(p.dropped) && p.dropped >= 0); assert.ok(Number.isSafeInteger(p.checksFailed) && p.checksFailed >= 0);
   assert.ok(p.checksFailed <= p.failed && p.failed - p.checksFailed <= Math.max(1, p.requests / 100), "failed status checks contradict failed requests");
   assert.equal(p.appOutcome, p.failed > 0 || p.dropped > 0 || p.checksFailed > 0, "appOutcome must mark exactly the phases the app did not fully serve");
+  if (browser) validateCodingCoverage(p, p.requests - p.failed);
+  else assert.ok(!Object.hasOwn(p, "codingCounts") && !Object.hasOwn(p, "unobserved200s"), "coding coverage belongs only to browser-offer rows");
 }
 const outcomeText = (p) => `${p.failed} of ${p.requests} requests failed (${(p.failedRate * 100).toFixed(2)}%), ${p.dropped} fixed-rate iterations dropped, ${p.checksFailed} checks failed`;
+function timedCodingMark(runs, phase) {
+  const passes = runs.map((r) => r.phases[phase]).filter(Boolean);
+  if (!passes.length) return " (no timed pass)";
+  const declared = codingCategories.filter((key) => passes.some((p) => p.codingCounts[key] > 0));
+  const parts = [declared.length ? `${declared.length > 1 ? "mixed" : "declared"}: ${declared.join(", ")}` : "no declared coding observed"];
+  if (declared.includes("identity")) parts.push("unmatched compression");
+  if (passes.some((p) => p.unobserved200s || p.requests === p.failed)) parts.push("incomplete coverage");
+  return ` (${parts.join("; ")})`;
+}
 // An app container that stopped during a load phase is its outcome (#1128), recorded on the
 // profile's last run, which ran only the phases before it. It must agree with itself and the run.
 function stopEvidence(run) {
@@ -138,15 +149,25 @@ function splitEvidence(s, v3, start, end, validateQualificationRecord) {
 }
 function validateApp(s, a, start, end, v3, validateQualificationRecord) {
   // A merged summary carries the parts' measurements but not their raw-receipt version.
-  const allowRoundedMemory = s.schema === v5Schema || s.schema === resultSchema;
+  const browserRows = s.schema === browserRowsSchema;
+  const allowRoundedMemory = s.schema === v5Schema || s.schema === resultSchema || browserRows;
   const timedProfiles = s.measurement.profiles;
   assert.match(a.imageId, /^sha256:[a-f0-9]{64}$/);
   assert.equal(a.builtCommit, s.commit);
   assert.equal(a.builtDirty, false);
   assert.ok(!a.failures?.length, "per-app failures contradict complete status");
+  if (!browserRows) assert.ok(!Object.hasOwn(a, "encodingSamples"), "encoding samples require browser rows");
   if (validateQualificationRecord) {
     assert.deepEqual(Object.keys(a.qualification).sort(), [...sources].sort());
     for (const source of sources) { const q = validateQualificationRecord(a.qualification[source]); assert.equal(q.source, source); }
+    if (browserRows) {
+      const eligible = sources.filter((source) => a.qualification[source].eligible);
+      const samples = a.encodingSamples;
+      assert.ok(eligible.length === 0 ? !Object.hasOwn(a, "encodingSamples") :
+        samples && !Array.isArray(samples) && Object.keys(samples).length === eligible.length && eligible.every((source) => Object.hasOwn(samples, source)),
+      "missing or unexpected encoding sample sources");
+      for (const source of eligible) validateEncodingSamples(samples[source]);
+    }
     if (!admitted(a)) {
       assert.deepEqual(a.runs, {}, "an excluded candidate cannot have load runs");
       assert.deepEqual(a.phases, {}, "an excluded candidate cannot have aggregates");
@@ -159,13 +180,15 @@ function validateApp(s, a, start, end, v3, validateQualificationRecord) {
     assert.equal(c.jsonRecords, 500); assert.equal(c.pages, 264); assert.equal(c.profiles.length, 12);
     assert.deepEqual(c.profiles.map((p) => [p.locale, p.javaScriptEnabled, p.mobile, p.passed]), locales.flatMap((l) => [false, true].flatMap((j) => [false, true].map((m) => [l, j, m, true]))));
     if (source === "api") assert.deepEqual(c.upstream, { readsPerRequest: 1, uncachedPage: true, uncachedJson: true, jsonReserialized: true, errors: true });
-    for (const { key, locale, target } of timedProfiles.filter((p) => p.source === source)) {
+    for (const profile of timedProfiles.filter((p) => p.source === source)) {
+      const { key, locale, target, encoding } = profile;
       const runs = a.runs[key];
       // Three passes, or fewer when the app stopped: the stop ends the profile (#1128).
       assert.ok(Array.isArray(runs) && runs.length >= 1 && runs.length <= 3); assert.deepEqual(runs.map((r) => r.pass), [1, 2, 3].slice(0, runs.length));
       assert.ok(runs.length === 3 || runs.at(-1).stopped, "a profile has fewer than three passes only when the app stopped");
       for (const run of runs) {
         assert.ok(!run.failed, "failed run contradicts complete status"); assert.equal(run.locale, locale);
+        assert.ok(browserRows ? run.encoding === profileEncoding(profile) : !Object.hasOwn(run, "encoding"), "run encoding differs from its profile");
         assert.ok(!v3 || run.stopped === undefined, "a v3 round cannot record a stop: an app that stopped failed it");
         if (run.stopped !== undefined) { assert.equal(run, runs.at(-1), "no pass runs after the app stopped"); stopEvidence(run); }
         else assert.equal(run.complete, true);
@@ -175,11 +198,11 @@ function validateApp(s, a, start, end, v3, validateQualificationRecord) {
         assert.ok(coldStart >= runStart && first >= coldStart && first <= runEnd);
         assert.equal(cold.measuredBeforeReadinessOrWarmup, true);
         validateColdStart(cold, target === "json" ? "/api/marketplace/item_1" : `/marketplace/${locale === "rotating" ? locales[0] : locale}/item_1`, s.options.startupTimeout);
-        if (run.stopped?.phase !== "warmup") loadEvidence(run.warmup);
+        if (run.stopped?.phase !== "warmup") loadEvidence(run.warmup, encoding === "browser");
         if (!run.stopped) assert.deepEqual(Object.keys(run.phases).sort(), [...phases].sort(), "unexpected/missing run phases");
         for (const phase of phases.filter((p) => run.phases[p])) {
           const p = run.phases[phase];
-          loadEvidence(p); statsEvidence(p, allowRoundedMemory); finite(p.perCpuSecond, Number.MIN_VALUE);
+          loadEvidence(p, encoding === "browser"); statsEvidence(p, allowRoundedMemory); finite(p.perCpuSecond, Number.MIN_VALUE);
           assert.ok(Math.abs(p.perCpuSecond - p.requests / (p.cpuUsec / 1e6)) < 1e-6, "CPU efficiency contradicts raw counter");
           if (source === "api") { statsEvidence(p.upstream, allowRoundedMemory); assert.equal(p.upstream.highCpu, p.upstream.cpuAvgPct >= 80); }
           else assert.equal(p.upstream, null);
@@ -205,6 +228,9 @@ export function validateSummary(s) {
   assert.ok(readableSchemas.includes(s.schema), `unreadable result schema ${s.schema}; this reader takes ${readableSchemas.join(" or ")}`);
   // A v3 round is read as v4 with no stop records: under v3 an app that stopped failed the round.
   const v3 = s.schema === v3Schema;
+  const browserRows = s.schema === browserRowsSchema;
+  validateBrowserRowsOptions(s.options, browserRows);
+  if (browserRows) assert.ok(!Object.hasOwn(s, "split"), "browser rows do not support split rounds");
   assert.equal(s.workload, workload); roundIdentity(s.round);
   assert.deepEqual(s.measurement.profiles, timedProfilesFor(s.schema), "timed profile matrix differs from the result schema");
   assert.match(s.commit, /^[a-f0-9]{40}$/); assert.equal(s.dirty, false);
@@ -215,7 +241,9 @@ export function validateSummary(s) {
   assert.equal(s.options.checkOnly, false); assert.equal(s.options.passes, 3);
   const start = time(s.startedAt), end = time(s.finishedAt); assert.ok(end > start);
   for (const key of ["duration", "warmup", "rate", "startupTimeout"]) assert.ok(Number.isSafeInteger(s.options[key]) && s.options[key] > 0);
-  assert.equal(s.measurement.encoding, "identity"); assert.equal(s.measurement.fixedRate, s.options.rate);
+  assert.equal(s.measurement.encoding, browserRows ? "identity+browser" : "identity"); assert.equal(s.measurement.fixedRate, s.options.rate);
+  assert.ok(browserRows ? s.measurement.browserAcceptEncoding === browserAcceptEncoding : !Object.hasOwn(s.measurement, "browserAcceptEncoding"),
+    "browser offer differs from the selected result schema");
   assert.equal(s.measurement.appMemoryBytes, 2 ** 30); assert.equal(s.measurement.upstreamMemoryBytes, 512 * 2 ** 20);
   const cpus = cpuSettings(Object.fromEntries(["APP", "LOAD", "API"].map((role) => [`MARKETPLACE_${role}_CPUS`, s.measurement.cpus[role.toLowerCase()].cpuset])));
   assert.deepEqual(s.measurement.cpus, cpus);
@@ -231,14 +259,19 @@ export function validateSummary(s) {
   assert.equal(s.fixtureSha256, createHash("sha256").update(JSON.stringify(records())).digest("hex"));
   let validateQualificationRecord;
   if (s.options.group) {
-    assert.ok(s.schema === v5Schema || s.schema === resultSchema, "named feature groups require v5 or newer");
-    if (s.schema === resultSchema) assert.equal(s.measurement.featureProfile, boundedFeatureProfile, "v6 named groups require bounded qualification");
+    assert.ok(s.schema === v5Schema || s.schema === resultSchema || browserRows, "named feature groups require v5 or newer");
+    if (s.schema === resultSchema || browserRows) assert.equal(s.measurement.featureProfile, boundedFeatureProfile, "v6+ named groups require bounded qualification");
     validateQualificationRecord = qualificationValidator(s.measurement);
     // A merged split round checks this on each droplet (splitEvidence).
     if (s.split === undefined) assert.ok(admitted(s.apps.corten) && Object.values(s.apps).filter(admitted).length > 1, "a group needs a feature-qualified Corten and peer");
   }
   const windows = s.split === undefined ? {} : splitEvidence(s, v3, start, end, validateQualificationRecord);
   for (const app of selected) validateApp(s, s.apps[app], ...(windows[app] ?? [start, end]), v3, validateQualificationRecord);
+  const runtimeRows = selected.map((app) => [app, s.apps[app]]);
+  if (s.split) for (const p of s.split.parts) runtimeRows.push([splitSubject, p.corten]);
+  if (runtimeRows.some(([, entry]) => Object.hasOwn(entry, "runtimeObservation"))) {
+    for (const [app, entry] of runtimeRows) verifyAppRuntimeObservation(app, entry.imageId, entry.runtimeObservation);
+  }
   return s;
 }
 /**
@@ -271,6 +304,7 @@ export const convergenceHostCpu = "not printed with --convergence (report.mjs wi
 export function report(s, { convergence = null } = {}) {
   const hostCpu = convergence !== null ? () => convergenceHostCpu : (text) => text;
   validateSummary(s);
+  const browserRows = s.schema === browserRowsSchema;
   const part = s.options.part, split = s.split;
   // A part's candidates are its share; a whole or merged round's are its group's.
   const candidates = part ? s.options.apps : groupApps(s.options.group);
@@ -286,10 +320,10 @@ export function report(s, { convergence = null } = {}) {
     ...(part ? [`This part qualifies its share of the group's candidates (${candidates.join(", ")}); the round's other droplets qualify the rest.`] : []),
     "A new localized baseline, not a change from marketplace r16 or catalog c1.", "",
     "Every number is the median [min-max] of three measured passes, not a confidence interval, except in a row marked stopped, which has fewer: of two passes each number is the lower of the two values in its column, of one pass that pass. Overlapping ranges do not establish a speed difference.",
-    `${s.schema === resultSchema ? `Timed page requests rotate through ${locales.join("/")}; each source reports one combined result, not per-locale throughput. The cold page probe uses ${locales[0]}.` : "Pages cover all three locales;"} JSON is locale-neutral and timed once per source/pass. ${gate}`,
-    `Fixed load asks for ${s.options.rate} requests/second. Closed-loop 64/256-user results are observed throughput and latency, not proven maximum capacity. Warmup ${s.options.warmup}s; each phase ${s.options.duration}s; identity encoding.`,
+    `${s.schema === resultSchema || browserRows ? `Timed page requests rotate through ${locales.join("/")}; each source reports one combined result, not per-locale throughput. The cold page probe uses ${locales[0]}.` : "Pages cover all three locales;"} JSON is locale-neutral and timed once per source/pass${browserRows ? " for each offer" : ""}. ${gate}`,
+    `Fixed load asks for ${s.options.rate} requests/second. Closed-loop 64/256-user results are observed throughput and latency, not proven maximum capacity. Warmup ${s.options.warmup}s; each phase ${s.options.duration}s; ${browserRows ? `separate identity and browser-offer rows (Accept-Encoding: ${browserAcceptEncoding}); neither sends conditional validators` : "identity encoding"}.`,
     "CPU % is sampled app-container usage (100% = one core). CPU us/request and requests/CPU-second use counted whole-container cgroup CPU, not instructions or handler-only time. CPU % and steady memory average the central 15%-95% of samples; peak memory is the sampled maximum, not an unsampled high-water mark.",
-    "These load results do not measure browser interactivity, bytes, build cost or instructions.",
+    browserRows ? "Load timings do not measure browser interactivity, response entity sizes, build cost or instructions. For HTTP 200s, coding counts describe the declared Content-Encoding, not verified decodability or compression work. Identity includes an absent header; unsupported means an unrecognized or unsupported declaration. Unobserved successes are counted separately, not assigned a coding." : "These load results do not measure browser interactivity, bytes, build cost or instructions.",
     "A stage marked * is the app's measured outcome under this profile: some requests got an answer other than 200 or timed out (10 s), or the fixed rate could not be started. It is recorded, not retried, and the later phases still ran. Its req/s, latency percentiles and requests/CPU-second count every request sent, failed ones included.",
     "A stage marked (stopped: n of 3 passes) is also the app's outcome: its container exited or was OOM-killed during a load phase (warmup included), and the line below the table says when. That profile's later phases and passes were not run, so the stage's numbers come from the n passes before the stop, or none. A 200 of the wrong content type, an app that stopped during its cold start or before a phase began, or an upstream error fails the run instead."];
   const cell = (r, digits = 2) => `${r.median.toFixed(digits)} [${r.min.toFixed(digits)}-${r.max.toFixed(digits)}]`;
@@ -309,12 +343,16 @@ export function report(s, { convergence = null } = {}) {
       lines.push(`| ${app} |${droplet} ${admitted(a) ? "admitted" : "excluded, not timed"} | ${missing.join("; ") || "none"} |`);
     }
   }
+  if (candidates.some((app) => Object.hasOwn(s.apps[app], "runtimeObservation"))) {
+    const observed = candidates.filter((app) => s.apps[app].runtimeObservation.status === "observed").length;
+    lines.push("", `Runtime evidence: ${observed}/${candidates.length} ${split ? "distinct candidate adapters" : "candidate images"} reported installed versions after timing. See \`${runtimeObservationsFile}\`${split ? " in each native part" : ""} for versions or unavailable reasons. This is not a running-process trace.`);
+  }
   const warnings = [];
   if (s.options.duration < 60) warnings.push(`Short ${s.options.duration}s phase windows (${s.options.warmup}s warmup): variability and sampling limits matter; not comparable to manual 60s phases with 30s warmup.`);
   if (Object.values(s.measurement.cpus).some((c) => !c.cpuset)) warnings.push("CPU quotas without disjoint pinning do not prove CPU isolation.");
   for (const warning of warnings) lines.push("", `Warning: ${warning}`);
   const convergenceText = convergence ? convergence(s, apps)
-    : [`Convergence evidence: none provided to this report (it was run without --convergence), which does not say whether a pass exists. This report does not establish whether this round's ${s.options.warmup}s timed warmup was sufficient; a convergence pass (steady.mjs) would add a screening reading of throughput, not that conclusion.`];
+    : [`Convergence evidence: none provided to this report (it was run without --convergence), which does not say whether a pass exists. This report does not establish whether this round's ${s.options.warmup}s timed warmup was sufficient; a convergence pass (steady.mjs) would add a screening reading of throughput, not that conclusion.${browserRows ? " A supplied pass measures identity only, not browser-offer rows." : ""}`];
   for (const line of convergenceText) lines.push("", line);
   // The rows of every table: a split round's, each droplet's Corten and its admitted candidates,
   // each beside its own Corten (#816); otherwise the measured adapters, in the group's order.
@@ -323,11 +361,12 @@ export function report(s, { convergence = null } = {}) {
     : apps.map((app) => ({ app, a: s.apps[app], droplet: null, at: "", corten: null }));
   if (split) lines.push(...betweenLines(s, cell, hostCpu));
   const timedProfiles = s.measurement.profiles;
+  const codingLine = (app, pass, phase, p) => `HTTP 200 declared coding counts (${app}, pass ${pass}, ${phase}): ${codingCategories.map((key) => `${key}=${p.codingCounts[key]}`).join(", ")}; unobserved=${p.unobserved200s}.`;
   for (const locale of new Set(timedProfiles.map((p) => p.locale))) {
     lines.push("", `## ${locale === "rotating" ? `Rotating pages (${locales.join("/")})` : locale ?? "Locale-neutral JSON"}`);
-    for (const { key, source } of timedProfiles.filter((p) => p.locale === locale)) {
-      lines.push("", `### ${source === "fixture" ? "Memory source" : "HTTP source"}`);
-      lines.push("", "#### Cold start", "", "Docker-host container StartedAt to first complete HTTP 200, before readiness/warmup; not process-exec or browser-interactive time.", "",
+    for (const { key, source, encoding } of timedProfiles.filter((p) => p.locale === locale)) {
+      lines.push("", `### ${source === "fixture" ? "Memory source" : "HTTP source"}${browserRows ? encoding === "browser" ? " · Browser offer" : " · Identity offer" : ""}`);
+      lines.push("", "#### Cold start", "", `Docker-host container StartedAt to first complete HTTP 200, before readiness/warmup; not process-exec or browser-interactive time.${browserRows ? " This probe always requests identity, even for a later browser-offer row." : ""}`, "",
         `| Framework |${split ? " Droplet |" : ""} First 200 from container start ms | Successful request ms |`, `|---|${split ? "---|" : ""}---:|---:|`);
       for (const { app, a, droplet } of rows) {
         const runs = a.runs[key], cold = aggregateCold(runs);
@@ -335,13 +374,15 @@ export function report(s, { convergence = null } = {}) {
         lines.push(`| ${appLabel(app, a)}${mark} |${droplet ? ` ${droplet} |` : ""} ${cell(cold.first200MsFromContainerStart)} | ${cell(cold.successfulRequestMs)} |`);
       }
       for (const { app, a, at } of rows) for (const r of a.runs[key]) if (r.warmup?.appOutcome) lines.push("", `App outcome in warmup (not measured): ${app}${at} ${key} pass ${r.pass}: ${outcomeText(r.warmup)}.`);
+      if (encoding === "browser") for (const { app, a } of rows) for (const r of a.runs[key]) if (r.warmup) lines.push(codingLine(app, r.pass, "untimed warmup", r.warmup));
       for (const phase of phases) {
         lines.push("", `#### ${phase === "fixed" ? `Fixed ${s.options.rate} req/s` : `${phase === "sat64" ? 64 : 256}-user closed loop`}`, "",
           `| Framework |${split ? " Droplet |" : ""} req/s | p50 ms | p95 ms | p99 ms | CPU % | CPU us/request | Steady MiB | Peak MiB | Requests/CPU-second | Failed % |${split ? " req/s ratio to Corten | CPU us/request ratio to Corten |" : ""}`,
           `|---|${split ? "---|" : ""}---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|${split ? "---:|---:|" : ""}`);
         for (const { app, a, droplet, corten } of rows) {
           const p = a.phases[key][phase];
-          const mark = (p.appOutcomes ? ` * (${p.appOutcomes} of ${p.passes} passes)` : "") + (p.stopped ? stoppedMark(p.passes, p.asked) : "");
+          const mark = (p.appOutcomes ? ` * (${p.appOutcomes} of ${p.passes} passes)` : "") + (p.stopped ? stoppedMark(p.passes, p.asked) : "")
+            + (encoding === "browser" ? timedCodingMark(a.runs[key], phase) : "");
           const metrics = ["rps", "p50", "p95", "p99", "cpuAvgPct", "cpuPerRequestUsec", "memAvgMiB", "memMaxMiB", "perCpuSecond"];
           const failed = p.passes ? { median: p.failedRate.median * 100, min: p.failedRate.min * 100, max: p.failedRate.max * 100 } : null;
           // Each app beside its own droplet's Corten, as a ratio of medians. A stopped stage's
@@ -357,12 +398,20 @@ export function report(s, { convergence = null } = {}) {
         for (const { app, a, at } of rows) for (const r of a.runs[key]) {
           const p = r.phases[phase];
           if (!p) continue;
+          if (encoding === "browser") lines.push("", codingLine(app, r.pass, phase, p));
           if (p.appOutcome) lines.push("", `App outcome: ${app}${at} ${key} ${phase} pass ${r.pass}: ${outcomeText(p)}.`);
           if (p.upstream?.highCpu) lines.push("", `Warning: ${app}${at} ${key} ${phase} pass ${r.pass}: busy single-process upstream (${p.upstream.cpuAvgPct.toFixed(1)}% of one core); upstream may limit throughput.`);
           if (phase !== "fixed" && p.cpuAvgPct < 95) lines.push("", `Warning: ${app}${at} ${key} ${phase} pass ${r.pass}: app CPU ${p.cpuAvgPct.toFixed(1)}%; saturation not demonstrated.`);
         }
       }
     }
+  }
+  if (browserRows) {
+    lines.push("", "## Untimed entity samples", "",
+      "One GET per offer at each item_1 route, after parity and before load. These coded body bytes exclude headers and chunk framing. They are not decoded bytes, wire totals, averages, or timed k6 totals. The coding is declared by the header; the sampler does not decode or verify the body.", "",
+      "| Adapter | Source | Case | Identity bytes | Browser-offer declared coding | Browser-offer bytes |", "|---|---|---|---:|---|---:|");
+    for (const { app, a } of rows) for (const source of sources) for (const sample of a.encodingSamples[source].samples)
+      lines.push(`| ${app} | ${source} | ${sample.locale ?? "neutral JSON"} | ${sample.identity.codedBodyBytes} | ${sample.browser.coding === "identity" ? "identity fallback (unmatched compression)" : sample.browser.coding} | ${sample.browser.codedBodyBytes} |`);
   }
   const limit = (key, what) => (!checkout || s.measurement[key] === checkoutLimits[key] ? s.measurement[key]
     : `This round's saved ${what} limit is not this checkout's text, so it is not printed here; report.mjs without --convergence prints it.`);

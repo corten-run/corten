@@ -124,6 +124,63 @@ assert member['threads'] == [{'pid': row['pid'], 'startTicks': row['startTicks']
     assert.ifError(result.error); assert.equal(result.status, 0, result.stderr);
   });
 
+for (const mode of ["registered-listener", "foreign-listener", "foreign-listener-ancestor", "different-start", "different-executable", "different-cgroup", "unwitnessed-listener", "receipt-executable", "receipt-cgroup", "no-stream"]) {
+  test(`bootstrap admission accounts for the exact monitored listener: ${mode}`, () => {
+    const program = `import sys, types
+ns = {'__name__':'fixture'}
+exec(compile(sys.stdin.read(), '<guardian>', 'exec'), ns)
+mode = sys.argv[1]
+host = {'bootId': 'test-boot'}
+cg = '0::/system.slice/ssh.service\\n'
+def row(pid, start, ppid, cgroup=cg, inode='101'):
+    return {'pid':pid, 'startTicks':start, 'ppid':ppid, 'cgroup':cgroup, 'executable':{'device':'1','inode':inode}, 'commandSha256':'cmd'}
+active_cgroup = cg.rstrip() + '/monitor\\n' if mode == 'foreign-listener-ancestor' else cg
+old, active = row(10, '100', 1), row(20, '200', 1, active_cgroup)
+monitor = row(30, '300', 20, '0::/user.slice/session-1.scope\\n')
+listener = {k:v for k,v in active.items() if k != 'commandSha256'}
+registration = {'host':host,'listener':listener,'members':[monitor],'binding':{'token':'fixture'}}
+current = dict(active)
+if mode == 'different-start': current['startTicks'] = '999'
+if mode == 'different-executable': current['executable'] = {'device':'1','inode':'999'}
+if mode == 'different-cgroup': current['cgroup'] = cg.rstrip() + '/other\\n'
+rows = {20:current,30:monitor}
+if mode in ('foreign-listener','foreign-listener-ancestor'): rows[10] = old
+invocations = [{'id':'a'*32}, {'id':'b'*32}]
+refs = [{'id':v['id'],'sha256':ns['sha'](ns['encoded'](v)[:-1])} for v in invocations]
+data = {'seal-bootstrap.json':{'ledger':refs,'final':refs[-1]['id']}}
+witness = old if mode == 'unwitnessed-listener' else dict(active)
+if mode == 'receipt-executable': witness['executable'] = {'device':'1','inode':'999'}
+if mode == 'receipt-cgroup': witness['cgroup'] = cg.rstrip() + '/other\\n'
+for v, record in zip(invocations, (old, witness)):
+    data['request-' + v['id'] + '.json'] = {'invocation':v,'epoch':'bootstrap'}
+    data['receipt-' + v['id'] + '.json'] = {'invocation':v,'listener':record}
+if mode != 'no-stream': data['stream-registration.json'] = registration
+writes = []
+class Path:
+    def __init__(self, name=''): self.name = name
+    def __truediv__(self, name): return Path(name)
+    def exists(self): return self.name in data
+    def glob(self, pattern): return [Path(k) for k in data if k.startswith('request-')] if pattern == 'request-*.json' else []
+ns.update(load=lambda root,name:data[name], parent=lambda p:p['ppid'], watcher_terminal=lambda *args: {'closed':True},
+    inventory=lambda:rows, stream_member=lambda pid:dict(active) if pid == 20 else monitor, host=lambda:host,
+    root_for=lambda token:Path(), time=types.SimpleNamespace(monotonic_ns=lambda:100),
+    stream_load=lambda *args:{'expiresMonoNs':'1000'}, write=lambda p, value:writes.append(p.name))
+if mode == 'registered-listener':
+    proof = ns['inspect_epoch'](Path(), 'bootstrap')
+    assert proof['apparatus'] == registration and proof['apparatusSample']['listener'] == listener and not writes
+else:
+    try: ns['inspect_epoch'](Path(), 'bootstrap')
+    except AssertionError as err:
+        assert str(err) == 'unregistered SSH/login userspace remains', str(err)
+        assert writes == ['admission-blocked-bootstrap.json']
+    else: raise AssertionError('unverified SSH process admitted')
+`;
+    const result = spawnSync(process.platform === "win32" ? "python" : "python3", ["-I", "-c", program, mode],
+      { input: guardianSource, encoding: "utf8", timeout: 5000, maxBuffer: 65536, windowsHide: true });
+    assert.ifError(result.error); assert.equal(result.status, 0, result.stderr);
+  });
+}
+
 test("fixed watchdog rechecks its own affinity before every scan and rejects stale samples or an orphaned pipe", () => {
   // Execute the shipped loop with a synthetic clock, kernel and pipe; no host operations.
   const program = `import json, sys, types
@@ -278,18 +335,40 @@ test("a delayed diagnostic cannot hold the native abort or watchdog settlement",
   assert.equal((await f.lastFault()).reason, "pinned watchdog reported a fault");
 });
 
+test("an exact terminal drain proof can arrive after the first ten seconds", async (t) => {
+  let probes = 0;
+  const f = await fixture(t, { probe() {
+    return ++probes <= 120 ? { status: 3 } : { status: 0, stdout: JSON.stringify(f.drain()) };
+  } });
+  await f.supervisor.seal();
+  const proof = await f.supervisor.finish({ id: registration.id, nativeTerminal: true });
+  assert.equal(probes, 121);
+  assert.equal(verifyStreamDrain(binding, registration, proof).remoteDrained, true);
+  assert.equal(f.abort.signal.aborted, false);
+});
+
+test("an exact terminal drain proof returned at the deadline is refused", async (t) => {
+  const f = await fixture(t, { probe() {
+    f.tick(30000000000n);
+    return { status: 0, stdout: JSON.stringify(f.drain()) };
+  } });
+  await f.supervisor.seal();
+  await assert.rejects(f.supervisor.finish({ id: registration.id, nativeTerminal: true }), /campaign drain deadline/);
+  assert.equal((await f.lastFault()).reason, "campaign drain deadline");
+});
+
 test("local EOF and expired drain deadline cannot replace an actual terminal apparatus probe", async (t) => {
   const f = await fixture(t, { survivor: true }); await f.supervisor.seal();
   const changed = f.drain(); changed.identitiesAbsent = false;
   assert.throws(() => verifyStreamDrain(binding, registration, changed));
   await assert.rejects(f.supervisor.finish({ id: registration.id, nativeTerminal: true }));
-  assert.equal(f.probes(), 100);
+  assert.equal(f.probes(), 300);
   assert.equal(f.abort.signal.aborted, true);
   assert.equal((await f.lastFault()).reason, "campaign drain deadline");
 });
 
 test("post-terminal drain logs only the failed check, never raw probe output", async (t) => {
-  for (const [fault, reason] of [["invalid", "control invalid"], ["final-wait-abort", "control invalid"],
+  for (const [fault, reason] of [["invalid", "control invalid"], ["invalid-during-success", "control invalid"], ["final-wait-abort", "control invalid"],
     ["throw", "probe start"], ["spawn", "probe start"], ["timeout", "probe deadline"], ["buffer", "probe output limit"],
     ["signal", "probe exit"], ["refused", "probe exit"], ["other-exit", "probe exit"],
     ["malformed", "invalid proof"], ["wrong-identity", "invalid proof"]]) await t.test(fault, async (t) => {
@@ -298,8 +377,11 @@ test("post-terminal drain logs only the failed check, never raw probe output", a
     const f = await fixture(t, { probe() {
       calls++;
       if (fault === "invalid") { f.put("stream-invalid.json", ""); return { status: 3 }; }
+      if (fault === "invalid-during-success") {
+        f.put("stream-invalid.json", ""); return { status: 0, stdout: JSON.stringify(f.drain()) };
+      }
       if (fault === "final-wait-abort") {
-        f.tick(9900000000n); queueMicrotask(() => f.abort.abort()); return { status: 3 };
+        f.tick(29900000000n); queueMicrotask(() => f.abort.abort()); return { status: 3 };
       }
       if (fault === "throw") throw new Error(raw);
       const errorCode = { spawn: "ENOENT", timeout: "ETIMEDOUT", buffer: "ENOBUFS" }[fault];

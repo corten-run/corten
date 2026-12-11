@@ -1,0 +1,1 @@
+- CI's browser benchmark apparatus can reuse the compiled Git install from a successful Benchmark Evidence run on `main`, with the signed-source build still available when no matching install can be verified. See [#2712 CI's benchmark-apparatus job spends up to 24 minutes rebuilding its Playwright tools image before the tests](https://github.com/corten-run/corten/issues/2712).

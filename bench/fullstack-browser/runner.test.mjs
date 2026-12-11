@@ -7,7 +7,9 @@ import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { PassThrough } from "node:stream";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { candidates, emptyCells, parseOptions, publicURL, publicInput, publishPort, transportOf, validateTargets, nativeFailures, alertsFromReadback } from "./contract.mjs";
 import { createBrowserPlan } from "../workloads/browser.mjs";
 import { records } from "../marketplace/fixtures.mjs";
@@ -16,7 +18,7 @@ import { observeNetwork, architecture, classifyDisabledPreloads, observedContext
 import { readStore, waitForSemanticChange } from "./journey.mjs";
 import { browserDockerLimits, imageEvidence, captureLiveInputs, run } from "./run.mjs";
 import { replayLiveInputs, replayPrerequisite, nativeAttemptCells, validateContextReceipts, validateCaseParticipant, validateExecutionSources, replayDOMObservation, validateDOMIdentity, nativeToolIdentities, reconcileNativeNetwork } from "./verify.mjs";
-import { sha256 } from "./contract.mjs";
+import { evidenceEpochMs, sha256 } from "./contract.mjs";
 import { nativeBuildArgs } from "./build.mjs";
 import { navigationDestination, normalizeSvelteKitCase } from "./navigation.mjs";
 import { missingAction } from "./probes.mjs";
@@ -24,6 +26,8 @@ import { discoverReactEndpoint } from "./bindings.mjs";
 import { ExecutionLedger, replayExecution, participantSnapshot } from "./native-execution.mjs";
 import { OwnedDocker } from "./run.mjs";
 import { NativeNetworkAudit } from "./cancellations.mjs";
+import { inspectBrowserParticipants } from "../workloads/isolated/host-lifetime.mjs";
+import { recordSchema, stageSummary } from "./cell-records.mjs";
 
 test("isolated runner binds Docker actor limits and refuses to start outside the delegated scope", async () => {
   assert.deepEqual(browserDockerLimits("application", true), ["--cpus", "1", "--memory", "1073741824", "--cpuset-cpus", "1"]);
@@ -119,6 +123,164 @@ test("native caller v2 replays actual failed-start cleanup and rejects missing b
 const req = (options = {}) => ({ method: () => "GET", headers: () => ({}), isNavigationRequest: () => false,
   url: () => "http://127.0.0.1/marketplace/en-US/item_2", resourceType: () => "fetch", postData: () => "", ...options });
 const plan = createBrowserPlan({ records: records() });
+
+test("saved isolated replay retains the v2 host subject when monotonic windows are paired", async (t) => {
+  const { EvidenceStore } = await import("./native-evidence.mjs");
+  const { exportBrowserCaptures } = await import("./capture.mjs");
+  const { schema, settings, retainedFamilies, browserCpus } = await import("./contract.mjs");
+  const nativeSource = await import("./native-source.mjs");
+  const isolatedContract = await import("../workloads/isolated/contract.mjs");
+  const commit = "a".repeat(40), task = "browser-abcdef", fixture = records();
+  const files = ["package-lock.json", "bench/package-lock.json"].map((path) => ({ path, mode: "100644", sha256: sha256(path) }));
+  const binding = { commit, files }, browser = "b".repeat(64);
+  // Stub only source and installed-tool acquisition. The store, execution,
+  // capture files, summary reader and resulting host subject all use real replay.
+  t.mock.module("./native-source.mjs", { exports: { ...nativeSource, replaySource: () => binding,
+    replayTools: () => ({ node: "c".repeat(64), browser, lockSha256: files[0].sha256, benchLockSha256: files[1].sha256 }) } });
+  t.mock.module("../workloads/isolated/contract.mjs", { exports: { ...isolatedContract, captureSources: () => binding } });
+  const { validateSaved } = await import("./verify.mjs?legacy-execution-test");
+  using folder = mkdtempDisposableSync(join(tmpdir(), "browser-legacy-execution-"));
+  const app = "nextjs", profile = plan.cases[0], id = "d".repeat(64), imageId = "sha256:" + "e".repeat(64);
+  const image = { Id: imageId, Created: new Date(0).toISOString(), Architecture: "amd64", Os: "linux",
+    Config: { Entrypoint: ["node"], Cmd: ["server.mjs"], Labels: { "run.corten.browser.commit": commit, "run.corten.browser.dirty": "false" } } };
+  const snapshot = participantSnapshot({ Id: id, Image: imageId, Name: "/synthetic", Mounts: [], RestartCount: 0,
+    Config: { ...image.Config, Env: [`MARKETPLACE_SOURCE=${profile.source}`], Labels: { "agent.owner": "codex", "agent.task": task } },
+    State: { Status: "created", Running: false, Paused: false, Restarting: false, OOMKilled: false,
+      Dead: false, Pid: 0, ExitCode: 0, StartedAt: "", FinishedAt: "" },
+    HostConfig: { NanoCpus: 1e9, CpuQuota: 0, CpuPeriod: 0, CpusetCpus: browserCpus.application,
+      Memory: 2 ** 30, MemorySwap: 2 ** 31, ShmSize: 64 * 2 ** 20, PidsLimit: null, NetworkMode: "bridge" } }, image);
+  const actor = { role: "application", app, case: profile.key };
+  for (const mode of ["v2", "v3", "unpaired"]) {
+    const out = join(folder.path, mode); mkdirSync(out);
+    const store = new EvidenceStore(out), targets = { nextjs: { image: "cb-marketplace-nextjs", readback: { path: "/api/alerts" } } };
+    const inputs = files.map(({ path, sha256: canonicalSha256 }) => ({ path, canonicalSha256, body: store.blob(path) }));
+    const ledger = new ExecutionLedger(store, { task, commit, startedAt: 10, monotonicStartedAt: mode === "unpaired" ? undefined : 100,
+      removalModes: mode === "v3" });
+    ledger.append({ event: "created", kind: "image", id: imageId, owned: false, at: 11 });
+    ledger.append({ event: "command", operation: "create", ...actor, id, code: 0, at: 12 });
+    ledger.append({ event: "participant", phase: "created", ...actor, snapshot, at: 13 });
+    ledger.append({ event: "command", operation: "start", ...actor, id, code: 1, at: 14 });
+    ledger.append({ event: "participant", phase: "terminal", ...actor, snapshot, at: 15 });
+    ledger.append({ event: "remove", kind: "container", id, code: 0, at: 16, ...(mode === "v3" && { mode: "stopped" }) });
+    ledger.append({ event: "inventory", kind: "container", scope: "all", ids: [], code: 0, at: 17 });
+    for (const kind of ["container", "network", "image", "volume"])
+      ledger.append({ event: "inventory", kind, scope: "owned", ids: [], code: 0, at: 19 });
+    const native = { schema: "native-browser-run/v2", source: store.record("source", binding), sourceBinding: store.record("source-binding", binding),
+      inputsBefore: store.record("inputs-before", inputs), inputsAfter: store.record("inputs-after", inputs),
+      toolsBefore: store.record("tools-before", {}), toolsAfter: store.record("tools-after", {}),
+      targets: store.record("targets", targets), execution: ledger.finish({ endedAt: 20, monotonicEndedAt: 200 }), contexts: [],
+      browserTerminal: { closeStartedAt: 110, disconnectedAt: 120, closeCompletedAt: 130, connectedAfter: false, contextsBefore: [] },
+      manifest: store.seal() };
+    const summary = { schema, group: "fullstack-browser", task, effectivePlan: plan, settings,
+      startedAt: new Date(10).toISOString(), finishedAt: new Date(20).toISOString(),
+      code: { commit, dirty: false, status: "", runnerDiffSha256: sha256(""),
+        runnerFiles: Object.fromEntries(readdirSync(new URL(".", import.meta.url)).filter((p) => p.endsWith(".mjs"))
+          .map((p) => [p, sha256(readFileSync(new URL(p, import.meta.url)))])) },
+      host: { hostname: "unit", platform: process.platform, release: "unit", node: process.version },
+      browser: { engine: "chromium", version: "unit", playwright: "unit", executable: "chromium", executableSha256: browser, launch: { headless: true } },
+      fixtureSha256: sha256(JSON.stringify(fixture)), targetsSha256: sha256(JSON.stringify(targets)),
+      options: parseOptions(["w1", "--out", out, "--targets", "targets.json", "--apps", app, "--cases", profile.key, "--isolated"]),
+      cells: emptyCells(plan), images: { [app]: { ...imageEvidence(image, commit), sourceTreeSha256: sha256("synthetic app source") } },
+      builds: {}, failures: [], cleanupFailures: [], limits: [],
+      retainedFamilies: retainedFamilies.map((family) => ({ ...family, outcome: "not-run", reason: "Retained; not replaced by native browser diagnostics" })),
+      complete: true, qualificationPassed: false, readyForLoad: false, native,
+      strictCaptureExport: { manifest: "captures/manifest.json", functionalPassed: false, readyForLoad: false } };
+    Object.assign(summary.cells[app][0], { outcome: "failed", reason: "Synthetic failed start", qualificationPassed: false });
+    const { captures, manifest } = exportBrowserCaptures(summary, fixture);
+    mkdirSync(join(out, "captures"));
+    for (const [app, capture] of Object.entries(captures)) writeFileSync(join(out, "captures", app + ".json"), JSON.stringify(capture, null, 2) + "\n");
+    writeFileSync(join(out, "captures", "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+    writeFileSync(join(out, "marketplace.json"), JSON.stringify(fixture));
+    writeFileSync(join(out, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
+    const result = await validateSaved({ folder: out, round: "w1", commit });
+    if (mode === "unpaired") {
+      assert.deepEqual(result.invalid, ["Missing monotonic Browser windows for isolated execution"]);
+      assert.equal(result.hostSubject, null);
+    } else {
+      assert.deepEqual(result.invalid, [], mode);
+      assert.equal(result.cleanupComplete, true);
+      assert.equal(result.selectedComplete, true);
+      assert.equal(result.hostSubject?.schema, `native-browser-host-subject/${mode}`);
+      assert.equal(result.hostSubject.subjectSha256, native.execution.sha256);
+      assert.equal(result.hostSubject.participants[0]?.id, id);
+      assert.deepEqual(result.hostSubject.participants[0].removal, mode === "v3" ? { mode: "stopped", at: 16 } : undefined);
+      assert.equal(result.qualificationPassed, false);
+    }
+  }
+});
+
+test("a cancellation queued during capture export is recorded before summary publication", async (t) => {
+  const capture = await import("./capture.mjs"), nativeSource = await import("./native-source.mjs");
+  t.mock.module("./native-source.mjs", { exports: { ...nativeSource, captureSource: () => { throw new Error("Synthetic early run failure"); } } });
+  let delivered = false;
+  t.mock.module("./capture.mjs", { exports: { ...capture, exportBrowserCaptures(...args) {
+    process.nextTick(() => { delivered = true; process.emit("SIGTERM"); });
+    return capture.exportBrowserCaptures(...args);
+  } } });
+  const runner = await import("./run.mjs?queued-export-cancellation-test");
+  t.mock.method(runner.OwnedDocker.prototype, "cleanup", async () => []);
+  using folder = mkdtempDisposableSync(join(tmpdir(), "browser-export-cancel-"));
+  const out = join(folder.path, "w1");
+  const summary = await runner.run(["w1", "--out", out, "--build"]);
+  assert.ok(summary.strictCaptureExport, "the synchronous export completed");
+  assert.ok(delivered, "queued cancellation must be delivered before publishing");
+  assert.deepEqual(summary.failures, ["Synthetic early run failure", "Browser run interrupted"]);
+  const saved = JSON.parse(readFileSync(join(out, "summary.json"), "utf8"));
+  assert.deepEqual(saved.failures, summary.failures);
+  assert.equal(saved.qualificationPassed, false);
+});
+
+test("a cancellation delivered while the final summary is written is recorded before publication", async (t) => {
+  const records = await import("./cell-records.mjs"), nativeSource = await import("./native-source.mjs");
+  t.mock.module("./native-source.mjs", { exports: { ...nativeSource, captureSource: () => { throw new Error("Synthetic early run failure"); } } });
+  let delivered = false;
+  // A real signal sent during the synchronous final write is handled only after it returns.
+  const signalDuringFinalWrite = (summary) => {
+    if (summary.finishedAt && !delivered) process.nextTick(() => { delivered = true; process.emit("SIGTERM"); });
+  };
+  t.mock.module("./cell-records.mjs", { exports: { ...records,
+    saveSummary(folder, summary) { signalDuringFinalWrite(summary); return records.saveSummary(folder, summary); },
+    stageSummary(folder, summary) { signalDuringFinalWrite(summary); return records.stageSummary(folder, summary); } } });
+  const runner = await import("./run.mjs?final-write-cancellation-test");
+  t.mock.method(runner.OwnedDocker.prototype, "cleanup", async () => []);
+  using folder = mkdtempDisposableSync(join(tmpdir(), "browser-final-write-cancel-"));
+  const out = join(folder.path, "w1");
+  const summary = await runner.run(["w1", "--out", out, "--build"]);
+  assert.ok(delivered, "the signal was delivered during the final write");
+  assert.deepEqual(summary.failures, ["Synthetic early run failure", "Browser run interrupted"]);
+  const saved = JSON.parse(readFileSync(join(out, "summary.json"), "utf8"));
+  assert.deepEqual(saved.failures, summary.failures);
+  assert.equal(saved.qualificationPassed, false);
+  assert.equal(readdirSync(out).includes("summary.json.tmp"), false);
+});
+
+test("a cancellation after the last check before publication fails the run instead of being dropped", async (t) => {
+  const records = await import("./cell-records.mjs"), nativeSource = await import("./native-source.mjs");
+  t.mock.module("./native-source.mjs", { exports: { ...nativeSource, captureSource: () => { throw new Error("Synthetic early run failure"); } } });
+  let delivered = false;
+  t.mock.module("./cell-records.mjs", { exports: { ...records,
+    stageSummary(folder, summary) {
+      const publish = records.stageSummary(folder, summary);
+      return () => { if (!delivered) process.nextTick(() => { delivered = true; process.emit("SIGTERM"); }); publish(); };
+    } } });
+  const runner = await import("./run.mjs?pre-rename-cancellation-test");
+  t.mock.method(runner.OwnedDocker.prototype, "cleanup", async () => []);
+  using folder = mkdtempDisposableSync(join(tmpdir(), "browser-pre-rename-cancel-"));
+  const out = join(folder.path, "w1");
+  await assert.rejects(runner.run(["w1", "--out", out, "--build"]), /Browser run interrupted after its summary was published/);
+  assert.ok(delivered, "the signal arrived just before the rename");
+  const saved = JSON.parse(readFileSync(join(out, "summary.json"), "utf8"));
+  assert.deepEqual(saved.failures, ["Synthetic early run failure"]);
+  assert.equal(readdirSync(out).includes("summary.json.tmp"), false);
+});
+
+test("a summary that cannot be published leaves no staged copy", () => {
+  using folder = mkdtempDisposableSync(join(tmpdir(), "browser-summary-stage-"));
+  mkdirSync(join(folder.path, "summary.json"));
+  const publish = stageSummary(folder.path, { schema: recordSchema, cells: {} });
+  assert.throws(publish);
+  assert.equal(readdirSync(folder.path).includes("summary.json.tmp"), false);
+});
 
 test("native host tool identities require complete canonical lock proof", () => {
   const tools = { node: "a".repeat(64), browser: "b".repeat(64), lockSha256: "c".repeat(64), benchLockSha256: "e".repeat(64) };
@@ -683,6 +845,82 @@ test("native context terminal observations require unique context and actual clo
   assert.equal(validateContextReceipts([context], { ...terminal, contextsBefore: [context.id] }, execution), false);
 });
 
+test("grouped Docker receipts stay on the host clock through a forward step", (t) => {
+  const base = evidenceEpochMs(), task = "browser-abcdef", app = "nextjs", profile = plan.cases[0], key = profile.key;
+  const id = "a".repeat(64), imageId = "sha256:" + "b".repeat(64);
+  const ledger = new ExecutionLedger({ record: (_name, value) => value },
+    { task, commit: "a".repeat(40), startedAt: base, monotonicStartedAt: base, removalModes: true });
+  const owned = new OwnedDocker(task, ledger, true);
+  let wallAt = base;
+  t.mock.method(Date, "now", () => wallAt);
+  const record = (offset, event) => { wallAt = base + offset; return owned.record(event); };
+  const zero = "0001-01-01T00:00:00Z";
+  const created = { Status: "created", Running: false, Paused: false, Restarting: false, OOMKilled: false, Dead: false,
+    Pid: 0, ExitCode: 0, StartedAt: zero, FinishedAt: zero };
+  const running = { ...created, Status: "running", Running: true, Pid: 123, StartedAt: new Date(base + 130).toISOString() };
+  const terminal = { ...running, Status: "exited", Running: false, Pid: 0, FinishedAt: new Date(base + 600).toISOString() };
+  const image = { Id: imageId, Config: { Entrypoint: ["node"], Cmd: ["server.mjs"] } };
+  const snapshot = (State) => participantSnapshot({ Id: id, Image: imageId, Name: "/clock-test", State, RestartCount: 0, Mounts: [],
+    Config: { ...image.Config, Env: [`MARKETPLACE_SOURCE=${profile.source}`], Labels: { "agent.owner": "codex", "agent.task": task } },
+    HostConfig: { NanoCpus: 1e9, CpuQuota: 0, CpuPeriod: 0, CpusetCpus: "1", Memory: 2 ** 30, NetworkMode: "bridge" } }, image);
+  const meta = { role: "application", app, case: key }, participant = (phase, state) => ({ event: "participant", ...meta, phase, snapshot: snapshot(state) });
+  record(100, participant("created", created));
+  record(120, { event: "command", operation: "start", ...meta, id, code: 0 });
+  record(140, participant("running", running));
+  // Wall time steps forward 100 ms before the case; the app then exits 10 ms before its terminal inspect.
+  record(550, { event: "browser-window", app, case: key, startedAt: base + 300, endedAt: base + 550,
+    monotonicWindow: { startedAt: base + 200, endedAt: base + 450 } });
+  assert.equal(record(610, participant("terminal", terminal)).at - Date.parse(terminal.FinishedAt), 10);
+  record(710, { event: "remove", kind: "container", id, code: 0, mode: "stopped" });
+  record(720, { event: "inventory", kind: "container", scope: "all", code: 0, ids: [] });
+  for (const kind of ["container", "network", "image", "volume"])
+    record(730, { event: "inventory", kind, scope: "owned", code: 0, ids: [] });
+  const value = ledger.finish({ endedAt: base + 800, monotonicEndedAt: base + 700 });
+  const replay = (receipt = value) => replayExecution({ json: () => receipt }, null, { isolated: true });
+  const execution = replay();
+  assert.deepEqual(execution.blocked, []);
+  const [p] = execution.participants;
+  assert.equal(p.window.endedAt, base + 610);
+  assert.deepEqual(p.removal, { mode: "stopped", at: base + 710 });
+  assert.equal(execution.processWindows[0].startedAt, base + 300);
+
+  const context = { id: "clock-context", role: "application", app, case: key, source: profile.source, javaScriptEnabled: profile.js,
+    createStartedAt: base + 210, createdAt: base + 220, closeStartedAt: base + 400, closeEventAt: base + 410,
+    closeCompletedAt: base + 420, absentAfter: true };
+  const closed = { closeStartedAt: base + 640, disconnectedAt: base + 650, closeCompletedAt: base + 660, contextsBefore: [], connectedAfter: false };
+  assert.equal(validateContextReceipts([context], closed, execution), true);
+  assert.equal(validateContextReceipts([context], closed, { ...execution, monotonic: undefined }), false);
+  for (const change of [(v) => { delete v.monotonicWindow; },
+    (v) => { delete v.events.find((e) => e.event === "browser-window").monotonicWindow; },
+    (v) => { delete v.events.find((e) => e.event === "remove").mode; },
+    (v) => { v.events.find((e) => e.event === "remove").mode = "unknown"; },
+    (v) => { v.events.find((e) => e.event === "browser-window").monotonicWindow.endedAt = base + 701; }]) {
+    const altered = structuredClone(value); change(altered);
+    assert.throws(() => replay(altered));
+  }
+
+  const path = `/system.slice/docker-${id}.scope`, cgroup = `0::${path}\n`;
+  const stat = `123 (native) S ${[1, ...Array(17).fill(0), 1230, 0].join(" ")}`;
+  const group = (path, procs, cpu = "100000 100000", memory = String(2 ** 30)) => ({ path, files: {
+    "cgroup.procs": procs, "cgroup.events": "populated 1", "cpu.stat": "usage_usec 1", "cpu.max": cpu,
+    "cpuset.cpus.effective": "1", "memory.current": "1", "memory.peak": "1", "memory.max": memory, "memory.events": "oom_kill 0",
+  } });
+  const sample = (offset, state, kernel = null) => ({ at: base + offset, docker: { inventory: state ? [id] : [], gaps: [],
+    participants: state ? [{ startedAt: base + offset, endedAt: base + offset + 2, container: { id, imageId, state, restartCount: 0 }, kernel }] : [] } });
+  const observation = { context: { dockerBaseline: [], bootId: "boot" }, samples: [sample(0), sample(350, running,
+    { bootId: "boot", at: base + 351, stat, cgroup, groups: [group(path, "123")],
+      ancestors: [group("/system.slice", ""), group("/", "", null, null)],
+      processes: [{ stat, cgroup, executableSha256: "c".repeat(64) }] }), sample(700, terminal), sample(900)] };
+  const subject = { schema: "native-browser-host-subject/v3", ...execution };
+  assert.equal(inspectBrowserParticipants(subject, observation), true);
+  const earlyRemoval = structuredClone(subject);
+  earlyRemoval.participants[0].removal.at = base + 699;
+  assert.equal(inspectBrowserParticipants(earlyRemoval, observation), false, "a stopped sample after the acknowledgement is not proof");
+  const wrongClock = structuredClone(subject);
+  wrongClock.participants[0].window.endedAt -= 100;
+  assert.throws(() => inspectBrowserParticipants(wrongClock, observation), /invalid Browser Docker terminal receipt/);
+});
+
 test("native journey identity must match its original execution participant and process window", () => {
   const app = "nextjs", key = plan.cases[0].key;
   const p = { containerId: "a".repeat(64), imageId: "sha256:" + "b".repeat(64), startedAt: "native-start", stillSameProcess: true, source: plan.cases[0].source };
@@ -738,20 +976,29 @@ test("React endpoint syntax controls are independent and fail closed", () => {
   assert.equal(discoverReactEndpoint([{ ...observed, handlerSource: nativeCatch, componentSource: `function M({record:r,locale:l}){const submit=${nativeCatch};return null}` }]).path, "/api/marketplace/item_2");
 });
 test("Livewire public input uses independently captured named field models and component identity", () => {
-  const request = req({ method: () => "POST", headers: () => ({ "x-livewire": "", "content-type": "application/json" }),
-    postData: () => JSON.stringify({ components: [{ snapshot: JSON.stringify({ memo: { id: "actual" }, data: { email: "before@example.test", target: "0", token: "SECRET" } }), updates: { email: "native@example.test", target: "1,25" } }] }) });
+  const request = (calls) => req({ method: () => "POST", headers: () => ({ "x-livewire": "", "content-type": "application/json" }),
+    postData: () => JSON.stringify({ components: [{ snapshot: JSON.stringify({ memo: { id: "actual" }, data: { email: "before@example.test", target: "0", token: "SECRET" } }),
+      updates: { email: "native@example.test", target: "1,25" }, calls }] }) });
   const form = { component: "actual", models: { email: "email", target_price: "target" } };
-  assert.deepEqual(publicInput(request, form), { input: { email: "native@example.test", target_price: "1,25" }, components: ["actual"] });
-  assert.equal(publicInput(request).input.target_price, null);
-  assert.deepEqual(publicInput(request, { ...form, component: "different" }).input, { email: null, target_price: null });
-  assert.ok(!JSON.stringify(publicInput(request, form)).includes("SECRET"));
+  const save = { method: "save", params: [] };
+  assert.deepEqual(publicInput(request([save]), form), { input: { email: "native@example.test", target_price: "1,25" },
+    components: ["actual"], livewireSaveComponent: "actual" });
+  assert.equal(publicInput(request([save])).input.target_price, null);
+  assert.equal(publicInput(request([save]), { ...form, component: "different" }).livewireSaveComponent, null);
+  for (const calls of [undefined, [], [save, save], [{ method: "refresh", params: [] }], [{ method: "save", params: ["SECRET"] }]]) {
+    const observed = publicInput(request(calls), form);
+    assert.equal(observed.livewireSaveComponent, null);
+    assert.ok(!JSON.stringify(observed).includes("SECRET"));
+  }
 });
 test("SvelteKit native data normalization requires successful physical framework payload and transport", () => {
   const request = { id: "observed", method: "GET", path: "/marketplace/fr-FR/item_2/__data.json", status: 200, transport: "router", input: null, components: [],
-    resource: "fetch", type: "application/json", nativeData: { framework: "sveltekit", type: "data", nodes: [null, "data"] } };
+    resource: "fetch", type: "application/json", bytes: { decodedBody: 43 }, nativeData: { framework: "sveltekit", type: "data", nodes: [null, "data"] } };
   const env = { app: "sveltekit", architecture: "sveltekit", js: true };
   assert.equal(navigationDestination(request, env), "/marketplace/fr-FR/item_2");
-  for (const change of [{ status: 404 }, { failure: "aborted" }, { transport: "document" }, { resource: "script" }, { type: "text/html" }, { nativeData: null }, { nativeData: { framework: "sveltekit", type: "redirect", nodes: ["data"] } }]) {
+  for (const change of [{ status: 404 }, { failure: "aborted" }, { transport: "document" }, { resource: "script" }, { type: "text/html" }, { nativeData: null },
+    { nativeData: { framework: "sveltekit", type: "redirect", nodes: ["data"] } },
+    { nativeData: { framework: "sveltekit", type: "data", nodes: ["data", "not-sveltekit"] } }]) {
     assert.equal(navigationDestination({ ...request, ...change }, env), request.path);
   }
   assert.equal(navigationDestination(request, { ...env, js: false }), request.path);
@@ -760,7 +1007,7 @@ test("SvelteKit native data normalization requires successful physical framework
   const normalized = normalizeSvelteKitCase(structuredClone(raw));
   assert.equal(normalized.steps[0].requests[0].path, "/marketplace/fr-FR/item_2");
   assert.equal(raw.steps[0].requests[0].path, "/marketplace/fr-FR/item_2/__data.json");
-  assert.deepEqual(Object.keys(normalized.steps[0].requests[0]).sort(), ["id", "method", "path", "status", "transport", "input", "components"].sort());
+  assert.deepEqual(Object.keys(normalized.steps[0].requests[0]).sort(), ["id", "method", "path", "status", "transport", "input", "components", "bytes"].sort());
   assert.equal(missingAction("/api/marketplace/item_2", "item_2"), "/api/marketplace/item_missing");
   assert.equal(missingAction("/marketplace/fr-FR/item_1", "item_1"), "/marketplace/fr-FR/item_missing");
   assert.throws(() => missingAction("/unrelated/item_2", "item_2"));
@@ -820,7 +1067,7 @@ test("native transport uses observed request signals, never the framework label"
   assert.equal(transportOf(req({ url: () => "http://local/_next/data/build/marketplace/en-US/item_2.json" })), "router");
   const input = publicInput(req({ method: () => "POST", headers: () => ({ "x-livewire": "", "content-type": "application/json" }),
     postData: () => JSON.stringify({ components: [{ snapshot: JSON.stringify({ memo: { id: "component-a" }, data: { email: "a@b.test", target_price: "1.25", token: "SECRET" } }), updates: { target_price: "0" } }] }) }));
-  assert.deepEqual(input, { input: { email: "a@b.test", target_price: "0" }, components: ["component-a"] });
+  assert.deepEqual(input, { input: { email: "a@b.test", target_price: "0" }, components: ["component-a"], livewireSaveComponent: null });
 });
 test("Blade and controller substitutions cannot qualify Livewire/Hotwire", () => {
   const steps = [{ dom: { native: { components: [], form: { binding: null }, turbo: false } }, action: { kind: "initial" }, requests: [] },
@@ -853,6 +1100,27 @@ test("network observer saves measured encoded/decoded bytes and sanitized native
   assert.deepEqual(ledger.rows[0].bytes, { encodedBody: 12, headers: 80, decodedBody: 15 });
   assert.equal(ledger.rows[0].status, 200); assert.deepEqual(ledger.failures, []);
   assert.ok(!JSON.stringify(ledger.rows).includes("SECRET"));
+});
+test("SvelteKit item and Home fetches capture only bounded data envelopes", async () => {
+  const good = { type: "data", nodes: [{ type: "skip" }, { type: "data", data: { privateField: "not saved" } }] };
+  for (const home of [false, true]) for (const [input, captured, type = "application/json"] of [[JSON.stringify(good), true],
+    [JSON.stringify(good), true, "application/json; charset=utf-8"], [JSON.stringify(good), false, "application/json-other"], ["{", false],
+    [JSON.stringify({ type: "redirect", location: "/" }), false],
+    [JSON.stringify({ ...good, nodes: [{ type: "data" }, { type: "unrecognized" }] }), false],
+    [JSON.stringify({ ...good, nodes: [false, {}, { type: "data" }] }), false],
+    [JSON.stringify({ ...good, nodes: [{ type: null }, { type: "data" }] }), false],
+    [JSON.stringify({ ...good, padding: "a".repeat(512 * 1024) }), false]]) {
+    const page = new EventEmitter(), ledger = observeNetwork(page);
+    const response = { status: () => 200, headers: () => ({ "content-type": type }), body: async () => Buffer.from(input) };
+    const r = req({ url: () => "http://127.0.0.1:8080" + (home ? "/__data.json?x-sveltekit-trailing-slash=1&x-sveltekit-invalidated=01"
+      : "/marketplace/en-US/item_2/__data.json?x-sveltekit-invalidated=01"),
+      response: async () => response, sizes: async () => ({ responseBodySize: input.length, responseHeadersSize: 20 }) });
+    response.request = () => r;
+    page.emit("request", r); page.emit("response", response); page.emit("requestfinished", r); await ledger.drain();
+    assert.equal(ledger.rows[0].transport, home ? "fetch" : "router");
+    assert.deepEqual(ledger.rows[0].nativeData, captured ? { framework: "sveltekit", type: "data", nodes: ["skip", "data"] } : undefined);
+    assert.deepEqual(ledger.failures, []);
+  }
 });
 test("uses existing strict no-JS preload classification, retaining CSP/request evidence", () => {
   const rows = [{ path: "/page", resource: "document", hasCsp: false }, { path: "/entry.js", resource: "script", failure: "csp", status: null }];
@@ -898,4 +1166,23 @@ test("readback reads an independent store and refuses message-shaped success", a
   assert.deepEqual(alertsFromReadback(store), store);
   await assert.rejects(readStore("http://127.0.0.1", { path: "/store" }), /cookie jar/);
   assert.throws(() => alertsFromReadback({ alerts: [{ item_id: "item_2", email: "a@b.test", target_minor: 125, csrf: "SECRET" }] }));
+});
+
+test("independent reads stay inside the browser context when wall time changes", async (t) => {
+  const observation = { contexts: [], byContext: new WeakMap(), byRequest: new WeakMap(), app: "nextjs", case: "fixture-en-US-desktop-js" };
+  const response = { status: () => 200, headers: () => ({ "content-type": "application/json" }),
+    body: async () => Buffer.from('{"alerts":[]}') };
+  const context = new EventEmitter(), active = [];
+  context.request = { get: async () => response };
+  context.close = async () => { active.pop(); context.emit("close"); };
+  const browser = { newContext: async () => { active.push(context); return context; }, contexts: () => active };
+  await observedContext(browser, {}, observation, "mutation-other");
+  const wallTime = Date.now();
+  t.mock.method(Date, "now", () => wallTime + 60000);
+  const read = await readStore("http://127.0.0.1", { path: "/store" }, context.request, observation, "other-final");
+  await closeObservedContext(browser, context, observation);
+  const [row] = observation.contexts;
+  assert.equal(read.outcome, "read");
+  assert.equal(read.context, row.id);
+  assert.ok(row.createdAt <= read.startedAt && read.startedAt <= read.finishedAt && read.finishedAt <= row.closeStartedAt);
 });

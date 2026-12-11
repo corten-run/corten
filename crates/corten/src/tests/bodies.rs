@@ -16,6 +16,21 @@ async fn with_cookie_sets_each_cookie_in_order() {
     assert_eq!(cookies, ["a=1; Path=/; SameSite=Lax; HttpOnly; Secure", "b=; Path=/; SameSite=Lax; Max-Age=0; HttpOnly; Secure"]);
 }
 
+#[tokio::test]
+async fn a_response_encodes_utf8_cookie_paths_and_keeps_uri_redirects() {
+    let routes = Table::new().route(
+        "/",
+        get(|req: Req| async move {
+            let to = "https://example.com/caf\u{e9}?city=Z\u{fc}rich".parse::<http::Uri>().unwrap();
+            Ok::<_, Error>(req.moved::<ForOne>(&to)?.with_cookie(SetCookie::new("a", "1").path("/caf\u{e9}")))
+        }),
+    );
+    let res = app(routes, None).oneshot(Request::get("/").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(res.headers()[header::LOCATION].as_bytes(), "https://example.com/caf\u{e9}?city=Z\u{fc}rich".as_bytes());
+    assert_eq!(res.headers()[header::SET_COOKIE], "a=1; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure");
+}
+
 /// Bytes as the app names their type: private by default, and a year in any cache when the URL
 /// names the content (`Public::immutable`), cookies or not, unless a caller was read.
 #[tokio::test]
@@ -316,38 +331,42 @@ async fn a_body_read_as_it_arrives_is_read_before_it_ends_and_refused_where_a_br
     server.await.unwrap().unwrap();
 }
 
+const HYPER_ENDED: &str = "ended true, length Some(0), whole false, Body(..), keeps nothing, switches false; read 0 and []";
+const OWN_ENDED: &str = "ended true, length Some(0), whole true, Body(empty), keeps nothing, switches false; read 0 and []";
+const SIZED_BODY: &str = "ended false, length Some(2), whole false, Body(..), keeps a stream, switches false; read 2 and []";
+
+async fn told(request: Request<Body>) -> String {
+    use http_body::Body as _;
+    use http_body_util::BodyExt as _;
+    let switches = request.extensions().get::<hyper::upgrade::OnUpgrade>().is_some();
+    let mut body = request.into_body();
+    let (ended, length, whole) = (body.is_end_stream(), body.size_hint().exact(), body.held().is_some());
+    // A box of a value with no size is not allocated.
+    let keeps = if body.boxed_size() == 0 { "nothing" } else { "a stream" };
+    let said = format!("ended {ended}, length {length:?}, whole {whole}, {body:?}, keeps {keeps}, switches {switches}");
+    let (mut data, mut trailers) = (0, Vec::new());
+    while let Some(frame) = body.frame().await {
+        match frame.expect("a body that arrived").into_data() {
+            Ok(bytes) => data += bytes.len(),
+            Err(frame) => trailers.extend(frame.trailers_ref().expect("trailers").keys().map(|name| name.to_string())),
+        }
+    }
+    format!("{said}; read {data} and {trailers:?}")
+}
+
 /// Over a socket, what a handler is told of its request's body, for each way an HTTP/1.1 request
 /// says it has none or may have one (#2172). A request with no body (no length, a length of zero,
 /// one with `Expect: 100-continue`, one that asks to switch protocols) has ended when the handler
 /// has it: its length is zero, reading it gives nothing, a limit of no bytes holds it, and no
 /// `100 Continue` is sent for it. One sent chunked has not ended and has no length until it is
-/// read, with data, with none, or with trailers alone, which the handler still reads. None is a
-/// body held whole, and each prints as any body that is not empty does. What differs is what was
-/// kept for it: the body of a request without one holds nothing, so the box it is kept in was not
-/// allocated, and any other holds its stream. HTTP/1.0 is the same by its length, and so are a
-/// request with a length that asks to switch protocols and a `CONNECT`.
+/// read, with data, with none, or with trailers alone, which the handler still reads. The body of
+/// a request without one holds nothing: hyper's box holds a value of no size, and Corten's own
+/// connection gives `Body::empty()`. Neither allocates. A request with a body holds its stream.
+/// Only hyper's connection supplies a raw `OnUpgrade` extension.
 #[tokio::test]
 async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunked_one_has_not() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    async fn told(request: Request<Body>) -> String {
-        use http_body::Body as _;
-        use http_body_util::BodyExt as _;
-        let switches = request.extensions().get::<hyper::upgrade::OnUpgrade>().is_some();
-        let mut body = request.into_body();
-        let (ended, length, whole) = (body.is_end_stream(), body.size_hint().exact(), body.held().is_some());
-        // A box of a value with no size is not allocated.
-        let keeps = if body.boxed_size() == 0 { "nothing" } else { "a stream" };
-        let said = format!("ended {ended}, length {length:?}, whole {whole}, {body:?}, keeps {keeps}, switches {switches}");
-        let (mut data, mut trailers) = (0, Vec::new());
-        while let Some(frame) = body.frame().await {
-            match frame.expect("a body that arrived").into_data() {
-                Ok(bytes) => data += bytes.len(),
-                Err(frame) => trailers.extend(frame.trailers_ref().expect("trailers").keys().map(|name| name.to_string())),
-            }
-        }
-        format!("{said}; read {data} and {trailers:?}")
-    }
-    // A `2xx` to a `CONNECT` has no body to say it in, so this one is refused.
+    // Refuse the tunnel so the handler can report the request body's properties in HTTP.
     async fn refused(request: Request<Body>) -> (StatusCode, String) {
         (StatusCode::FORBIDDEN, told(request).await)
     }
@@ -357,12 +376,12 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     let routes = Table::new()
         .route("/told", crate::router::any(told))
         .route("/none", crate::router::any(within_none))
-        .route("/refused", crate::router::any(refused))
         .route("/text", crate::router::post(|text: String| async move { format!("{text:?}") }));
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, App::new(Routes::from(routes)), async {
+    let app = App::new(Routes::from(routes)).connect(refused);
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
         let _ = stopped.await;
     }));
     // Everything the server sends for what `sent` asks, until it closes the connection.
@@ -377,7 +396,7 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
         answer(format!("{method} {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n{lines}\r\n{body}"))
     };
 
-    const ENDED: &str = "ended true, length Some(0), whole false, Body(..), keeps nothing, switches false; read 0 and []";
+    // A length of zero, with `Expect` or without, frames no body, and stays on Corten's own.
     for (method, lines) in [
         ("GET", ""),
         ("POST", "content-length: 0\r\n"),
@@ -385,7 +404,7 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
         ("DELETE", ""),
     ] {
         let got = ask(method, "/told", lines, "").await;
-        assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(ENDED), "{method} with {lines:?}: {got}");
+        assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(OWN_ENDED), "{method} with {lines:?}: {got}");
         let got = ask(method, "/none", lines, "").await;
         assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("Some(0)"), "{method} with {lines:?}, no byte allowed: {got}");
     }
@@ -394,21 +413,20 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     // A request that asks to switch protocols has no body either, and still brings what switches.
     let got =
         answer("GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close, Upgrade\r\nupgrade: websocket\r\n\r\n".into()).await;
-    let switching = ENDED.replace("switches false", "switches true");
-    assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(&switching), "{got}");
-    // So does a `CONNECT`.
-    let got = ask("CONNECT", "/refused", "", "").await;
-    assert!(got.starts_with("HTTP/1.1 403") && got.ends_with(&switching), "{got}");
-    // HTTP/1.0 has no chunks, and a request of it with no length has no body.
+    assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(OWN_ENDED), "{got}");
+    // A CONNECT also has no body, but neither connection exposes hyper's unchecked upgrade.
+    let got = answer("CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n".into()).await;
+    assert!(got.starts_with("HTTP/1.1 403") && got.ends_with(OWN_ENDED), "{got}");
+    // Without a length or a request to keep the connection, HTTP/1.0 stays on Corten's own.
     let got = answer("GET /told HTTP/1.0\r\nhost: localhost\r\n\r\n".into()).await;
-    assert!(got.starts_with("HTTP/1.0 200") && got.ends_with(ENDED), "{got}");
+    assert!(got.starts_with("HTTP/1.0 200") && got.ends_with(OWN_ENDED), "{got}");
     // The connection goes on to its next request.
     let got = answer(
         "GET /told HTTP/1.1\r\nhost: localhost\r\n\r\nGET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n".into(),
     )
     .await;
     assert_eq!(got.matches("HTTP/1.1 200").count(), 2, "{got}");
-    assert_eq!(got.matches(ENDED).count(), 2, "{got}");
+    assert_eq!(got.matches(OWN_ENDED).count(), 2, "{got}");
 
     // Chunked, the end of the body is in the body: nothing is known of it until it is read.
     const OPEN: &str = "ended false, length None, whole false, Body(..), keeps a stream, switches false; read";
@@ -425,7 +443,7 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("Some(0)"), "chunked with no data, no byte allowed: {got}");
     // With a length that is not zero, the body is still to come.
     let got = ask("POST", "/told", "content-length: 2\r\n", "hi").await;
-    let sized = "ended false, length Some(2), whole false, Body(..), keeps a stream, switches false; read 2 and []";
+    let sized = SIZED_BODY;
     assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(sized), "{got}");
     let got = ask("POST", "/told", "content-length: 2\r\nexpect: 100-continue\r\n", "hi").await;
     assert!(got.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200") && got.ends_with(sized), "{got}");
@@ -433,10 +451,51 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     assert!(got.starts_with("HTTP/1.0 200") && got.ends_with(sized), "{got}");
     // A length on a request that asks to switch protocols is a body to read, like any other.
     let got = ask("POST", "/told", "connection: Upgrade\r\nupgrade: websocket\r\ncontent-length: 2\r\n", "hi").await;
-    assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(&sized.replace("switches false", "switches true")), "{got}");
+    assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(sized), "{got}");
 
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
+}
+
+/// A declined upgrade and a kept HTTP/1.0 request retain each server's body representation,
+/// whether the next request is pipelined or sent after the HTTP/1.0 answer.
+#[tokio::test]
+async fn bodiless_requests_keep_their_connections_body_across_versions() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let first = concat!(
+        "GET /told HTTP/1.1\r\nhost: localhost\r\n\r\n",
+        "GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: x\r\n\r\n",
+        "GET /told HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n",
+    );
+    let last = "GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
+    let assert_answers = |got: &str, expected: &[&str]| {
+        assert_eq!(super::h1::statuses(got), vec![200; expected.len()], "{got}");
+        let bodies: Vec<_> = got.split("HTTP/1.").skip(1).map(|answer| answer.split_once("\r\n\r\n").unwrap().1).collect();
+        assert_eq!(bodies, expected);
+    };
+
+    for own in [false, true] {
+        let routes = Table::new().route("/told", crate::router::any(told));
+        let connect = super::h1_fuzz::serve_app(App::new(Routes::from(routes)), own, 32 * 1024);
+        let hyper_offer = HYPER_ENDED.replace("switches false", "switches true");
+        let expected = if own { [OWN_ENDED; 4] } else { [HYPER_ENDED, &hyper_offer, HYPER_ENDED, HYPER_ENDED] };
+        for pipelined in [true, false] {
+            let (mut client, server) = tokio::io::duplex(16 * 1024);
+            connect.send(server).unwrap();
+            let mut got = String::new();
+            if pipelined {
+                client.write_all([first, last].concat().as_bytes()).await.unwrap();
+            } else {
+                client.write_all(first.as_bytes()).await.unwrap();
+                got = super::h1::several(&mut client, 3).await;
+                assert_answers(&got, &expected[..3]);
+                client.write_all(last.as_bytes()).await.unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut got)).await.unwrap().unwrap();
+            assert_answers(&got, &expected);
+        }
+    }
 }
 
 /// At a route's deadline, over a socket, a request with no body is the server's 503 though its

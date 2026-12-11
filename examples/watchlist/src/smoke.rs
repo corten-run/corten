@@ -10,8 +10,11 @@
 //! controls named after the members their paths read, a nav whose entry is current at an older
 //! address of its page, one whose entry names an older address holding a raw NUL, and navs whose
 //! entries lead off the site.
+use std::sync::OnceLock;
+
 use corten::{
     Error, LiveResponse, NavTo,
+    feed::{Cursor, Feed, FeedResponse, Since},
     prelude::*,
     script::{Ref, script},
 };
@@ -33,6 +36,13 @@ pub mod url {
     /// One event of 640 rows (it decodes to 52,395 bytes), then a quiet stream until the keepalive.
     #[route("/smoke/live/large", get = large)]
     pub struct LargeLive;
+
+    /// A subscription with no publisher, to observe browser disconnect while idle.
+    #[route("/smoke/feed/idle", get = idle_feed, rows = crate::market::Stock)]
+    pub struct IdleFeed;
+
+    #[route("/smoke/feed/idle/readers", get = idle_feed_readers)]
+    pub struct IdleFeedReaders;
 
     /// A handler given text and a JSON value that have an apostrophe, quotes, `&` and `<` in them,
     /// and elements with the text or a `bool` each gives its ref.
@@ -770,6 +780,20 @@ async fn views_page(req: Req) -> HtmlResult {
             <input type="hidden" name="textContent" value="kept" form={TextFormId}>
         </Layout>
     })
+}
+
+fn quiet_feed() -> &'static Feed<crate::market::Stock> {
+    static FEED: OnceLock<Feed<crate::market::Stock>> = OnceLock::new();
+    FEED.get_or_init(|| Feed::new([]))
+}
+
+async fn idle_feed() -> FeedResponse<crate::market::Stock> {
+    let feed = quiet_feed();
+    feed.live(Since(Some(Cursor::new(feed.generation(), 0))))
+}
+
+async fn idle_feed_readers() -> Json<usize> {
+    Json(quiet_feed().subscribers())
 }
 
 /// One large event and then nothing: the browser must show it without more of the stream coming.

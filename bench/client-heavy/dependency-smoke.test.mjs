@@ -20,7 +20,7 @@ const require = createRequire(join(root, "bench/browser/package.json"));
 test("official Solid 2 compiler bundles the real adapter from the shared browser install", { timeout: 10000 }, async () => {
   const { build } = require("esbuild"), options = buildOptions("solid", root);
   const { plugin, receipt } = solidBuildPlugin(options.entryPoints[0]);
-  assert.equal(receipt.version, "2.0.2");
+  assert.equal(receipt.version, "2.0.3");
   const { metafile, outputFiles } = await build({ ...options, plugins: [plugin] });
   const inputs = new Map(await Promise.all(Object.keys(metafile.inputs).map(async (path) =>
     [path, { sha256: sha256(await readFile(join(root, path))) }])));

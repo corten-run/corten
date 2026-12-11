@@ -31,6 +31,11 @@ Only the matched build's root App Router layout waits for `connection()` so Next
 renders its native not-found page per request too, with that request's nonce
 instead of static nonce-less bootstrap/Flight scripts.
 The default build retains native static not-found prerendering.
+For a missing Marketplace record, its Pages Router route renders the visible error
+with HTTP 404, leaving other not-found routes unchanged. The Pages Router's
+live announcement stays mounted when JavaScript is enabled. The browser
+suite checks that the actual 404 document is captured and replayed in both
+JavaScript modes.
 
 Checks from this directory:
 
@@ -39,6 +44,22 @@ Checks from this directory:
    Then set `PROFILE=matched` and run both commands again on a fresh matched build.
    The production suite runs the bounded marketplace qualifier for fixture and
    API sources, checks script nonces, and checks liveness after qualification.
+   The qualifier starts the app and fixture upstream on separate kernel-assigned
+   loopback ports. It reads each bound port from that child's stdout before
+   sending requests, and checks that a failed bind cannot use another listener.
+   Next.js still uses its default internal port when initialized with port zero,
+   so this fixture does not verify internal absolute URLs for the bound port.
+   The production Docker recipe still configures a fixed port.
+   The server started by `npm start` uses a private local connection to the test
+   owner. Closing that connection stops the server even if npm exits before it
+   announces a port. A worker in that server can end it when the server's event
+   loop cannot respond. Teardown checks that an announced port is closed even
+   if the server never became ready. Startup and teardown have deadlines, including
+   output drainage.
+   The `npm start` route checks also share a deadline after readiness. A stalled item
+   source verifies that this deadline still lets the launcher settle and the app's port close.
+   The Home and legacy item checks use [one checked-in test item](production-item-fixture.json),
+   not the generated fullstack benchmark fixture.
    Connection-flood resistance: not measured.
    Each artifact checks its prerender manifest, rejects the opposite runtime
    profile, checks the normal start entry with `NODE_ENV` absent, and captures

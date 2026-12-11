@@ -103,8 +103,9 @@ Every archived file and every executable host input is checked against the commi
 a final host-input observation detects changes during collection.
 
 Actual DOM query results replay the unchanged native snapshot; exact public JSON
-response bytes replay record/state normalization. No expected markup or audit is
-generated. Qualification replays the filtered actual probe journal through the
+response bytes replay record/state normalization. Native forms replay from the public
+form descriptor and discovery receipt; the reader refuses a saved transport.
+No expected markup or audit is generated. Qualification replays the filtered actual probe journal through the
 contract for its recorded profile. Historical `marketplace-production/v1` evidence
 keeps its original meaning; the verifier still enforces the requested commit's
 harness identity and does not translate old receipts into current qualifications.
@@ -212,6 +213,35 @@ and keep their existing specialized image builds. Build output, commit and dirty
 saved. Build failures do not drop candidates. The runner removes its built image tags after
 capture and never replaces the shared marketplace tags. Default/reused images may be stale:
 their labels and IDs are evidence of what actually ran, not proof they match the checkout.
+
+### Observe the runtime in retained images
+
+After a standalone, untimed image-reuse round finishes, optionally record the installed
+runtime versions:
+
+```sh
+node bench/mixed-production/observe-runtime.mjs w2
+node bench/mixed-production/observe-runtime.mjs w2 --verify
+```
+
+The round must have a clean checkout and no cleanup failures. Use locally retained images
+built at the same commit, for example the `cb-marketplace-<app>` images from a clean
+standalone Marketplace build. This command does not accept a build or a measurement round.
+It checks the saved image IDs and build labels, then runs a bounded version command on each
+supported image by full ID, with no network, pull or app server. It uses one local Docker
+socket for the whole capture, including cleanup. It never substitutes a
+tag, a configured version or a different image when the recorded image is no longer present.
+An unavailable probe is not a version result.
+
+Keep the round directory stable until the command returns. It refuses a summary change
+detected at its final reread or a missing positive probe-container removal acknowledgement.
+It creates `results/w2/runtime-observations.json` without changing the summary or replacing
+an existing receipt. The final reread and the receipt write are not one atomic operation.
+`--verify` checks the receipt's fields and binding to the saved round and run ID without Docker.
+This is installed-runtime evidence, not a toolchain or qualification receipt, and is not
+read by the campaign or its saved-results verifier.
+
+### Build input binding
 
 Automatic builds archive the resolved commit and send the retained, hashed context bytes
 to Docker on stdin. Ignored/untracked files and uncommitted app changes are never build
@@ -372,10 +402,24 @@ Oracle checks are outside individual primary HTTP latency observations, never a 
 real responses.
 
 Defaults are three passes, a 15-second native warmup, a 30-second calibration and 120-second
-steady admission window, with at most 16 complete cycles and 120 seconds to drain the last
-cycle. `--passes`, `--duration`, `--warmup`, `--calibration`, `--tail-seconds` and `--max-cycles`
+steady admission window, with at most 64 complete cycles and 120 seconds to drain the last
+cycle. The fixture-backed windows in r128 hit the former 16-cycle cap after 40 to 46 seconds
+([#2381 Mixed Production r128 fixture windows exhaust 16 cycles before the two-minute target](https://github.com/corten-run/corten/issues/2381)).
+`--passes`, `--duration`, `--warmup`, `--calibration`, `--tail-seconds` and `--max-cycles`
 are explicitly bounded. A cycle budget exhausted before the window ends is a failure, not an
 invented offered rate. All attempted operations and draining work remain in raw evidence.
+The 64-cycle cap is an input change for future bindings, not a change to earlier runs.
+After timing and participant cleanup, the runner can store larger timing JSON receipts as
+gzip. A non-root Linux standalone run keeps plain receipts rather than modifying directories
+owned by its containers. The logical paths, original bytes and receipt digests are unchanged.
+The runner and verifier check the original 1 GiB and 100,000-entry limits on the stored tree;
+packing saves bytes, not entries. The verifier accepts either plain or packed receipts (never
+both at one path), with up to 32 MiB per decoded receipt and 4 GiB across the distinct packed
+receipts. The runner also refuses a plain JSON receipt over 32 MiB under `measurement/` and
+keeps its original bytes; other evidence retains its existing replay rules. These checks
+still apply if a faster or differently configured run produces more cycles. If packing fails
+or is interrupted, preserve the output as failed; do not edit it to qualify it. A pack or
+storage limit failure is apparatus failure, not a measured outcome.
 Rates count actual complete-cycle operations over actual elapsed time including drain, so the
 reported mix stays exact. Primary HTTP latency and full client journey latency are separate;
 the latter includes native discovery, CSRF, readbacks, parsing and observation overhead.

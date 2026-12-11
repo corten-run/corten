@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { inspectJson, renderJson } from './report.mjs';
 import { descriptor, runtimeContext, loadConfig, deriveLoad, timingPlan, scheduledProducerSchema } from './contract.mjs';
@@ -11,7 +12,7 @@ import { capturePhase, withPhaseCleanup } from './phase.mjs';
 import { readFixedStreamSync } from './fixed-stream.mjs';
 import { loadResourceCaptureSchema } from './load-resource-proof.mjs';
 import { writer, reader } from './artifacts.mjs';
-import { timedCaseProjection } from './timed-outcomes.mjs';
+import { deriveTimedObservation, timedCaseProjection } from './timed-outcomes.mjs';
 import { replayTimedRun, verifyAggregates } from './evidence.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -23,6 +24,44 @@ test('production v2 dispatch retains missing matrix cells instead of rejecting t
   for (const rows of Object.values(report.apps)) for (const row of Object.values(rows)) {
     assert.equal(row.projection.cells.length, 1);
     assert.equal(row.projection.cells[0].phases.fixed.state, 'missing');
+  }
+});
+
+test('marked scheduled production replay requires app sysctls in cold and each timed bookend', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'json-scheduled-socket-replay-'));
+  t.after(() => { assert.ok(resolve(folder).startsWith(resolve(tmpdir()) + sep)); rmSync(folder, { recursive: true, force: true }); });
+  const group = descriptor(), app = group.apps[0], profile = group.cases.find(p => p.source === 'api');
+  const commit = execFileSync('git', ['--no-replace-objects', 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000 }).trim();
+  const f = await productionFixture(folder, { scheduled: true, commit });
+  assert.deepEqual(f.summary.failures, []);
+  const entry = f.summary.apps[app], run = entry.runs[profile.key][0], native = f.load(entry.checks[profile.key].native);
+  const context = runtimeContext(f.summary, profile);
+  const replay = (pass) => replayTimedRun(pass, run.identity, f.summary.options, f.load, f.summary.tools, context, native);
+  const expected = { 'net.ipv4.ip_local_port_range': '1024 65535', 'net.ipv4.tcp_tw_reuse': '1' };
+  const receipts = [[['cold'], f.load(run.cold.raw).runtime]];
+  for (const [stage, saved] of [['warmup', run.warmup], ...Object.entries(run.phases)]) {
+    const raw = f.load(saved.raw);
+    for (const side of ['before', 'after']) receipts.push([[stage, side], raw[side].runtime]);
+  }
+  assert.equal(receipts.length, 9);
+  for (const [label, runtime] of receipts) assert.deepEqual(runtime.configuration.sysctls, expected, label.join('/'));
+  const out = replay(run);
+  assert.ok(out.window);
+  assert.deepEqual(Object.keys(out.phases), ['fixed', 'sat64', 'sat256']);
+  assert.ok(Object.values(out.phases).every(p => p.observationComplete && p.targetOutcome === 'passed'));
+  const report = inspectJson(f.summary, { load: f.load, commit });
+  assert.deepEqual(report.warnings, []);
+  assert.equal(report.attemptComplete, true);
+  assert.equal(report.baseline, true);
+  assert.equal(report.apps[app][profile.key].timedOutcome, 'passed');
+
+  for (const [[stage, side]] of receipts) {
+    const pass = structuredClone(run);
+    const saved = stage === 'cold' || stage === 'warmup' ? pass[stage] : pass.phases[stage];
+    const raw = f.load(saved.raw);
+    delete (side ? raw[side] : raw).runtime.configuration.sysctls;
+    saved.raw = f.put(raw);
+    assert.throws(() => replay(pass), /runtime app namespace sysctls differ/, [stage, side].filter(Boolean).join('/'));
   }
 });
 
@@ -183,6 +222,76 @@ test('production healthy full roster and explicit missing passes use saved-repla
   gateFunctionalFixture(f, "corten", f.summary.group.cases[0]);
   const gated = inspectJson(f.summary, { load: f.load });
   assert.equal(gated.attemptComplete, true, gated.warnings.slice(0, 3).join('\n')); assert.equal(gated.baseline, false);
+});
+
+test('paced API warmup replays only with matching raw config and inspected container environment', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'json-v2-pace-'));
+  t.after(() => { assert.ok(resolve(folder).startsWith(resolve(tmpdir()) + sep)); rmSync(folder, { recursive: true, force: true }); });
+  const group = descriptor(), app = group.apps[0];
+  const profiles = group.cases.filter(p => p.payload === 'catalog-v1');
+  const f = await productionFixture(folder, { paceApiWarmup: true, cells: profiles.map(p => `${app}/${p.key}`) });
+  assert.equal(f.captured.length, 8);
+  for (const profile of profiles) {
+    const entry = f.summary.apps[app], run = entry.runs[profile.key][0];
+    const raw = f.load(run.warmup.raw), context = runtimeContext(f.summary, profile), native = f.load(entry.checks[profile.key].native);
+    const replay = r => deriveProductionPhase(r, run.identity, 'warmup', f.summary.options, f.summary.tools, context, { native });
+    assert.deepEqual(replay(raw), run.warmup.metrics);
+    const pace = profile.source === 'api' ? '214ms' : undefined;
+    assert.equal(raw.config.minIterationDuration, pace);
+    assert.equal(raw.before.participants.load.configuration.env.K6_MIN_ITERATION_DURATION, pace);
+    assert.equal(f.load(run.phases.sat64.raw).config.minIterationDuration, undefined);
+    assert.throws(() => replay({ ...raw, config: { ...raw.config, minIterationDuration: '1ms' } }), /configuration differs/);
+    raw.before.participants.load.configuration.env.K6_MIN_ITERATION_DURATION = 'UNTRUSTED_PACE';
+    raw.after.participants.load.configuration.env.K6_MIN_ITERATION_DURATION = 'UNTRUSTED_PACE';
+    assert.throws(() => replay(raw), { message: 'load iteration pacing differs' });
+  }
+  const report = inspectJson(f.summary, { load: f.load });
+  assert.match(renderJson(report), /API warmup: paced/);
+});
+
+test('paced warmup enforces its maximum request count in the native reader and strict report', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'json-v2-pace-bound-'));
+  t.after(() => { assert.ok(resolve(folder).startsWith(resolve(tmpdir()) + sep)); rmSync(folder, { recursive: true, force: true }); });
+  const group = descriptor(), app = group.apps[0], profile = group.cases.find(p => p.source === 'api');
+  const f = await productionFixture(folder, { paceApiWarmup: true, cells: [`${app}/${profile.key}`] });
+  const run = f.summary.apps[app].runs[profile.key][0], initial = f.load(run.warmup.raw);
+  assert.equal(initial.clock.k6DurationMs, 1001);
+  const withRequests = (n, elapsed = initial.clock.k6DurationMs) => {
+    const raw = structuredClone(initial);
+    raw.command.clock.finishedAt += elapsed - raw.clock.k6DurationMs;
+    raw.clock.k6DurationMs = elapsed;
+    for (const key of ['http_reqs', 'iterations', 'json_started', 'json_ok'])
+      Object.assign(raw.k6.metrics[key], { count: n, rate: n * 1000 / elapsed });
+    for (const [key, { values }] of Object.entries(raw.clock.metrics)) {
+      if (key === 'json_started' || key === 'json_ok') values.count = n;
+      values.rate = values.count * 1000 / elapsed;
+    }
+    raw.k6.metrics.checks.passes = n * 2; raw.k6.metrics.http_req_failed.fails = n;
+    for (const row of Object.values(raw.k6.root_group.checks)) row.passes = n;
+    return raw;
+  };
+  const derive = raw => deriveTimedObservation(raw, 'warmup', f.summary.options, { source: profile.source });
+  assert.equal(derive(withRequests(160)).requests, 160); // 32 immediate starts plus four paced starts each.
+  const tooMany = withRequests(161);
+  assert.throws(() => derive(tooMany), { message: 'paced warmup exceeded its request bound' });
+  assert.equal(derive(withRequests(225, 1648)).requests, 225); // No recorded stop separates execution from drain.
+  assert.equal(derive(withRequests(256, 1648)).requests, 256);
+  const drainTooMany = withRequests(257, 1648);
+  assert.throws(() => derive(drainTooMany), { message: 'paced warmup exceeded its request bound' });
+  const legacy = structuredClone(tooMany);
+  delete legacy.config.minIterationDuration;
+  assert.equal(deriveTimedObservation(legacy, 'warmup', { ...f.summary.options, paceApiWarmup: undefined }, { source: profile.source }).requests, 161);
+  // Rebind both retained native files so replay reaches the count check rather than a hash/byte mismatch.
+  const save = writer(folder);
+  for (const [name, value] of [['summary', drainTooMany.k6], ['clock', drainTooMany.clock]]) {
+    const ref = save(`paced-${name}.json`, value);
+    drainTooMany.files[name] = { ...ref, bytes: readFileSync(join(folder, ref.path)).length };
+  }
+  run.warmup.raw = f.put(drainTooMany);
+  const report = inspectJson(f.summary, { load: f.load });
+  const warning = `${app} ${profile.key} timing pass 1: paced warmup exceeded its request bound`;
+  assert.ok(report.warnings.includes(warning), report.warnings.find(w => w.startsWith(`${app} ${profile.key} timing pass 1`)));
+  assert.equal(report.baseline, false);
 });
 
 test('production capture saves abnormal, I/O and bad99 evidence before rejecting, never target blame', async (t) => {

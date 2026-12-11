@@ -29,8 +29,8 @@ Rust links `Replica` directly rather than through UniFFI ([Desktop apps](#deskto
    keep the two apart. The runtime's own `corten` header always wins over `Accept`.
 2. `corten-protocol`: the feed's wire types and `Replica`, the client half of the protocol in
    Rust. It depends only on `serde` and `serde_json`, so it builds for iOS, Android, WebAssembly
-   and agent processes. `corten-feed` uses the same `check_seq` and `apply_ops` rules, so the
-   server follower and every client apply patches the same way.
+   and agent processes. `corten-feed` uses the same `check_seq` and `apply_ops` rules for accepted
+   patches. Server followers also check that an upsert's key matches the row's id before applying it.
 3. The example's `watch` handler serves a browser with and without JavaScript, and a data
    client, from one function. `examples/watchlist/src/home.rs` tests all three.
 4. `corten::agent` (feature `agent`): actions as Model Context Protocol tools over HTTP POST.
@@ -298,12 +298,13 @@ sort rule in the item page).
 
 ## What belongs in the framework
 
-The test for each candidate feature: the framework takes it only when the framework creates the
-problem (client navigation, generated files, its own transports) or is the only layer that can
-see it. Anything that depends on the app's domain, data or vendors stays out, even if every app
-needs one, because a framework version would be either partial or a wrapper that hides the real
-library. A row that is not built says what would reopen it, as a design Choice says when to
-revisit it ([design](design.md#choices)). Measured against a production marketplace app:
+Start with the applicable standard and what the platform already provides. What is still missing?
+Corten owns a gap it creates or that only it can see. Otherwise, the case for a shared feature is
+that many apps need the same behavior and would normally implement it the same way. That alone
+does not make it a core default (see the [values](../README.md#values)). Decisions that depend on
+the app's domain, data or vendors stay with the app, even when every app needs to make them.
+A row that is not built says what would [reopen it](design.md#choices). Measured against a
+production marketplace app:
 
 | Need | Owner | Why |
 |---|---|---|

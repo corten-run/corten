@@ -13,7 +13,8 @@ export const cases = ["direct", "deployed-edge"];
 export const sources = ["fixture", "api"];
 export const apps = selectedApps("hardening");
 export const appSourcePath = (app, path) => app === "corten"
-  ? path === "Cargo.toml" || path === "Cargo.lock" || path.startsWith("crates/") || path.startsWith("bench/marketplace/corten/")
+  ? path === "Cargo.toml" || path === "Cargo.lock" || path === "bench/json-api/corten-source-http.rs"
+    || path.startsWith("crates/") || path.startsWith("bench/marketplace/corten/")
   : path.startsWith(`bench/fullstack/apps/${app}/`);
 export const appSourceRows = (app, files) => files.filter(({ path }) => appSourcePath(app, path))
   .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0).map(({ path, sha256 }) => [path, sha256]);

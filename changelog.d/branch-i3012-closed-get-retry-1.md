@@ -1,0 +1,1 @@
+- Benchmark collection can retry an exact host lookup before a mutation if a transient transport error occurs before any response and the request is proved closed. It keeps the original deadline. ([#3012 Retry a proved-closed exact-host read before benchmark collection](https://github.com/corten-run/corten/issues/3012))

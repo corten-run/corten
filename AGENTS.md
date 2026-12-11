@@ -66,8 +66,9 @@ Choice in the same pull request.
 
 ## Before you report done
 
-1. Run every command in [CONTRIBUTING.md](CONTRIBUTING.md#checks), each separately, and remove
-   the containers afterwards. All must pass.
+1. Follow [Checks](CONTRIBUTING.md#checks): reproduce the bug when feasible, run focused checks
+   locally, and cover applicable checks that hosted CI does not run. Link passing hosted checks
+   for the current candidate instead of repeating them locally. Remove local test containers.
 2. Measure a change to rendering, the runtime or the request path with the number that can see
    it, as [CONTRIBUTING.md](CONTRIBUTING.md#pull-requests) (item 2) describes.
 3. Update the guide that describes a changed behavior. Add a short, linked app-author note in
