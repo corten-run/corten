@@ -154,6 +154,7 @@ async fn planned_text_matches_staged_wire_answers() {
         for (method, suffix, host, extra, status, count, expected_body) in [
             ("GET", "text/7", "localhost", "", 200, 1, Some(&b"7"[..])),
             ("HEAD", "text/7", "localhost", "", 200, 1, Some(&b""[..])),
+            ("POST", "text/7", "localhost", "", 405, 0, None),
             ("GET", "explicit-head", "localhost", "", 200, 1, Some(&b"the GET"[..])),
             ("HEAD", "explicit-head", "localhost", "", 200, 1, Some(&b""[..])),
             ("GET", "empty", "localhost", "", 200, 1, Some(&b""[..])),

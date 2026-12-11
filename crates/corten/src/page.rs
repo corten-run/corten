@@ -4195,7 +4195,7 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
         let _release = ReleasesEarlyHeads(signal);
         let answer: std::pin::Pin<Box<dyn Future<Output = Response> + Send + '_>> = Box::pin(async move {
             crate::layout::LateWrite::stage(pending.get(), deadline);
-            let dispatch = |pending| within_late(pending, next, deadline, signal);
+            let dispatch = |pending| within_late::<S, PLANNED>(pending, next, deadline, signal);
             page_or_error(shared, pending, dispatch, deadline, signal, page).await
         });
         return answer.await;
@@ -4625,7 +4625,7 @@ pub(crate) async fn within<F: Future<Output = Response>>(
 pub(crate) struct Late(Waited);
 
 /// Like `within_deadline`, with one more possible stage: filling a page that no typed route has filled.
-async fn within_late<S: crate::app::Steps>(
+async fn within_late<S: crate::app::Steps, const PLANNED: bool>(
     pending: Inbound<'_>,
     next: Next<'_, S>,
     limit: Option<std::time::Duration>,
