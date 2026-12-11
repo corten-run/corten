@@ -283,6 +283,10 @@ and sent `Vary: Accept`, nginx fetched JSON for the JSON request by default and 
 HTML with `Vary` ignored. The runtime loads a navigation answered with a document as a whole
 page, so it still works, more slowly; a data client gets HTML where it asked for JSON.
 
+When Corten's compression stage adds `accept-encoding` to a lone, non-sensitive lowercase
+`Vary: cookie` line, it sends `Vary: cookie, accept-encoding` instead of two lines. A shared cache
+must still vary the response on both request headers.
+
 The app keeps its own `Public` pages too, and its `Public` JSON, text and files of 1,024 bytes or more
 ([the pages the app keeps](app.md#the-pages-the-app-keeps)),
 so a cache in front may be sent one the app made earlier. Such an answer carries `Age`, and a cache
@@ -733,8 +737,23 @@ for event streams ([Choice 32](../design.md#choice-stream-coding)). For a body c
 with Brotli, the worker can reuse bounded scratch space up to a body size of 16 KiB and finish
 the whole body in one call. The scratch does not cache a response or share a compression dictionary.
 
-On a public JSON response, compression can send `Vary: cookie, accept-encoding` on one
-line instead of two. A shared cache must still vary the response on both request headers.
+Buffered compression uses only a body the app handed over whole in memory (a string, bytes,
+a rendered page, held JSON). Neither the compressor nor the ETag step reads a custom
+`Body::new` to completion just because it declares its length, so such a body goes out
+uncompressed and untagged, with its head before its last byte and its trailer frames left in
+the body (Corten's HTTP/1 connection does not send an answer's trailers; a layer that relays
+the body can). That holds for an event stream of known length too. When Corten compresses an
+event stream of no stated length, it compresses event by event and drops trailer frames. A request
+body the app sends back is not one it made whole, so it goes out uncompressed too. If a request's
+`If-None-Match` names a tag (or is `*`), the ETag step reads that body whole to compare tags, with
+no deadline of its own. On a successful read, the head waits until the body ends (its trailers
+too), its trailer frames and `Trailer` header are dropped, and it is still sent uncompressed.
+A body that fails while read gives an empty `private, no-store` answer instead
+([design Limit 21](../design.md#limit-etag)). An empty `If-None-Match`, or one that names no
+tag, does not count. Use `Media::stream` or `Media::stream_sized` for a download Corten can
+compress chunk by chunk. If the app sets a `Transfer-Encoding` other than bare `chunked` itself,
+or one Corten cannot parse, Corten does not add a content coding under it; a bare `chunked` only
+frames the bytes, so a content coding goes inside it as usual.
 
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for
