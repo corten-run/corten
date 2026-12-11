@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { CONTINUE, resetUpload } from "./requests.mjs";
 import { socketEvents } from "./socket-events.mjs";
 
-const sequence = "parked-upload-reset/v1";
+const sequence = "parked-upload-reset/v2";
 
 /** @param {number} port */
 export function resetPlan(port) {
@@ -19,16 +19,29 @@ export function resetPlan(port) {
 async function* resetSteps(lines, { head, first, connections }) {
   const steps = ["empty", "park", "wake", "park:head", "wake", "head", "writeAttempt", "continue",
     "park", "wake", "park:byte", "wake", "byte", "park:reset", "wake", "reset", "close"];
-  let accepted = 0, step = 0, socket = -1, closing = false;
+  let accepted = 0, step = 0, socket = -1;
+  let boundary = "accept";
   for await (const { event, fd, size, limit } of socketEvents(lines, { overlapping: true, reactor: true })) {
     if (event === "accept") {
-      if (socket !== -1 || closing || ++accepted > connections) throw new Error("body reset trace overlaps or exceeds the planned accepts");
+      if (socket !== -1 || accepted >= connections) throw new Error("body reset trace overlaps or exceeds the planned accepts");
+      if (boundary !== "accept") throw new Error("body reset trace accepted another socket before the completed inter-connection wake");
+      accepted++;
       socket = fd;
       step = 0;
       continue;
     }
     if (socket === -1) {
-      if (closing && event === "poll" && size !== 0) { closing = false; yield "closed"; }
+      // Startup is outside the sequence. So is shutdown after the final park, which
+      // has no next connection to wake it. Between connections, prove the whole turn.
+      if (accepted === 0 || boundary === "terminal") continue;
+      if (boundary === "park" && event === "poll" && size !== 0) {
+        boundary = accepted === connections ? "terminal" : "wake";
+        yield "closed"; // Let the driver connect while this poll is still blocked.
+      } else if (boundary === "wake" && event === "wake" && size === 1) {
+        boundary = "accept";
+      } else {
+        throw new Error(`body reset trace expected inter-connection ${boundary}, got ${event} (${size}) after connection ${accepted}`);
+      }
       continue;
     }
     const actual = event === "poll" && size !== 0 ? "park" : event === "wake" && size === 1 ? "wake" :
@@ -39,9 +52,9 @@ async function* resetSteps(lines, { head, first, connections }) {
     const [expected, release] = /** @type {string} */ (steps[step++]).split(":");
     if (actual !== expected) throw new Error(`body reset trace expected ${expected}, got ${actual} on connection ${accepted}`);
     if (release) yield release;
-    if (actual === "close") { socket = -1; closing = true; }
+    if (actual === "close") { socket = -1; boundary = "park"; }
   }
-  if (accepted !== connections || socket !== -1 || closing) throw new Error("incomplete body reset trace");
+  if (accepted !== connections || boundary !== "terminal") throw new Error("incomplete body reset trace");
 }
 
 /** Replay the whole log, including warmup, independently of the live release points.

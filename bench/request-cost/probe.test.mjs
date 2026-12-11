@@ -93,7 +93,7 @@ test("a count uses calls to the production offer, not the adapter or a name pref
   assert.equal(offerCalls(other + hit.replace("cfn=", "fn=")), 0);
 });
 
-test("an incomplete body reset is proved by a same-socket read error after the interim and prefix", async () => {
+test("an incomplete body reset is proved by a same-socket read error after the interim and prefix", async (t) => {
   const plan = { head: 37, first: 1, connections: 1 };
   const continued = write(`[sync] --> Success(${CONTINUE.length})`);
   const first = read("[sync] --> Success(1)");
@@ -106,9 +106,18 @@ test("an incomplete body reset is proved by a same-socket read error after the i
   const interim = [...waiting, data, continued];
   const prefix = [...interim, ...ready, first, ...turn];
   const complete = [...prefix, ...asyncReset, close, poll];
-  assert.deepEqual(await checkBodyResets(complete, plan), { ...plan, sequence: "parked-upload-reset/v1" });
+  assert.deepEqual(await checkBodyResets(complete, plan), { ...plan, sequence: "parked-upload-reset/v2" });
+  assert.deepEqual(await checkBodyResets([...complete, wake, ...turn], plan), { ...plan, sequence: "parked-upload-reset/v2" });
   const two = { ...plan, connections: 2 };
-  assert.equal((await checkBodyResets([...complete, wake, ...complete], two)).connections, 2);
+  assert.deepEqual(await checkBodyResets([...complete, wake, ...complete], two), { ...two, sequence: "parked-upload-reset/v2" });
+  for (const [name, between] of [
+    ["two ready events", [wake.replace("0x1", "0x2")]],
+    ["a zero-event wake and an extra poll", [wake.replace("0x1", "0x0"), ...turn]],
+    ["an accept before the wake", []],
+    ["an extra poll after a one-event wake", [wake, ...turn]],
+  ]) await t.test(`refuses ${name} between connections`, async () => {
+    await assert.rejects(checkBodyResets([...complete, ...between, ...complete], two), /body reset trace/);
+  });
   for (const lines of [
     [accept, data, continued, first, reset, close], // old, unwitnessed sequence
     [...interim, ...turn, first, ...turn, reset, close, poll], // body shared the first reactor turn
@@ -119,7 +128,7 @@ test("an incomplete body reset is proved by a same-socket read error after the i
     [...prefix, read("[sync] --> Failure(0x68)", 4, 4096, 2), close],
     [...interim, reset, close], [...prefix, write("[sync] --> Failure(0xb)"), reset, close],
     [...prefix, reset, write(), close], [...prefix, reset, write("[sync] --> Failure(0x20)"), close],
-    [...prefix, reset], [...prefix, reset, close], [...prefix, accept, reset, close],
+    [...prefix, reset], [...prefix, reset, close], [...prefix, accept, reset, close], [...complete, wake, accept],
   ]) await assert.rejects(checkBodyResets(lines, plan), /body reset trace/);
 });
 
