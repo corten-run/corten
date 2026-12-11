@@ -2,7 +2,9 @@
 
 [Back to the README](../README.md)
 
-A design ahead of its code. Nothing on this page is built. [docs/design.md](design.md) records
+A design ahead of its code. The planned text and byte read is recorded in
+[Choice 28](design.md#choice-fixed-stages); the other steps are still designs.
+[docs/design.md](design.md) records
 what Corten does, and has no Choice that is decided and not built, so this design is kept here
 until it is: each step [below](#the-order-it-is-built-in) lands on its own reading, moves the
 text it makes true into a Choice in the house form (and rewrites
@@ -92,7 +94,7 @@ no route runs an order that no other route runs, which is what
 path to read and test"): the paths to test are each layer present and absent, not every
 permutation. A line resolved at startup is written from the scope's encoded block only where
 nothing after the layer can read or change the answer's `HeaderMap` (no middleware in the scope
-and no layer around the app, as the planned JSON read decides today); elsewhere it is inserted
+and no layer around the app, as the planned native reads decide today); elsewhere it is inserted
 into the map as now.
 
 ## Naming a stack
@@ -427,7 +429,7 @@ Smallest first, each pull request reviewable and readable alone.
    insert (estimated), on answers that lacked it, a correctness cost recorded as
    [CONTRIBUTING.md](../CONTRIBUTING.md#accepting-a-correctness-cost) asks.
 3. The startup halves, one a pull request, inside `App`, no word and no stage omitted:
-   1. The planned read for text and byte answers: the security and cache lines written from
+   1. Built ([Choice 28](design.md#choice-fixed-stages)). The planned read for text and byte answers: the security and cache lines written from
       the scope's encoded block to the wire for a request that carries only `Host`, as the
       planned JSON read does. This is not the "compiled API header maps" variant measured at
       14 instructions more on `GET` and 48 more at depth 16

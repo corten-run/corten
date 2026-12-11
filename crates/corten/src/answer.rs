@@ -79,7 +79,7 @@ pub enum Format {
 /// What a handler named in `#[corten::routes]` returns: the type says how the route's failures are
 /// answered ([`Answer::FORMAT`]) and what the handler may read ([`Answer::Inputs`]). Implemented
 /// for [`HtmlResult`], [`JsonResult<T>`], `Result<JsonResponse, JsonError>`, [`Public`], [`NoStore`], text, a bare `StatusCode`,
-/// [`LiveResponse`], feeds, [`Media`], a [`Relay`], [`PageOr`] and [`crate::seo::File`]; a crate may add
+/// [`LiveResponse`], feeds, [`bytes::Bytes`], [`Media`], a [`Relay`], [`PageOr`] and [`crate::seo::File`]; a crate may add
 /// its own.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an answer a route can name",
@@ -87,9 +87,9 @@ pub enum Format {
     note = "return `HtmlResult` (a page, a patch, a redirect), `JsonResult<T>`, or `Public<..>` of one; `Response` and `impl IntoResponse` hide what the route answers"
 )]
 pub trait Answer: IntoResponse + Sized {
-    /// The unwrapped, buffered JSON value. Other answers may set arbitrary response fields.
+    /// An unwrapped, buffered answer with a fixed type and no response fields of its own.
     #[doc(hidden)]
-    const FIXED_JSON: sealed::Whole = sealed::Whole(false);
+    const READ: sealed::Read = sealed::Read::Ordinary;
     /// How the route's failures are answered.
     const FORMAT: Format;
     /// What the handler may read: [`AnyInputs`], or [`AnonymousInputs`] for an answer that is
@@ -738,6 +738,16 @@ pub(crate) mod sealed {
     /// What [`super::Answer::WHOLE`] says. Only Corten can name it, so only Corten's own answers
     /// say yes.
     pub struct Whole(pub(crate) bool);
+
+    /// Fixed wire types for a native read. No app can promise this of its own answer.
+    #[derive(Clone, Copy)]
+    pub enum Read {
+        Ordinary,
+        #[cfg(feature = "json")]
+        Json,
+        Text,
+        Bytes,
+    }
 
     /// What `IntoResponse::may_share` says. Only Corten can name it, so only Corten's own types
     /// say no.
@@ -1435,7 +1445,7 @@ impl<A: Answer> Answer for std::result::Result<A, JsonError> {
 
 #[cfg(feature = "json")]
 impl<T: crate::json::ToJson> Answer for crate::Json<T> {
-    const FIXED_JSON: sealed::Whole = T::__KEPT;
+    const READ: sealed::Read = if T::__KEPT.0 { sealed::Read::Json } else { sealed::Read::Ordinary };
     const FORMAT: Format = Format::Json;
     const WHOLE: sealed::Whole = T::__KEPT;
     type Inputs = AnyInputs;
@@ -1453,6 +1463,7 @@ impl<A: Answer> Answer for Result<A, Error> {
 }
 
 impl Answer for &'static str {
+    const READ: sealed::Read = sealed::Read::Text;
     const FORMAT: Format = Format::Html;
     const WHOLE: sealed::Whole = sealed::Whole(true);
     type Inputs = AnyInputs;
@@ -1461,6 +1472,16 @@ impl Answer for &'static str {
 }
 
 impl Answer for String {
+    const READ: sealed::Read = sealed::Read::Text;
+    const FORMAT: Format = Format::Html;
+    const WHOLE: sealed::Whole = sealed::Whole(true);
+    type Inputs = AnyInputs;
+    type Rows = NotAFeed;
+    type Kind = AnyAnswer;
+}
+
+impl Answer for bytes::Bytes {
+    const READ: sealed::Read = sealed::Read::Bytes;
     const FORMAT: Format = Format::Html;
     const WHOLE: sealed::Whole = sealed::Whole(true);
     type Inputs = AnyInputs;
@@ -2889,7 +2910,7 @@ where
     type Output = Response;
 
     const ACTION_PATCHES: bool = <O::Kind as AnswerKind>::PATCHES;
-    const JSON_READ: bool = O::FIXED_JSON.0 && H::URL_ONLY;
+    const READ: sealed::Read = if H::URL_ONLY { O::READ } else { sealed::Read::Ordinary };
     const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
     const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
 
@@ -2914,7 +2935,7 @@ where
     }
 
     #[inline]
-    fn read(self, req: Request, state: S, fields: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
+    fn read(self, req: Request, state: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
         Made::<_, O>::new(self.handler.read(req, state, fields))
     }
 

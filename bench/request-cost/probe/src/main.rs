@@ -21,7 +21,7 @@ mod url {
     #[route("/")]
     pub struct Root;
 
-    #[route("/baseline11", get = crate::baseline, post = crate::baseline)]
+    #[route("/baseline11", get = crate::baseline_read, post = crate::baseline)]
     pub struct Baseline {
         pub a: Option<i64>,
         pub b: Option<i64>,
@@ -575,4 +575,9 @@ async fn read_one_then_leave(request: corten::http::Request) -> &'static str {
     drop(body);
     // Corten, not a racing handler timer, must finish this incomplete upload.
     std::future::pending().await
+}
+
+/// The GET has no body reader; keep the POST fixture unchanged.
+async fn baseline_read(Params(at): Params<url::Baseline>) -> String {
+    (at.a.unwrap_or(0) + at.b.unwrap_or(0)).to_string()
 }

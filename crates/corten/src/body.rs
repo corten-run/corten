@@ -32,7 +32,7 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
     }
 
     #[cfg(test)]
-    fn json_fields(&self) -> Option<&crate::app::JsonFields> {
+    fn read_fields(&self) -> Option<&crate::app::ReadFields> {
         None
     }
 
@@ -68,7 +68,7 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
 /// The body supplies its framing in one virtual call. Only a matched read can supply fixed fields.
 pub(crate) enum Framing<'a> {
     Ordinary(crate::h1::head::Known),
-    Json(&'a Whole<false, crate::app::JsonFields>),
+    Planned(&'a Whole<false, crate::app::ReadFields>),
 }
 
 /// The whole body, sent as one piece.
@@ -119,15 +119,15 @@ impl Piece for Whole<false, Option<Box<PendingMatch>>> {
     }
 }
 
-impl Whole<false, crate::app::JsonFields> {
+impl Whole<false, crate::app::ReadFields> {
     pub(crate) fn write(&self, out: crate::h1::head::Output<'_>) -> crate::h1::head::Written {
-        out.json(&self.1, self.0.len() as u64)
+        out.planned(&self.1, self.0.len() as u64)
     }
 }
 
-impl Piece for Whole<false, crate::app::JsonFields> {
+impl Piece for Whole<false, crate::app::ReadFields> {
     fn framing(&self) -> Framing<'_> {
-        Framing::Json(self)
+        Framing::Planned(self)
     }
 
     fn empty_for_head(self: Pin<&mut Self>) -> bool {
@@ -136,7 +136,7 @@ impl Piece for Whole<false, crate::app::JsonFields> {
     }
 
     #[cfg(test)]
-    fn json_fields(&self) -> Option<&crate::app::JsonFields> {
+    fn read_fields(&self) -> Option<&crate::app::ReadFields> {
         Some(&self.1)
     }
 }
@@ -147,8 +147,7 @@ impl Body {
         self.0.as_ref().map_or(Framing::Ordinary(crate::h1::head::Known::Nothing), |piece| piece.framing())
     }
 
-    #[cfg(feature = "json")]
-    pub(crate) fn planned_json(bytes: Bytes, fields: crate::app::JsonFields) -> Self {
+    pub(crate) fn planned_read(bytes: Bytes, fields: crate::app::ReadFields) -> Self {
         Body(Some(Box::pin(Whole::<false, _>(bytes, fields))))
     }
 
@@ -160,8 +159,8 @@ impl Body {
     }
 
     #[cfg(test)]
-    pub(crate) fn json_fields(&self) -> Option<&crate::app::JsonFields> {
-        self.0.as_ref()?.json_fields()
+    pub(crate) fn read_fields(&self) -> Option<&crate::app::ReadFields> {
+        self.0.as_ref()?.read_fields()
     }
 
     /// A body read from `body`, as it comes.

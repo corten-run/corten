@@ -1500,6 +1500,16 @@ of three counts, `e87ad02da` before and `10bfc8a21` after):
 The cost is one or two instructions on an answer that is not tagged, for the last stage to carry
 whether the pass was taken to where the tag is made, and eight on a tagged page.
 
+For the server's native HTTP/1.1 connection, a staged API's `GET` or `HEAD` can use a plan made
+at startup. The handler takes only `Params` (or no arguments) and returns `String`,
+`&'static str`, `Bytes` (as `application/octet-stream`), or buffered `Json<T>`. When the request
+carries only `Host` and the host check accepts it, the writer sends the compiled scope headers
+without allocating a response header map. The handler still runs under its deadline, its failures
+use the API's error response, and the wire answer is unchanged. A GET and a POST may share a
+route, but use a separate handler if the POST reads a body. APIs with allowed origins, apps in dev
+mode, scopes with middleware, an outer app layer or access logging, and other requests or answer
+types keep the ordinary stages. The public `Router` always returns the headers in its response.
+
 ## Your own middleware
 
 Every request goes through the same stages in the same order, outside in, each needing the one

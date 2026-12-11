@@ -128,9 +128,9 @@ pub trait IntoResponse {
     /// The response.
     fn into_response(self) -> Response;
 
-    /// Only the native buffered JSON method binds fixed fields to its answer.
+    /// Only a planned native read binds fixed fields to its answer.
     #[doc(hidden)]
-    fn __json_read(self, _: crate::app::JsonOutput) -> Response
+    fn __planned_read(self, _: crate::app::ReadOutput) -> Response
     where
         Self: Sized,
     {
@@ -286,11 +286,17 @@ pub(crate) fn typed(body: Body, content_type: &'static str) -> Response {
 pub(crate) const APP_HEADERS: usize = 12;
 
 pub(crate) const TEXT: &str = "text/plain; charset=utf-8";
-const OCTETS: &str = "application/octet-stream";
+pub(crate) const OCTETS: &str = "application/octet-stream";
 
 macro_rules! bodies {
-    ($content_type:expr => $($ty:ty),*) => {$(
+    ($content_type:expr => $($ty:ty $(=> $planned:ident)?),*) => {$(
         impl IntoResponse for $ty {
+            $(
+                #[inline]
+                fn __planned_read(self, $planned: crate::app::ReadOutput) -> Response {
+                    $planned.finish(self)
+                }
+            )?
             #[inline]
             fn may_share() -> MayShare {
                 MayShare::NO
@@ -303,8 +309,8 @@ macro_rules! bodies {
         }
     )*};
 }
-bodies!(TEXT => &'static str, String, Box<str>, Cow<'static, str>);
-bodies!(OCTETS => Bytes, Vec<u8>, &'static [u8], Box<[u8]>, Cow<'static, [u8]>);
+bodies!(TEXT => &'static str => planned, String => planned, Box<str>, Cow<'static, str>);
+bodies!(OCTETS => Bytes => planned, Vec<u8>, &'static [u8], Box<[u8]>, Cow<'static, [u8]>);
 
 impl IntoResponse for BytesMut {
     #[inline]

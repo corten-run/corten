@@ -55,7 +55,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 
 | Case | Configuration | Request | Answer |
 | --- | --- | --- | --- |
-| `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a short `String` out | `3` |
+| `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in (no body reader), a short `String` out | `3` |
 | `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
 | `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |

@@ -53,7 +53,7 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
     }
 
     /// Bind the concrete handler future to this scope's stages before type erasure.
-    fn json_read(self: Arc<Self>, _: &Arc<crate::app::JsonRead>) -> Option<Route> {
+    fn bind_read(self: Arc<Self>, _: &Arc<crate::app::PlannedRead>) -> Option<Route> {
         None
     }
 
@@ -106,18 +106,19 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
         Box::pin(self.handler.clone().call(req, self.state.clone()))
     }
 
-    fn json_read(self: Arc<Self>, plan: &Arc<crate::app::JsonRead>) -> Option<Route> {
-        if !H::JSON_READ {
-            return None;
-        }
-        let bound = Arc::new((self.clone(), plan.clone()));
+    fn bind_read(self: Arc<Self>, plan: &Arc<crate::app::PlannedRead>) -> Option<Route> {
+        let fields = plan.fields(H::READ)?.clone();
+        let bound = Arc::new((self.clone(), plan.clone(), fields));
         Some(Arc::new(ReadMethod {
             plan: plan.clone(),
             ordinary: self,
             planned: move |req| {
                 let bound = bound.clone();
                 Box::pin(async move {
-                    bound.1.run(req, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
+                    bound
+                        .1
+                        .run(req, &bound.2, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields))
+                        .await
                 }) as Answering
             },
         }))
@@ -967,10 +968,10 @@ struct Entry {
 struct Reads(Arc<dyn Stages>);
 
 impl Reads {
-    fn bind(slots: &mut [Option<Route>; 9], stages: Arc<dyn Stages>, plan: &Arc<crate::app::JsonRead>) -> Arc<dyn Stages> {
+    fn bind(slots: &mut [Option<Route>; 9], stages: Arc<dyn Stages>, plan: &Arc<crate::app::PlannedRead>) -> Arc<dyn Stages> {
         let mut any = false;
         for route in slots[..=HEAD].iter_mut().flatten() {
-            if let Some(planned) = route.clone().json_read(plan) {
+            if let Some(planned) = route.clone().bind_read(plan) {
                 *route = planned;
                 any = true;
             }
@@ -990,7 +991,7 @@ impl Stages for Reads {
 }
 
 struct ReadMethod<F> {
-    plan: Arc<crate::app::JsonRead>,
+    plan: Arc<crate::app::PlannedRead>,
     planned: F,
     ordinary: Route,
 }
@@ -1001,7 +1002,7 @@ impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMetho
     }
 
     // Keep request eligibility and construction of the planned future out of ordinary dispatch.
-    // This method may be hot on a JSON API, so it is not marked cold.
+    // This method may be hot on an API, so it is not marked cold.
     #[inline(never)]
     fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, _: &Route) -> Answering {
         if self.plan.accepts(&req) {
@@ -1052,7 +1053,7 @@ impl Router {
         table: Table,
         connect: Option<(Route, Arc<dyn Stages>)>,
         stages: Option<Arc<dyn Stages>>,
-        at: impl Fn(&str) -> Option<(Arc<dyn Stages>, Option<Arc<crate::app::JsonRead>>)>,
+        at: impl Fn(&str) -> Option<(Arc<dyn Stages>, Option<Arc<crate::app::PlannedRead>>)>,
     ) -> Self {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());
@@ -1643,7 +1644,7 @@ mod tests {
             let req =
                 http::Request::builder().method(method).uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
             let answer = entry.stages.as_ref().unwrap().clone().run(req, get).await;
-            assert_eq!(answer.body().json_fields().is_some(), planned);
+            assert_eq!(answer.body().read_fields().is_some(), planned);
         }
     }
 

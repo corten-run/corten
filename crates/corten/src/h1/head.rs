@@ -622,7 +622,7 @@ fn significant(value: &[u8]) -> &[u8] {
 }
 
 /// The writer receives exactly one of these from the connection. An ordinary body's writer is
-/// unchanged; the private JSON body knows its type, lines and length before it ever gets here.
+/// unchanged; a planned body knows its type, lines and length before it ever gets here.
 pub(crate) struct Output<'a> {
     pub out: &'a mut Vec<u8>,
     pub parts: &'a mut http::response::Parts,
@@ -631,14 +631,14 @@ pub(crate) struct Output<'a> {
 
 pub(crate) type Written = Result<(Coding, bool), Unsendable>;
 
-#[cfg(all(test, feature = "json"))]
+#[cfg(test)]
 std::thread_local! {
     pub(crate) static PLANNED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Output<'_> {
     #[inline(never)]
-    pub(crate) fn json(self, fields: &crate::app::JsonFields, length: u64) -> Written {
+    pub(crate) fn planned(self, fields: &crate::app::ReadFields, length: u64) -> Written {
         if !self.asked.http11 || self.parts.version != Version::HTTP_11 || self.parts.status != StatusCode::OK {
             return self.ordinary(fields, length);
         }
@@ -654,7 +654,7 @@ impl Output<'_> {
             return self.ordinary(fields, length);
         };
         let out = self.out;
-        #[cfg(all(test, feature = "json"))]
+        #[cfg(test)]
         PLANNED_WRITES.set(PLANNED_WRITES.get() + 1);
         out.reserve(fields.bytes().len() + 100);
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
@@ -680,7 +680,7 @@ impl Output<'_> {
     }
 
     #[cold]
-    fn ordinary(self, fields: &crate::app::JsonFields, length: u64) -> Written {
+    fn ordinary(self, fields: &crate::app::ReadFields, length: u64) -> Written {
         fields.materialize(&mut self.parts.headers);
         let known = if length == 0 { Known::Nothing } else { Known::Exactly(length) };
         write(self.out, self.parts.status, self.parts.version, &mut self.parts.headers, known, self.asked)

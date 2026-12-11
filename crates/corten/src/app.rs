@@ -3181,45 +3181,44 @@ struct At<S> {
     scope: Option<Arc<Scope>>,
 }
 
-/// A scope with no response reader after its JSON handler. Only the private native service
+/// A scope and answer type with no response reader after the handler. Only the private native service
 /// selects this plan. The public router (including any outer service) takes the ordinary path.
 #[derive(Clone)]
 #[doc(hidden)]
-pub(crate) struct JsonFields(Arc<CompiledJson>);
+pub(crate) struct ReadFields(Arc<CompiledRead>);
 
-struct CompiledJson {
+struct CompiledRead {
     encoded: Box<[u8]>,
     headers: http::HeaderMap,
 }
 
 /// Private output of a matched read. The parsed map stays in an HTTP message throughout.
 #[doc(hidden)]
-pub struct JsonOutput(Response<JsonFields>);
+pub struct ReadOutput(Response<ReadFields>);
 
-impl JsonOutput {
+impl ReadOutput {
     #[inline(never)]
-    fn prepare(req: &mut Request, fields: JsonFields) -> Self {
+    fn prepare(req: &mut Request, fields: ReadFields) -> Self {
         let mut output = Self(Response::new(fields));
         std::mem::swap(req.headers_mut(), output.0.headers_mut());
         output.0.headers_mut().clear();
         output
     }
 
-    #[cfg(feature = "json")]
-    pub(crate) fn finish(self, bytes: bytes::Bytes) -> Response {
-        self.0.map(|fields| crate::http::Body::planned_json(bytes, fields))
+    pub(crate) fn finish(self, bytes: impl Into<bytes::Bytes>) -> Response {
+        self.0.map(|fields| crate::http::Body::planned_read(bytes.into(), fields))
     }
 }
 
-impl JsonFields {
-    fn new(lines: &crate::security::Lines) -> Option<Self> {
+impl ReadFields {
+    fn new(lines: &crate::security::Lines, content_type: &'static str) -> Option<Self> {
         let mut fields = http::HeaderMap::new();
-        fields.insert(header::CONTENT_TYPE, http::HeaderValue::from_static(crate::api::JSON));
+        fields.insert(header::CONTENT_TYPE, http::HeaderValue::from_static(content_type));
         for (name, value) in lines.iter() {
             fields.append(name.clone(), value.clone());
         }
         #[cfg(feature = "compress")]
-        if crate::compress::varies(crate::api::JSON, &fields) {
+        if crate::compress::varies(content_type, &fields) {
             crate::compress::vary(&mut fields);
         }
         let mut bytes = Vec::new();
@@ -3243,7 +3242,7 @@ impl JsonFields {
             bytes.extend_from_slice(value.as_bytes());
             bytes.extend_from_slice(b"\r\n");
         }
-        Some(Self(Arc::new(CompiledJson { encoded: bytes.into(), headers: fields })))
+        Some(Self(Arc::new(CompiledRead { encoded: bytes.into(), headers: fields })))
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
@@ -3258,21 +3257,27 @@ impl JsonFields {
     }
 }
 
-pub(crate) struct JsonRead {
-    fields: JsonFields,
+pub(crate) struct PlannedRead {
+    #[cfg(feature = "json")]
+    json: ReadFields,
+    text: ReadFields,
+    bytes: ReadFields,
     host: crate::security::HostCheck,
     bounds: bool,
     scope: Arc<Scope>,
     failure: Box<dyn Fn(Response) -> crate::router::Answering + Send + Sync>,
 }
 
-impl JsonRead {
+impl PlannedRead {
     fn for_scope<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>) -> Option<Arc<Self>> {
         let mount = scope.mount.as_ref()?;
         if layer.shared.dev || !mount.origins().is_empty() || S::has_middleware(&layer.steps.scope(scope)) {
             return None;
         }
-        let fields = JsonFields::new(&scope.lines)?;
+        #[cfg(feature = "json")]
+        let json = ReadFields::new(&scope.lines, crate::api::JSON)?;
+        let text = ReadFields::new(&scope.lines, crate::response::TEXT)?;
+        let bytes = ReadFields::new(&scope.lines, crate::response::OCTETS)?;
         let failure = {
             let (layer, scope) = (layer.clone(), scope.clone());
             Box::new(move |res| {
@@ -3288,7 +3293,27 @@ impl JsonRead {
                 }) as crate::router::Answering
             })
         };
-        Some(Arc::new(Self { fields, host: layer.policy.host_check(), bounds: layer.bounds, scope: scope.clone(), failure }))
+        Some(Arc::new(Self {
+            #[cfg(feature = "json")]
+            json,
+            text,
+            bytes,
+            host: layer.policy.host_check(),
+            bounds: layer.bounds,
+            scope: scope.clone(),
+            failure,
+        }))
+    }
+
+    pub(crate) fn fields(&self, kind: crate::answer::sealed::Read) -> Option<&ReadFields> {
+        use crate::answer::sealed::Read;
+        match kind {
+            Read::Ordinary => None,
+            #[cfg(feature = "json")]
+            Read::Json => Some(&self.json),
+            Read::Text => Some(&self.text),
+            Read::Bytes => Some(&self.bytes),
+        }
     }
 
     pub(crate) fn accepts(&self, req: &Request) -> bool {
@@ -3304,7 +3329,8 @@ impl JsonRead {
     pub(crate) async fn run<F: Future<Output = Response>>(
         &self,
         mut req: Request,
-        handler: impl FnOnce(Request, JsonOutput) -> F,
+        fields: &ReadFields,
+        handler: impl FnOnce(Request, ReadOutput) -> F,
     ) -> Response {
         let deadline = self.scope.deadline;
         if self.bounds {
@@ -3314,7 +3340,7 @@ impl JsonRead {
         // The same deadline still polls the handler, which is dropped on cancellation.
         // A URL-only reader needs none of the admitted fields. Give their storage back to the
         // connection in the reply instead of allocating and later clearing another map.
-        let output = JsonOutput::prepare(&mut req, self.fields.clone());
+        let output = ReadOutput::prepare(&mut req, fields.clone());
         let mut held = Some(req);
         let res =
             page::run(Inbound(&mut held), |req| page::within(move || handler(req.take(), output), deadline), deadline, None)
@@ -3407,7 +3433,7 @@ fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direc
     let each: Vec<_> = [&scopes.own, &scopes.app]
         .into_iter()
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
-        .map(|scope| (scope, at(Some(scope)), direct.then(|| JsonRead::for_scope(&layer, scope)).flatten()))
+        .map(|scope| (scope, at(Some(scope)), direct.then(|| PlannedRead::for_scope(&layer, scope)).flatten()))
         .collect();
     // The tunnel endpoint has no path. Fix its scope at registration, not for every empty path.
     let connect = connect.map(|route| (route, at(Some(&scopes.app))));

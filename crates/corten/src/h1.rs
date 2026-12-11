@@ -1719,7 +1719,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             crate::body::Framing::Ordinary(known) => {
                 head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
             }
-            crate::body::Framing::Json(read) => {
+            crate::body::Framing::Planned(read) => {
                 read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
             }
         }

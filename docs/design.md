@@ -2575,15 +2575,18 @@ rules something out.
     `corten::middleware`'s; the app's steps are resolved at compile time. The page tag stage
     can skip the hash for a `GET`, but not for an otherwise taggable `HEAD`: without its
     validator, a cache could freshen an older page of the same length ([Limit 21](#limit-etag)).
-    The matched GET or HEAD method can bind its buffered `Json<T>` handler and stages into one
-    future at startup. It needs a single API scope with no middleware or CORS, and readers that
+    The matched GET or HEAD method can bind its buffered `Json<T>`, `String`, `&'static str`
+    or `Bytes` handler and stages into one future at startup. It needs a single API scope with no middleware or CORS, and readers that
     are all Corten's `Params` (or none). On HTTP/1.1 the parser's field count and a `Host`
     lookup establish that the request has one field, `Host`; the normal host check still applies.
-    The JSON body carries the scope's compiled type, security, cache and compression `Vary` fields
-    to the writer, leaving the request's emptied header map for the next request. An explicit
-    HEAD handler is classified separately. No second path match or author option.
-    The public service, an outer layer, an access log, page tags, compression offers and error
-    responses never receive deferred fields.
+    The body carries the scope's compiled type, security, cache and, where the type can be coded,
+    `Vary` fields to the writer. The plan reuses the request's emptied header storage instead of
+    allocating a response map or cloning the compiled fields into one. HEAD uses that storage for
+    its length. An explicit HEAD handler is classified separately. No second path match or author
+    option. Forms of the answer that can bring their own headers, status or stream stay staged, as
+    do routes outside an API, where HEAD can get a page tag and failures can use an error page.
+    The public service, an outer layer, an access log, requests carrying fields beyond Host, and
+    error responses never receive deferred fields.
 
     The stage future holds the request once. Each stage moves its handle to the next, and
     dispatch consumes it to give the request to the first middleware or, when there is none,
@@ -2736,8 +2739,8 @@ rules something out.
     Nor presets or flags that keep some stages and drop others, each another path to
     read and test. How a route might name the stages it goes without, as a subset of this
     one order, is designed ahead of its code in
-    [Router layers](router-layers.md); none of it is built, and this Choice
-    describes Corten until a pull request lands a step of it and rewrites this.
+    [Router layers](router-layers.md); its text and byte read optimization is above, and a route
+    still cannot name an individual stage.
     The lean catalog page met the old Revisit-when in letter: it needed the host
     check and the document's headers, but not a tag or a cache rule that looks for a caller's
     credentials. Nearly all the cost of the work it did not need was the tag. The tag is now
@@ -3083,7 +3086,7 @@ rules something out.
     to the request path, also measure cycles under load as
     [CONTRIBUTING](../CONTRIBUTING.md#pull-requests) describes.
 
-    Stands on: reasoned (the JSON read plan uses the handler's concrete reader and return
+    Stands on: reasoned (the native read plan uses the handler's concrete reader and return
     types, the existing route-to-scope resolution and an uninterrupted path to the native
     writer); measured (against `ba8aeb9643`, `29c84c5a16` took 11,763 instead of 17,119
     instructions per request at depth 1 and 8,998 instead of 14,385 at depth 16 for a 202-byte
