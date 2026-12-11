@@ -542,8 +542,10 @@ struct Conn<I> {
     /// A read failed: the connection's end ([`Conn::fail_read`]). An active body reader is given
     /// the error first, and every later look reports it ([`Conn::poll_left`]).
     read_failed: bool,
-    /// Bytes still allowed after an upload was given up; never reset, as `ends` is terminal.
-    discard_left: usize,
+    /// Bytes still allowed after an upload was given up; never reset, as `ends` is terminal. At
+    /// most [`PASSED`], so it is held in 32 bits, which keeps the connection the size it was
+    /// before `probed`.
+    discard_left: u32,
     /// The bound on a quiet wait after EOF or the discard cap, and whether the runtime has a
     /// clock for the closing drain ([`Conn::start_drain`]). One field, as every connection holds
     /// it from when it is accepted.
@@ -590,6 +592,7 @@ const GO_ON: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 /// The last read can bring more bytes than this. The threshold equals hyper's first two
 /// reads (8 KiB, then 16 KiB).
 const PASSED: usize = 8_192 + 16_384;
+const _: () = assert!(PASSED <= u32::MAX as usize);
 /// How long an answer may wait with nothing written once its client's end is known, or an
 /// abandoned upload has been read past as far as it is ([`Conn::poll_quiet`]), where
 /// [`crate::App::send_timeout`] is `None`: its default. Behind a proxy, the proxy's clean close of
@@ -712,7 +715,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             eof: false,
             probed: false,
             read_failed: false,
-            discard_left: PASSED,
+            discard_left: PASSED as u32,
             quiet: match clock {
                 true => Quiet::Idle(send_timeout.unwrap_or(QUIET)),
                 false => Quiet::Clockless,
@@ -1073,12 +1076,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             if self.discard_left == 0 {
                 return Ok(());
             }
-            match self.poll_discard_up_to(cx, self.discard_left) {
+            match self.poll_discard_up_to(cx, self.discard_left as usize) {
                 Poll::Ready(Ok(0)) => {
                     self.eof = true;
                     return Ok(());
                 }
-                Poll::Ready(Ok(count)) => self.discard_left -= count,
+                // At most what was asked for, so it fits.
+                Poll::Ready(Ok(count)) => self.discard_left -= count as u32,
                 Poll::Ready(Err(error)) => return self.end_read(error),
                 Poll::Pending => return Ok(()),
             }
@@ -2105,7 +2109,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.feed = None;
         self.switch = None;
         self.quiet = Quiet::Idle(bound);
-        DrainLeft(Some(self.discard_left - initial))
+        DrainLeft(Some(self.discard_left as usize - initial))
     }
 
     /// A plain TCP socket is asked directly, with one non-blocking `recv` that registers no
@@ -2515,9 +2519,9 @@ mod tests {
         let task = tokio::spawn(poll_fn(move |cx| {
             let before = conn.discard_left;
             conn.poll_left(cx).unwrap();
-            assert!(before - conn.discard_left <= TURN as usize, "only a batch may be read on one poll");
+            assert!(before - conn.discard_left <= TURN, "only a batch may be read on one poll");
             if conn.eof {
-                Poll::Ready(conn.discard_left)
+                Poll::Ready(conn.discard_left as usize)
             } else {
                 Poll::Pending
             }
@@ -2540,7 +2544,7 @@ mod tests {
             }
             let mut cx = Context::from_waker(std::task::Waker::noop());
             conn.poll_left(&mut cx).unwrap();
-            assert_eq!(conn.discard_left, PASSED.saturating_sub(bytes));
+            assert_eq!(conn.discard_left as usize, PASSED.saturating_sub(bytes));
             assert_eq!(conn.eof, fin && bytes < PASSED, "an available EOF is not hidden by a positive read");
             conn.bound_wait(&mut cx, true).unwrap();
             assert!(matches!(conn.quiet, Quiet::Timed(_)));
