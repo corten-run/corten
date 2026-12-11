@@ -12324,6 +12324,43 @@ rules something out.
     memory changed. No cycles or times under ordinary load were read, so the counts say what the
     yields cost in work and not in time.
 
+    A piece the app asks for now takes in the small chunks behind its own that the read already
+    holds whole, and gives them as one piece
+    ([#3105 Hand already-buffered small chunks of a request body to the app as one piece on Corten's own connection](https://github.com/corten-run/corten/issues/3105)):
+    up to 256 bytes counted from the first chunk's data, framing included (`GATHER` in
+    `crates/corten/src/h1/body.rs`), so at most 43 one-byte chunks. Their bytes are moved down
+    over the framing in the read's own buffer, so a piece still shares that buffer and nothing
+    is allocated. Only a chunk whose size line is one to fifteen hex digits with no leading zero
+    and no extension, and whose data the read holds whole, is taken in; anything else ends the
+    piece and is left to the decoder, so a body is found right or wrong, and ends with the same
+    trailers, exactly as before, which the decoder's tests check at every cut of each body. A
+    body that has had an extension (or a zero before a size, which counts with them) gathers
+    nothing more, so its chunks do not pay for the look. A piece that gathered fills the poll's
+    count by itself: the work a poll gives the app stays bounded by bytes, not by how small the
+    chunks are, and a flood of one-byte chunks costs a poll for each 256 bytes of what has
+    arrived where it cost one for each two chunks. The piece handed over with the request stays
+    one chunk, as the one hyper reads ahead that it stands for. For a body the app dropped, each
+    chunk gathered behind another is one of hyper's pieces the app was given, which hyper would
+    have read past, so it is taken from the pieces the check reads ahead; a test compares what
+    each connection does with a body dropped after two pieces of one to six one-byte chunks.
+    Chunk boundaries were never the app's to rely on: the app guide already says the chunks it
+    reads need not match the client's.
+
+    Counted as above (the kit's probe, Callgrind, three windows of 1,000 requests, Rust 1.100.1,
+    valgrind 3.24.0, the same host), `14397b31e` (before the bound), `49712a33d6` (the bound)
+    and `30f6ecf8df` (gathering) built one after another into one directory: `post-chunked-own`
+    ran 24,259 instructions a request against 48,927 with the bound and 44,728 before it
+    (-50.4% and -45.8%), with 16 allocations against 18 (one `realloc` a request against three).
+    `post-chunked-extensions-own`, whose chunks are not gathered, ran 55,127 against 54,859
+    (+268, +0.49%, within the kit's budget of 0.5%) and 50,659 before the bound, so it keeps
+    the bound's cost. A body framed by `Content-Length` has no chunks to gather: the scratch
+    65,536-byte POST and echo ran 1,227,934 and 27,630 against 1,227,567 and 27,531 with the
+    bound (the echo's windows spread from 27,529 to 27,751 on this build), and 1,226,444 and
+    26,672 before it, so the echo keeps the bound's cost of about 3%. `get-own`, `post-own`
+    and `media-stream` counted the same as the bound's build, with the same allocations, and
+    every answer matched the bound's build byte for byte.
+    The tiny-chunk flood's new-client wait with gathering, against the bound's build and v0.3.2, is being measured as above; its table goes here.
+
     Apps can bound exposure to clients that pipeline and do not read
     with `App::max_connections` and `App::send_timeout`, or use a proxy that does not pipeline
     to its origin.
@@ -12345,6 +12382,8 @@ rules something out.
     as reported above); measured (the tiny-chunk flood's new-client wait at `41a8bd30e` against
     `9c117adaa` and v0.3.2 and at `84157f40c` against v0.3.2, and the request-cost counts of
     `84157f40c` against `14397b31e` and of `41a8bd30e` against `9c117adaa`, as reported above);
+    measured (the request-cost counts of `30f6ecf8df`, gathering, against `49712a33d6` and
+    `14397b31e`, and the tiny-chunk flood's new-client wait with gathering, as reported above);
     measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); platform (RFC 9110 and RFC 9112 for the tunnel boundary and differences
@@ -12375,8 +12414,9 @@ rules something out.
     is proposed, which reopens what a connection holds for a body no handler reads; a current
     native build's peak memory or new-client latency under a repeatable flood worsens beyond
     run-to-run variation against a checked native baseline; a change to how many pieces of a
-    body that has arrived one poll gives the app (`PIECES`), which takes the tiny-chunk flood's
-    new-client wait and the chunked request-cost rows again; the extra copy of a
+    body that has arrived one poll gives the app (`PIECES`), or to how many bytes a piece
+    gathers or what it gathers (`GATHER`), which takes the tiny-chunk flood's new-client wait and
+    the chunked request-cost rows again; the extra copy of a
     bodiless request's head returns or starting the body grows the serving future beyond its
     bound; a write or flush stalls past its send timeout, a quiet handler or stream waits past
     that timeout after a known EOF or the discard cap, a live pipeline is cut by the quiet
@@ -12407,8 +12447,9 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-11, `84157f40c`: the tiny-chunk flood's new-client wait and the
-    request-cost counts above; 2026-12-11, the head-limit class's first-write and replay control at
+    Last checked: 2026-12-11, `30f6ecf8df`: gathering's request-cost counts and the tiny-chunk
+    flood's new-client wait above; 2026-12-11, `84157f40c`: the tiny-chunk flood's new-client
+    wait and the request-cost counts above; 2026-12-11, the head-limit class's first-write and replay control at
     `c100de80c8`; 2026-12-10, `59235c3ee` (feed-only EOF exception): the loopback test
     observes both identity and gzip feeds lose their subscriber after TCP FIN within the
     5 s test bound, before any keep-alive. Chromium, Firefox and WebKit closed a native

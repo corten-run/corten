@@ -20,7 +20,8 @@
 //! request is read only when that body has ended. A client that waits to be told to send
 //! (`Expect: 100-continue`) is told when the app first asks, and never once any of the answer
 //! is written. Without waiting, [`Conn::pass`] checks whether a body the app dropped ends
-//! within [`PASSED`] bytes and two pieces, so it can keep the connection. The last read
+//! within [`PASSED`] bytes and two pieces (fewer by each chunk the app was given gathered behind
+//! another, as hyper would have read past it), so it can keep the connection. The last read
 //! or decoder step can go past the reuse threshold. If the check does not find an end within the
 //! limits, the connection ends with that request's answer, and nothing more is parsed: while
 //! that answer waits, at most [`PASSED`] bytes more are read and dropped, to learn of the client's end or a
