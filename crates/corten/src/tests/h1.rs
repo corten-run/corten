@@ -137,7 +137,7 @@ async fn planned_text_matches_staged_wire_answers() {
                     )
                     .route::<PlannedEmpty>(crate::route::get(|| async { "" }))
                     .route::<PlannedWithBody>(crate::route::get(|_: String| async { "body reader" }))
-                    .route::<WithState>(crate::route::get(|_: crate::State<()>| async { "app state" }))
+                    .route::<WithState>(crate::route::get(|_: crate::extract::State<()>| async { "app state" }))
                     .route::<Fallible>(crate::route::get(|| async { Ok::<String, crate::Error>(String::from("fallible")) }))
                     .route::<Unstored>(crate::route::get(|| async { crate::NoStore::new(String::from("no store")) }));
                 #[cfg(feature = "json")]
