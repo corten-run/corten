@@ -383,7 +383,7 @@ limits and [host checks](#host-names) apply. The details are:
    fails when its next transport read notices expiry. The connection closes as after a clean
    FIN, waiting for the transport's shutdown under `send_timeout`. With `send_timeout(None)`
    that wait has no timeout: plain TCP shuts down without waiting, but TLS can wait to send
-   `close_notify` and still holds its place under `max_connections`. A clean FIN does not cancel
+   `close_notify` and still holds its place under `max_connections`. For an ordinary response, a clean FIN does not cancel
    waiting work. Once the server has read it and flushed its output, `send_timeout` (60 s by
    default) bounds a wait in which nothing is written, even with `deadline(None)`. With
    `send_timeout(None)`, the 60 s bound is only for this quiet wait. On a runtime with no clock (built
@@ -397,11 +397,15 @@ limits and [host checks](#host-names) apply. The details are:
    HTTP/1.1 (an HTTP/1.0 request, whose connection closes by default, gets `HTTP/1.0 503` with
    no connection field); an answer already started is cut. The client may still be reading,
    and to it a cut answer that its close ends (HTTP/1.0 without a length, or a stream with
-   neither a length nor chunks) looks complete. A proxy tells the app
-   its client left by closing its upstream connection cleanly, which looks the same
-   ([Deploying](deploy.md#cortens-own-connection)): keep a handler deadline, and bound any
-   stream that must end. Corten's own live streams and feeds write a keep-alive every
-   15 seconds, so they find a departed viewer by those writes 15 to 30 seconds later.
+   neither a length nor chunks) looks complete. A proxy may tell the app its client left by
+   closing its upstream connection cleanly, which looks the same
+   ([Deploying](deploy.md#cortens-own-connection)). A started [live feed subscription](live-data.md#rows-feeds)
+   returned as a `FeedResponse` is cut once EOF is known, its producer is waiting, and the
+   server has flushed its output.
+   It need not wait for the next event or keep-alive. A client that still wants events must
+   leave its sending side open. Other responses, including live fragments, ordinary relayed
+   event streams and a feed's finite resync reply, keep the ordinary half-close rule.
+   Keep a handler deadline and bound any stream that must end when EOF is not visible.
 
    If an upload its handler gave up on does not end in Corten's reuse check (item 5), no
    more of it is parsed. While the answer waits, Corten can read and discard up to 24 KiB
