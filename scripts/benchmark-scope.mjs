@@ -6,23 +6,6 @@ import { appendFileSync } from "node:fs";
 const tooling = [".node-version", "package.json", "package-lock.json", ".dockerignore", ".gitattributes", ".gitignore",
   "scripts/benchmark-scope.mjs", "scripts/steady.mjs"];
 const rustInputs = ["Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain", "rust-toolchain.toml", "crates"];
-// Exact paths only. Other workloads files can supply shared parity inputs.
-const workloadFilesForCortenOnly = new Set(["README.md", "CLOUD.md", "cloud-production.mjs", "droplet.mjs", "fleet.mjs", "fleet.test.mjs", "fleet-production.test.mjs",
-  "fleet-provider-test-worker.mjs", "fleet-verify.mjs", "group-continuation.mjs",
-  "cloud-account-diagnostics.test.mjs", "cloud-control-controller.test.mjs", "cloud-controller.test.mjs",
-  "cloud-failed-native.test.mjs", "cloud-fleet.test.mjs", "cloud-grouped-failure.test.mjs", "cloud-preplan-archive.test.mjs",
-  "cloud-production.test.mjs", "cloud-provider-worker.test.mjs", "cloud-public-errors.test.mjs", "cloud-recovery.test.mjs",
-  "cloud-setup-recovery.test.mjs"].map(name => "bench/workloads/" + name));
-const fullstackCounterFiles = new Set(["README.md", "count-pairs.mjs", "count-perf.mjs", "count-pairs.test.mjs", "round.test.mjs"]
-  .map(name => "bench/fullstack/" + name));
-const catalogShared = [...tooling, ".github/workflows/catalog.yml", "bench/load-tool.mjs",
-  // The classic TypeScript compiler native replay's binding parser loads, and its package.
-  "bench/typescript.mjs", "bench/package.json", "bench/package-lock.json",
-  "bench/catalog", "bench/client-heavy", "bench/fullstack-browser", "bench/hardening",
-  "bench/json-api", "bench/live", "bench/marketplace", "bench/mixed-production", "bench/workloads",
-  // The catalog and marketplace checkers read these for every app.
-  "bench/fullstack/apps/axum-maud/static/style.css", "bench/fullstack/apps/axum-maud/static/components.css",
-];
 const kernelInputs = [...tooling, ".github/workflows/benchmark-evidence.yml", "bench", "scripts"];
 // Includes the core suite's committed source-custody roots, checked against captureSources.
 const evidenceInputs = [...kernelInputs, ...rustInputs,
@@ -36,44 +19,11 @@ const requestCostInputs = [".node-version", ".github/workflows/request-cost.yml"
   "Cargo.toml", "Cargo.lock", "crates/corten", "crates/corten-macros", "crates/corten-feed", "crates/corten-protocol",
   "bench/request-cost"];
 const matches = (path, inputs) => inputs.some(input => path === input || path.startsWith(`${input}/`));
+export const catalogScopeInputs = { tooling, rustInputs, matches };
 const sha = /^[0-9a-f]{40}$/;
 const scopeWorkflows = { catalog: "catalog.yml", evidence: "benchmark-evidence.yml", "ci-base": "ci.yml" };
 const cumulativeVersion = "-cumulative-v1";
 const mainRunLimit = 100;
-
-export function selectScope(allApps, paths) {
-  if (paths === undefined) return { apps: allApps, json: true };
-  const selected = new Set();
-  let json = false;
-  for (const path of paths) {
-    if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {
-      selected.add("corten");
-    } else if (workloadFilesForCortenOnly.has(path) || fullstackCounterFiles.has(path) || path === "bench/catalog/README.md"
-      || path === "bench/fullstack/server-refresh.md"
-      || path === "bench/live/apps/corten/Cargo.lock" || path === "bench/marketplace/corten/Cargo.lock") {
-      // Only Corten builds from the root context. Keep the harness and both JSON jobs.
-      // Neighbors of the guide or locks can be shared parity drivers.
-      selected.add("corten");
-      json = true;
-    } else if (matches(path, catalogShared)) {
-      return { apps: allApps, json: true };
-    } else if (path.startsWith("bench/fullstack/apps/")) {
-      const [, , , app, file] = path.split("/");
-      if (!file || (app !== "aspnet-aot" && !allApps.includes(app))) return { apps: allApps, json: true };
-      if (app === "aspnet-aot") json = true;
-      else selected.add(app);
-      // FastAPI's native and trace checks reuse the Express driver.
-      if (path === "bench/fullstack/apps/express/check-native.mjs") selected.add("fastapi");
-      // These Gin helpers also drive the other compiled apps' alert checks.
-      if (/^bench\/fullstack\/apps\/gin\/(check-alerts|compiled-check|hydration-diagnostics)\.mjs$/.test(path)) {
-        for (const peer of ["drogon", "topcoat", "leptos"]) selected.add(peer);
-      }
-    } else if (matches(path, ["bench/fullstack"])) {
-      return { apps: allApps, json: true };
-    }
-  }
-  return { apps: allApps.filter(app => selected.has(app)), json };
-}
 
 export function selectEvidence(paths) {
   return paths === undefined || paths.some(path => matches(path, evidenceInputs));
@@ -204,7 +154,8 @@ if (import.meta.main) {
   } else {
     const paths = await eventPaths(process.env, undefined, process.env, options);
     if (workflow === "catalog") {
-      const { apps, json } = selectScope(JSON.parse(PARITY_APPS), paths);
+      const { selectCatalog } = await import("./catalog-scope.mjs");
+      const { apps, json } = selectCatalog(JSON.parse(PARITY_APPS), paths, catalogScopeInputs);
       appendFileSync(GITHUB_OUTPUT, `apps=${JSON.stringify(apps)}\njson=${json}\n`);
     } else if (workflow === "evidence") {
       appendFileSync(GITHUB_OUTPUT, `run=${selectEvidence(paths)}\nkernel=${selectKernel(paths)}\n`);

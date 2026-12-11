@@ -12,18 +12,20 @@ import { deploymentSha256 } from "../deployments.mjs";
 import { ExecutableHelperUnsettled, executableIdentity, executableProofFailure, executableProofFailureMessage, executableReference, hashExecutableDescriptor, participantExecutables } from "./participant-executables.mjs";
 import { browserContainers } from "../../fullstack-browser/contract.mjs";
 import { commandCpuSet as boundCommandCpuSet, cpuRanges, cpuSetWithin, liveApplication, liveGroup, nativeControlPartition } from "./native-roles.mjs";
-import { browserSealRefusal, validBrowserSeal } from "./process.mjs";
+import { browserMonotonicMs, browserSealRefusal, publishBrowserTeardownSample, validBrowserSeal } from "./process.mjs";
 
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const serial = (v) => `${JSON.stringify(v)}\n`;
 const fields = ["cgroup.procs", "cgroup.events", "cpu.stat", "cpu.max", "cpuset.cpus.effective", "memory.current", "memory.peak", "memory.max", "memory.events"];
 const root = "/sys/fs/cgroup";
 const sampleIntervalMs = 100, maximumSampleGapMs = 1000;
+const browserTeardownReserveMs = 200, browserTeardownMarginMs = 50;
 const browserStorageYieldMs = 50;
 const browserDockerCaptureReserveMs = 50;
 const observationOperations = new WeakMap();
 const executableRecheckReasons = new WeakMap();
 const executableSuccessors = new WeakMap();
+const jsonExecutableMismatches = new WeakMap();
 const inlineImages = new WeakMap();
 const dockerExecutableOwners = new WeakMap();
 const censusImage = (record) => record.executableRef ?? inlineImages.get(record);
@@ -35,6 +37,7 @@ function observing(operation, action) {
   }
 }
 export { processIdentity, processRecordKey };
+export { browserDockerGateEnv } from "./process.mjs";
 export function processRole(cmdline, executablePath) {
   const argv = cmdline.split("\0");
   const role = argv.find((arg) => /^--type=(renderer|utility|zygote|gpu-process)$/.test(arg));
@@ -52,15 +55,33 @@ function groupPath(text) {
   const path = /^0::([^\n]+)\n?$/.exec(text)?.[1];
   assert.ok(path && posix.isAbsolute(path) && !path.split("/").includes("..")); return path;
 }
-function readGroup(path, keys = fields, directories) {
+function readGroup(path, keys = fields, directories, deadline) {
   const actual = join(root, path);
   const directory = lstatSync(actual);
   assert.ok(!directory.isSymbolicLink());
   directories?.push([actual, directory.dev, directory.ino]);
-  return { path, files: Object.fromEntries(keys.map((key) => {
+  const files = Object.fromEntries(keys.map((key) => {
     try { return [key, readFileSync(join(actual, key), "utf8")]; }
     catch (error) { if (error.code === "ENOENT") return [key, null]; throw error; }
-  })) };
+  }));
+  const current = files["memory.current"], peak = files["memory.peak"], count = /^\d+\n?$/;
+  if (deadline !== undefined && typeof current === "string" && typeof peak === "string"
+    && count.test(current) && count.test(peak) && BigInt(peak) < BigInt(current)) {
+    // These kernel counters are not read atomically. Keep the original
+    // current and allow only a fresh peak from the same directory.
+    const checkDirectory = () => {
+      // A late disappearance is not an opening scope miss.
+      const observed = lstatSync(actual, { throwIfNoEntry: false });
+      assert.ok(observed?.isDirectory() && !differentInode(directory, observed), "cgroup changed during memory peak read");
+      assert.ok(performance.now() < deadline, "cgroup memory peak read exceeded the census deadline");
+    };
+    checkDirectory();
+    const readback = readFileSync(join(actual, "memory.peak"), "utf8");
+    checkDirectory();
+    assert.ok(count.test(readback) && BigInt(readback) >= BigInt(current), "cgroup memory peak is invalid or below current");
+    files["memory.peak"] = readback;
+  }
+  return { path, files };
 }
 const cpusetField = "cpuset.cpus.effective";
 const effectiveCpuSet = (path) => readGroup(path, [cpusetField]).files[cpusetField]?.trim();
@@ -169,10 +190,10 @@ function openInlineExecutable(at, inline, fresh = false) {
   }
 }
 const openingScopeMisses = new WeakSet();
-function scopeGroups(path, keys = fields, firstOpening = false) {
+function scopeGroups(path, keys = fields, firstOpening = false, deadline) {
   const groups = [];
   function walk(current) {
-    try { groups.push(observing("cgroup-read", () => readGroup(current, keys))); }
+    try { groups.push(observing("cgroup-read", () => readGroup(current, keys, undefined, deadline))); }
     catch (error) {
       if (firstOpening && current === path && error?.code === "ENOENT" && error.path === join(root, path))
         openingScopeMisses.add(error);
@@ -259,7 +280,8 @@ function captureCensusProcess(pid, current, executables, pending, inline, previo
         closing.check();
         if (closing.image === opening.image) return;
         const inodeChanged = differentInode(opening, closing), error = executableMismatch(inodeChanged ? "device-or-inode" : "metadata");
-        if (allowSuccessor && previousProcesses && !censusRename && inodeChanged && opening.hash !== closing.hash && String(identity.pid) === pid)
+        const eligible = allowSuccessor && previousProcesses && !censusRename && inodeChanged && opening.hash !== closing.hash && String(identity.pid) === pid;
+        if (eligible)
           anchorSuccessor(error, previousProcesses, stat, closingStat, identity, cgroup, opening.image, closing.image, () => {
             opening.checkHash();
             closing.checkHash();
@@ -270,6 +292,10 @@ function captureCensusProcess(pid, current, executables, pending, inline, previo
                 "executable successor process changed");
             });
           });
+        if (inodeChanged) jsonExecutableMismatches.set(error, { identity, cgroup,
+          openingSha256: opening.hash, closingSha256: closing.hash,
+          refusal: censusRename ? "name-changed" : opening.hash === closing.hash ? "same-bytes"
+            : eligible ? "no-anchor" : "retry-unavailable" });
         throw error;
       } finally { closing.close(); }
     });
@@ -280,8 +306,8 @@ function captureCensusProcess(pid, current, executables, pending, inline, previo
     return record;
   } finally { openingInline?.close(); }
 }
-function snapshotOnce(path, executables, pending, previousProcesses, allowSuccessor, successor, firstOpening, inline) {
-  const groups = scopeGroups(path, fields, firstOpening), processes = [];
+function snapshotOnce(path, executables, pending, previousProcesses, allowSuccessor, successor, firstOpening, inline, deadline) {
+  const groups = scopeGroups(path, fields, firstOpening, deadline), processes = [];
   const before = observing("snapshot-membership", () => membership(groups));
   for (const group of groups) {
     const current = group.path;
@@ -307,13 +333,19 @@ function snapshot(path, executables, pending, lastSampleAt = null, timing, previ
   for (;;) {
     if (gateDeadline !== Infinity) checkBrowserSampleDeadline(gateDeadline);
     const inlineRetry = inline && successor;
-    if (inlineRetry && performance.now() >= deadline) throw race;
+    if (inlineRetry) {
+      const now = performance.now();
+      if (now >= deadline) {
+        Object.assign(timing, { censusMs: Math.round(now - started), attempts, retryDeadline: true });
+        throw race;
+      }
+    }
     inline?.attempt.clear(); // Nothing from a refused census can seed its successor's lookup.
     attempts++;
     try {
       const attempt = () => {
         const observed = snapshotOnce(path, executables, pending, previousProcesses, timing && !successor, successor, attempts === 1,
-          inlineRetry ? { ...inline, checkDeadline() { if (performance.now() >= deadline) throw race; } } : inline);
+          inlineRetry ? { ...inline, checkDeadline() { if (performance.now() >= deadline) throw race; } } : inline, deadline);
         if (successor) observing("executable-recheck-successor", () => {
           assert.ok(observed.processes.some((p) => censusImage(p) === successor.ref && sameProcess(p, successor.identity, successor.cgroup)));
           if (successor.parent) assert.ok(observed.processes.some((p) =>
@@ -332,10 +364,12 @@ function snapshot(path, executables, pending, lastSampleAt = null, timing, previ
       const missing = ["ENOENT", "ESRCH"].includes(error.code) && processReads.has(operation);
       const ended = performance.now(), left = deadline - ended;
       const next = executableSuccessors.get(error);
-      if (inlineRetry && left <= 0) throw race;
       if (successor || (!changed && !missing && !next) || left <= 0) {
-        if (timing) Object.assign(timing, { censusMs: Math.round(ended - started), attempts });
-        throw error;
+        if (timing) {
+          Object.assign(timing, { censusMs: Math.round(ended - started), attempts });
+          if (inline && (inlineRetry || next) && left <= 0) timing.retryDeadline = true;
+        }
+        throw inlineRetry && left <= 0 ? race : error;
       }
       race = error; successor = next;
       Atomics.wait(retryPause, 0, 0, Math.min(1, left));
@@ -345,17 +379,20 @@ function snapshot(path, executables, pending, lastSampleAt = null, timing, previ
 
 function docker(args, deadline) {
   // A fixed local daemon endpoint, not DOCKER_HOST/config supplied by the archive.
+  const stage = args[1] === "ls" ? "deadline-list" : "deadline-inspect";
   const timeout = deadline === undefined ? maximumSampleGapMs : Math.floor(deadline - performance.now());
-  if (timeout < 1) throw new BrowserSampleDeadline("Browser sample continuity deadline exceeded");
+  if (timeout < 1) throw new BrowserSampleDeadline(stage);
   try {
-    return execFileSync("docker", ["--host", "unix:///var/run/docker.sock", ...args], {
+    const stdout = execFileSync("docker", ["--host", "unix:///var/run/docker.sock", ...args], {
       encoding: "utf8", timeout, ...(deadline === undefined ? {} : { killSignal: "SIGKILL" }), maxBuffer: 16 * 2 ** 20,
       env: { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME: "/root", LANG: "C.UTF-8" },
       stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
     }).trim();
+    if (deadline !== undefined) checkBrowserSampleDeadline(deadline, performance.now(), stage);
+    return stdout;
   } catch (error) {
-    if (deadline !== undefined && error.code === "ETIMEDOUT")
-      throw new BrowserSampleDeadline("Browser sample continuity deadline exceeded");
+    if (deadline !== undefined && (error.code === "ETIMEDOUT" || performance.now() >= deadline)
+      && !(error instanceof BrowserSampleDeadline)) throw new BrowserSampleDeadline(stage, undefined, { cause: error });
     throw error;
   }
 }
@@ -398,13 +435,15 @@ export function captureBrowserParticipant(id, executables = new Map(), pending, 
   // A container's first process renames itself or execs its entrypoint just
   // after Docker reports it running. Only that identity churn on a container
   // Docker started within the continuity window is rechecked: the whole capture
-  // is taken again, with no new attempt after a fixed budget. Success must bind the same
-  // container start, PID and kernel start time; anything else stays a gap.
+  // is taken again. A closing name check can fail late in the first capture;
+  // budget that recheck from the failure, not the opening inspect. Never
+  // start outside the participant's one-second window or accept a different
+  // process. An earlier caller deadline still bounds the Docker reads.
   const began = performance.now();
-  let bound, failed;
+  let bound, failed, retryUntil;
   for (let attempts = 1; ; attempts++) {
     // The budget bounds when an attempt may start, so recheck it after each pause.
-    if (failed && performance.now() - began >= startupRetryMs) throw failed;
+    if (failed && performance.now() >= retryUntil) throw failed;
     // Bind identity before the executable transaction commits: a rejected
     // capture must pin no executable.
     const capture = () => {
@@ -420,10 +459,16 @@ export function captureBrowserParticipant(id, executables = new Map(), pending, 
       if (error instanceof ClosingDockerExit) return error.record;
       const churn = error && typeof error === "object" ? startupChurn.get(error) : undefined;
       if (bound && error && typeof error === "object") startupAttempts.set(error, attempts);
-      if (!churn || performance.now() - began >= startupRetryMs) throw error;
+      const failedAt = performance.now();
+      if (!churn || bound && failedAt >= retryUntil) throw error;
       if (bound) startupRecheck({ container: { state: { Running: true, Pid: churn.pid, StartedAt: churn.startedAt } },
         kernel: { stat: churn.stat } }, bound, attempts);
-      else if (!justStarted(churn.startedAt)) throw error;
+      else {
+        if (!justStarted(churn.startedAt)) throw error;
+        const retryBegan = churn.diagnostic.stage === "process-name-close" ? failedAt : began;
+        retryUntil = Math.min(retryBegan + startupRetryMs, began + maximumSampleGapMs);
+        if (failedAt >= retryUntil) throw error;
+      }
       bound ??= churn; failed = error;
       if (deadline !== undefined) checkBrowserSampleDeadline(deadline, performance.now() + 1);
       Atomics.wait(retryPause, 0, 0, 1);
@@ -466,6 +511,13 @@ function stoppedDockerState(state, endedAt, earliest) {
   const at = Date.parse(finish);
   return at >= earliest && at <= endedAt;
 }
+export function browserRemovalStopped({ restartCount, state }) {
+  if (restartCount !== 0) return false;
+  if (state.Status === "exited") return stoppedDockerState(state, Infinity, -Infinity);
+  return state.Status === "created" && state.Pid === 0 && state.ExitCode === 0
+    && ["Running", "Paused", "Restarting", "OOMKilled", "Dead"].every((key) => state[key] === false)
+    && [state.StartedAt, state.FinishedAt].every((time) => /^0001-01-01T00:00:00(?:\.0+)?Z$/.test(time));
+}
 function canConfirmDockerExit({ state, restartCount }) {
   return state.Running === true && state.Status === "running" && state.Paused === false && state.Restarting === false
     && state.Dead === false && Number.isSafeInteger(restartCount) && restartCount >= 0;
@@ -495,7 +547,7 @@ function confirmDockerExit(inspect, running, startedAt, began, deadline) {
     const elapsed = performance.now() - began;
     if (elapsed >= exitRecheckDeadlineMs) return;
     if (elapsed < exitRecheckTargetMs) {
-      if (deadline !== undefined) checkBrowserSampleDeadline(deadline, began + exitRecheckTargetMs);
+      if (deadline !== undefined) checkBrowserSampleDeadline(deadline, began + exitRecheckTargetMs, "deadline-inspect");
       Atomics.wait(retryPause, 0, 0, exitRecheckTargetMs - elapsed);
     }
     const woke = performance.now() - began;
@@ -636,7 +688,6 @@ function dockerGapDiagnostic(error) {
   return { stage, ...(stage === "kernel-census" && typeof operation === "string" ? { operation } : {}),
     code: dockerGapCodes.has(code) ? code : "unknown", ...(attempts ? { attempts } : {}) };
 }
-export const browserDockerGateEnv = "CORTEN_BROWSER_DOCKER_GATE";
 export const browserDockerGateChildFd = 4; // The isolated bootstrap's IPC occupies fd 3.
 
 export function browserDockerGateIdentity(fd) {
@@ -662,22 +713,28 @@ export function reopenBrowserDockerGate({ fd, identity }) {
   }
 }
 
-class BrowserSampleDeadline extends Error {}
-function checkBrowserSampleDeadline(deadline, now = performance.now()) {
-  if (now >= deadline) throw new BrowserSampleDeadline("Browser sample continuity deadline exceeded");
+const sampleDeadlineCodes = ["deadline-lock-wait", "deadline-list", "deadline-inspect", "deadline-post-capture"];
+class BrowserSampleDeadline extends Error {
+  constructor(code, message = "Browser sample continuity deadline exceeded", options) {
+    super(message, options);
+    this.code = code;
+  }
+}
+function checkBrowserSampleDeadline(deadline, now = performance.now(), code = "deadline-post-capture") {
+  if (now >= deadline) throw new BrowserSampleDeadline(code);
 }
 
 export function lockBrowserDocker(gate, removal = false, deadline, reserveMs = 0) {
   const fd = reopenBrowserDockerGate(gate);
   const timedOut = "Browser Docker gate acquisition timed out";
-  const timeoutError = () => removal ? new Error(timedOut) : new BrowserSampleDeadline(timedOut);
+  const timeoutError = () => removal ? new Error(timedOut) : new BrowserSampleDeadline("deadline-lock-wait", timedOut);
   let acquired = false;
   try {
-    const remaining = removal ? 2250 : deadline - performance.now();
+    const remaining = removal && deadline === undefined ? 2250 : deadline - performance.now();
     if (!Number.isFinite(remaining) || remaining < 1) throw timeoutError();
     const immediate = !removal && remaining - reserveMs < 1;
     const waitMs = Math.floor(remaining - (immediate ? 0 : reserveMs));
-    const timing = immediate ? ["-n"] : ["-w", removal ? "2" : String(waitMs / 1000)];
+    const timing = immediate ? ["-n"] : ["-w", removal && deadline === undefined ? "2" : String(waitMs / 1000)];
     // flock exits after acquiring. The caller alone holds the lock until close.
     try {
       execFileSync("/usr/bin/flock", [removal ? "-x" : "-s", "-E", "75", ...timing, "0"], {
@@ -687,7 +744,7 @@ export function lockBrowserDocker(gate, removal = false, deadline, reserveMs = 0
       if (error.status === 75 || error.code === "ETIMEDOUT") throw timeoutError();
       throw new Error("Browser Docker gate acquisition failed");
     }
-    if (!removal && performance.now() >= deadline - (immediate ? 0 : reserveMs)) throw timeoutError();
+    if (deadline !== undefined && performance.now() >= deadline - (immediate ? 0 : reserveMs)) throw timeoutError();
     acquired = true;
     return () => closeSync(fd);
   } finally {
@@ -695,18 +752,43 @@ export function lockBrowserDocker(gate, removal = false, deadline, reserveMs = 0
   }
 }
 
-function browserDocker(excluded, executables, pending, noteGap, noteRecheck, deadline, trackOwnership) {
-  const inventory = docker(["container", "ls", "-aq", "--no-trunc"], deadline).split("\n").filter(Boolean).sort();
-  assert.equal(new Set(inventory).size, inventory.length); inventory.forEach((id) => assert.match(id, containerId));
+function browserDocker(excluded, executables, pending, noteGap, noteRecheck, deadline, trackOwnership, retiring, retired) {
+  const list = () => {
+    const ids = docker(["container", "ls", "-aq", "--no-trunc"], deadline).split("\n").filter(Boolean).sort();
+    assert.equal(new Set(ids).size, ids.length); ids.forEach((id) => assert.match(id, containerId));
+    return ids;
+  };
+  let inventory = list();
+  if (retired?.size) assert.ok(!inventory.some((id) => retired.has(id)), "Browser Docker ID reappeared after removal");
   const participants = [], gaps = [];
   for (const id of inventory.filter((id) => !excluded.has(id))) {
     try {
       const record = captureBrowserParticipant(id, executables, pending, deadline, trackOwnership);
+      if (id === retiring?.stopped.id) {
+        const { container, kernel } = record;
+        assert.ok(kernel === null && dockerExecutableOwners.get(container) === retiring.task);
+        // The daemon can report removal in progress, but it must still describe
+        // the exact stopped container the observer admitted.
+        assert.equal(typeof container.state.Dead, "boolean");
+        const state = container.state.Status === "removing"
+          ? { ...container.state, Status: retiring.stopped.state.Status, Dead: false } : container.state;
+        assert.deepEqual({ ...container, state }, retiring.stopped);
+      }
       if (startupRechecks.has(record)) noteRecheck(startupRechecks.get(record));
       participants.push(record);
     }
     catch (error) {
       if (error instanceof BrowserSampleDeadline) throw error;
+      if (id === retiring?.stopped.id && dockerParticipantStages.get(error) === "inspect-open"
+        && error.status === 1 && !error.signal) {
+        // One exact stopped ID may disappear between list and inspect. A fresh
+        // all-container list must confirm it, with no other inventory change.
+        const after = list();
+        if (isDeepStrictEqual(after, inventory.filter((value) => value !== id))) {
+          inventory = after;
+          continue;
+        }
+      }
       gaps.push(id); noteGap(error);
     }
   }
@@ -807,6 +889,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
   const browser = binding.request.group === "fullstack-browser";
   const browserSeal = browser && browserDockerGate && invocation === binding.execution?.invocation ? browserExecutableOrigins() : null;
   const sealSamples = browserSeal && new EventEmitter();
+  const retired = browserSeal && new Set();
   const catalog = binding.request.group === "catalog-page";
   const executableCensus = catalog || terminalClockPolicy(binding, invocation, round, "prepare") === "preparation";
   const commandCpus = boundCommandCpuSet(binding);
@@ -818,7 +901,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
   for (const id of excluded) assert.match(id, containerId);
   const path = `${parent}/native-${command}-${randomBytes(8).toString("hex")}`;
   mkdirSync(join(root, path)); // Exclusive creation. Never adopt a saved or existing cgroup.
-  let context, writer, pending = null, closed = false, timer, captureGate;
+  let context, writer, pending = null, closed = false, timer, captureGate, retiring;
   const startupSignals = [...new Set([signal, startupSignal].filter(Boolean))];
   function releaseStartup() { for (const value of startupSignals) value.removeEventListener("abort", dispose); }
   function stopSampling() { if (browser) clearTimeout(timer); else clearInterval(timer); }
@@ -886,12 +969,23 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
   function failure(phase, error, timing) {
     // Retain fixed public codes only, never messages, stacks, paths or arbitrary
     // error properties. First/last plus a count bound disk and memory on failure.
-    if (error instanceof BrowserSampleDeadline) error = error.cause ?? error;
+    const deadlineCode = error instanceof BrowserSampleDeadline && sampleDeadlineCodes.includes(error.code) ? error.code : undefined;
+    if (deadlineCode) error = error.cause ?? error;
     const proofFailure = phase === "executables" ? error : null;
-    const code = proofFailure?.code ?? (["ENOENT", "ESRCH", "EACCES", "EPERM", "EIO", "ENOSPC", "EDQUOT", "EMFILE", "ENFILE", "ERR_ASSERTION"].includes(error?.code) ? error.code : "unknown");
+    const code = deadlineCode ?? proofFailure?.code ?? (["ENOENT", "ESRCH", "EACCES", "EPERM", "EIO", "ENOSPC", "EDQUOT", "EMFILE", "ENFILE", "ERR_ASSERTION"].includes(error?.code) ? error.code : "unknown");
     const executableRecheckReason = executableRecheckReasons.get(error);
+    const mismatch = phase === "interval" && timing?.attempts && jsonExecutableMismatches.get(error);
+    let jsonExecutableRecheck;
+    if (mismatch) {
+      const { identity, cgroup, openingSha256, closingSha256, refusal } = mismatch, anchor = executableSuccessors.get(error);
+      jsonExecutableRecheck = { refusal: timing.retryDeadline ? "retry-deadline" : refusal,
+        anchor: anchor ? anchor.parent ? "parent" : "process" : null,
+        processKey: sha(JSON.stringify([identity.pid, identity.startTicks, cgroup])), openingSha256, closingSha256,
+        attempts: timing.attempts, censusMs: timing.censusMs };
+    }
     const entry = { phase, operation: proofFailure?.operation ?? observationOperations.get(error) ?? sampleOperation, code,
       ...(executableRecheckReason ? { executableRecheckReason } : {}),
+      ...(jsonExecutableRecheck ? { jsonExecutableRecheck } : {}),
       ...(proofFailure?.executableRef ? { executableRef: proofFailure.executableRef } : {}),
       at: Date.now(), samples, lastSampleAt, ...(catalog && timing?.attempts ? { catalogCensus: timing } : {}) };
     observerFailures.count++; observerFailures.first ??= entry; observerFailures.last = entry;
@@ -902,8 +996,10 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
   }
   function sample(timing, terminalGateDeadline) {
     const previous = lastSampleAt;
-    let scope;
-    const capture = browserSeal ? () => collectSample(timing, terminalGateDeadline, (processes) => { scope = processes; })
+    let scope, captureStarted;
+    const capture = browserSeal ? () => collectSample(timing, terminalGateDeadline, (processes, started) => {
+      scope = processes; captureStarted = started;
+    })
       : timing !== undefined || terminalGateDeadline !== undefined ? () => collectSample(timing, terminalGateDeadline) : collectSample;
     const observed = pending ? pending.transaction(capture) : capture();
     // Admission and capture commit precede notification: startup cancellation
@@ -916,6 +1012,27 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
         failure(closed ? "finish" : "interval", new Error(browserSealRefusal));
       }
       sealSamples.emit("sample", discontinuity || !!observed.docker.gaps.length);
+      if (!closed && !observerError && !faultNotified && !discontinuity && !observed.docker.gaps.length) {
+        if (retiring && !observed.docker.inventory.includes(retiring.stopped.id)) {
+          retired.add(retiring.stopped.id);
+          retiring = undefined;
+        }
+        publishBrowserTeardownSample(captureGate.identity, ({ task, container, stop }) => {
+          if (retiring) return false;
+          const target = observed.docker.participants.find((p) => p.container.id === container
+            && dockerExecutableOwners.get(p.container) === task);
+          if (!target) return false;
+          if (stop) {
+            const grantedFrom = browserMonotonicMs(), now = performance.now();
+            const reserve = Math.max(browserTeardownReserveMs, now - captureStarted + browserTeardownMarginMs);
+            const remaining = Math.floor(captureStarted + maximumSampleGapMs - reserve - now);
+            return remaining >= sampleIntervalMs && grantedFrom + remaining;
+          }
+          if (target.kernel !== null || !browserRemovalStopped(target.container)) return false;
+          retiring = { task, stopped: target.container };
+          return true;
+        });
+      }
     }
     if (discontinuity || observed.docker?.gaps.length) {
       if (closed && captureGate) {
@@ -944,6 +1061,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
       const reserve = terminalGateDeadline === undefined && !(browser && timing !== undefined);
       return lockBrowserDocker(captureGate, false, gateDeadline, reserve ? browserDockerCaptureReserveMs + browserStorageYieldMs : 0);
     });
+    const captureStarted = recordScope && performance.now();
     try {
       observed = snapshot(path, executables, pending, lastSampleAt, timing, previousCensusProcesses, inline, gateDeadline);
       observedMono = captureGate ? performance.now() : undefined;
@@ -961,13 +1079,14 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
         return key;
       });
       sampleOperation = "docker-inventory";
-      if (captureDocker) observed.docker = browserDocker(excluded, executables, pending, noteDockerGap, noteDockerStartupRecheck, gateDeadline, browserSeal);
+      if (captureDocker) observed.docker = browserDocker(excluded, executables, pending, noteDockerGap, noteDockerStartupRecheck,
+        gateDeadline, browserSeal, retiring, retired);
     } catch (error) {
       // A failed capture can spend the continuity budget before reaching the
       // success-path deadline checks. Keep its diagnostic when reporting the gap.
       if (gateDeadline !== undefined && (sampleOperation === "snapshot" || sampleOperation === "docker-inventory")
         && !(error instanceof BrowserSampleDeadline) && performance.now() >= gateDeadline)
-        throw new BrowserSampleDeadline("Browser sample continuity deadline exceeded", { cause: error });
+        throw new BrowserSampleDeadline("deadline-post-capture", undefined, { cause: error });
       throw error;
     } finally { unlock?.(); }
     if (liveCpus) for (const { kernel } of observed.docker.participants) if (kernel) {
@@ -982,7 +1101,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
     admitInlineLookups();
     if (executableCensus || inline) previousCensusProcesses = processes;
     samples++; lastSampleAt = observed.at; lastSampleMono = observedMono;
-    recordScope?.(processes);
+    recordScope?.(processes, captureStarted);
     return observed;
   }
   // The fresh bootstrap still waits for IPC outside this empty command scope.
@@ -1257,8 +1376,9 @@ export function inspectLifetime(binding, invocation, directory, expected) {
 }
 
 export function inspectBrowserParticipants(subject, observation, cpus) {
-  assert.equal(subject.schema, "native-browser-host-subject/v2");
-  return inspectContainerParticipants(subject, observation, cpus, browserContainers, { terminalClockAfterInspect: true });
+  const removalModes = subject.schema === "native-browser-host-subject/v3";
+  assert.ok(removalModes || subject.schema === "native-browser-host-subject/v2");
+  return inspectContainerParticipants(subject, observation, cpus, browserContainers, { terminalClockAfterInspect: true, removalModes });
 }
 
 export function inspectLiveActors(binding, observation, tools, participants, windows) {
@@ -1308,7 +1428,7 @@ export function inspectLiveActors(binding, observation, tools, participants, win
   return byApp.size === observed.size;
 }
 
-function inspectContainerParticipants(subject, observation, cpus, containerBudgets, { terminalClockAfterInspect = false } = {}) {
+function inspectContainerParticipants(subject, observation, cpus, containerBudgets, { terminalClockAfterInspect = false, removalModes = false } = {}) {
   assert.ok(Array.isArray(subject.participants));
   const ids = new Set(), { samples } = observation;
   const baseline = new Set(observation.context.dockerBaseline);
@@ -1352,6 +1472,14 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       if (limits.CpusetCpus !== cpus[p.role] || limits.NanoCpus !== cpu * 1000000000 || limits.Memory !== memoryBytes) return false;
     }
     for (const key of ["Paused", "Restarting", "Dead"]) assert.equal(p.terminal.state[key], false);
+    if (removalModes) {
+      assert.ok(p.removal?.mode === "stopped" || p.removal?.mode === "forced");
+      assert.ok(Number.isSafeInteger(p.removal.at) && p.removal.at >= (p.window?.endedAt ?? subject.executionWindow.startedAt)
+        && p.removal.at <= subject.executionWindow.endedAt);
+      const closing = samples.at(-1);
+      if (!closing || closing.at < p.removal.at || closing.docker.inventory.includes(p.id)) return false;
+    }
+    const stoppedRemoval = removalModes && p.removal.mode === "stopped";
     if (p.window === null) {
       assert.equal(p.terminal.restartCount, 0);
       assert.equal(p.terminal.state.Status, "created");
@@ -1359,13 +1487,37 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       assert.equal(p.terminal.state.ExitCode, 0);
       for (const key of ["Paused", "Restarting", "OOMKilled", "Dead"]) assert.equal(p.terminal.state[key], false);
       for (const key of ["StartedAt", "FinishedAt"]) assert.match(p.terminal.state[key], /^0001-01-01T00:00:00(?:\.0+)?Z$/);
-      for (const r of samples.flatMap((s) => s.docker?.participants.filter((r) => r.container.id === p.id) ?? [])) {
+      let previousStatus, removalSeen = false, absentAfterArtifact = false, sawCreated = false;
+      for (const r of samples.flatMap((s) => {
+        const matches = s.docker?.participants.filter((r) => r.container.id === p.id) ?? [];
+        return removalModes && !matches.length ? [null] : matches;
+      })) {
+        if (!r) {
+          absentAfterArtifact ||= previousStatus !== undefined;
+          previousStatus = undefined;
+          continue;
+        }
+        if (removalModes) assert.ok(!absentAfterArtifact, "Browser Docker ID reappeared after removal");
+        if (removalModes && r.startedAt > p.removal.at) return false;
         assert.equal(r.kernel, null); assert.equal(r.container.imageId, p.imageId); assert.equal(r.container.restartCount, 0);
-        assert.equal(r.container.state.Status, "created"); assert.equal(r.container.state.Running, false); assert.equal(r.container.state.Pid, 0);
+        const { Status: status } = r.container.state;
+        if (!removalModes) {
+          assert.equal(status, "created");
+          assert.equal(r.container.state.Dead, false);
+        } else if (status === "removing") {
+          if (previousStatus !== "created" && previousStatus !== "removing") return false;
+          if (stoppedRemoval && !sawCreated) return false;
+          assert.equal(typeof r.container.state.Dead, "boolean");
+          removalSeen = true;
+        } else if (status !== "created" || removalSeen || r.container.state.Dead !== false) return false;
+        previousStatus = status;
+        assert.equal(r.container.state.Running, false); assert.equal(r.container.state.Pid, 0);
         assert.equal(r.container.state.ExitCode, 0);
-        for (const key of ["Paused", "Restarting", "OOMKilled", "Dead"]) assert.equal(r.container.state[key], false);
+        for (const key of ["Paused", "Restarting", "OOMKilled"]) assert.equal(r.container.state[key], false);
         for (const key of ["StartedAt", "FinishedAt"]) assert.equal(r.container.state[key], p.terminal.state[key]);
+        if (status === "created" && (!stoppedRemoval || r.endedAt <= p.removal.at)) sawCreated = true;
       }
+      if (stoppedRemoval && !sawCreated) return false;
       continue; // Replayed stopped extraction or witnessed failed start, not an OS quota claim.
     }
     assert.notEqual(p.role, "artifact");
@@ -1382,19 +1534,31 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       || s.at <= startedAt && samples[i + 1]?.at >= startedAt
       || s.at >= endedAt && samples[i - 1]?.at <= endedAt);
     if (covering.length < 2 || covering.some((s) => !s.docker || s.docker.gaps.includes(p.id))) return false;
-    const records = samples.flatMap((s) => s.docker.participants.filter((r) => r.container.id === p.id));
+    const records = samples.flatMap((s) => {
+      const matches = s.docker.participants.filter((r) => r.container.id === p.id);
+      return removalModes && !matches.length ? [[s, null]] : matches.map((r) => [s, r]);
+    });
     for (const s of samples.filter((s) => s.at >= startedAt && s.at <= endedAt))
       if (!s.docker.participants.some((r) => r.container.id === p.id)) return false;
-    let identity, previousEnd = -1, phase = 0;
+    let identity, previousEnd = -1, phase = 0, sawExited = false, absentAfterStop = false;
     let stopped = p.terminal.state.Running ? undefined : p.terminal.state;
     const live = [], accounting = new Map(), ancestorControls = new Map();
-    for (const r of records) {
+    for (const [sample, r] of records) {
+      if (!r) {
+        if (stoppedRemoval && phase === 1 && !sample.docker.inventory.includes(p.id)) return false;
+        if (phase === 2) absentAfterStop = true;
+        continue;
+      }
+      if (removalModes) assert.ok(!absentAfterStop, "Browser Docker ID reappeared after removal");
+      if (removalModes && r.startedAt > p.removal.at) return false;
       assert.ok(Number.isSafeInteger(r.startedAt) && Number.isSafeInteger(r.endedAt) && r.endedAt >= r.startedAt
         && r.startedAt >= previousEnd); previousEnd = r.endedAt;
       if (r.endedAt - r.startedAt > maximumSampleGapMs) return false;
       const c = r.container;
       assert.equal(c.imageId, p.imageId); assert.equal(c.restartCount, 0);
-      for (const key of ["Paused", "Restarting", "Dead"]) assert.equal(c.state[key], false);
+      const disposing = removalModes && sawExited && r.kernel === null && c.state.Status === "removing";
+      const state = disposing && c.state.Dead === true ? { ...c.state, Dead: false } : c.state;
+      for (const key of ["Paused", "Restarting", "Dead"]) assert.equal(state[key], false);
       if (r.kernel === null && c.state.Status === "created") {
         if (phase !== 0) return false;
         assert.equal(c.state.Running, false); assert.equal(c.state.Pid, 0); assert.equal(c.state.OOMKilled, false);
@@ -1406,7 +1570,9 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       assert.equal(c.state.StartedAt, p.terminal.state.StartedAt);
       if (r.kernel === null) {
         if (phase === 0 || p.terminal.state.Running && r.startedAt <= endedAt) return false;
-        assert.ok(stoppedDockerState(c.state, r.endedAt, live.at(-1).endedAt), "invalid stopped Docker observation");
+        if (stoppedRemoval && state.Status === "removing" && !sawExited) return false;
+        assert.ok(stoppedDockerState(state, r.endedAt, live.at(-1).endedAt), "invalid stopped Docker observation");
+        if (state.Status === "exited" && (!stoppedRemoval || r.endedAt <= p.removal.at)) sawExited = true;
         phase = 2;
         if (r.endedAt < endedAt - maximumSampleGapMs) return false;
         stopped ??= c.state;
@@ -1474,6 +1640,7 @@ function inspectContainerParticipants(subject, observation, cpus, containerBudge
       live.push(r);
     }
     const lastLive = live.at(-1);
+    if (stoppedRemoval && !sawExited) return false;
     if (!live.length || !live.some((r) => r.kernel.at >= startedAt && r.kernel.at <= endedAt)
       || live[0].startedAt > startedAt + maximumSampleGapMs
       || lastLive.endedAt < endedAt - maximumSampleGapMs) return false;
@@ -1507,7 +1674,8 @@ export function composeHostProof(binding, native, observation) {
   assert.ok(samples[0].at <= subject.executionWindow.startedAt && samples.at(-1).at >= subject.executionWindow.endedAt);
   assert.match(subject.subjectSha256, /^[a-f0-9]{64}$/); assert.match(subject.filesSha256, /^[a-f0-9]{64}$/);
   if (browser) {
-    assert.equal(subject.schema, "native-browser-host-subject/v2");
+    if (subject.schema === "native-browser-host-subject/v3" && native.qualificationPassed
+      && subject.participants.some((p) => p.removal?.mode !== "stopped")) return incomplete;
     for (const key of ["node", "browser", "lockSha256"]) assert.match(subject.toolIdentities[key], /^[a-f0-9]{64}$/);
     assert.equal(observation.context.leaderIdentity.pid, observation.context.leaderPid);
   }

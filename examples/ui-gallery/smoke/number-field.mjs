@@ -1,6 +1,57 @@
-import { base, check } from "./helpers.mjs";
+import { base, check, engine, ReportedSmokeFailure } from "./helpers.mjs";
+import { watchStepScripts } from "./step-scripts.mjs";
 
-async function endTwice(input, last) {
+/** @param {import("playwright").Browser} browser */
+export async function numberPrefills(browser) {
+  const page = await browser.newPage({ javaScriptEnabled: false });
+  try {
+    await page.goto(base + "/number-prefills");
+    const measure = page.getByLabel("Measure", { exact: true });
+    const gauge = page.getByLabel("Gauge", { exact: true });
+    const wide = page.getByLabel("Wide grid", { exact: true });
+    const fine = page.getByLabel("Fine grid", { exact: true });
+    const precise = page.getByLabel("Precise grid", { exact: true });
+    const nearTwo = page.getByLabel("Near two", { exact: true });
+    const zero = page.getByLabel("Zero minimum", { exact: true });
+    const sparse = page.getByLabel("Sparse grid", { exact: true });
+    check("Float prefills draw valid grid spellings", await measure.inputValue() === "1.5" && await gauge.inputValue() === "1000000.105");
+    check("A grid point past browser precision keeps the ordinary spelling", await wide.inputValue() === "1.00000000000");
+    check("A large precision change does not replace fixed text with exponent text", await precise.inputValue() === "0.009007199254740991");
+    check("The fixed precision boundary still draws an exact grid point", await fine.inputValue() === "0.000000000000000011");
+    check("A grid point within the precision limit preserves the f64", await nearTwo.inputValue() === "2.0000000000000002");
+    check("Large f32 prefills stay on both the zero-based and sparse grids",
+      await zero.inputValue() === "335545.10" && await sparse.inputValue() === "1234567.35");
+    const maxima = [["Positive", "1000000.45", "1000000.55"], ["Negative", "-1000000.55", "-1000000.45"]];
+    for (const [kind, max] of maxima) {
+      for (const mode of ["raw", "widget"]) {
+        const input = page.getByLabel(`${kind} maximum, ${mode}`, { exact: true });
+        check(`${kind} ${mode} prefills its inclusive maximum`,
+          await input.inputValue() === max && await input.getAttribute("max") === max && await input.evaluate(i => i.checkValidity()));
+      }
+    }
+    // Firefox can refuse both the original spelling and the exact grid point.
+    if (engine !== "firefox") check("The near-two grid point is natively valid", await nearTwo.evaluate(i => i.checkValidity()));
+    const valid = await measure.evaluate(i => i.form.checkValidity());
+    check("The untouched stepped floats can submit without JavaScript", valid);
+    if (!valid) return;
+    const [answer] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/number-prefills"),
+      page.getByRole("button", { name: "Submit" }).click(),
+    ]);
+    check("The typed gallery handler receives all stored floats, including both maxima",
+      answer.status() === 200 && await answer.text() === "Stored values submitted");
+    await page.goto(base + "/number-prefills");
+    for (const [kind, , next] of maxima) {
+      for (const mode of ["raw", "widget"]) {
+        const input = page.getByLabel(`${kind} maximum, ${mode}`, { exact: true });
+        await input.fill(next);
+        check(`${kind} ${mode} rejects the next grid point`, await input.evaluate(i => i.validity.rangeOverflow));
+      }
+    }
+  } finally { await page.close(); }
+}
+
+async function endTwice(input, last, events = "input,change") {
   const counts = await input.evaluateHandle(i => {
     const events = [];
     for (const type of ["input", "change"]) i.addEventListener(type, () => events.push(type));
@@ -9,8 +60,12 @@ async function endTwice(input, last) {
   try {
     await input.press("End");
     await input.press("End");
-    check("End reaches " + last + " and fires input/change only once",
-      await input.inputValue() === last && (await counts.jsonValue()).join(",") === "input,change");
+    const value = await input.inputValue();
+    const fired = (await counts.jsonValue()).join(",");
+    const ok = value === last && fired === events;
+    check("End leaves " + last + (events ? " and fires input/change only once" : " without firing input/change"),
+      ok, ok ? "" : JSON.stringify({ value, events: fired }));
+    return ok;
   } finally { await counts.dispose(); }
 }
 
@@ -19,18 +74,35 @@ export async function integerSteps(browser) {
   const last = "18014398509481993";
   for (const script of [true, false]) {
     const page = await browser.newPage({ javaScriptEnabled: script });
+    const scriptReport = script ? watchStepScripts(page, base) : undefined;
     try {
       await page.goto(base + "/integer-steps");
       const copies = page.getByLabel("Copies", { exact: true });
       const serial = page.getByLabel("Serial", { exact: true });
-      for (const field of [copies, serial]) {
+      const volume = page.getByLabel("Volume", { exact: true });
+      const near = page.getByLabel("Near-cap value", { exact: true });
+      for (const field of [copies, serial, volume, near]) {
         const initial = await field.inputValue();
         await field.fill("");
-        check("an empty required integer prevents submission", await field.evaluate(i => i.validity.valueMissing && !i.form.checkValidity()));
+        check("an empty required number prevents submission", await field.evaluate(i => i.validity.valueMissing && !i.form.checkValidity()));
         await field.fill(initial);
       }
       check("integer inputs advertise reachable maxima", await copies.getAttribute("max") === "100000000" && await serial.getAttribute("max") === last);
+      check("the decimal input retains its unaligned native maximum", await volume.getAttribute("max") === "0.9");
+      check("the near-step cap remains the original native maximum", await near.getAttribute("max") === "0.3000000001");
       if (script) {
+        if (!(await endTwice(volume, "0.75"))) {
+          const state = await volume.evaluate(i => ({
+            readyState: document.readyState,
+            buttonsDisabled: Array.from(i.parentElement?.querySelectorAll("button") ?? [], button => button.disabled),
+          }));
+          throw new ReportedSmokeFailure("Gallery integer steps: first End failed " + JSON.stringify({ ...state, ...scriptReport?.() }));
+        }
+        await near.evaluate(i => { i.value = "3e-1"; });
+        await endTwice(near, "3e-1", "");
+        await near.fill("0.1");
+        await endTwice(near, "0.3");
+        check("End's decimal target is natively valid", await volume.evaluate(i => i.validity.valid));
         await endTwice(copies, "100000000");
         check("Increase is disabled at the last whole step below the declared cap", await page.getByRole("button", { name: "More copies" }).isDisabled());
         const next = page.getByRole("button", { name: "Next serial" }), prev = page.getByRole("button", { name: "Previous serial" });
@@ -51,6 +123,10 @@ export async function integerSteps(browser) {
         check("Decrease from an equivalent exponent spelling reaches the minimum", await serial.inputValue() === "18014398509481990" && await prev.isDisabled());
         await endTwice(serial, last);
       } else {
+        await volume.fill("0.9");
+        check("the unaligned decimal maximum is natively refused without script", await volume.evaluate(i => i.validity.stepMismatch));
+        await volume.fill("0.75");
+        await near.fill("0.3");
         await copies.fill("100000001");
         check("an unstepped cap is natively refused", await copies.evaluate(i => i.validity.rangeOverflow));
         await copies.fill("100000000");
@@ -60,8 +136,15 @@ export async function integerSteps(browser) {
         page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/integer-steps"),
         page.getByRole("button", { name: "Submit" }).click(),
       ]);
-      check("the typed handler accepts the exact integer endpoints " + (script ? "with script" : "without script"),
-        answer.status() === 200 && await answer.text() === "100000000 " + last);
+      check("the typed handler accepts the exact step endpoints " + (script ? "with script" : "without script"),
+        answer.status() === 200 && await answer.text() === "100000000 " + last + " 0.75 0.3");
+      if (!script) {
+        const refused = await page.request.post(base + "/integer-steps", {
+          headers: { origin: base },
+          form: { copies: "100000000", serial: last, volume: "0.75", near: "0.3000000001" },
+        });
+        check("the typed handler refuses the cap that only looks aligned to the browser", refused.status() === 422);
+      }
       if (script) {
         // Separate from the actual form POST. The engines disagree on native validity
         // at this endpoint; the widget must not exchange a valid value for a refusal.
@@ -260,6 +343,62 @@ export async function numberField(page) {
   });
   check("the prefilled tiny stepped value is valid and finite f32 bounds block overflow in both directions",
     otherBounds === "true true true", otherBounds);
+  const offsetSteps = await page.evaluate(() => {
+    const input = /** @type {HTMLInputElement} */ (document.getElementById("weight"));
+    const more = /** @type {HTMLButtonElement} */ (input.closest("[data-scope=ui-number-field]").querySelectorAll("button")[1]);
+    const saved = { min: input.min, max: input.max, step: input.step, value: input.value };
+    /** @param {string} min @param {string} step @param {string} value */
+    const set = (min, step, value, max = "20.5") => {
+      Object.assign(input, { min, max, step, value });
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const read = () => [input.value, input.validity.stepMismatch];
+    const home = () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+    try {
+      set("0.5", "1", "0.5");
+      more.click();
+      const afterButton = read();
+      set("0.5", "1", "0.5");
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+      const afterKey = read();
+      set("0.125", "0.5", "0.125");
+      more.click();
+      const afterDecimal = read();
+      set("0", "0.10", "0.9");
+      more.click();
+      const padded = read();
+      set("0.5", "1", "1.5");
+      /** @type {string[]} */
+      const events = [];
+      /** @param {Event} event */
+      const count = event => events.push(event.type);
+      input.addEventListener("input", count);
+      input.addEventListener("change", count);
+      try {
+        home();
+        home(); // Already at the minimum: no second input/change pair.
+      } finally {
+        input.removeEventListener("input", count);
+        input.removeEventListener("change", count);
+      }
+      const atMinimum = read();
+      set("-0.5", "0.10", "0.2");
+      home();
+      const paddedMinimum = read();
+      set("0", "0.1", "0.1", "0.34");
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+      return [afterButton, afterKey, afterDecimal, padded, atMinimum, paddedMinimum, events, read()];
+    } finally {
+      Object.assign(input, saved);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
+  check("steps, Home and End preserve fractional offsets and trailing zeroes",
+    JSON.stringify(offsetSteps) === JSON.stringify([
+      ["1.5", false], ["10.5", false], ["0.625", false], ["1.00", false],
+      ["0.5", false], ["-0.50", false], ["input", "change"], ["0.3", false],
+    ]),
+    JSON.stringify(offsetSteps));
   await discount.fill("");
   return { qty, qtyButtons };
 }

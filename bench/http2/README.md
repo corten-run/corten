@@ -198,6 +198,13 @@ versions and Corten's `Body` and `live`, not the shipping connection loop. It re
 `/events?n=1` and `/quiet` and adds fixture answers for the new controls. The probe is a
 separate Cargo workspace; no feature or dependency is added to Corten.
 
+The probe links the current checkout's Corten. Its registry pins are kept out of
+general dependency refreshes; release version bumps synchronize only the local
+package entries. Update a registry pin here if the linked Corten raises its
+minimum, as it did for the yanked `pin-project-lite` release. For a historical
+run, use the source and lockfile from that run's commit rather than using the
+current probe to attest to past results.
+
 ```sh
 cargo build --release --locked --manifest-path bench/http2/probe/Cargo.toml
 scratch=$(mktemp -d)
@@ -258,8 +265,9 @@ or use another bookworm image with Valgrind and Node 24.
 
 ### Follow-up Results
 
-Rerun on 2026-11-19 UTC after resolving the [probe lockfile](probe/Cargo.lock) with
-Cargo 1.100: `bytes` 1.12.2 and `smallvec` 1.16.6 were younger than three days at the
+Rerun on 2026-11-19 UTC after resolving the
+[recorded probe lockfile](https://github.com/corten-run/corten/blob/390cfd014d2920243adceda4b0897dda0c65d246/bench/http2/probe/Cargo.lock)
+with Cargo 1.100: `bytes` 1.12.2 and `smallvec` 1.16.6 were younger than three days at the
 first measurement. The replacements are `bytes` 1.12.1 (published 2026-07-08 UTC)
 and `smallvec` 1.16.5 (published 2026-11-06 UTC). The crates.io index confirmed
 the checksum and publish time of all 77 registry entries, all at least three days old.

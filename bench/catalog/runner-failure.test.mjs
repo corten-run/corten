@@ -25,6 +25,19 @@ for (const [index, mode] of ["cached", "absent", "wrong platform", "daemon error
 }
 
 test("successful runner command trace", (t) => t.diagnostic(run("success", 80)));
+test("opt-in runtime observation adds only its isolated image probe and cleanup", (t) => {
+  const ordinary = run("success", 85);
+  const observed = run("success", 86, true);
+  assert.equal(observed, ordinary, "all commands besides the version probe stay identical");
+  t.diagnostic(ordinary);
+});
+for (const [index, scenario] of ["wrong image", "oversized output", "missing acknowledgement", "hex name fallback"].entries()) {
+  test("runtime observation refuses " + scenario, () => run("success", 87 + index, scenario));
+}
+test("interrupt before runtime probe dispatch does not reconcile an unstarted container", () => run("success", 91, "interrupt before probe"));
+for (const [index, scenario] of ["interrupt after probe acknowledgement", "interrupt without probe acknowledgement"].entries()) {
+  test(scenario + " reaps only the owned probe without saving output", () => run("success", 92 + index, scenario));
+}
 for (const [i, mode] of ["interrupt before parity", "interrupt during parity start"].entries()) {
   test(mode, () => run(mode, 81 + i));
 }
@@ -59,7 +72,7 @@ const stalls = {
   "app logs replaced": { ...logsStall, replace: true },
 };
 
-function run(mode, index) {
+function run(mode, index, runtimeVersions = false) {
   const round = `c${Date.now()}${process.pid}${index}`;
   const folder = join(here, "results", round);
   const scratch = mkdtempSync(join(tmpdir(), "catalog-runner-errors-"));
@@ -82,6 +95,7 @@ import { records } from ${JSON.stringify(pathToFileURL(join(here, "fixtures.mjs"
 const spawn = cp.spawn, read = fs.readFileSync, write = fs.writeFileSync, append = fs.appendFileSync, containers = new Map();
 const imageId = 'sha256:' + 'a'.repeat(64);
 const upstreamImage = ${JSON.stringify(upstreamImage)}, mode = ${JSON.stringify(mode)}, cleanupCanary = ${JSON.stringify(cleanupCanary)};
+const runtimeVersions = ${JSON.stringify(runtimeVersions)};
 const stall = ${JSON.stringify(stall ? { command: stall.command, source: stall.source, ms: stall.ms, at: stall.at, startup: !!stall.startup, unwritable: !!stall.unwritable,
   replace: !!stall.replace } : null)};
 const stallScript = ${stall ? stall.script.toString() : "null"};
@@ -91,7 +105,8 @@ const late = ${late}, variation = mode.slice('late app create'.length).trim();
 const fullId = /^[0-9a-f]{64}$/;
 const now = performance.now.bind(performance);
 let matched = 0, stallTimer = false, lateName, lookups = 0, dockerCommand, advance = 0, stallLookup = false;
-if (late || mode.startsWith('interrupt')) Object.defineProperty(performance, 'now', { value: () => now() + advance });
+if (late || mode.startsWith('interrupt') || runtimeVersions === 'interrupt before probe')
+  Object.defineProperty(performance, 'now', { value: () => now() + advance });
 // A replaced container keeps its name but gets a new immutable ID.
 const idOf = name => createHash('sha256').update(name + (containers.get(name)?.replaced ? '#replaced' : '')).digest('hex');
 // Docker resolves a container by its name or its ID.
@@ -120,7 +135,13 @@ if (mode === 'interrupt before parity') fs.writeFileSync = (path, ...args) => {
   if (String(path).endsWith('tools.json')) process.emit('SIGINT');
   return result;
 };
-fs.readFileSync = (path, ...args) => String(path).replaceAll('\\\\', '/').endsWith('/bench/catalog/fixtures/catalog.json') ? Buffer.from(JSON.stringify(records())) : read(path, ...args);
+fs.readFileSync = (path, ...args) => {
+  const normalized = String(path).replaceAll('\\\\', '/');
+  if (normalized.endsWith('/bench/catalog/fixtures/catalog.json')) return Buffer.from(JSON.stringify(records()));
+  const result = read(path, ...args);
+  if (runtimeVersions === 'interrupt before probe' && normalized.endsWith('/fixture/nextjs/checks.json')) process.emit('SIGINT');
+  return result;
+};
 if (stall?.unwritable) {
   const denied = () => Object.assign(new Error('EACCES: permission denied, open'), { code: 'EACCES' });
   fs.writeFileSync = (path, ...args) => { if (String(path).endsWith('.failure.json')) throw denied(); return write(path, ...args); };
@@ -128,9 +149,9 @@ if (stall?.unwritable) {
 }
 globalThis.fetch = async () => ({ status: 200, ok: true, text: async () => '{}', arrayBuffer: async () => new ArrayBuffer(0) });
 const info = name => {
-  const row = containers.get(name), running = (mode === 'success' || row.source !== 'fixture') && !name.endsWith('-check') && !(stall?.startup && name.endsWith('-gin'));
-  return { Id: idOf(name), Name: '/' + name, Image: imageId, Path: 'node', Args: [], RestartCount: 0, Mounts: [],
-    State: { Running: running, Status: running ? 'running' : 'exited', ExitCode: running ? 0 : 1 },
+  const row = containers.get(name), running = !row.probe && (mode === 'success' || row.source !== 'fixture') && !name.endsWith('-check') && !(stall?.startup && name.endsWith('-gin'));
+  return { Id: idOf(name), Name: '/' + name, Image: row.image ?? imageId, Path: 'node', Args: [], RestartCount: 0, Mounts: [],
+    State: { Running: running, Status: running ? 'running' : 'exited', ExitCode: running || row.probe ? 0 : 1 },
     Config: { Labels: { 'run.corten.catalog': row.foreign ? 'foreign-owner' : runId }, Env: [], Entrypoint: null, Cmd: [] }, HostConfig: {},
     NetworkSettings: { Networks: { [network]: {} }, Ports: running ? { '8080/tcp': [{ HostPort: '18480' }] } : {} } };
 };
@@ -176,6 +197,23 @@ cp.spawn = (binary, args, options) => {
       else if (args[1] === 'ls') output = network ? network : '';
       else if (args[1] === 'inspect') output = JSON.stringify([{ Id: network, Labels: { 'run.corten.catalog': runId } }]);
       else if (args[1] === 'rm') network = null;
+    } else if (args[0] === 'run' && args.includes('--cidfile')) {
+      const name = args[args.indexOf('--name') + 1], cid = args[args.indexOf('--cidfile') + 1], id = idOf(name);
+      if (name !== runId + '-nextjs-version' || containers.has(name)) throw Error('expected a new probe container');
+      if (runtimeVersions === 'hex name fallback') containers.set(id, { probe: true, foreign: true });
+      else containers.set(name, { probe: true, image: runtimeVersions === 'wrong image' ? 'sha256:' + 'b'.repeat(64) : imageId });
+      if (!['missing acknowledgement', 'interrupt without probe acknowledgement'].includes(runtimeVersions)) write(cid, id);
+      if (runtimeVersions === 'oversized output') {
+        // A valid suffix would parse if the runner returned trimmed or truncated stdout.
+        child.stdout.write(' '.repeat(4090));
+        child.stdout.write(' '.repeat(8));
+      }
+      if (['interrupt after probe acknowledgement', 'interrupt without probe acknowledgement'].includes(runtimeVersions)) {
+        child.stdout.write('synthetic-private-probe-stdout');
+        child.stderr.write('synthetic-private-probe-stderr');
+        process.emit('SIGINT');
+      }
+      output = 'v26.13.1';
     } else if (['run', 'create'].includes(args[0])) {
       const name = args[args.indexOf('--name') + 1];
       if (name === lateName || containers.has(name)) {
@@ -183,7 +221,7 @@ cp.spawn = (binary, args, options) => {
         code = 125; error = 'container name already in use';
       } else {
         containers.set(name, { source: args.find(a => a.startsWith('CATALOG_SOURCE='))?.split('=')[1],
-          results: args.find(a => a.endsWith(':/results'))?.slice(0, -':/results'.length) }); output = name;
+          results: args.find(a => a.endsWith(':/results'))?.slice(0, -':/results'.length) }); output = idOf(name);
       }
       if (mode === 'interrupt during parity start' && name === runId + '-gin') process.emit('SIGINT');
       if (name.endsWith('-upstream')) {
@@ -219,13 +257,15 @@ cp.spawn = (binary, args, options) => {
     else if (args[0] === 'start' && args[1] === runId + '-upstream' && containers.has(args[1])) {
       if (mode === 'start error') { code = 1; error = 'failed to start upstream process'; }
     } else if (args[0] === 'start' && mode === 'success') {
-      write(containers.get(args.at(-1)).results + '/checks.json', JSON.stringify({ jsonRecords: 500, profiles: Array(8).fill({}) }));
+      const results = containers.get(args.at(-1)).results;
+      write(results + '/checks.json', JSON.stringify({ jsonRecords: 500, profiles: Array(8).fill({}) }));
     } else if (args[0] === 'start') { code = 1; error = 'AssertionError: desktop-light js=false record_1: article styles at 0'; }
     else if (args[0] === 'logs') { if (containers.get(resolve(args[1])).source === 'fixture') error = 'open /fixtures/catalog.json: permission denied'; }
     else if (args[0] === 'ps') {
       const filter = args.find(a => a.startsWith('name='));
       // Expose any reconciliation of an unstarted app without waiting ten real seconds for it.
-      if (mode.startsWith('interrupt') && filter && ![...containers.keys()].some(n => filter === 'name=^/' + n + '$')) advance += 10001;
+      if ((mode.startsWith('interrupt') || runtimeVersions === 'interrupt before probe') && filter
+          && ![...containers.keys()].some(n => filter === 'name=^/' + n + '$')) advance += 10001;
       const owned = args.includes('label=run.corten.catalog=' + runId);
       const attempt = lateName && filter === 'name=^/' + lateName + '$';
       if (attempt && ++lookups === 1 && ['absent', 'foreign name', 'stalled lookup'].includes(variation))
@@ -265,17 +305,77 @@ syncBuiltinESMExports();
 `);
   try {
     const apps = mode.startsWith("interrupt") ? "gin,nextjs" : mode === "success" ? "nextjs" : "gin";
-    const result = spawnSync(process.execPath, ["--import", pathToFileURL(hook).href, join(here, "run.mjs"), round, "--apps", apps, "--check-only"], {
+    const result = spawnSync(process.execPath, ["--import", pathToFileURL(hook).href, join(here, "run.mjs"), round, "--apps", apps, "--check-only",
+      ...(runtimeVersions ? ["--runtime-versions"] : [])], {
       cwd: repo, encoding: "utf8", windowsHide: true, timeout: 15000, env: { ...process.env, DOCKER_DEFAULT_PLATFORM: "linux/amd64" },
     });
-    assert.equal(result.status, mode === "success" ? 0 : 1, result.stderr + result.stdout);
+    const fallback = runtimeVersions === "hex name fallback";
+    const probeInterrupted = typeof runtimeVersions === "string" && runtimeVersions.startsWith("interrupt ");
+    assert.equal(result.status, mode === "success" && !fallback && !probeInterrupted ? 0 : 1, result.stderr + result.stdout);
     const summary = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
     const trace = JSON.parse(readFileSync(journal, "utf8"));
     if (mode.startsWith("interrupt")) return verifyInterrupt(mode, summary, folder, trace.journal);
-    if (mode === "success") {
-      assert.equal(summary.complete, true);
+    if (probeInterrupted) {
+      assert.equal(summary.complete, false);
+      assert.ok(summary.failures.some(({ error }) => /interrupt/i.test(error)));
+      assert.equal(summary.apps.nextjs.checks.fixture.jsonRecords, 500, "fixture parity reached the probe");
+      assert.deepEqual(summary.apps.nextjs.runtimeObservation, { status: "unavailable", reason: "probe-failed" });
       assert.deepEqual(summary.cleanupFailures, []);
+      const name = `${summary.runId}-nextjs-version`, containerId = idOf(name);
+      const dispatched = runtimeVersions !== "interrupt before probe";
+      assert.equal(trace.journal.filter(args => args.includes("--cidfile")).length, dispatched ? 1 : 0);
+      assert.equal(trace.journal.filter(args => args[0] === "ps" && args.includes(`name=^/${name}$`)).length,
+        runtimeVersions === "interrupt without probe acknowledgement" ? 1 : 0, "only an unacknowledged dispatch needs look-up");
+      const removals = trace.journal.flatMap((args, i) => args[0] === "rm" && [containerId, name].includes(args.at(-1)) ? [i] : []);
+      assert.equal(removals.length, dispatched ? 1 : 0);
+      if (dispatched) {
+        const [removed] = removals;
+        assert.deepEqual(trace.journal.slice(removed - 1, removed + 1), [
+          ["inspect", "--type", "container", containerId], ["rm", "-f", "-v", containerId],
+        ]);
+      }
+      assert.equal(existsSync(join(folder, "fixture", "nextjs", ".runtime-version.cid")), false);
+      assert.deepEqual(JSON.parse(readFileSync(join(folder, "cleanup.json"), "utf8")), { runId: summary.runId, containers: [], networks: [] });
+      for (const published of [JSON.stringify(summary), readFileSync(join(folder, "run.log"), "utf8"), result.stdout, result.stderr]) {
+        assert.doesNotMatch(published, /synthetic-private-probe-/);
+      }
+      return;
+    }
+    if (mode === "success") {
+      assert.equal(summary.complete, !fallback);
+      if (fallback) assert.match(summary.cleanupFailures[0]?.error, /ownership|not owned/);
+      else assert.deepEqual(summary.cleanupFailures, []);
       assert.equal(trace.journal.length, trace.commandDeadlines.length);
+      const probe = trace.journal.flatMap((args, index) => args.includes("--cidfile") ? [index] : []);
+      const image = "sha256:" + "a".repeat(64), name = summary.runId + "-nextjs-version", containerId = idOf(name);
+      assert.equal(probe.length, runtimeVersions ? 1 : 0);
+      assert.ok(!trace.journal.some(args => args[0] === "exec"));
+      if (typeof runtimeVersions === "string") {
+        assert.deepEqual(summary.apps.nextjs.runtimeObservation, { status: "unavailable", reason:
+          runtimeVersions === "oversized output" ? "probe-output-limit" : "unbound-image" });
+        assert.equal(trace.journal.some(args => args[0] === "rm" && args.at(-1) === containerId), !fallback);
+        assert.ok(!trace.journal.some(args => args[0] === "rm" && args.at(-1) === idOf(containerId)));
+        assert.equal(existsSync(join(folder, "fixture", "nextjs", ".runtime-version.cid")), false);
+        return;
+      } else if (runtimeVersions) {
+        const [index] = probe;
+        assert.deepEqual(summary.apps.nextjs.runtimeObservation, { status: "observed", imageId: image, engine: "node", version: "26.13.1" });
+        assert.deepEqual(trace.journal.slice(index, index + 4), [
+          ["run", "--name", name, "--label", "run.corten.catalog=" + summary.runId, "--cidfile", join(folder, "fixture", "nextjs", ".runtime-version.cid"),
+            "--pull=never", "--network=none", "--no-healthcheck", "--log-driver=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--env", "HTTP_PROXY=", "--env", "http_proxy=", "--env", "HTTPS_PROXY=", "--env", "https_proxy=",
+            "--env", "NO_PROXY=", "--env", "no_proxy=", "--env", "FTP_PROXY=", "--env", "ftp_proxy=", "--env", "ALL_PROXY=", "--env", "all_proxy=",
+            "--cpus=1", "--memory=256m", "--pids-limit=256", "--entrypoint", "node", image, "--version"],
+          ["inspect", "--type", "container", containerId], ["inspect", "--type", "container", containerId], ["rm", "-f", "-v", containerId],
+        ]);
+        assert.equal(trace.commandDeadlines[index], 10_000);
+        assert.ok(trace.commandDeadlines.slice(index + 1, index + 4).every(limit => limit > 0 && limit <= 10_000));
+        trace.journal.splice(index, 4);
+        trace.commandDeadlines.splice(index, 4);
+      } else {
+        assert.equal(Object.hasOwn(summary.options, "runtimeVersions"), false);
+        assert.equal(Object.hasOwn(summary.apps.nextjs, "runtimeObservation"), false);
+      }
       assert.ok(trace.journal.every(args => !args.includes("--no-trunc")));
       let normalized = JSON.stringify([trace.journal, trace.commandDeadlines]);
       for (const suffix of ["upstream", "nextjs", "nextjs-check"]) normalized = normalized.replaceAll(idOf(`${summary.runId}-${suffix}`), `ID_${suffix}`);

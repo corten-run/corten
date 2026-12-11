@@ -25,8 +25,10 @@ const logs = name => {
 const catalog = catalogRecords();
 const marketplace = marketplaceRecords();
 const temp = mkdtempSync(join(tmpdir(), 'corten-bench-parity-aot-'));
+const task = `corten-bench-parity-aot-${process.pid}`;
 const containers = new Set();
 const requests = [];
+let reuseSockets;
 const raw = new URL('./results/review-native-raw.ndjson', import.meta.url);
 mkdirSync(new URL('./results/', import.meta.url), { recursive: true });
 writeFileSync(raw, '');
@@ -50,12 +52,22 @@ const upstream = createServer(async (req, res) => {
     return;
   }
   requests.push(req.url);
+  reuseSockets?.add(req.socket);
   if (responseOverride) {
+    if (responseOverride.endBeforeHeaders) {
+      req.socket.end(); // Received the GET; no response headers have been sent.
+      return;
+    }
+    if (responseOverride.raw) {
+      req.socket.end(responseOverride.raw);
+      return;
+    }
     if (responseOverride.stall) {
       stalled.add(res);
       res.once('close', () => stalled.delete(res));
-      if (responseOverride.stall === 'body') {
-        res.writeHead(200, { 'content-type': 'application/json' });
+      if (responseOverride.stall !== 'headers') {
+        res.writeHead(responseOverride.stall === 'missing-body' ? 404 : 200,
+          { 'content-type': 'application/json', 'content-length': '64' });
         res.write('{"id":');
       }
       enteredStall?.();
@@ -86,7 +98,7 @@ const eventually = async (predicate, message) => {
   assert.ok(predicate(), message);
 };
 async function checkCancellation(base, kind, id) {
-  for (const stage of ['headers', 'body']) {
+  for (const stage of ['headers', 'body', 'missing-body']) {
     for (const outcome of ['disconnect', 'deadline']) {
       responseOverride = { stall: stage };
       const started = new Promise(resolve => { enteredStall = resolve; });
@@ -94,7 +106,8 @@ async function checkCancellation(base, kind, id) {
       const before = requests.length;
       const begin = performance.now();
       // Capture rejection immediately: abort occurs only after the upstream has begun real work.
-      const pending = fetch(`${base}/api/${kind}/${id}`, { signal: cancel.signal }).then(response => ({ response }), error => ({ error }));
+      const pending = fetch(`${base}/api/${kind}/${id}`, { signal: AbortSignal.any([cancel.signal, AbortSignal.timeout(20_000)]) })
+        .then(response => ({ response }), error => ({ error }));
       await Promise.race([started, new Promise((_, reject) => setTimeout(() => reject(new Error('upstream never entered stall')), 5000).unref())]);
       assert.equal(stalled.size, 1, 'one upstream request really active');
       if (outcome === 'disconnect') cancel.abort();
@@ -126,7 +139,7 @@ try {
   for (const source of ['fixture', 'api']) {
     const name = `corten-bench-parity-aot-${process.pid}-${source}`;
     docker('run', '--rm', '-d', '--name', name,
-      '--label', 'agent.owner=codex', '--label', 'agent.task=corten-bench-parity-aot',
+      '--label', 'agent.owner=codex', '--label', `agent.task=${task}`,
       ...hostGateway,
       '-p', '127.0.0.1::8080', '-v', `${temp}:/fixtures:ro`,
       '-e', 'ASPNETCORE_ENVIRONMENT=Production', '-e', 'ITEM_SOURCE=fixture', '-e', 'FIXTURE_PATH=/fixtures/items.json',
@@ -149,6 +162,7 @@ try {
     }
     for (const [kind, data] of [['catalog', catalog], ['marketplace', marketplace]]) {
       const start = requests.length;
+      if (source === 'api') reuseSockets = new Set();
       for (const [id, record] of Object.entries(data)) {
         const response = await fetch(`${base}/api/${kind}/${id}`);
         assert.equal(response.status, 200, `${source} ${kind} ${id}`);
@@ -161,6 +175,11 @@ try {
         if (id === 'record_1' || id === 'item_17') {
           assert.ok(!text.includes('<script>'), 'HTML-sensitive content escaped');
           assert.ok(text.includes('\\u003C'), 'native JSON encoder escaping');
+        }
+        if (reuseSockets && requests.length >= start + 2) {
+          assert.equal(requests.length, start + 2, 'first two reads dispatched exactly once');
+          assert.equal(reuseSockets.size, 1, 'first two reads reuse one upstream socket');
+          reuseSockets = undefined;
         }
       }
       assert.equal(requests.length - start, source === 'api' ? 500 : 0);
@@ -199,9 +218,15 @@ try {
         assert.deepEqual(await (await fetch(`${base}/api/${kind}/${id}`)).json(), record);
         const invalid = structuredClone(record);
         delete invalid.title;
+        const wholeJson = JSON.stringify(record);
         const cases = [
-          { status: 503, body: 'unavailable' },
+          { raw: 'HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\ngone', expected: 404 },
+          { raw: 'HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\ngone' },
+          { raw: 'HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\ngone\r\n' },
+          { raw: 'HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nwait' },
+          { raw: `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(wholeJson) + 1}\r\nConnection: close\r\n\r\n${wholeJson}` },
           { status: 302, headers: { location: '/unexpected-redirect-target' }, body: '{}' },
+          { endBeforeHeaders: true },
           { body: 'null' }, { body: '{' }, { body: '{}' }, { body: JSON.stringify(invalid) },
           { body: JSON.stringify({ ...record, tags: [null] }) },
         ];
@@ -209,14 +234,15 @@ try {
         for (const fault of cases) {
           responseOverride = fault;
           const before = requests.length;
-          const failure = await fetch(`${base}/api/${kind}/${id}`);
-          assert.equal(failure.status, 500, `${kind}: ${JSON.stringify(fault)}`);
+          const failure = await fetch(`${base}/api/${kind}/${id}`, { signal: AbortSignal.timeout(15_000) });
+          const status = fault.expected ?? 500;
+          assert.equal(failure.status, status, `${kind}: ${JSON.stringify(fault)}`);
           assert.match(failure.headers.get('content-type'), /^application\/problem\+json/);
-          assert.equal((await failure.json()).status, 500);
-          assert.equal(requests.length, before + 1, 'exactly one upstream read, no redirect follow');
+          assert.equal((await failure.json()).status, status);
+          assert.equal(requests.length, before + 1, 'exactly one upstream read, no redirect or disconnect replay');
         }
         responseOverride = undefined;
-        console.log(`PASS api ${kind}: uncached fresh data, UTF-8/escaping, encoded id, native reserialization, upstream/malformed/missing-field errors and unfollowed redirect`);
+        console.log(`PASS api ${kind}: fresh typed JSON, raw response framing, upstream/schema errors and unfollowed redirect`);
         if (kind === 'marketplace') {
           const invalidCases = invalidMarketplaceCases(data[id]);
           for (const invalid of invalidCases) {
@@ -265,7 +291,7 @@ try {
   for (const [index, invalid] of startupCases.entries()) {
     writeFileSync(join(temp, 'marketplace.json'), JSON.stringify({ ...marketplace, item_1: invalid.record }));
     const name = `corten-bench-parity-aot-${process.pid}-invalid-${index}`;
-    docker('run', '-d', '--name', name, '--label', 'agent.owner=codex', '--label', 'agent.task=corten-bench-parity-aot',
+    docker('run', '-d', '--name', name, '--label', 'agent.owner=codex', '--label', `agent.task=${task}`,
       '-v', `${temp}:/fixtures:ro`, '-e', 'ASPNETCORE_ENVIRONMENT=Production', '-e', 'ITEM_SOURCE=fixture',
       '-e', 'FIXTURE_PATH=/fixtures/items.json', '-e', 'CATALOG_SOURCE=fixture', '-e', 'MARKETPLACE_SOURCE=fixture', image);
     containers.add(name);

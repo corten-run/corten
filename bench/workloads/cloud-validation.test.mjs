@@ -94,7 +94,7 @@ const benchMetadata = ["bench/package.json", "bench/package-lock.json"];
 const benchFiles = () => Object.fromEntries(benchMetadata.map((path) => [path, JSON.parse(readFileSync(join(checkout, path), "utf8"))]));
 
 // `omit` builds an older measured commit: those closure paths are neither committed nor in its copied snapshot list.
-async function fakeNative(t, source, { realGraph = false, unconfirmed = false, bench = () => {}, omit = [] } = {}) {
+async function fakeNative(t, source, { realGraph = false, unconfirmed = false, bench = () => {}, omit = [], earlierLiveWorker = false } = {}) {
   const h = harness(t), repo = join(h.temp, "validator"), root = join(repo, "bench/workloads");
   const paths = validationPaths.filter((path) => !omit.includes(path));
   for (const path of paths) {
@@ -104,6 +104,19 @@ async function fakeNative(t, source, { realGraph = false, unconfirmed = false, b
   }
   for (const name of ["cloud-validation.mjs", "cloud-validation-worker.mjs", "cloud-validation-snapshot.mjs"])
     copyFileSync(new URL(name, import.meta.url), join(root, name));
+  if (earlierLiveWorker) {
+    const path = join(root, "cloud-validation-worker.mjs"), oldSources = [
+      "// replay-closure: live-runtime-observations/v1\n",
+      '    "bench/catalog/runtime-version.mjs",\n',
+      '    "bench/live/runtime-observations.mjs",\n',
+    ];
+    let worker = readFileSync(path, "utf8").replaceAll("\r\n", "\n");
+    for (const line of oldSources) {
+      assert.ok(worker.includes(line));
+      worker = worker.replace(line, "");
+    }
+    writeFileSync(path, worker);
+  }
   for (const path of omit) {
     const snapshot = join(root, "cloud-validation-snapshot.mjs"), before = readFileSync(snapshot, "utf8"), entry = `\n  ${JSON.stringify(path)},`;
     assert.equal(before.split(entry).length, 2, "omitted path is listed once"); writeFileSync(snapshot, before.replace(entry, ""));
@@ -365,18 +378,22 @@ test("semver snapshot pins same-read library bytes before actual worker executio
 
 test("only named replay dependencies extend the worker source budget", { timeout: 15000 }, async (t) => {
   const paths = validationPaths.filter((path) => path === "bench/catalog/cgroup.mjs" || path === "bench/typescript.mjs" || path === "bench/fullstack/edge.mjs"
-    || path === "bench/fullstack-browser/document-navigation.mjs"
+    || path === "bench/catalog/runtime-version.mjs" || path === "bench/live/runtime-observations.mjs"
+    || path === "bench/fullstack-browser/document-navigation.mjs" || path === "bench/fullstack-browser/late-home.mjs"
     || path === "bench/json-api/load-resource-proof.mjs" || path === "bench/json-api/placement.mjs"
     || path === "bench/workloads/isolated/native-roles.mjs" || /^bench\/hardening\/(?:bounded-requests\.mjs$|dependency-recovery-)/.test(path));
   assert.deepEqual(paths, [
     "bench/catalog/cgroup.mjs",
+    "bench/catalog/runtime-version.mjs",
     "bench/fullstack-browser/document-navigation.mjs",
+    "bench/fullstack-browser/late-home.mjs",
     "bench/fullstack/edge.mjs",
     "bench/hardening/bounded-requests.mjs",
     "bench/hardening/dependency-recovery-capture.mjs",
     "bench/hardening/dependency-recovery-contract.mjs",
     "bench/json-api/load-resource-proof.mjs",
     "bench/json-api/placement.mjs",
+    "bench/live/runtime-observations.mjs",
     "bench/typescript.mjs",
     "bench/workloads/isolated/native-roles.mjs",
   ]);
@@ -385,10 +402,10 @@ test("only named replay dependencies extend the worker source budget", { timeout
   const task = validationTask(h.input, { snapshot, WorkerClass: class extends Worker {
     constructor(entry, options) {
       // Inject below the exact parent manifest check to exercise the worker's own bound. The
-      // fixture never imports the JSON proof, so only its named slot, not a generic extra
+      // fixture never imports the Browser proof, so only its named slot, not a generic extra
       // one, keeps an unused path in its place from fitting.
       options.workerData.sources = options.workerData.sources.map((row) =>
-        row.path === "bench/json-api/load-resource-proof.mjs" ? { ...row, path: "bench/hardening/unlisted-control.mjs" } : row);
+        row.path === "bench/fullstack-browser/late-home.mjs" ? { ...row, path: "bench/hardening/unlisted-control.mjs" } : row);
       super(entry, options);
     }
   } });
@@ -536,14 +553,15 @@ test("replay after confirmed host absence is still bounded, but permits 25 minut
   await rejected;
 });
 
-test("an approved sealed replay has a bounded 45 minute budget", async (t) => {
+test("an approved sealed replay stays live past three hours and stops at four hours", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  t.mock.method(performance, "now", () => 0);
   let stops = 0;
   const pending = inspectCampaign({}, { sealedRecovery: true, start: () => ({
     result: new Promise(() => {}), stop: () => stops++,
   }) });
   const rejected = assert.rejects(pending, { controllerStage: "collect-native-replay-deadline" });
-  t.mock.timers.tick(45 * 60_000 - 1);
+  t.mock.timers.tick(4 * 60 * 60_000 - 1);
   try { assert.equal(stops, 0); }
   finally {
     t.mock.timers.tick(1);
@@ -551,6 +569,24 @@ test("an approved sealed replay has a bounded 45 minute budget", async (t) => {
     await rejected;
   }
   assert.equal(stops, 1);
+});
+
+test("a sealed replay with confirmed absence has the same four-hour limit", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  t.mock.method(performance, "now", () => 0);
+  let stops = 0, settle;
+  const pending = inspectCampaign({}, { sealedRecovery: true, confirmedAbsent: true, start: () => ({
+    result: new Promise((resolve) => { settle = resolve; }), stop: () => stops++,
+  }) });
+  const outcome = pending.then(() => null, (error) => error.controllerStage);
+  t.mock.timers.tick(4 * 60 * 60_000 - 1);
+  const stopsBeforeCutoff = stops;
+  t.mock.timers.tick(1);
+  settle({});
+  const stage = await outcome;
+  assert.equal(stopsBeforeCutoff, 0);
+  assert.equal(stops, 1);
+  assert.equal(stage, "collect-native-replay-deadline");
 });
 
 test("native replay startup, interruption and worker refusal have closed stages", async () => {
@@ -639,16 +675,24 @@ test("complete fixed native graph and pinned TypeScript evaluate captured bytes 
 test("catalog timed replay uses exact captured source and missing or changed closure stays blocked", { timeout: 15000 }, async (t) => {
   const path = "bench/catalog/timed.mjs";
   assert.equal(validationPaths.filter((p) => p === path).length, 1);
+  assert.equal(validationPaths.includes("bench/live/runtime-probe.mjs"), false, "replay does not execute the probe producer");
   assert.equal(validationPaths.includes("bench/catalog/load-outcome.js"), false, "k6-only producer code is not a native replay dependency");
   const h = await fakeNative(t, `import {timedRawSchema} from "../../catalog/timed.mjs";
-    export function validateCampaign() { return { schema: timedRawSchema }; }`, { realGraph: true });
+    import {runtimeRawSchema, verifyRuntimeReceipt} from "../../catalog/apparatus.mjs";
+    export function validateCampaign() {
+      const commit = "a".repeat(40), imageId = "sha256:" + "b".repeat(64);
+      const observation = {status: "observed", imageId, engine: "node", version: "26.13.1"};
+      const versions = verifyRuntimeReceipt({schema: "catalog-runtime-observations/v1", commit, apps: {express: {imageId, observation}}},
+        {commit, group: {apps: ["express"]}, apps: {express: {imageId}}});
+      return { schema: timedRawSchema, runtime: runtimeRawSchema, observed: versions.express.observation.version };
+    }`, { realGraph: true });
   const snapshot = captureFixture(h.input.commit, { root: h.repo }), row = snapshot.sources.find((row) => row.path === path);
   assert.equal(row.source, readFileSync(join(checkout, path), "utf8").replaceAll("\r\n", "\n"));
   assert.equal(row.sha256, createHash("sha256").update(row.source).digest("hex"));
   const marker = join(h.input.folder, "unapproved-timed");
   writeFileSync(join(h.repo, path), `import {writeFileSync} from "node:fs";
     writeFileSync(${JSON.stringify(marker)}, "unapproved"); export const timedRawSchema = "forged";`);
-  assert.deepEqual(await h.inspect(h.input), { schema: "catalog-saved-evidence/v3" });
+  assert.deepEqual(await h.inspect(h.input), { schema: "catalog-saved-evidence/v3", runtime: "catalog-saved-evidence/v5", observed: "26.13.1" });
   assert.equal(existsSync(marker), false);
   const missing = { ...snapshot, sources: snapshot.sources.filter((row) => row.path !== path) };
   assert.throws(() => validationTask(h.input, { snapshot: missing }), /validation unavailable/);
@@ -659,6 +703,57 @@ test("catalog timed replay uses exact captured source and missing or changed clo
   assert.throws(() => captureFixture(git(h.repo, "rev-parse", "HEAD"), { root: h.repo }), /validation unavailable/);
 });
 
+test("sealed replay loads the Live receipt verifier, not the probe entry", { timeout: 15000 }, async (t) => {
+  const h = await fakeNative(t, `export async function validateCampaign() {
+    const { verifyLiveRuntimeReceipt } = await import("../../live/runtime-observations.mjs");
+    const plan = { group: "live-delivery", round: "synthetic", commit: "a".repeat(40),
+      runtimeObservationSources: { "bench/live/runtime-probe.mjs": "b".repeat(64) } };
+    const imageId = "sha256:" + "c".repeat(64), containerId = "d".repeat(64);
+    const receipt = { schema: "native-live-runtime-observations/v1", group: plan.group, round: plan.round,
+      commit: plan.commit, sources: plan.runtimeObservationSources, apps: { express: { imageId, containerId,
+        observation: { status: "observed", imageId, engine: "node", version: "26.13.1" } } } };
+    const verified = verifyLiveRuntimeReceipt(receipt, plan, new Map([["express", { imageId, containerId }]]));
+    let producerUnavailable = false;
+    try { await import("../../live/runtime-probe.mjs"); } catch { producerUnavailable = true; }
+    return { release: verified.express.observation.version, producerUnavailable };
+  }`, { realGraph: true });
+  assert.deepEqual(await h.inspect(h.input), { release: "26.13.1", producerUnavailable: true });
+});
+
+for (const omit of [
+  ["bench/catalog/runtime-version.mjs", "bench/live/runtime-observations.mjs"],
+  ["bench/live/runtime-observations.mjs"],
+  [],
+]) test(`successor recovery replays an older measured checkout without ${omit.length} Live receipt dependencies`, { timeout: 15000 }, async (t) => {
+  const h = await fakeNative(t, 'import "../../catalog/raw.mjs"; export function validateCampaign() { return { historical: true }; }',
+    { omit, earlierLiveWorker: true });
+  for (const path of omit) assert.throws(() => git(h.repo, "cat-file", "-e", `${h.input.commit}:${path}`));
+  assert.deepEqual(await h.inspect(h.input), { historical: true });
+  // This is the measured-root worker start used by sealed/absence-only reconciliation.
+  const snapshot = captureFixture(h.input.commit, { root: h.repo });
+  for (const path of ["bench/catalog/runtime-version.mjs", "bench/live/runtime-observations.mjs"])
+    assert.ok(!snapshot.sources.some((row) => row.path === path));
+  const start = (input) => validationTask(input, { snapshot: captureFixture(input.commit, { root: h.repo }) });
+  assert.deepEqual(await inspectCampaign(h.input, { start }), { historical: true });
+  assert.throws(() => validationTask(h.input, { snapshot: structuredClone(snapshot) }), /validation unavailable/);
+  assert.throws(() => validationTask({ ...h.input, commit: "a".repeat(40) }, { snapshot }), /validation unavailable/);
+  const { commit, round } = h.input;
+  assert.throws(() => validationTask({ commit, round, action: "actor-role-preflight", group: "live-delivery",
+    mode: "monitor", runtimeObservations: true }, { snapshot }), /validation unavailable/);
+});
+
+test("successor recovery still refuses a measured worker import that is missing", { timeout: 15000 }, async (t) => {
+  const h = await fakeNative(t, 'import "../../live/runtime-observations.mjs"; export function validateCampaign() { return {}; }',
+    { omit: ["bench/live/runtime-observations.mjs"], earlierLiveWorker: true });
+  const snapshot = captureFixture(h.input.commit, { root: h.repo });
+  await assert.rejects(validationTask(h.input, { snapshot }).result, /validation unavailable/);
+});
+
+test("a measured worker that admits Live receipts requires both exact files", { timeout: 15000 }, async (t) => {
+  const h = await fakeNative(t, 'export function validateCampaign() { return {}; }', { omit: ["bench/live/runtime-observations.mjs"] });
+  assert.throws(() => captureFixture(h.input.commit, { root: h.repo }), /validation unavailable/);
+});
+
 test("unchanged native campaign API evaluates captured real sources and rejects an empty archive", { timeout: 15000 }, async (t) => {
   const h = await fakeNative(t, undefined, { realGraph: true });
   assert.deepEqual(await h.inspect(h.input), {
@@ -666,27 +761,45 @@ test("unchanged native campaign API evaluates captured real sources and rejects 
   });
 });
 
-test("browser saved replay imports only the committed document-navigation helper in the sealed worker", { timeout: 15000 }, async (t) => {
-  const path = "bench/fullstack-browser/document-navigation.mjs";
-  const h = await fakeNative(t, `import {validateSaved} from "../../fullstack-browser/verify.mjs";
+const lateHomePath = "bench/fullstack-browser/late-home.mjs";
+const browserReplay = `import {validateSaved} from "../../fullstack-browser/verify.mjs";
     export async function validateCampaign(input) {
       const r = await validateSaved(input);
       return { outcome: r.outcome, diagnostics: r.invalid.length };
-    }`, { realGraph: true });
+    }`;
+test("browser saved replay imports only committed helpers in the sealed worker", { timeout: 30000 }, async (t) => {
+  assert.equal(validationPaths.filter((path) => path === lateHomePath).length, 1);
+  const h = await fakeNative(t, browserReplay, { realGraph: true });
   const snapshot = captureFixture(h.input.commit, { root: h.repo });
-  const marker = join(h.input.folder, "unapproved-browser-navigation");
-  writeFileSync(join(h.repo, path), `import {writeFileSync} from "node:fs";
-    writeFileSync(${JSON.stringify(marker)}, "unapproved"); export function replayDocumentNavigation() {} export function cleanupObserved() {}`);
-  const good = await h.inspect(h.input);
-  assert.deepEqual(good, { outcome: "invalid", diagnostics: 1 });
-  const task = validationTask(h.input, { snapshot, WorkerClass: class extends Worker {
-    constructor(entry, options) {
-      options.workerData.sources = options.workerData.sources.filter((row) => row.path !== path);
-      super(entry, options);
-    }
-  } });
-  await assert.rejects(task.result, /validation unavailable/);
+  const paths = ["bench/fullstack-browser/document-navigation.mjs", lateHomePath];
+  const marker = join(h.input.folder, "unapproved-browser-helper");
+  for (const path of paths) {
+    const row = snapshot.sources.find((r) => r.path === path);
+    assert.equal(row.source, readFileSync(join(checkout, path), "utf8").replaceAll("\r\n", "\n"));
+    assert.equal(row.sha256, createHash("sha256").update(row.source).digest("hex"));
+    writeFileSync(join(h.repo, path), `import {writeFileSync} from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "unapproved");`);
+  }
+  assert.deepEqual(await h.inspect(h.input), { outcome: "invalid", diagnostics: 1 });
+  for (const path of paths) {
+    const task = validationTask(h.input, { snapshot, WorkerClass: class extends Worker {
+      constructor(entry, options) {
+        options.workerData.sources = options.workerData.sources.filter((row) => row.path !== path);
+        super(entry, options);
+      }
+    } });
+    await assert.rejects(task.result, /validation unavailable/);
+  }
   assert.equal(existsSync(marker), false);
+});
+
+test("older Browser replay uses its own measured closure without the late Home module", { timeout: 15000 }, async (t) => {
+  // An older entry imports document navigation, but neither imports nor lists the new dependency.
+  const h = await fakeNative(t, `import {replayDocumentNavigation} from "../../fullstack-browser/document-navigation.mjs";
+    export function validateCampaign() { return { navigation: typeof replayDocumentNavigation }; }`,
+  { realGraph: true, omit: [lateHomePath] });
+  assert.throws(() => captureFixture(h.input.commit, { root: h.repo }), /validation unavailable/);
+  assert.equal(existsSync(join(h.repo, lateHomePath)), false);
+  assert.deepEqual(await h.inspect(h.input), { navigation: "function" });
 });
 
 test("native replay uses captured observer writer bytes rather than a replaced checkout module", { timeout: 15000 }, async (t) => {

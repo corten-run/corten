@@ -97,6 +97,9 @@ pub mod url {
 
     #[route("/integer-steps", get = crate::integer_steps::page, post = crate::integer_steps::submit)]
     pub struct IntegerSteps;
+
+    #[route("/number-prefills", get = crate::number_prefills::page, post = crate::number_prefills::submit)]
+    pub struct NumberPrefills;
 }
 
 /// The app's components: the kit's (`ui::COMPONENTS`) are listed before them, corten-ui's after.
@@ -801,7 +804,7 @@ mod tests {
         let patch = rename(" ").mode(Mode::Action).await;
         let patch = patch.text();
         assert!(
-            patch.starts_with(r#"<dialog data-scope="rename-dialog" class="dialog__dialog dialog__md" id="rename" open aria-label="Rename the draft" data-on='connect:ui.dialog.modal($t,{signal:$s}) corten:error:ui.dialog.failed($e,$t,@said)'>"#),
+            patch.starts_with(r#"<dialog data-scope="rename-dialog" class="dialog__dialog dialog__md" id="rename" open aria-label="Rename the draft" data-on='connect:ui.dialog.modal($t,$s) corten:error:ui.dialog.failed($e,$t,@said)'>"#),
             "{patch}"
         );
         assert!(patch.contains("aria-invalid=\"true\"") && patch.contains("Give the draft a name."), "{patch}");

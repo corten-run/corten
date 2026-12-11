@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { cpuEnv as catalogCpuEnv, host as catalogHost } from "../catalog/droplet-contract.mjs";
-import { contractSha256, groupNames, registrySchema, selectedApps } from "./registry.mjs";
+import { contractSha256, groupNames, liveGroup, registrySchema, selectedApps } from "./registry.mjs";
 
 const legacyHost = Object.freeze({ ...catalogHost, region: "sfo2" });
 export const host = Object.freeze({ ...catalogHost, region: "sfo3" });
@@ -126,9 +126,13 @@ function fleetHost(region, regions = fleetRegions) {
 function fleetSelection(single) {
   const current = selection();
   if (!single) return current;
-  exact(single, ["group", "indexSha256", "checkout", ...["offlineHandoff", "loadLayout", "replacesQuarantineSha256"].filter((key) => single[key] !== undefined)]);
+  exact(single, ["group", "indexSha256", "checkout",
+    ...["offlineHandoff", "loadLayout", "replacesQuarantineSha256", "runtimeObservations"].filter((key) => single[key] !== undefined)]);
   if (single.offlineHandoff !== undefined) assert.equal(single.offlineHandoff, true, "offline handoff marker");
   assert.ok(groupNames.includes(single.group), "unknown independent group");
+  if (Object.hasOwn(single, "runtimeObservations"))
+    assert.ok(single.runtimeObservations === true && liveGroup(single.group) && !single.offlineHandoff,
+      "runtime observations require a monitored Live group");
   if (single.loadLayout !== undefined) assert.ok(jsonFleetPlacementFor(single.group, single.loadLayout), "unknown independent group load layout");
   if (single.replacesQuarantineSha256 !== undefined) full(single.replacesQuarantineSha256, /[a-f0-9]{64}/, "create quarantine replacement digest");
   full(single.indexSha256, /[a-f0-9]{64}/, "continuation index digest");
@@ -179,6 +183,7 @@ export function requireStagedFleet(plan) {
 // Only derive placement from a validated fleet, never from free-form launch options.
 const jobHost = (fleet, job, region) => job.host ?? (stagedFleet(fleet) && !fleet.single ? fleetHost(region) : fleet.host);
 export const savedLoadLayout = (s) => s.fleet?.jobs.find((job) => job.group === s.group)?.loadLayout;
+export const savedRuntimeObservations = (s) => s.fleet?.single?.runtimeObservations;
 export function savedPlacement(s) {
   if (s.fleet?.schema !== launchFleetSchema && !stagedFleet(s.fleet)) return;
   const mode = fleetCreateMode(s.group, s.fleet, s.remainingPlacement?.region);
@@ -326,6 +331,13 @@ export function validateState(s, round, options) {
   if (Object.hasOwn(s, "boundedBootstrapApt"))
     assert.ok(s.boundedBootstrapApt === true && dedicated && stagedFleet(s.fleet)
       && s.quietBootstrap === "prelogin" && s.control, "bounded bootstrap APT requires a controlled prelogin v5 reservation");
+  if (Object.hasOwn(s, "suspendBootstrapNeedrestart"))
+    assert.ok(s.suspendBootstrapNeedrestart === true && Object.hasOwn(s, "boundedBootstrapApt"),
+      "needrestart suspension requires a reservation with bounded bootstrap APT");
+  if (Object.hasOwn(s, "nobleSecurityMirror"))
+    assert.ok(s.nobleSecurityMirror === true && Object.hasOwn(s, "boundedBootstrapApt")
+      && s.host.image === "ubuntu-24-04-x64" && s.control?.monitor,
+    "Noble security mirror requires a monitored Noble reservation with bounded bootstrap APT");
   if (Object.hasOwn(s, "rootSessionDiagnostic"))
     assert.ok(s.rootSessionDiagnostic === true && dedicated && s.group === "catalog-page"
       && s.fleet.single?.group === s.group && !s.fleet.single.offlineHandoff && s.control?.monitor
@@ -400,7 +412,9 @@ export function validateState(s, round, options) {
       exact(s.retirement, ["kind", "evidenceSha256"]);
       assert.ok(["unused", "setup-failed", "native-failed"].includes(s.retirement.kind));
       full(s.retirement.evidenceSha256, /[a-f0-9]{64}/, "retirement evidence hash");
-      assert.ok(s.deletionIntentAt, "retirement requires deletion intent");
+      assert.ok(s.deletionIntentAt || s.retirement.kind === "setup-failed" && s.destroyedAt
+        && s.control?.monitor?.phase === "pending" && !s.control.monitor.registrationSha256 && !s.control.sealed.length,
+      "retirement requires deletion intent or confirmed pre-registration absence");
     } else {
       assert.equal(s.status, "collected");
       assert.ok(s.collectedAt && s.archiveSha256 && s.evidenceSha256 && s.evidence, "deletion requires preserved evidence");
@@ -892,6 +906,66 @@ CORTEN_GIT_CHECK
 )
 `;
 
+const nobleSecuritySource = String.raw`configure_noble_security_source() {
+  local targets
+  python3 -I - /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null <<'CORTEN_NOBLE_SECURITY' || return 1
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+import os, re, sys
+
+path = Path(sys.argv[1])
+if path.is_symlink() or not path.is_file():
+    sys.exit(1)
+parts = re.split(rb"(\n(?:[ \t]*\n)+)", path.read_bytes())
+
+def fields(stanza, name):
+    return list(re.finditer(rb"(?im)^" + name + rb":[ \t]*([^\n]*(?:\n[ \t]+[^\n]+)*)", stanza))
+
+security = [i for i in range(0, len(parts), 2)
+            if [m[1].strip() for m in fields(parts[i], b"Suites")] == [b"noble-security"]]
+if len(security) != 1:
+    sys.exit(1)
+i, = security
+stanza = parts[i]
+uris = fields(stanza, b"URIs")
+types = fields(stanza, b"Types")
+signing = [m[1].strip() for m in fields(stanza, b"Signed-By")]
+keys = re.findall(rb"(?im)^([a-z][a-z0-9-]*):", stanza)
+if (len(uris) != 1 or len(types) != 1 or b"deb" not in types[0][1].split()
+    or signing != [b"/usr/share/keyrings/ubuntu-archive-keyring.gpg"]
+    or any(key.lower() not in {b"types", b"uris", b"suites", b"components", b"signed-by"} for key in keys)):
+    sys.exit(1)
+uri = uris[0]
+mirror = b"https://azure.archive.ubuntu.com/ubuntu/"
+if uri[1].rstrip(b" \t") in (b"http://security.ubuntu.com/ubuntu", b"http://security.ubuntu.com/ubuntu/"):
+    parts[i] = stanza[:uri.start(1)] + mirror + stanza[uri.end(1):]
+    # Keep the original source file intact if staging the replacement fails.
+    stage = NamedTemporaryFile(dir=path.parent, prefix=".ubuntu.sources-", delete=False)
+    try:
+        with stage:
+            stage.write(b"".join(parts))
+            os.fchmod(stage.fileno(), path.stat().st_mode & 0o777)
+        os.replace(stage.name, path)
+    finally:
+        Path(stage.name).unlink(missing_ok=True)
+elif uri[1].strip() != mirror:
+    sys.exit(1)
+CORTEN_NOBLE_SECURITY
+  targets=$(LC_ALL=C timeout -k 1 5 apt-get --print-uris update 2>/dev/null) || return 1
+  awk -F"'" -v prefix='https://azure.archive.ubuntu.com/ubuntu/dists/noble-security/' '
+    $2 ~ /\/noble-security\// {
+      if (index($2, prefix) != 1) mismatch = 1
+      if ($2 == prefix "InRelease") inrelease++
+    }
+    END { exit (mismatch || inrelease != 1) }
+  ' <<<"$targets"
+}
+if ! configure_noble_security_source; then
+  echo 'bootstrap: step=apt-security-source outcome=failed' >&2
+  exit 1
+fi
+echo 'bootstrap: step=apt-security-source outcome=ok'`;
+
 const boundedIndexUpdate = String.raw`run_index_update_attempt() {
   local result session status extra snapshot sid state pending check
   result=$(mktemp) || return 125
@@ -951,6 +1025,7 @@ update_package_indexes`;
 
 export function remoteFiles(s) {
   validateRemoteFileState(s);
+  const suspendNeedrestart = Object.hasOwn(s, "suspendBootstrapNeedrestart");
   const loadLayout = savedLoadLayout(s);
   const placement = savedPlacement(s);
   const sshIngress = bootstrapWorkspaceScript(s) === dedicatedWorkspace;
@@ -1059,8 +1134,8 @@ bootstrap_stage=package-services
 ${sshIngress ? "timeout -k 5 30 " : ""}systemctl disable --now apt-daily.timer apt-daily-upgrade.timer${sshIngress ? "" : " || true"}
 timeout 900 systemd-run --quiet --property=After=apt-daily.service --property=After=apt-daily-upgrade.service --wait /bin/true
 export DEBIAN_FRONTEND=noninteractive
-bootstrap_stage=package-prerequisites
-${Object.hasOwn(s, "boundedBootstrapApt") ? boundedIndexUpdate : "timeout 900 apt-get update -qq"}
+${suspendNeedrestart ? "export NEEDRESTART_SUSPEND=1\n" : ""}bootstrap_stage=package-prerequisites
+${Object.hasOwn(s, "nobleSecurityMirror") ? nobleSecuritySource + "\n" : ""}${Object.hasOwn(s, "boundedBootstrapApt") ? boundedIndexUpdate : "timeout 900 apt-get update -qq"}
 timeout 900 apt-get install -y -qq gnupg curl ca-certificates build-essential
 ${sshIngress ? `bootstrap_stage=ssh-ingress-install
 ${installSshIngress}
@@ -1104,7 +1179,7 @@ timeout 900 npm --prefix bench ci --no-audit --no-fund
 timeout 900 npm --prefix bench/browser ci --no-audit --no-fund
 ${s.skipHostChromium ? "" : `bootstrap_stage=browser-install
 timeout 900 npx --no-install playwright install --with-deps chromium
-`}bootstrap_stage=upstream-image
+`}${suspendNeedrestart ? "unset NEEDRESTART_SUSPEND\n" : ""}bootstrap_stage=upstream-image
 timeout 900 docker pull ${s.trixieUpstream ? upstreamImages.trixie : upstreamImages.bookworm}
 bootstrap_stage=rust-install
 timeout 900 bash -o pipefail -c 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal'
@@ -1143,7 +1218,7 @@ unset BENCH_APPS BENCH_TIER BENCH_EDGE PROFILE
 ${s.quietBootstrap ? requireIdleUserManager("root-manager-verification") : waitForIdleUserManager}${sshIngress ? `bootstrap_stage=ssh-ingress-verification
 ${verifySshIngress}
 ` : ""}bootstrap_stage=native-entry
-node bench/workloads/isolated/campaign-entry.mjs ${s.round} --commit ${s.commit} --state-dir /bench/campaign${s.group === undefined ? "" : ` --group ${s.group}`}${loadLayout ? ` --load-layout ${loadLayout}` : ""}${placement ? ` --placement ${placement}` : ""}
+node bench/workloads/isolated/campaign-entry.mjs ${s.round} --commit ${s.commit} --state-dir /bench/campaign${s.group === undefined ? "" : ` --group ${s.group}`}${loadLayout ? ` --load-layout ${loadLayout}` : ""}${placement ? ` --placement ${placement}` : ""}${savedRuntimeObservations(s) ? " --runtime-observations" : ""}
 `;
   return { "job.sh": job, "pack.sh": pack, [s.unit]: `[Unit]
 Description=Official grouped benchmark ${s.round}, pinned ${s.commit}

@@ -103,8 +103,9 @@ Every archived file and every executable host input is checked against the commi
 a final host-input observation detects changes during collection.
 
 Actual DOM query results replay the unchanged native snapshot; exact public JSON
-response bytes replay record/state normalization. No expected markup or audit is
-generated. Qualification replays the filtered actual probe journal through the
+response bytes replay record/state normalization. Native forms replay from the public
+form descriptor and discovery receipt; the reader refuses a saved transport.
+No expected markup or audit is generated. Qualification replays the filtered actual probe journal through the
 contract for its recorded profile. Historical `marketplace-production/v1` evidence
 keeps its original meaning; the verifier still enforces the requested commit's
 harness identity and does not translate old receipts into current qualifications.
@@ -212,6 +213,35 @@ and keep their existing specialized image builds. Build output, commit and dirty
 saved. Build failures do not drop candidates. The runner removes its built image tags after
 capture and never replaces the shared marketplace tags. Default/reused images may be stale:
 their labels and IDs are evidence of what actually ran, not proof they match the checkout.
+
+### Observe the runtime in retained images
+
+After a standalone, untimed image-reuse round finishes, optionally record the installed
+runtime versions:
+
+```sh
+node bench/mixed-production/observe-runtime.mjs w2
+node bench/mixed-production/observe-runtime.mjs w2 --verify
+```
+
+The round must have a clean checkout and no cleanup failures. Use locally retained images
+built at the same commit, for example the `cb-marketplace-<app>` images from a clean
+standalone Marketplace build. This command does not accept a build or a measurement round.
+It checks the saved image IDs and build labels, then runs a bounded version command on each
+supported image by full ID, with no network, pull or app server. It uses one local Docker
+socket for the whole capture, including cleanup. It never substitutes a
+tag, a configured version or a different image when the recorded image is no longer present.
+An unavailable probe is not a version result.
+
+Keep the round directory stable until the command returns. It refuses a summary change
+detected at its final reread or a missing positive probe-container removal acknowledgement.
+It creates `results/w2/runtime-observations.json` without changing the summary or replacing
+an existing receipt. The final reread and the receipt write are not one atomic operation.
+`--verify` checks the receipt's fields and binding to the saved round and run ID without Docker.
+This is installed-runtime evidence, not a toolchain or qualification receipt, and is not
+read by the campaign or its saved-results verifier.
+
+### Build input binding
 
 Automatic builds archive the resolved commit and send the retained, hashed context bytes
 to Docker on stdin. Ignored/untracked files and uncommitted app changes are never build

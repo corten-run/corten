@@ -38,6 +38,20 @@ order: `device-or-inode`, `link` (legacy path only), or `metadata` (size/mtime/c
 The label itself neither proves an exec nor admits a retry. Legacy receipts need
 not have it.
 
+An exact native JSON API timing interval that reports an inline `device-or-inode`
+mismatch also records `jsonExecutableRecheck` in its private first/last failure
+record. It distinguishes `name-changed`, `same-bytes`, `no-anchor`,
+`retry-unavailable` (for example, another mismatch on the only retry) and
+`retry-deadline` (a matched successor ran out of time). It records a matched `process` or
+`parent` anchor (otherwise null), the two already observed executable byte
+digests, the number of started census attempts and rounded monotonic census
+milliseconds. To match a process record from the same command, `processKey`
+is SHA-256 of the UTF-8 JSON array `[pid, startTicks, cgroup]` (numeric PID,
+string start ticks, exact cgroup record including its newline). None of the
+raw tuple, executable path, process name or arguments are recorded in this
+diagnostic. An unmatched key may have no admitted adjacent sample. The
+diagnostic is not an exec trace or proof of a successor, and replay ignores it.
+
 If a catalog interval fails while reading the command's process census, its
 failure entry includes `catalogCensus`. `entryGapMs` is the signed wall-clock
 time from the last admitted sample timestamp to entry into the interval callback.
@@ -86,9 +100,13 @@ Docker reports it running (the Node image runs `docker-entrypoint.sh`, which exe
 churn: a changed process name between the opening and closing reads
 (`process-name-close`), or a changed executable inode in the container's census
 (`executable-recheck-inode`), on a container whose RFC 3339 Docker `StartedAt` is a real calendar time
-at most one second old. It takes the whole capture again, checking before each
-new attempt that 250 ms have not passed since the first began; the budget bounds
-when an attempt may start, and one started inside it runs to its end. A capture admitted
+at most one second old. It takes the whole capture again. The 250 ms start
+budget counts from a closing name failure, or from the first capture's start
+for a census executable change. The closing name check can come late in an otherwise
+valid first capture, without leaving time under a budget started at the opening inspect.
+No new attempt starts one second or more after that participant's opening
+inspect. Where the caller supplies a sample deadline, as in the gated Browser
+observer, it still bounds the whole sample and every Docker call. A capture admitted
 after a recheck must have the same Docker start time, PID and kernel start time as
 the failed one, checked before its executables are pinned; a mismatch is a gap at
 `startup-recheck` and leaves no executable proof. Any other failure, an older,
@@ -258,7 +276,15 @@ already admitted sample and pretending earlier evidence alone is complete.
 These are sampled observations, not an event trace of every short-lived process.
 Cumulative cgroup accounting is reread even when exited members are absent from
 the accepted census. Nothing reconstructs an unobserved executable or repairs old
-evidence. The r21 process-read ENOENT records identify failed operations, not every
+evidence. If otherwise valid `memory.current` and `memory.peak` counts disagree
+because peak is below current, a new census reads only `memory.peak` once more.
+The directory must retain its device and inode across that read, which must fit
+the existing census deadline. Only a valid peak at least as large as the original
+current is retained. An unreadable or still inconsistent reread refuses the
+census. Consistent pairs take no extra reads. The saved-evidence checks are
+unchanged; this does not repair an earlier sample.
+
+The r21 process-read ENOENT records identify failed operations, not every
 native runner failure or the cause of an exception-free accounting gap.
 
 ## Catalog Build Startup

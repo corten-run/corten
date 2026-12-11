@@ -17,6 +17,7 @@ import { mutationProbes } from "./probes.mjs";
 import { runJourney } from "./journey.mjs";
 import { settings } from "./contract.mjs";
 import { replayDocumentNavigation } from "./document-navigation.mjs";
+import { replacementHome } from "./navigation.mjs";
 import { EvidenceStore, openEvidence } from "./native-evidence.mjs";
 import { referenceHtml } from "../marketplace/reference.mjs";
 import { records } from "../marketplace/fixtures.mjs";
@@ -204,7 +205,7 @@ test("browser cleanup and mutation probes retain real final request and upstream
 
       // The deliberately incomplete page fails semantics; even that journey must
       // retain actual terminal ledgers and keep harness closure separate.
-      const failed = await runJourney({ browser, app: "nuxt", base, records: {}, readback: { path: "/api/alerts" }, counters: audit.counters,
+      const failed = await runJourney({ browser, app: "django", base, records: {}, readback: { path: "/api/alerts" }, counters: audit.counters,
         profile: { key: "apparatus", device: "desktop", js: true, source: "api", locale: "en-US",
           steps: [{ id: "arrival", kind: "initial", path: "/", itemId: "item_1", query: {} }] } });
       assert.equal(failed.outcome, "failed"); assert.equal(failed.qualificationPassed, false);
@@ -240,16 +241,16 @@ test("native document proof replays the producer's real no-JS receipts and rejec
     res.setHeader("content-type", "text/html");
     const record = fixture[req.url.split("/").at(-1)];
     if (record) {
-      res.end(referenceHtml(record, "en-US").replace(/<base [^>]+>/, assets).replace("<body>", '<body><header><a href="/">Away</a></header>'));
+      res.end(referenceHtml(record, "en-US").replace(/<base [^>]+>/, assets).replace("<body>", `<body><header><a href="${replacementHome}">Away</a></header>`));
     } else {
-      const redirect = unexpected && req.url === "/" ? '<meta http-equiv="refresh" content="0;url=/unexpected">' : "";
+      const redirect = unexpected && req.url === replacementHome ? '<meta http-equiv="refresh" content="0;url=/unexpected">' : "";
       res.end(`<!doctype html><head>${redirect}${assets.replace("/site.css", "/landing.css")}</head><body>Native landing</body>`);
     }
   });
   let browser;
   try {
     const base = await listen(app);
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, args: ["--enable-automation", "--disable-back-forward-cache"] });
     const observe = () => runJourney({ browser, app: "react-router", base, profile, records: fixture, readback: { path: "/api/alerts" },
       counters: async () => (await fetch(source + "/__browser/counters")).json() });
     const cell = await observe(), e = cell.evidence;

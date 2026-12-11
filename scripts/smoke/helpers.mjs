@@ -1,4 +1,5 @@
 import { chromium, firefox, webkit } from "@playwright/test";
+import { browserBug } from "../browser-bugs.mjs";
 import { steady } from "../steady.mjs";
 import { stall } from "../stall.mjs";
 import { validateServer, httpChecks } from "./http.mjs";
@@ -119,6 +120,59 @@ const within = (ms, what, work) => {
  * @template T @param {string} what @param {Promise<T>} work @param {number} [ms] */
 export const driverStep = (what, work, ms = 5000) => within(ms, `${what} timed out after ${ms} ms`, work);
 
+/** @param {string} name @param {import("@playwright/test").Route} route
+ * @param {Parameters<import("@playwright/test").Route["fulfill"]>[0]} options */
+export const deliverFixture = (name, route, options) => driverStep(name, route.fulfill(options).catch((cause) => {
+  throw new Error(`${name} failed`, { cause });
+}));
+
+/**
+ * A shared page stays open and keeps its other routes. Targeted unroute stops new dispatch but
+ * does not wait for callbacks already sent to this handler; observe their errors after draining.
+ * @param {import("@playwright/test").Page} page @param {string} name
+ * @param {Parameters<import("@playwright/test").Page["route"]>[0]} match
+ * @param {(route: import("@playwright/test").Route) => Promise<void>} respond
+ */
+export function watchRoute(page, name, match, respond) {
+  /** @type {Set<Promise<void>>} */
+  const active = new Set();
+  /** @type {{ error: unknown } | undefined} */
+  let failure;
+  /** @param {import("@playwright/test").Route} route */
+  const handler = (route) => {
+    const reply = Promise.resolve().then(() => respond(route)).catch(async (error) => {
+      failure ??= { error };
+      // The request may already be gone. A failed abort cannot replace the response error.
+      await driverStep(`${name}: abort the failed response`, Promise.resolve().then(() => route.abort())).catch(() => {});
+    }).finally(() => active.delete(reply));
+    active.add(reply);
+    return reply;
+  };
+  return {
+    install: () => driverStep(`${name}: install route`, page.route(match, handler)),
+    remove: async () => {
+      /** @type {unknown[]} */
+      const errors = [];
+      try {
+        await driverStep(`${name}: remove route`, page.unroute(match, handler));
+      } catch (error) {
+        errors.push(error);
+      }
+      try {
+        await driverStep(`${name}: drain route callbacks`, Promise.all(active), 10_000);
+      } catch (error) {
+        errors.push(error);
+      }
+      // Check even if the drain timed out on a different callback.
+      if (failure) errors.unshift(failure.error);
+      if (errors.length) {
+        for (const secondary of errors.slice(1)) console.error("smoke cleanup:", secondary);
+        throw errors[0];
+      }
+    },
+  };
+}
+
 /** Cleanup must not replace the error that caused it to run.
  * @template T @param {() => Promise<T>} run @param {() => Promise<void>} cleanup */
 export async function withCleanup(run, cleanup) {
@@ -168,6 +222,22 @@ export function openPage(context, name) {
  * @type {WeakMap<import("@playwright/test").Browser, import("@playwright/test").Browser["newContext"]>} */
 const beforeInit = new WeakMap();
 
+/** @type {WeakMap<import("@playwright/test").Browser, () => void>} */
+const bugScripts = new WeakMap();
+
+/** @param {import("@playwright/test").Browser} browser */
+export function watchlistBrowserBug(browser) {
+  return browserBug(browser, (script) => bugScripts.set(browser, script));
+}
+
+/** @param {import("@playwright/test").Browser} browser
+ * @param {import("@playwright/test").BrowserContext} context */
+async function initSmokeContext(browser, context) {
+  if (beforeInit.has(browser)) await installTrustedTypes(context);
+  const script = bugScripts.get(browser);
+  if (script) await driverStep("install smoke WebKit CSP reporter", context.addInitScript(script));
+}
+
 /** Give the caller custody before init. Its setup clock must never include a close that init
  * failure requires. A context that arrives after the acquisition step failed is closed uninitialized.
  * @param {import("@playwright/test").Browser} browser
@@ -195,7 +265,7 @@ export async function openOwnedContext(browser, name, { options, closeMs, step }
   }
   return {
     context,
-    async init() { if (open) await installTrustedTypes(context); },
+    init: () => initSmokeContext(browser, context),
     close: async () => closeContext(context, name, closeMs),
   };
 }
@@ -214,13 +284,7 @@ export async function withContext(browser, name, run, options, closeMs) {
       await init();
       return await run(context);
     } catch (error) {
-      // Closing the context drops its requests from the suite's later failure report.
-      const loading = pending(context);
-      if (loading.length) console.log(`[${engine}] ${name}: still loading before context cleanup:\n${loading.join("\n")}`);
-      if (error instanceof Error && loading.length) {
-        const requests = [...inflight].filter(([, at]) => at.context === context).map(([request]) => request);
-        failedRequests.set(error, [...(failedRequests.get(error) ?? []), ...requests]);
-      }
+      preservePendingRequests(context, name, error);
       throw error;
     }
   }, close);
@@ -387,11 +451,11 @@ function trusting(browser) {
   browser.newContext = async (...args) => {
     const context = await newContext(...args);
     try {
-      await installTrustedTypes(context);
+      await initSmokeContext(browser, context);
     } catch (error) {
       // The caller never gets the context if its init script fails.
       try {
-        await closeContext(context, "smoke Trusted Types setup");
+        await closeContext(context, "smoke context setup");
       } catch (cleanup) {
         console.error("smoke cleanup:", cleanup);
       }
@@ -434,6 +498,17 @@ function pending(only) {
     });
 }
 
+/** Closing the context drops its requests from the suite's later failure report.
+ * @param {import("@playwright/test").BrowserContext} context @param {string} name @param {unknown} error */
+export function preservePendingRequests(context, name, error) {
+  const loading = pending(context);
+  if (loading.length) console.log(`[${engine}] ${name}: still loading before context cleanup:\n${loading.join("\n")}`);
+  if (error instanceof Error && loading.length) {
+    const requests = [...inflight].filter(([, at]) => at.context === context).map(([request]) => request);
+    failedRequests.set(error, [...(failedRequests.get(error) ?? []), ...requests]);
+  }
+}
+
 /**
  * Sends each GET still loading (but streams) again from Node, with the browser's headers but its
  * cookies (`headers()` leaves them out, and `allHeaders()` would ask the browser, which may be what
@@ -465,7 +540,7 @@ async function again(beforeCleanup = []) {
 
 /** Whether the browser lets a navigation say when its address changes: the Navigation API with `precommitHandler`. */
 function precommits() {
-  return "navigation" in window && "NavigationPrecommitController" in window;
+  return !!window.navigation && "NavigationPrecommitController" in window;
 }
 
 /**

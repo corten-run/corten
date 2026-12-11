@@ -247,6 +247,9 @@ const choiceTargetsFit = (t) =>
   t.dense.every((h) => Math.abs(h - 1.25) < 0.02) &&
   t.leftover.every((l) => Math.abs(l.height - 2.25) < 0.02 && Math.abs(l.off) <= 0.5);
 
+/** A failed assertion with its own diagnostic, not an unexpected browser failure. */
+export class ReportedSmokeFailure extends Error {}
+
 /** @param {(browser: import("@playwright/test").Browser) => Promise<void>} run */
 export async function runSmoke(run) {
   for (engine of names) {
@@ -255,7 +258,9 @@ export async function runSmoke(run) {
     try {
       await run(browser);
     } catch (error) {
-      console.log(`[${engine}] still loading when it failed:\n${pending().join("\n") || "  nothing"}`);
+      if (!(error instanceof ReportedSmokeFailure)) {
+        console.log(`[${engine}] still loading when it failed:\n${pending().join("\n") || "  nothing"}`);
+      }
       throw error;
     } finally {
       inflight.clear();

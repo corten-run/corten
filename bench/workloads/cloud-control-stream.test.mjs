@@ -6,20 +6,25 @@ import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileS
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { registration, binding } from "./test-fixtures/control-stream-fixture.mjs";
-import { livePeerLease, localStreamStatus, queueStreamAudit, streamRecoveryReady, verifyAuditInventory } from "./cloud-control-stream.mjs";
+import { registration as sample } from "./test-fixtures/control-stream-fixture.mjs";
+import { guardianSha256 } from "./cloud-control-runtime.mjs";
+import { livePeerLease, localStreamStatus, queueStreamAudit, requireOrphanedAuditMonitor, streamRecoveryReady, verifyAuditInventory } from "./cloud-control-stream.mjs";
 import { shellTransport } from "./cloud-transport.mjs";
 import { auditProtocol } from "./cloud-audit.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { digest, fileHash } from "./cloud-local.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
 
+const historicalGuardian = "3f2ca5e5e0d5905054fa0ac70471c94cfc82f46eb25a41fef3d5540944252471";
+const binding = { ...sample.binding, helperSha256: guardianSha256 }, registration = { ...sample, binding };
+
 function manifest(entries = [{ path: "", type: "directory" }, { path: "blobs", type: "directory" }]) {
   const body = { files: [], snapshot: { entries, sha256: deploymentSha256(entries) } };
   return { ...body, sha256: deploymentSha256(body) };
 }
 
-function fixture(t, { autoClose = true, sealExec, peerLease, onInput } = {}) {
+function fixture(t, { autoClose = true, terminalClose = true, sealExec, peerLease, onInput, helperSha256 = guardianSha256, register = true } = {}) {
+  const binding = { ...sample.binding, helperSha256 }, registration = { ...sample, binding };
   const local = mkdtempSync(join(tmpdir(), "corten-control-wire-")), child = new EventEmitter(), input = [], calls = [];
   let sequence = 0, ended = false;
   const close = (code = 0) => { if (!ended) { ended = true; child.emit("close", code, null); } };
@@ -27,7 +32,7 @@ function fixture(t, { autoClose = true, sealExec, peerLease, onInput } = {}) {
   child.stdin = new Writable({ write(bytes, encoding, next) {
     for (const line of bytes.toString().trimEnd().split("\n")) {
       const frame = JSON.parse(line); onInput?.(frame, local); input.push(frame);
-      if (frame.kind === "close") setImmediate(close);
+      if (terminalClose && frame.kind === "close") setImmediate(close);
     }
     next();
   } });
@@ -35,12 +40,90 @@ function fixture(t, { autoClose = true, sealExec, peerLease, onInput } = {}) {
   const frame = (kind, payload, override = {}) => child.stdout.write(JSON.stringify({ schema: "benchmark-control-frame/v1", id: registration.id,
     sequence: ++sequence, kind, payload, ...override }) + "\n");
   const run = shellTransport({ repo: resolve("."), sealExec, spawn() { assert.fail("unexpected synchronous transport"); }, streamSpawn(binary, argv, options) {
-    calls.push({ binary, argv, options }); setImmediate(() => { frame("registered", registration); frame("progress", { state: "active" }); }); return child;
+    calls.push({ binary, argv, options });
+    if (register) setImmediate(() => { frame("registered", registration); frame("progress", { state: "active", round: binding.round }); });
+    return child;
   } });
   const ready = run("ssh", ["-o", "UserKnownHostsFile=" + join(local, "known_hosts").replaceAll("\\", "/"), "root@192.0.2.2"], 30000, false, undefined,
     { stream: true, expected: { binding, id: registration.id }, local, peerLease });
   t.after(() => { close(254); assert.ok(resolve(local).startsWith(resolve(tmpdir()) + (process.platform === "win32" ? "\\" : "/"))); rmSync(local, { recursive: true }); });
-  return { local, child, input, calls, ready, frame, close, run };
+  return { local, child, input, calls, ready, frame, close, run, binding, registration };
+}
+
+for (const [helperSha256, lease, wrongEmbargo] of [[historicalGuardian, 15000, 240000], [guardianSha256, 120000, 30000]]) {
+  test(`peer lease freshness follows its registered ${lease} ms guardian`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const f = fixture(t, { helperSha256, peerLease: true }), { monitor } = await f.ready;
+    const state = { ...f.binding, name: f.registration.host.hostname, control: {
+      helperSha256, monitor: { id: registration.id, registrationSha256: digest(JSON.stringify(f.registration)) },
+    } };
+    f.frame("challenge", { sequence: 1, nonce: "e".repeat(32) });
+    t.mock.timers.tick(lease - 1);
+    assert.equal(livePeerLease(f.local, state), true);
+    t.mock.timers.tick(1);
+    assert.equal(livePeerLease(f.local, state), false);
+    f.close(255); await monitor.done;
+  });
+
+  test(`recovery refuses the other guardian's embargo for a ${lease} ms binding`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const f = fixture(t, { helperSha256 }), { monitor } = await f.ready;
+    f.close(255); await monitor.done;
+    const saved = { id: registration.id, registrationSha256: digest(JSON.stringify(f.registration)) };
+    const path = join(f.local, "monitor-local-closed.json"), close = JSON.parse(readFileSync(path));
+    t.mock.timers.tick(240001);
+    writeFileSync(path, JSON.stringify({ ...close, recoverAfterMs: close.closedAtMs + wrongEmbargo }));
+    assert.throws(() => streamRecoveryReady(f.local, saved), /recovery delay differs/);
+    writeFileSync(path, JSON.stringify({ ...close, recoverAfterMs: close.closedAtMs + 2 * lease }));
+    assert.equal(streamRecoveryReady(f.local, saved), true);
+  });
+
+  test(`the established ${lease} ms guardian stream expires and records its own embargo`, async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+    const f = fixture(t, { helperSha256, autoClose: false }), { monitor } = await f.ready;
+    t.mock.timers.tick(lease - 1);
+    assert.equal(localStreamStatus(f.local).kind, "progress");
+    t.mock.timers.tick(26);
+    const invalid = localStreamStatus(f.local);
+    assert.equal(invalid.kind, "invalid");
+    assert.equal(invalid.recoverAfterMs - Date.parse(invalid.at), 2 * lease);
+    f.close(255); await monitor.done;
+    const close = JSON.parse(readFileSync(join(f.local, "monitor-local-closed.json")));
+    assert.equal(close.recoverAfterMs - close.closedAtMs, 2 * lease);
+  });
+}
+
+test("the new guardian stream still waits only 15 seconds for registration", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+  const f = fixture(t, { register: false, autoClose: false });
+  const refused = assert.rejects(f.ready, { controlTreeUncertain: true });
+  refused.catch(() => {});
+  await new Promise(setImmediate);
+  assert.equal(f.calls.length, 1);
+  t.mock.timers.tick(14999);
+  assert.equal(existsSync(join(f.local, "monitor-invalid.json")), false);
+  t.mock.timers.tick(26);
+  assert.equal(existsSync(join(f.local, "monitor-invalid.json")), true);
+  await refused;
+});
+
+for (const helperSha256 of [historicalGuardian, guardianSha256]) {
+  test(`a terminal frame with no SSH close is uncertain after 15 seconds (${helperSha256.slice(0, 8)})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: Date.now() });
+    const f = fixture(t, { helperSha256, autoClose: false, terminalClose: false }), { monitor } = await f.ready;
+    t.mock.timers.tick(10000); // The close deadline starts at the terminal frame, not registration.
+    f.frame("terminal", { id: f.registration.id, nativeTerminal: true, sealSha256: "f".repeat(64) });
+    assert.equal(f.input.at(-1).kind, "close");
+    t.mock.timers.tick(14999);
+    assert.equal(existsSync(join(f.local, "monitor-invalid.json")), false);
+    t.mock.timers.tick(1);
+    assert.equal(existsSync(join(f.local, "monitor-invalid.json")), true);
+    await assert.rejects(monitor.done, { controlTreeUncertain: true });
+    assert.equal(existsSync(join(f.local, "monitor-local-closed.json")), false);
+    f.close();
+    assert.equal(existsSync(join(f.local, "monitor-local-closed.json")), true);
+    assert.equal(existsSync(join(f.local, "monitor-terminal.json")), false);
+  });
 }
 
 test("production transport uses one fixed guardian exec, bounded journal, typed heartbeat and terminal close without remote-empty claims", async (t) => {
@@ -130,6 +213,31 @@ test("a closed monitor can identify one unacknowledged read-only download withou
   assert.throws(() => retainedTerminalDownload(f.local, state), /bounded regular/);
 });
 
+test("the pinned archive read stays pending and cannot mask any other missing acknowledgement", async () => {
+  const { withoutPinnedArchiveRead } = await import("./cloud-control-stream.mjs");
+  const read = { localTerminal: false, request: { sequence: 1, epoch: "collection",
+    invocation: { channel: "ssh", purpose: "collection", deadlineMs: 900000, requestSha256: digest("read-only archive query") } } };
+  const start = { localTerminal: true, request: { sequence: 0, epoch: "bootstrap" } };
+  const later = { localTerminal: true, request: { sequence: 2, epoch: "collection" } };
+  const digestRequest = digest(JSON.stringify(read.request)), ledger = [start, read, later];
+  const saved = JSON.stringify(ledger);
+  assert.deepEqual(withoutPinnedArchiveRead(ledger, 1, digestRequest), [start, later]);
+  assert.equal(JSON.stringify(ledger), saved, "do not acknowledge, remove or replace the retained row");
+  for (const rows of [[{ ...start, localTerminal: false }, read, later], [start, read, { ...later, localTerminal: false }],
+    [start, { ...read, code: 0 }, later], [start, { ...read, localTerminal: true }, later], [start, later]]) {
+    assert.throws(() => withoutPinnedArchiveRead(rows, 1, digestRequest), /pinned archive read/);
+  }
+  for (const change of [
+    q => { q.invocation.requestSha256 = digest("another command"); },
+    q => { q.invocation.channel = "sftp"; }, q => { q.epoch = "bootstrap"; },
+    q => { q.seal = []; }, q => { q.sequence = 2; },
+  ]) {
+    const wrong = structuredClone(read);
+    change(wrong.request);
+    assert.throws(() => withoutPinnedArchiveRead([start, wrong, later], 1, digestRequest), /pinned archive read/);
+  }
+});
+
 test("continuation peer keeps its lease across nonterminal journal records but not a terminal frame", async (t) => {
   const f = fixture(t, { peerLease: true }), { monitor } = await f.ready;
   const s = { ...binding, name: registration.host.hostname, control: { helperSha256: binding.helperSha256,
@@ -180,7 +288,11 @@ test("the live stream answers a lease challenge while its seal SSH is outstandin
 test("late close is actual local evidence even after the foreground lost the lease", async (t) => {
   const f = fixture(t, { autoClose: false }), { monitor } = await f.ready;
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
-  monitor.cancel(); t.mock.timers.tick(15001);
+  monitor.cancel(); t.mock.timers.tick(streamLimits.legacyLeaseMs - 1);
+  let settled = false; monitor.done.catch(() => { settled = true; });
+  await Promise.resolve(); assert.equal(settled, false);
+  t.mock.timers.tick(1);
+  await Promise.resolve(); assert.equal(settled, true);
   await assert.rejects(monitor.done, (error) => error.controlTreeUncertain === true);
   const path = join(f.local, "monitor-local-closed.json");
   assert.equal(existsSync(path), false);
@@ -190,16 +302,17 @@ test("late close is actual local evidence even after the foreground lost the lea
   const record = JSON.parse(readFileSync(path));
   assert.equal(record.helperLine, 251); assert.ok(!JSON.stringify(record).includes("do not retain"));
   assert.equal(record.code, 255); assert.equal(record.signal, null);
-  assert.equal(record.remoteDrained, false); assert.equal(record.recoverAfterMs - record.closedAtMs, 30000);
+  assert.equal(record.remoteDrained, false); assert.equal(record.recoverAfterMs - record.closedAtMs, 2 * streamLimits.leaseMs);
   assert.equal(localStreamStatus(f.local).kind, "invalid");
   assert.equal(existsSync(join(f.local, "monitor-terminal.json")), false);
   const saved = { id: registration.id, registrationSha256: digest(JSON.stringify(registration)) };
   assert.equal(streamRecoveryReady(f.local, saved), false);
-  t.mock.timers.tick(30000); assert.equal(streamRecoveryReady(f.local, saved), true);
+  t.mock.timers.tick(2 * streamLimits.leaseMs); assert.equal(streamRecoveryReady(f.local, saved), true);
 });
 
-async function queuedAudit(t, onInput) {
-  const f = fixture(t, { onInput }), result = await f.ready, group = "json-api", campaign = "r21-0123456789abcdef", protocol = auditProtocol(group);
+async function queuedAudit(t, onInput, options) {
+  const f = fixture(t, { onInput, ...options }), result = await f.ready, group = "json-api", campaign = "r21-0123456789abcdef", protocol = auditProtocol(group);
+  const { binding, registration } = f;
   const body = { schema: "benchmark-json-audit-subject/v1", commit: binding.commit, campaignSha256: "f".repeat(64), identities: protocol.members, sourcesManifest: manifest() };
   const subjectSha256 = deploymentSha256(body), bytes = Buffer.from(JSON.stringify({ ...body, subjectSha256 }));
   f.frame("audit-begin", { campaign, group, subjectSha256 });
@@ -218,6 +331,26 @@ async function queuedAudit(t, onInput) {
   assert.ok(!existsSync(queued + ".pending"));
   assert.equal(digest(readFileSync(queued)), digest(readFileSync(path)));
   return { f, result, group, campaign, subjectSha256, state, path, queued, delivery };
+}
+
+for (const [helperSha256, embargo] of [[historicalGuardian, 30000], [guardianSha256, 240000]]) {
+  test(`a saved orphan audit with a ${embargo} ms embargo needs two leases of silence`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { f, result, group, campaign, subjectSha256, state, queued } = await queuedAudit(t, undefined, { helperSha256, peerLease: true });
+    const bytes = readFileSync(queued);
+    f.frame("delivery-sealed", { group, campaign, subjectSha256, bytes: bytes.length, sha256: digest(bytes) });
+    f.frame("challenge", { sequence: 1, nonce: "e".repeat(32) });
+    Object.assign(state, { group, name: f.registration.host.hostname, unit: "test.service" });
+    state.control.sealed = ["bootstrap"];
+    state.control.ledger = [{ localTerminal: true, code: 0, request: { epoch: "bootstrap", invocation: {
+      channel: "ssh", requestSha256: digest("set -euo pipefail\nsystemctl start test.service\n"),
+    } } }];
+    t.mock.timers.tick(embargo - 1);
+    assert.throws(() => requireOrphanedAuditMonitor(f.local, state), /expired peer lease/);
+    t.mock.timers.tick(1);
+    assert.doesNotThrow(() => requireOrphanedAuditMonitor(f.local, state));
+    f.close(255); await result.monitor.done;
+  });
 }
 
 test("paused audit material and approved delivery use the same existing stream, never another process or channel", async (t) => {

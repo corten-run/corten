@@ -8,7 +8,10 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+import { readNativeRecord } from "./lib/native-record.mjs";
 
 const record = {
   id: "item_1", title: '<script>&"{price}', subtitle: "", description: "<b>Data</b>",
@@ -375,3 +378,164 @@ test("the API source fetches once per request, encodes the ID, follows no redire
     await new Promise((resolve) => upstream.close(resolve));
   }
 });
+
+test("native record transport accepts only an unambiguous identity response", async (t) => {
+  const body = JSON.stringify(record);
+  for (const [name, encoding, bytes, accepted] of [
+    ["implicit identity", undefined, body, true],
+    ["explicit identity", "IdEnTiTy", body, true],
+    ["false gzip declaration", "gzip", body, false],
+    ["actual gzip", "gzip", gzipSync(body), false],
+    ["stalled gzip", "gzip", null, false],
+    ["duplicate headers", ["identity", "identity"], body, false],
+    ["coding list", "identity, identity", body, false],
+    ["empty declaration", "", body, false],
+  ]) await t.test(name, async () => {
+    const requests = [];
+    let parsed = 0, closed;
+    const upstream = createServer((req, res) => {
+      requests.push([req.method, req.headers["accept-encoding"]]);
+      if (encoding !== undefined) res.setHeader("Content-Encoding", encoding);
+      if (bytes === null) {
+        closed = once(req.socket, "close", { signal: AbortSignal.timeout(2000) });
+        res.flushHeaders();
+      } else res.end(bytes);
+    }).listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    try {
+      const reading = readNativeRecord(`http://127.0.0.1:${upstream.address().port}/records/item_1`, {
+        signal: AbortSignal.timeout(2000), parse(value) { parsed++; return value; },
+      });
+      if (accepted) assert.deepEqual(await reading, record);
+      else await assert.rejects(reading, { message: "Unsupported record response encoding" });
+      if (bytes === null) await closed;
+      assert.equal(parsed, accepted ? 1 : 0);
+      assert.deepEqual(requests, [["GET", "identity"]]);
+    } finally {
+      upstream.closeAllConnections();
+      await new Promise((resolve) => upstream.close(resolve));
+    }
+  });
+});
+
+for (const profile of ["defaults", "matched"]) for (const payload of ["catalog", "marketplace"]) {
+  test(`native JSON transport: ${profile} ${payload}`, { timeout: 17000 }, async (t) => {
+    const item = payload === "catalog"
+      ? { id: "record_1", title: "Record", subtitle: "", description: "", fields: [], tags: [], related: [] }
+      : record;
+    const traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+    const body = JSON.stringify(item);
+    const reads = [];
+    let mode = 200, primed, stalled;
+    const upstream = createServer((req, res) => {
+      reads.push({ method: req.method, path: req.url, socket: req.socket, traceparent: req.headers.traceparent });
+      if (mode === 421 && req.socket !== primed) return res.end(body); // A hidden retry would succeed.
+      if (mode === "drop") return req.socket.destroy();
+      if (["partial", "partial-404", "split-404", "stall-body", "stall-404", "stall-503"].includes(mode)) {
+        const status = mode.endsWith("-404") ? 404 : mode === "stall-503" ? 503 : 200;
+        res.writeHead(status, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) + 1 });
+        const socket = req.socket;
+        if (mode === "stall-503") stalled(socket);
+        res.write(body, () => {
+          if (mode === "partial" || mode === "partial-404") socket.end();
+          else if (mode === "split-404") stalled(socket, () => res.end(" "));
+          else if (mode !== "stall-503") stalled(socket);
+        });
+        return;
+      }
+      if (mode === "stall-headers") return stalled(req.socket);
+      res.writeHead(mode, { "Content-Type": "application/json", ...(mode === 302 ? { Location: "/retry" } : {}) });
+      res.end(body);
+    }).listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    try {
+      await serving({ PROFILE: profile, HOSTS: "127.0.0.1", CATALOG_SOURCE: "api", MARKETPLACE_SOURCE: "api",
+        API_BASE: `http://127.0.0.1:${upstream.address().port}` }, async (base) => {
+        const url = `${base}/api/${payload}/${item.id}`;
+        const headers = { traceparent };
+        const get = () => fetch(url, { headers, signal: AbortSignal.timeout(2000) });
+        const oneRead = (start, socket) => {
+          assert.deepEqual(reads.slice(start).map((r) => [r.method, r.path, r.traceparent]),
+            [["GET", `/${payload}/records/${item.id}`, payload === "marketplace" ? traceparent : undefined]]);
+          if (socket) assert.ok(reads[start].socket === socket, "expected the primed upstream socket");
+        };
+        const first = await get();
+        assert.equal(first.status, 200);
+        assert.equal(first.headers.get("cache-control"), "no-store");
+        assert.deepEqual(await first.json(), item);
+        oneRead(0); primed = reads[0].socket;
+
+        for (const [reply, expected] of [[421, 502], [404, 404], [503, 502], [302, 502], ["drop", 502], ["partial", 502], ["partial-404", 502]]) {
+          mode = reply;
+          const start = reads.length;
+          const result = await get();
+          await result.json();
+          if (reply === 421) t.diagnostic(`primed 421: app status ${result.status}, upstream GETs ${reads.length - start}, first reused ${reads[start]?.socket === primed}`);
+          assert.equal(result.status, expected, String(reply));
+          assert.equal(result.headers.get("cache-control"), "no-store");
+          oneRead(start, reply === 421 ? primed : null);
+        }
+        {
+          mode = "split-404";
+          const start = reads.length;
+          const { promise: sent, resolve } = Promise.withResolvers();
+          stalled = (socket, finish) => resolve({ socket, finish });
+          const reading = get();
+          const earlyResponse = reading.then(() => { throw new Error("404 returned before its final byte"); });
+          const { socket, finish } = await Promise.race([sent, earlyResponse]);
+          await Promise.race([delay(50), earlyResponse]);
+          assert.equal(socket.destroyed, false, "404 upstream closed before its final byte");
+          finish();
+          const result = await reading;
+          assert.equal(result.status, 404);
+          await result.json();
+          oneRead(start);
+        }
+        {
+          mode = "stall-503";
+          const start = reads.length;
+          const { promise: closed, resolve } = Promise.withResolvers();
+          stalled = (socket) => resolve(once(socket, "close", { signal: AbortSignal.timeout(2000) }));
+          const [result] = await Promise.all([get(), closed]);
+          assert.equal(result.status, 502);
+          await result.json();
+          oneRead(start);
+        }
+
+        for (mode of ["stall-headers", "stall-body", "stall-404"]) {
+          const start = reads.length;
+          const seen = new Promise((resolve) => { stalled = resolve; });
+          const client = request(url, { headers, agent: false, signal: AbortSignal.timeout(2000) });
+          client.on("error", () => {});
+          client.end();
+          try {
+            const socket = await Promise.race([seen, once(client, "close").then(() => { throw new Error("App connection closed before the upstream read"); })]);
+            const closed = once(socket, "close", { signal: AbortSignal.timeout(2000) });
+            client.destroy();
+            await closed;
+            oneRead(start);
+          } finally { client.destroy(); }
+        }
+        if (payload === "catalog") {
+          mode = "stall-body";
+          const start = reads.length;
+          const { promise: seen, resolve } = Promise.withResolvers();
+          stalled = (socket) => resolve(once(socket, "close", { signal: AbortSignal.timeout(13000) }));
+          const [result] = await Promise.all([fetch(url, { headers, signal: AbortSignal.timeout(13000) }), seen]);
+          assert.equal(result.status, profile === "matched" ? 503 : 504);
+          assert.ok((await result.json()).error);
+          oneRead(start);
+        }
+        mode = 200;
+        const start = reads.length;
+        const recovered = await get();
+        assert.equal(recovered.status, 200);
+        assert.deepEqual(await recovered.json(), item);
+        oneRead(start);
+      });
+    } finally {
+      upstream.closeAllConnections();
+      await new Promise((resolve) => upstream.close(resolve));
+    }
+  });
+}

@@ -298,7 +298,7 @@ attempts or passing checks.
 
 Grouped campaigns additionally use `verify.mjs FOLDER cN FULL_COMMIT`, run from a checkout of
 FULL_COMMIT (for example `git worktree add --detach <dir> FULL_COMMIT`), to replay
-`catalog-saved-evidence/v2`, `catalog-saved-evidence/v3` or `catalog-saved-evidence/v4` observations without running Docker, Git or a browser.
+`catalog-saved-evidence/v2` through `catalog-saved-evidence/v5` observations without running Docker, Git or a browser.
 This schema requires the selected k6 image, platform and actual executable version;
 older evidence is not retroactively assigned that identity.
 The native producer preserves the fixture, checker receipts, native build/image
@@ -347,6 +347,37 @@ node --test bench/catalog/check.test.mjs
 node bench/catalog/run.mjs c1 --build --check-only
 ```
 
+To check only Proa, run `node bench/catalog/run.mjs c2 --apps proa --build --check-only`.
+It uses the same fixture and API checks, including all JSON records and Chromium profiles.
+Proa source-only changes select this job rather than unrelated Catalog adapters or JSON-only jobs.
+Shared changes still select the full hosted matrix. The standalone twenty-app default and the
+official `--group catalog-page` membership are unchanged.
+
+For a standalone parity run, add `--runtime-versions` to `--check-only` to record app runtime
+observations in each app's `runtimeObservation` in `summary.json`. After fixture parity succeeds,
+the runner launches one version command in a new container, without networking, checkout mounts
+or image pulls. It disables image health checks and blanks Docker's standard proxy variables
+instead of inheriting the client's proxy configuration.
+It checks the acknowledged container ID, run label and image ID before recording the result.
+This checks what shipped in the image, not which executable the parity process loaded. Without
+`--build`, the observation describes the reused image, not the current recipe. A missing probe,
+failed parity, probe failure, or unknown output records a reason rather than substituting the host
+or a declared version. Output over 4 KiB is refused before parsing; no raw probe output is
+saved. Laravel reports PHP and FrankenPHP from the FrankenPHP binary, not PHP CLI. The .NET values
+are installed shared runtimes, not evidence of which version the host resolved. Phoenix reports
+Elixir, OTP major and ERTS from the release and, when the file is present, the OTP patch used to
+build the release as `otpBuild`. Older Phoenix images without that file report no OTP patch.
+See [build-toolchain evidence](../workloads/deployments.md#build-toolchain-evidence-in-native-images).
+
+New timed Catalog group attempts also save `runtime-observations.json`. The same
+image probes run only after every timed window, or after the functional gate if
+it stops timing. The receipt covers every selected app and binds each entry to
+its built image ID and the measured commit. A failed or unsupported probe records
+an unavailable reason; a probe cleanup failure still fails normal cleanup. Raw
+replay checks the inventory, fields and artifact digest, and a verified report
+points to the receipt. Older rounds do not require or gain these observations.
+The flag is not available on grouped or timed runs; these observations do not qualify a result.
+
 Catalog Contract and the Catalog observer diagnostic run on hosted Ubuntu 26.04. This is the
 host for CI parity and diagnostics, not the host measured by a catalog round. Its job times
 are not benchmark results. Runner steps use the exact Node in `.node-version`. The harness's and
@@ -358,6 +389,26 @@ itself and does not print its Node. `runner.test.mjs`'s shell tests run the imag
 and the guarded check commands in bash; only the probe test also needs GNU `timeout -k`. A local
 host without bash skips the shell tests, and one without GNU `timeout` skips only the probe test,
 each with its reason; hosted CI always runs them.
+
+The harness adds Google's Docker Hub cache to its hosted runner's Docker daemon before starting
+the browser container. Docker-backed checks in that container use the runner's socket, so their
+pinned pulls try the cache before Docker Hub. The shared mirror helper checks the reload within
+its deadline; a failed setup still fails the harness. The image pins and benchmark hosts are unchanged.
+
+On pull requests and pushes to `main`, the hosted Leptos cell reuses only the Dockerfile's
+`tools` stage, from a completed, successful Catalog run on this repository's `main`.
+Manual dispatches use the ordinary builder. Reuse checks the downloaded archive's digest
+and the declared size and digest of each referenced OCI blob before importing it into a private
+builder. A missing cache or unavailable download uses the normal build. A mismatch is refused;
+if the verified archive cannot seed the private builder within 90 seconds, both parity checks
+use the ordinary builder. The key binds the Dockerfile, platform and BuildKit image. Catalog
+and Marketplace still build their production images and run both sources. Only a completed
+cached `cargo install cargo-leptos` vertex in the seed solve counts as a hit. Set the Actions
+variable `CATALOG_LEPTOS_TOOLS_CACHE=false` to turn reuse off. To check what reuse saves,
+compare cold and warm job durations excluding queue time: use the separate lookup, download,
+verification, seed, export and upload steps, the tools and app compilation entries in
+`build-leptos.log`, and the source check timestamps in `run.log`. Reuse does not apply to
+benchmark runs or change saved evidence.
 
 The generator explicitly gives only its public synthetic `fixtures/catalog.json` mode 0644
 and its `fixtures/` directory mode 0755, including when regenerating under umask 0077.
@@ -525,8 +576,9 @@ remain independent and unchanged.
 
 ### Fixed upstream workers
 
-New explicit group runs write `catalog-saved-evidence/v4` and
-`catalog-timed-phase/v2`. The version selects `node-cluster-2/v1`: exactly two
+New explicit timed group runs write `catalog-saved-evidence/v5` and
+`catalog-timed-phase/v2`. The worker-aware evidence (also used by old v4 rounds)
+selects `node-cluster-2/v1`: exactly two
 long-lived Node request workers and one coordinator, all inside the unchanged
 2-CPU/512-MiB upstream container. Each Node process has a 64-MiB V8 old-space cap;
 this is not an increase in container memory. There is no respawn, retry,
@@ -691,16 +743,71 @@ and the apps that share a driver it changed (`aspnet-aot` runs the JSON jobs ins
 to the framework's Rust inputs (`crates`, `Cargo.toml`, `Cargo.lock`, `.cargo`, the toolchain
 files) or to `bench/catalog/corten` selects Corten. The standalone Corten Cargo locks under
 `bench/marketplace/corten` and `bench/live/apps/corten`, this guide and the listed fleet-controller files
-select Corten and both JSON jobs. This includes `bench/workloads/fleet.mjs` and its unit
-test. The [server dependency refresh note](../fullstack/server-refresh.md), Fullstack guide,
-paired counter (`count-pairs.mjs`, `count-perf.mjs`), and its
-`count-pairs.test.mjs` and `round.test.mjs` suites have the same selection. Both suites still
-run in `npm run check`. The Catalog harness and Benchmark Evidence checks still run. A change to the benchmark's
+select Corten and both JSON jobs. The standalone multicore topology checker
+(`bench/workloads/multicore/topology.mjs`) and its dedicated `multicore-topology.test.mjs`
+use the same selection and retain the workload and Benchmark Evidence checks. The fleet list
+includes `bench/workloads/fleet.mjs`, its unit test, and the production suite's
+`fleet-pre-upload-tests.mjs` helper. The workload CI test (`ci.test.mjs`)
+and the bootstrap tests (`cloud-bootstrap.test.mjs` and
+`cloud-bootstrap-execution.test.mjs`) also select Corten and both JSON jobs. All three still run in
+`npm run check:workloads`; the Linux SSH ingress check still runs in Benchmark Evidence.
+The [server dependency refresh note](../fullstack/server-refresh.md), Fullstack guide,
+standalone round helper (`round.mjs`), summary (`summarize.mjs`), paired counter (`count-pairs.mjs`, `count-perf.mjs`),
+and the `count-pairs.test.mjs` and `round.test.mjs` suites have the same selection. Both suites still
+run in `npm run check`. The Catalog harness and Benchmark Evidence checks still run. The separate
+Live Phoenix `mix.exs` and `mix.lock` select Benchmark Evidence and its kernel check, not Catalog
+parity or JSON. Catalog Phoenix still uses its own Mix manifest and lock. A change to the benchmark's
 other shared inputs, to an app directory the matrix does not list yet, or to the workflow
-selects them all. Editing the scope selector selects every app; editing only its tests runs
-them in `npm run check` without selecting an app. A manual run or a push without a usable base and diff also selects them all;
+selects them all. Editing the Catalog policy (`scripts/catalog-scope.mjs`) or shared scope
+script selects every app. Request Cost does not load the Catalog policy; an edit confined
+to it does not count requests. Editing only the tests runs them in `npm run check` without
+selecting an app. A pull request that edits only the Catalog policy, the shared scope script, its
+test and this guide can reuse the Rust jobs from a `codex/catalog-scope-` branch ([Checks](../../CONTRIBUTING.md#checks)).
+A manual run or a push without a usable base and diff also selects them all;
 a change to none of these builds none
 ([Checks](../../CONTRIBUTING.md#checks)).
+
+Editing only the Catalog Docker cleanup test, `bench/catalog/cleanup.test.mjs`, keeps
+the Catalog harness, Corten parity, both JSON jobs and Benchmark Evidence without
+rebuilding other adapters. The harness runs that test against real Docker on Linux.
+Shared Catalog source and other Catalog test files still select every adapter.
+
+The workload guide, its generator, the read-only `bench/workloads/plan.mjs` and
+its test keep the Catalog harness, Corten parity and both JSON jobs. The planner
+tests also run in `npm run check:workloads`; Benchmark Evidence and the kernel
+checks still run. Changes to the workload registry, dispatcher or shared
+contracts still select all Catalog adapters.
+
+Fullstack Browser's `README.md`, `LIFECYCLE.md`, `native-responses.test.mjs` and
+`lifecycle-proof.test.mjs` keep the Catalog harness, Corten parity and both JSON jobs.
+`native-browser-dom.mjs` additionally selects Next.js parity, which imports it. Benchmark
+Evidence and the kernel checks still run for those paths. Other Fullstack Browser files,
+including the shared `lifecycle.mjs` producer and verifier, use the shared-input rule.
+
+The Leptos and Topcoat `Cargo.lock` files, Rails `Gemfile.lock` and `README.md`, and
+Laravel `composer.lock`, `Dockerfile`, `README.md` and `test/inputs.mjs` under
+`bench/live/apps` belong to separate Live builds and their checks.
+They do not select the Catalog harness, parity or JSON jobs; the scope job still runs.
+The corresponding locks under `bench/fullstack/apps` still select their adapters.
+Benchmark Evidence and the kernel checks still see these files. Other files under
+`bench/live` use the shared-input rule except the Corten lock listed above and
+`bench/live/review.test.mjs`. That review test, the isolated `live-delivery.test.mjs`
+and the campaign tests' `test-fixtures/live-campaign.mjs` keep
+the Catalog harness, Corten parity and both JSON jobs, not other adapter builds.
+The review test still runs in `npm run check:groups:host`, the isolated tests run
+in Benchmark Evidence, and all three paths still select the kernel checks.
+
+The workload-only `bench/workloads/deployments.test.mjs`,
+`bench/workloads/cloud-account-settlement.test.mjs` and the settlement test's
+`cloud-account-settlement-fixture.mjs` do not select Catalog harness, parity or JSON
+jobs. The tests still run in `npm run check:workloads`; all three paths still select
+Benchmark Evidence and the kernel checks. The production deployment and account
+code still use the shared-input rule.
+
+The isolated `bench/workloads/isolated/host-lifetime-durability.test.mjs` also does not
+select Catalog harness, parity or JSON jobs. Benchmark Evidence and the native Linux
+kernel check both run it directly. Changes to the host observer itself still use the
+shared-input rule.
 
 The runner creates the shared upstream container with `--pull=missing`. Docker reuses
 the pinned Node image for the requested platform or downloads it within the ten-minute
@@ -714,7 +821,8 @@ that Linux cleanup regression locally, run `CATALOG_DOCKER_TESTS=1 node --test
 bench/catalog/cleanup.test.mjs` in a shell that supports this environment-variable syntax (or
 set the variable separately in PowerShell). The same variable runs the failure receipt's probes
 against a real container in `bench/catalog/output.test.mjs`. The ordinary harness tests do not
-require Docker.
+require Docker. If the cleanup regression fails before teardown and teardown also fails, the
+test reports the first failure as the cause and reports the cleanup failure separately.
 
 The opt-in native Gin permission regression builds the real Dockerfile from a Linux
 0700-directory/0600-file context and generates fixtures under umask 0077. It retains the
@@ -739,6 +847,10 @@ and empty `comparisonEligibleApps` for a negative, with `baseline: false`. The n
 still exits one. Missing artifacts, browser assertions, network/harness errors, incomplete
 cleanup or absent source/host proof cannot be promoted through this path. Other failure
 classes remain incomplete until their native observations support equally strict replay.
+
+Before it starts another navigation or accepts a profile, the checker gives scripts and
+stylesheets already in flight up to ten seconds to finish. A stalled asset still fails,
+as does a genuine request failure. This is not a wait for all network activity.
 
 On failure the browser check reports the JavaScript mode and up to 16 Chromium script or
 stylesheet observations already received, even if a style or markup assertion failed first.

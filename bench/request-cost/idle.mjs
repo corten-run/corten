@@ -27,7 +27,10 @@ import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
 import { held, resident } from "./figures.mjs";
 import { Connection, WithoutOwnHttp1, connect, send, start } from "./probe.mjs";
-import { cases, named } from "./requests.mjs";
+import { cases, selectConnection, named } from "./requests.mjs";
+
+const nativeConnection = process.env.REQUEST_COST_NATIVE === "1";
+selectConnection(nativeConnection);
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -56,7 +59,7 @@ const addresses = whole("addresses", values.addresses);
 const port = whole("port", values.port);
 if (addresses > 254) throw new Error("--addresses takes at most 254");
 const [name] = /** @type {[string]} */ (named(values.case));
-const { configuration, hosts, own, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
+const { configuration, hosts, own, accessLog, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
 if (turnover) throw new Error(`${name} closes after one request; it cannot measure an idle connection`);
 
 // Resident memory moves a page at a time, so a difference of one page is the least a reading shows.
@@ -67,11 +70,11 @@ if (pageSize.status !== 0 || !/^[1-9]\d*$/.test(pageText) || !Number.isSafeInteg
 
 let probe;
 try {
-  probe = await start(binary, configuration, { cpu: values.cpu, port, hosts, own, idleMemory: values.allocator });
+  probe = await start(binary, configuration, { cpu: values.cpu, port, hosts, own, accessLog, idleMemory: values.allocator });
 } catch (error) {
   if (!(error instanceof WithoutOwnHttp1)) throw error;
   // A case with the switch on and a probe built without it: no reading, and no failure of the run.
-  const of = { kind: values.allocator ? "idle-allocator" : "idle", case: name, requests: values.silent ? 0 : requests, connections, addresses };
+  const of = { kind: values.allocator ? "idle-allocator" : "idle", case: name, requests: values.silent ? 0 : requests, connections, addresses, connection: nativeConnection ? "native" : "historical" };
   console.log(values.json ? JSON.stringify({ ...of, unsupported: error.message }) : `not run: ${error.message}`);
   process.exit(0);
 }
@@ -136,7 +139,7 @@ try {
   const what = values.silent ? `sent nothing to the probe for ${name}` : `answered ${requests} ${name}`;
   // In JSON a connection that was sent nothing answered 0 requests. The growth and the page size
   // describe resident memory; only allocator live growth decides the gate.
-  const measured = { kind: diagnostic ? "idle-allocator" : "idle", case: name, requests: values.silent ? 0 : requests, connections, addresses, bytes, before, after, grown: after - before, page, seconds, ...diagnostic };
+  const measured = { kind: diagnostic ? "idle-allocator" : "idle", case: name, requests: values.silent ? 0 : requests, connections, addresses, connection: nativeConnection ? "native" : "historical", bytes, before, after, grown: after - before, page, seconds, ...diagnostic };
   if (values.json) json = JSON.stringify(measured);
   else {
     const rss = `${bytes} bytes a connection (${connections} that ${what}, opened in ${took}; ${before} before, ${after} after, ${after - before} grown, in ${page}-byte pages)`;

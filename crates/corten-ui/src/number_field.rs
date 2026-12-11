@@ -22,9 +22,10 @@ pub struct Number<'a, I, T, S = T> {
     pub name: FieldName,
     /// The input's value: a number, the text a refused form sent, or nothing (`Entry::default()`).
     pub value: Entry<T>,
-    /// Its `min`, `max` and `step`: the amount a button or arrow key adds, which also sets the
-    /// decimals shown (`0.1` shows `0.5` as `0.5`, `0.25` shows it as `0.50`). Page Up and Page
-    /// Down add ten steps. `Bounds::<f64>::any_step` has no step for a button to add: a number is shown
+    /// Its `min`, `max` and `step`: a button adds one step; Page Up and Page Down add ten.
+    /// A stored float can use a finer minimum's decimals or a different `f32` spelling to stay
+    /// on the native grid without changing its value. Native arrow keys use the input's own hints.
+    /// `Bounds::<f64>::any_step` has no step for a button to add: a number is shown
     /// as it is, both buttons are drawn disabled, so the field keeps its layout, and the arrow
     /// keys are the browser's, which add 1 and never step past the ends the input says.
     pub bounds: Bounds<T, S>,
@@ -276,6 +277,21 @@ mod tests {
         let sent = Number { value: Entry::typed("12.5x"), ..Number::new(PriceId, Form::FIELDS.p, cents, "Less", "More") };
         let html = NumberField { field: &sent }.to_html();
         assert!(html.contains(r#"value="12.5x""#) && !html.contains(" disabled"), "{html}");
+    }
+
+    #[test]
+    fn the_first_draw_keeps_a_value_on_the_finer_minimums_grid() {
+        #[derive(Fields)]
+        #[allow(dead_code)]
+        struct Form {
+            weight: Entry<f64>,
+        }
+        #[derive(Id)]
+        struct WeightId;
+        let bounds = Bounds::new(0.5, 10.0).step(1.0);
+        let field = Number { value: 1.5.into(), ..Number::new(WeightId, Form::FIELDS.weight, bounds, "Less", "More") };
+        let html = NumberField { field: &field }.to_html();
+        assert!(html.contains(r#"value="1.5" min="0.5" max="10" step="1""#), "{html}");
     }
 
     #[test]

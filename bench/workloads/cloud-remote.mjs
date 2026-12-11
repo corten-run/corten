@@ -1,14 +1,15 @@
-import { remoteFiles as contractFiles, savedLoadLayout, savedPlacement, validateRemoteFileState } from "./cloud-contract.mjs";
+import { remoteFiles as contractFiles, savedLoadLayout, savedPlacement, savedRuntimeObservations, validateRemoteFileState } from "./cloud-contract.mjs";
 import { quote } from "./cloud-transport.mjs";
 import { archiveLimit, expandedLimit } from "./cloud-local.mjs";
-import { custodyCommand, guardianSha256 } from "./cloud-control-runtime.mjs";
+import { custodyCommand } from "./cloud-control-runtime.mjs";
 
 export const sourceUrl = "https://github.com/corten-run/corten.git";
 export function bootstrapMarker(state) {
   validateRemoteFileState(state);
   return { schema: state.control ? "benchmark-common-bootstrap/v2" : "benchmark-common-bootstrap/v1", round: state.round, commit: state.commit,
-    token: state.token, group: state.group ?? "all", ...(state.control ? { controlHelperSha256: guardianSha256 } : {}),
+    token: state.token, group: state.group ?? "all", ...(state.control ? { controlHelperSha256: state.control.helperSha256 } : {}),
     ...(state.control?.monitor ? { monitorId: state.control.monitor.id } : {}),
+    ...(savedRuntimeObservations(state) ? { runtimeObservations: true } : {}),
     ...(state.fleet?.single?.offlineHandoff ? { offlineHandoff: true } : {}) };
 }
 export const bootstrapReadScript = `if test ! -e /bench/bootstrap-ready.json; then exit 3; fi
@@ -42,19 +43,20 @@ test -z "$(git status --porcelain --untracked-files=all)"`;
   const group = state.group === undefined ? "" : ` --group ${quote(state.group)}`;
   const loadLayout = savedLoadLayout(state);
   const placement = savedPlacement(state);
-  const entry = `node bench/workloads/isolated/campaign-entry.mjs ${state.round} --commit ${state.commit} --state-dir /bench/campaign${state.group === undefined ? "" : ` --group ${state.group}`}${loadLayout ? ` --load-layout ${loadLayout}` : ""}${placement ? ` --placement ${placement}` : ""}`;
+  const runtimeFlag = savedRuntimeObservations(state) ? " --runtime-observations" : "";
+  const entry = `node bench/workloads/isolated/campaign-entry.mjs ${state.round} --commit ${state.commit} --state-dir /bench/campaign${state.group === undefined ? "" : ` --group ${state.group}`}${loadLayout ? ` --load-layout ${loadLayout}` : ""}${placement ? ` --placement ${placement}` : ""}${runtimeFlag}`;
   if (!files["job.sh"].includes(original) || files["job.sh"].split(entry).length !== 2)
     throw new Error("fixed provisioning contract changed; review adapter");
   files["job.sh"] = files["job.sh"].replace("set -Eeuo pipefail", "set -Eeuo pipefail\numask 077")
     .replace(original, provenance)
     .replace(entry,
-      `bootstrap_stage=campaign-directory\nmkdir -m 700 -- '/bench/campaign'\nbootstrap_stage=source-cleanliness\ntest -z "$(git status --porcelain --untracked-files=all)"\nbootstrap_stage=bootstrap-marker\nnode --input-type=module -e ${quote(`import { writeFileSync } from "node:fs"; writeFileSync("/bench/bootstrap-ready.json", ${JSON.stringify(`${JSON.stringify(bootstrapMarker(state))}\n`)}, { flag: "wx", mode: 0o600 });`)}\nbootstrap_stage=native-entry\nnode 'bench/workloads/isolated/campaign-entry.mjs' ${round} --commit ${commit} --state-dir '/bench/campaign'${group}${loadLayout ? ` --load-layout ${quote(loadLayout)}` : ""}${placement ? ` --placement ${quote(placement)}` : ""}`);
+      `bootstrap_stage=campaign-directory\nmkdir -m 700 -- '/bench/campaign'\nbootstrap_stage=source-cleanliness\ntest -z "$(git status --porcelain --untracked-files=all)"\nbootstrap_stage=bootstrap-marker\nnode --input-type=module -e ${quote(`import { writeFileSync } from "node:fs"; writeFileSync("/bench/bootstrap-ready.json", ${JSON.stringify(`${JSON.stringify(bootstrapMarker(state))}\n`)}, { flag: "wx", mode: 0o600 });`)}\nbootstrap_stage=native-entry\nnode 'bench/workloads/isolated/campaign-entry.mjs' ${round} --commit ${commit} --state-dir '/bench/campaign'${group}${loadLayout ? ` --load-layout ${quote(loadLayout)}` : ""}${placement ? ` --placement ${quote(placement)}` : ""}${runtimeFlag}`);
   files["pack.sh"] = `#!/bin/bash
 set -euo pipefail
 umask 077
 cd '/bench'
 ${state.control ? `if test -d '/run/corten-bench-control-${state.token}'; then
-  ${custodyCommand(state.token)}
+  ${custodyCommand(state.token, state.control.helperSha256)}
 fi
 ` : ""}for file in 'run.log' 'host.txt' 'exit-code'; do test -f "$file" && test ! -L "$file"; done
 if test -e 'results.tgz' || test -L 'results.tgz'; then
