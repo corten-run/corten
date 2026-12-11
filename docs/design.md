@@ -12390,8 +12390,8 @@ rules something out.
     A piece the app asks for now takes in the small chunks behind its own that the read already
     holds whole, and gives them as one piece
     ([#3105 Hand already-buffered small chunks of a request body to the app as one piece on Corten's own connection](https://github.com/corten-run/corten/issues/3105)):
-    up to 256 bytes counted from the first chunk's data, framing included (`GATHER` in
-    `crates/corten/src/h1/body.rs`), so at most 43 one-byte chunks. Their bytes are moved down
+    up to 64 bytes counted from the first chunk's data, framing included (`GATHER` in
+    `crates/corten/src/h1/body.rs`), so at most 11 one-byte chunks. Their bytes are moved down
     over the framing in the read's own buffer, so a piece still shares that buffer and nothing
     is allocated. Only a chunk whose size line is one to fifteen hex digits with no leading zero
     and no extension, and whose data the read holds whole, is taken in; anything else ends the
@@ -12401,7 +12401,7 @@ rules something out.
     nothing more, so its chunks do not pay for looking behind them, only for the check at each
     chunk's end that says not to (counted below). A piece that gathered fills the poll's
     count by itself: the work a poll gives the app stays bounded by bytes, not by how small the
-    chunks are, and a flood of one-byte chunks costs a poll for each 256 bytes of what has
+    chunks are, and a flood of one-byte chunks costs a poll for each 64 bytes of what has
     arrived where it cost one for each two chunks. The piece handed over with the request stays
     one chunk, as the one hyper reads ahead that it stands for. For a body the app dropped, each
     chunk gathered behind another is one hyper would have given the app as a piece of its own
@@ -12418,26 +12418,28 @@ rules something out.
     reads need not match the client's.
 
     Counted as above (the kit's probe, Callgrind, three windows of 1,000 requests, Rust 1.100.1,
-    valgrind 3.24.0, the same host), `14397b31e` (before the bound), `49712a33d6` (the bound)
-    and `b55b982b7e` (gathering) built one after another into one directory: `post-chunked-own`
-    ran 24,266 instructions a request against 48,925 with the bound and 44,727 before it
-    (-50.4% and -45.7%), with 16 allocations against 18 (one `realloc` a request against three).
-    `post-chunked-extensions-own`, whose chunks are not gathered, ran 55,177 against 54,856
-    (+321, +0.59%, over the kit's budget of 0.5%, 274 instructions) and 50,660 before the bound:
-    it keeps the bound's cost and pays a little for the look at each chunk's end and the
-    gathering path beside it, which an earlier build (`7ec7b883a`) counted at +247. Three scratch
-    cases not added to the kit: a POST of 65,536 bytes in sixteen chunks of 4,096, too large to
-    gather, ran 1,218,527 against 1,218,014 (+513, +0.04%) and 1,212,159 before the bound; and a
-    body framed by `Content-Length`, which has no chunks to gather, the 65,536-byte POST and echo
-    of the bound's reading, ran 1,227,928 and 27,537 against 1,227,880 and 27,475, and 1,227,006
-    and 26,634 before the bound. So those keep the bound's cost: about 0.5% for the large chunks
-    and 3.4% for the echo, where a poll still gives the app two reads of the body. The same
-    binary's median for the 65,536-byte POST moved by up to 560 from one counting to the next,
-    and the echo's three windows spread over 139 (base) and 59 (gathering), so those differences
-    against the bound's build are within run-to-run spread. `get-own`, `post-own` and
-    `media-stream` counted the same as the bound's build; allocations matched the bound's build
-    in every case but `post-chunked-own`, and every answer matched it byte for byte. No cycles
-    were read: the counts say what gathering saves and costs in work, not in time.
+    valgrind 3.24.0, the same host), `14397b31e` (before the bound), `49712a33d6` (the bound),
+    `6a5eb77a27` (main, the base) and `a8af721afd` (gathering, 64 bytes) built one after another
+    into one directory: `post-chunked-own` ran 27,050 instructions a request against 48,801 on
+    main, 48,927 with the bound and 44,727 before it (-44.6% against main, -39.5% against before
+    the bound), with the same allocations. `post-chunked-extensions-own`, whose chunks are not
+    gathered, ran 55,053 against 54,733 (+320, +0.58%, over the kit's budget of 0.5%, 273
+    instructions) and 50,661 before the bound: it keeps the bound's cost and pays a little for the
+    check at each chunk's end and the gathering path beside the decoder's. Three scratch cases not
+    added to the kit: a POST of 65,536 bytes in sixteen chunks of 4,096, too large to gather, ran
+    1,218,227 against 1,217,891 (+336, +0.03%) and 1,212,161 before the bound; and a body framed by
+    `Content-Length`, which has no chunks to gather, the 65,536-byte POST and echo of the bound's
+    reading, ran 1,227,794 and 27,418 against 1,227,725 and 27,386, and 1,226,826 and 26,628 before
+    the bound. So those keep the bound's cost: about 0.5% for the large chunks and 3% for the echo,
+    where a poll still gives the app two reads of the body. The large chunks also pay the check at
+    each chunk's end (+336, more than that row's windows spread on one build, up to 89); the two
+    `Content-Length` rows' differences from main (+69 and +32) are within their windows' spread
+    (up to 219 and 79). `get-own`, `post-own` and `media-stream` counted within one
+    instruction of main's; allocations matched main's in every kit case, and every answer
+    matched main's byte for byte. An earlier build gathering up to 256 bytes (`b55b982b7e`,
+    against `49712a33d6`) counted `post-chunked-own` at 24,266, with two `realloc` calls a
+    request fewer. No cycles were read: the counts say what gathering saves and costs in work,
+    not in time.
     The tiny-chunk flood's new-client wait with gathering, against the bound's build and v0.3.2, is being measured as above; its table goes here.
 
     Apps can bound exposure to clients that pipeline and do not read
@@ -12461,8 +12463,9 @@ rules something out.
     as reported above); measured (the tiny-chunk flood's new-client wait at `41a8bd30e` against
     `9c117adaa` and v0.3.2 and at `84157f40c` against v0.3.2, and the request-cost counts of
     `84157f40c` against `14397b31e` and of `41a8bd30e` against `9c117adaa`, as reported above);
-    measured (the request-cost counts of `b55b982b7e`, gathering, against `49712a33d6` and
-    `14397b31e`, and the tiny-chunk flood's new-client wait with gathering, as reported above);
+    measured (the request-cost counts of `a8af721afd`, gathering, against `6a5eb77a27`,
+    `49712a33d6` and `14397b31e`, and the tiny-chunk flood's new-client wait with gathering at 64
+    and 256 bytes, as reported above);
     measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
@@ -12530,7 +12533,7 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-11, `b55b982b7e`: gathering's request-cost counts and the tiny-chunk
+    Last checked: 2026-12-11, `a8af721afd`: gathering's request-cost counts and the tiny-chunk
     flood's new-client wait above; 2026-12-11, `84157f40c`: the tiny-chunk flood's new-client
     wait and the request-cost counts above; 2026-12-11, the head-limit class's first-write and replay control at
     `c100de80c8`; 2026-12-10, standalone checks at `08409a5f7` for held bodies, half-close

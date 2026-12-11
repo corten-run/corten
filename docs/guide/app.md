@@ -308,8 +308,8 @@ Of a body that has already arrived, the connection gives the app two pieces (a p
 byte, a chunk of a body of one-byte chunks) each time it runs the connection, counting what the
 handler and an answer streamed from that body take together, and then lets other connections run.
 The body's end does not count. Small chunks that have arrived together are given as one piece of
-up to 256 bytes with their framing, and such a piece is all a run gives behind the piece taken
-first. The piece handed over with the request, a chunk too large to share 256 bytes, and every
+up to 64 bytes with their framing, and such a piece is all a run gives behind the piece taken
+first. The piece handed over with the request, a chunk too large to share 64 bytes, and every
 chunk of a body from its first chunk extension or zero before a size on are given one at a time.
 Under a flood of one-byte chunks, a new client then waits about as long as on hyper's connection
 in v0.3.2, where without the bound it waited about twice as long.
