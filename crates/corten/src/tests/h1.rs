@@ -82,7 +82,8 @@ async fn read_bytes(client: &mut TcpStream, wait: Duration) -> (Vec<u8>, bool) {
             }
         }
     });
-    (got, closed.await.is_ok())
+    let closed = closed.await.is_ok();
+    (got, closed)
 }
 
 /// A planned HEAD carries the GET's length but no body, even in the middle of a pipeline.
