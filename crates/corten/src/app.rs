@@ -1258,7 +1258,9 @@ impl<M: Middleware> App<M> {
     /// clock and its per-request work are gone. The send timeout also bounds
     /// a quiet wait for the handler or response body after a clean read-side EOF (a client
     /// that closed its sending side) or after the server reaches its discard limit on an
-    /// abandoned upload. Unread bytes can hide EOF, but do not otherwise start the timer. When
+    /// abandoned upload. A started live feed subscription is cut on EOF once its producer
+    /// waits and its output has flushed. Unread bytes can hide EOF, but do not otherwise
+    /// start the timer. When
     /// the bound ends a wait whose answer has not started, the client is sent a bodiless
     /// `503 Service Unavailable` and the connection closes; an answer already started is cut.
     /// `None` does not remove that bound: it stays at 60 seconds, because a proxy that signals
@@ -3604,7 +3606,11 @@ impl<S: Steps> Layer<S> {
                     page.credentials = credentials.for_error_page(headers);
                     let watch = Watch(self.signal(&credentials, crate::extract::BODY_LIMIT));
                     let asked = Asked::new(req, &self.shared, &mut page, nonce.as_ref(), &watch.0);
-                    let page = page::error_page(&self.shared, asked, Failure::CrossSite).await;
+                    let mut page = page::error_page(&self.shared, asked, Failure::CrossSite).await;
+                    // This refusal leaves before the ordinary stages read the caller mark.
+                    if watch.0.is_personal() {
+                        page.extensions_mut().insert(cache::Personal);
+                    }
                     // The error page's language, as on any other answer (below).
                     let asked = watch.0.asked_language();
                     // A render on the request can mark it outside the error page's own poll.

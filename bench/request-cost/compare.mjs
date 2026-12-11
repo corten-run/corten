@@ -62,6 +62,7 @@ import { parseArgs } from "node:util";
 import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "./allocations.mjs";
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, answerConnection, builtNativeOnly, builtWithoutOwnHttp1 } from "./own-http1.mjs";
+import { hasHistoricalCookiePath, historicalExpected } from "./release-differences.mjs";
 import { casesFor, OFFER_REPLIES, postReadBounds, recorded } from "./requests.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
@@ -222,21 +223,24 @@ export function figure(text, expect, refused) {
     return proof?.valid && reading.watchFrees?.warm === proof.warm.watch && reading.watchFrees?.counted === proof.counted.watch ? proof.counted : null;
   };
   if (expect.kind === "allocations") {
-    const sound = ["allocations", "frees"].every((kind) => whole(found[kind]) && (!turnover || (
+    const wholeCalls = turnover || expect.case.startsWith("static-");
+    const sound = ["allocations", "frees"].every((kind) => whole(found[kind]) && (!wholeCalls || (
       whole(found.serving?.[kind]) && whole(found.others?.[kind]) && found[kind] === found.serving[kind] + found.others[kind]
     )));
     if (!sound || found.allocations < found.requests || !witnessed(found)) return null;
-    if (turnover) {
-      if (found.pace?.batch !== TURNOVER_ALLOCATION_PACE.batch || found.pace?.pauseMs !== TURNOVER_ALLOCATION_PACE.pauseMs) return null;
-      const sweep = swept(found);
-      const serving = found.serving.calls;
-      if (!sweep || !isAllocatorCalls(found.calls) || !isAllocatorCalls(serving)) return null;
+    if (wholeCalls) {
+      const serving = found.serving?.calls;
+      if (!isAllocatorCalls(found.calls) || !isAllocatorCalls(serving)) return null;
       const total = allocatorTotals(found.calls);
       const servingTotal = allocatorTotals(serving);
       if (total.allocations !== found.allocations || total.frees !== found.frees ||
           servingTotal.allocations !== found.serving.allocations || servingTotal.frees !== found.serving.frees ||
-          Object.entries(serving).some(([name, count]) => count > (found.calls[name] ?? 0)) ||
-          (found.calls.free ?? 0) - (serving.free ?? 0) !== sweep.free) return null;
+          Object.entries(serving).some(([name, count]) => count > (found.calls[name] ?? 0))) return null;
+      if (turnover) {
+        if (found.pace?.batch !== TURNOVER_ALLOCATION_PACE.batch || found.pace?.pauseMs !== TURNOVER_ALLOCATION_PACE.pauseMs) return null;
+        const sweep = swept(found);
+        if (!sweep || (found.calls.free ?? 0) - (serving.free ?? 0) !== sweep.free) return null;
+      }
       const why = nonRequestCalls(serving, found.calls, found.requests);
       if (why) {
         refused?.(why);
@@ -475,11 +479,11 @@ export function allocatorReport(directory) {
 /**
  * The table and the verdict for two builds' directories (or one observed set from identical probes).
  * @param {string} base @param {string} head
- * @param {{ description?: string, names?: { base: string, head: string }, collection?: string, native?: boolean }} [given]
- *   The pull request's description, build names and hosted collection receipt, if any.
+ * @param {{ description?: string, names?: { base: string, head: string }, sourceCommits?: { base: string, head: string }, collection?: string, native?: boolean }} [given]
+ *   Display names are distinct from the source commits used to select the exact answer.
  * @returns {{ markdown: string, status: 0 | 1, holds: boolean }}
  */
-export function compare(base, head, { description = "", names = { base: "base", head: "head" }, collection, native: askedNative = false } = {}) {
+export function compare(base, head, { description = "", names = { base: "base", head: "head" }, sourceCommits, collection, native: askedNative = false } = {}) {
   const at = { base, head };
   const native = askedNative || SIDES.some((side) => builtNativeOnly(join(at[side], "own-http1")));
   if (native && SIDES.some((side) => builtWithoutOwnHttp1(join(at[side], "own-http1")))) {
@@ -521,7 +525,11 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const evidence = (/** @type {"base" | "head"} */ side) => {
     const built = unbuilt[side] === undefined;
     const figures = new Map(runs.map((reading) => [reading.file, built ? taken(at[side], reading) : { figure: null, why: "", refused: [], unsupported: undefined }]));
-    const answers = new Map(namesOfCases.map((name) => [name, built ? captured(at[side], name, cases[name], native) : { bytes: Buffer.alloc(0), why: "no capture", unsupported: undefined }]));
+    const oldCookie = built && sourceCommits !== undefined && hasHistoricalCookiePath(sourceCommits[side]);
+    const answers = new Map(namesOfCases.map((name) => {
+      const expected = name === "cookie-path" && oldCookie ? historicalExpected(name, native) : cases[name];
+      return [name, built ? captured(at[side], name, expected, native) : { bytes: Buffer.alloc(0), why: "no capture", unsupported: undefined }];
+    }));
     const recorded = built && builtWithoutOwnHttp1(join(at[side], "own-http1"));
     const refused = (/** @type {boolean} */ turnover) => {
       const needs = (/** @type {string | number} */ name) => cases[name]?.own === true && Boolean(cases[name]?.turnover) === turnover;
@@ -688,14 +696,15 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const compared = answers.filter(({ state }) => state !== "uncompared");
   const units = native ? `${compared.length} slots (${new Set(compared.map(({ name }) => cases[name])).size} distinct configurations)` : `${compared.length} cases`;
   const where = compared.length === answers.length ? `all ${units}` : `${units} both ran`;
+  const captureRule = "with `Date` and non-static `ETag` masked";
   const answered = single ? unread.length > 0 ? `No answer was recorded in ${unread.join(", ")}.` : `One answer was recorded in each of the ${units}.` : (oneBinary === undefined ? [
     differ.length > 0 ? `The two builds answer differently in ${differ.join(", ")}: a count of two builds that answer differently compares two different jobs, which the review weighs.` : "",
     unread.length > 0 ? `No answer to compare in ${unread.join(", ")}.` : "",
-    differ.length + unread.length === 0 ? `Both builds give the same answer, byte for byte with its \`Date\` and \`ETag\` masked, in ${where}.` : "",
+    differ.length + unread.length === 0 ? `Both builds give the same answer, byte for byte ${captureRule}, in ${where}.` : "",
   ] : [
     differ.length > 0 ? `Readings of the same binary recorded different answers in ${differ.join(", ")}.` : "",
     unread.length > 0 ? `One or both readings recorded no answer in ${unread.join(", ")}.` : "",
-    differ.length + unread.length === 0 ? `Both readings recorded the same answer, byte for byte with its \`Date\` and \`ETag\` masked, in ${where}.` : "",
+    differ.length + unread.length === 0 ? `Both readings recorded the same answer, byte for byte ${captureRule}, in ${where}.` : "",
   ]).filter(Boolean).join(" ");
   const notCompared =
     uncompared.size === 0
@@ -757,6 +766,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
     verdict,
     ...(single ? ["The tables show one set of observed readings, not a comparison."] : oneBinary === undefined ? [] : ["The tables below show the available readings from two runs of one binary, not a comparison of two binaries."]),
     answered,
+    "Static ETags are retained. Static 304 captures are header-only and require no `Content-Length`, stricter than [RFC 9110 §8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6), which permits it.",
     ...(pairs.length > 0 ? [`For ${pairs.map(code).join(", ")}, the instructions and allocations are per connection and include both requests, not just the refusal.`] : []),
     ...(offers.length > 0 ? [`For ${offers.map(code).join(", ")}, the instructions and allocations are per connection and include all ${OFFER_REPLIES} requests, not just the offer.`] : []),
     "### Instructions per request or connection",
@@ -776,21 +786,21 @@ export function compare(base, head, { description = "", names = { base: "base", 
 function main() {
   let parsed;
   try {
-    parsed = parseArgs({ allowPositionals: true, options: { readings: { type: "boolean", default: false }, allocator: { type: "boolean", default: false }, part: { type: "string" }, description: { type: "string" }, base: { type: "string" }, head: { type: "string" }, collection: { type: "string" } } });
+    parsed = parseArgs({ allowPositionals: true, options: { readings: { type: "boolean", default: false }, allocator: { type: "boolean", default: false }, part: { type: "string" }, description: { type: "string" }, base: { type: "string" }, head: { type: "string" }, collection: { type: "string" }, "source-commits": { type: "boolean" } } });
   } catch (error) {
     parsed = null;
     console.error(/** @type {Error} */ (error).message);
   }
-  const usage = "usage: node compare.mjs --readings [--allocator] | node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>] [--collection <receipt>] | node compare.mjs <diagnostic directory> --allocator; --readings may instead use --part kept|turnover";
+  const usage = "usage: node compare.mjs --readings [--allocator] | node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>] [--collection <receipt>] [--source-commits] | node compare.mjs <diagnostic directory> --allocator; --readings may instead use --part kept|turnover";
   const part = parsed?.values.part;
-  if (parsed?.values.readings && parsed.positionals.length === 0 && parsed.values.collection === undefined &&
+  if (parsed?.values.readings && parsed.positionals.length === 0 && parsed.values.collection === undefined && !parsed.values["source-commits"] &&
       (part === undefined || (!parsed.values.allocator && (part === "kept" || part === "turnover")))) {
     for (const { file, script, options } of readings({ allocator: parsed.values.allocator, part })) console.log([file, script, ...options].join(" "));
     return;
   }
   const [base, head] = parsed?.positionals ?? [];
   const valid = parsed?.values.allocator
-    ? parsed.positionals.length === 1 && [parsed.values.description, parsed.values.base, parsed.values.head, parsed.values.collection].every((value) => value === undefined)
+    ? parsed.positionals.length === 1 && !parsed.values["source-commits"] && [parsed.values.description, parsed.values.base, parsed.values.head, parsed.values.collection].every((value) => value === undefined)
     : head && parsed?.positionals.length === 2;
   if (!parsed || !base || !valid || parsed.values.readings || part !== undefined) {
     console.error(usage);
@@ -799,13 +809,16 @@ function main() {
   }
   const { description, allocator, base: baseName, head: headName, collection: receipt } = parsed.values;
   const names = { base: baseName ?? "base", head: headName ?? "head" };
+  const sourceCommits = parsed.values["source-commits"]
+    ? { base: readFileSync(join(base, "commit"), "utf8").trim(), head: readFileSync(join(head, "commit"), "utf8").trim() }
+    : undefined;
   if (receipt !== undefined && !existsSync(receipt)) {
     console.error("missing collection receipt");
     process.exitCode = 1;
     return;
   }
   const { markdown, status } = allocator ? allocatorReport(base)
-    : compare(base, head, { description: description === undefined ? "" : readFileSync(description, "utf8"), names,
+    : compare(base, head, { description: description === undefined ? "" : readFileSync(description, "utf8"), names, sourceCommits,
       collection: receipt === undefined ? undefined : readFileSync(receipt, "utf8"), native: receipt === undefined && process.env.REQUEST_COST_NATIVE === "1" });
   process.stdout.write(markdown);
   process.exitCode = status;

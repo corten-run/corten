@@ -178,7 +178,7 @@ jobs:
           node bench/request-cost/shards.mjs assemble "$builds" "$RUNNER_TEMP/request-cost-kept" "$RUNNER_TEMP/request-cost-turnover" "$joined"
           jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/description.md"
           status=0
-          node bench/request-cost/compare.mjs "$joined/base" "$joined/head" --description "$RUNNER_TEMP/description.md" --base "$(cat "$joined/base/commit")" --head "$(cat "$joined/head/commit")" --collection "$joined/collection" > "$RUNNER_TEMP/table.md" || status=$?
+          node bench/request-cost/compare.mjs "$joined/base" "$joined/head" --description "$RUNNER_TEMP/description.md" --base "$(cat "$joined/base/commit")" --head "$(cat "$joined/head/commit")" --collection "$joined/collection" --source-commits > "$RUNNER_TEMP/table.md" || status=$?
           {
             cat "$RUNNER_TEMP/table.md"
             echo
