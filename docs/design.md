@@ -12139,8 +12139,8 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-11, the fixed first-write and replay control for the head-limit
-    class; 2026-12-10, the code and tests at `1660a54193` in the final head of
+    Last checked: 2026-12-11, the head-limit class's first-write and replay control at
+    `c100de80c8`; 2026-12-10, the code and tests at `1660a54193` in the final head of
     [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049/commits):
     the planned writer sends no body on HEAD even with a positive buffer length. Timeout,
     panic and parameter failure replies match the layered service byte for byte except for `Date`;
