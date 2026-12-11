@@ -806,10 +806,17 @@ struct SharedRefPartId(u32);
 
 script!(mod shared_ref_scope = "shared_ref_scope.js");
 
+fn opaque_markup(view: impl Render) -> impl Render {
+    view
+}
+
 #[component(js)]
 fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
     let out = refs();
     let part: Ref<el::HTMLParagraphElement> = refs();
+    let opaque = opaque_markup(html! {
+        <button type="button" on:click={shared_ref_scope::run(scope)}>"Check opaque handler scope"</button>
+    });
     html! {
         <section>
             <output ref={out}></output>
@@ -817,6 +824,7 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
             <form method="get" action={url::ReplaceSharedRefPart { instance }} data-patch><button>"Replace part"</button></form>
             if instance == 2 {
                 <PartBoundary on:change={shared_ref_scope::run(scope)}>
+                    {opaque}
                     <SharedRefPart bundle={SharedRefsPageRefs} instance={instance} replaced={replaced} />
                 </PartBoundary>
             } else {
