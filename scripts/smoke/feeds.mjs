@@ -110,9 +110,9 @@ async function recoveryCases(page, errors, located, feeds) {
    * `forward`, and the `n`th snapshot `snapshot(n)`'s status (200: epoch `a`, seq 1, no rows, or
    * `body(n)`).
    * @param {string} name @param {(n: number) => string | { status: number }} stream
-   * @param {{ forward?: string, snapshot?: (n: number) => number, body?: (n: number) => string, stopOnLive?: number, stopOnPatch?: number }} [options]
+   * @param {{ forward?: string, snapshot?: (n: number) => number, body?: (n: number) => string, stopOnLive?: number, stopOnPatch?: number, throwOnReconnect?: boolean }} [options]
    */
-  const feedTimes = async (name, stream, { forward, snapshot, body, stopOnLive, stopOnPatch } = {}) => {
+  const feedTimes = async (name, stream, { forward, snapshot, body, stopOnLive, stopOnPatch, throwOnReconnect } = {}) => {
     const times = { snapshots: /** @type {number[]} */ ([]), streams: 0, streamsAt: /** @type {number[]} */ ([]), since: /** @type {(string | null)[]} */ ([]) };
     const label = `feed ${name}`;
     const snapshotRoute = watchRoute(page, `${label} snapshot`, `**/feed/${name}`, (route) => {
@@ -151,7 +151,7 @@ async function recoveryCases(page, errors, located, feeds) {
     installingLive = true;
     await liveRoute.install();
     starting = true;
-    await driverStep(`${label}: start subscription`, page.evaluate(async ({ name, stopOnLive, stopOnPatch }) => {
+    await driverStep(`${label}: start subscription`, page.evaluate(async ({ name, stopOnLive, stopOnPatch, throwOnReconnect }) => {
       const w = /** @type {any} */ (window);
       w.__feeds ??= {};
       if (w.__feeds[name]?.stop.signal.aborted) return;
@@ -175,11 +175,12 @@ async function recoveryCases(page, errors, located, feeds) {
             // A routed response ends as soon as its body is sent. Stop at the last expected open
             // rather than letting that fixture EOF start a new, unrelated reconnect.
             if (s === "live" && ++live === stopOnLive) stop.abort();
+            if (s === "reconnecting" && throwOnReconnect) throw new Error("watchlist smoke: status handler threw");
           },
         },
         { signal: stop.signal },
       );
-    }, { name, stopOnLive, stopOnPatch }));
+    }, { name, stopOnLive, stopOnPatch, throwOnReconnect }));
     return times;
   };
   /** Aborts the subscription and gives its status calls. @param {string} name */
@@ -202,6 +203,18 @@ async function recoveryCases(page, errors, located, feeds) {
     feeds.delete(name);
     await feed?.remove();
   };
+  /** Read the timers requested at the errors and which timer actually opened each source. @param {string} name */
+  const retryTrace = (name) => driverStep(`feed ${name}: read the retry timers`, page.evaluate((name) => {
+    const w = /** @type {any} */ (window);
+    const sources = w.__sources
+      .filter((/** @type {EventSource} */ s) => new URL(s.url).pathname === `/feed/${name}/live`)
+      .map((/** @type {any} */ s) => ({ opened: /** @type {number} */ (s.openedAt), closed: /** @type {number | null} */ (s.closedAt ?? null), next: /** @type {number | undefined} */ (s.nextTimer), by: /** @type {number} */ (s.openedBy) }));
+    const timers = /** @type {number[]} */ (w.__timers);
+    // The runtime's listener runs after the smoke's in the same error dispatch.
+    const asked = sources.map((s) => (s.next === undefined ? null : (timers[s.next] ?? null)));
+    return { sources, asked, lastPatchAt: /** @type {number} */ (w.__feeds[name].lastPatchAt) };
+  }, name));
+  const quick = (/** @type {number | null | undefined} */ ms) => typeof ms === "number" && ms >= 20 && ms < 80;
   const refusedFeed = await feedTimes("refused", () => 'event: sync\ndata: {"reason":"cursor-expired"}\n\n');
   for (const end = Date.now() + 6000; refusedFeed.snapshots.length < 3 && Date.now() < end; ) await delay(50);
   const refusedAt = refusedFeed.snapshots.slice(0, 3);
@@ -215,42 +228,58 @@ async function recoveryCases(page, errors, located, feeds) {
     gaps.length === 2 && gaps[0] >= 900 && gaps[0] < 1700 && gaps[1] >= 1900 && gaps[1] < 2800 && refusedFeed.snapshots.length === 3 && !refusedStates.includes("syncing syncing"),
     `snapshots ${gaps.map((g) => `+${g} ms`).join(", ")}, ${refusedFeed.snapshots.length - refusedAt.length} in the 5 s after the abort; ${refusedStates}`,
   );
-  // The first stream ends with the server's retry hint. Its replacement answers `sync`
-  // (a feed reset while the page was away); the subscription loads a fresh snapshot at once.
+  // Reconnects that answer sync load another snapshot at once, but snapshots cannot repeatedly
+  // rearm prompt retries or reset the backoff when the stream keeps opening and dropping empty.
   const quietFeed = await feedTimes("quiet", (n) =>
-    n === 1 ? "retry: 1000\n\n" : n === 2 ? 'event: sync\ndata: {"reason":"cursor-expired"}\n\n' : "retry: 60000\n\n",
-    { stopOnLive: 3 },
+    n % 2 ? "retry: 1000\n\n" : 'event: sync\ndata: {"reason":"cursor-expired"}\n\n',
+    { stopOnLive: 11 },
   );
-  const quietLive = await feedLive("quiet", 3);
+  const quietLive = await feedLive("quiet", 11, 45_000);
   await stopFeed("quiet");
   await unrouteFeed("quiet");
-  const quietGap = quietFeed.snapshots.length === 2 ? quietFeed.snapshots[1] - quietFeed.streamsAt[1] : NaN;
+  const quiet = await retryTrace("quiet");
+  const quietDrops = [0, 2, 4, 6, 8];
+  const quietWaits = quietDrops.map((i) => quiet.asked[i]);
+  const quietSync = quietFeed.snapshots[1] - quietFeed.streamsAt[1];
   check(
-    "a sync on a reconnected stream loads the snapshot at once, not after a backoff",
-    quietLive && quietFeed.snapshots.length === 2 && quietFeed.streams === 3 && quietGap < 900,
-    `${quietFeed.snapshots.length} snapshots, ${quietFeed.streams} streams, the second snapshot +${quietGap} ms after reconnect`,
+    "a reconnected sync loads its snapshot at once, but repeated quiet drops and syncs still back off",
+    quietLive && quietFeed.snapshots.length === 6 && quietFeed.streams === 11 && quietSync < 900 &&
+      quick(quietWaits[0]) && quietWaits.slice(1).join() === "1000,1000,1000,2000" &&
+      quietDrops.every((i) => quiet.sources[i + 1]?.by === quiet.sources[i]?.next),
+    `${quietFeed.snapshots.length} snapshots, ${quietFeed.streams} streams, first resnapshot +${quietSync} ms after reconnect; retry timers ${quietWaits.join(", ")} ms`,
   );
   // A feed reset while its stream is open: the first connection stays open, and 1.5 s after it
   // opened the server sends `sync`. A server of the smoke's own holds the stream (a route cannot
   // answer in two parts); later streams are held open with nothing on them.
   const resetName = "a sync on a stream open longer than its first moments loads the snapshot at once";
-  if (engine === "webkit") skip(resetName, "a routed request is cross-origin there");
-  else {
+  const steadyName = "an empty stream that stays live for a second earns another prompt retry";
+  if (engine === "webkit") {
+    skip(resetName, "a routed request is cross-origin there");
+    skip(steadyName, "a routed request is cross-origin there");
+  } else {
     /** @type {number[]} */
     const syncsSent = [];
     let streamsOpened = 0;
+    let steadyOpens = 0;
+    /** @type {import("node:http").ServerResponse | undefined} */
+    let steadyStream;
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let syncTimer;
     const resetServer = http.createServer((req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
-      res.write("retry: 60000\n\n");
+      res.write("retry: 1000\n\n");
+      if (req.url === "/steady") {
+        if (++steadyOpens === 1) res.end();
+        else if (steadyOpens === 2) steadyStream = res;
+        return;
+      }
       if (++streamsOpened === 1)
         syncTimer = setTimeout(() => {
           syncsSent.push(Date.now());
           res.end('event: sync\ndata: {"reason":"cursor-expired"}\n\n');
         }, 1500);
     });
-    const resetFeed = await withCleanup(async () => {
+    await withCleanup(async () => {
       const listening = once(resetServer, "listening");
       resetServer.listen(0, "127.0.0.1");
       await driverStep("feed reset: listen for live requests", listening);
@@ -258,17 +287,45 @@ async function recoveryCases(page, errors, located, feeds) {
       const feed = await feedTimes("reset", () => "", { forward: `http://127.0.0.1:${resetPort}/live` });
       for (const end = Date.now() + 5000; feed.snapshots.length < 2 && Date.now() < end; ) await delay(50);
       await stopFeed("reset");
-      return feed;
+      const resetGap = feed.snapshots.length === 2 && syncsSent.length ? feed.snapshots[1] - syncsSent[0] : NaN;
+      check(resetName, feed.snapshots.length === 2 && resetGap < 500, `${feed.snapshots.length} snapshots, the second ${resetGap} ms after the sync was sent`);
+
+      const steady = await feedTimes("steady", () => "", { forward: `http://127.0.0.1:${resetPort}/steady`, stopOnLive: 3 });
+      const heldLive = await feedLive("steady", 2);
+      if (heldLive) {
+        // Wait from the browser's open, not from the server sending headers.
+        await delay(1100);
+        steadyStream?.end();
+      }
+      const steadyLive = heldLive && await feedLive("steady", 3);
+      await stopFeed("steady");
+      const trace = await retryTrace("steady");
+      check(steadyName, steadyLive && steady.snapshots.length === 1 && steadyOpens === 3 &&
+        quick(trace.asked[0]) && quick(trace.asked[1]) &&
+        trace.sources[1]?.by === trace.sources[0]?.next && trace.sources[2]?.by === trace.sources[1]?.next &&
+        (await feedPatches("steady")).length === 0,
+      `${steadyOpens} streams, ${steady.snapshots.length} snapshots, retry timers ${trace.asked.join(", ")} ms`);
     }, () => cleanUp(
+      () => unrouteFeed("steady"),
       () => unrouteFeed("reset"),
       () => {
         clearTimeout(syncTimer);
         return closeResetServer(resetServer);
       },
     ));
-    const resetGap = resetFeed.snapshots.length === 2 && syncsSent.length ? resetFeed.snapshots[1] - syncsSent[0] : NaN;
-    check(resetName, resetFeed.snapshots.length === 2 && resetGap < 500, `${resetFeed.snapshots.length} snapshots, the second ${resetGap} ms after the sync was sent`);
   }
+
+  const callbackStart = errors.length;
+  const throwing = await feedTimes("throwing", () => "retry: 1000\n\n", { stopOnLive: 2, throwOnReconnect: true });
+  const throwingLive = await feedLive("throwing", 2);
+  await stopFeed("throwing");
+  await unrouteFeed("throwing");
+  const callbackErrors = errors.slice(callbackStart);
+  check("a status handler throwing on reconnect does not strand the feed",
+    throwingLive && throwing.streams === 2 && throwing.snapshots.length === 1 &&
+      callbackErrors.length === 1 && callbackErrors[0].includes("watchlist smoke: status handler threw"),
+    `${throwing.streams} streams; ${callbackErrors.join(" | ")}`);
+  if (callbackErrors.length === 1 && callbackErrors[0].includes("watchlist smoke: status handler threw")) errors.splice(callbackStart, 1);
 
   // subscribe()'s other recovery paths (#1068). A patch already applied is dropped, and one that
   // skips a seq loads a new snapshot: seq 2, 2 again, 3, then 5.
@@ -287,18 +344,6 @@ async function recoveryCases(page, errors, located, feeds) {
     `${gapFeed.snapshots.length} snapshots, patches ${gapPatches.join(",")}, second stream since ${gapFeed.since[1]}; ${gapStates}`,
     !gapLive && "live state poll timed out after 5 s",
   );
-  /** Read the timers requested at the errors and which timer actually opened each source. @param {string} name */
-  const retryTrace = (name) => driverStep(`feed ${name}: read the retry timers`, page.evaluate((name) => {
-    const w = /** @type {any} */ (window);
-    const sources = w.__sources
-      .filter((/** @type {EventSource} */ s) => new URL(s.url).pathname === `/feed/${name}/live`)
-      .map((/** @type {any} */ s) => ({ opened: /** @type {number} */ (s.openedAt), closed: /** @type {number | null} */ (s.closedAt ?? null), next: /** @type {number | undefined} */ (s.nextTimer), by: /** @type {number} */ (s.openedBy) }));
-    const timers = /** @type {number[]} */ (w.__timers);
-    // The runtime's listener runs after the smoke's in the same error dispatch.
-    const asked = sources.map((s) => (s.next === undefined ? null : (timers[s.next] ?? null)));
-    return { sources, asked, lastPatchAt: /** @type {number} */ (w.__feeds[name].lastPatchAt) };
-  }, name));
-  const quick = (/** @type {number | null | undefined} */ ms) => typeof ms === "number" && ms >= 20 && ms < 80;
   const dropped = await feedTimes("dropped", (n) => `retry: 1000\n\n${patchEvent(n + 1)}`, { stopOnPatch: 3 });
   const caughtUp = await observe("feed dropped: wait for the replayed patch",
     page.waitForFunction(() => (/** @type {any} */ (window)).__feeds.dropped.patches.includes(3), undefined, { timeout: 5000 }), 5000);

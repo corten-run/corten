@@ -919,8 +919,8 @@ export function subscribe(url, handlers, { signal } = {}) {
       if (!res.ok) throw new Error(`corten: feed ${url} answered ${res.status}`);
       const snap = snapshotOf(await res.json());
       if (!snap) throw new Error(`corten: feed ${url} sent no snapshot`);
-      failures = 0;
-      quick = true;
+      // A resnapshot after a quick retry is not proof that its stream made progress.
+      if (quick) failures = 0;
       seq = snap.seq;
       // The rows are the server's own type, which the runtime does not check (`Row` is erased).
       handlers.snapshot(/** @type {Row[]} */ (snap.rows), snap.seq, snap.epoch);
@@ -950,7 +950,6 @@ export function subscribe(url, handlers, { signal } = {}) {
       if (source !== es || signal?.aborted) return;
       es.close();
       source = null;
-      status("reconnecting");
       const resume = () => listen(`${url}/live?since=${encodeURIComponent(cursor)}`);
       // A patch or a second of quiet live time earns another quick retry. Repeated opens
       // that end immediately without delivering anything must not keep retrying quickly.
@@ -959,6 +958,7 @@ export function subscribe(url, handlers, { signal } = {}) {
         failures = 0;
         later(resume, 20 + Math.random() * 60);
       } else retry(resume);
+      status("reconnecting");
     });
     // A stream that answers the cursor the snapshot just gave with `sync` as it first opens
     // refuses it (the URL serves more than one feed, say): load the snapshot again after a

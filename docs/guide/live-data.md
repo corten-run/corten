@@ -528,7 +528,9 @@ after a randomly chosen 20 to 80 ms, so clients dropped together do not all retr
 that retry fails, or a stream fails before it ever opens, the waits are 1, 1, 1, 2, 2, 4, 4 s and
 on up to 30 s. A stream that applies a new patch or stays open for at least 1 s earns another
 prompt retry; repeatedly opening and immediately dropping an empty stream does not. A failed
-snapshot fetch uses the same growing waits; a loaded snapshot resets the count. The time for
+snapshot fetch uses the same growing waits. A loaded snapshot resets the count before the first
+prompt retry but does not rearm it. A fresh snapshot followed by another empty drop still backs
+off. The time for
 requests, browser scheduling and any necessary snapshot is additional. Aborting the subscription's
 `signal` cancels a scheduled retry as well as live work. See the
 [reconnect choice](../design.md#choice-feed-reconnect).

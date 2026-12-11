@@ -12490,8 +12490,10 @@ rules something out.
     A stream that opened gets a prompt retry once. A new patch or at least one second open
     restores it, so a run of short empty streams cannot keep retrying promptly. An attempt
     that never opens, and subsequent failures, use the existing 1, 1, 1, 2, 2, 4, 4 s schedule
-    capped at 30 s. A failed snapshot still uses that schedule, and a successful snapshot
-    starts a fresh sequence. The subscription's signal owns both the source and the timer.
+    capped at 30 s. A failed snapshot still uses that schedule. A snapshot that loads resets the
+    count before the prompt retry, but does not rearm the prompt retry or reset the backoff after
+    it: an empty stream that drops and reconnects to `sync` cannot start a fast snapshot loop.
+    The subscription's signal owns both the source and the timer.
 
     The prompt timer is uniform over 20 to 80 ms: its modeled median is 50 ms, not a promise
     of 50 ms to recovery. A single small spread avoids asking all clients disconnected by a
