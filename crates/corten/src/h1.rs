@@ -104,8 +104,9 @@
 //! send timeout, or by [`QUIET`] where it is `None`. A handler the bound ends is answered 503;
 //! an answer already begun is cut. An open-ended event stream that would wait after its answer
 //! has begun is cut on EOF without waiting for the next event. A read error ends the connection:
-//! any active body read is failed first, and the app's reader polled once to see it, and nothing it answers then is
-//! written; the answers already made go out where the transport takes them without waiting.
+//! any active body read is failed first, and the app's reader polled once to see it, and nothing
+//! it answers then is written; the answers already made go out where the transport takes them
+//! without waiting.
 //! The look for an error comes before the handler or a resumed body is polled, while app work
 //! waits, and while delivery is blocked, where unread input does not prevent it.
 //! On orderly close, shut the write side and drain briefly only with evidence of unread input.
@@ -1640,9 +1641,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             if body.is_end_stream() { Known::Nothing } else { body.size_hint().exact().map_or(Known::Unknown, Known::Exactly) };
         let events = known == Known::Unknown
             && parts.status == StatusCode::OK
-            && parts.headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).is_some_and(|value| {
-                crate::api::media_type(value).eq_ignore_ascii_case("text/event-stream")
-            });
+            && parts
+                .headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| crate::api::media_type(value).eq_ignore_ascii_case("text/event-stream"));
         if self.waited {
             head::tick();
             self.waited = false;
