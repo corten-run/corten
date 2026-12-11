@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 const tools = { encoding: /** @type {const} */ ("utf8"), maxBuffer: 128 * 1024 * 1024, env: { ...process.env, LC_ALL: "C" } };
 const hex = (/** @type {string} */ text) => Number.parseInt(text, 16);
 const digest = (/** @type {Buffer | string} */ value) => createHash("sha256").update(value).digest("hex");
-const initial = /^(?:\.rodata|\.srodata|\.data(?:\.rel\.ro)?|\.sdata|\.tdata|\.(?:preinit|init|fini)_array|\.ctors|\.dtors)(?:\.|$)/;
+const initial = /^(?:\.rodata|\.srodata|\.data|\.sdata|\.tdata|\.got|\.(?:preinit|init|fini)_array|\.ctors|\.dtors)(?:\.|$)/;
 
 /** @param {string} path @param {string} elf @param {Buffer} bytes @param {import('./reach.mjs').Code[]} code */
 export function normalizedData(path, elf, bytes, code) {
@@ -25,6 +25,7 @@ export function normalizedData(path, elf, bytes, code) {
     const [, index, name, address, offset, length] = section;
     const start = hex(address), file = hex(offset), end = start + hex(length);
     if (![start, file, end, file + end - start].every(Number.isSafeInteger) || file + end - start > bytes.length) throw new Error("invalid initialized data extent");
+    if ([...sections.values()].some(entry => entry.name === name)) throw new Error("ambiguous initialized ELF section name");
     const raw = bytes.subarray(file, file + end - start);
     sections.set(index, { name, start, end, raw, normalized: Buffer.from(raw), relocations: [] });
   }
@@ -74,7 +75,7 @@ export function relativeOperand(address, bytes, operands) {
   else if (bytes.length === 2 && (bytes[0] === 0xeb || (bytes[0] & 0xf0) === 0x70)) [from, width] = [1, 1];
   else {
     const rip = /(?:^|[\s,])(-?0x[0-9a-f]+)\(%rip\).*#\s*([0-9a-f]+)\b/.exec(operands);
-    if (!rip) return null;
+    if (!rip || /%(?:fs|gs):/.test(operands)) return null;
     const displacement = hex(rip[1]);
     if (address + bytes.length + displacement !== hex(rip[2])) return null;
     const offsets = [];

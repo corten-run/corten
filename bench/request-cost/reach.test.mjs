@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { relativeOperand } from "./reach-layout.mjs";
-import { differences, executableCode, windowReach } from "./reach.mjs";
+import { differences, executableCode, image, windowReach } from "./reach.mjs";
 import { mapCases, pairFor, validatedReach } from "./reach-report.mjs";
 
 function fixture(head = false) {
@@ -159,4 +160,44 @@ test("normalize only the recognized x86 displacement, preserving other bytes", (
   assert.deepEqual(relativeOperand(0x1000, Buffer.from("e8fb0f0000", "hex"), "call 2000"), { from: 1, width: 4, target: 0x2000 });
   assert.deepEqual(relativeOperand(0x1000, Buffer.from("488b05f90f0000", "hex"), "mov 0xff9(%rip),%rax # 2000"), { from: 3, width: 4, target: 0x2000 });
   assert.equal(relativeOperand(0x1000, Buffer.from("488b05f90f0000", "hex"), "mov 0xff9(%rip),%rax # 2001"), null);
+});
+
+test("ELF comparison distinguishes layout from a changed table entry or constant", { skip: process.platform !== "linux" || process.arch !== "x64" || ["cc", "readelf", "objdump"].some(tool => spawnSync(tool, ["--version"]).status !== 0) }, t => {
+  const dir = mkdtempSync(join(tmpdir(), "request-cost-elf-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const build = (variant, pad, target, constant) => {
+    const src = join(dir, `${variant}.s`), bin = join(dir, variant);
+    writeFileSync(src, `
+.text
+.globl hot, cold, entry, table, constant
+.type hot,@function
+hot: mov $1,%eax; ret
+.size hot, .-hot
+.fill ${pad},1,0x90
+.type cold,@function
+cold: mov $2,%eax; ret
+.size cold, .-cold
+.type entry,@function
+entry: call hot; mov constant(%rip),%eax; ret
+.size entry, .-entry
+.section .rodata
+.type constant,@object
+constant: .long ${constant}
+.size constant, .-constant
+.section .data.rel.ro,"aw"
+.type table,@object
+table: .quad ${target}
+.size table, .-table
+.section .note.GNU-stack,"",@progbits
+`);
+    execFileSync("cc", ["-nostdlib", "-pie", "-Wl,-e,entry", src, "-o", bin]);
+    return image(bin);
+  };
+  const base = build("base", 0, "cold", 7), shifted = build("shifted", 8, "cold", 7);
+  const switched = build("switched", 0, "hot", 7), changedData = build("rodata", 0, "cold", 8);
+  const compared = head => mapCases([base, head], false, () => "");
+  assert.ok(compared(shifted).code.some(change => change.status === "layout only" && change.base?.names.includes("entry")));
+  assert.ok(compared(shifted).data.every(section => section.status === "layout only"));
+  assert.ok(compared(switched).data.some(section => section.status === "unattributable data difference" && section.name === ".data.rel.ro"));
+  assert.ok(compared(changedData).data.some(section => section.status === "unattributable data difference" && section.name === ".rodata"));
 });

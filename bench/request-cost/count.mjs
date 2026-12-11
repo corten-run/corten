@@ -115,6 +115,7 @@ async function count() {
   // One validated index for every case in this invocation, not one readelf per row.
   const executable = values.reach ? image(binary, { normalize: false }) : undefined;
   await forCases(names, "instruction counts", async (name) => {
+    const began = performance.now();
     const windows = [];
     const reach = executable && ((/** @type {string[]} */ profiles, /** @type {number} */ instructions, /** @type {string[]} */ maps) => {
       try { return windowReach(executable, profiles, instructions, maps); }
@@ -141,7 +142,7 @@ async function count() {
     // The longest window, and the most the other threads ran in one, with how many they were.
     const seconds = Math.max(...windows.map((window) => window.seconds)).toFixed(1);
     const most = windows.reduce((a, b) => (b.others > a.others ? b : a));
-    const measured = { ...of("instructions", name), counts, median: median(counts), windows: readings, ...(executable && { probeSha256: executable.sha256, extentSha256: executable.extentSha256 }) };
+    const measured = { ...of("instructions", name), counts, median: median(counts), windows: readings, ...(executable && { probeSha256: executable.sha256, extentSha256: executable.extentSha256, reachSeconds: (performance.now() - began) / 1000 }) };
     const split = turnover ? ` (serving + others per window; warm/count watch frees: ${windows.map(({ serving, others, watchFrees }) => `${serving} + ${others}; ${watchFrees?.warm}/${watchFrees?.counted}`).join(", ")})` : "";
     const human = row([label(name), median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split;
     if (values.reach) console.error(human);

@@ -47,8 +47,9 @@ if (pair.unavailable) {
     }
     const comparison = Object.fromEntries(Object.entries(controls).map(([side, control]) => {
       const replay = readEvidence(out, `${side}/count-${sample}.json`);
-      const instructions = replay ? JSON.parse(replay).windows?.map(window => window.instructions) : null;
-      return [side, { ...control, replayInstructions: instructions, exactlyEqual: Boolean(instructions && control.instructions && JSON.stringify(instructions) === JSON.stringify(control.instructions)) }];
+      const row = replay ? JSON.parse(replay) : null;
+      const instructions = row?.windows?.map(window => window.instructions) ?? null;
+      return [side, { ...control, replaySeconds: row?.reachSeconds ?? null, replayInstructions: instructions, exactlyEqual: Boolean(instructions && control.instructions && JSON.stringify(instructions) === JSON.stringify(control.instructions)) }];
     }));
     const result = { part, seconds: (performance.now() - started) / 1000, refused, sample, comparison };
     console.log(`Reach replay timing: ${JSON.stringify(result)}`);
@@ -58,7 +59,7 @@ if (pair.unavailable) {
 }
 
 async function collect(args, env, row) {
-  const child = spawn("timeout", ["-k", "10", "900", process.execPath, countPath(), ...args], { env, stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn(process.execPath, [countPath(), ...args], { env, stdio: ["ignore", "pipe", "inherit"] });
   const exit = new Promise((resolve, reject) => {
     child.once("error", reject);
     child.once("close", (status, signal) => resolve(status ?? signal));

@@ -254,7 +254,7 @@ jobs:
           echo 'Ordinary shard timings without instruction-address collection:'
           jq -c '.[] | {part, timing}' "$joined/runners.json"
           cpu=$(($(nproc) - 1))
-          node bench/request-cost/reach-replay.mjs "$builds" "$joined" "$replay" "$cpu" "$((cpu > 0 ? cpu - 1 : 0))"
+          timeout -k 10 1080 node bench/request-cost/reach-replay.mjs "$builds" "$joined" "$replay" "$cpu" "$((cpu > 0 ? cpu - 1 : 0))"
       - name: Report the advisory reach map
         id: reach
         if: ${{ !cancelled() && (steps.replay.outcome == 'success' || steps.replay.outcome == 'failure') }}
@@ -280,6 +280,4 @@ jobs:
         if: ${{ !cancelled() && steps.reach-artifact.outcome == 'success' }}
         env:
           REACH_URL: ${{ steps.reach-artifact.outputs.artifact-url }}
-        run: printf '
-[Download the reach map](%s).
-' "$REACH_URL" >> "$GITHUB_STEP_SUMMARY"
+        run: printf '\n[Download the reach map](%s).\n' "$REACH_URL" >> "$GITHUB_STEP_SUMMARY"
