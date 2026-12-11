@@ -128,10 +128,12 @@ macro_rules! paths {
 }
 
 /// A hand-built route's one path parameter, read as `Params` reads one: the tests' stand-in for a
-/// route struct of its own.
+/// route struct of its own. It reads the path alone, through what `Params` reads it with, so it
+/// stands in for `Params`'s request identity too, which an app's own extractor cannot claim.
 struct Num<T>(T);
 
 impl<S: Send + Sync, T: serde::de::DeserializeOwned + Send> crate::extract::FromRequestParts<S> for Num<T> {
+    const __IDENTITY: crate::handler::RequestIdentity = crate::handler::RequestIdentity::PRESERVED;
     type Rejection = crate::ParamsRejection;
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {

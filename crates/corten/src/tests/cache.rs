@@ -1491,7 +1491,9 @@ async fn staged_answers_with_unproven_extraction_are_not_reused() {
         .route("/public", typed(|_: http::Method, _: Req| async { "framework inputs" }).0)
         .route("/parts", typed(move |_: Device, _: Req| async move { Public::new(minute, "opaque parts") }).0)
         .route("/optional", typed(|_: Option<MaybeInput>| async { "optional input" }).0)
-        .route("/no-store", typed(|_: Result<Whole, Infallible>| async { "opaque whole request" }).0);
+        .route("/no-store", typed(|_: Result<Whole, Infallible>| async { "opaque whole request" }).0)
+        // A route for every method (`any`), whose handler sits in the route's fallback slot.
+        .route("/any", crate::router::any(|_: Device| async { "any method" }));
     #[cfg(feature = "json")]
     let routes = routes.route("/json", typed(|_: Device, _: Req| async { Json("opaque JSON") }).0);
     // Do not put a fresh or artificial signal into an extractor; prove the guard independent of
@@ -1509,6 +1511,7 @@ async fn staged_answers_with_unproven_extraction_are_not_reused() {
         ("/parts", "private, no-cache", "opaque parts"),
         ("/optional", "private, no-cache", "optional input"),
         ("/no-store", "private, no-store", "opaque whole request"),
+        ("/any", "private, no-cache", "any method"),
         #[cfg(feature = "json")]
         ("/json", "private, no-cache", "\"opaque JSON\""),
     ] {
