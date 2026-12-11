@@ -53,15 +53,17 @@ name; that pull request took its bare router out for this reason.
 An answer Corten itself makes on a route that names words (the host refusal, a cross-site
 write's refusal, a panic's `500`, a `404` or `405` at its path, a deadline's answer) carries
 its scope's full security and cache lines, whatever the route names: it is rare, and it is
-Corten's answer, not the handler's. An `unstaged` route's stay as
-[design Limit 12](design.md#limit-fixed-stages) gives them today, each its own: the host
-refusal with the floor's lines and `private`, a wrong method or a missing suffix plain, a
-panic's `500` never shared.
+Corten's answer, not the handler's. An `unstaged` route's stay as they are today, each its
+own: the host refusal with the floor's lines and `private`, and a wrong method or a missing
+suffix plain ([design Limit 12](design.md#limit-fixed-stages)); a panic's `500` plain, with
+the floor's lines, no `Cache-Control` and the mark that keeps a relay from sharing it
+(`route::laned`).
 
 One more thing is no layer's and no word removes it. In an app that keeps answers, a write is
 counted against what is kept at its path, when it is answered and when it is dropped before
-that. The count sits outside the nine layers, around them, so a write on a named stack drops
-the kept page at its path as a write on any route does.
+that. The count sits inside the floor's two checks and around the other seven layers: a
+write the host check or the same-origin check refuses is not counted, and every other write
+on a named stack drops the kept page at its path as a write on any route does.
 
 A stage Corten adds later applies to every stack, `unstaged` included, unless the change that
 adds it also names a word for it: a new protection is on by default.
@@ -184,8 +186,11 @@ impls against the table's rows, so a reader added without a row fails `cargo tes
 A reader bound cannot see what an answer is, and an app writes answer types of its own
 (`Answer` is public, and a type that wraps a page says `const PAGE: bool = true`). So what an
 answer keeps is a `const` on `Answer`, forwarded by the types that wrap another (`Public<A>`,
-`NoStore<A>`, `Result<A, E>`, `PageOr<A>`, and an app's wrapper as it forwards `PAGE` today),
-and each route constructor asserts its stack against it in a `const` block:
+`NoStore<A>`, `Result<A, Error>`, `Result<A, JsonError>`, `PageOr<A>`, and an app's wrapper
+as it forwards `PAGE` today),
+and each route constructor asserts its stack against it in a `const` block. As for readers,
+the four below are the most an answer keeps, and in an API, where `error_pages` is no word,
+they are the other three:
 
 | Answer | Keeps | Why |
 |---|---|---|
@@ -229,8 +234,8 @@ this table's rows, as the readers' test does, so an answer type added without a 
    it is a refusal at startup: a route that says `without(deadline)` or `without(cache_rule)`
    and keeps `middleware` does not start where the app's middleware tuple, or that of any
    area or API around the route (each one that encloses it runs, not only the innermost), is
-   not empty. The message names the route, the steps it would run without
-   that stage (the tuples' type names) and the two fixes: keep the stage, or say
+   not empty. The message names the route, the steps it would run without that stage (the
+   tuples' type names) and the two fixes: keep the stage, or say
    `without(middleware)`, which means none of those steps runs for this route, whatever they
    do there: a rate limit, a request id, a sign-in check. In a scope with no middleware the
    route needs no third word, so naming `middleware` is never asked of a route it saves
@@ -263,7 +268,7 @@ this table's rows, as the readers' test does, so an answer type added without a 
     that says `standalone` (an API's: a page needs the app's nonce, error pages, runtime and
     assets) requires `stage::Standalone` of every handler's arguments, the table's third
     column, and an answer the answer table gives no app-made stage (not a document, a live
-    stream, a feed or a relay). `Router::of(policy)` takes only such a module
+    stream, a feed, a relay or a switch). `Router::of(policy)` takes only such a module
     (`.api(prices::api)`, the function `App::api` takes, with the same `Api` settings).
     `Caller<T>` is on the list: an API that authenticates by token needs it, and `Identify`
     reads the state, not the app. An `App` mounts a `standalone` module as any other. A
@@ -458,7 +463,8 @@ Smallest first, each pull request reviewable and readable alone.
    request; steps 5 to 7 become one path, not three. If the lane goes over its budget it
    stays its own function over the same steps.
 5. `without(...)` on a read that takes no body, with guarantees 2 to 9, their doctests and
-   the table's test. This is the pull request that rewrites
+   both table tests, the readers' impls and the `Answer` impls each against its table. This
+   is the pull request that rewrites
    [design Choice 28](design.md#choice-fixed-stages) and
    [design Limit 12](design.md#limit-fixed-stages). A word is part of it only if, measured
    after step 3, a route that names the word alone costs fewer cycles a request under load
@@ -485,7 +491,8 @@ Smallest first, each pull request reviewable and readable alone.
    them decide what the others can do. If `error_pages` has no word, guarantee 6 leaves no
    route outside an API able to name `deadline`, `security_headers` or `cache_rule`: those
    are then words of an API's routes alone, and a route of the app's own or an area's has
-   `compression`, `allowed_origins` and `unstaged`. If `middleware` has no word, guarantee
+   whichever of `middleware`, `compression` and `allowed_origins` pass their gates, and
+   `unstaged`. If `middleware` has no word, guarantee
    5's refusal has one fix, not two: in a scope with middleware a route keeps `deadline` and
    `cache_rule`, or says `unstaged`. Values 4, 5 and 7: one spelling, the default unchanged,
    each mistake a compile error. Tests: each word alone and all together against the full
@@ -608,8 +615,8 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    two rounds, allocations once, answers compared with `Date` masked.
 2. 2026-12-11, the baseline answer's lines, captured at `628589f586`.
 3. 2026-12-10, the typed stack and the two variants step 3 names, as their reports on the
-   issue give them; they ran on prototype commits that no branch or tag keeps, so they were read, not
-   repeated.
+   issue give them; they ran on prototype commits that no branch or tag keeps, so they were
+   read, not repeated.
 4. 2026-12-11, the planned JSON read's instructions as
    [design Choice 28](design.md#choice-fixed-stages) records them (`29c84c5a16` against
    `ba8aeb9643`), and its cycle readings as its pull request records them; read, not repeated.
@@ -617,7 +624,7 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    error page and what it takes, `Middleware::call`, the lane, its submit-key rule and its
    header pass (which sends no `Strict-Transport-Security`), the kept answers' write count,
    the app's default deadline and body limit and what an `Api` inherits, the startup
-   refusals for an `unstaged` route and `Policy::same_origin`, read at `c6d973c068`. No browser was probed
-   for this page.
+   refusals for an `unstaged` route and `Policy::same_origin`, read at `c6d973c068`. No
+   browser was probed for this page.
 6. 2026-12-11, HttpArena's `scripts/validate.sh`, its Standard rules and its request files,
    read at `http-arena/HttpArena@dad3e5792d`.
