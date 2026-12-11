@@ -399,7 +399,17 @@ limits and [host checks](#host-names) apply. The details are:
    and to it a cut answer that its close ends (HTTP/1.0 without a length, or a stream with
    neither a length nor chunks) looks complete. A proxy may tell the app its client left by
    closing its upstream connection cleanly, which looks the same
-   ([Deploying](deploy.md#cortens-own-connection)). A started [live feed subscription](live-data.md#rows-feeds)
+   ([Deploying](deploy.md#cortens-own-connection)), and so does a browser that aborts a fetch.
+   So on plain TCP on Linux, a handler that waits behind a known FIN on an HTTP/1.1 request,
+   with the request read and none of its answer written, has `HTTP/1.1 100 Continue` sent
+   ahead of its answer, once a connection. Every HTTP/1.1 client must accept an interim
+   answer it did not ask for ([RFC 9110 section 15.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.2)).
+   A client that has closed its socket answers it with a reset, and the reset drops the handler
+   (`Abort::Disconnected`) about a round trip after the client left, as any reset does; a
+   client that closed only its sending side reads the `100` and then its answer. A handler that
+   answers without waiting is never probed, an HTTP/1.0 request (to which no `1xx` may go) and
+   other transports keep the bounds above, and a client that vanished without a reset is still
+   held to them. A started [live feed subscription](live-data.md#rows-feeds)
    returned as a `FeedResponse` is cut once EOF is known, its producer is waiting, and the
    server has flushed its output.
    It need not wait for the next event or keep-alive. A client that still wants events must

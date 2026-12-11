@@ -565,7 +565,10 @@ export function recorded(name, bytes, expected = cases[name], { live = false } =
     const why = unexpected(name, bytes, expected);
     return { why, bytes: why ? bytes : masked(bytes) };
   }
-  const interim = expected?.discardUpload ? Buffer.from(CONTINUE) : undefined;
+  // An HTTP/1.1 quiet wait behind a FIN: a build that probes the client sends one `100 Continue`
+  // ahead of its 503 (docs/design.md#own-http1-fin-probe); one that does not sends none.
+  const probed = expected?.quiet === "1.1" && bytes.subarray(0, CONTINUE.length).equals(Buffer.from(CONTINUE));
+  const interim = expected?.discardUpload || probed ? Buffer.from(CONTINUE) : undefined;
   if (interim && !bytes.subarray(0, interim.length).equals(interim)) return { bytes, why: "not one exact 100 Continue before the final answer" };
   const reader = new Answers({ bodyless304: expected?.status === 304 });
   const frames = reader.push(interim ? bytes.subarray(interim.length) : bytes);
