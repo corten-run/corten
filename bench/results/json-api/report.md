@@ -14,7 +14,7 @@ Excluded: fastapi (incomplete). Comparison eligible: corten, aspnet, express, sp
 
 Read with the native reporter at `68decebf5d2948c010cb3e47b130c805fc5ef7ee`.
 
-Native tables separate functional checks and verified timing. Missing or unverified results are not zeroes or baseline comparisons.
+Headline req/s, p95 and resource figures are medians of the 64-user (sat64) passes [min, max]; they are not proof of saturation. Native tables separate functional checks and verified timing. Missing or unverified results are not zeroes or baseline comparisons.
 
 | App | Payload / source | Functional | Verified passes | req/s | req/CPU-s | Peak MiB | p95 ms | App CPU % | Upstream CPU % |
 |---|---|---|---|---|---|---|---|---|---|
