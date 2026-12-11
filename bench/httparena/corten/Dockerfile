@@ -2,17 +2,16 @@ FROM rust:1-trixie AS build
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libzstd-dev python3 python3-brotli openssl && rm -rf /var/lib/apt/lists/*
 ENV ZSTD_SYS_USE_PKG_CONFIG=1
 WORKDIR /src
-ENV CARGO_HOME=/var/cache/cargo
 RUN rustup component add llvm-tools
-# Install the CLI from the same Corten revision as the app, outside the Cargo cache.
-RUN --mount=type=cache,target=/var/cache/cargo \
-    cargo install --locked --root /usr/local --git https://github.com/corten-run/corten \
+# Install the CLI from the same Corten revision as the app.
+RUN cargo install --locked --root /usr/local --git https://github.com/corten-run/corten \
         --rev 2f4ea4e1beda568d2b79901bb5163261324f9fd5 corten-cli
 COPY Cargo.toml Cargo.lock ./
-RUN --mount=type=cache,target=/var/cache/cargo cargo fetch --locked
 COPY src ./src
+# Keep fetched sources in the build stage so a replayed layer can still train offline.
+RUN cargo fetch --locked
 COPY train.py ./
-RUN --network=none --mount=type=cache,target=/var/cache/cargo \
+RUN --network=none \
     mkdir /certs /data && \
     openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
         -addext subjectAltName=DNS:localhost -keyout /certs/server.key -out /certs/server.crt && \
