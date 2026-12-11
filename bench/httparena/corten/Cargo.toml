@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 corten = { package = "corten-run", git = "https://github.com/corten-run/corten", rev = "2f4ea4e1beda568d2b79901bb5163261324f9fd5", features = ["json", "compress"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
