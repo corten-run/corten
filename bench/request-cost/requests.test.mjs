@@ -6,7 +6,68 @@ import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
-import { Answers, CONTINUE, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+import { Answers, CONTINUE, FILE_TAG, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+
+test("saved static file replies bind the full tag, selected range, bytes and bodyless status", async () => {
+  const { answer: fixture } = await import("./test-answer.mjs");
+  for (const name of Object.keys(cases).filter((key) => key.startsWith("static-"))) {
+    const bytes = fixture(name);
+    const saved = recorded(name, bytes);
+    assert.equal(saved.why, null, name);
+    assert.equal(recorded(name, saved.bytes).why, null, name);
+    const wire = bytes.toString("latin1");
+    const changed = name === "static-match-unsatisfiable" ? wire.replace("*/3520", "*/3521") : wire.replace(FILE_TAG, '"-"');
+    assert.ok(recorded(name, Buffer.from(changed, "latin1")).why, name);
+    const addField = (field) => Buffer.from(wire.replace("\r\ndate:", () => `\r\n${field}\r\ndate:`), "latin1");
+    assert.match(recorded(name, addField("Accept-Ranges: bytes")).why, /unexpected Accept-Ranges/, name);
+    if (wire.startsWith("HTTP/1.1 206")) {
+      const end = wire.indexOf("\r\n\r\n") + 4;
+      const shifted = String(cases["static-get"].body).slice(68, 1092);
+      assert.equal(shifted.length, wire.length - end);
+      assert.match(recorded(name, Buffer.from(wire.slice(0, end) + shifted, "latin1")).why, /not the body/, name);
+      assert.match(recorded(name, Buffer.from(wire.replace("157-1180", "158-1181"), "latin1")).why, /wrong Content-Range/, name);
+    }
+    if (wire.startsWith("HTTP/1.1 304")) {
+      assert.ok(recorded(name, Buffer.concat([bytes, Buffer.from("x")])).why);
+      assert.ok(unexpected(name, Buffer.from(wire.replace("vary:", "content-length: 0\r\nvary:"))));
+      assert.match(recorded(name, addField("Connection: keep-alive, CLOSE")).why, /unexpected Connection: close/, name);
+      assert.match(recorded(name, addField("X-Probe: a\x00b")).why, /invalid response header byte/, name);
+    }
+  }
+});
+
+test("a static 304 requires one IMF-fixdate before masking and accepts the saved mask", async () => {
+  const { answer: fixture } = await import("./test-answer.mjs");
+  const name = "static-304-identity";
+  const wire = fixture(name).latin1Slice();
+  const withDate = (field) => Buffer.from(wire.replace("date: -\r\n", field), "latin1");
+  const live = withDate("Date:Sun, 06 Nov 1994 08:49:37 GMT\r\n");
+  assert.equal(unexpected(name, live), null);
+  const saved = recorded(name, live, undefined, { live: true });
+  assert.equal(saved.why, null);
+  assert.match(saved.bytes.latin1Slice(), /\r\nDate: -\r\n/);
+  assert.equal(recorded(name, saved.bytes).why, null);
+  for (const date of ["", "date: \r\n", "date: -\r\ndate: -\r\n", "date: not-an-http-date\r\n",
+    "date: Sunday, 06-Nov-94 08:49:37 GMT\r\n", "date: Sun, 31 Nov 1994 08:49:37 GMT\r\n"]) {
+    assert.match(unexpected(name, withDate(date)), /Date/);
+    assert.match(recorded(name, withDate(date)).why, /Date/);
+  }
+  assert.match(unexpected(name, fixture(name)), /Date/);
+  assert.match(recorded(name, fixture(name), undefined, { live: true }).why, /Date/);
+});
+
+test("a static 206 retains Vary before masking", async () => {
+  const { answer: fixture } = await import("./test-answer.mjs");
+  const missingVary = Buffer.from(fixture("static-range").latin1Slice().replace("vary: accept-encoding\r\n", ""), "latin1");
+  assert.match(recorded("static-range", missingVary).why, /Vary/);
+});
+
+test("the static range occurs at exactly one offset in the fixture", () => {
+  const file = String(cases["static-get"].body);
+  const slice = String(cases["static-range"].body);
+  assert.equal(file.indexOf(slice), 157);
+  assert.equal(file.lastIndexOf(slice), 157);
+});
 
 test("the cookie and redirect captures require one exact UTF-8 value", () => {
   for (const [name, status, field, value, body] of [
@@ -354,6 +415,16 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "cookie-path": ["response-fields", `GET /cookie-path HTTP/1.1\r\n${host}\r\n`],
     "redirect-target": ["response-fields", `GET /redirect-target HTTP/1.1\r\n${host}\r\n`],
     "rebuilt-json": ["rebuilt", `GET /rebuilt-json HTTP/1.1\r\n${host}\r\n`],
+    "static-get": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}\r\n`],
+    "static-range": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\n\r\n`],
+    "static-match-range": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\nIf-Match: "0f7aa279888e1555"\r\n\r\n`],
+    "static-stale-range": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\nIf-Match: "stale"\r\n\r\n`],
+    "static-match-range-pass": ["static-pass", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\nIf-Match: "0f7aa279888e1555"\r\n\r\n`],
+    "static-match-unsatisfiable": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=4096-\r\nIf-Match: "0f7aa279888e1555"\r\n\r\n`],
+    "static-304-identity": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: "0f7aa279888e1555"\r\n\r\n`],
+    "static-304-identity-pass": ["static-pass", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: "0f7aa279888e1555"\r\n\r\n`],
+    "static-304-zstd": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: W/"0f7aa279888e1555"\r\nAccept-Encoding: zstd\r\n\r\n`],
+    "static-304-zstd-pass": ["static-pass", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: W/"0f7aa279888e1555"\r\nAccept-Encoding: zstd\r\n\r\n`],
     "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
     "post-chunked": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +
       "1\r\n1\r\n1\r\n2\r\n1\r\n3\r\n1\r\n4\r\n1\r\n5\r\n1\r\n6\r\n1\r\n7\r\n1\r\n8\r\n1\r\n9\r\n".repeat(2) + "0\r\n\r\n"],
