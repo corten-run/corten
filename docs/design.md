@@ -12648,16 +12648,17 @@ rules something out.
     | `GET` and `POST /spec/headers`, which reads `HeaderMap` | `security_headers`, `compression` | Same-origin on the `POST`; deadline; the cache rule (guarantee 4) | `nosniff`, `sandbox`, `cache-control: private, no-cache` |
 
     HttpArena's validation reads `Content-Type` on the text and JSON routes, `Content-Encoding`
-    on the compressed profile, `Allow` on `OPTIONS /spec` and the echoed headers, and no other line
-    (`http-arena/HttpArena@dad3e5792d`). The baseline answer is 391 bytes at `628589f586`
-    (measured) and would be 185 (estimated from that answer's measured lines: the document
-    policy's 69, `Referrer-Policy` 50, `X-Frame-Options` 23,
+    on the compressed profile, `Allow` on `OPTIONS /spec` and the echoed headers, and no other
+    line (`http-arena/HttpArena@dad3e5792d`). The baseline answer is 391 bytes at `628589f586`
+    (measured) and would be 185 (estimated from that answer's measured lines: its
+    `Content-Security-Policy` 69, `Referrer-Policy` 50, `X-Frame-Options` 23,
     `Cross-Origin-Opener-Policy` 41, `Cache-Control` 34 and `Vary` 23 gone, `sandbox` 34
-    added), against 103 for the same answer from ntex 4.12.1 (measured). Of the 82 that remain, 67 are
-    the floor's two lines and 15 are `; charset=utf-8`. The target was what HttpArena checks
-    and nothing more, and the floor's lines are more. They stay: Corten cannot see from a
-    route whether a browser reaches it, and an answer a browser sniffs or runs is what the
-    floor is for, which the order of the [values](../README.md#values) puts before speed.
+    added), against 103 for the same answer from ntex 4.12.1 (measured). Of the 82 that
+    remain, 67 are the floor's two lines and 15 are `; charset=utf-8`. The target was what
+    HttpArena checks and nothing more, and the floor's lines are more. They stay: Corten
+    cannot see from a route whether a browser reaches it, and an answer a browser sniffs or
+    runs is what the floor is for, which the order of the [values](../README.md#values) puts
+    before speed.
     Taking them off is not this Choice's to decide (Revisit when, below).
 
     The entry counts as HttpArena's Standard when the guide recommends the composition for a
