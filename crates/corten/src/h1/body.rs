@@ -94,9 +94,11 @@ const TRAILER_LINES: u8 = 100;
 /// How many bytes of a read a piece that gathers chunks may take in all, their framing counted
 /// ([`Decoder::gather`]): a chunk is gathered only whole and only within this, counted from the
 /// first byte of the piece's first chunk. So the work and the copying a piece costs are bounded
-/// by bytes, whatever its chunks' sizes: 43 chunks of one byte at the most (each behind the
-/// first is six bytes with its framing). `docs/design.md#choice-own-http1`.
-pub(crate) const GATHER: usize = 256;
+/// by bytes, whatever its chunks' sizes: 11 chunks of one byte at the most (each behind the
+/// first is six bytes with its framing). It is small because a piece is a poll's work: under a
+/// flood of one-byte chunks, 256 bytes made the slowest new client wait longer than on hyper's
+/// connection, and 64 did not. `docs/design.md#choice-own-http1`.
+pub(crate) const GATHER: usize = 64;
 
 #[cfg(test)]
 std::thread_local! {
@@ -1423,7 +1425,11 @@ mod tests {
         let most = 1 + (GATHER - 1) / 6;
         let ones = format!("{}0\r\n\r\n", "1\r\na\r\n".repeat(100));
         let (body, _, _, sizes, gathered) = decoded(ones.as_bytes(), &[], true);
-        assert_eq!((body.len(), sizes, gathered), (100, vec![most, most, 100 - 2 * most], 100 - 3));
+        let mut pieces = vec![most; 100 / most];
+        pieces.extend((100 % most > 0).then_some(100 % most));
+        assert!(pieces.len() >= 3, "the body is several pieces");
+        let count = pieces.len() as u32;
+        assert_eq!((body.len(), sizes, gathered), (100, pieces, 100 - count));
         // A chunk that leaves room for one more of a byte, with its framing, and no more.
         let sent = |first: usize| format!("{first:x}\r\n{}\r\n1\r\nc\r\n1\r\nd\r\n0\r\n\r\n", "b".repeat(first));
         assert_eq!(decoded(sent(GATHER - 6).as_bytes(), &[], true).3, [GATHER - 5, 1]);
