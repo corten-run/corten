@@ -93,6 +93,11 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` (buffered) or `st` (streamed) |
 | `json` | `answers` | `GET /json`: a `Json<i64>` answer | `application/json`, exactly `42` |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
+| `static-get`, `static-range` | `static`, real App embedded file, no encoding offer | GET a 3,520-byte VTT at an old version URL, whole or with `Range: bytes=157-1180` | 200 with the entire file or 206 with the exact slice and Content-Range |
+| `static-match-range`, `static-stale-range` | Same as `static-range` | The same range with a matching or stale strong If-Match | 206 with the same slice, or empty 412 with no-store; the file's strong tag is checked, not masked |
+| `static-match-range-pass` | Same file with pass-through App middleware | Same as `static-match-range`, through final representation selection | The same 206, fields and bytes |
+| `static-match-unsatisfiable` | `static` | Matching strong If-Match with `bytes=4096-` | Empty 416, `Content-Range: bytes */3520`, no tag |
+| `static-304-identity`, `static-304-zstd`, and each with `-pass` | `static` and `static-pass` | If-None-Match for the identity file or its dynamically coded representation with a zstd-only offer | Before capture, check the whole 200 including decoded bytes and selected encoding; then require a bodyless 304, respectively strong or weak file tag, Vary: accept-encoding |
 | `screen-json` | `screen` | `GET /listing` with `Accept: application/json`, to a typed route using `Req::screen` | 200, one `Content-Type: application/json`, exactly `{"title":"Listing","data":{"name":"Ashen"}}` |
 | `get-browser`, `text-browser`, `page-browser` | as above | The same with the seven header lines a browser sends with a navigation | The same; the page compressed with zstd |
 | `get-any`, `unstaged-any` | `api`, `HOSTS=*` | As `get` and `unstaged` | `3` |

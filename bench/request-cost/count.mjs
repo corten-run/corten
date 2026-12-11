@@ -38,7 +38,7 @@ import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
 import { answerConnection } from "./own-http1.mjs";
 import { WithoutOwnHttp1, connect, counted, send, sendEach, start } from "./probe.mjs";
 import { historicalExpected } from "./release-differences.mjs";
-import { cases, countCases, recorded, screenDocument, selectConnection, unexpectedScreenDocument } from "./requests.mjs";
+import { cases, countCases, recorded, screenDocument, selectConnection, fileControl, unexpectedFileControl, unexpectedScreenDocument } from "./requests.mjs";
 
 const nativeConnection = process.env.REQUEST_COST_NATIVE === "1";
 selectConnection(nativeConnection);
@@ -234,6 +234,12 @@ async function capture(directory, name) {
     } else {
       const connection = await connect(name, port, undefined, deadline);
       try {
+        if (name.startsWith("static-304-")) {
+          const zstd = name.startsWith("static-304-zstd");
+          connection.write(fileControl(port, zstd));
+          const wrong = unexpectedFileControl(await connection.answer(), zstd);
+          if (wrong) throw new Error(`${name} whole-file control: ${wrong}`);
+        }
         if (name === "screen-json") {
           connection.write(screenDocument(port));
           const wrong = unexpectedScreenDocument(await connection.answer());

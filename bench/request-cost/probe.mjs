@@ -339,7 +339,7 @@ export async function send(connection, name, count, depth = 1, reads, expected) 
       const wrong = unexpected(name, answer, expected);
       if (wrong) throw new Error(`${name}: ${wrong}\n${answer.subarray(0, 400).latin1Slice()}`);
       // A compressed body may differ between answers; an answer's length does not.
-      const same = masked(answer);
+      const same = masked(answer, name.startsWith("static-"));
       first ??= same;
       if (same.length !== first.length) throw new Error(`${name}: an answer of another length than the first`);
     }

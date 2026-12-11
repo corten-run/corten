@@ -8,6 +8,27 @@ import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
 import { Answers, CONTINUE, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
 
+test("saved static file replies bind the full tag, selected range, bytes and bodyless status", async () => {
+  const { answer: fixture } = await import("./test-answer.mjs");
+  for (const name of Object.keys(cases).filter((key) => key.startsWith("static-"))) {
+    const bytes = fixture(name);
+    const saved = recorded(name, bytes);
+    assert.equal(saved.why, null, name);
+    assert.equal(recorded(name, saved.bytes).why, null, name);
+    const wire = bytes.toString("latin1");
+    const changed = name === "static-match-unsatisfiable" ? wire.replace("*/3520", "*/3521") : wire.replace("74a77aabd34359d5", "-");
+    assert.ok(recorded(name, Buffer.from(changed, "latin1")).why, name);
+    if (wire.startsWith("HTTP/1.1 206")) {
+      for (const wrong of [wire.replace("157-1180", "158-1181"), wire.slice(0, -1) + "~"])
+        assert.ok(recorded(name, Buffer.from(wrong, "latin1")).why, name);
+    }
+    if (wire.startsWith("HTTP/1.1 304")) {
+      assert.ok(recorded(name, Buffer.concat([bytes, Buffer.from("x")])).why);
+      assert.ok(unexpected(name, Buffer.from(wire.replace("vary:", "content-length: 0\r\nvary:"))));
+    }
+  }
+});
+
 test("the cookie and redirect captures require one exact UTF-8 value", () => {
   for (const [name, status, field, value, body] of [
     ["cookie-path", "200 OK", "Set-Cookie", "a=1; Path=/caf\u00e9; SameSite=Lax; HttpOnly; Secure", "1"],
@@ -354,6 +375,16 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "cookie-path": ["response-fields", `GET /cookie-path HTTP/1.1\r\n${host}\r\n`],
     "redirect-target": ["response-fields", `GET /redirect-target HTTP/1.1\r\n${host}\r\n`],
     "rebuilt-json": ["rebuilt", `GET /rebuilt-json HTTP/1.1\r\n${host}\r\n`],
+    "static-get": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}\r\n`],
+    "static-range": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\n\r\n`],
+    "static-match-range": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\nIf-Match: "74a77aabd34359d5"\r\n\r\n`],
+    "static-stale-range": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\nIf-Match: "stale"\r\n\r\n`],
+    "static-match-range-pass": ["static-pass", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\nIf-Match: "74a77aabd34359d5"\r\n\r\n`],
+    "static-match-unsatisfiable": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=4096-\r\nIf-Match: "74a77aabd34359d5"\r\n\r\n`],
+    "static-304-identity": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: "74a77aabd34359d5"\r\n\r\n`],
+    "static-304-identity-pass": ["static-pass", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: "74a77aabd34359d5"\r\n\r\n`],
+    "static-304-zstd": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: W/"74a77aabd34359d5"\r\nAccept-Encoding: zstd\r\n\r\n`],
+    "static-304-zstd-pass": ["static-pass", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: W/"74a77aabd34359d5"\r\nAccept-Encoding: zstd\r\n\r\n`],
     "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
     "post-chunked": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +
       "1\r\n1\r\n1\r\n2\r\n1\r\n3\r\n1\r\n4\r\n1\r\n5\r\n1\r\n6\r\n1\r\n7\r\n1\r\n8\r\n1\r\n9\r\n".repeat(2) + "0\r\n\r\n"],

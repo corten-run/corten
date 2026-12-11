@@ -45,6 +45,13 @@ const BROWSER = [
   "Sec-Fetch-Site: none",
 ];
 
+// The strong identity tag for the probe's fixed bytes, not a process-keyed page tag.
+const FILE_TAG = '"74a77aabd34359d5"';
+const FILE_BODY = Array.from({ length: 3520 }, (_, i) => String.fromCharCode(33 + i % 89)).join("");
+const FILE_URL = "/assets/000000000000/track.vtt";
+const FILE_RANGE = "Range: bytes=157-1180";
+const FILE_PART = FILE_BODY.slice(157, 1181);
+
 const get = (path, more = [], version = "1.1") => (port) => Buffer.from([`GET ${path} HTTP/${version}`, `Host: localhost:${port}`, ...more, "", ""].join("\r\n"), "latin1");
 /** A GET with `Host` after the browser's lines: the last of eight. */
 const last = (path) => (port) => Buffer.from([`GET ${path} HTTP/1.1`, ...BROWSER, `Host: localhost:${port}`, "", ""].join("\r\n"), "latin1");
@@ -143,7 +150,7 @@ export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START
  * `parkedFin` holds FIN after a standalone refusal until the server enters its reactor turn.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -206,6 +213,16 @@ const off = {
     location: "/caf\u00e9?city=Z\u00fcrich",
   },
   "rebuilt-json": { configuration: "rebuilt", request: get("/rebuilt-json"), type: "application/json", body: "42" },
+  "static-get": { configuration: "static", request: get(FILE_URL), type: "text/vtt; charset=utf-8", body: FILE_BODY },
+  "static-range": { configuration: "static", request: get(FILE_URL, [FILE_RANGE]), status: 206, type: "text/vtt; charset=utf-8", body: FILE_PART },
+  "static-match-range": { configuration: "static", request: get(FILE_URL, [FILE_RANGE, `If-Match: ${FILE_TAG}`]), status: 206, type: "text/vtt; charset=utf-8", body: FILE_PART },
+  "static-stale-range": { configuration: "static", request: get(FILE_URL, [FILE_RANGE, 'If-Match: "stale"']), status: 412, body: "" },
+  "static-match-range-pass": { configuration: "static-pass", request: get(FILE_URL, [FILE_RANGE, `If-Match: ${FILE_TAG}`]), status: 206, type: "text/vtt; charset=utf-8", body: FILE_PART },
+  "static-match-unsatisfiable": { configuration: "static", request: get(FILE_URL, ["Range: bytes=4096-", `If-Match: ${FILE_TAG}`]), status: 416, body: "" },
+  "static-304-identity": { configuration: "static", request: get(FILE_URL, [`If-None-Match: ${FILE_TAG}`]), status: 304, body: "" },
+  "static-304-identity-pass": { configuration: "static-pass", request: get(FILE_URL, [`If-None-Match: ${FILE_TAG}`]), status: 304, body: "" },
+  "static-304-zstd": { configuration: "static", request: get(FILE_URL, [`If-None-Match: W/${FILE_TAG}`, "Accept-Encoding: zstd"]), status: 304, body: "" },
+  "static-304-zstd-pass": { configuration: "static-pass", request: get(FILE_URL, [`If-None-Match: W/${FILE_TAG}`, "Accept-Encoding: zstd"]), status: 304, body: "" },
   "screen-json": { configuration: "screen", request: get("/listing", ["Accept: application/json"]), type: "application/json", body: '{"title":"Listing","data":{"name":"Ashen"}}' },
   "post-chunked": {
     configuration: "api", body: "123456789123456792",
@@ -363,6 +380,17 @@ export function unexpected(name, answer, expected = /** @type {typeof cases[stri
   return checkAnswer(name, expected, answer);
 }
 
+// Before recording a conditional 304, prove the unconditional GET on this App actually
+// selects that representation, including the decompressed bytes for a zstd-only offer.
+export const fileControl = (/** @type {number} */ port, /** @type {boolean} */ zstd) =>
+  get(FILE_URL, zstd ? ["Accept-Encoding: zstd"] : [])(port);
+
+export function unexpectedFileControl(/** @type {Buffer} */ answer, /** @type {boolean} */ zstd) {
+  return checkAnswer(zstd ? "static-304-zstd-control" : "static-get", {
+    body: FILE_BODY, type: "text/vtt; charset=utf-8", ...(zstd && { encoding: "zstd" }),
+  }, answer);
+}
+
 /** @param {Buffer} answer */
 export function unexpectedScreenDocument(answer) {
   return checkAnswer("screen document", { type: "text/html; charset=utf-8", body: LISTING }, answer);
@@ -390,13 +418,24 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
   const head = answer.latin1Slice(0, end);
   const version = quiet ?? (keep10 ? "1.0" : "1.1");
   if (!head.startsWith(`HTTP/${version} ${status} `)) return `not a ${status}: ${head.split("\r\n")[0]}`;
-  kept ||= turnover === "reset" || setCookie !== undefined || location !== undefined;
+  const file = name.startsWith("static-");
+  kept ||= file || turnover === "reset" || setCookie !== undefined || location !== undefined;
   if ((kept || replyAfterFin || closingDrain || (status !== 200 && status !== 101)) && !hasValidFields(head)) return "invalid response header field name";
   if ((replyAfterFin || closingDrain || discardUpload) && head.split("\r\n").some((line) => /[\x00-\x08\x0a-\x1f\x7f]/.test(line))) return "invalid response header byte";
   const one = (/** @type {string} */ field, /** @type {string} */ value, insensitive = false) => {
     const values = fieldValues(head, field);
     return values.length === 1 && (insensitive ? values[0]?.toLowerCase() : values[0]) === value;
   };
+  if (file) {
+    const tag = name.startsWith("static-304-zstd") ? "W/" + FILE_TAG : FILE_TAG;
+    if (status === 416 ? fieldValues(head, "etag:").length : !one("etag:", tag)) return "wrong file tag";
+    const range = status === 416 ? "bytes */3520" : status === 206 ? "bytes 157-1180/3520" : undefined;
+    if (range ? !one("content-range:", range) : fieldValues(head, "content-range:").length) return "wrong Content-Range";
+    const cache = status === 412 ? "private, no-store" : status === 416 ? "private, no-cache" : "no-cache";
+    if (!one("cache-control:", cache)) return "wrong file cache policy";
+    if (status === 304 && (!one("vary:", "accept-encoding", true) || hasFraming(head) || answer.length !== end + 4))
+      return "not the file's bodyless revalidation";
+  }
   if (setCookie !== undefined && !one("set-cookie:", Buffer.from(setCookie).toString("latin1"))) return "wrong or duplicate Set-Cookie";
   if (location !== undefined && !one("location:", Buffer.from(location).toString("latin1"))) return "wrong or duplicate Location";
   if (turnover === "switch") {
@@ -410,7 +449,7 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     if (hasFraming(head) || answer.length !== end + 4) return "a 204 cannot frame or carry HTTP content";
     const methods = fieldValues(head, "allow:");
     if (methods.length !== 1 || methods[0]?.split(",").map((method) => method.trim()).join(",") !== allow) return `expected a single Allow with ${allow}`;
-  } else if (kept || keep10 || turnover === "close" || status >= 400) {
+  } else if (status !== 304 && (kept || keep10 || turnover === "close" || status >= 400)) {
     if (quiet === "1.0") {
       if (fieldValues(head, "connection:").length) return "unexpected Connection field on an HTTP/1.0 quiet timeout";
     } else if (replyAfterFin) {
@@ -470,10 +509,10 @@ export class Answers {
       const end = this.#unread.indexOf("\r\n\r\n");
       if (end < 0) return whole;
       const head = this.#unread.latin1Slice(0, end);
-      if (/^HTTP\/1\.[01] 204 /.test(head)) {
+      if (/^HTTP\/1\.[01] (204|304) /.test(head)) {
         if (!hasValidFields(head)) throw new Error("invalid response header field name");
         if (hasFraming(head))
-          throw new Error("a 204 cannot frame HTTP content");
+          throw new Error(`a ${head.slice(9, 12)} cannot frame HTTP content`);
         whole.push(this.#unread.subarray(0, end + 4));
         this.#unread = this.#unread.subarray(end + 4);
         continue;
@@ -512,22 +551,22 @@ export function recorded(name, bytes, expected = cases[name]) {
       const why = checkAnswer(name, { ...expected, replyAfterFin: true, body: String(i + 1) }, frame);
       if (why) return { bytes, why: `answer ${i + 1}: ${why}` };
     }
-    return { bytes: Buffer.concat(frames.map(masked)), why: null };
+    return { bytes: Buffer.concat(frames.map((frame) => masked(frame))), why: null };
   }
   if (expected?.afterPost) {
     const wrong = checkAnswer("post", /** @type {Case} */ (cases.post), /** @type {Buffer} */ (frames[0]), true);
     if (wrong) return { bytes, why: `the first answer: ${wrong}` };
   }
   const why = checkAnswer(name, expected, /** @type {Buffer} */ (frames[count - 1]));
-  return { why, bytes: why ? bytes : Buffer.concat([...(interim ? [interim] : []), ...frames.map(masked)]) };
+  return { why, bytes: why ? bytes : Buffer.concat([...(interim ? [interim] : []), ...frames.map((frame) => masked(frame, name.startsWith("static-")))]) };
 }
 
 /**
  * An answer with what differs between two starts of one build replaced: the date, and a tag made
- * with a key of the process's own. @param {Buffer} answer
+ * with a key of the process's own. @param {Buffer} answer @param {boolean} [stableTag]
  */
-export function masked(answer) {
+export function masked(answer, stableTag = false) {
   const end = answer.indexOf("\r\n\r\n");
-  const head = answer.latin1Slice(0, end).replace(/^(date|etag): .*$/gim, "$1: -");
+  const head = answer.latin1Slice(0, end).replace(stableTag ? /^(date): .*$/gim : /^(date|etag): .*$/gim, "$1: -");
   return Buffer.concat([Buffer.from(head, "latin1"), answer.subarray(end)]);
 }
