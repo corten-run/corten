@@ -752,7 +752,7 @@ and the bootstrap tests (`cloud-bootstrap.test.mjs` and
 `cloud-bootstrap-execution.test.mjs`) also select Corten and both JSON jobs. All three still run in
 `npm run check:workloads`; the Linux SSH ingress check still runs in Benchmark Evidence.
 The [server dependency refresh note](../fullstack/server-refresh.md), Fullstack guide,
-standalone summary (`summarize.mjs`), paired counter (`count-pairs.mjs`, `count-perf.mjs`),
+standalone round helper (`round.mjs`), summary (`summarize.mjs`), paired counter (`count-pairs.mjs`, `count-perf.mjs`),
 and the `count-pairs.test.mjs` and `round.test.mjs` suites have the same selection. Both suites still
 run in `npm run check`. The Catalog harness and Benchmark Evidence checks still run. The separate
 Live Phoenix `mix.exs` and `mix.lock` select Benchmark Evidence and its kernel check, not Catalog
@@ -776,10 +776,11 @@ tests also run in `npm run check:workloads`; Benchmark Evidence and the kernel
 checks still run. Changes to the workload registry, dispatcher or shared
 contracts still select all Catalog adapters.
 
-The Fullstack Browser guide and `native-responses.test.mjs` keep the Catalog harness,
-Corten parity and both JSON jobs. `native-browser-dom.mjs` additionally selects Next.js
-parity, which imports it. Benchmark Evidence and the kernel checks still run for all
-three paths. Other Fullstack Browser files use the shared-input rule.
+Fullstack Browser's `README.md`, `LIFECYCLE.md`, `native-responses.test.mjs` and
+`lifecycle-proof.test.mjs` keep the Catalog harness, Corten parity and both JSON jobs.
+`native-browser-dom.mjs` additionally selects Next.js parity, which imports it. Benchmark
+Evidence and the kernel checks still run for those paths. Other Fullstack Browser files,
+including the shared `lifecycle.mjs` producer and verifier, use the shared-input rule.
 
 The Leptos and Topcoat `Cargo.lock` files, Rails `Gemfile.lock` and `README.md`, and
 Laravel `composer.lock`, `Dockerfile`, `README.md` and `test/inputs.mjs` under

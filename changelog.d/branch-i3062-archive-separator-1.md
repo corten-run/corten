@@ -1,0 +1,1 @@
+- Release preparation leaves the section separator out of new changelog archives. [#3062 Do not copy a changelog section separator into a new release archive](https://github.com/corten-run/corten/issues/3062)

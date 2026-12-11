@@ -613,6 +613,12 @@ is still incomplete. Corten reports a read failure to the pending body reader. T
 trace must end with that socket closed. An answer-only capture holds just the interim
 reply; it does not prove what error the server read. The count includes connection
 turnover, not just error handling, and has no switch-off counterpart.
+For a paired counted comparison, the difference between the largest and smallest
+instruction counts on **either** build must fit the existing +0.5% budget against
+the base median. If it does not, the table keeps the observed counts and medians,
+but does not decide a difference for this row. An inconclusive row does not pass
+as counted; keep the counts and take the measured way. Do not retry windows to
+find a favorable spread. Wire, allocation, and release comparisons are unchanged.
 
 The stalled offer uses a probe-only `serve_wrapped` transport. It holds output until
 the first write has returned pending and the real socket has read the client's FIN.

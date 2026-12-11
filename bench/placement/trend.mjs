@@ -85,9 +85,11 @@ import { createHash } from "node:crypto";
 import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve as path, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { handoff, regularBytes } from "./answers.mjs";
-import { K_MAX, K_MIN, problems as planProblems } from "./plan.mjs";
-import { wireProof } from "./request.mjs";
+import { checkedPlacement, handoff, regularBytes } from "./answers.mjs";
+import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
+import { dryRun, K_MAX, K_MIN, problems as planProblems, resolve as resolvePart } from "./plan.mjs";
+import { answerProof } from "./request.mjs";
+import { lines as scheduleLines, sides } from "./schedule.mjs";
 import { pct } from "./stats.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -334,18 +336,37 @@ export function bodies(file) {
 }
 
 /**
- * Why the placements a part was resolved to have (schedule: its resolved.json's, each
- * { comparison, i }) did not every one answer with the two bodies the check kept, or null:
+ * Why the placements derived from the plan did not every one answer with the two bodies the
+ * check kept, or null:
  * the release's on both sides of an A/A, the release's and main's in the change.
  */
-export function stray(results, schedule, w, kept) {
-  for (const { comparison: c, i } of schedule) {
-    const d = `p${String(i).padStart(3, "0")}`, b = c === `change-${w}` ? kept.b : kept.a;
-    let got;
-    try { got = bodies(join(results, c, d, "answers", "bodies.txt")); } catch (e) { if (e.code === "ENOTREG") return `${c} ${d}: ${e.message}`; throw e; }
-    if (!got || got.bytes !== kept.bytes || got.a !== kept.a || got.b !== b) return `${c} ${d} answered with other bodies than the run recorded before any turn (${got ? got.line : "no bodies.txt as the kit writes it"}; recorded: sha256 ${kept.a} and ${b})`;
+export function stray(results, schedule, w, kept, wire = null, expected = null, identity = null, status) {
+  const times = [];
+  if (identity) {
+    for (const c of identity.resolved.comparisons) {
+      const extras = unexpectedPlacements(join(results, c), identity.resolved.P.length);
+      if (extras.length) return `${c} ${extras[0]}: not a placement of the plan`;
+    }
   }
-  return null;
+  for (const row of schedule) {
+    const { comparison: c, i } = row;
+    const d = placementName(i), b = c === `change-${w}` ? kept.b : kept.a;
+    let got;
+    try {
+      const p = join(results, c, d);
+      let receipt;
+      if (identity) {
+        receipt = placementRecord(p, row, identity.resolved, identity);
+        times.push(receipt);
+      }
+      got = checkedPlacement(join(p, "answers"), w, wire, c === `change-${w}` ? expected : null, receipt, status).bodies;
+      if (receipt?.counts) checkedCounts(join(p, `counts-${w}.csv`), receipt);
+    } catch (e) {
+      return `${c} ${d}: ${e.code === "ENOENT" ? "missing placement answer handoff evidence" : e.message}`;
+    }
+    if (got.bytes !== kept.bytes || got.a !== kept.a || got.b !== b) return `${c} ${d} answered with other bodies than the run recorded before any turn (${got.line}; recorded: sha256 ${kept.a} and ${b})`;
+  }
+  return placementOrderError(times);
 }
 
 /** What a step that failed said: the last line of its output a reader can use (a file that is not there said nothing). */
@@ -355,8 +376,8 @@ function said(log, pattern = /\S/) {
 }
 
 /** Runs a command with its output in a file, or returned when no file is given. */
-function execute(command, args, { env = process.env, log = null } = {}) {
-  if (!log) { const r = spawnSync(command, args, { env, encoding: "utf8", maxBuffer: 1 << 28 }); return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? String(r.error ?? "") }; }
+function execute(command, args, { env = process.env, log = null, timeout } = {}) {
+  if (!log) { const r = spawnSync(command, args, { env, timeout, killSignal: "SIGKILL", encoding: "utf8", maxBuffer: 1 << 28 }); return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? String(r.error ?? "") }; }
   const fd = openSync(log, "a");
   try { const r = spawnSync(command, args, { env, stdio: ["ignore", fd, fd] }); return { status: r.status ?? 1 }; } finally { closeSync(fd); }
 }
@@ -480,11 +501,11 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
     // status says (the same for 0, a difference for 4), diff.txt and bodies.txt by the SHA-256s it
     // sealed, each read once, as a regular file of its own. Anything else leaves the workload not read.
     const workload = t.plan.workloads.find((x) => x.name === w);
-    const sealed = handoff(join(work, "compare", "answers"), log, `turns: ${w}`, [failed ? "differ" : "same"], wireProof(workload.request), workload.status);
+    const sealed = handoff(join(work, "compare", "answers"), log, `turns: ${w}`, [failed ? "differ" : "same"], answerProof(workload), { status: workload.status });
     if (typeof sealed === "string") { why[w] = `the two sides' answers were compared, and what the check left is not what it sealed: ${clean(sealed)}`; continue; }
     // diff.txt's bytes are kept as the sealed bytes, never through text, and made text only to say them.
     const diff = sealed.diff, shown = diff.toString("utf8"), b = sealed.bodies, differs = Boolean(failed);
-    kept[w] = b;
+    kept[w] = { ...b, diff: differs ? diff : null };
     writeFileSync(join(dir, `bodies-${w}.txt`), `${b.line}\n`);
     if (differs) {
       expect[w] = `expect-${w}.txt`; expected[w] = shown;
@@ -494,7 +515,7 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
   } catch (e) { why[w] = `what the check before any turn left could not be read (${clean(e?.message ?? e)})`; }
 
   // The plan the parts are read from, and what it declares.
-  const file = write("plan.json", expect), sha = createHash("sha256").update(readFileSync(file)).digest("hex");
+  const file = write("plan.json", expect), planBytes = regularBytes(file), planForRun = JSON.parse(planBytes.toString("utf8")), sha = createHash("sha256").update(planBytes).digest("hex");
   const declared = exec(process.execPath, [kit("plan.mjs"), file], { env });
   writeFileSync(join(dir, "declared.txt"), declared.stdout ?? "");
   if (declared.status !== 0) for (const w of names) why[w] ??= `plan.mjs refused the plan: ${clean(String(declared.stderr ?? "").trim().split("\n").at(-1))}`;
@@ -504,7 +525,10 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
   // reading, or why it has none. A part counts only when each of its steps ended with status 0
   // and every placement it was resolved to have answered with the bodies the check kept; a
   // report a failed part left is not read.
-  const json = (...f) => JSON.parse(regular(join(...f)));
+  const saved = (work) => {
+    const bytes = regularBytes(join(work, "results", "report.json"));
+    return { json: JSON.parse(bytes), digest: createHash("sha256").update(bytes).digest("hex") };
+  };
   const workload = (w) => {
     const pilot = join(dir, `${w}-pilot`), gated = join(dir, `${w}-gated`);
     const part = (name, work, more = []) => {
@@ -514,15 +538,43 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
       if (failed) return failed.status === 3 ? clean(said(join(work, "bin", "refused.txt"))).replace(/^REFUSED: /, "the kit refuses the run: ") : `the ${name} part was not built: ${failed.said}`;
       failed = step(`${w}-${name}-run`, "sh", [kit("run.sh"), work], { pattern: /^RUN-ENDED / });
       if (failed) return `the ${name} part ended ${failed.said.replace(/^RUN-ENDED /, "")}`;
-      const other = stray(join(work, "results"), json(work, "plan", "resolved.json").schedule, w, kept[w]);
-      return other && `the ${name} part: ${clean(other)}`;
+      return null;
+    };
+    const evidence = (name, work, { json: report, digest }, K) => {
+      if (!obj(report)) return `the ${name} part left no report`;
+      const results = join(work, "results");
+      const run = regular(join(results, "run-id")).trim();
+      if (!/^sealed-v1-[0-9a-f-]{36}$/.test(run) || report.run !== run) return `the ${name} part's report does not name its saved run ID`;
+      if (!regularBytes(join(results, "plan", "plan.json")).equals(planBytes)) return `the ${name} part did not save this run's plan`;
+      const resolved = resolvePart(planForRun, name, w, { K, dry: dryRun(env) });
+      if (report.K !== resolved.K) return `the ${name} part's report has another placement count than the plan`;
+      if (regular(join(results, "schedule.txt")) !== scheduleLines(resolved.schedule)) return `the ${name} part did not save the seeded schedule`;
+      const identity = { run, plan: sha, shas: binaryDigests(results), sealed: true, resolved };
+      const workload = t.plan.workloads.find((x) => x.name === w), wire = answerProof(workload);
+      const { P, Q, balancedPhase, schedule } = resolved;
+      const used = new Set(schedule.flatMap(({ comparison, i }) => sides(comparison, i, P, Q, balancedPhase)));
+      for (const binary of used) try { verificationRecord(results, binary, w, wire, identity.shas, run, workload.status); }
+      catch (e) { return `the ${name} part: ${binary}: ${clean(e.message)}`; }
+      const other = stray(results, schedule, w, kept[w], wire, kept[w].diff, identity, workload.status);
+      if (other) return `the ${name} part: ${clean(other)}`;
+      const replay = exec(process.execPath, [kit("report.mjs"), "--recompute-digest", results], { env, timeout: 120_000 });
+      if (replay.status !== 0 || String(replay.stdout).trimEnd() !== digest) return `the ${name} part's report does not match its recomputed evidence`;
+      return null;
     };
     let failed = part("pilot", pilot);
     if (failed) return failed;
-    const p = json(pilot, "results", "report.json");
+    const pilotSaved = saved(pilot), p = pilotSaved.json;
     if (p.part !== "pilot" || p.workload !== w || p.plan !== sha || p.dry !== dry || p.exit !== 0) return "the pilot part's report is not a complete pilot's of this run";
+    failed = evidence("pilot", pilot, pilotSaved);
+    if (failed) return failed;
+    const K = p.pilot?.sizing?.ok === true ? p.pilot.sizing.K : null;
+    if (!dry && K === null) return "the pilot did not size K for the gated part";
     failed = part("gated", gated, ["--sized-from", join(pilot, "results")]);
-    return failed || reading(t.threshold, w, { report: json(gated, "results", "report.json"), expect: { plan: sha, base, head, dry, K: p.pilot.sizing.ok === true ? p.pilot.sizing.K : null, from: p.run } });
+    if (failed) return failed;
+    const gatedSaved = saved(gated);
+    failed = evidence("gated", gated, gatedSaved, K);
+    if (failed) return failed;
+    return reading(t.threshold, w, { report: gatedSaved.json, expect: { plan: sha, base, head, dry, K, from: p.run } });
   };
   // Whatever of a workload's own files cannot be read leaves that workload not read, and the row is still written.
   const readings = names.map((w) => {

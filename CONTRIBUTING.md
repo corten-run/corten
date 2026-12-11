@@ -426,6 +426,12 @@ fixture script's last observed HTTP status and first browser failure category, i
 `network-changed` when Chromium reports it. The status and failure may come from different requests.
 The report logs neither script URLs nor raw browser error text.
 
+So that the runner's changing interfaces cannot abort the Gallery's script loads this way, the
+hosted Gallery browser joins only the Gallery app's Docker network namespace, not the runner's
+network. It still tests a secure loopback page and explicitly uses the app's non-loopback
+address for the plain-HTTP notice-cookie case. None of the assertions are retried or omitted by
+this isolation.
+
 The watchlist and ui-gallery smokes gate the initial HTTP navigation on each new Linux WebKit
 page, including new tabs in an existing context. A fast `Cross-Origin-Opener-Policy: same-origin`
 response can otherwise start a process swap before WebKit handles the original process's
@@ -839,6 +845,10 @@ establish a general ranking.
       without a figure fails the hosted check for two distinct binaries with `Request path: counted`;
       the check names the row. Run the job again first to fill the missing row, not to replace a
       decided miss. A change that really allocates unevenly takes the measured way.
+      For `body-reset-own`, if either build's instruction windows span more than the
+      same +0.5% budget against the base median, the row is inconclusive: it cannot pass as
+      counted even when the medians are close. Keep the figures and take the measured way,
+      not another collection to find a favorable spread.
       Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
       never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:

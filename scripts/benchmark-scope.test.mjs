@@ -38,6 +38,8 @@ for (const [name, paths, apps, json] of [
   ["Express driver used by FastAPI", ["bench/fullstack/apps/express/check-native.mjs"], ["fastapi", "express"], false],
   ["Express app without shared driver changes", ["bench/fullstack/apps/express/package.json"], ["express"], false],
   ["compiled alert helper", ["bench/fullstack/apps/gin/check-alerts.mjs"], ["leptos", "topcoat", "gin", "drogon"], false],
+  ["compiled alert host observer", ["scripts/ci-compiled-alert-network-events.py"], ["leptos", "topcoat", "gin", "drogon"], false],
+  ["compiled alert host observer test", ["scripts/ci-compiled-alert-network-events.test.py"], ["gin"], false],
   ...["src/main.rs", "src/hosts.rs", "tests/check-parity.mjs", "tests/marketplace.json"]
     .map((path) => [`Topcoat parity input: ${path}`, [`bench/fullstack/apps/topcoat/${path}`], ["topcoat"], false]),
   ["workflow edit", [".github/workflows/catalog.yml"], allApps, true],
@@ -314,6 +316,23 @@ test("standalone Fullstack build and droplet tooling keep Corten parity and the 
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/astro/package-lock.json"]),
     { apps: ["corten", "astro"], json: true });
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/check-app.mjs"]), { apps: allApps, json: true });
+});
+
+test("the standalone Fullstack round resume change keeps Corten, JSON and the evidence gates", () => {
+  const round = "bench/fullstack/round.mjs";
+  const resume = [round, "bench/fullstack/README.md", "bench/fullstack/droplet.mjs", "bench/fullstack/round.test.mjs",
+    "changelog.d/branch-i2202-standalone-resume-log-1.md"];
+  const expected = { apps: ["corten"], json: true };
+  for (const paths of [[round], resume]) {
+    assert.deepEqual(selectScope(allApps, paths), expected);
+    assert.equal(selectEvidence(paths), true);
+    assert.equal(selectKernel(paths), true);
+    assert.equal(selectRequestCost(paths), false);
+  }
+  assert.deepEqual(selectScope(allApps, [...resume, "bench/fullstack/apps/astro/package-lock.json"]),
+    { apps: ["corten", "astro"], json: true });
+  for (const shared of ["bench/fullstack/check-app.mjs", round + ".bak"])
+    assert.deepEqual(selectScope(allApps, [...resume, shared]), { apps: allApps, json: true });
 });
 
 test("a standalone Fullstack summary change keeps Corten parity, JSON and the evidence gates", () => {
@@ -1124,6 +1143,20 @@ test("Browser DOM verifier changes retain their Next.js parity consumer without 
     for (const shared of [`${verifier}.bak`, "bench/fullstack-browser/native-responses.mjs", "bench/fullstack-browser/run.mjs"]) {
       assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
     }
+  }
+});
+
+test("Browser lifecycle fixture and guide keep Evidence without all Catalog adapter builds", () => {
+  const fixture = "bench/fullstack-browser/lifecycle-proof.test.mjs";
+  const guide = "bench/fullstack-browser/LIFECYCLE.md";
+  assert.ok(packageScripts["check:groups:evidence:browser"].split(/\s+/).includes(fixture));
+  for (const paths of [[fixture], [guide], [fixture, guide]]) {
+    assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true }, paths.join(", "));
+    assert.equal(selectEvidence(paths), true);
+    assert.equal(selectKernel(paths), true);
+  }
+  for (const neighbor of ["bench/fullstack-browser/lifecycle.mjs", fixture + ".bak"]) {
+    assert.deepEqual(selectScope(allApps, [fixture, guide, neighbor]), { apps: allApps, json: true }, neighbor);
   }
 });
 
@@ -1954,6 +1987,63 @@ test("the workflow wires example omission only to the example jobs and accounts 
   assert.equal(resource.run.trim(), `${resourceTest}\necho listings-resources >> "$RUNNER_TEMP/ran"`);
   assert.match(verdict.run, /if \[ "\$EXAMPLE_DECISION" = skip \]; then[^]*chromium-examples\|webkit-gallery\) test ! -e "\$RUNNER_TEMP\/ran" ;;/);
   assert.match(verdict.run, /firefox-feeds\) test "\$\(cat "\$RUNNER_TEMP\/ran"\)" = listings-resources ;;/);
+});
+
+test("the hosted Gallery shares only the app network and records success after cleanup", {
+  skip: process.platform === "win32" && "requires Linux Bash and GNU timeout",
+}, t => {
+  const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const steps = jobs.smoke.steps;
+  const image = steps.find(step => step.name === "Playwright's image");
+  const gallery = steps.find(step => step.name === "ui-gallery");
+  assert.match(image.run, /echo "PLAYWRIGHT_IMAGE=\$image" >> "\$GITHUB_ENV"/);
+  const dir = mkdtempSync(join(tmpdir(), "corten-gallery-scope-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const put = (name, body) => writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
+  put("docker", `printf '%s\\n' "$*" >> "$RUNNER_TEMP/docker"
+case "$1:$2" in
+  build:-f) ;;
+  run:-d) echo "$GALLERY_ID" ;;
+  inspect:--format) test "$4" = "$GALLERY_ID" && echo "$GALLERY_IP" ;;
+  run:--rm) exit "$BROWSER_STATUS" ;;
+  rm:-f) test "$4" = "$GALLERY_ID" && exit "$REMOVE_STATUS" ;;
+  *) exit 90 ;;
+esac`);
+  put("curl", `printf '%s\\n' "$*" >> "$RUNNER_TEMP/curl"`);
+  const id = "a".repeat(64);
+  for (const [name, galleryId, ip, browser, remove, result] of [
+    ["success", id, "172.17.0.2", 0, 0, 0],
+    ["bad-id", "not-an-id", "172.17.0.2", 0, 0, 1],
+    ["no-address", id, "", 0, 0, 1],
+    ["browser-error", id, "172.17.0.2", 47, 0, 47],
+    ["cleanup-error", id, "172.17.0.2", 0, 48, 48],
+    ["browser-and-cleanup-error", id, "172.17.0.2", 47, 48, 47],
+  ]) {
+    const cwd = join(dir, name);
+    mkdirSync(cwd);
+    const run = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", gallery.run], {
+      cwd, timeout: 8000, encoding: "utf8", env: { ...process.env, PATH: `${dir}:${process.env.PATH}`,
+        PWD: cwd, RUNNER_TEMP: cwd, PLAYWRIGHT_IMAGE: "gallery-test-browser", GALLERY_ID: galleryId,
+        GALLERY_IP: ip, BROWSER_STATUS: `${browser}`, REMOVE_STATUS: `${remove}` },
+    });
+    assert.ifError(run.error);
+    assert.equal(run.status, result, `${name}: ${run.stderr}`);
+    const calls = readFileSync(join(cwd, "docker"), "utf8").trim().split("\n");
+    assert.equal(calls[1], "run -d --network bridge corten-ui-gallery");
+    const runsBrowser = galleryId === id && !!ip;
+    assert.equal(calls.length, galleryId !== id ? 2 : runsBrowser ? 5 : 4, name);
+    if (galleryId === id) {
+      assert.equal(calls[2], `inspect --format {{(index .NetworkSettings.Networks "bridge").IPAddress}} ${id}`, name);
+      assert.equal(calls.at(-1), `rm -f -v ${id}`, name);
+    }
+    if (runsBrowser) {
+      assert.equal(calls[3], `run --rm --network container:${id} --ipc host -v ${cwd}:/src -w /src `
+        + "-e SMOKE_LAN=http://172.17.0.2:8080 gallery-test-browser node examples/ui-gallery/smoke.mjs http://localhost:8080", name);
+      assert.match(readFileSync(join(cwd, "curl"), "utf8"), / http:\/\/172\.17\.0\.2:8080\/\n$/);
+    } else assert.ok(!existsSync(join(cwd, "curl")), name);
+    assert.equal(existsSync(join(cwd, "ran")), result === 0, name);
+    assert.equal(run.stdout.includes("::warning::Gallery container cleanup failed"), browser !== 0 && remove !== 0, name);
+  }
 });
 
 test("Gin-only example smoke reuse requires every example step on the exact main base attempt", async t => {
