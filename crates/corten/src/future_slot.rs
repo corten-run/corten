@@ -41,7 +41,7 @@ enum Spare {
     #[default]
     Fresh,
     Busy,
-    Empty(RecycleBox<()>),
+    Empty(RecycleBox<()>, Box<Ticket>),
 }
 struct Pool {
     owner: u64,
@@ -84,9 +84,14 @@ pub(crate) fn headers() -> http::HeaderMap {
 }
 tokio::task_local! {static POOL: Pool;}
 type Erased = Pin<RecycleBox<dyn Future<Output = Response> + Send>>;
+pub(crate) struct Ticket {
+    value: Option<Erased>,
+    owner: u64,
+    index: usize,
+}
 pub(crate) enum Answer {
     Boxed(Answering),
-    Slot { value: Option<Erased>, owner: u64, index: usize },
+    Slot(Option<Box<Ticket>>),
 }
 impl Answer {
     pub(crate) fn new<F: Future<Output = Response> + Send + 'static>(index: usize, value: F) -> Self {
@@ -97,18 +102,20 @@ impl Answer {
                 if cap.size() < need.size() || cap.align() < need.align() {
                     return None;
                 }
-                let empty = match pool.slots[index].replace(Spare::Busy) {
-                    Spare::Empty(v) => v,
-                    Spare::Fresh => RecycleBox::with_layout((), cap),
-                    Spare::Busy => return None,
-                };
-                Some((empty, pool.owner))
+                match pool.slots[index].replace(Spare::Busy) {
+                    Spare::Empty(v, ticket) => Some((v, ticket)),
+                    Spare::Fresh => {
+                        Some((RecycleBox::with_layout((), cap), Box::new(Ticket { value: None, owner: pool.owner, index })))
+                    }
+                    Spare::Busy => None,
+                }
             })
             .ok()
             .flatten();
-        if let Some((empty, owner)) = slot {
+        if let Some((empty, mut ticket)) = slot {
             let stored: RecycleBox<dyn Future<Output = Response> + Send> = coerce_box!(RecycleBox::recycle(empty, value));
-            Self::Slot { value: Some(RecycleBox::into_pin(stored)), owner, index }
+            ticket.value = Some(RecycleBox::into_pin(stored));
+            Self::Slot(Some(ticket))
         } else {
             Self::Boxed(Box::pin(value))
         }
@@ -116,11 +123,12 @@ impl Answer {
 }
 impl Drop for Answer {
     fn drop(&mut self) {
-        if let Self::Slot { value, owner, index } = self {
-            let empty = RecycleBox::vacate_pinned(value.take().unwrap());
+        if let Self::Slot(ticket) = self {
+            let mut ticket = ticket.take().unwrap();
+            let empty = RecycleBox::vacate_pinned(ticket.value.take().unwrap());
             let _ = POOL.try_with(|pool| {
-                if pool.owner == *owner {
-                    pool.slots[*index].set(Spare::Empty(empty))
+                if pool.owner == ticket.owner {
+                    pool.slots[ticket.index].set(Spare::Empty(empty, ticket))
                 }
             });
         }
@@ -152,14 +160,14 @@ mod tests {
         plan.include(0, layout(|()| make()));
         plan.scope(async {
             let first = Answer::new(0, make());
-            assert!(matches!(first, Answer::Slot { .. }));
+            assert!(matches!(first, Answer::Slot(_)));
             let overlap = Answer::new(0, make());
             assert!(matches!(overlap, Answer::Boxed(_)));
             drop(overlap);
             drop(first);
             assert_eq!(drops.load(Ordering::Relaxed), 2);
             let reused = Answer::new(0, make());
-            assert!(matches!(reused, Answer::Slot { .. }));
+            assert!(matches!(reused, Answer::Slot(_)));
             drop(reused);
             let large = [0u8; 4096];
             let large = Answer::new(0, async move {
@@ -194,7 +202,7 @@ impl Future for Answer {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {
         match &mut *self {
             Self::Boxed(f) => f.as_mut().poll(cx),
-            Self::Slot { value, .. } => value.as_mut().unwrap().as_mut().poll(cx),
+            Self::Slot(ticket) => ticket.as_mut().unwrap().value.as_mut().unwrap().as_mut().poll(cx),
         }
     }
 }
