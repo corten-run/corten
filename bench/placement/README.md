@@ -538,6 +538,37 @@ that this run does not read it; both readings of the A/A; the benefit side when 
 whether the A/A records a spread; every measure across placements; every placement; and each
 side's aligned sections, its list and the second pads' lines.
 
+### Fixed-K curtailment (shadow only)
+
+For a complete, non-dry ordinary gate, the reports also show when the threshold verdict would
+have become fixed if the unseen measurements could have taken any valid values. A *paired
+placement* here is one index in the seeded order after both the A/A and the change have run at
+that index. A look at paired placement `t` ends at schedule sequence `2 * t`. Each look keeps the
+original K and ranks, not the bound of a smaller sample. It uses unrounded cycle changes and
+reverses each A/A turn-pair's ratio before taking the swapped placement median.
+
+In `report.json`, `gated.shadowCurtailment.checks` records the first paired placement (`turn`)
+that forces each fixed-rank test to hold or not (`holds`), with that check's `rank`, `operator`
+and `threshold` (a fraction). It checks both A/A upper bounds and only the change thresholds
+in `reads`. A reduction also checks both A/A lower bounds. `outcomes` gives the first fixed turn
+for A/A resolution and each declared reading, including the reason a reduction did not pass.
+For example, an A/A that cannot resolve settles a declared margin without needing the change
+bound's threshold test to be fixed. `settledAt` is the earliest turn when all those outcomes are
+fixed. Each check's `verdictSettled` says whether that turn had already been reached when the
+check itself became fixed.
+
+This is a replay diagnostic, not a stopping rule. The runner still attempts all K paired
+placements, and the saved verdicts and numerical bounds are unchanged. The trend row's own
+decision compares the change's lower bound against the trend threshold; it is not one of the
+shadow outcomes and still needs all K. A gated A/A reused to size another run also needs all K
+for its eligibility and sizing checks. The shadow does not predict failures or drift in an unrun
+suffix or establish a spread or numeric bound from a prefix. It is omitted for incomplete or
+refused evidence, non-finite gate medians, pilots, dry runs and balanced-phase blocks.
+
+For gates that now get a shadow section, `report.mjs --recompute-digest` will not match stock
+report digests published before the section was added. Use the original kit version to verify
+those digests.
+
 ## What it does not do
 
 1. It does not declare a plan. Posting the plan on the pull request or issue, or pushing it under
