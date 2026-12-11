@@ -187,7 +187,7 @@ const git = (/** @type {string[]} */ ...args) => {
 const commit = git("rev-parse", "HEAD");
 const status = commit === null ? null : git("status", "--porcelain", "--", ".", ":!results");
 const dirty = status === null ? null : status !== "";
-// The commit the images were built from, when the caller says (droplet.mjs does; round.mjs and
+// The commit the images were built from, when the caller says (the former launcher does; round.mjs and
 // build.mjs do not tag it on the image), or the round's commit.txt.
 const commitFile = out ? join(here, "results", out, "commit.txt") : "";
 const imagesFrom = process.env.CONFORM_IMAGES_FROM ?? (out && existsSync(commitFile) ? readFileSync(commitFile, "utf8").trim() : null);
@@ -286,4 +286,3 @@ const header = ["app", ...featuresOf(tier).map((f) => f.label)];
 const lines = ["| " + header.join(" | ") + " |", "|" + header.map(() => "---").join("|") + "|"];
 for (const [name, r] of Object.entries(results)) lines.push("| " + [name, ...featuresOf(tier).map((f) => String(r.row?.[f.key] ?? r.error ?? "?"))].join(" | ") + " |");
 console.log(lines.join("\n"));
-

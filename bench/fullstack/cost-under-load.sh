@@ -41,7 +41,7 @@ fi
 out=bench/fullstack/${OUT:-results/cost-under-load}
 # Read before source.txt is written, and outside results/, so the record does not count itself.
 commit=$(git describe --always --dirty --abbrev=40 2>/dev/null || echo unknown)
-# A copy of a tree with no .git (as droplet.mjs sends one) records unknown for both; under
+# A copy of a tree with no .git (as the former launcher sends one) records unknown for both; under
 # pipefail a failed git status would otherwise stop the run here.
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   changed=$(git status --porcelain -- . ':!bench/fullstack/results' | wc -l)

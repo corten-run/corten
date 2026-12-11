@@ -3283,7 +3283,7 @@ impl JsonRead {
                     layer.policy.headers(&mut res, None, &scope.csp, false);
                     cache::settle_refused(&mut res);
                     #[cfg(feature = "compress")]
-                    let res = crate::compress::finish(res, crate::compress::negotiate(&http::HeaderMap::new()), None, None).await;
+                    let res = crate::compress::finish(res, crate::compress::negotiate(&http::HeaderMap::new()), None, None);
                     res
                 }) as crate::router::Answering
             })
@@ -3381,7 +3381,7 @@ impl<S: Steps> crate::router::Stages for At<S> {
                 given,
             } = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref()).await;
             #[cfg(feature = "compress")]
-            let res = crate::compress::finish(res, coding, asset, given).await;
+            let res = crate::compress::finish(res, coding, asset, given);
             #[cfg(not(feature = "compress"))]
             let res = {
                 let mut res = res;
@@ -3690,6 +3690,9 @@ impl<S: Steps> Layer<S> {
         // The signal ends when this future is dropped, then when the response is dropped.
         let res = page::render_errors(&self.shared, pending, next, deadline, &watch.0, mount, &mut page).await;
         drop(ends);
+        // What a `Req` the route made with another signal was marked with, by work its handler
+        // moved it to, reaches the stages' signal before it is read below.
+        watch.0.gather();
         let asset = asset.into_inner();
         let caller = watch.0.is_personal();
         let asked = watch.0.asked_language();

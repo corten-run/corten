@@ -4,8 +4,8 @@
 // together for parity, byte counts and browser timing, and last each app's build (build.mjs).
 // Usage: node run-all.mjs <round> [browserRuns=10] [from=cold-start|fixture|api|count|conform|browser|build] [until=build] [--unattended]
 //   from: start at that step and keep the results already in results/<round> from earlier ones.
-//   until: the last step to run (droplet.mjs's browser suite stops after the browser step).
-//   --unattended: how droplet.mjs runs a round on a droplet, under a systemd unit that starts it
+//   until: the last step to run (the former launcher's browser suite stops after the browser step).
+//   --unattended: how the former launcher runs a round on a droplet, under a systemd unit that starts it
 //     again when the droplet restarts. Each call has a time limit (round.mjs) and may not go an
 //     hour without printing anything; one that does is stopped and the rest of its step skipped
 //     (a stopped build ends the round because killing its client cannot confirm container cleanup;
@@ -23,10 +23,10 @@
 //     summarize.mjs copies into summary.json. Before that, the kernel's log of the boot that
 //     ended (`journalctl -k -b -1`) goes to results/<round>/kernel-before-start-<n>.txt
 //     (keepKernelLog).
-// On a bench host set BENCH_APP_CPUS, BENCH_LOAD_CPUS and BENCH_API_CONTAINER (droplet.mjs does).
-// BENCH_TIER=matched (droplet.mjs --tier matched) runs the matched tier's apps with the production
+// On a bench host set BENCH_APP_CPUS, BENCH_LOAD_CPUS and BENCH_API_CONTAINER (the former launcher does).
+// BENCH_TIER=matched (the former launcher --tier matched) runs the matched tier's apps with the production
 // profile (apps.mjs; README, "The matched tier"), in a round named m<n>.
-// BENCH_PASSES (1 unless set, droplet.mjs --passes) runs each load phase that many times, the apps
+// BENCH_PASSES (1 unless set, the former launcher --passes) runs each load phase that many times, the apps
 // taking turns, and summarize.mjs reports their median and range (passes.mjs).
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
@@ -55,8 +55,8 @@ const untilError = stepsUntil(from, until).error;
 if (untilError) throw new Error(untilError);
 // A matched-tier round (BENCH_TIER=matched) is m<n>, and only it: the trend reads r<n> alone.
 if (roundNameError(round, tier, { full: true })) throw new Error(/** @type {string} */ (roundNameError(round, tier, { full: true })));
-// It removes every container on the host, so only where droplet.mjs runs it.
-if (unattended && (process.platform !== "linux" || !process.env.BENCH_APP_CPUS)) throw new Error("--unattended is for a bench droplet (droplet.mjs runs it there)");
+// It removes every container on the host, so only where the former launcher runs it.
+if (unattended && (process.platform !== "linux" || !process.env.BENCH_APP_CPUS)) throw new Error("--unattended is for a bench droplet (requires pinned CPUs on Linux)");
 const minute = 60_000;
 const now = () => new Date().toISOString();
 const docker = (/** @type {string[]} */ ...args) => spawnSync("docker", args, { encoding: "utf8", timeout: 5 * minute });
@@ -216,7 +216,7 @@ const stopEveryApp = () => { for (const name of Object.keys(pageApps)) docker("r
 /**
  * Saves the kernel's log of the boot that ended (`journalctl -k -b -1`, streamed to the file, since
  * a long round's log can outgrow a pipe's buffer) to results/<round>/kernel-before-start-<n>.txt.
- * A panic's own report rarely reaches the journal before the machine goes down (droplet.mjs has a
+ * A panic's own report rarely reaches the journal before the machine goes down (the former launcher has a
  * lockup panic at once, and a droplet boots BIOS, without the EFI store pstore usually keeps a
  * panic in), so finding none is not evidence there was none: what the log can show is what came
  * before. Never fails the round: this is a diagnostic.

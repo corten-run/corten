@@ -6,7 +6,7 @@ import { gateFunctional, result, runtimeInfo } from "./test-fixtures.mjs";
 import { fixedFixture } from "./fixed-test-fixtures.mjs";
 import { capturePhase } from "./phase.mjs";
 import { producerProvenance } from "./production.mjs";
-import { participantReceipt, runtimeReceipt, runtimeContext, identity, loadConfig, phases, aggregate, timedSchema, scheduledProducerSchema, timedReceiptSchema, sha256, payloads } from "./contract.mjs";
+import { participantReceipt, runtimeReceipt, runtimeContext, identity, loadConfig, phases, aggregate, timedSchema, scheduledProducerSchema, sha256, payloads } from "./contract.mjs";
 import { timedCaseProjection } from "./timed-outcomes.mjs";
 import { readFixedStreamSync } from "./fixed-stream.mjs";
 import { executeMatrix } from "./matrix.mjs";
@@ -52,7 +52,7 @@ export function phaseFixture(phase, responses = ["ok", "ok", "ok"], offset = 0, 
 
 // `fault` makes one phase's native command time out as process.mjs reports it, saved as
 // run.mjs saves it. `cells` limits timing to "app/key" cells so multi-pass controls stay small.
-// `loadCpu(stage)` sets the sampled k6 CPU percent per phase; without it every sample is 10.
+// `loadCpu(stage, { app, profile, pass })` sets sampled k6 CPU; by default every sample is 10.
 export async function productionFixture(folder, { failure, fault, passes = 1, cells, commit, placement, loadCpu = () => 10, paceApiWarmup = false, scheduled = false } = {}) {
   const f = result(["--duration", "1", "--warmup", "1", "--rate", "3"], { artifacts: new ByteStore(), commit, ...(placement ? { placement } : {}) }), s = f.summary;
   s.schema = timedSchema; s.producer = producerProvenance(scheduled ? scheduledProducerSchema : undefined); s.options.passes = passes;
@@ -76,11 +76,6 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         raw.runtime = runtimeReceipt(appInfo(checked.identity, context), checked.identity, context);
         checked.raw = f.put(raw);
       }
-      const native = f.load(entry.checks[p.key].native);
-      native.receipt.schema = timedReceiptSchema;
-      Object.assign(native.receipt.verified, { atMostOneUpstreamFetch: true, noTransportRetries: true, noBackgroundUpstream: true, responseAfterUpstreamCompletion: true });
-      native.receipt.transportSourceFiles = native.receipt.sourceFiles.map((s) => s.path);
-      entry.checks[p.key].native = f.put(native);
     }
   }
   const originals = new Map(Object.entries(s.apps).flatMap(([app, entry]) => s.group.cases.map((p) => [`${app}/${p.key}`, entry.runs[p.key][0].cold])));
@@ -111,11 +106,13 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
       try { for (const stage of ["warmup", ...phases]) {
         const faulted = fault?.app === app && fault?.key === profile.key && fault?.pass === pass && fault?.phase === stage;
         const negative = failure?.app === app && failure?.key === profile.key && failure?.pass === pass && failure?.phase === stage;
-        const synthetic = phaseFixture(stage, negative ? failure.responses : undefined, offset), config = loadConfig(s.options, stage, profile.source);
+        const responses = negative ? failure.responses : undefined;
+        const synthetic = phaseFixture(stage, responses, offset), config = loadConfig(s.options, stage, profile.source);
         if (scheduled) synthetic.command.clock.finishedAt = synthetic.command.clock.startedAt + 2600;
         const path = `${app}/${profile.key}/p${pass}`; mkdirSync(join(folder, path), { recursive: true });
         const ctx = { ...context, load: config }, beforeReads = structuredClone(reads);
-        const afterReads = profile.source === "api" ? { ...reads, synthetic: (reads.synthetic ?? 0) + synthetic.summary.metrics.http_reqs.count } : reads;
+        const requests = synthetic.summary.metrics.http_reqs.count - (responses?.filter((r) => r === "timeout").length ?? 0);
+        const afterReads = profile.source === "api" ? { ...reads, synthetic: (reads.synthetic ?? 0) + requests } : reads;
         const upstream = (reads) => {
           const n = Object.values(reads).reduce((a, b) => a + b, 0);
           return { upstreamReads: reads, upstreamResponses: { status: 200, completed: n ? { 200: n } : {}, aborted: 0 } };
@@ -125,7 +122,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         infos.load.Id = sha256(`${app}/${profile.key}/${pass}/${stage}`);
         let observed = 0, counted = 0, saved;
         try { saved = await capturePhase({ folder, path, stage, config, expected, options: s.options, tools: s.tools, context,
-          native: f.load(entry.checks[profile.key].native), priorTailUnobserved, io: {
+          priorTailUnobserved, io: {
             write: (_path, value) => f.put(value), reads: async () => upstream(afterReads), now: () => synthetic.command.clock.finishedAt + 20,
             async execute(opts) {
               // Assert the production command capture asks for the actual 99 path.
@@ -140,7 +137,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
             },
             async copy(source, target) { writeFileSync(target, JSON.stringify(source.includes("summary") ? synthetic.summary : synthetic.clock)); },
             async counters() { const value = counter + counted++ * 100000; return Object.fromEntries((profile.source === "api" ? ["app", "upstream"] : ["app"]).map((r) => [r, value])); },
-            sample() { return { async stop() { return Object.fromEntries((scheduled ? ["app", "upstream"] : ["app", "upstream", "load"]).map((r) => [r, [100, 800].map((t) => ({ t: synthetic.command.clock.startedAt + t, cpu: r === "load" ? loadCpu(stage) : 10, mem: 8 }))])); } }; },
+            sample() { return { async stop() { return Object.fromEntries((scheduled ? ["app", "upstream"] : ["app", "upstream", "load"]).map((r) => [r, [100, 800].map((t) => ({ t: synthetic.command.clock.startedAt + t, cpu: r === "load" ? loadCpu(stage, { app, profile, pass }) : 10, mem: 8 }))])); } }; },
             ...(scheduled ? { sampleLoad(id) {
               const start = synthetic.command.clock.startedAt, pid = 42;
               const participant = { pid, processObject: "1:2", startTicks: "1234", path: `/system.slice/docker-${id}.scope`,

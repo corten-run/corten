@@ -1,20 +1,11 @@
 // Exact paths only. Other workloads files can supply shared parity inputs.
 const workloadFilesForCortenOnly = new Set(["README.md", "docs.mjs", "plan.mjs", "plan.test.mjs",
   "multicore/README.md", "multicore/topology.mjs", "multicore-topology.test.mjs",
-  "CLOUD.md", "cloud-production.mjs", "droplet.mjs", "fleet.mjs", "fleet.test.mjs", "fleet-production.test.mjs",
-  "fleet-pre-upload-tests.mjs", "fleet-provider-test-worker.mjs", "fleet-verify.mjs", "group-continuation.mjs",
-  "ci.test.mjs", "cloud-account-diagnostics.test.mjs", "cloud-bootstrap.test.mjs", "cloud-bootstrap-execution.test.mjs",
-  "cloud-control-controller.test.mjs", "cloud-controller.test.mjs",
-  "cloud-failed-native.test.mjs", "cloud-fleet.test.mjs", "cloud-grouped-failure.test.mjs", "cloud-preplan-archive.test.mjs",
-  "cloud-production.test.mjs", "cloud-provider-worker.test.mjs", "cloud-public-errors.test.mjs", "cloud-recovery.test.mjs",
-  "cloud-setup-recovery.test.mjs"].map(name => "bench/workloads/" + name));
-const fullstackStandaloneFiles = new Set(["README.md", "build.mjs", "droplet.mjs", "count-pairs.mjs", "count-perf.mjs",
+  "ci.test.mjs"].map(name => "bench/workloads/" + name));
+const fullstackStandaloneFiles = new Set(["README.md", "build.mjs", "count-pairs.mjs", "count-perf.mjs",
   "count-pairs.test.mjs", "round.mjs", "round.test.mjs", "summarize.mjs"].map(name => "bench/fullstack/" + name));
 // These tests are not Catalog driver inputs. Keep checks that build from the root context.
-const liveTestsForCortenOnly = new Set([
-  "bench/live/review.test.mjs", "bench/workloads/isolated/adapters/live-delivery.test.mjs",
-  "bench/workloads/isolated/test-fixtures/live-campaign.mjs",
-]);
+const liveTestsForCortenOnly = new Set(["bench/live/review.test.mjs"]);
 const browserDOMVerifier = "bench/fullstack-browser/native-browser-dom.mjs";
 const browserFilesForCortenOnly = new Set([browserDOMVerifier, "bench/fullstack-browser/native-responses.test.mjs",
   "bench/fullstack-browser/README.md", "bench/fullstack-browser/lifecycle-proof.test.mjs",
@@ -27,8 +18,6 @@ const notCatalogInputs = new Set([
   "bench/live/apps/rails/Gemfile.lock", "bench/live/apps/rails/README.md",
   "bench/live/apps/laravel/composer.lock", "bench/live/apps/laravel/Dockerfile", "bench/live/apps/laravel/README.md",
   "bench/live/apps/laravel/test/inputs.mjs", "bench/workloads/deployments.test.mjs",
-  "bench/workloads/cloud-account-settlement.test.mjs", "bench/workloads/cloud-account-settlement-fixture.mjs",
-  "bench/workloads/isolated/host-lifetime-durability.test.mjs",
 ]);
 const catalogShared = [".github/workflows/catalog.yml", "scripts/catalog-scope.mjs", "bench/load-tool.mjs",
   // The classic TypeScript compiler native replay's binding parser loads, and its package.

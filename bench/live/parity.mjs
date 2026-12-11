@@ -18,10 +18,10 @@ import { negativeRequests, verifyIdentity, verifyScenario } from "./admission.mj
 import { inspectFormat, kernelCommand } from "./measurement.mjs";
 import { verifyResources } from "./resources.mjs";
 import { fanoutJourney, fanoutProfile, kernelObservation, verifyFanout, waitForFanoutDrain } from "./fanout.mjs";
-import { liveActorCpus, liveApplication, liveGroup } from "../workloads/isolated/native-roles.mjs";
-import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, containerState, lockBrowserDocker,
-  requireNativeCommandCpuSet, requireNativeContainerCpuSet } from "../workloads/isolated/host-lifetime.mjs";
-import { liveWorkloadClock, liveWorkloadEndFile, liveWorkloadEndSchema } from "../workloads/isolated/host-observation.mjs";
+import { liveActorCpus, liveApplication, liveGroup } from "../workloads/native-cpus.mjs";
+import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, containerState, lockBrowserDocker } from "../fullstack-browser/docker-gate.mjs";
+import { requireNativeCommandCpuSet, requireNativeContainerCpuSet } from "../workloads/native-host.mjs";
+import { liveWorkloadClock, liveWorkloadEndFile, liveWorkloadEndSchema } from "../workloads/native-process.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, "../..");
 const nativeInstanceFormat = '{"Id":{{json .Id}},"Image":{{json .Image}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}';
