@@ -9132,7 +9132,7 @@ rules something out.
     left on the thread counts for no route. An unstaged route has no stages and keeps its watch
     alone (above).
 
-    The first fix for #2205 (`9049646e4`, not merged) instead made private, with no tag, every
+    The first fix for that issue (`9049646e4`, not merged) instead made private, with no tag, every
     answer of a staged route whose handler took an extractor of the app's own, drew or not, since
     nothing could prove which request a nested extraction used. That left a handler's own `Req`
     of the whole request uncovered, and cost every such route shared caching and `304`s, with one
@@ -9140,10 +9140,25 @@ rules something out.
     returned a constant went 200/200/304 to 200/200/200 over a GET, a repeat and a revalidation,
     and ran its handler three times where it ran once. The custody covers both paths and leaves
     a route that draws nothing as it was. It does not make the kept store safe for an extractor of
-    the app's own (#2031): what one reads is not in a kept page's key, so that stays decided by
-    which implementation fills each argument (above).
+    the app's own (the #2031 case above): what one reads is not in a kept page's key, so that
+    stays decided by which implementation fills each argument (above).
 
-    MEASURED_COSTS
+    Measured on 2026-12-11 under callgrind and DHAT (Valgrind 3.26.0, Rust 1.100.1, an Ubuntu
+    26.04 container), as the difference between 1,200 and 200 requests through the router in
+    process, one at a time, behind a middleware that marks every answer `public, max-age=60` with
+    a tag (a scratch loop, not committed), at main (`f0cbf9be6`), the first fix (`9049646e4`) and
+    this change (`29513b88f`), instructions a request: a handler taking a `Req` that answers text
+    15,120, 15,120 and 15,129 (+0.06%); one whose text holds a new submit key (`req.rendered`)
+    18,775, 18,775 and 18,814 (+0.21%); a handler that also takes an extractor of the app's own
+    and draws nothing 15,244, 16,550 (+8.6%, made private with no tag) and 15,254 (+0.07%, still
+    shared with its tag); and that one drawing a key 18,896, 19,133 (+1.25%) and 18,935 (+0.21%).
+    Each count is the same within 1.1 in a second round in the opposite order. Allocations a
+    request are the same at all three, but for the first fix's route that draws nothing, 19
+    blocks and 5,886 bytes where main and this change take 17 and 5,706. The 9 instructions more
+    on every staged request are the thread's mark cleared and read around each poll of the route;
+    the 39 on a keyed answer add the mark where the key is drawn and giving it to the stages'
+    signal, an answer that goes out private either way. No future is larger: the custody is a
+    local of `Keyed`'s poll. These are instruction counts, not cycles.
 
     A keyed answer also loses a date it was given (`Last-Modified`), as it loses a tag: Corten
     answers no `If-Modified-Since` itself, but a `304` the app or a middleware gave to one would
@@ -9538,7 +9553,11 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    Last checked: 2026-12-11 for the route custody: the counts above, and
+    `tests::cache::marks_made_through_a_replaced_signal_reach_the_stages`, which fails at main
+    `142d89462` for every keyed path (`/rendered`, whose key marks the request's own signal, only
+    by the `Last-Modified` it keeps) and for the locale's `Vary`, keeping every quiet path shared,
+    and passes at `29513b88f`; 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
     `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
     before counting, then two opposite-order rounds of 1,000 requests per case and build. A
     rebuilt request to a handler with no arguments saved five allocations and about 958
