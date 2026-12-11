@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { parseStatsSample, summarizeSamples } from "./stats.mjs";
-import { leanApps, leanProfile, recordedLeanApps } from "./contract.mjs";
+import { leanApps, leanProfile, recordedLeanApps, wideLayout } from "./contract.mjs";
 import { workerAware, workerPhaseSchema, workerCommand, verifyWorkers, workerHeadroom } from "./apparatus.mjs";
 import { observeLoadLimits, verifyLoadLimits } from "./cgroup.mjs";
 
@@ -14,7 +14,7 @@ export const phaseSchema = "catalog-timed-phase/v1";
 const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
 const finite = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0;
-const wideGenerator = (summary) => summary.measurement.loadLayout === "c16-generator-v1";
+const wideGenerator = (summary) => wideLayout(summary.measurement.loadLayout);
 export const loadLimitsBinding = ({ runId }, { app, source, target, phase }, container, startedAt) => ({ runId, app, source, target, phase, container, startedAt });
 export const phaseEnvironment = (name, target, phase, seconds, rate) => ({
   BASE: `http://${name}:8080`, TARGET: target, DURATION: `${seconds}s`, MODE: phase === "fixed" ? "fixed" : "closed",

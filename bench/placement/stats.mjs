@@ -127,3 +127,49 @@ export function win(change, recorded, swapped, reduction) {
   if (!(recorded.lower > -reduction && swapped.lower > -reduction)) return "the A/A's lower bound is not above minus the reduction: no win";
   return change.bound <= -reduction ? "reduction established" : "reduction not established";
 }
+
+function fixedThreshold(values, rank, operator, threshold) {
+  // For a lower bound above a threshold, count from the high end instead.
+  const need = operator === ">" ? values.length + 1 - rank : rank;
+  const against = values.length + 1 - need;
+  let yes = 0;
+  for (const [i, v] of values.entries()) {
+    if (operator === ">" ? v > threshold : operator === "<=" ? v <= threshold : v < threshold) yes++;
+    const turn = i + 1;
+    if (yes >= need || turn - yes >= against) return { rank, operator, threshold, turn, holds: yes >= need };
+  }
+}
+
+/** Shadow the threshold decisions, using the complete paired medians in execution order. */
+export function shadowCurtailment(placements, { rank, lowerRank, readsMargin, reduction }) {
+  if (placements.some((p) => !p.every(Number.isFinite))) return null;
+  const read = (side, rank, op, t) => fixedThreshold(placements.map((p) => p[side]), rank, op, t);
+  const checks = {
+    aaRecordedMargin: read(0, rank, "<", MARGIN),
+    aaSwappedMargin: read(1, rank, "<", MARGIN),
+  };
+  if (readsMargin) checks.changeMargin = read(2, rank, "<", MARGIN);
+  if (reduction != null) {
+    checks.aaRecordedReduction = read(0, lowerRank, ">", -reduction);
+    checks.aaSwappedReduction = read(1, lowerRank, ">", -reduction);
+    checks.changeReduction = read(2, rank, "<=", -reduction);
+  }
+
+  const both = (a, b) => {
+    const failures = [a, b].filter((x) => !x.holds);
+    return failures.length ? { holds: false, turn: Math.min(...failures.map((x) => x.turn)) }
+      : { holds: true, turn: Math.max(a.turn, b.turn) };
+  };
+  const aa = both(checks.aaRecordedMargin, checks.aaSwappedMargin);
+  const outcomes = { resolution: aa.turn };
+  // Preserve the verdict's reason as well as pass/miss: an unresolved A/A takes
+  // precedence over a margin miss or a failure of either reduction condition.
+  if (readsMargin) outcomes.margin = aa.holds ? Math.max(aa.turn, checks.changeMargin.turn) : aa.turn;
+  if (reduction != null) {
+    const lower = both(checks.aaRecordedReduction, checks.aaSwappedReduction);
+    outcomes.reduction = aa.holds ? Math.max(aa.turn, lower.turn, lower.holds ? checks.changeReduction.turn : 0) : aa.turn;
+  }
+  const settledAt = Math.max(...Object.values(outcomes));
+  for (const check of Object.values(checks)) check.verdictSettled = check.turn >= settledAt;
+  return { settledAt, outcomes, checks };
+}

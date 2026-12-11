@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { aggregate, leanApps, leanProfile, recordedLeanApps, phases, probeCpu, readLoad, verifyDocumentHeaderChecks } from "./contract.mjs";
+import { aggregate, leanApps, leanProfile, recordedLeanApps, phases, probeCpu, readLoad, verifyDocumentHeaderChecks, wideLayout } from "./contract.mjs";
 import { inspectCatalog, completeChecks } from "./report.mjs";
 import { records } from "./fixtures.mjs";
 import { qualificationIdentity } from "./group.mjs";
@@ -260,7 +260,7 @@ export function replayCatalog(summary, { readJson, readText }, commit, expectedC
           const probe = JSON.parse(readText(`${raw}/cold.log`).split("\n").findLast((line) => line.startsWith("{")));
           const { first200MsFromContainerStart, containerStartedAt, clock, measuredBeforeReadinessOrWarmup, ...observedCold } = cold;
           assert.deepEqual(observedCold, probe, "cold probe differs");
-          if (summary.measurement.loadLayout === "c16-generator-v1") {
+          if (wideLayout(summary.measurement.loadLayout)) {
             const client = readJson(`${raw}/cold-probe.json`), appName = `${summary.runId}-${app}`;
             assert.match(client.id, /^[a-f0-9]{64}$/);
             assert.ok(!timedIds.has(client.id), "cold probe container reused"); timedIds.add(client.id);
