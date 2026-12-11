@@ -1,5 +1,12 @@
 use super::format_source;
 
+#[test]
+fn lexer_advances_over_unicode_in_comments_and_punctuation() {
+    let src = "/* café */ x → y";
+    let ts = super::lex(src).unwrap();
+    assert_eq!(ts.iter().map(|t| &src[t.start..t.end]).collect::<Vec<_>>(), ["/* café */", "x", "→", "y"]);
+}
+
 /// Formats `input` at `width`, checks the result is stable, and returns it.
 fn fmt(input: &str, width: usize) -> String {
     let (once, warnings) = format_source(input, width);

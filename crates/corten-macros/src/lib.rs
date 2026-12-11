@@ -19,6 +19,7 @@ mod from_json;
 mod from_ref;
 #[cfg(test)]
 mod growth;
+mod handler_types;
 mod href;
 mod html;
 mod id;

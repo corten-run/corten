@@ -47,7 +47,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].K` | `"pilot"`, the smallest K the sizing check passes from this plan's pilot, or a number from 5 to 254. |
 | `workloads[].sizedFrom` | With a number for K, and only then: which eligible A/A the number was sized from, in words a reader can follow to it (where it is kept, its run, its comparison). The declaration and the report print it. |
 | `workloads[].seed` | The seed of the order its placements run in. |
-| `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. In a pull request's comparison, one a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. The reading before `App::own_http1` becomes the default reads the margin on every workload, with the reduction too on one read for a CPU-cost win, and a workload held to the margin alone declares `reduction: null`, since no single build decides it ([design Choice 78](../../docs/design.md#choice-own-http1)), so the report's line for a threshold left out never prints for it. |
+| `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. In a pull request's comparison, one a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. The former requirement for making `App::own_http1` the default asked for the margin on every workload, with the reduction too on one read for a CPU-cost win; no single build would decide it. The maintainer waived that reading, not the kit's checks ([design Choice 78](../../docs/design.md#choice-own-http1)). |
 | `workloads[].reduction` | The smallest worthwhile reduction as a fraction (`0.02`), or `null` when the plan declares no benefit side. |
 | `workloads[].recordsSpread` | Whether the plan declares, before the run, that its A/A records a placement spread. Must be `false` with `balancedPhase`. |
 | `workloads[].balancedPhase` | Optional, `true` or absent. Read this workload in [balanced-phase blocks](#balanced-phase-blocks); K, including the pilot's K, counts blocks for this workload alone. |
@@ -56,7 +56,11 @@ that is not in this table is refused, so a misspelled field is not read as one l
 
 With no method, body, chunk sizes or batch specified, the single GET still uses curl for its
 answer check. Timed turns use [`get.lua`](get.lua) unless the plan counts an exact refusal
-with [`refusal.lua`](refusal.lua). To read a POST, for
+with [`refusal.lua`](refusal.lua). To time a 304, set `status` and `request.countStatus` both to
+304, declare `request.method: "GET"` and `If-None-Match` or `If-Modified-Since`, and omit the request body.
+[`not-modified.lua`](not-modified.lua) then counts each 304 and refuses a different status or
+incomplete accounting. Historical uncounted 304 plans are still readable as saved, but do not
+establish the status of each timed reply. To read a POST, for
 example, declare `{"path":"/post","headers":["Content-Type: text/plain"],"method":"POST","body":"ok"}`.
 To send it with `Transfer-Encoding: chunked` instead of `Content-Length`, add `"chunked":[1,1]`.
 The list must be nonempty and add up to the UTF-8 byte length of `body`. The kit prefixes each
@@ -71,10 +75,16 @@ can reconnect without counting the unanswered requests as failures.
 
 For each capture, the checker makes one loopback connection, writes the complete batch at once
 and reads all its replies in order. It uses the request-cost kit's length-framed reader: each
-reply must be a final HTTP/1.0 or HTTP/1.1 response with one `Content-Length` and a status
-that allows content. Declarative plans cannot name 1xx, 204, 205 or 304; observing any of these
-statuses cannot pass either. Chunked and close-delimited responses are also unsupported in this
-mode.
+reply normally must be a final HTTP/1.0 or HTTP/1.1 response with one `Content-Length` and a status
+that allows content. An exact 304 is the exception: one reply ends at its headers (at most 64 KiB)
+and the comparison seals two empty bodies. A 304 can carry a representation length in HTTP, but
+this workload refuses a nonzero length or transfer coding because `wrk` can wait for content that
+won't arrive. Declarative plans still do not support 1xx, 204 or 205, or chunked and close-delimited
+responses.
+The one-reply 304 capture rejects surplus bytes already received with the headers. It closes
+at the message boundary and does not assert that a kept connection would never send later bytes.
+For an exact 304, replay verifies the three captured header blocks against the comparison's
+seal and re-derives the counted CSV from the raw turns.
 The whole batch has 10 seconds and a 16 MiB receive limit. Every reply must have the plan's
 status; comparison and the mask checks run at each reply position. For a batch, the kept
 response files are numbered in order. The header diff labels each block `reply N:` and
@@ -117,6 +127,10 @@ The screen is positive when all 16 cells have at least three placements and the 
 removes at least half the squared error. Chance or an execution effect that follows phase can
 pass this descriptive screen. Only the new, predeclared balanced pilot measures spread under
 this protocol. The diagnostic writes nothing; it prints the source record's SHA-256.
+
+The check that no K sizes reuses the same seeded placement draws across candidate values of K.
+Each K still groups those draws at its own width, with the same bounds and failure limit.
+This speeds up the diagnostic, admission and explicit replay, not the measured workload.
 
 With the maintainer's approval, add `"balancedPhase": true` and that SHA-256 as `phaseFrom`.
 Supply `--phase-from <ordinary pilot results dir>` when resolving each non-dry balanced part.
@@ -187,9 +201,13 @@ space outside the checkout.
    order (`turns.sh`) and writes the report. Leave the host alone until `run.out` ends with
    `ALL-DONE`; the line before it is `RUN-ENDED <outcome>: ...`.
 5. `<work dir>/results/report.md` is the page for the pull request, `report.json` the same
-   figures, and `results/` what an evidence tag keeps: the probe's source as built, the request
-   script and each build's environment among it. `node report.mjs <results dir>` prints the page
-   again and writes `report.json` again, from the same files.
+   figures, and `results/` the evidence: the probe's source as built, the request script and each
+   build's environment among it. An evidence tag keeps the reports, summaries and provenance; raw
+   per-turn records go in an archive outside Git, recorded by its location and SHA-256, as
+   [Benchmark results](../../CONTRIBUTING.md#benchmark-results) asks, and a file left out of both
+   because a commit holds it (such as the probe's source) is listed with how to restore it.
+   `node report.mjs <results dir>` prints the page again and writes `report.json` again, from the
+   same files.
 
 A part is run once. `run.sh` refuses a work directory that already holds results, and the rule's
 "no placement is rerun, replaced or dropped for its result" goes further than a script can see:
@@ -233,8 +251,8 @@ and ignores `--sized-from`, so it sizes nothing and checks no K, and nothing of 
 gated part binds to its pilot, that the K passes, or that `build.sh`, `run.sh` and `report.mjs`
 take a part of that size. Resolving the gated part without `DRYRUN` shows the first two and
 builds nothing. Only a run shows the third, and a part that is read is run once, so a fault met
-there is not mended by running it again. The kit has gone down that path twice: in a test read
-for nothing, and then in the trend's first run, the first of the kit's runs that was read
+there is not mended by running it again. The kit has gone down that path in a test read for
+nothing and in all three trend runs, though the second sized a gated part only for `unstaged`
 ([Tests](#tests) says what each was and what no kept run has shown).
 
 `sh selftest/selftest.sh <work dir>`, after `build.sh`, shows on that host that a wrong answer
@@ -245,9 +263,11 @@ longer what `plan.mjs` listed, a run `run.sh` must refuse and a counter that rea
 what they must. Name a case to run it alone (`answers`, `failed`, `status`, `limit`, `map`, `inputs`,
 `refusals`, `zero`). `map`, `inputs` and `refusals` start no server; `answers`, `failed`, `limit`
 and `zero` start the base's first placement and require the default GET plan. In particular,
-`failed` substitutes its own path and expected 404; it does not change a generated wire
-request. The `status` case runs real `wrk` on loopback and checks that one wrong status fails
-the turn; it needs `wrk` on `PATH` but no performance counters. The other cases can be selected independently with a declarative plan.
+`failed` checks the original default GET, then runs only its diagnostic turn without the plan,
+using its own path and expected 404. This lets `wrk` count 404 as an error; it does not change a
+generated wire request or produce evidence for the plan. The `status` case runs real `wrk` on
+loopback and checks that one wrong status fails the turn; it needs `wrk` on `PATH` but no
+performance counters. The other cases can be selected independently with a declarative plan.
 `inputs`, `refusals` and `zero` run `build.sh` and
 `run.sh` on copies of the plan under `<work dir>/selftest`, so they build nothing and leave the
 work directory's own build and results alone; `zero` puts a stand-in for `perf` that reports 0
@@ -344,8 +364,10 @@ one of the commands above with its output under `<run dir>/log`:
    answer with early hints differs from one without. The mask's checks (every masked header sent
    once, different in two starts, and within its stated range) read the final response's header
    block alone, from its status line to the blank line that ends it, so a masked header only an
-   interim response or a chunked trailer sends is sent 0 times. The comparison masks a header in
-   that final block alone, so an interim block and any trailers are compared with no header
+   interim response or a chunked trailer sends is sent 0 times. A value with a control byte
+   other than horizontal tab stops the check for any final header named in the mask, even without
+   a stated range and even if another line gives a valid value. The comparison masks well-formed values
+   in that final block alone, so an interim block and any trailers are compared with no header
    masked (every block, the final one included, is compared with each line's CR before its LF
    taken off and every `Date` line left out): two answers whose early hints preload different files differ, even when the plan masks
    `Link`, because nothing shows an interim block's value may differ between starts. Both scripts run `answers.mjs` with an
@@ -387,8 +409,12 @@ one of the commands above with its output under `<run dir>/log`:
    (`<run dir>/bodies-<workload>.txt`), and the row says "answers differ as recorded". Nobody
    reviewed that difference: the run recorded it.
 3. It runs each workload's pilot and then its gated part at the K that pilot sizes. After each
-   part it reads `answers/bodies.txt` of every placement the part was resolved to have (its
-   `plan/resolved.json`), so results that hold fewer are not read, and requires the two bodies
+   part it rebuilds the expected schedule from the checked plan and, for the gated part, the
+   pilot's result. It checks the saved schedule, then uses the same placement inventory and
+   receipt checks as the standalone report, including both binary digests and the order of valid UTC
+   starts and ends. It checks the post-stop handoff and verdict for every scheduled placement,
+   so editing `plan/resolved.json` cannot hide missing evidence. It reads the bodies line through
+   that handoff, not independently, and requires the two bodies
    the check kept: the release's on both sides of a pilot's or an A/A's placement, the release's and
    `main`'s in the change. `turns.sh` holds a placement of the change to the expected
    difference, which has the header lines that differ and a bodies line of the two bodies'
@@ -396,7 +422,34 @@ one of the commands above with its output under `<run dir>/log`:
    the same length fails it there. A pilot's or an A/A's placement has no
    expected difference: `turns.sh` holds its two sides to each other, and this holds them to the
    release's body.
-4. It reads each gated part's `report.json`, keeps the row as `<run dir>/row.md` and then adds
+
+   New `run-id` values start with `sealed-v1-`, and every placement records and must match that
+   same ID. The answer handoff binds the plan, comparison, schedule slot, and both binary
+   digests as well as the run. After the timed child exits successfully, the placement receipt
+   binds the closed counts file to that same slot and answer seal. The runner reads the
+   expected digests from the saved build list and hashes both selected binaries before dispatch
+   and after the child exits, outside the timed turns. A mismatch leaves no completed placement
+   receipt. Keep the build directory private and unchanged throughout the run; the checks do
+   not lock its files between reads. Copying valid evidence from another slot or changing the
+   recorded counts does not pass. The untimed verification proof also names
+   this run, the padded binary and the SHA-256s of both binaries it compared. Both readers
+   check that identity against the schedule's binaries and the saved build digests, so copying a
+   different verification log and its matching files does not pass even if the answers are alike.
+   The trend checks a gated report against its evidence before printing any figures from it,
+   including the bounds of an unresolved A/A.
+   For a planned GET, the answer seal also binds the path, expected status, ordered header lines,
+   response mask and checked wrk script. The initial check refuses effective inputs that differ
+   from the plan; the measured turns use those verified header lines. The report refuses changed
+   saved headers, mask or status before reading counts. For a declared request, new seals
+   bind the script, reply count, expected status and mask. For either kind with a mask,
+   replay checks both stopped starts' captured headers against their hashes, the planned
+   status and mask, and the matching record in this run's verification log. Historical known-GET runs
+   with bare IDs still read their saved verdicts; historical declarative runs still require
+   their existing request-bound proof. These checks detect mismatched evidence; they are not
+   signatures or evidence that a wholly rewritten results tree is genuine.
+4. It recomputes each part's report from its saved evidence and checks it against the exact
+   saved `report.json` bytes before using the figures. It refuses non-regular evidence files and
+   gives each report recomputation two minutes to finish. It keeps the row as `<run dir>/row.md` and then adds
    it to the page, which it replaces whole from a file written beside it.
 
 A workload is read only when every step of its pilot and its gated part ended with status 0
@@ -467,9 +520,18 @@ while it ran.
 | The host and the counters | `run.sh` | The plan's CPU model and CPUs, the CPU model of the A/A a K was checked from, and every counter above zero and at 100% for an attached process, before any turn. |
 | The mask | `verify.sh`, `answers.mjs`, `mask.mjs` | Every masked value differs between two starts of the base's unpadded binary; one with a stated range is also within it in every compared answer (the two starts are checked for presence and difference only). Both read each answer's final response's header block, never an interim `1xx` one's header lines or a trailer `curl` writes after it, and the comparison masks a header in that block alone, comparing the others with nothing masked. Only answers of the plan's status are evidence: one of another status stops the run. A masked header the two starts send alike stops the run, with a range or without. |
 | Answers | `plan.mjs`, `verify.sh`, `turns.sh`, `answers.mjs` | Each placement answers as its unpadded binary, and a placement's two binaries alike or exactly as the plan's expected difference says, before its turns. The default GET is captured by curl; the declarative check compares every reply to the generated request batch, in order. Every fact about a reply is taken from the captured bytes, the headers' difference by the system `diff`. The kit writes `diff.txt`, `bodies.txt` and a handoff that seals the outcome and both files' SHA-256s. Anything already at a file it writes, a wrong status, a cut-short reply or a capture past 10 s fails the placement. `verify.sh` records a placement only after checking the handoff written for it. |
-| Turns | `turns.sh`, `answers.mjs` | Every turn on a fresh start on the server's CPU, its `perf` and `wrk` output written to files created new for that turn and kept byte for byte; a failed request, output that is not exactly one complete `RESULT` line of decimal counts and each counter once in a row that ends with a newline, or a counter that is zero or whose percentage is not `100.00` (or `100`) as written, fails the placement, and nothing is run again. |
+| Turns | `turns.sh`, `turn-tools.mjs`, `answers.mjs` | Every turn on a fresh start on the server's CPU, its `perf` and `wrk` output written to files created new for that turn and kept byte for byte. Each tool must exit within the turn's seconds plus five, measured from its own start. Failure or interruption while the tools are supervised stops the direct tools and publishes no row. A failed request, output that is not exactly one complete `RESULT` line of decimal counts and each counter once in a row that ends with a newline, or a counter that is zero or whose percentage is not `100.00` (or `100`) as written, fails the placement, and nothing is run again. |
 | The results are the plan's run | `report.mjs` | Refuses results whose plan, pads, order, binaries, records or files named by path are not what the plan gives. |
 | Eligibility and K | `pilot.mjs`, `plan.mjs --sized-from` | The A/A may size a run, on this plan's setup as far as item 11 below compares it, and the K passes under each model kept, at that K itself. A K nothing checked is said to be unchecked in every reading. |
+
+The turn supervisor runs on the driver CPU and keeps the tool arguments and intended load window.
+On a tool failure or loss of its shell, it sends TERM to the tools it still owns, waits up to two
+seconds before KILL, and allows two more seconds to observe exit. It refuses an unconfirmed cleanup.
+The tool failure and its shell cleanup record use `turn-<pair>-<side>.perf.tools.log`, not an
+unread stderr pipe. The placement runner names that log on failure after the turn shell exits.
+It does not signal unrelated processes or recursively stop a substituted tool's descendants; the
+stock `perf` command's `sleep` is itself bounded, and the placement's outer deadline still covers
+the whole group. The new supervisor is a changed apparatus input, not evidence of unchanged timing.
 
 `report.md` states, for each threshold the plan declares, pass, miss, not resolved or no bound, or
 that this run does not read it; both readings of the A/A; the benefit side when one is declared;
@@ -530,7 +592,9 @@ side's aligned sections, its list and the second pads' lines.
     sends that value; whether a range may stand on the plan's word when two starts agree is a
     question for the rule, which the kit does not answer.
 13. `report.mjs` takes each recorded turn's counters and `wrk` result from the counts `turns.sh`
-    wrote after checking them; it does not read the raw turn logs again.
+    wrote after checking them. For exact 304 workloads it also derives those counts from the raw
+    turn logs and requires the counts and order to match the CSV; it does not reread raw turn
+    logs for other workloads.
 14. It neither declares nor takes the counts of the catalog's `page` and `json` that item 2 asks
     of a plan that reads a probe across placements. The plan file has no field for them, so they
     go in the posted plan, before the plan's first turn and before either count is taken. Nor
@@ -685,30 +749,38 @@ probe, and nothing else.
    results held the list of files the plan names by path. The `report.mjs` of that commit reads
    its results, and this one refuses them, as it refuses any results without that list.
 
-One run of the kit has been read, apart from those tests: the trend's first run
-([the trend](#the-trend)), kept under the tag `evidence/trend-2026-11-26`, by the trend's plan
-as `main` had it at `056aba61c`, the release `v0.2.0` against that commit. For each of `plain`
-and `unstaged` it ran a pilot of 100 placements, the size the rule asks, and then a gated part
-at the K that pilot sized, 60 and 28, with base and head different commits; every part ended
-complete and both A/As resolved. So the sizing check has run on a pilot of more than 30
-placements, and gated parts at a sized K whose sides differ were built, turned and reported.
-That it ran once, after one dry run, on a host the kit's `setup.sh` prepared and that was left
-alone from start to end, the tag cannot show: whoever made the run records it there.
+Apart from those tests, the kit has made three [trend runs](#the-trend) that read workloads.
+The first, kept under `evidence/trend-2026-11-26`, read `056aba61c` against `v0.2.0`. Both
+100-placement pilots sized their gated parts, at K = 60 for `plain` and K = 28 for `unstaged`.
+Every part ended complete and both A/As resolved. So the sizing check has run on a pilot of
+more than 30 placements, and gated parts at a sized K whose sides differ were built, turned
+and reported.
+
+The second, kept under `evidence/trend-2026-12-03`, read `380ead3e1` against `v0.3.1` for
+`unstaged` alone, with a resolved A/A at K = 26. It was the first trend run with an ineligible
+pilot and a workload not read. The `plain` pilot read all 100 placements, but its lag-1
+permutation test gave p = 0.045, below 0.05. As the [reading rules](#the-trend) require, it sized
+no K, no gated part was planned for `plain`, and the row is not a pass. The dry run exited 0
+and read nothing.
+
+The third, of 2026-12-10, read both workloads at `940e4df7f` against `v0.3.2`. Both
+100-placement pilots sized their gated parts, at K = 62 for `plain` and K = 37 for `unstaged`.
+Every part completed and both A/As resolved. The preparation output from `setup.sh` is kept with
+the third run's evidence. The first dry run's host was also prepared by `setup.sh`; the other two
+tests borrowed a host with no git. The first two trend runs' operators report that `setup.sh`
+prepared their hosts, but their tags do not keep its output.
 
 What no kept run shows:
 
 1. A gated part in which a side has code aligned beyond 16 bytes, so that each placement's
-   second pad is chosen. Neither side of the trend's run has such code (its records list no
-   aligned section and no part had a second pad), the part the tests turned had one commit on
-   both sides and none, and the first dry run linked 18 placements with a second pad and turned
-   none.
+   second pad is chosen. None of the three trend runs has such a part, the part the tests turned
+   had one commit on both sides and none, and the first dry run linked 18 placements with a
+   second pad and turned none.
 2. A workload of Corten's own with a masked header that has a range (item 12 of
    [what it does not do](#what-it-does-not-do)). The trend's plan masks no header.
-3. A run on a host that `setup.sh` prepared for it, in what the run keeps. `setup.sh` prepared
-   the first dry run's host and has not changed since; the other two tests borrowed a host that
-   other work had prepared, which had no git; and the trend's run is said to have been on a host
-   it prepared by whoever made the run, whose output the tag leaves out.
-4. A run that nobody looked in on, in what the run keeps. In the two later tests a login was
-   made on the host while turns ran, in the third only to ask whether the run's process was
-   alive; a run that is read does not allow it. Whoever made the trend's run records that
-   nobody logged in while it ran.
+3. A run read with records showing that nobody looked in on it. In the two later tests a login
+   was made on the host while turns ran, in the third only to ask whether the run's process was
+   alive. The procedure asks the operator to leave the host alone. The first two trend runs'
+   operators report doing so. For the 2026-12-10 trend the operator checked progress over SSH
+   near the end of the last gated part. The kit reports both workloads as read, but this does
+   not show a run left alone from start to end.

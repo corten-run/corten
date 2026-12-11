@@ -69,3 +69,9 @@ non-document POST in enhanced mode, and reads back through
 `context.request.get` using the browser context's own cookie jar. HTTP checks
 also cover rejected writes, multiple clients and concurrent accepted requests.
 These are functional checks, not throughput measurements.
+
+The localized Marketplace header follows a native link to
+`/?marketplace-cleanup=1`, the script-free shelf document. To check both that
+landing and ordinary `/` hydration and same-document item navigation, also set
+`ITEM_SOURCE=fixture` and point `FIXTURE_PATH` at the card-market smoke fixture
+when starting the production server, then run `node --test home-browser.test.mjs`.

@@ -17,6 +17,12 @@ Each native app gets one CPU, 1 GiB memory and
 a fresh container/store per case. The independent numeric upstream gets one CPU and 256 MiB.
 The browser runs on the host, outside that budget; these are development diagnostics, not
 isolated performance measurements.
+The runner passes the installed Chromium executable explicitly to the headless launch and
+records that same executable. Playwright's default headless launch selects a different
+binary, Headless Shell, whose renderer does not match the recorded Chromium executable.
+On an uncovered-target refusal, the hosted Home fixture uses local row numbers to connect
+each target's events and inventories. It reports discovery order and the existing omnibox
+and opener observations, not target IDs or URLs. The refusal and replay rules are unchanged.
 
 The [isolated campaign](../workloads/isolated/CAMPAIGN.md) adds `--isolated`. Its
 delegated command cgroup places Chromium and the Node driver on logical CPUs 4-7;
@@ -242,6 +248,8 @@ journal receipt and native initial/terminal clock envelope, including incomplete
 never proved an enhancement. Unknown, orphaned, duplicate or contradictory phases remain invalid.
 Every native sample must also admit one common monotonic-clock offset inside its own host
 round-trip. Merely transplanting a timestamp within the outer native envelope is insufficient.
+Browser context boundaries and independent store and mutation readbacks use the same
+monotonic clock mapped to epoch milliseconds. Replay still refuses reads outside their context.
 The native-journal saved regression remains blocked for its explicitly uncollected semantic/source/
 response/cleanup proof; admitting its clock receipts does not qualify that diagnostic.
 Handler parameters participate in lexical shadow checks. Prop reassignment (including property
@@ -340,7 +348,10 @@ Both block service workers and disable cache, including across the journey. Read
 visible/enabled native controls after load, not an app-supplied hydration timestamp. Recorded
 action times are host-observed dispatch/first semantic DOM change/settled upper bounds,
 including automation overhead; settled observations include Chromium's 500 ms network-idle
-interval. Arrival starts at `about:blank`, not the historical cross-site start profile;
+interval. The initial JS snapshot for TanStack Start and React Router also waits within
+the action deadline for their existing hydration marker so input writes during the commit
+cannot race the DOM read. The marker is neither timed separately nor accepted as proof of
+readiness, DOM contents, or cleanup. Arrival starts at `about:blank`, not the historical cross-site start profile;
 COOP process switching is not controlled. These are not precise paint or hydration measurements.
 Request byte observations
 include HTML/CSS/JS/WASM/data, encoded body sizes, decoded body lengths and Playwright's
@@ -367,8 +378,9 @@ Relative folders resolve against the repository containing the validator, not th
 working directory; absolute local folders may be relocated. The explicit commit must match
 the saved producer commit. No Browser, Docker, Git, remote service or installed browser
 package is required. Git replacement/graft configuration cannot affect replay because no
-Git query runs. On Windows, the stock PowerShell file-attribute reader also checks reparse
-tags without interpreting saved paths as code. Recorded external paths are never opened.
+Git query runs. On Windows, the stock PowerShell file-attribute reader checks each entry
+for reparse points as it lists a directory, rechecking directories before descending.
+Saved paths are not interpreted as code. Recorded external paths are never opened.
 
 Replay checks all ten candidates, all 24 current profiles and all ten native capture files,
 canonical producer JSON, fixture/plan/settings/options, dirty and image/build provenance,
@@ -435,6 +447,10 @@ bundled for independent rehashing; build-log authenticity is not recorded. Absen
 The legacy validator has no positive qualification path. It does not repair a producer,
 qualify a historical run or authorize load. Keep a saved folder immutable while replaying;
 identity/metadata checks detect changes but cannot lock out a hostile concurrent writer.
+
+When the Corten runtime digest changes, recheck the native History Entry listener site
+alongside the document and hover sites. The replay test reads that site from the shipped
+bundle; only a listener on the exact live entry at the pinned site is accepted.
 
 ### Native v2 Integration
 
@@ -511,12 +527,16 @@ failure. Native v2 never falls back to body/error text or original secret-bearin
 page, form, request, status and retirement checks are unchanged. A command-prerequisite control
 is not production qualification.
 The typed DOM scan recognizes one canonical same-origin production script from the Laravel app's
-locked Livewire revision. The public version query must match the pinned
-[Livewire 4.4.10 asset manifest](https://github.com/livewire/livewire/blob/33bd7d18b52d787b107bb7da9911be3c392b88c3/dist/manifest.json),
-and the script, module and update URLs must use the same installation prefix. The typed transcript
+  locked [Livewire 4.4.11 source](https://github.com/livewire/livewire/tree/53f6c77b796cd7eb310300875afa877cfdf86bf5).
+  The Laravel image checks that release's original bundle before replacing it with the
+  hash-checked result of the [Livewire retirement patch](../fullstack/apps/laravel/livewire-retirement.patch)
+  and the [Alpine focus guard](../fullstack/apps/laravel/alpine-focus-retirement.patch) against its locked dependency.
+  The public version query uses the rebuilt script's digest prefix, and the script, module and
+  update URLs must use the same installation prefix. The typed transcript
 does not record these attributes; the script's credential field is checked for reflection, never
 retained. Other URLs still go through the existing guard. This is not script or endpoint
-attestation, and does not change navigation, network accounting or measurement inputs.
+attestation. The scan does not change navigation or network accounting; a new Livewire
+dependency changes the build inputs for future runs.
 Replay older captures with their measured checkout and its exact accepted marker.
 Derived host subjects carry Node/browser identities and the actual replayed lock SHA, matched to
 the immutable canonical source. Missing or altered lock evidence cannot supply an OS handoff.
@@ -548,6 +568,35 @@ Loading Livewire in a Laravel layout does not qualify it. Qualification needs ac
 observed component update POSTs. Rails needs real Turbo presence and Turbo navigation/form
 requests; a plain controller document is not substituted for Hotwire. Architecture disclosure
 uses observed page/runtime markers and requests, not the inventory's historical labels.
+Hotwire binds the Home parser read to the same document and the one completed, non-prefetch
+GET that started after the cleanup click call began and completed before the matching browser
+history event. The native journal permits at most one additional request: a completed same-loader
+Home GET with the exact Turbo prefetch header and its own cleanup ledger row. Replay refuses any
+other request or ambiguous assignment, even for a request started earlier but still in flight
+at cleanup. The prefetch stays in the request ledger; the navigation
+proof alone does not attribute a resource or qualify cleanup.
+The Hotwire resource diagnostic also records the exact module startup stack for its three
+private prefetch listeners and module-level form listener when observed. A later Turbo
+restart uses the same prefetch callback code but lacks the original startup stack. These
+diagnostic receipts do not establish cleanup ownership on their own.
+For the other registrations, the Rails-only observer compares the installed callbacks
+with fields of the live Turbo session, Stimulus application, or connected alert frame.
+An identical callback created by a different instance remains unclassified. These
+claims are saved beside the native registrations and do not remove resources from the ledger.
+Saved replay requires every registration to match one of those owners or an exact module
+startup stack. It matches the scripts to the bodies Chromium received in the same loader and
+binds the final clean Home scope to the browser's terminal inventory. The request, retired-DOM,
+and worker checks still run independently.
+The runner keeps the first snapshot if it sees Turbo's one-shot render frame or progress
+bar timers, then checks for their release before reading DOM, outside the saved timing.
+Unknown timers do not qualify. On same-document Home it retains
+the first detached snapshot and waits for the observed requests within the existing cleanup
+deadline. If that snapshot shows the pinned Turbo prefetch timer, the runner first lets its
+100 ms scheduling window elapse. The hidden-document render timer must bind to the
+native registration at the delivered Turbo module's literal zero-delay call site.
+That timer and any Turbo progress refresh must be gone in the single settled check.
+Both observations must retain the same scope inventory and account for each transient
+detail. The original network and retired-DOM checks still apply.
 The independent SSR parse also retains native markers, including bootstrap scripts that
 hydration may remove; Astro's emitted ClientRouter module is an observed native marker.
 Unrecognized markers stay explicitly unverified.
@@ -557,9 +606,19 @@ new route announcer to contain text and the native view transition to end, withi
 existing action deadline. The visible-change timestamp is taken before this wait.
 The prior announcement and action dispatch share that deadline. Each poll reads
 the realm and announcement together without retaining the old node or taking a
-resource-ownership sample.
-No-JavaScript and document replacements keep their existing checks. This changes
-when the stable DOM is read, not request attribution, DOM mutation refusal or cleanup.
+resource-ownership sample. ClientRouter's seven persistent registrations must
+match the exact served module and live document at both action checkpoints.
+An enhanced action cannot replace the document. For item-route reads, the
+first native fetch caller after the harness wrapper must have the same parsed
+script ID and live context as the ClientRouter at both checkpoints, with a
+digest matching its served response in that loader. A bounded prefix of
+history updates at the old address may precede the one exact destination
+before the DOM checkpoint; no further history events are admitted through
+the settled identity read. The first Home sample must be clear
+of unassigned work, and no ClientRouter script may load on Home.
+The final action's live and retired scope inventory must still match at the
+pre-Home sample. Retired roots must be empty, and Home uses an ordinary document
+navigation to a layout without ClientRouter. No-JavaScript keeps its existing checks.
 
 `mutationProbes` captures separate real HTTP POSTs through the same cookie jar after the
 journey: a foreign Origin, cross-site Fetch Metadata, and a missing record. It discovers the
@@ -589,7 +648,23 @@ JS-enabled native router fetch with an observed JSON `type:data`/data-node envel
 matching architecture. Wrong locale/item/transport/content/status/payload remains wrong.
 The physical path and body hash remain in the raw ledger. Its exported
 `normalizeSvelteKitCase` is the shared oracle's clone-only normalization hook, not a changed
-gate or document fallback. No shared workload file is edited.
+gate or document fallback.
+
+For these SvelteKit cases, a changed URL in the same document requires both the matching
+data response and a Chromium history event in the original loader. Both native request
+clocks must place the request after its action. Home also binds to the native header click
+and retiring scope. The cleanup check recognizes the pinned router
+and form modules' document registrations only when their call sites and delivered response
+bodies match. If that exact one-shot timer is still present at both action samples, the
+runner allows one more resource read after the normal observation interval, outside the
+recorded action timing and within its original deadline. The first settled checkpoint
+and its receipt stay in the action record; omitting the extra checkpoint leaves the timer
+active and replay refuses. Replay uses the extra checkpoint only after it proves the full
+observation interval and that only the timer disappeared. The document, scope, and other
+registrations must stay the same.
+Short navigation timers must be gone at the settled observation; a retained
+page callback, request, or unknown resource still refuses the case, even when a one-shot
+retired listener unregisters itself during the cleanup probe.
 
 React Router Single Fetch is recognized from the mounted native `Form`, its owning React
 fiber, the native route manifest and the observed `text/x-script` pooled envelope. Action
@@ -686,6 +761,9 @@ dispatch after the observing action on that document's loader. A new document mu
 supply its own proof.
 Missing witnesses in historical evidence do not gain credit. A changed build needs its own
 review and pin; a matching path or a Wasm-looking stack alone proves nothing.
+Before a full run on updated Leptos build inputs, run the native Leptos check below
+on the candidate source. Check both hydrated profiles; a successful image build
+alone does not test the emitted assets or their listener call sites.
 
 Cleanup clicks the app's real header link away, without forcing unmount, deleting native DOM,
 clearing timers/listeners, or closing connections. For a same-realm retired root it dispatches
@@ -695,6 +773,28 @@ Leptos cleanup also dispatches a prevented click and a popstate on Window and ch
 same detached root. Extra registrations, retained work, requests or errors from the probe,
 and unknown resources (including pending tasks) still refuse. This does not settle parser
 URL identity or change the full-document replacement checks.
+For Livewire, the retired alert form may still declare `wire:submit="save"`. The native runner
+and both readers require the original form in the original scope: its connected component must
+be registered before Home and absent both before and after the retired-page probe. For
+hydrated writes, an isolated observer must see exactly one trusted submit on the mounted
+form that declares `wire:submit="save"`. The same-document POST must start after the
+submit in that action, match the observed same-origin update URL digest, and call `save`
+on the bound component. A separate fetch with no trusted submit is not enough. No full
+URL, POST body or call arguments are retained by this check. The detached method, action
+and fields must still match the connected form.
+If the submit observer's removal cannot be confirmed, the failed action is retained and the
+application context closes before terminal observation.
+Chromium observes entry to any submit callback during the retired-page probes, including
+the prevented submit on the exact detached form via the document-start native dispatcher.
+The probe stops before invoking a callback, even through a closed shadow slot and when
+the listener ledger is empty. Unrelated debugger pauses refuse without claiming a callback.
+Saved evidence must record no submit callback, an unchanged detached root, and no resources,
+requests, or errors.
+The declaration does not account for document-wide listeners, subscriptions or timers.
+Both strict export and saved replay require the same proof tying those registrations to the live
+document through the script and call sites.
+Known one-shot progress timers may be present only during Home cleanup, and none may
+remain when the final sample is sealed.
 For an ordinary no-JS full-document journey, native CDP destruction and the replacement
 binding can prove retirement instead. The dead realm's DOM, counts and event probe stay null.
 The bounded window requires proved empty long-lived peer and worker populations, reconciled
@@ -708,6 +808,23 @@ required reset, missing-item and return navigations, without weakening same-docu
 resource or framework transport checks. An eligible full-document cleanup still requires a
 settled, clean live landing through the terminal window; the dead DOM and counts are not
 invented. See [the JS replacement proof and its limits](LIFECYCLE.md#js-enabled-document-replacement).
+
+TanStack Start and React Router link to `/?marketplace-cleanup=1` from Marketplace as a fresh document without scripts.
+Chromium must observe that exact Home request; ordinary `/` still hydrates for the separate Fullstack timing runner. In their JS cases,
+the exact global listener registrations on Window and Document must stay stable at both
+checkpoints of each action within one proved document, and again just before Home. The
+Marketplace scope must stay live and unchanged within that document. React Router has the
+same requirement for listeners on connected elements outside that scope. The separate native
+proof must confirm the old document was destroyed and Home is clean. This does not excuse
+new registrations, timers, subscriptions, or retained resources on a replaced Marketplace scope.
+
+Next Pages uses the same proof for Window, Document and connected elements outside
+the Marketplace root. Enhanced writes still use the original document. The known
+Pages bootstrap timeout gets at most one bounded resource-only wait per action, within
+the existing deadline; an active timer still blocks proof. The marked Home must have
+no Script requests and remain the same clean native document through the seal. Run
+`CORTEN_NATIVE_NEXT=1 node --test bench/fullstack-browser/next-native.test.mjs`
+with the pinned tools and Docker to check both script modes on the production image.
 
 `lifecycle.mjs` correlates observed instrumentation realms with native default execution
 contexts, frame/loader commits, target discovery and page WebSocket/EventSource receipts.
@@ -771,6 +888,22 @@ With the pinned tools and Docker available, set `CORTEN_NATIVE_LEPTOS=1` and
 run `node --test bench/fullstack-browser/leptos-native.test.mjs` to build the
 production image and check the saved writes in a fixture and an API case.
 This local check does not qualify the selected cases or the full group.
+
+The fixed Nuxt benchmark app disables `experimental.appManifest`: it serves SSR
+against a fixed deployment with no manifest-dependent redirects or prerendered
+payload discovery. This turns off Nuxt's background manifest warmup and deployment
+update detection for future builds, including Catalog. It is an app-input change,
+not a timeout change or a recommendation for apps that use deployment updates.
+Browser replay requires the exact compiled submit wrappers and five document-owned
+listeners from the delivered runtime body and live default context. It requires the
+same registrations until observed retirement. For marked Home, replay binds the
+exact destination and live document through the terminal seal, rejects any
+main-frame URL change after landing and any landing Script
+requests, and checks that the resource checkpoints show no live registrations.
+The separate [Nuxt HTTP test](../fullstack/apps/nuxt/marketplace-http.test.mjs)
+checks for no script tags in the marked Home response, including inline scripts;
+the Browser parser receipt does not enumerate inline scripts. Unknown listeners,
+timers, and network traffic are not exempt.
 
 Every invocation also writes `captures/<app>.json` (`browser-journey-capture/v1`) and
 `captures/manifest.json` (`native-browser-strict-export/v1`). `capture.mjs` projects only

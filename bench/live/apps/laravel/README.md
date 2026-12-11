@@ -66,7 +66,7 @@ locally. Against its base URL:
 
 ```sh
 docker build -t native-laravel-live:current bench/live/apps/laravel
-node --test bench/live/apps/laravel/test/wire.mjs
+node --test bench/live/apps/laravel/test/wire.mjs bench/live/apps/laravel/test/browser-receipt.test.mjs
 node bench/live/apps/laravel/test/native-limits.mjs BASE
 node bench/live/apps/laravel/test/browser.mjs BASE
 node bench/live/apps/laravel/test/adversarial.mjs BASE
@@ -85,6 +85,9 @@ Browser tests otherwise use real Reverb,
 Livewire HTTP, native morphs, HTTP writes/ACKs and independent DOM/oracle checks.
 `wire.mjs` extracts original native packets without sorting or manufacturing
 events. Browser raw receipts omit signed Livewire snapshots and CSRF material.
+The bounded browser check creates `test/receipts/` on its first successful run and
+writes `browser-raw.jsonl` there. A failed write fails the check. The
+`native-feed` profile does not write that local receipt.
 
 The operator retains the port's original commands, results, failed routed-close
 proof and limits separately from these sources. Those historical app-local
@@ -104,9 +107,10 @@ Node and Docker metadata on 2026-11-13: Laravel 13.42.0, Livewire 4.4.8, Reverb
 1.13.0, Octane 2.24.0, PHP 8.5.12, FrankenPHP 1.13.5, Node 26.13.1, Echo 2.6.3
 and Pusher 8.6.0. The new image needs its own checks; old-image passes do not apply.
 
-The current recipe uses PHP 8.6.0 ZTS on FrankenPHP 1.14.0 and explicitly
-installs `mbstring`. The [runtime refresh note](../../../fullstack/server-runtime-refresh.md#laravel-php-86-refresh)
-describes the new build inputs. Earlier rounds remain on their recorded images.
+The current recipe uses PHP 8.6.0 ZTS on FrankenPHP 1.14.1 and explicitly
+installs `mbstring`. The [security patch note](../../../fullstack/server-refresh.md#django-frankenphp-and-nuxt-security-patches-2026-12-03)
+describes the runtime image change. The [Livewire security refresh](../../../fullstack/server-refresh.md#livewire-4411-security-refresh-2026-12-03)
+also changes the package lock to Livewire 4.4.11. Earlier rounds remain on their recorded images.
 
 ## Unreleased
 

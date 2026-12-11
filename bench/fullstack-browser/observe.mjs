@@ -1,15 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { publicURL, publicInput, sha256, transportOf } from "./contract.mjs";
+import { evidenceEpochMs, publicURL, publicInput, sha256, transportOf } from "./contract.mjs";
 import { snapshotPage } from "../marketplace/check.mjs";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { discoverReactEndpoint } from "./bindings.mjs";
 import { observeBindingLinks } from "./binding-links.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
-import { leptosFormEnhancement, leptosPayloadSha256, singleFetchData } from "./navigation.mjs";
+import { leptosFormEnhancement, leptosPayloadSha256, singleFetchData, svelteKitDataLimit, svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
 import { NativeNetworkAudit, responseDateHash } from "./cancellations.mjs";
 import { performance } from "node:perf_hooks";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
-import { boundedSend, PlatformLifecycle } from "./lifecycle.mjs";
+import { boundedSend, PlatformLifecycle, svelteKitDataDestination } from "./lifecycle.mjs";
 import { collectBrowserDOM } from "./native-browser-dom.mjs";
 import { retainBrowserDOMProjection } from "./native-responses.mjs";
 
@@ -17,18 +17,24 @@ export async function observedContext(browser, options, observation, role) {
   if (!observation) return browser.newContext(options);
   const row = { id: randomUUID(), role, app: observation.app, case: observation.case, source: observation.source,
     javaScriptEnabled: options.javaScriptEnabled ?? true,
-    createStartedAt: Date.now(), createdAt: null, closeStartedAt: null, closeEventAt: null, closeCompletedAt: null, absentAfter: null };
+    createStartedAt: evidenceEpochMs(), createdAt: null, closeStartedAt: null, closeEventAt: null, closeCompletedAt: null, absentAfter: null };
   observation.contexts.push(row);
-  const context = await browser.newContext(options); row.createdAt = Date.now();
+  const context = await browser.newContext(options); row.createdAt = evidenceEpochMs();
   observation.byContext.set(context, row); observation.byRequest.set(context.request, row);
-  context.on("close", () => { row.closeEventAt = Date.now(); });
+  context.on("close", () => { row.closeEventAt = evidenceEpochMs(); });
   return context;
 }
 export async function closeObservedContext(browser, context, observation) {
   const row = observation?.byContext.get(context);
-  if (row) row.closeStartedAt = Date.now();
+  const closeStartedAt = performance.now();
+  if (row) row.closeStartedAt = evidenceEpochMs(closeStartedAt);
   await context.close();
-  if (row) { row.closeCompletedAt = Date.now(); row.absentAfter = !browser.contexts().includes(context); }
+  const closeCompletedAt = performance.now();
+  if (row) {
+    row.closeCompletedAt = evidenceEpochMs(closeCompletedAt);
+    row.absentAfter = !browser.contexts().includes(context);
+  }
+  return { closeStartedAt, closeCompletedAt };
 }
 
 export function classifyDisabledPreloads(rows, dom, javaScriptEnabled) {
@@ -58,6 +64,12 @@ export function observeNetwork(page) {
         if (frame === page.mainFrame()) row.leptos = { documentSha256: sha256(frame.url()), at: null, payloadSha256: leptosPayloadSha256(request) };
       } catch { /* An unavailable native frame leaves the write unproved. */ }
     }
+    if (row.method === "POST" && row.transport === "livewire" && formBinding?.updateUrlSha256 === row.urlSha256) {
+      try {
+        const frame = request.frame();
+        if (frame === page.mainFrame()) row.livewireRequest = { documentSha256: sha256(frame.url()), at: null };
+      } catch { /* An unavailable native frame leaves the write unproved. */ }
+    }
     notify();
     track((async () => {
       let input = publicInput(request, formBinding);
@@ -82,6 +94,7 @@ export function observeNetwork(page) {
     if (!row || !response) return;
     row.completed = true;
     if (row.leptos) row.leptos.at = request.timing().startTime;
+    if (row.livewireRequest) row.livewireRequest.at = request.timing().startTime;
     const size = await request.sizes();
     // responseBodySize is the encoded body, not the decoded body. Header sizes
     // are Playwright's HTTP size estimate, not TLS/link-layer traffic.
@@ -100,10 +113,15 @@ export function observeNetwork(page) {
         row.transport = "router";
       }
     }
-    if (row.transport === "router" && /\/__data\.json$/.test(row.path) && /^application\/json\b/.test(row.type ?? "")) {
+    const destination = row.method === "GET" && row.status === 200 && row.resource === "fetch" && svelteKitDataType(row.type)
+      && svelteKitDataDestination(request.url());
+    if (destination && row.transport === (destination.path === "/" ? "fetch" : "router") && body.length <= svelteKitDataLimit) {
       try {
         const value = JSON.parse(body.toString("utf8"));
-        if (value.type === "data" && Array.isArray(value.nodes)) row.nativeData = { framework: "sveltekit", type: value.type, nodes: value.nodes.map((node) => node?.type ?? null) };
+        if (value?.type !== "data" || !Array.isArray(value.nodes) || value.nodes.length > 16) return;
+        const nodes = value.nodes.map((node) => node === null ? null : node?.type ?? undefined);
+        const data = { framework: "sveltekit", type: value.type, nodes };
+        if (svelteKitDataProof(data, body.length)) row.nativeData = data;
       } catch { /* A malformed native payload is retained, never normalized. */ }
     }
   })().finally(notify)); });
@@ -137,6 +155,97 @@ export function observeNetwork(page) {
 
 export class LeptosSubmitTeardownError extends Error {
   constructor() { super("Leptos submit observer teardown unconfirmed"); }
+}
+
+export class NuxtSubmitTeardownError extends Error {
+  constructor() { super("Nuxt submit observer teardown unconfirmed"); }
+}
+
+// Only the exact mounted backend node can produce this trusted submit receipt.
+// The observer is in an isolated world and never calls application code.
+export async function observeNuxtSubmit(cdp, window) {
+  const { executionContextId } = await boundedSend(cdp, "Page.createIsolatedWorld",
+    { frameId: window.native.frame, worldName: "corten-nuxt-submit" });
+  const group = `nuxt-submit-${window.id}`;
+  const { object } = await boundedSend(cdp, "DOM.resolveNode",
+    { backendNodeId: window.form.backendNodeId, executionContextId, objectGroup: group });
+  const arm = function () {
+    const form = this;
+    if (!form.isConnected || document.querySelector(".marketplace__alert form") !== form) return null;
+    const stop = new AbortController();
+    let count = 0, at = null;
+    form.addEventListener("submit", (event) => {
+      count++;
+      if (event instanceof SubmitEvent && event.isTrusted && event.target === form && event.submitter?.form === form)
+        at = performance.timeOrigin + event.timeStamp;
+    }, { capture: true, passive: true, signal: stop.signal });
+    return function () { stop.abort(); return { removed: true, at: count === 1 ? at : null }; };
+  };
+  const call = (objectId, functionDeclaration, returnByValue) =>
+    boundedSend(cdp, "Runtime.callFunctionOn", { objectId, functionDeclaration, returnByValue, silent: true, objectGroup: group });
+  const release = () => boundedSend(cdp, "Runtime.releaseObjectGroup", { objectGroup: group });
+  let armed;
+  try { armed = await call(object.objectId, arm.toString(), false); }
+  catch { throw new NuxtSubmitTeardownError(); }
+  if (!armed.exceptionDetails && armed.result?.subtype === "null") { await release(); return null; }
+  if (armed.exceptionDetails || !armed.result?.objectId) throw new NuxtSubmitTeardownError();
+  return async () => {
+    try {
+      const { result, exceptionDetails } = await call(armed.result.objectId, "function(){return this()}", true);
+      if (exceptionDetails || result?.value?.removed !== true) throw new NuxtSubmitTeardownError();
+      return Number.isFinite(result.value.at) ? { window: window.id, form: window.form.backendNodeId, at: result.value.at } : null;
+    } catch { throw new NuxtSubmitTeardownError(); }
+    finally { await release().catch(() => {}); }
+  };
+}
+
+export class LivewireSubmitTeardownError extends Error {
+  constructor() { super("Could not confirm removal of the mounted Livewire submit observer"); }
+}
+
+export async function observeLivewireSubmit(cdp, formReceipt) {
+  if (!formReceipt?.updateUrlSha256 || !formReceipt.component) return null;
+  const { frameTree } = await boundedSend(cdp, "Page.getFrameTree");
+  const { executionContextId: contextId } = await boundedSend(cdp, "Page.createIsolatedWorld",
+    { frameId: frameTree.frame.id, worldName: "corten-livewire-submit" });
+  const group = `livewire-submit-${randomUUID()}`;
+  const arm = (component) => {
+    const selector = ".marketplace__alert form", forms = document.querySelectorAll(selector);
+    const form = forms[0], url = location.href;
+    const matches = () => form instanceof HTMLFormElement && form.isConnected && location.href === url
+      && document.querySelectorAll(selector).length === 1 && document.querySelector(selector) === form
+      && form.method === "post" && form.closest('[wire\\:id]')?.getAttribute("wire:id") === component
+      && form.getAttribute("wire:submit") === "save";
+    if (forms.length !== 1 || !matches()) return null;
+    const stop = new AbortController(), elapsedMs = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp").get;
+    let count = 0, at = null;
+    form.addEventListener("submit", (event) => {
+      count++;
+      const buttons = form.querySelectorAll('[type="submit"]');
+      if (matches() && event instanceof SubmitEvent && event.isTrusted && event.target === form
+        && buttons.length === 1 && event.submitter === buttons[0] && event.submitter.form === form)
+        at = performance.timeOrigin + elapsedMs.call(event);
+    }, { capture: true, passive: true, signal: stop.signal });
+    return () => { stop.abort(); return { removed: true, at: count === 1 ? at : null, url }; };
+  };
+  const release = () => boundedSend(cdp, "Runtime.releaseObjectGroup", { objectGroup: group }).catch(() => {});
+  let armed;
+  try {
+    armed = await boundedSend(cdp, "Runtime.evaluate", { expression: `(${arm.toString()})(${JSON.stringify(formReceipt.component)})`,
+      contextId, objectGroup: group, silent: true });
+  } catch { throw new LivewireSubmitTeardownError(); }
+  if (!armed.exceptionDetails && armed.result?.subtype === "null") { await release(); return null; }
+  if (armed.exceptionDetails || !armed.result?.objectId) throw new LivewireSubmitTeardownError();
+  return async () => {
+    try {
+      const { result, exceptionDetails } = await boundedSend(cdp, "Runtime.callFunctionOn",
+        { objectId: armed.result.objectId, functionDeclaration: "function () { return this(); }", returnByValue: true, silent: true });
+      if (exceptionDetails || result?.value?.removed !== true) throw new LivewireSubmitTeardownError();
+      const { at, url } = result.value;
+      return Number.isFinite(at) ? { at, component: formReceipt.component, documentSha256: sha256(url) } : null;
+    } catch { throw new LivewireSubmitTeardownError(); }
+    finally { await release(); }
+  };
 }
 
 export async function observeLeptosSubmit(page, formReceipt) {
@@ -228,7 +337,7 @@ export async function observeLeptosSubmit(page, formReceipt) {
 }
 
 // Read native bindings, never install a common navigation/form implementation.
-export function nativeDOM() {
+export function nativeDOM(observeLivewireEndpoint = false) {
   const article = document.querySelector("article.marketplace");
   const form = document.querySelector(".marketplace__alert form");
   const wire = article ? [...article.querySelectorAll("[wire\\:id]"), ...(article.hasAttribute("wire:id") ? [article] : [])] : [];
@@ -258,7 +367,7 @@ export function nativeDOM() {
   }
   return { scriptPaths, nextPage, turbo, turboDisabled, components: [...new Set(wire.map((el) => el.getAttribute("wire:id")))],
     hasMetaCsp: Boolean(document.querySelector('meta[http-equiv="Content-Security-Policy" i]')),
-    preloads: [...document.querySelectorAll("link[rel][href]")].map((el) => ({ rel: el.rel, as: el.as,
+    preloads: [...document.querySelectorAll('link:is([rel~="preload" i],[rel~="modulepreload" i],[rel~="prefetch" i])[href]')].map((el) => ({ rel: el.rel, as: el.as,
       ...(el.as === "fetch" ? { unconditional: !el.hasAttribute("media") } : {}),
       path: new URL(el.href).pathname, sameOrigin: new URL(el.href).origin === location.origin })),
     assets: [...document.querySelectorAll('link[rel~="stylesheet"][href],img[src]')].map((el) => ({
@@ -277,10 +386,16 @@ export function nativeDOM() {
       router,
       binding: [...form.attributes].find((a) => a.name.startsWith("wire:submit"))?.name ?? (form.hasAttribute("data-patch") ? "data-patch" : null),
       turbo: form.closest("[data-turbo]")?.getAttribute("data-turbo") !== "false", encoding: form.enctype,
-      updatePath: updateURL?.origin === location.origin ? updateURL.pathname : null } : null };
+      updatePath: updateURL?.origin === location.origin ? updateURL.pathname : null,
+      ...(observeLivewireEndpoint === true ? { livewireUpdateURL: updateURL?.origin === location.origin
+        && updateURL.href === updateURL.origin + updateURL.pathname ? updateURL.href : null } : {}) } : null };
 }
 export async function nativeForm(page, native, app, js, cdp, inspect = true, bindingWindow = null) {
   const form = native.form;
+  if (form && Object.hasOwn(form, "livewireUpdateURL")) {
+    form.updateUrlSha256 = form.livewireUpdateURL ? sha256(form.livewireUpdateURL) : null;
+    delete form.livewireUpdateURL;
+  }
   if (form && js && app === "leptos" && native.markers?.leptos)
     form.enhancement = leptosFormEnhancement(form, page.url());
   if (form && js && inspect && app === "nextjs") {
@@ -317,9 +432,9 @@ export function architecture(app, native) {
 }
 async function retainedDOM(page, observation, identity) {
   try {
-    const readWindow = { startedAt: Date.now(), finishedAt: null };
+    const readWindow = { startedAt: evidenceEpochMs(), finishedAt: null };
     const dom = await collectBrowserDOM(page, identity);
-    readWindow.finishedAt = Date.now();
+    readWindow.finishedAt = evidenceEpochMs();
     const expected = { observer: dom.observer, ...identity, readInterval: dom.readInterval, url: dom.url };
     const responseEvidence = retainBrowserDOMProjection(observation.store, dom, expected);
     return { ...expected, readWindow, responseEvidence, page: dom.result.page, error: dom.result.error?.text ?? null,

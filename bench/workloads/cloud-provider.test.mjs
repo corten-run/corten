@@ -12,9 +12,11 @@ import { createProviderEngine as providerTransport, isSettledAccountFailure, isS
 import { providerTransport as workerTransport } from "./cloud-provider.mjs";
 import { context, harness, syntheticPlacement } from "./cloud-fixtures.mjs";
 import { fleetCatalogCommand, fleetRegion, preloginUserData, tags } from "./cloud-contract.mjs";
+import { preloginUserDataFor } from "./cloud-options.mjs";
 
 const credential = "SYNTHETIC_ONLY_CREDENTIAL_A";
 const account = ["account", "get", "--output", "json", "--context", context];
+const exactGet = ["compute", "droplet", "get", "3164444", "--output", "json", "--context", context];
 const list = ["compute", "droplet", "list", "--output", "json", "--context", context];
 const create = ["compute", "droplet", "create", "corten-bench-groups-r21-0123456789abcdef", "--size", "c-8", "--region", "sfo3", "--image", "ubuntu-24-04-x64",
   "--ssh-keys", "42", "--tag-names", "corten-bench,corten-bench-groups,corten-bench-groups-run-0123456789abcdef", "--wait", "--output", "json", "--context", context];
@@ -43,7 +45,12 @@ test("provider engine refuses cross-mode or unbound create before consuming cred
 });
 
 test("only a dedicated create sends fixed prelogin data; no command supplies user data", async () => {
-  for (const [mode, args] of [["dedicated", create], ["legacy", create.with(7, "sfo2")]]) {
+  const marked = preloginUserDataFor(true);
+  assert.ok(marked.startsWith(preloginUserData));
+  assert.match(marked, /'ClientAliveInterval 10' 'ClientAliveCountMax 2'/);
+  assert.deepEqual(marked.split("\n").filter((line) => /^[^ #]/.test(line)), ["bootcmd:"]);
+  for (const [mode, args] of [["dedicated", create], ["legacy", create.with(7, "sfo2")],
+    ["dedicated+ssh-keepalive", create], ["json-c32-generator-v1+ssh-keepalive", create.with(5, "c-32").with(7, "sfo2")]]) {
     const posts = [];
     const run = providerTransport({ repo: resolve("."), createMode: mode, spawn, request({ method, body }) {
       if (method === "POST") { posts.push(body); return publishedCreate(); }
@@ -54,7 +61,7 @@ test("only a dedicated create sends fixed prelogin data; no command supplies use
     await run(args, 60000);
     assert.equal(posts.length, 1);
     if (mode === "legacy") assert.ok(!Object.hasOwn(posts[0], "user_data"));
-    else assert.equal(posts[0].user_data, preloginUserData);
+    else assert.equal(posts[0].user_data, mode.endsWith("+ssh-keepalive") ? marked : preloginUserData);
   }
 });
 
@@ -404,7 +411,7 @@ test("census retake deducts checkpoint time before the next native grant", async
   assert.equal(h.calls[1].timeout, 1500); assert.equal(h.state.clock, 1600);
 });
 
-function censusWorker(t, mode, host = null) {
+function censusWorker(t, mode, host = null, createMode = null) {
   const root = mkdtempSync(join(tmpdir(), "census-worker-test-")), entry = join(root, "entry.mjs"), output = join(root, "counts.json");
   const heapOptions = "--max-old-space-size=64 --max-semi-space-size=4";
   // Test-only bootstrap consumes an exact harmless heap limit at Node startup,
@@ -418,18 +425,23 @@ function censusWorker(t, mode, host = null) {
     assert.ok(state.heapLimit<=80*1024*1024); const mode=${JSON.stringify(mode)},host=${JSON.stringify(host)};
     const save=()=>writeFileSync(${JSON.stringify(output)},JSON.stringify(state)); save();
     serveProviderWorker({now:()=>0,sleep:async()=>{},spawn(){state.consumes++;save();return{status:0,stdout:Buffer.from('SYNTHETIC_CENSUS_IPC_CREDENTIAL\\n')};},
-      connect(){assert.fail('NO_NATIVE_HTTPS');},request({method,path}){
+      connect(){assert.fail('NO_NATIVE_HTTPS');},request({method,path,body}){
         if(path==='/v2/account')return{status:200,value:{account:{uuid:'synthetic-user-0001',droplet_limit:20}}};
         if(method==='GET'&&path==='/v2/droplets/123')return state.deletes?{status:503,value:null}:{status:200,value:{droplet:host}};
         if(method==='DELETE'){state.deletes++;save();return{status:204,value:null};}
-        if(method==='POST'){state.posts++;save();throw new Error('NO_FAKE_CREATE_ALLOWED');}
+        if(method==='POST'){
+          state.posts++;save();assert.equal(mode,'keepalive-create');
+          assert.equal(path,'/v2/droplets'); assert.equal(body.user_data,${JSON.stringify(preloginUserDataFor(true))});
+          return ${JSON.stringify(publishedCreate())};
+        }
+        if(mode==='keepalive-create'&&path==='/v2/actions/7515')return ${JSON.stringify(createAction())};
         assert.ok(method==='GET'&&path==='/v2/droplets?page=1&per_page=200');state.censuses++;save();
         const mismatch=mode==='persistent'||mode==='transient'&&state.censuses===1||mode==='post-delete'&&state.deletes>0;
         const droplets=state.deletes?[]:host?[host]:[];
         return{status:200,value:{droplets,meta:{total:droplets.length+(mismatch?1:0)},links:{}}};
       }});`);
   let child;
-  const run = workerTransport({ repo: realpathSync(resolve(".")), launch(binary, args, options) {
+  const run = workerTransport({ repo: realpathSync(resolve(".")), createMode, launch(binary, args, options) {
     assert.equal(binary, realpathSync(process.execPath)); assert.equal(args[0], "--input-type=module");
     assert.equal(args[1], "-"); assert.ok(args[2].endsWith("cloud-provider-worker.mjs"));
     child = fork(entry, [], { ...options, env: { ...options.env, NODE_OPTIONS: heapOptions } });
@@ -442,6 +454,16 @@ function censusWorker(t, mode, host = null) {
   });
   return { run, counts: () => JSON.parse(readFileSync(output)), settled: () => child?.exitCode !== null || child?.signalCode !== null };
 }
+
+test("the marked independent create reaches a real provider worker with only its reviewed boot payload", { timeout: 15000 }, async (t) => {
+  const h = censusWorker(t, "keepalive-create", null, "dedicated+ssh-keepalive");
+  const result = await h.run(create);
+  assert.equal(result.status, 0);
+  assert.equal(JSON.parse(result.stdout)[0].id, 3164444);
+  await h.run.close();
+  assert.equal(h.counts().posts, 1);
+  assert.equal(h.settled(), true);
+});
 
 test("census transient mismatch stays inside the actual worker IPC and closes normally", { timeout: 15000 }, async (t) => {
   const h = censusWorker(t, "transient");
@@ -919,4 +941,152 @@ test("native HTTP boundary pins origin, sends only memory credential and bounds 
   const timer = setTimeout(() => { cancelled = true; }, 50);
   try { await assert.rejects(run(account, 1000), (error) => error.controlUncertain === true); }
   finally { clearTimeout(timer); }
+});
+
+test("native exact droplet GET retakes only proved-closed pre-response errors", { timeout: 15000 }, async (t) => {
+  for (const mode of ["recover", "exhausted", "short-budget", "expiry", "cancel", "unknown-socket",
+    "informational", "body-started", "http-503", "http-404", "required", "pending-mutation", "after-delete"]) await t.test(mode, async (t) => {
+    const endpoint = "/v2/droplets/3164444", budget = mode === "short-budget" ? 100 : 1000;
+    const requests = [], opens = [], pauses = [];
+    let time = 10000, reads = 0, consumes = 0, cancelled = false;
+    const server = createServer((req, res) => {
+      assert.ok(req.headers.authorization === `Bearer ${credential}`);
+      requests.push([req.method, req.url]);
+      if (req.method === "POST") {
+        assert.equal(req.url, "/v2/droplets"); req.resume();
+        res.writeHead(202).end(JSON.stringify({ droplet: { id: 3164444 }, links: { actions: [] } }));
+        return;
+      }
+      assert.equal(req.url, endpoint);
+      if (req.method === "DELETE") { res.writeHead(204).end(); return; }
+      assert.equal(req.method, "GET");
+      reads++;
+      if (mode.startsWith("http-")) { res.writeHead(Number(mode.slice(5))).end("{}"); return; }
+      if (mode === "informational") { res.writeProcessing(); return; }
+      if (mode === "body-started") { res.writeHead(200, { "content-length": 100 }).end("{"); return; }
+      if (mode !== "recover") { req.socket.destroy(); return; }
+      if (reads < 3) {
+        const code = reads === 1 ? "ETIMEDOUT" : "EPIPE";
+        opens.at(-1).req.destroy(Object.assign(new Error("synthetic transport failure"), { code }));
+      } else res.end(JSON.stringify({ droplet: { id: 3164444 } }));
+    });
+    server.listen(0, "127.0.0.1"); await once(server, "listening");
+    t.after(async () => { server.closeAllConnections(); await new Promise((done) => server.close(done)); });
+    const run = providerTransport({ repo: resolve("."), now: () => time, interrupted: () => cancelled,
+      spawn() { consumes++; return spawn(); },
+      async sleep(ms) {
+        assert.ok(opens.every(({ requestClosed, socketClosed }) => requestClosed && socketClosed));
+        pauses.push(ms); time += ms;
+        if (mode === "expiry") time = 10000 + budget;
+        if (mode === "cancel") cancelled = true;
+      },
+      connect(url, options, callback) {
+        assert.equal(url.origin, "https://api.digitalocean.com");
+        assert.equal(options.agent, false); assert.equal(options.rejectUnauthorized, true);
+        const req = httpRequest({ ...options, hostname: "127.0.0.1", port: server.address().port, path: url.pathname }, callback);
+        const entry = { req, time }; opens.push(entry);
+        req.once("close", () => { entry.requestClosed = true; });
+        req.once("socket", (socket) => {
+          socket.once("close", () => { entry.socketClosed = true; });
+          if (mode === "unknown-socket") {
+            const once = socket.once.bind(socket);
+            socket.once = (event, listener) => event === "close" ? socket : once(event, listener);
+          }
+        });
+        if (mode === "informational") req.once("information", () => {
+          req.destroy(Object.assign(new Error("synthetic transport failure after 102"), { code: "ECONNRESET" }));
+        });
+        return req;
+      } });
+    if (mode === "pending-mutation") assert.equal((await run(create, budget, true)).providerDiagnostic?.code, "create-link-count");
+    if (mode === "after-delete") assert.equal((await run(["compute", "droplet", "delete", "3164444", "--force", "--context", context], budget)).status, 0);
+    if (mode === "recover") assert.deepEqual(JSON.parse((await run(exactGet, budget, true)).stdout), [{ id: 3164444 }]);
+    else if (mode === "http-404") {
+      const result = await run(exactGet, budget, true);
+      assert.equal(result.status, 1);
+      assert.deepEqual(result.providerDiagnostic, { code: "get-http", httpStatus: 404 });
+    } else await assert.rejects(run(exactGet, budget, mode !== "required"), (error) => {
+      const unobserved = ["required", "pending-mutation"].includes(mode);
+      const diagnostic = mode === "http-503" ? { code: "get-http", httpStatus: 503 }
+        : { code: "get-request", ...(unobserved ? {} : { detail: mode === "body-started" ? "response-aborted" : "request-error" }) };
+      assert.deepEqual(error.providerDiagnostic, diagnostic);
+      assert.equal(error.controlUncertain === true, unobserved || ["expiry", "cancel", "unknown-socket"].includes(mode));
+      return true;
+    });
+    assert.equal(consumes, 1);
+    const retried = ["recover", "exhausted"].includes(mode);
+    assert.deepEqual(pauses, retried ? [100, 100] : ["expiry", "cancel"].includes(mode) ? [100] : []);
+    assert.deepEqual(requests, [...(mode === "pending-mutation" ? [["POST", "/v2/droplets"]] : mode === "after-delete" ? [["DELETE", endpoint]] : []),
+      ...Array.from({ length: retried ? 3 : 1 }, () => ["GET", endpoint])]);
+    assert.equal(opens.length, requests.length);
+    if (retried) assert.deepEqual(opens.map((entry) => entry.time), [10000, 10100, 10200]);
+  });
+});
+
+test("native account retakes pace complete GETs and preserve the original refusal fences", { timeout: 10000 }, async (t) => {
+  for (const mode of ["recover", "short-budget", "expiry", "cancel", "unknown-socket", "pending-mutation"]) await t.test(mode, async (t) => {
+    const budget = mode === "short-budget" ? 100 : 1000;
+    const calls = [], opens = [], pauses = [];
+    let reads = 0, time = 10000, cancelled = false, consumes = 0;
+    const server = createServer((req, res) => {
+      assert.ok(req.headers.authorization === `Bearer ${credential}`);
+      calls.push([req.method, req.url]);
+      if (req.method === "POST") {
+        assert.equal(req.url, "/v2/droplets"); req.resume();
+        res.writeHead(202).end(JSON.stringify({ droplet: { id: 3164444 }, links: { actions: [] } }));
+        return;
+      }
+      assert.equal(req.method, "GET"); assert.equal(req.url, "/v2/account");
+      if (++reads === 1) req.socket.destroy();
+      else if (reads === 2) opens.at(-1).req.destroy(Object.assign(new Error("synthetic write failure"), { code: "EPIPE" }));
+      else res.end(JSON.stringify({ account: { uuid: "synthetic-user-0001", droplet_limit: 20 } }));
+    });
+    server.listen(0, "127.0.0.1"); await once(server, "listening");
+    t.after(async () => { server.closeAllConnections(); await new Promise((done) => server.close(done)); });
+    const run = providerTransport({ repo: resolve("."), now: () => time, interrupted: () => cancelled,
+      spawn() { consumes++; return spawn(); },
+      async sleep(ms) {
+        assert.ok(opens.every((entry) => entry.requestClosed && entry.socketClosed));
+        pauses.push(ms); time += ms;
+        if (mode === "expiry") time = 10000 + budget;
+        if (mode === "cancel") cancelled = true;
+      },
+      connect(url, options, callback) {
+        assert.equal(url.origin, "https://api.digitalocean.com");
+        assert.equal(options.agent, false); assert.equal(options.rejectUnauthorized, true);
+        const req = httpRequest({ ...options, hostname: "127.0.0.1", port: server.address().port, path: url.pathname }, callback);
+        const entry = { req, time }; opens.push(entry);
+        req.once("close", () => { entry.requestClosed = true; });
+        req.once("socket", (socket) => {
+          socket.once("close", () => { entry.socketClosed = true; });
+          if (mode === "unknown-socket") {
+            const once = socket.once.bind(socket);
+            socket.once = (event, listener) => event === "close" ? socket : once(event, listener);
+          }
+        });
+        return req;
+      } });
+    if (mode === "pending-mutation") {
+      const result = await run(create, budget, true);
+      assert.equal(result.providerDiagnostic?.code, "create-link-count");
+    }
+    if (mode === "recover") {
+      const result = await run(account, budget);
+      assert.deepEqual(JSON.parse(result.stdout), { uuid: "synthetic-user-0001", droplet_limit: 20 });
+      assert.deepEqual(pauses, [100, 100]);
+      assert.deepEqual(opens.map((entry) => entry.time), [10000, 10100, 10200]);
+    } else {
+      await assert.rejects(run(account, budget), (error) => {
+        assert.deepEqual(error.providerDiagnostic, { code: "account-request", detail: "request-error" });
+        assert.equal(isSettledAccountFailure(error), mode === "short-budget");
+        assert.equal(error.controlUncertain === true, mode !== "short-budget");
+        return true;
+      });
+      assert.deepEqual(pauses, ["expiry", "cancel"].includes(mode) ? [100] : []);
+    }
+    assert.equal(consumes, 1);
+    assert.deepEqual(calls, [...(mode === "pending-mutation" ? [["POST", "/v2/droplets"]] : []),
+      ...Array.from({ length: mode === "recover" ? 3 : 1 }, () => ["GET", "/v2/account"])]);
+    assert.equal(opens.length, calls.length);
+  });
 });

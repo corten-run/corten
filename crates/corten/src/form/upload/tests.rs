@@ -174,7 +174,7 @@ async fn a_large_piece_then_small_ones_are_all_kept() {
 }
 
 /// A small file that came in one piece is copied out of it, so keeping it does not hold the
-/// buffer it was cut from (in a server, hyper's read buffer, up to about 408 KiB).
+/// larger buffer it was cut from.
 #[tokio::test]
 async fn a_small_file_in_one_piece_does_not_hold_the_piece_it_came_in() {
     let photo: Vec<u8> = (0..2048u32).map(|i| b'a' + (i % 26) as u8).collect();

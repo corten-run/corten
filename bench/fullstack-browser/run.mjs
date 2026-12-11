@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { hostname, platform, release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { browserContainers, browserCpus, candidates, emptyCells, parseOptions, publishPort, retainedFamilies, settings, sha256, validateTargets } from "./contract.mjs";
+import { browserContainers, browserCpus, candidates, emptyCells, evidenceEpochMs, parseOptions, publishPort, retainedFamilies, settings, sha256, validateTargets } from "./contract.mjs";
 import { records as fixtureRecords, writeFixture } from "../marketplace/fixtures.mjs";
 import { createBrowserPlan } from "../workloads/browser.mjs";
 import { runJourney } from "./journey.mjs";
@@ -22,7 +22,8 @@ import { ExecutionLedger, participantSnapshot, participantLimitsMatch, collectDo
 import { readRegular } from "../workloads/isolated/evidence.mjs";
 import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, lockBrowserDocker,
   requireBrowserCommandCpuSet, requireBrowserContainerCpuSet } from "../workloads/isolated/host-lifetime.mjs";
-import { browserSealRefusal, requestBrowserExecutableSeal } from "../workloads/isolated/process.mjs";
+import { browserMonotonicMs, browserSealRefusal, browserTeardownRefusal, requestBrowserExecutableSeal,
+  requestBrowserTeardownSlot } from "../workloads/isolated/process.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -52,6 +53,7 @@ const docker = (args) => command("docker", args);
 const inspect = async (id) => JSON.parse(await docker(["inspect", id]))[0];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 class BrowserIsolationError extends Error {}
+const browserTeardownUnsettled = "Browser Docker teardown CLI unsettled at cutoff";
 export function captureLiveInputs(store, source) {
   return source.files.map((file) => {
     const body = readRegular(join(repo, file.path)), text = body.toString("utf8");
@@ -68,13 +70,17 @@ export function imageEvidence(info, commit) {
     builtCommit, builtDirty, imageSourceVerified: builtCommit === commit && builtDirty === "false",
     buildContextSha256: labels["run.corten.browser.context-sha256"] ?? null };
 }
+// The isolated host sampler and Docker timestamps both use host wall time.
+const executionTime = (isolated) => isolated ? Date.now() : evidenceEpochMs();
+
 export class OwnedDocker {
+  #retainedTeardownId;
   constructor(task, ledger = null, isolated = false, browserDockerGate) {
     this.task = task; this.ledger = ledger; this.isolated = isolated; this.containers = new Set(); this.images = new Set(); this.network = null;
     this.browserDockerGate = browserDockerGate;
     this.participants = new Map(); this.volumes = new Map(); this.imageIds = new Map();
   }
-  record(event) { return this.ledger?.append({ ...event, at: Date.now() }); }
+  record(event) { return this.ledger?.append({ ...event, at: executionTime(this.isolated) }); }
   async acknowledged(operation, meta, args) {
     const retainCreateId = (stdout) => {
       if (operation !== "create" || !/^[a-f0-9]{64}$/.test(stdout ?? "")) return null;
@@ -99,10 +105,11 @@ export class OwnedDocker {
       throw error;
     }
   }
-  async participant(id, phase) {
-    const meta = this.participants.get(id), info = await inspect(id);
-    const image = JSON.parse(await docker(["image", "inspect", info.Image]))[0];
+  async participant(id, phase, budget = () => 30000) {
+    const meta = this.participants.get(id), info = JSON.parse(await command("docker", ["inspect", id], budget()))[0];
+    const image = JSON.parse(await command("docker", ["image", "inspect", info.Image], budget()))[0];
     const snapshot = participantSnapshot(info, image);
+    if (phase === "terminal") budget();
     this.record({ event: "participant", phase, ...meta, snapshot });
     this.volumes.set(id, snapshot.mounts.filter((m) => m.type === "volume").map((m) => m.volume));
     if (this.isolated && meta.role !== "artifact" && phase !== "terminal") {
@@ -141,8 +148,9 @@ export class OwnedDocker {
     for (const kind of ["container", "network", "image", "volume"])
       this.record({ event: "inventory", ...await collectDockerInventory((args) => commandResult("docker", args), kind, this.task, scope) });
   }
-  async remove(id) {
+  async remove(id, unpaced = false) {
     assert.ok(this.containers.has(id), "refusing cleanup of an unowned container");
+    if (this.#retainedTeardownId) throw new BrowserIsolationError(browserTeardownUnsettled);
     let info, observationError;
     try { info = await inspect(id); } catch (error) { observationError = error; }
     if (info) {
@@ -150,33 +158,85 @@ export class OwnedDocker {
     }
     // An own create registered any returned original full ID before inspect.
     // Lost terminal evidence blocks replay, but must not strand that resource.
-    const unlock = this.browserDockerGate && lockBrowserDocker(this.browserDockerGate, true);
-    let removed;
+    let deadline, unlock;
     try {
-      // A refused gate must not publish a terminal transition that a cleanup retry repeats.
-      try { if (info && this.ledger) await this.participant(id, "terminal"); } catch (error) { observationError = error; }
-      removed = await commandResult("docker", ["rm", "-f", "-v", id]);
+      if (this.browserDockerGate && !unpaced) deadline = await requestBrowserTeardownSlot();
+      if (this.browserDockerGate) unlock = lockBrowserDocker(this.browserDockerGate, true,
+        deadline === undefined ? undefined : performance.now() + deadline - browserMonotonicMs());
+    } catch (error) {
+      if (!unpaced) throw new BrowserIsolationError(error.message, { cause: error });
+      throw error;
     }
-    finally { unlock?.(); }
+    const budget = () => {
+      if (this.#retainedTeardownId) throw new BrowserIsolationError(browserTeardownUnsettled);
+      const remaining = deadline === undefined ? 30000 : deadline - browserMonotonicMs();
+      if (remaining < 1) throw new BrowserIsolationError(browserTeardownRefusal);
+      return remaining;
+    };
+    const unsettled = () => {
+      this.#retainedTeardownId = id;
+      return new BrowserIsolationError(browserTeardownUnsettled);
+    };
+    const closing = (async () => {
+      // A refused gate must not publish a terminal transition that a cleanup retry repeats.
+      try { if (info && this.ledger) await this.participant(id, "terminal", budget); } catch (error) { observationError = error; }
+      const result = await commandResult("docker", ["rm", "-f", "-v", id], { timeout: budget() });
+      if (deadline !== undefined && (result.timedOut || browserMonotonicMs() >= deadline)) throw unsettled();
+      return result;
+    })().finally(() => unlock?.());
+    let timer, removed;
+    try {
+      if (deadline === undefined) removed = await closing;
+      else removed = await Promise.race([closing, new Promise((_, reject) => {
+        // Report the cutoff independently of close. Only closing owns the lock.
+        timer = setTimeout(() => reject(unsettled()), Math.max(0, deadline - browserMonotonicMs()));
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
     if (!removed.timedOut && !removed.spawnError && !removed.signal && Number.isInteger(removed.code)) this.record({ event: "remove", kind: "container", id, code: removed.code });
     assert.ok(!removed.timedOut && !removed.spawnError && !removed.signal && removed.code === 0, "Owned Docker removal not acknowledged");
     this.containers.delete(id); await this.inventories("all");
     if (observationError) throw observationError;
   }
-  async cleanup(seal) {
+  async cleanup(seal, unpaced = false) {
     const errors = [];
-    for (const id of [...this.containers]) try { await this.remove(id); } catch (e) { errors.push(e.message); }
+    const finish = async () => {
+      try { await this.inventories("all"); await this.inventories("owned"); } catch (error) { errors.push(error.message); }
+      return errors;
+    };
+    for (const id of [...this.containers]) {
+      if (this.#retainedTeardownId) break;
+      try { await this.remove(id, unpaced); } catch (e) {
+        errors.push(e.message);
+        if (!this.#retainedTeardownId && !unpaced && e instanceof BrowserIsolationError && this.containers.has(id)) {
+          // The attempt already failed. Still try the existing exact-ID cleanup
+          // when a faulted observer can no longer grant a slot.
+          unpaced = true;
+          try { await this.remove(id, true); } catch (failure) { errors.push(failure.message); }
+        }
+      }
+    }
+    if (this.#retainedTeardownId) {
+      // A late daemon effect is possible even after CLI close. Keep custody
+      // instead of retrying the removal or mutating the remaining resources.
+      if (!errors.includes(browserTeardownUnsettled)) errors.push(browserTeardownUnsettled);
+      return finish();
+    }
     if (this.network) try {
       const info = JSON.parse(await docker(["network", "inspect", this.network]))[0];
       assert.equal(info.Labels["agent.task"], this.task);
       await docker(["network", "rm", this.network]);
       this.record({ event: "remove", kind: "network", id: this.network, code: 0 }); this.network = null;
     } catch (e) { errors.push(e.message); }
+    let removeImages = true;
     if (seal) try {
       assert.equal(this.containers.size, 0);
       await seal(this.task, [...new Set(this.imageIds.values())], [...this.participants.keys()]);
-    } catch { errors.push(browserSealRefusal); }
-    for (const tag of this.images) try {
+    } catch { errors.push(browserSealRefusal); removeImages = false; }
+    // Keep the original IDs and run the final label inventories even when the
+    // checkpoint refuses. Removing image layers could invalidate pinned inodes.
+    if (removeImages) for (const tag of this.images) try {
       const originalId = this.imageIds.get(tag);
       if (originalId) {
         const removed = await commandResult("docker", ["image", "rm", originalId]);
@@ -193,8 +253,7 @@ export class OwnedDocker {
         this.record({ event: "remove", kind: "image", id: image.Id, code: 0 });
       }
     } catch (e) { errors.push(e.message); }
-    try { await this.inventories("all"); await this.inventories("owned"); } catch (error) { errors.push(error.message); }
-    return errors;
+    return finish();
   }
 }
 export function browserDockerLimits(role, isolated) {
@@ -208,9 +267,9 @@ async function address(id) {
   assert.ok(port, "container's private host port missing"); return `http://127.0.0.1:${port}`;
 }
 async function ready(base, path, interrupted) {
-  const end = Date.now() + settings.startupTimeoutMs;
+  const end = evidenceEpochMs() + settings.startupTimeoutMs;
   let reason = "no response";
-  while (Date.now() < end) {
+  while (evidenceEpochMs() < end) {
     if (interrupted()) throw new Error("interrupted");
     try {
       const r = await fetch(base + path, { signal: AbortSignal.timeout(1000), redirect: "manual" }); await r.arrayBuffer();
@@ -251,6 +310,14 @@ export function groupQualificationPassed(summary, reports, readCell = (cell) => 
   });
 }
 
+export async function launchNativeChromium(chromium) {
+  const executable = chromium.executablePath();
+  // Playwright otherwise launches Headless Shell, not the executable we record.
+  const browser = await chromium.launch({ headless: true, executablePath: executable,
+    args: ["--enable-automation", "--disable-back-forward-cache"] });
+  return { browser, executable };
+}
+
 export async function run(args) {
   const options = Array.isArray(args) ? parseOptions(args) : args;
   assert.match(options.round ?? "", /^w[1-9]\d*$/);
@@ -271,7 +338,7 @@ export async function run(args) {
   const task = `browser-${randomUUID().slice(0, 12)}`;
   const commit = await command("git", ["rev-parse", "HEAD"]);
   const dirty = await command("git", ["status", "--porcelain", "--untracked-files=normal"]);
-  const summary = { schema: recordSchema, group: "fullstack-browser", startedAt: new Date().toISOString(), task, effectivePlan: plan, settings,
+  const summary = { schema: recordSchema, group: "fullstack-browser", startedAt: new Date(executionTime(options.isolated)).toISOString(), task, effectivePlan: plan, settings,
     code: { commit, dirty: Boolean(dirty), status: dirty,
       runnerFiles: Object.fromEntries(readdirSync(here).filter((p) => p.endsWith(".mjs")).sort().map((p) => [p, sha256(readFileSync(join(here, p)))])),
       runnerDiffSha256: sha256(await command("git", ["diff", "HEAD", "--", "bench/fullstack-browser"])) },
@@ -284,7 +351,8 @@ export async function run(args) {
       "No load, production HTTP, repeated timing, build, CPU, memory or instruction qualification"], cleanupFailures: [], failures: [] };
   const save = () => saveSummary(folder, summary);
   save();
-  const store = new EvidenceStore(folder), ledger = new ExecutionLedger(store, { task, commit, startedAt: Date.now() });
+  const store = new EvidenceStore(folder), ledger = new ExecutionLedger(store, { task, commit, startedAt: executionTime(options.isolated),
+    monotonicStartedAt: options.isolated ? evidenceEpochMs() : undefined });
   const readCell = (cell) => cell.evidence === null ? cell : { ...cell, evidence: store.readJSON(cell.evidence) };
   const owned = new OwnedDocker(task, ledger, options.isolated, browserDockerGate);
   const native = summary.native = { schema: "native-browser-run/v2", source: null, sourceBinding: null, inputsBefore: null, inputsAfter: null,
@@ -359,10 +427,10 @@ export async function run(args) {
     };
     const { chromium } = await import("@playwright/test");
     if (options.isolated) requireBrowserCommandCpuSet(browserCpus.browser);
-    browser = await chromium.launch({ headless: true });
-    const executable = chromium.executablePath();
+    const { browser: launched, executable } = await launchNativeChromium(chromium);
+    browser = launched;
     native.toolsBefore = store.record("tools-before", captureTools(store, { browserExecutable: executable }));
-    browser.on("disconnected", () => { if (native.browserTerminal) native.browserTerminal.disconnectedAt = Date.now(); });
+    browser.on("disconnected", () => { if (native.browserTerminal) native.browserTerminal.disconnectedAt = evidenceEpochMs(); });
     summary.browser = { engine: "chromium", version: browser.version(), playwright: JSON.parse(readFileSync(createRequire(import.meta.url).resolve("@playwright/test/package.json"))).version,
       executable, executableSha256: sha256(readFileSync(executable)), launch: { headless: true }, scope: "Local Playwright Chromium, no external browser service" };
     for (const app of candidates) {
@@ -374,9 +442,13 @@ export async function run(args) {
         summary.images[app] = { ...imageEvidence(image, commit), sourceTreeSha256: sha256(await command("git", ["ls-tree", "-r", "HEAD", "--", app === "corten" ? "bench/marketplace/corten" : `bench/fullstack/apps/${app}`])) };
         if (app === "nextjs") {
           try { summary.bindingArtifacts[app] = await bindingArtifactFromImage(command, { imageId: image.Id, sourceCommit: commit, task, owned }); }
-          catch (error) { summary.images[app].bindingArtifactError = error.message; }
+          catch (error) {
+            if (error instanceof BrowserIsolationError) throw error;
+            summary.images[app].bindingArtifactError = error.message;
+          }
         }
       } catch (e) {
+        if (e instanceof BrowserIsolationError) throw e;
         for (const cell of summary.cells[app]) if (!options.cases || options.cases.includes(cell.case)) Object.assign(cell, { outcome: "failed", reason: e.message });
         save(); continue;
       }
@@ -394,10 +466,13 @@ export async function run(args) {
           const base = await address(id);
           const before = await inspect(id);
           await ready(base, profile.steps[0].path, () => interrupted);
-          const caseStartedAt = Date.now();
+          const caseStartedAt = executionTime(options.isolated);
+          const monotonicStartedAt = options.isolated ? evidenceEpochMs() : undefined;
           const cell = await runJourney({ browser, app, base, profile, records, readback: targets[app].readback, counters,
             bindingArtifact: summary.bindingArtifacts[app] ?? null, observation: { ...observation, app, case: profile.key, source: profile.source } });
-          owned.record({ event: "browser-window", app, case: profile.key, startedAt: caseStartedAt, endedAt: Date.now() });
+          const monotonicWindow = options.isolated ? { startedAt: monotonicStartedAt, endedAt: evidenceEpochMs() } : undefined;
+          owned.record({ event: "browser-window", app, case: profile.key, startedAt: caseStartedAt, endedAt: executionTime(options.isolated),
+            ...(monotonicWindow && { monotonicWindow }) });
           const after = await inspect(id);
           cell.evidence.provenance = { containerId: id, imageId: before.Image, startedAt: before.State.StartedAt, source: profile.source,
             stillSameProcess: after.State.Running && before.State.StartedAt === after.State.StartedAt && before.RestartCount === after.RestartCount,
@@ -416,7 +491,10 @@ export async function run(args) {
         }
         finally {
           try {
-            if (id) try { await owned.remove(id); } catch (e) { summary.cleanupFailures.push(e.message); }
+            if (id) try { await owned.remove(id, interrupted); } catch (e) {
+              summary.cleanupFailures.push(e.message);
+              if (e instanceof BrowserIsolationError) throw e;
+            }
             save();
           } finally {
             // The browser is private to the run. Check every context even if
@@ -432,11 +510,12 @@ export async function run(args) {
   finally {
     let browserClosed = !browser;
     if (browser) try {
-      native.browserTerminal = { closeStartedAt: Date.now(), contextsBefore: browser.contexts().map((c) => observation.byContext.get(c)?.id ?? null), disconnectedAt: null, closeCompletedAt: null, connectedAfter: null };
-      await browser.close(); native.browserTerminal.closeCompletedAt = Date.now(); native.browserTerminal.connectedAfter = browser.isConnected();
+      native.browserTerminal = { closeStartedAt: evidenceEpochMs(), contextsBefore: browser.contexts().map((c) => observation.byContext.get(c)?.id ?? null), disconnectedAt: null, closeCompletedAt: null, connectedAfter: null };
+      await browser.close(); native.browserTerminal.closeCompletedAt = evidenceEpochMs(); native.browserTerminal.connectedAfter = browser.isConnected();
       browserClosed = native.browserTerminal.connectedAfter === false;
     } catch (e) { summary.cleanupFailures.push(e.message); }
-    summary.cleanupFailures.push(...await owned.cleanup(browserDockerGate && (browserClosed ? requestBrowserExecutableSeal : () => { throw new Error(browserSealRefusal); })));
+    summary.cleanupFailures.push(...await owned.cleanup(browserDockerGate && (browserClosed ? requestBrowserExecutableSeal : () => { throw new Error(browserSealRefusal); }),
+      interrupted || summary.failures.length > 0 || summary.cleanupFailures.length > 0));
     let qualificationReports;
     try {
       const exported = exportBrowserCaptures(summary, records, readCell), captureDir = join(folder, "captures"); mkdirSync(captureDir);
@@ -450,9 +529,10 @@ export async function run(args) {
     try {
       if (source) native.inputsAfter = store.record("inputs-after", captureLiveInputs(store, source));
       if (summary.browser) native.toolsAfter = store.record("tools-after", captureTools(store, { browserExecutable: summary.browser.executable }));
-      native.execution = ledger.finish({ endedAt: Date.now() }); native.manifest = store.seal();
+      const monotonicEndedAt = options.isolated ? evidenceEpochMs() : undefined;
+      native.execution = ledger.finish({ endedAt: executionTime(options.isolated), monotonicEndedAt }); native.manifest = store.seal();
     } catch (error) { summary.failures.push(`Native evidence seal: ${error.message}`); summary.qualificationPassed = false; }
-    summary.finishedAt = new Date().toISOString(); save();
+    summary.finishedAt = new Date(executionTime(options.isolated)).toISOString(); save();
   }
   return summary;
 }

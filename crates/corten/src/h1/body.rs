@@ -38,11 +38,18 @@
 //! What hyper does not refuse and the grammar has is not refused here either: a size with any
 //! number of zeros before it, and a trailer of any name (trailers are a frame of their own behind
 //! the body's bytes and are never made headers of the request, so `Content-Length` there frames
-//! nothing). A size line has no limit of its own on hyper's connection beyond its extensions' and
-//! a size that fits 64 bits. Here the zeros before a size's first other digit and the spaces and
+//! nothing). Hyper's reference parser requires the size to fit in 64 bits and limits extensions,
+//! but has no separate size-line limit. Here the zeros before a size's first other digit and the spaces and
 //! tabs before a `;` are counted with the extensions' bytes, against the same 16 KiB a body, so
-//! a client cannot send framing that brings no byte of the body without end; nothing of them is
-//! kept.
+//! a client cannot send framing that brings no byte of the body without end. They are not kept as
+//! bytes of their own, but they are read into the same allocation as the pieces the app is given
+//! (a piece shares its read's buffer, [`super::Inbox::take`]), and skipping them does not free it:
+//! an app that keeps the pieces it is given as they came, and does not copy them into one, keeps
+//! alive the read each came in, padding and all, up to one read a piece (8 KiB, and 256 KiB once
+//! reads have grown; more, up to the head limit, while the buffer keeps room it grew for a head
+//! under [`crate::App::max_request_head`] raised past that). That is bounded by the bytes the
+//! client sends and by the app's deadline ([`crate::App::deadline`]), where it has one, as with
+//! hyper, whose pieces share its reads' buffers too.
 //!
 //! **Nothing is read ahead of the app.** The connection reads the socket for a body only when the
 //! app has asked the body for a piece and there is none ([`Coming`]'s `poll_frame`), and gives it
@@ -51,7 +58,12 @@
 //! given and not taken, which is a part of a read. hyper reads one piece further: it keeps a
 //! piece ready beyond what the app has taken. A body the app drops unfinished is the one case in
 //! which the connection reads with nobody asking, to find whether the body ends within what its
-//! client has already sent (`super::Conn::pass`): at most two pieces and 24 KiB, never waiting.
+//! client has already sent (`super::Conn::pass`). Reuse requires finding the end within two
+//! pieces and 24 KiB without waiting. The last read or decoder step can pass that threshold.
+//! If reuse is refused, nothing more is parsed. While that request's answer waits, the
+//! connection reads and drops at most 24 KiB more as it comes, to learn of its client's end or a reset
+//! (`super::Conn::poll_left`). For a 4 MiB body sent at once that is 55,808 bytes read in all,
+//! its head's reads included (a test holds the count).
 
 use std::{
     pin::Pin,
@@ -70,9 +82,9 @@ use super::Inbox;
 /// other digit and the spaces and tabs before a `;` are counted with them (the module's comment).
 pub(crate) const EXTENSIONS: u32 = 16 * 1024;
 /// How many trailers a body may have, as hyper's (`DEFAULT_MAX_HEADERS`). How many bytes they may
-/// be is the app's limit on a head ([`crate::App::max_request_head`]), as it is hyper's on a
-/// server of Corten's, which gives hyper that limit for both: they are kept until the body's
-/// end, so that is what a body's trailers can make the connection hold.
+/// be is the app's limit on a head ([`crate::App::max_request_head`]), as the test reference gives
+/// hyper that limit for both: they are kept until the body's end, so that is what a body's
+/// trailers can make the connection hold.
 const TRAILER_LINES: u8 = 100;
 
 #[cfg(test)]
@@ -574,8 +586,8 @@ pub(crate) struct Reading {
     /// The client waits to be told to send the body (`Expect: 100-continue`) and has not been.
     pub(crate) expects: bool,
     /// The piece the app was last given ended inside a chunk, or inside a body of a known
-    /// length, where a read that filled what it was offered did: more of that piece may wait in
-    /// the socket (`super::Conn::pass`).
+    /// length, where a read that filled what it was offered did: more of that piece may wait
+    /// unread, in the socket or in a transport that reads ahead (`super::Conn::pass`).
     pub(crate) cut: bool,
     /// The body has a known length, and its head and it are no longer than hyper's first read
     /// (`READ`): hyper, which reads that much at once, may have had all of it with the head.

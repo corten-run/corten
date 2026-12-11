@@ -23,9 +23,18 @@ axum's compiles against them with its `use` changed; `Request` and `Response` ar
 crate's with Corten's `Body`, and `IntoResponse` is Corten's, so the app imports one crate and
 Corten depends on no web framework ([design Choice 21](../design.md#choice-own-extractors)).
 A body read whole (`Bytes`, `String`, `Json`, `Form`) is refused over its limit with a 413 (the
-rest read past until twice the limit has arrived, at most 64 MiB past it, so a browser still
-sending reads it, and refused unread when its length says it is longer than that), or with a 400
-when it cannot be read. The limit is 2 MiB unless the app, an area or an API sets its own, as it
+rest read past until more than twice the limit has arrived, or the limit and 64 MiB if that is
+less, the piece that crosses it read whole, so a browser still sending reads it; refused unread
+when its length says it is longer than that), or with a 400 when it cannot be read. A
+`Body::empty()` or a body Corten already holds in memory needs no frame polls when it fits the limit. Corten's
+own connection hands over a fixed-length body received whole with its request head that way,
+unless the request expects `100 Continue` or may switch protocols (`CONNECT` or an `Upgrade`
+header), whether or not it does.
+A streamed read that succeeds within the limit reads to the end; reaching the declared length
+alone does not finish it. A body received in one piece is copied under 64 KiB so keeping it
+never keeps the socket's larger read buffer, and is kept without that copy at 64 KiB or more.
+A body received in several pieces is joined.
+The limit is 2 MiB unless the app, an area or an API sets its own, as it
 sets a deadline: `App::body_limit`, `Area::body_limit`, `Api::body_limit` (in bytes; the
 innermost area or API that sets one decides), so `.api(|api| api.body_limit(16 << 20))` takes
 large documents there while every page keeps 2 MiB, and an `Upload` keeps the same limit unless
@@ -68,7 +77,7 @@ service is a server of the test's own, not Corten ([Testing an app](app.md#testi
 | `POST` with `corten: action` | runtime, `<form data-patch>` | `req.patch_or(view, page)`, or `action.patch(view)` from `Some(action) = req.action()` ([where a form posts](#where-a-form-posts)) | replaces each element by `id`; `view::Remove(id)` removes one, `view::Append(id, rows)` adds rows at its end (ids are `#[derive(Id)]` types) |
 | `POST` with `corten: action` and `Prefer: corten-draws=whole`, answered with a page | runtime, a write that draws its own page (a refused form, a partial result) | `req.page(doc)`: the whole document, its layout reads started, as without JavaScript (`<main>` alone for a runtime that does not prefer it) | swaps the page and draws its layout again |
 | `POST`, no header | a form without JavaScript | `req.page(..)` or `req.redirect(&route)` | renders the page |
-| any, `Accept: application/json` | native screen, agent, a page's script ([`read()`](scripts.md#a-screens-data)), test | `req.screen(&data, doc)` (`data` a `ToJson`): `{"title", "data"}`, the title from the document's `<title>` | renders natively, or reasons over it |
+| any method except `CONNECT`, `Accept: application/json` | native screen, agent, a page's script ([`read()`](scripts.md#a-screens-data)), test | `req.screen(&data, doc)` (`data` a `ToJson`): `{"title", "data"}`, the title from the document's `<title>` | renders natively, or reasons over it |
 | any, under an `App::api` prefix | a webhook, a service, a partner's site | JSON (`corten::Json`), errors as Problem Details (`application/problem+json`) | reads the JSON |
 | SSE | `<corten-live src>` | `corten::live(stream_of_views)` | applies each like a patch |
 | `GET {feed}`, `{feed}/live` | a handler's `subscribe()`, or `Replica` | `feed.snapshot()`, `feed.live(since)` | snapshot, then ordered patches |
@@ -76,6 +85,7 @@ service is a server of the test's own, not Corten ([Testing an app](app.md#testi
 For a page request without a recognized `corten` mode, put `application/json` first in
 `Accept` to ask for data. The media type ignores ASCII case: `Application/JSON` asks for the
 same data, but `text/html, application/json` still asks for the document.
+A [CONNECT request](app.md#connect-tunnels) always uses document mode, regardless of `Accept` or `corten`.
 
 One handler serves every mode, and `req.mode` says which. A `data-patch` form's handler answers
 both of its rows with `req.patch_or(view, || async { req.page(..) }).await`: the patch with
@@ -1314,7 +1324,7 @@ focus does not go back to what opened it). A dialog or `<details>` the user clos
 when a `data-patch` answer replaces it drawn `open` and the button that sent it (or, when none
 did, the focused control of the form, else the form) is outside it: pressing it is newer than
 the user's close, so a Preview button beside a dialog opens it on every press, not only the
-first. It opens as drawn, so not modal; `on:connect={corten_ui::dialog::modal(target)}` makes it
+first. It opens as drawn, so not modal; `on:connect={corten_ui::dialog::modal(target, signal)}` makes it
 modal again. A button inside a dialog with `form=` naming a form outside it counts as inside, and
 so does Enter in a field of a dialog that a form with no submit button wraps. When the form has
 a submit button outside the dialog, Enter sends it through that button (the browser makes its
@@ -1328,7 +1338,7 @@ the user left. A popover stays as the user left it, since no markup shows one. A
 submit answered with a whole page instead of a patch redraws `<main>` from the new markup, so
 its dialogs and `<details>` open or close as drawn; the layout's elements outside `<main>` keep
 what the user left. A dialog the server draws `open` is open but not
-modal; give it `on:connect={corten_ui::dialog::modal(target)}` ([headless components](ui.md)). Everything else is the server's.
+modal; give it `on:connect={corten_ui::dialog::modal(target, signal)}` ([headless components](ui.md)). Everything else is the server's.
 
 Each top-level element of a patch replaces the element with its `id`, and the browser drops one
 without an id (and any text outside an element), so a refusal drawn inside a wrapper `<div>`
@@ -2043,8 +2053,10 @@ async fn export(caller: Caller<Viewer>) -> corten::Result<Media> {
 An export too large to hold (every order as CSV, an archive) is `Media::stream(type, chunks)`,
 with `chunks` a stream of `Result<Bytes, E>`: each chunk goes out as it is made, so the client
 has the first before the last exists, and the stream is pulled only as fast as the client reads,
-so memory stays at a few chunks. When the client leaves, the stream is dropped, and with it what
-makes it: a cursor closes, a channel's sender fails. Read what can fail before returning it (the
+so memory stays at a few chunks. When the connection drops the stream, it also drops what makes
+it: a cursor closes, a channel's sender fails. A clean close can look like a
+half-close, so this need not happen as soon as the client leaves
+([connection behavior](app.md#cortens-own-connection)). Read what can fail before returning it (the
 first page of rows, the file being there), since that error is still an error page; once the
 stream starts, the status and headers are sent, and an `Err` chunk ends the connection without
 the body's end, so the browser reports the download failed, and the error is logged with each
@@ -2058,9 +2070,9 @@ the connection ends there as for a failure. A text type is compressed a chunk at
 else gzip, never brotli, ended when the stream ends; uncompressed for a client that takes neither
 zstd nor gzip), so make chunks of some kilobytes, a few hundred rows, not a row each. No `ETag`
 is made for a stream, and the request's deadline bounds the handler, not the download:
-`App::send_timeout` closes the connection of a client that stops reading, but nothing bounds a
-source that stops making chunks while the client waits, so give each page's read a time
-limit (a query timeout). A failed chunk is logged with the media type only, so its error should
+`App::send_timeout` bounds a stalled write (and a quiet wait after a FIN),
+but a client that keeps its sending side open can still wait on a source that has stopped making
+chunks. Give each page's read a time limit (a query timeout). A failed chunk is logged with the media type only, so its error should
 say which export it was.
 auction-room's bid history (`examples/auction-room/src/app.rs`, `history`) reads a lot's bids a
 page at a time this way.
@@ -2634,3 +2646,59 @@ does not fit a field, `Json<T>` uses the same serde reader to report that field'
 the fields as an extension member:
 `{"title":"Unprocessable Entity","status":422,"detail":"email: ...","fields":{"email":"..."}}`,
 and a message about the whole form (`Errors::add_form`) is `form` too.
+
+### Choosing a status
+
+Use [HTTP's status definitions](https://www.rfc-editor.org/rfc/rfc9110.html#section-15) to decide
+what the client can do next. Use `400 Bad Request` for a request the handler cannot read as
+its input format, `422 Unprocessable Content` for well-formed input that fails validation,
+and `409 Conflict` when the request conflicts with the resource's current state, such as a
+name already in use. Let routing and extractors keep their own answers: an unknown route is
+404. For a matched route, a method the app supports but the route does not is 405, and a
+method the app does not implement is 501. `Json<T>` distinguishes malformed JSON (400),
+unsupported content type (415), a body over its bound (413), and a value that does not fit
+the input type (422). For field errors in a browser form, use `req.invalid(..)` to draw the
+form again with status 422 and messages next to the inputs.
+
+This handler reads a plain-text record in the form `label=ready`. It returns the label as JSON
+with status 200, or chooses 400 when the record is missing its required `label=` prefix:
+
+```rust
+use corten::{http::StatusCode, prelude::*, Error};
+
+#[corten::routes]
+mod url {
+    #[route("/label", post = read_label)]
+    pub struct Label;
+}
+
+async fn read_label(body: String) -> JsonResult<String> {
+    let label = body.trim().strip_prefix("label=").ok_or_else(|| {
+        Error::new("Expected a label= prefix.").with_status(StatusCode::BAD_REQUEST)
+    })?;
+    Ok(Json(label.to_owned()))
+}
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+#     use corten::http::{header::CONTENT_TYPE, Method};
+#     let client = App::new(url::router()).test();
+#     let ok = client.call(Method::POST, &url::Label).body("text/plain", "label=ready").await;
+#     assert_eq!(ok.status(), StatusCode::OK);
+#     assert_eq!(ok.text(), "\"ready\"");
+#     let bad = client.call(Method::POST, &url::Label).body("text/plain", "ready").await;
+#     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+#     assert_eq!(bad.headers()[CONTENT_TYPE], "application/problem+json");
+#     assert!(bad.text().contains("Expected a label= prefix."));
+# }
+```
+
+`?` converts the `Error` to a `JsonError` in `JsonResult<T>`. Use `Error::status(StatusCode::BAD_REQUEST)`
+if the status alone is enough. The same `Error` from a page handler gives a browser the app's
+[error page](app.md#error-pages); the JSON handler gives it Problem Details by default, even
+when the caller is a browser. When the handler should draw a particular page instead, return
+`req.page_with_status(..)` rather than an error.
+
+Use 200 for an ordinary successful response with content. For a newly created resource,
+`Json(value).with_status(StatusCode::CREATED)` sets 201 on the response; when the new resource
+has a different URI, include a `Location` header such as `Location: /imports/42`. Return
+`StatusCode::NO_CONTENT` (204) when there is no response content.

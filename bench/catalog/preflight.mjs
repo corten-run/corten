@@ -1,7 +1,7 @@
 // One fixed qualification attempt, using the unchanged native warmup/sat256 recipe.
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { apparatus, digest, workerHeadroom } from "./apparatus.mjs";
+import { apparatus, digest, runtimeAware, runtimeReceiptFile, workerHeadroom } from "./apparatus.mjs";
 import { verifyTimedPhase } from "./timed.mjs";
 import { cpuSettings } from "./contract.mjs";
 
@@ -14,6 +14,7 @@ export const preflightArtifacts = () => preflightCases.flatMap(({ source }) => [
 export function requiredRoundArtifacts(summary) {
   const gated = summary.timingDisposition === "gated-functional";
   const keys = ["fixture.json", "tools.json", "cleanup.json", "apparatus-source.json", "upstream.log",
+    ...(runtimeAware(summary) ? [runtimeReceiptFile] : []),
     ...(gated ? [] : ["preflight.json", ...preflightArtifacts()])];
   for (const app of summary.group.apps) {
     keys.push(`image-${app}.json`, `build-${app}.log`);
@@ -36,8 +37,15 @@ export function verifyArtifactIndex(summary, reader) {
   assert.equal(digest(text), summary.savedEvidence.artifactsSha256, "round artifact index digest differs");
   assert.equal(index.schema, "catalog-artifact-index/v1"); assert.equal(index.commit, summary.commit);
   assert.equal(index.sourceSha256, summary.savedEvidence.apparatusSourceSha256);
-  assert.ok(isDeepStrictEqual(Object.keys(index.hashes), requiredRoundArtifacts(summary)), "round artifact inventory differs");
-  for (const key of requiredRoundArtifacts(summary)) assert.equal(digest(reader.readText(key)), index.hashes[key], "round artifact digest differs");
+  const keys = requiredRoundArtifacts(summary);
+  assert.ok(isDeepStrictEqual(Object.keys(index.hashes), keys), "round artifact inventory differs");
+  let runtimeReceipt;
+  for (const key of keys) {
+    const bytes = reader.readText(key);
+    assert.equal(digest(bytes), index.hashes[key], "round artifact digest differs");
+    if (key === runtimeReceiptFile) runtimeReceipt = bytes;
+  }
+  return runtimeReceipt;
 }
 export const preflightBinding = (s) => ({ commit: s.commit, sourceSha256: s.savedEvidence.apparatusSourceSha256,
   fixtureSha256: s.fixtureSha256, tools: s.tools, imageId: s.apps.corten.imageId, cpus: s.measurement.cpus, apparatus,

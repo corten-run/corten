@@ -1,25 +1,77 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 import { replayBindingProof } from "./bindings.mjs";
+import { nuxtWriteEndpoint } from "./navigation.mjs";
 
 export const bindingFormSelector = ".marketplace__alert form";
 
+export function nuxtBindingReceiptSha256(form) {
+  return createHash("sha256").update(JSON.stringify([form?.enhancement, form?.bindingObservation])).digest("hex");
+}
+
+const isNuxtCallSite = (site) => site && Object.keys(site).length === 3
+  && typeof site.scriptId === "string" && /^\d{1,16}$/.test(site.scriptId)
+  && [site.lineNumber, site.columnNumber].every((n) => Number.isSafeInteger(n) && n >= 0);
+
+// The scoped inspector reads a particular mounted node in a native unique
+// context. A matching endpoint on another visit is not proof of this submit.
+export function nuxtActionWriteEndpoint(row, request, evidence, caseKey) {
+  const path = nuxtWriteEndpoint(row.formBefore, request, row.action.path);
+  const w = row.bindingWindow, j = evidence.platformLifecycle;
+  if (!path || !w?.native || !w.resources || !j || row.formBefore.bindingObservation.window !== w.id
+    || w.nuxtReceiptSha256 !== nuxtBindingReceiptSha256(row.formBefore)) return null;
+  const { frame, loader, context, uniqueId } = w.native;
+  const after = j.events.find((e) => e.event === "native-clock-sample" && e.phase === `binding-${w.id}-after-native-clock`);
+  if (!after || !validateBindingClockPhase(after, evidence, caseKey)
+    || !frame || frame !== j.target?.target || !loader || !Number.isFinite(w.native.observedAt) || w.native.observedAt > w.resources.at
+    || row.resourcesAtDOM?.realm !== w.resources.realm || row.resourcesAtDOM?.scope !== w.resources.scope) return null;
+  const submit = row.nuxtSubmit;
+  if (submit?.window !== w.id || submit.form !== w.form.backendNodeId || !Number.isFinite(submit.at)
+    || !Number.isFinite(evidence.clock.timeOrigin) || submit.at < evidence.clock.timeOrigin + row.dispatchStartedAt - 0.1) return null;
+  const commit = j.events.findLast((e) => e.event === "Page.frameNavigated" && e.frame === frame && e.receivedAt <= w.startedAt);
+  if (commit?.loader !== loader || commit.parent !== null || commit.receivedAt > w.native.observedAt) return null;
+  const dispatches = j.events.filter((e) => e.event === "Network.requestWillBeSent" && e.method === "POST"
+    && e.receivedAt >= row.dispatchStartedAt && e.receivedAt <= row.resourcesAtDOM.at);
+  const d = dispatches[0];
+  if (dispatches.length !== 1 || d.type !== "Fetch" || d.frame !== frame || d.loader !== loader
+    || d.path !== path || d.urlSha256 !== request.urlSha256 || d.redirectStatus !== null || !(d.at > after.at)
+    || d.initiator?.type !== "script" || d.initiator.urlSha256 !== null || d.initiator.path !== null || d.initiator.request !== null
+    || d.nuxtInitiator?.context !== context || !Number.isFinite(d.wall) || !(submit.at < d.wall)
+    || !Array.isArray(w.nuxtSites) || w.nuxtSites.length !== 5 || !w.nuxtSites.every(isNuxtCallSite)
+    || !isDeepStrictEqual(d.nuxtInitiator.frames, w.nuxtSites)
+    || d.document?.path !== row.action.path || d.sameDocumentOrigin !== true
+    || j.events.some((e) => e.receivedAt >= w.native.observedAt && e.receivedAt <= d.receivedAt
+      && (e.event === "Runtime.executionContextDestroyed" && (e.context === context || e.uniqueId === uniqueId)
+        || e.event === "Runtime.executionContextsCleared" || e.frame === frame
+          && (e.event === "Page.frameDetached" || e.event === "Page.frameNavigated" && e.loader !== loader
+            || e.event === "Runtime.executionContextCreated" && e.default && e.uniqueId !== uniqueId)))) return null;
+  return path;
+}
+
 // Harness observations only. No application callback or constructor is invoked.
-export async function beginBindingWindow(cdp, lifecycle, resources, identity) {
+export async function beginBindingWindow(cdp, lifecycle, resources, identity, stage = () => {}) {
   const window = { id: randomUUID(), ...identity, startedAt: performance.now() };
-  await lifecycle.sampleNativeClock(`binding-${window.id}-before`);
+  stage("native realm");
   const { observer, realm, scope, at } = await resources.checkpoint();
   window.resources = { observer, realm, scope, at };
   window.native = structuredClone(lifecycle.realms.get(window.resources.realm));
   assert.ok(window.native?.uniqueId && window.resources.scope, "Pre-dispatch native realm/scope association unavailable");
   window.target = structuredClone(lifecycle.target);
+  stage("CDP document read");
   const document = await cdp.send("DOM.getDocument", { depth: 0 });
+  stage("CDP form selector");
   const found = await cdp.send("DOM.querySelector", { nodeId: document.root.nodeId, selector: bindingFormSelector });
+  if (found?.nodeId === 0) stage("CDP form selector found no node");
+  assert.ok(Number.isSafeInteger(found?.nodeId) && found.nodeId > 0, "Pre-dispatch mounted form selector matched no node");
+  stage("CDP form description");
   const { node } = await cdp.send("DOM.describeNode", { nodeId: found.nodeId, depth: 0 });
-  assert.equal(node.localName, "form", "Pre-dispatch mounted form unavailable");
+  assert.ok(node.localName === "form" && Number.isSafeInteger(node.backendNodeId) && node.backendNodeId > 0,
+    "Pre-dispatch mounted form unavailable");
   window.form = { backendNodeId: node.backendNodeId, observedAt: performance.now(), selector: bindingFormSelector };
+  stage("native clock sample");
+  await lifecycle.sampleNativeClock(`binding-${window.id}-before`);
   return window;
 }
 
@@ -90,7 +142,7 @@ export function replayActionBinding(enhancement, artifact, evidence, row, caseKe
 
 // Failed/unsupported captures also retain their clock samples. Validate their
 // action window without turning the absence of an enhancement into a proof.
-export function validateBindingClockPhase(sample, evidence, caseKey, journal = evidence.platformLifecycle) {
+export function validateBindingClockPhase(sample, evidence, caseKey, journal = evidence.platformLifecycle, interruptedAt = null) {
   try {
     assert.equal(sample.event, "native-clock-sample");
     const match = /^binding-(.+)-(before|after)-native-clock$/.exec(sample.phase);
@@ -113,17 +165,18 @@ export function validateBindingClockPhase(sample, evidence, caseKey, journal = e
     assert.ok(pair.every((r) => Number.isFinite(r.at) && r.at >= 0) && pair[0].at <= pair[1].at);
     const initial = journal.events.find((r) => r.event === "native-clock-sample" && r.phase === "initial-native-clock");
     const terminal = journal.events.find((r) => r.event === "native-clock-sample" && r.phase === "terminal-native-clock" && r.startedAt >= w.finishedAt);
-    assert.ok(Number.isFinite(initial?.at) && Number.isFinite(terminal?.at) && initial.at <= pair[0].at && pair[1].at <= terminal.at);
+    assert.ok(Number.isFinite(initial?.at) && initial.at <= pair[0].at);
+    if (interruptedAt === null) assert.ok(Number.isFinite(terminal?.at) && pair[1].at <= terminal.at);
     const clocks = journal.events.filter((r) => r.event === "native-clock-sample");
     assert.equal(clocks.filter((r) => r.phase === "initial-native-clock").length, 1);
-    assert.equal(clocks.filter((r) => r.phase === "terminal-native-clock").length, 1);
+    assert.equal(clocks.filter((r) => r.phase === "terminal-native-clock").length, interruptedAt === null ? 1 : 0);
     assert.ok(clocks.every((r) => [r.at, r.startedAt, r.receivedAt].every((v) => Number.isFinite(v) && v >= 0) && r.startedAt <= r.receivedAt));
     // Each CDP timestamp happened somewhere inside its own host round-trip.
     // All samples must admit one offset between those two monotonic clocks.
     const offsetLow = Math.max(...clocks.map((r) => r.at - r.receivedAt / 1000));
     const offsetHigh = Math.min(...clocks.map((r) => r.at - r.startedAt / 1000));
     assert.ok(offsetLow <= offsetHigh + 0.000001);
-    assert.ok(journal.boundaries.applicationStartedAt <= w.startedAt && row.dispatchStartedAt <= journal.boundaries.endedAt);
+    assert.ok(journal.boundaries.applicationStartedAt <= w.startedAt && row.dispatchStartedAt <= (interruptedAt ?? journal.boundaries.endedAt));
     assert.deepEqual(w.target, journal.target);
     assert.equal(journal.realms.filter((r) => isDeepStrictEqual(r, w.native)).length, 1);
     assert.equal(w.native.realm, w.resources.realm);

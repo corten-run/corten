@@ -7,11 +7,11 @@
     "start": "node --import ./dist/server/virtual_astro_middleware.mjs dist/server/entry.mjs"
   },
   "dependencies": {
-    "@astrojs/node": "11.1.12",
-    "astro": "7.4.11"
+    "@astrojs/node": "11.1.15",
+    "astro": "7.4.14"
   },
   "devDependencies": {
-    "@types/node": "24.19.2",
+    "@types/node": "24.19.4",
     "typescript": "6.0.3"
   }
 }

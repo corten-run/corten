@@ -32,7 +32,7 @@ Visit [corten.run](https://corten.run) for a page that demonstrates Corten.
   so a page works before its scripts load, and without them.
 - **Plain JavaScript where it is fastest.** Behavior is a function in a script next to its
   component, called from the markup by name. No WASM, no virtual DOM, no hydration.
-  A 16.8 KB (gzip) runtime.
+  A 17.2 KB (gzip) runtime.
 - **Partial updates from the same handler.** A handler can send just the elements to replace
   when a form marked `data-patch` submits with JavaScript, and the whole page without it.
 - **Live data.** `<corten-live>` fragments and keyed feeds stream numbered patches over
@@ -172,6 +172,8 @@ export function count(total) {
 
 `js::count` exists because the script exports `count`, and it takes `total` because the JSDoc
 says an `HTMLOutputElement` and the ref is on an `<output>`. Either mismatch is a compile error.
+When writing a new handler, [`corten stub`](docs/guide/scripts.md#starting-a-handler) can generate
+its parameters and JSDoc from the call. The script stays plain JavaScript.
 
 ## How it works
 
@@ -317,7 +319,7 @@ In the order to read them; each README says how to run it and where each piece i
 
 | Crate | What it is |
 |---|---|
-| [`corten-run`](crates/corten) | the framework, on hyper, whose library is `corten`: `App`, `Req`, `html!`, handlers, the browser runtime |
+| [`corten-run`](crates/corten) | the framework, whose library is `corten`: `App`, `Req`, `html!`, handlers, the HTTP server, the browser runtime |
 | [`corten-cli`](crates/corten-cli) | the `corten` command: `new`, `dev`, `check`, `build` |
 | [`corten-macros`](crates/corten-macros) | the macros, on `proc_macro` alone (no `syn`) |
 | [`corten-ui`](crates/corten-ui) | optional headless components for widgets the browser lacks |

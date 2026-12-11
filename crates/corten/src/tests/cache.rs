@@ -8036,8 +8036,8 @@ async fn compression_keeps_the_bytes_and_headers_for_whole_and_exact_frame_bodie
     let mut frames = Frames::new(&[], None);
     frames.length = length;
     frames.frames.extend([left, right].map(|bytes| Ok(http_body::Frame::data(bytes))));
-    let whole = finish(make(Body::from(original)), accepts).await;
-    let split = finish(make(Body::new(frames)), accepts).await;
+    let whole = finish(make(Body::from(original)), accepts, None, None).await;
+    let split = finish(make(Body::new(frames)), accepts, None, None).await;
     for res in [whole, split] {
         let (parts, body) = res.into_parts();
         assert_eq!(parts.status, StatusCode::OK);
@@ -8066,7 +8066,7 @@ async fn compression_leaves_empty_and_drained_bodies_uncoded() {
     assert_eq!(drained.frame().await.unwrap().unwrap().into_data().unwrap(), "held");
     for body in [Body::empty(), drained] {
         let res = Response::builder().header(header::CONTENT_TYPE, "text/plain").body(body).unwrap();
-        let answer = finish(res, accepts).await;
+        let answer = finish(res, accepts, None, None).await;
         assert_eq!(answer.status(), StatusCode::OK);
         assert_eq!(answer.headers()[header::VARY], "accept-encoding");
         assert!(!answer.headers().contains_key(header::CONTENT_ENCODING));
@@ -8087,17 +8087,17 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     let mut request = http::HeaderMap::new();
     request.insert(header::ACCEPT_ENCODING, http::HeaderValue::from_static("br, zstd"));
     let accepts = negotiate(&request);
-    assert_eq!(finish(fresh(), accepts).await.headers()[header::CONTENT_ENCODING], "zstd");
-    finish(fresh(), accepts).await;
+    assert_eq!(finish(fresh(), accepts, None, None).await.headers()[header::CONTENT_ENCODING], "zstd");
+    finish(fresh(), accepts, None, None).await;
     raw.wait_stored();
-    let stored = finish(fresh(), accepts).await;
+    let stored = finish(fresh(), accepts, None, None).await;
     assert_eq!(stored.headers()[header::CONTENT_ENCODING], "br");
     let stored = stored.into_body().collect().await.unwrap().to_bytes();
 
     let tagged = crate::cache::tag(fresh(), &[], None).await;
     assert_eq!(tagged.body().held().unwrap().as_ptr(), raw.as_bytes().as_ptr());
     let tag = tagged.headers()[header::ETAG].clone();
-    let sent = finish(tagged, accepts).await;
+    let sent = finish(tagged, accepts, None, None).await;
     assert_eq!(sent.headers()[header::CONTENT_ENCODING], "br");
     assert_eq!(sent.headers()[header::ETAG], tag);
     assert_eq!(sent.into_body().collect().await.unwrap().to_bytes(), stored);
@@ -8108,7 +8108,7 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     let shortened = original.slice(..original.len() - 1);
     assert_eq!(shortened.as_ptr(), original.as_ptr());
     *changed.body_mut() = Body::from(shortened.clone());
-    let sent = finish(changed, accepts).await;
+    let sent = finish(changed, accepts, None, None).await;
     assert_eq!(sent.headers()[header::CONTENT_ENCODING], "zstd");
     let coded = sent.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(zstd::bulk::decompress(&coded, shortened.len()).unwrap(), shortened.as_ref());
@@ -9387,12 +9387,34 @@ fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
     const OWN: &[(&str, &str, usize, &str)] = &[
         ("assets.rs", "NO_FAVICON_CACHE)]).into_response()", 1, "no icon: one 404 for everyone, public for an hour"),
         (
+            "assets.rs",
+            "*res.status_mut() = if refused { StatusCode::PRECONDITION_FAILED } else { StatusCode::NOT_MODIFIED };",
+            1,
+            "finish_match marks and settles the refusal in place after middleware \
+             (late_static_refusals_cannot_be_shared)",
+        ),
+        (
+            "assets.rs",
+            "*res.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;",
+            1,
+            "finish_range marks and settles the refusal in place after middleware \
+             (late_static_refusals_cannot_be_shared)",
+        ),
+        (
             "h1/head.rs",
             "return StatusCode::INTERNAL_SERVER_ERROR;",
             1,
             "final_status gives the encoder and access event the same replacement for an interim answer: \
              the encoder clears every header first, so none is left to share it \
              (`the_500_in_place_of_an_interim_answer_has_none_of_the_answer_s_headers`)",
+        ),
+        (
+            "h1.rs",
+            "self.write_last(StatusCode::SERVICE_UNAVAILABLE",
+            1,
+            "the own connection's 503 where its quiet bound ended a dropped handler: a head it writes \
+             itself with `cache-control: private, no-store` beside it, as no response is made \
+             (`a_half_close_keeps_a_quiet_bound_without_a_send_timeout`)",
         ),
         ("lib.rs", "source: error.into(), corten: false }", 1, "Error::new: a handler's own failure"),
         ("lib.rs", "source: status.canonical_reason()", 1, "Error::status: a handler's own failure"),
@@ -9411,7 +9433,6 @@ fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
             "the sign-in's 500s, sent through `carried` with `marks`, which says `unshared: true` above them",
         ),
         ("router.rs", "Status(StatusCode::NOT_FOUND)", 1, "the router's 404, which `Status` marks as it answers"),
-        ("router.rs", "Status(StatusCode::METHOD_NOT_ALLOWED)", 1, "the router's 405, which `Status` marks as it answers"),
         ("security/violations.rs", "StatusCode::UNSUPPORTED_MEDIA_TYPE,", 1, "a reason, which the extractor marks as it answers"),
         ("security/violations.rs", "let refused = |_| (StatusCode::BAD_REQUEST", 1, "a reason, which the extractor marks"),
         ("security/violations.rs", "_ => Err((StatusCode::BAD_REQUEST", 1, "a reason, which the extractor marks"),

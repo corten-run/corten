@@ -1,0 +1,1 @@
+- Local Fullstack and Live round progress files and logs no longer mark the standalone launcher's image sources dirty. See [#2203 droplet.mjs marks CONFORM_IMAGES_FROM dirty when the working tree holds a round's local progress file or log](https://github.com/corten-run/corten/issues/2203).

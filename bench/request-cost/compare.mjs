@@ -3,11 +3,12 @@
 // The hosted job runs it (.github/workflows/request-cost.yml); nothing here is that job's, so it
 // reads two builds counted on a host of one's own as well (README.md, The hosted job).
 //
-// Usage: node compare.mjs --readings [--allocator]
+// Usage: node compare.mjs --readings [--allocator | --part kept|turnover]
 //          the runs to take on each build, a line each: the file a run's output goes to, then
 //          the kit's script and its options (all but the probe's binary, --cpu and --port)
 //        node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>]
-//          the table and the verdict, in Markdown
+//          the table and the verdict, in Markdown; --collection <receipt> requires the mode
+//          written by job.sh, which names one observation only for matching verified probes
 //        node compare.mjs <diagnostic directory from job.sh diagnose> --allocator
 //          only the matched observer-on diagnostic report; an unfinished collection or missing
 //          figures fail this command; the separate collection does not replace the gate's readings
@@ -24,12 +25,12 @@
 // For local results this file is the caller's evidence, not checked against a binary.
 //
 // One binary: when both builds were built and their `sha256` are one checksum, base and head
-// are the same probe, byte for byte, so nothing is compared. The verdict says so, gives what the
-// rule would read of the figures as an A/A of the runner, and fails nothing, whatever the
-// description declares (the maintainer's ruling of 2026-11-27, README.md, The hosted job).
+// are the same probe, byte for byte, so nothing is compared. With the optional read-job receipt,
+// report the one observed set and fail if it is incomplete. Without the receipt, report what
+// the existing A/A readings would have said without applying that verdict to the change.
 // Without both checksums, or with two, the builds are compared as below.
 //
-// The rule: no case's instructions a request rise by more than +0.5% of base's, by the medians
+// The rule: no case's instruction count rises by more than +0.5% of base's, by the medians
 // the kit gives; no case's exact allocation total rises, with a paced window for turnover.
 // No idle reading rises,
 // by `idleRise` (figures.mjs): the median of head's three growths of allocator live bytes
@@ -59,9 +60,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "./allocations.mjs";
-import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
-import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
-import { Answers, cases, unexpected } from "./requests.mjs";
+import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
+import { REFUSAL, answerConnection, builtNativeOnly, builtWithoutOwnHttp1 } from "./own-http1.mjs";
+import { casesFor, OFFER_REPLIES, postReadBounds, recorded } from "./requests.mjs";
+import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { discardPlan } from "./abandoned-upload.mjs";
+import { closingDrainPlan } from "./closing-drain.mjs";
+import { resetPlan } from "./body-reset.mjs";
+import { witnessedQuiet } from "./fin-reply.mjs";
 
 /** Idle readings taken on each build, and the counts of a case `count.mjs` takes in a run. */
 export const RUNS = 3;
@@ -84,11 +90,11 @@ const SIDES = /** @type {const} */ (["base", "head"]);
 export const STOPPED = /^the build ended with status (124|137) after \d+ s \(limit \d+ s\)$/;
 
 /** The same observer-on readings in both commands, with distinct diagnostic files. @param {boolean} diagnostic */
-function idleReadings(diagnostic) {
+function idleReadings(diagnostic, native = false) {
   return Array.from({ length: RUNS }, (_, at) => IDLE.map(({ name, what, options, of }) => ({
     file: `${diagnostic ? "idle-allocator" : "idle"}-${name}-${at + 1}.json`, script: /** @type {const} */ ("idle.mjs"),
     options: ["--json", "--allocator", ...options],
-    expect: { kind: "idle-allocator", ...of, connections: 5000, addresses: 1 },
+    expect: { kind: "idle-allocator", ...of, connections: 5000, addresses: 1, connection: native ? "native" : "historical" },
     what, run: at + 1,
   }))).flat();
 }
@@ -115,11 +121,17 @@ function checksum(directory) {
  * allocations. Each is one run of a kit's script for one case, so a run the kit
  * refuses costs that case's figure alone. `expect` is what the run's JSON must say it is of.
  * With `allocator`, only the separate observer-on idle runs, with no request-count work.
- * @param {{ allocator?: boolean }} [options]
+ * With `part`, only the corresponding hosted collection; the comparison still uses all readings.
+ * @param {{ allocator?: boolean, native?: boolean, part?: "kept" | "turnover" }} [options]
  * @returns {{ file: string, script: "count.mjs" | "idle.mjs", options: string[], expect: Record<string, string | number> }[]}
  */
-export function readings({ allocator = false } = {}) {
-  const idle = idleReadings(allocator).map(({ file, script, options, expect }) => ({ file, script, options, expect }));
+export function readings({ allocator = false, native = false, part } = {}) {
+  if (part !== undefined && (allocator || (part !== "kept" && part !== "turnover"))) {
+    throw new Error("use kept or turnover for an ordinary reading plan");
+  }
+  const cases = casesFor(native);
+  const connection = { connection: native ? "native" : "historical" };
+  const idle = idleReadings(allocator, native).map(({ file, script, options, expect }) => ({ file, script, options, expect }));
   if (allocator) return idle;
   const names = Object.keys(cases);
   const kept = names.filter((name) => !cases[name]?.turnover);
@@ -130,16 +142,19 @@ export function readings({ allocator = false } = {}) {
     file: `${kind === "allocations" ? "allocations" : depth === 1 ? "count" : `count-${depth}`}-${name}.json`,
     script: "count.mjs",
     options: ["--json", ...(kind === "allocations" ? ["--allocations"] : depth === 1 ? [] : ["--depth", String(depth)]), "--cases", name],
-    expect: { kind, case: name, depth, requests: sent(COUNTED, depth) },
+    expect: { kind, case: name, depth, requests: sent(COUNTED, depth), ...connection },
   });
-  return [
+  const keptRuns = [
     ...kept.map((name) => count(name, "instructions")),
     ...DEEP.map((name) => count(name, "instructions", 16)),
     ...kept.map((name) => count(name, "allocations")),
     ...idle,
+  ];
+  const turnoverRuns = [
     ...turnover.map((name) => count(name, "instructions")),
     ...turnover.map((name) => count(name, "allocations")),
   ];
+  return part === "kept" ? keptRuns : part === "turnover" ? turnoverRuns : [...keptRuns, ...turnoverRuns];
 }
 
 /**
@@ -159,7 +174,49 @@ export function figure(text, expect, refused) {
   }
   if (found === null || typeof found !== "object" || Object.hasOwn(found, "unsupported") || Object.entries(expect).some(([key, value]) => found[key] !== value)) return null;
   const whole = (/** @type {unknown} */ n) => Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0;
-  const turnover = cases[String(expect.case)]?.turnover;
+  const scenario = casesFor(expect.connection === "native")[String(expect.case)];
+  const turnover = scenario?.turnover;
+  const fin = scenario?.quiet || scenario?.replyAfterFin;
+  const validPort = (/** @type {number} */ port) => Number.isSafeInteger(port) && port >= 1 && port <= 65535;
+  const witnessed = (/** @type {any} */ reading) => {
+    const refusal = reading.refusalClose;
+    const connections = WARM + found.requests;
+    if (turnover === "reset") return refusal === undefined && reading.resetReads === connections;
+    if (!scenario?.bodyReset && reading.resetReads !== undefined) return false;
+    if (scenario?.parkedFin) {
+      return refusal?.case === expect.case && validPort(refusal.port) &&
+        refusal.close === REFUSAL_CLOSE_SEQUENCE && refusal.end === scenario.request(refusal.port).length &&
+        refusal.drained === connections;
+    }
+    if (refusal !== undefined) return false;
+    const receipt = scenario?.stalledOffer ? reading.offerReads : scenario?.bodyReset ? reading.resetReads : scenario?.closingDrain ? reading.drainReads : scenario?.discardUpload ? reading.discardReads
+      : fin ? reading.finReply : scenario?.afterPost ? reading.postReads : null;
+    if (!scenario?.afterPost && !fin && !scenario?.discardUpload && !scenario?.closingDrain && !scenario?.bodyReset && !scenario?.stalledOffer) return true;
+    if (receipt?.case !== expect.case || !validPort(receipt.port)) return false;
+    if (scenario.discardUpload) {
+      const { head, first, tail } = discardPlan(receipt.port);
+      return receipt.head === head && receipt.first === first && receipt.tail === tail && receipt.connections === WARM + found.requests;
+    }
+    if (scenario.closingDrain) {
+      const { head, tail } = closingDrainPlan(receipt.port);
+      return receipt.head === head && receipt.tail === tail && receipt.connections === WARM + found.requests;
+    }
+    if (scenario.bodyReset) {
+      const { head, first } = resetPlan(receipt.port);
+      return receipt.head === head && receipt.first === first && receipt.connections === WARM + found.requests;
+    }
+    const request = scenario.request(receipt.port);
+    if (scenario.stalledOffer) return receipt.requestBytes === request.length && receipt.replies === OFFER_REPLIES &&
+      receipt.connections === WARM + found.requests && receipt.offers?.warm === WARM && receipt.offers?.counted === found.requests;
+    if (fin) return receipt.requestBytes === request.length && receipt.connections === WARM + found.requests &&
+      witnessedQuiet(receipt.bound?.warm, WARM, Boolean(scenario.quiet)) &&
+      witnessedQuiet(receipt.bound?.counted, found.requests, Boolean(scenario.quiet));
+    const { head, bodyEnd, end } = postReadBounds(request);
+    if (scenario.own ? receipt.close !== POST_CLOSE_SEQUENCE || receipt.drained !== connections
+      : Object.hasOwn(receipt, "close") || Object.hasOwn(receipt, "drained")) return false;
+    return receipt.head === head && receipt.end === end && Array.isArray(receipt.starts) &&
+      receipt.starts.length === connections && receipt.starts.every((/** @type {unknown} */ offset) => whole(offset) && Number(offset) < bodyEnd - head);
+  };
   const swept = (/** @type {any} */ reading) => {
     const proof = watchSweep(reading.watchProfiles, found.requests);
     return proof?.valid && reading.watchFrees?.warm === proof.warm.watch && reading.watchFrees?.counted === proof.counted.watch ? proof.counted : null;
@@ -168,7 +225,7 @@ export function figure(text, expect, refused) {
     const sound = ["allocations", "frees"].every((kind) => whole(found[kind]) && (!turnover || (
       whole(found.serving?.[kind]) && whole(found.others?.[kind]) && found[kind] === found.serving[kind] + found.others[kind]
     )));
-    if (!sound || found.allocations < found.requests) return null;
+    if (!sound || found.allocations < found.requests || !witnessed(found)) return null;
     if (turnover) {
       if (found.pace?.batch !== TURNOVER_ALLOCATION_PACE.batch || found.pace?.pauseMs !== TURNOVER_ALLOCATION_PACE.pauseMs) return null;
       const sweep = swept(found);
@@ -209,6 +266,7 @@ export function figure(text, expect, refused) {
   if (!Array.isArray(counts) || !Array.isArray(windows) || counts.length !== RUNS || windows.length !== RUNS || found.median !== median(counts)) return null;
   const sound = windows.every((window, at) => {
     if (!window || !whole(window.instructions) || window.instructions < found.requests || counts[at] !== Math.round(window.instructions / found.requests) || !Number.isFinite(window.seconds) || window.seconds < 0 || !whole(window.others) || !whole(window.threads)) return false;
+    if (!witnessed(window)) return false;
     if (!turnover) return true;
     const sweep = swept(window);
     return whole(window.serving) && window.serving >= found.requests && window.instructions === window.serving + window.others &&
@@ -254,7 +312,7 @@ export function unsupported(text, expect) {
   } catch {
     return null;
   }
-  if (found === null || typeof found !== "object" || cases[expect.case]?.own !== true) return null;
+  if (found === null || typeof found !== "object" || casesFor(expect.connection === "native")[expect.case]?.own !== true) return null;
   const keys = [...Object.keys(expect), "unsupported"];
   if (Object.keys(found).length !== keys.length || keys.some((key) => !Object.hasOwn(found, key))) return null;
   if (Object.entries(expect).some(([key, value]) => found[key] !== value)) return null;
@@ -299,25 +357,30 @@ function taken(directory, { file, expect }, digest) {
 }
 
 /**
- * A case's capture: one whole answer the case must get, or the probe's exact refusal and no
- * capture at all. A directory with both files has contradictory evidence.
- * @param {string} directory @param {string} name
+ * A case's capture: the bytes the case must get (empty for a silent close), or the probe's
+ * exact refusal and no capture at all. A directory with both files has contradictory evidence.
+ * @param {string} directory @param {string} name @param {import('./requests.mjs').Case | undefined} scenario @param {boolean} native
  * @returns {{ bytes: Buffer, why: string | null, unsupported?: string }}
  */
-function captured(directory, name) {
+function captured(directory, name, scenario, native) {
   const file = join(directory, "answers", `${name}.http`);
   const refusal = join(directory, "answers", `${name}.unsupported`);
   const present = existsSync(file);
   const bytes = present ? readFileSync(file) : Buffer.alloc(0);
-  if (cases[name]?.own && existsSync(refusal)) {
+  if (scenario?.own && existsSync(refusal)) {
     if (present) return { bytes, why: "both a capture and a refusal" };
     if (readFileSync(refusal, "utf8") === `${REFUSAL}\n`) return { bytes, why: REFUSAL, unsupported: REFUSAL };
     return { bytes, why: "the refusal is not the probe's own line" };
   }
   try {
-    if (bytes.length === 0) return { bytes, why: "no capture" };
-    if (cases[name]?.turnover !== "switch" && new Answers().push(bytes)[0]?.length !== bytes.length) return { bytes, why: "not one whole answer and no more" };
-    return { bytes, why: unexpected(name, bytes) };
+    if (!present || (bytes.length === 0 && scenario?.turnover !== "no-answer")) return { bytes, why: "no capture" };
+    const { why } = recorded(name, bytes, scenario);
+    if (why !== null) return { bytes, why };
+    const binding = `${file}.connection`;
+    if (!existsSync(binding) || readFileSync(binding, "utf8") !== answerConnection(native, bytes)) {
+      return { bytes, why: `capture is not bound to the ${native ? "native" : "historical"} collection mode; recapture the answer` };
+    }
+    return { bytes, why: null };
   } catch (error) {
     return { bytes, why: /** @type {Error} */ (error).message };
   }
@@ -356,8 +419,10 @@ export function allocatorReport(directory) {
   try {
     record = readFileSync(join(directory, "complete"), "utf8").split("\n");
   } catch { /* missing or unreadable completion record */ }
-  const [base, head, ...entries] = record;
-  const plan = idleReadings(true);
+  const [base, head, connection] = record;
+  const explicit = connection === "historical" || connection === "native";
+  const entries = record.slice(explicit ? 3 : 2);
+  const plan = idleReadings(true, connection === "native");
   const slots = (/** @type {typeof plan} */ runs) => {
     if (![base, head].every((commit) => /^[0-9a-f]{40}$/.test(commit)) ||
         entries.length !== runs.length * SIDES.length + 1 || entries.at(-1) !== "") return null;
@@ -368,9 +433,9 @@ export function allocatorReport(directory) {
     }));
     return digests.flat().every((digest) => /^(?:[0-9a-f]{64}|-)$/.test(digest)) ? digests : null;
   };
-  const digests = slots(plan);
+  const digests = explicit ? slots(plan) : null;
   if (!digests) {
-    const earlier = plan.filter(({ expect }) => !cases[expect.case]?.own);
+    const earlier = plan.filter(({ expect }) => !casesFor(false)[expect.case]?.own);
     if (slots(earlier)) {
       return { markdown: `**Diagnostic plan mismatch.** The record lists the earlier switch-off plan (${entries.length - 1} receipt slots); this kit expects ${plan.length * SIDES.length}. Read it with the originating kit.\n`, status: 1 };
     }
@@ -408,15 +473,20 @@ export function allocatorReport(directory) {
 }
 
 /**
- * The table and the verdict for two builds' directories.
+ * The table and the verdict for two builds' directories (or one observed set from identical probes).
  * @param {string} base @param {string} head
- * @param {{ description?: string, names?: { base: string, head: string } }} [given] the pull
- *   request's description, and what to call the builds
+ * @param {{ description?: string, names?: { base: string, head: string }, collection?: string, native?: boolean }} [given]
+ *   The pull request's description, build names and hosted collection receipt, if any.
  * @returns {{ markdown: string, status: 0 | 1, holds: boolean }}
  */
-export function compare(base, head, { description = "", names = { base: "base", head: "head" } } = {}) {
+export function compare(base, head, { description = "", names = { base: "base", head: "head" }, collection, native: askedNative = false } = {}) {
   const at = { base, head };
-  const runs = readings();
+  const native = askedNative || SIDES.some((side) => builtNativeOnly(join(at[side], "own-http1")));
+  if (native && SIDES.some((side) => builtWithoutOwnHttp1(join(at[side], "own-http1")))) {
+    throw new Error("both probes must support the native connection for a native-only comparison");
+  }
+  const cases = casesFor(native);
+  const runs = readings({ native });
   const namesOfCases = Object.keys(cases);
   const plan = Object.fromEntries(runs.map((reading) => [reading.file, reading]));
   /**
@@ -425,12 +495,33 @@ export function compare(base, head, { description = "", names = { base: "base", 
    */
   const failed = (/** @type {string} */ directory) => (existsSync(join(directory, "unbuilt")) ? (lines(join(directory, "unbuilt")).at(-1) ?? "the build left no word of why") : undefined);
   const unbuilt = { base: failed(base), head: failed(head) };
+  const sums = { base: unbuilt.base === undefined ? checksum(base) : undefined, head: unbuilt.head === undefined ? checksum(head) : undefined };
+  const oneBinary = sums.base === sums.head ? sums.base : undefined;
+  const single = collection !== undefined && oneBinary !== undefined;
+  if (collection !== undefined) {
+    let expected = `pair ${sums.base ?? "unbuilt"} ${sums.head ?? "unbuilt"}\n`;
+    if (single) {
+      const capability = (/** @type {string} */ dir) => {
+        const file = join(dir, "own-http1");
+        return existsSync(file) ? readFileSync(file, "utf8") : null;
+      };
+      const recorded = capability(head);
+      if ((recorded !== "with\n" && recorded !== "without\n" && recorded !== "native\n") || capability(base) !== recorded) {
+        throw new Error("collection receipt requires matching valid HTTP/1 capability records");
+      }
+      expected = `single ${oneBinary} ${recorded}`;
+    }
+    if (collection !== expected || SIDES.some((side) => unbuilt[side] === undefined && sums[side] === undefined)) {
+      throw new Error("collection receipt does not match the builds");
+    }
+  }
+  const observed = single ? /** @type {const} */ (["head"]) : SIDES;
   /** What keeps the rule from holding, each a clause of the verdict. @type {string[]} */
   const against = SIDES.filter((side) => unbuilt[side] !== undefined).map((side) => `the probe did not build against ${side} (${code(/** @type {string} */ (unbuilt[side]))})`);
   const evidence = (/** @type {"base" | "head"} */ side) => {
     const built = unbuilt[side] === undefined;
     const figures = new Map(runs.map((reading) => [reading.file, built ? taken(at[side], reading) : { figure: null, why: "", refused: [], unsupported: undefined }]));
-    const answers = new Map(namesOfCases.map((name) => [name, built ? captured(at[side], name) : { bytes: Buffer.alloc(0), why: "no capture", unsupported: undefined }]));
+    const answers = new Map(namesOfCases.map((name) => [name, built ? captured(at[side], name, cases[name], native) : { bytes: Buffer.alloc(0), why: "no capture", unsupported: undefined }]));
     const recorded = built && builtWithoutOwnHttp1(join(at[side], "own-http1"));
     const refused = (/** @type {boolean} */ turnover) => {
       const needs = (/** @type {string | number} */ name) => cases[name]?.own === true && Boolean(cases[name]?.turnover) === turnover;
@@ -442,18 +533,18 @@ export function compare(base, head, { description = "", names = { base: "base", 
     if (recorded && !withoutTurnover) against.push(`${side}'s build records own_http1 absent but did not refuse every ${withoutKept ? "turnover " : ""}switch-on reading and answer`);
     return { figures, answers, withoutKept, withoutTurnover };
   };
-  const builds = { base: evidence("base"), head: evidence("head") };
+  const builds = { base: single ? null : evidence("base"), head: evidence("head") };
   /** @type {string[]} */
   const refusals = [];
   /** Says what the builds that were built lack: `whys` is why, for each build that lacks it. @param {string} what @param {{ base?: string, head?: string }} whys */
   const lacks = (what, whys) => {
-    const none = SIDES.filter((side) => whys[side] !== undefined && unbuilt[side] === undefined);
+    const none = observed.filter((side) => whys[side] !== undefined && unbuilt[side] === undefined);
     if (none.length > 0) against.push(`${what} on ${none.join(" and ")} (${code(/** @type {string} */ (whys[/** @type {"base" | "head"} */ (none[0])]))})`);
   };
   // A missing capability excuses base's evidence, never head's. Decide whether to waive the
   // comparison only after the whole row's head evidence has been checked.
   const baseCannotRun = (/** @type {string | number} */ name) => cases[name]?.own === true &&
-    (cases[name]?.turnover ? builds.base.withoutTurnover : builds.base.withoutKept);
+    (cases[name]?.turnover ? builds.base?.withoutTurnover : builds.base?.withoutKept);
   const uncompared = new Set();
   let missingHead = false;
   const waiveComparison = (/** @type {string} */ name, /** @type {boolean} */ headValid) => {
@@ -466,14 +557,16 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const figuresFor = (file, what) => {
     const reading = /** @type {ReturnType<typeof readings>[number]} */ (plan[file]);
     const name = String(reading.expect.case);
-    const found = { base: /** @type {ReturnType<typeof taken>} */ (builds.base.figures.get(file)), head: /** @type {ReturnType<typeof taken>} */ (builds.head.figures.get(file)) };
-    for (const side of SIDES) for (const reason of found[side].refused) refusals.push(`- ${code(file)} on ${side}: ${code(reason)}${found[side].figure === null ? "" : " (taken again, and counted)"}`);
-    const none = SIDES.filter((side) => found[side].figure === null && (side !== "base" || !baseCannotRun(name)));
+    const found = { base: /** @type {ReturnType<typeof taken>} */ (builds.base?.figures.get(file)), head: /** @type {ReturnType<typeof taken>} */ (builds.head.figures.get(file)) };
+    for (const side of observed) for (const reason of found[side].refused) refusals.push(`- ${code(file)} on ${side}: ${code(reason)}${found[side].figure === null ? "" : " (taken again, and counted)"}`);
+    const none = observed.filter((side) => found[side].figure === null && (side !== "base" || !baseCannotRun(name)));
     lacks(`${what} has no figure`, Object.fromEntries(none.map((side) => [side, found[side].why])));
-    return [found.base.figure, found.head.figure];
+    return [found.base?.figure ?? null, found.head.figure];
   };
 
-  const instructions = [...namesOfCases.map((name) => ({ name, file: `count-${name}.json`, label: code(name) })), ...DEEP.map((name) => ({ name, file: `count-16-${name}.json`, label: `${code(name)}, 16 at a time` }))].map(({ name, file, label }) => {
+  const perConnection = (/** @type {string} */ name) => cases[name]?.afterPost || cases[name]?.stalledOffer;
+  const labelFor = (/** @type {string} */ name) => perConnection(name) ? `${code(name)} (per connection)` : code(name);
+  const instructions = [...namesOfCases.map((name) => ({ name, file: `count-${name}.json`, label: labelFor(name) })), ...DEEP.map((name) => ({ name, file: `count-16-${name}.json`, label: `${code(name)}, 16 at a time` }))].map(({ name, file, label }) => {
     const [b, h] = figuresFor(file, `${label}'s instructions`);
     const waived = waiveComparison(name, h !== null);
     // The counts, the longest window, and the most that threads other than the serving one ran in a window.
@@ -484,10 +577,22 @@ export function compare(base, head, { description = "", names = { base: "base", 
       const parts = cases[name]?.turnover ? `; serving + others per window; warm/count watch frees: ${side.windows.map((/** @type {any} */ w) => `${w.serving} + ${w.others}; ${w.watchFrees.warm}/${w.watchFrees.counted}`).join(", ")}` : "";
       return `${side.counts.join(" ")} (${seconds} s; others ${most.others} in ${most.threads}${parts})`;
     };
+    if (single) return [label, h ? whole(h.median) : "none", runs(h)];
     if (!b || !h) return [label, b ? whole(b.median) : "none", h ? whole(h.median) : "none", "", "", runs(b), runs(h), waived ? "not compared" : "no figure"];
+    if (cases[name]?.bodyReset) {
+      const wide = SIDES.flatMap((side) => {
+        const counts = (side === "base" ? b : h).counts;
+        const span = Math.max(...counts) - Math.min(...counts);
+        return over(b.median, b.median + span) ? [`${side}'s span ${whole(span)}`] : [];
+      });
+      if (wide.length) {
+        against.push(`${label} is inconclusive: ${wide.join(" and ")} ${wide.length === 1 ? "exceeds" : "exceed"} the budget of ${whole(Math.floor(b.median / 200))} (+0.5%)`);
+        return [label, whole(b.median), whole(h.median), "", "", runs(b), runs(h), "inconclusive: within-build spread"];
+      }
+    }
     const high = over(b.median, h.median);
     // The budget in instructions is the most a case may rise by: 0.5% of base's, rounded down.
-    if (high) against.push(`${label} runs ${whole(h.median - b.median)} more instructions a request than base's ${whole(b.median)}, over the budget of ${whole(Math.floor(b.median / 200))} (+0.5%)`);
+    if (high) against.push(`${label} runs ${whole(h.median - b.median)} more instructions ${perConnection(name) ? "per connection" : "a request"} than base's ${whole(b.median)}, over the budget of ${whole(Math.floor(b.median / 200))} (+0.5%)`);
     return [label, whole(b.median), whole(h.median), signed(h.median - b.median), percent(b.median, h.median, 3), runs(b), runs(h), high ? "over the budget" : ""];
   });
 
@@ -501,13 +606,14 @@ export function compare(base, head, { description = "", names = { base: "base", 
       const parts = turnover ? ` (allocations/frees: serving ${whole(side.serving.allocations)}/${whole(side.serving.frees)}, others ${whole(side.others.allocations)}/${whole(side.others.frees)}; warm/count watch frees ${side.watchFrees.warm}/${side.watchFrees.counted})` : "";
       return `${whole(side.allocations)} and ${whole(side.frees)} frees${parts}`;
     };
-    if (!b || !h) return [code(name), each(b), each(h), "", "", calls(b), calls(h), waived ? "not compared" : "no figure"];
+    if (single) return [labelFor(name), each(h), calls(h)];
+    if (!b || !h) return [labelFor(name), each(b), each(h), "", "", calls(b), calls(h), waived ? "not compared" : "no figure"];
     const before = b.allocations;
     const after = h.allocations;
     const more = after - before;
     const difference = `in ${whole(h.requests)}`;
-    if (more > 0) against.push(`${code(name)} makes ${whole(more)} more allocations ${difference} requests (${whole(before)} to ${whole(after)})`);
-    return [code(name), each(b), each(h), `${signed(more)} ${difference}`, percent(before, after), calls(b), calls(h), more > 0 ? "rose" : ""];
+    if (more > 0) against.push(`${code(name)} makes ${whole(more)} more allocations ${difference} ${perConnection(name) ? "connections" : "requests"} (${whole(before)} to ${whole(after)})`);
+    return [labelFor(name), each(b), each(h), `${signed(more)} ${difference}`, percent(before, after), calls(b), calls(h), more > 0 ? "rose" : ""];
   });
 
   // An idle reading is decided by its growths in bytes, not by the figures a connection, which
@@ -542,10 +648,14 @@ export function compare(base, head, { description = "", names = { base: "base", 
       }
       return { shown, sample: { growths, pages, page, middle: median(growths), why } };
     };
-    const b = reading("base", 0);
+    const b = single ? null : reading("base", 0);
     const h = reading("head", 1);
-    const waived = waiveComparison(of.case, h.sample?.why === null);
     const show = (/** @type {number | undefined} */ n) => n === undefined ? "none" : whole(n);
+    if (b === null) {
+      if (h.sample?.why) against.push(`idle memory ${what} is not decided (${code(h.sample.why)})`);
+      return [what, show(h.sample?.middle), h.shown, h.sample?.why ? "not decided" : ""];
+    }
+    const waived = waiveComparison(of.case, h.sample?.why === null);
     const start = [what, show(b.sample?.middle), show(h.sample?.middle)];
     if (waived) return [...start, "", "", "", b.shown, h.shown, "not compared"];
     if (!h.sample || (!b.sample && !baseCannotRun(of.case))) return [...start, "", "", "", b.shown, h.shown, "no figure"];
@@ -566,19 +676,19 @@ export function compare(base, head, { description = "", names = { base: "base", 
   });
 
   const answers = namesOfCases.map((name) => {
-    const found = { base: /** @type {ReturnType<typeof captured>} */ (builds.base.answers.get(name)), head: /** @type {ReturnType<typeof captured>} */ (builds.head.answers.get(name)) };
-    const none = SIDES.filter((side) => found[side].why !== null && (side !== "base" || !baseCannotRun(name)));
+    const found = { base: /** @type {ReturnType<typeof captured>} */ (builds.base?.answers.get(name)), head: /** @type {ReturnType<typeof captured>} */ (builds.head.answers.get(name)) };
+    const none = observed.filter((side) => found[side].why !== null && (side !== "base" || !baseCannotRun(name)));
     lacks(`${code(name)} has no answer`, Object.fromEntries(none.map((side) => [side, /** @type {string} */ (found[side].why).split("\n")[0]])));
+    if (single) return { name, state: none.length === 0 ? "observed" : "none" };
     if (waiveComparison(name, found.head.why === null)) return { name, state: "uncompared" };
     return { name, state: none.length > 0 ? "none" : found.base.bytes.equals(found.head.bytes) ? "same" : "differ" };
   });
-  const sums = { base: unbuilt.base === undefined ? checksum(base) : undefined, head: unbuilt.head === undefined ? checksum(head) : undefined };
-  const oneBinary = sums.base === sums.head ? sums.base : undefined;
   const differ = answers.filter(({ state }) => state === "differ").map(({ name }) => code(name));
   const unread = answers.filter(({ state }) => state === "none").map(({ name }) => code(name));
-  const compared = answers.filter(({ state }) => state !== "uncompared").length;
-  const where = compared === answers.length ? `all ${compared} cases` : `${compared} cases both ran`;
-  const answered = (oneBinary === undefined ? [
+  const compared = answers.filter(({ state }) => state !== "uncompared");
+  const units = native ? `${compared.length} slots (${new Set(compared.map(({ name }) => cases[name])).size} distinct configurations)` : `${compared.length} cases`;
+  const where = compared.length === answers.length ? `all ${units}` : `${units} both ran`;
+  const answered = single ? unread.length > 0 ? `No answer was recorded in ${unread.join(", ")}.` : `One answer was recorded in each of the ${units}.` : (oneBinary === undefined ? [
     differ.length > 0 ? `The two builds answer differently in ${differ.join(", ")}: a count of two builds that answer differently compares two different jobs, which the review weighs.` : "",
     unread.length > 0 ? `No answer to compare in ${unread.join(", ")}.` : "",
     differ.length + unread.length === 0 ? `Both builds give the same answer, byte for byte with its \`Date\` and \`ETag\` masked, in ${where}.` : "",
@@ -608,7 +718,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
   let status = 0;
   let verdict;
   if (way === "counted" && holds) {
-    verdict = `**Passes as counted.** No case's instructions a request rise by more than +0.5% of base's, no case's allocations rise, idle memory does not rise, and both builds gave every case ${uncompared.size === 0 ? "" : "compared "}its answer. ${read}`;
+    verdict = `**Passes as counted.** No case's instruction count rises by more than +0.5% of base's, no case's allocations rise, idle memory does not rise, and both builds gave every case ${uncompared.size === 0 ? "" : "compared "}its answer. ${read}`;
   } else if (way === "counted") {
     status = 1;
     verdict = `**Does not pass as counted:** ${why}. ${read} By ${rule} the change is then measured: the description says \`Request path: measured\`, gives what the measured way asks, and keeps these counts.`;
@@ -632,23 +742,30 @@ export function compare(base, head, { description = "", names = { base: "base", 
     status = 1;
     verdict = `**Nothing compared:** no probe from ${stopped.join(" or ")}. GNU \`timeout\` returns 124 when it stops a command at its limit and 137 when it has to kill it. A command's own exit 124 or an unrelated KILL can give the same statuses. The elapsed seconds beside the limit give context, not proof of the cause; this verdict does not say the change broke the probe. ${read} The job fails whatever the description says and may be run again (README.md, The hosted job).`;
   }
-  if (oneBinary !== undefined) {
+  if (single) {
+    status = holds ? 0 : 1;
+    verdict = `**One binary: nothing compared.** The verified SHA-256 of both builds was ${code(/** @type {string} */ (oneBinary))}. Only head's probe was run. Its evidence is ${holds ? "complete" : `incomplete: ${why}`}. ${read}`;
+  } else if (oneBinary !== undefined) {
     status = 0;
     verdict = `**One binary: nothing compared.** Base and head built the same probe, byte for byte (SHA-256 ${code(oneBinary)}), so any figures below are the runner's readings of one binary and decide nothing, whatever the description declares (README.md, The hosted job). As two builds the rule would ${holds ? "pass" : `not pass: ${why}`}. ${read}`;
   }
 
+  const pairs = namesOfCases.filter((name) => cases[name]?.afterPost);
+  const offers = namesOfCases.filter((name) => cases[name]?.stalledOffer);
   const markdown = [
     `## What a request costs: ${code(short(names.head))} against ${code(short(names.base))}`,
     verdict,
-    ...(oneBinary === undefined ? [] : ["The tables below show the available readings from two runs of one binary, not a comparison of two binaries."]),
+    ...(single ? ["The tables show one set of observed readings, not a comparison."] : oneBinary === undefined ? [] : ["The tables below show the available readings from two runs of one binary, not a comparison of two binaries."]),
     answered,
-    "### Instructions a request",
-    table(["Case", "Base", "Head", "Difference", "Percent", "Base's counts", "Head's counts", "Rule"], instructions),
-    "### Allocations a request",
-    table(["Case", "Base", "Head", "Difference", "Percent", "Base's calls", "Head's calls", "Rule"], allocations),
+    ...(pairs.length > 0 ? [`For ${pairs.map(code).join(", ")}, the instructions and allocations are per connection and include both requests, not just the refusal.`] : []),
+    ...(offers.length > 0 ? [`For ${offers.map(code).join(", ")}, the instructions and allocations are per connection and include all ${OFFER_REPLIES} requests, not just the offer.`] : []),
+    "### Instructions per request or connection",
+    table(single ? ["Case", "Observed median", "Counts"] : ["Case", "Base", "Head", "Difference", "Percent", "Base's counts", "Head's counts", "Rule"], instructions),
+    "### Allocations per request or connection",
+    table(single ? ["Case", "Observed allocations", "Calls"] : ["Case", "Base", "Head", "Difference", "Percent", "Base's calls", "Head's calls", "Rule"], allocations),
     "### Memory idle connections hold",
-    `Each run's growth in allocator live bytes over its ${whole(connections)} connections, with resident growth in bytes in parentheses. Only live growth decides: a rise is allowed up to the larger of base's three span and ${FLOOR_WORD} pages.`,
-    table(["Reading", "Base's median", "Head's median", "Difference", "Percent", "Allowed", "Base's runs", "Head's runs", "Rule"], idle),
+    `Each run's growth in allocator live bytes over its ${whole(connections)} connections, with resident growth in bytes in parentheses.${single ? "" : ` Only live growth decides: a rise is allowed up to the larger of base's three span and ${FLOOR_WORD} pages.`}`,
+    table(single ? ["Reading", "Observed median", "Runs", "Rule"] : ["Reading", "Base's median", "Head's median", "Difference", "Percent", "Allowed", "Base's runs", "Head's runs", "Rule"], idle),
     "Each run, with what decides it (as `idle.mjs` prints a run on a host, and in its place in a description):",
     ["```text", ...records, "```"].join("\n"),
     ...(refusals.length > 0 ? ["### Runs that gave no figure", refusals.join("\n")] : []),
@@ -659,29 +776,37 @@ export function compare(base, head, { description = "", names = { base: "base", 
 function main() {
   let parsed;
   try {
-    parsed = parseArgs({ allowPositionals: true, options: { readings: { type: "boolean", default: false }, allocator: { type: "boolean", default: false }, description: { type: "string" }, base: { type: "string" }, head: { type: "string" } } });
+    parsed = parseArgs({ allowPositionals: true, options: { readings: { type: "boolean", default: false }, allocator: { type: "boolean", default: false }, part: { type: "string" }, description: { type: "string" }, base: { type: "string" }, head: { type: "string" }, collection: { type: "string" } } });
   } catch (error) {
     parsed = null;
     console.error(/** @type {Error} */ (error).message);
   }
-  const usage = "usage: node compare.mjs --readings [--allocator] | node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>] | node compare.mjs <diagnostic directory> --allocator";
-  if (parsed?.values.readings && parsed.positionals.length === 0) {
-    for (const { file, script, options } of readings({ allocator: parsed.values.allocator })) console.log([file, script, ...options].join(" "));
+  const usage = "usage: node compare.mjs --readings [--allocator] | node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>] [--collection <receipt>] | node compare.mjs <diagnostic directory> --allocator; --readings may instead use --part kept|turnover";
+  const part = parsed?.values.part;
+  if (parsed?.values.readings && parsed.positionals.length === 0 && parsed.values.collection === undefined &&
+      (part === undefined || (!parsed.values.allocator && (part === "kept" || part === "turnover")))) {
+    for (const { file, script, options } of readings({ allocator: parsed.values.allocator, part })) console.log([file, script, ...options].join(" "));
     return;
   }
   const [base, head] = parsed?.positionals ?? [];
   const valid = parsed?.values.allocator
-    ? parsed.positionals.length === 1 && [parsed.values.description, parsed.values.base, parsed.values.head].every((value) => value === undefined)
+    ? parsed.positionals.length === 1 && [parsed.values.description, parsed.values.base, parsed.values.head, parsed.values.collection].every((value) => value === undefined)
     : head && parsed?.positionals.length === 2;
-  if (!parsed || !base || !valid || parsed.values.readings) {
+  if (!parsed || !base || !valid || parsed.values.readings || part !== undefined) {
     console.error(usage);
     process.exitCode = 2;
     return;
   }
-  const { description, allocator, base: baseName, head: headName } = parsed.values;
+  const { description, allocator, base: baseName, head: headName, collection: receipt } = parsed.values;
   const names = { base: baseName ?? "base", head: headName ?? "head" };
+  if (receipt !== undefined && !existsSync(receipt)) {
+    console.error("missing collection receipt");
+    process.exitCode = 1;
+    return;
+  }
   const { markdown, status } = allocator ? allocatorReport(base)
-    : compare(base, head, { description: description === undefined ? "" : readFileSync(description, "utf8"), names });
+    : compare(base, head, { description: description === undefined ? "" : readFileSync(description, "utf8"), names,
+      collection: receipt === undefined ? undefined : readFileSync(receipt, "utf8"), native: receipt === undefined && process.env.REQUEST_COST_NATIVE === "1" });
   process.stdout.write(markdown);
   process.exitCode = status;
 }

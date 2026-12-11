@@ -229,6 +229,74 @@ async fn an_unsendable_response_head_leaves_the_previous_reply_whole() {
     }
 }
 
+#[cfg(feature = "log")]
+#[tokio::test(start_paused = true)]
+async fn only_unsendable_response_heads_warn_once_and_close_without_bytes() {
+    let lines = Lines(Arc::default());
+    let _logging = log_to(&lines);
+    for (method, headers, streaming, reason) in [
+        ("GET", &[("content-length", "4")][..], false, Some("Content-Length does not match the response body size")),
+        ("GET", &[("content-length", "not-a-length")][..], false, Some("invalid Content-Length")),
+        ("GET", &[("content-length", "not-a-length")][..], true, Some("invalid Content-Length")),
+        ("GET", &[("content-length", "5"), ("content-length", "4")][..], true, Some("conflicting Content-Length values")),
+        ("HEAD", &[("content-length", "5"), ("content-length", "5")][..], false, Some("more than one Content-Length")),
+        (
+            "GET",
+            &[("content-length", "5"), ("transfer-encoding", "chunked")][..],
+            false,
+            Some("conflicting response framing fields"),
+        ),
+        (
+            "GET",
+            &[("transfer-encoding", "chunked"), ("content-length", "5")][..],
+            false,
+            Some("conflicting response framing fields"),
+        ),
+        ("GET", &[("content-length", "5")][..], false, None),
+    ] {
+        for minor in [0, 1] {
+            let scenario = format!("{method} HTTP/1.{minor} {headers:?}, streaming: {streaming}");
+            let ran = Ledger::default();
+            let case = move || {
+                let body = if method == "HEAD" {
+                    Body::empty()
+                } else if streaming {
+                    unknown(stream::iter([Ok(Bytes::from_static(b"five!"))]))
+                } else {
+                    Body::from("five!")
+                };
+                let mut response = reply("case", body);
+                for (name, value) in headers {
+                    response.headers_mut().append(*name, http::HeaderValue::from_static(value));
+                }
+                response
+            };
+            let mut client = connect(app(&ran, case), true, PIPE);
+            let requests = format!(
+                "{method} /case HTTP/1.{minor}\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n\
+                 GET /after HTTP/1.{minor}\r\nhost: localhost\r\nconnection: close\r\n\r\n"
+            );
+            client.write_all(requests.as_bytes()).await.unwrap();
+            let wire = eof(&mut client).await;
+            if reason.is_some() {
+                assert!(wire.is_empty(), "{scenario}: no bytes from the refused reply");
+                assert_eq!(*ran.lock().unwrap(), ["case"], "{scenario}");
+            } else {
+                let rest = framed_in(&wire, minor, "case", ("content-length", b"5"));
+                let rest = rest.strip_prefix(b"five!").expect("whole case body");
+                assert_eq!(framed_in(rest, minor, "after", ("content-length", b"5")), b"after", "{scenario}");
+                assert_eq!(*ran.lock().unwrap(), ["case", "after"], "{scenario}");
+            }
+            let bytes = std::mem::take(&mut *lines.0.lock().unwrap());
+            let text = std::str::from_utf8(&bytes).unwrap();
+            let warnings: Vec<_> = text.lines().map(str::trim_start).filter(|line| line.starts_with("WARN ")).collect();
+            let expected =
+                reason.map(|reason| format!("WARN corten::h1: cannot send response head; closing connection: {reason}"));
+            assert_eq!(warnings, expected.as_slice(), "{scenario}");
+        }
+    }
+}
+
 /// A final informational answer is replaced with an empty `500` that ends the connection, while a
 /// task the handler started holds the request's unfinished upload. The own connection's `101` to
 /// HTTP/1.0 is a switch it refuses: as for a refused switch on HTTP/1.1, the connection closes
@@ -539,8 +607,9 @@ impl tracing::Subscriber for Logged {
 
 /// An answer marked with a version HTTP/1.1 cannot say (HTTP/3, HTTP/0.9) panicked hyper's
 /// connection task, and Corten's own connection refused it. On both connections, compare ordinary
-/// replies and a `101` from Corten's helper. On hyper alone, also compare a raw `101`. A successful
-/// `CONNECT` opens a tunnel on hyper and becomes an empty, closing `501` on the own connection.
+/// replies, a `101` from Corten's helper and a successful `CONNECT` to a tunnel the app registers
+/// with `App::connect`, which both connections hand the socket. On hyper alone, also compare a raw
+/// `101`.
 /// A `103` to HTTP/1.0 becomes an empty `500`, written as HTTP/1.1 by hyper and as HTTP/1.0 by
 /// the own connection. In each case the HTTP/3 and HTTP/0.9 markers give the same bytes,
 /// transport shutdowns and access events as the HTTP/1.1 marker on that connection, with the
@@ -552,7 +621,7 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
     const OLD: &str = "GET /case HTTP/1.0\r\nhost: localhost\r\n\r\n";
     const OLD_KEPT: &str = "GET /case HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n";
     const UPGRADE: &str = "GET /case HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: test\r\n\r\n";
-    const TUNNEL: &str = "CONNECT /case HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    const TUNNEL: &str = "CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n";
     /// What the route writes on the connection it is switched to, then shuts it.
     const SWITCHED: &[u8] = b"switched";
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -563,7 +632,6 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
         HelperSwitch,
         RawSwitch,
         Tunnel,
-        RefusedTunnel,
     }
     /// What a connection did with an answer: the bytes it sent, how often it shut its transport
     /// down, the access events and the warnings and errors logged.
@@ -616,7 +684,7 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                     } else {
                         crate::router::any(move |mut req: Request<Body>| {
                             ran.lock().unwrap().push("case");
-                            let mut response = if matches!(then, Then::RawSwitch | Then::Tunnel) {
+                            let mut response = if then == Then::RawSwitch {
                                 let on = hyper::upgrade::on(&mut req);
                                 let switched = switched.clone();
                                 tokio::spawn(async move {
@@ -651,7 +719,26 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                     .route("/before", tagged_route("before"))
                     .route("/case", case)
                     .route("/after", tagged_route("after"));
-                let app = App::new(Routes::from(table)).own_http1(own).max_request_head(HEAD_LIMIT).access_log(true);
+                let app = App::new(Routes::from(table)).test_connection(own).max_request_head(HEAD_LIMIT).access_log(true);
+                let app = if then == Then::Tunnel {
+                    let (ran, switched) = (ran.clone(), switched.clone());
+                    app.connect(move |mut req: Request<Body>| {
+                        ran.lock().unwrap().push("case");
+                        let on = crate::upgrade::on(&mut req);
+                        let switched = switched.clone();
+                        tokio::spawn(async move {
+                            let mut io = on.await.unwrap();
+                            switched.fetch_add(1, Relaxed);
+                            io.write_all(SWITCHED).await.unwrap();
+                            io.shutdown().await.unwrap();
+                        });
+                        let mut response = reply("case", Body::empty());
+                        *response.version_mut() = version;
+                        ready(response)
+                    })
+                } else {
+                    app
+                };
                 let shut = Arc::new(AtomicUsize::new(0));
                 let wrap = {
                     let shut = shut.clone();
@@ -663,11 +750,7 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 connect.send(io).unwrap();
                 logged.0.lock().unwrap().clear();
                 let panics = PANICS.get();
-                let (status, then) = match then {
-                    Then::Tunnel if own => (501, Then::RefusedTunnel),
-                    Then::ReplacedInformational => (500, then),
-                    _ => (status, then),
-                };
+                let status = if then == Then::ReplacedInformational { 500 } else { status };
                 // hyper writes its replacement as HTTP/1.1; Corten's own connection, in the request's version.
                 let minor = if own && then == Then::ReplacedInformational { 0 } else { minor };
                 let after = if matches!(then, Then::HelperSwitch | Then::RawSwitch | Then::Tunnel) { "" } else { AFTER };
@@ -690,11 +773,8 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 );
                 let named =
                     |name| head.headers.iter().filter(move |line| line.name.eq_ignore_ascii_case(name)).map(|line| line.value);
-                if matches!(then, Then::RefusedTunnel | Then::ReplacedInformational) {
+                if then == Then::ReplacedInformational {
                     assert!(named("x-reply-tag").next().is_none(), "{scenario:?}: {head:?}");
-                    if then == Then::RefusedTunnel {
-                        assert!(named("connection").eq([b"close".as_slice()]), "{scenario:?}: {head:?}");
-                    }
                     assert!(named("content-length").eq([b"0".as_slice()]), "{scenario:?}: {head:?}");
                 } else {
                     assert!(named("x-reply-tag").eq([b"case".as_slice()]), "{scenario:?}: {head:?}");
@@ -712,11 +792,6 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                     Then::HelperSwitch | Then::RawSwitch | Then::Tunnel => {
                         assert_eq!(rest, SWITCHED, "{scenario:?}; the route's bytes through the switched connection");
                         assert_eq!(switched.load(Relaxed), 1, "{scenario:?}; the route's upgrade future given the socket");
-                    }
-                    Then::RefusedTunnel => {
-                        assert!(rest.is_empty(), "{scenario:?}; no body or further reply: {rest:?}");
-                        assert_eq!(switched.load(Relaxed), 0, "{scenario:?}; the route did not get the socket");
-                        assert_eq!(shut.load(Relaxed), 1, "{scenario:?}; the transport shut down");
                     }
                 }
                 let ran = ran.lock().unwrap().clone();
@@ -740,9 +815,10 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                         assert!(seen.others.is_empty(), "{scenario:?}; no warning or error: {:?}", seen.others);
                     }
                     let case = format!(" status={status}");
+                    let path = if then == Then::Tunnel { "path=\"\"" } else { "path=\"/case\"" };
                     assert!(
                         seen.access.iter().any(|(level, _, line)| *level == tracing::Level::INFO
-                            && line.contains("path=\"/case\"")
+                            && line.contains(path)
                             && line.contains(&case)),
                         "{scenario:?}; the answer's access event: {:?}",
                         seen.access
@@ -840,7 +916,7 @@ impl AsyncWrite for Scripted {
 
 async fn written_exchange(own: bool, fail: Option<Fail>) -> (Vec<u8>, Ledger, Arc<Mutex<Written>>) {
     let ran = Ledger::default();
-    let app = app(&ran, || reply("case", Body::from(Bytes::from_static(&WRITE_BODY)))).own_http1(own);
+    let app = app(&ran, || reply("case", Body::from(Bytes::from_static(&WRITE_BODY)))).test_connection(own);
     let written = Arc::new(Mutex::new(Written::default()));
     let wrap = {
         let written = written.clone();
@@ -954,8 +1030,12 @@ async fn a_large_response_to_a_departing_reader_is_a_valid_prefix() {
                     release_last.notify_one();
                 }
                 data.extend(eof(&mut client).await);
-                if hold_last {
-                    assert!(data.len() < FULL, "own: {own}; finished the reply after the reader's end was observable");
+                // hyper's gives up the answer where it finds the reader's end; Corten's finishes it
+                // for a reader that has only closed its side (RFC 9112, section 9.6).
+                if own {
+                    assert_eq!(data.len(), FULL, "own: {own}; finished the reply for a reader that closed its side");
+                } else if hold_last {
+                    assert!(data.len() < FULL, "own: {own}; gave up the reply after the reader's end was observable");
                 }
                 let (heads, whole): &(Vec<u8>, Vec<u8>) = control.as_ref().unwrap();
                 assert_eq!(&undated(&before), heads, "own: {own}");

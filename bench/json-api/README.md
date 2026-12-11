@@ -287,7 +287,13 @@ ticks, exact membership path, and populated status across each read. All samples
 must belong to the same process and cgroup. This assumes a dedicated host without
 privileged process migration or mount manipulation. It cannot see between-read state.
 
-Host timestamps bracket all kernel reads, not stdout arrival. The upper bound
+Host timestamps bracket all kernel reads, not stdout arrival. The wall-clock read
+and immediately following monotonic reading keep their existing meaning. A preceding
+monotonic read checks whether the pair was interrupted. If the bracket takes more
+than 1 ms, the sampler tries again, at most three times in all. Even a pair too
+wide to save must agree with later readings within their observed brackets and
+the existing 2 ms clock tolerance. Failure to pair the clocks refuses the
+acquisition; the elapsed agreement and saved replay checks are unchanged. The upper bound
 includes the complete final millisecond and must fit in Docker's nanosecond
 lifetime, with no grace. Slots start one second after the rounded-up Docker start
 timestamp. Replay derives the schedule from the exact lifetime and requires a
@@ -492,6 +498,18 @@ duplicate-free subset of hash-bound `sourceFiles` inspected for the actual trans
 including retry behavior. The bundle may use `json-api-native-audits/v2`. No positive
 audit is generated here. V1 audits still admit successful phases but cannot establish
 failed-API bounds. Audit truth/independence remains the operator's source-review boundary.
+
+Corten's native Catalog and Marketplace record routes use one direct HTTP/1.1 GET
+and drive its connection in the request future. The existing ten-second deadline
+covers connecting and reading. A 404 denotes a missing record only after its HTTP
+body is complete; other unsuccessful statuses likewise consume and discard their
+bodies. The request return or deadline drops the local socket without waiting for
+a background task. This does not prove the peer finished its own work. Page and
+form reads keep their existing pooled clients.
+
+Express's native Catalog and Marketplace record routes discard an upstream 404's
+body without buffering it. Only a complete response denotes a missing record;
+an incomplete one fails as a source error without retrying.
 
 ASP.NET and ASP.NET AOT's native JSON routes use HTTP/1.1 GETs with explicit empty
 content, no Expect handshake and no redirect follow. This keeps connection pooling

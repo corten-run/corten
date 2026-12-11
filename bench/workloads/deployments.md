@@ -277,6 +277,11 @@ The image builds compare the shipped file against the builder's file. The hosted
 Catalog parity check also runs the standalone image-bound probe and requires the build
 patch in its report.
 
+New [Catalog group attempts](../catalog/README.md) retain normalized image runtime
+observations after timing and verify the receipt on replay. This is not yet a
+receipt for other workload groups, and it does not infer an unobserved version from a
+build label or prove what the serving process resolved.
+
 For a local check, use the full image ID from the exact build
 (`docker build --iidfile`), not its tag. Read the appropriate file without
 starting the app or pulling an image:
@@ -287,9 +292,10 @@ docker run --rm --pull=never --network=none --read-only --no-healthcheck \
 ```
 
 A missing file on an older image is unknown, not a reason to use the
-current recipe's version. The files are new image inputs. Official
-rounds do not yet collect or replay this evidence; this does not change
-past results or qualify a new round.
+current recipe's version. The image-side files are inputs for future builds.
+The Catalog runtime probe can read the OTP file, but the AOT SDK file is
+not yet collected into a round receipt. Neither changes past results or
+qualifies a new round.
 
 ## Primary sources
 

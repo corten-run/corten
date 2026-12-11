@@ -75,8 +75,8 @@ for c in $CPU_SERVER $(echo "$CPU_LOAD" | tr ',' ' ') $CPU_DRIVER; do taskset -c
 RES=$WORK/results
 mkdir -p "$RES"
 [ ! -f "$HOME/.cargo/env" ] || . "$HOME/.cargo/env"
-RUN_ID=$(cat /proc/sys/kernel/random/uuid)
-echo "$RUN_ID" >"$RES/run-id"
+RUN_ID=sealed-v1-$(cat /proc/sys/kernel/random/uuid) || finish 1 "refused: cannot generate this run's id"
+(set -C; printf '%s\n' "$RUN_ID" >"$RES/run-id") || finish 1 "refused: cannot record this run's id"
 [ "$DRY" = 0 ] || echo "DRY RUN: K=$K, R=$R, $TURN s turns; a test of the scripts, read for nothing" >"$RES/DRYRUN"
 cp -R "$PL" "$RES/plan"
 say() { echo "$*" | tee -a "$RES/progress.log"; }
@@ -94,7 +94,7 @@ done
 [ $ok = 1 ] || { cat "$pf/counts.perf" 2>/dev/null; finish 1 "perf-preflight-failed: perf cannot count $EVENTS, each above zero and at 100%, here (results/preflight/counts.perf)"; }
 
 # What build.sh checked, in the results before any turn, so a report has it whatever happens later.
-cp "$B/sha256.txt" "$B/built-for.txt" "$RES/"
+cp "$B/sha256.txt" "$B/built-for.txt" "$RES/" || finish 1 "refused: could not save the build's identity"
 mkdir -p "$RES/layout" "$RES/maps" && cp "$B"/layout/*.txt "$RES/layout/"
 for s in $SIDES; do
     cp "$B/record-$s.json" "$RES/"; cp "$WORK/maps/$s.map.gz" "$RES/maps/"; cp "$WORK/capture/$s/args.json" "$RES/link-$s.json"; cp "$WORK/build-$s.env" "$RES/"
@@ -136,6 +136,11 @@ export KIT START REQ_PATH STATUS EVENTS CPU_SERVER CPU_LOAD WRK_T WRK_C TURN EXP
 export HEADERS="$PL/headers.txt" SCRIPT="$PL/request.lua" MASK_JSON="$PL/mask.json" WARMUP=1
 export PLACEMENT_PLAN="$PL/plan.json"
 nth() { echo "$2" | cut -d' ' -f"$1"; }
+check_binary() { # <binary name> <saved digest>
+    if binary_sum=$(sha256sum <"$B/$1") && [ "${binary_sum%% *}" = "$2" ]; then return 0; fi
+    printf '%s: build digest mismatch or binary unreadable\n' "$1" >&2
+    return 1
+}
 
 # one <comparison> <i> <out dir> <seq>: placement i of a comparison, stopped after the plan's
 # time limit (timeout signals turns.sh's whole process group, its servers, perf and wrk included,
@@ -147,19 +152,35 @@ one() {
         change-$W) hp=${PADS_HEAD:+$q}; A=base-p$p; Bn=head-p${hp:-$p}; expect=$EXPECT ;;
         *) echo "no comparison $1" >&2; return 1 ;;
     esac
-    mkdir -p "$3"
-    { echo "comparison $1 placement $2 workload $W"; echo "A $A $(grep "^$A " "$B/sha256.txt" | cut -d' ' -f2)"; echo "B $Bn $(grep "^$Bn " "$B/sha256.txt" | cut -d' ' -f2)"
-      echo "run $RUN_ID"; echo "plan $PLAN_SHA"; echo "seq $4"; echo "started $(date -u +%FT%TZ)"; } >"$3/placement.txt"
-    EXPECT=$expect timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$3" "$W" "$R" "$B/$A" "$B/$Bn"
+    a_sha=$(awk -v name="$A" '$1 == name { print $2 }' "$RES/sha256.txt") || return 1
+    b_sha=$(awk -v name="$Bn" '$1 == name { print $2 }' "$RES/sha256.txt") || return 1
+    check_binary "$A" "$a_sha" && check_binary "$Bn" "$b_sha" || return 1
+    mkdir -p "$3" || return 1
+    scope=$(printf '%s\n' "comparison $1 placement $2 workload $W" "A $A $a_sha" "B $Bn $b_sha" "run $RUN_ID" "plan $PLAN_SHA" "seq $4")
+    printf '%s\nstarted %s\n' "$scope" "$(date -u +%FT%TZ)" >"$3/placement.txt" || return 1
+    placement=$(printf '%s\n' "$scope" | sha256sum) || return 1
+    placement=${placement%% *}
+    EXPECT=$expect timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$3" "$W" "$R" "$B/$A" "$B/$Bn" --placement "$placement"
     rc=$?
-    [ $rc = 0 ] || { [ $rc = 124 ] || [ $rc = 137 ] && echo "$1 p$2: stopped after $PLACEMENT_SECONDS s (timeout, exit $rc)" >&2; return 1; }
+    if [ "$rc" -ne 0 ]; then
+        case $rc in 124|137) echo "$1 p$2: stopped after $PLACEMENT_SECONDS s (timeout, exit $rc)" >&2;; esac
+        for log in "$3"/turn-*.perf.tools.log; do
+            [ ! -s "$log" ] || printf 'Turn failure and cleanup details: %s\n' "$log" >&2
+        done
+        return 1
+    fi
+    check_binary "$A" "$a_sha" && check_binary "$Bn" "$b_sha" || return 1
     # Every recorded turn left its row: 2 a pair, after the header.
     [ "$(( $(wc -l <"$3/counts-$W.csv") - 1 ))" = $((2 * R)) ] || { echo "$1 p$2: counts-$W.csv does not hold $((2 * R)) turns" >&2; return 1; }
-    echo "ended $(date -u +%FT%TZ)" >>"$3/placement.txt"
+    answer=$(sed -n '8s/^answers sha256 //p' "$3/placement.txt") || return 1
+    [ "${#answer}" -eq 64 ] || return 1
+    csv=$(sha256sum <"$3/counts-$W.csv") || return 1
+    counts=$(printf 'placement-counts/v1\n%s\n%s\n%s\n' "$placement" "$answer" "${csv%% *}" | sha256sum) || return 1
+    printf 'counts sha256 %s\nended %s\n' "${counts%% *}" "$(date -u +%FT%TZ)" >>"$3/placement.txt"
 }
 
 say "== run $RUN_ID: $PART $W, plan $PLAN_SHA; verify start $(date -u +%T)"
-sh "$KIT/verify.sh" "$WORK" "$RES/verify" >"$RES/verify.log" 2>&1 || { tail -20 "$RES/verify.log"; finish 1 "verify-failed: a placement does not answer as its unpadded binary, or the plan's mask does not hold (results/verify.log)"; }
+sh "$KIT/verify.sh" "$WORK" "$RES/verify" "$RUN_ID" >"$RES/verify.log" 2>&1 || { tail -20 "$RES/verify.log"; finish 1 "verify-failed: a placement does not answer as its unpadded binary, or the plan's mask does not hold (results/verify.log)"; }
 tail -1 "$RES/verify.log" | tee -a "$RES/progress.log"
 say "== turns start $(date -u +%T); $(( $(wc -l <"$RES/schedule.txt") )) placements to run"
 FAILED=
