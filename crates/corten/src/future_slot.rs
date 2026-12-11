@@ -30,7 +30,7 @@ impl Plan {
     pub(crate) fn scope<F: Future>(self, f: F) -> impl Future<Output = F::Output> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let owner = NEXT.fetch_add(1, Ordering::Relaxed);
-        POOL.scope(Pool { owner, plan: self, slots: Default::default() }, f)
+        POOL.scope(Pool { owner, plan: self, slots: Default::default(), headers: Default::default() }, f)
     }
 }
 #[derive(Default)]
@@ -44,6 +44,30 @@ struct Pool {
     owner: u64,
     plan: Plan,
     slots: [Cell<Spare>; 2],
+    headers: Cell<Option<http::HeaderMap>>,
+}
+
+pub(crate) fn release_parts(parts: http::request::Parts) {
+    let _ = POOL.try_with(|pool| {
+        let mut headers = parts.headers;
+        if (crate::response::APP_HEADERS..=32).contains(&headers.capacity()) && headers.len() <= 32 {
+            headers.clear();
+            pool.headers.set(Some(headers));
+        }
+    });
+}
+
+pub(crate) fn body(req: crate::handler::Request) -> crate::body::Body {
+    let (parts, body) = req.into_parts();
+    release_parts(parts);
+    body
+}
+
+pub(crate) fn headers() -> http::HeaderMap {
+    POOL.try_with(|pool| pool.headers.take())
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| http::HeaderMap::with_capacity(crate::response::APP_HEADERS))
 }
 tokio::task_local! {static POOL: Pool;}
 type Erased = Pin<RecycleBox<dyn Future<Output = Response> + Send>>;
