@@ -17,7 +17,7 @@ async fn with_cookie_sets_each_cookie_in_order() {
 }
 
 #[tokio::test]
-async fn a_response_keeps_utf8_cookie_paths_and_uri_redirects() {
+async fn a_response_encodes_utf8_cookie_paths_and_keeps_uri_redirects() {
     let routes = Table::new().route(
         "/",
         get(|req: Req| async move {
@@ -28,7 +28,7 @@ async fn a_response_keeps_utf8_cookie_paths_and_uri_redirects() {
     let res = app(routes, None).oneshot(Request::get("/").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::MOVED_PERMANENTLY);
     assert_eq!(res.headers()[header::LOCATION].as_bytes(), "https://example.com/caf\u{e9}?city=Z\u{fc}rich".as_bytes());
-    assert_eq!(res.headers()[header::SET_COOKIE].as_bytes(), "a=1; Path=/caf\u{e9}; SameSite=Lax; HttpOnly; Secure".as_bytes());
+    assert_eq!(res.headers()[header::SET_COOKIE], "a=1; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure");
 }
 
 /// Bytes as the app names their type: private by default, and a year in any cache when the URL

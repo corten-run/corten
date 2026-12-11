@@ -3568,7 +3568,9 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    stored by a shared cache. A JSON sign-in sets it the same way, `Json(session).with_cookie(..)`.
    Never append a `Set-Cookie` header by hand.
    `SetCookie::path` requires a leading `/` and rejects semicolons and ASCII control bytes where
-   you set it. Non-ASCII paths are sent as UTF-8 bytes.
+   you set it. It sends the path as a browser asks for it: `path("/café")` is `Path=/caf%C3%A9`,
+   since a browser matches the cookie's path against the encoded request path byte for byte. A
+   path you encoded already is sent as you gave it.
    A return address the sign-in page was given (`?next=/account/cart`) is text from outside:
    `corten::Local::parse(&next)` keeps it only when it is a path on this site (not `//host`,
    `/\host`, a `..` segment or a full URL, so the redirect cannot lead elsewhere; nor a

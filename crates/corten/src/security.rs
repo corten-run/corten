@@ -3035,11 +3035,30 @@ pub mod cookie {
         }
 
         /// Panics on a path that does not start with `/`, or has a `;` or an ASCII control byte.
-        /// A non-ASCII path is sent as its UTF-8 bytes.
+        /// The path is sent as a browser asks for it: a byte the URL Standard's path
+        /// percent-encode set holds (non-ASCII, a space, `"`, `#`, `<`, `>`, `?`, `` ` ``, `{`,
+        /// `}`) is percent-encoded, so `path("/café")` is `Path=/caf%C3%A9`. A browser matches a
+        /// cookie's path against the request's byte for byte (RFC 6265 5.1.4), and the request's
+        /// is encoded. A `%` is kept, so a path already encoded is sent as given.
         #[track_caller]
         pub fn path(mut self, path: &str) -> Self {
             assert!(path.starts_with('/') && !path.bytes().any(|b| b == b';' || b.is_ascii_control()), "invalid cookie path");
-            self.path = path.into();
+            let encode = |b: u8| !b.is_ascii() || matches!(b, b' ' | b'"' | b'#' | b'<' | b'>' | b'?' | b'`' | b'{' | b'}');
+            if !path.bytes().any(encode) {
+                self.path = path.into();
+                return self;
+            }
+            let mut out = String::with_capacity(path.len() * 3);
+            for b in path.bytes() {
+                if encode(b) {
+                    out.push('%');
+                    out.push(char::from(b"0123456789ABCDEF"[usize::from(b >> 4)]));
+                    out.push(char::from(b"0123456789ABCDEF"[usize::from(b & 15)]));
+                } else {
+                    out.push(char::from(b));
+                }
+            }
+            self.path = out;
             self
         }
 
@@ -4373,11 +4392,26 @@ mod tests {
             cookie::SetCookie::new("s", "v").path("/account").header(),
             "s=v; Path=/account; SameSite=Lax; HttpOnly; Secure"
         );
-        // A non-ASCII path is not a control character: it is set and sent as its UTF-8 bytes.
+        // A browser asks for a non-ASCII path percent-encoded and matches the cookie's path
+        // against that byte for byte, so the cookie's is sent encoded too.
         assert_eq!(
-            cookie::SetCookie::new("s", "v").path("/caf\u{e9}").header().as_bytes(),
-            "s=v; Path=/caf\u{e9}; SameSite=Lax; HttpOnly; Secure".as_bytes()
+            cookie::SetCookie::new("s", "v").path("/caf\u{e9}").header(),
+            "s=v; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure"
         );
+        // The rest of the URL Standard's path set is encoded as a browser does; a `%` is kept,
+        // so a path already encoded is sent as given.
+        for (path, sent) in [
+            ("/a b\"#<>?`{}", "/a%20b%22%23%3C%3E%3F%60%7B%7D"),
+            ("/caf%C3%A9", "/caf%C3%A9"),
+            ("/a!$&'()*+,=@[]|~:-._", "/a!$&'()*+,=@[]|~:-._"),
+            ("/z\u{fc}rich/caf\u{e9}", "/z%C3%BCrich/caf%C3%A9"),
+        ] {
+            assert_eq!(
+                cookie::SetCookie::new("s", "v").path(path).header(),
+                format!("s=v; Path={sent}; SameSite=Lax; HttpOnly; Secure"),
+                "{path:?}"
+            );
+        }
     }
 
     #[test]
