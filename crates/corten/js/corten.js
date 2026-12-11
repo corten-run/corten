@@ -862,7 +862,7 @@ observer.observe(document.documentElement, { childList: true, subtree: true });
 export function subscribe(url, handlers, { signal } = {}) {
   if (signal?.aborted) return;
   // A retained subscription must keep its feed when a same-document navigation changes the URL.
-  const endpoint = new URL(url, document.baseURI).href;
+  const base = document.baseURI;
   /** @type {EventSource | null} */
   let source = null;
   /** @type {AbortController | null} */
@@ -926,7 +926,7 @@ export function subscribe(url, handlers, { signal } = {}) {
     if (!shown) status("syncing");
     const current = (request = new AbortController());
     try {
-      const res = await fetch(endpoint, { headers: { accept: "application/json" }, signal: current.signal });
+      const res = await fetch(new URL(url, base), { headers: { accept: "application/json" }, signal: current.signal });
       if (!res.ok) throw new Error(`corten: feed ${url} answered ${res.status}`);
       const snap = snapshotOf(await res.json());
       if (!snap) throw new Error(`corten: feed ${url} sent no snapshot`);
@@ -935,7 +935,7 @@ export function subscribe(url, handlers, { signal } = {}) {
       seq = snap.seq;
       // The rows are the server's own type, which the runtime does not check (`Row` is erased).
       handlers.snapshot(/** @type {Row[]} */ (snap.rows), snap.seq, snap.epoch);
-      listen(`${endpoint}/live?since=${encodeURIComponent(`${snap.epoch}-${snap.seq}`)}`, true);
+      listen(`${url}/live?since=${encodeURIComponent(`${snap.epoch}-${snap.seq}`)}`, true);
     } catch (error) {
       if (current.signal.aborted) return;
       console.error(error);
@@ -946,9 +946,10 @@ export function subscribe(url, handlers, { signal } = {}) {
   /** @param {string} liveUrl @param {boolean} [fresh] its cursor is the snapshot's just loaded */
   function listen(liveUrl, fresh = false) {
     if (signal?.aborted) return;
-    const es = new EventSource(liveUrl);
+    const address = new URL(liveUrl, base);
+    const es = new EventSource(address.href);
     source = es;
-    let cursor = new URL(liveUrl).searchParams.get("since") ?? "";
+    let cursor = address.searchParams.get("since") ?? "";
     /** @type {number | undefined} */
     let opened;
     es.addEventListener("open", () => {
@@ -961,7 +962,7 @@ export function subscribe(url, handlers, { signal } = {}) {
       if (source !== es || signal?.aborted) return;
       es.close();
       source = null;
-      const resume = () => listen(`${endpoint}/live?since=${encodeURIComponent(cursor)}`);
+      const resume = () => listen(`${url}/live?since=${encodeURIComponent(cursor)}`);
       // A patch or a second of quiet live time earns another quick retry. Repeated opens
       // that end immediately without delivering anything must not keep retrying quickly.
       if (opened !== undefined && (quick || performance.now() - opened >= 1000)) {

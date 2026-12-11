@@ -110,17 +110,18 @@ async function recoveryCases(page, errors, located, feeds) {
    * `forward`, and the `n`th snapshot `snapshot(n)`'s status (200: epoch `a`, seq 1, no rows, or
    * `body(n)`).
    * @param {string} name @param {(n: number) => string | { status: number }} stream
-   * @param {{ forward?: string, snapshot?: (n: number) => number, body?: (n: number) => string, stopOnLive?: number, stopOnPatch?: number, throwOnReconnect?: boolean, randomDraws?: number[], watchSync?: boolean, relative?: boolean }} [options]
+   * @param {{ forward?: string, snapshot?: (n: number) => number, body?: (n: number) => string, stopOnLive?: number, stopOnPatch?: number, throwOnReconnect?: boolean, randomDraws?: number[], watchSync?: boolean, relative?: boolean, origin?: boolean }} [options]
    */
-  const feedTimes = async (name, stream, { forward, snapshot, body, stopOnLive, stopOnPatch, throwOnReconnect, randomDraws, watchSync, relative } = {}) => {
+  const feedTimes = async (name, stream, { forward, snapshot, body, stopOnLive, stopOnPatch, throwOnReconnect, randomDraws, watchSync, relative, origin } = {}) => {
     const times = { snapshots: /** @type {number[]} */ ([]), streams: 0, streamsAt: /** @type {number[]} */ ([]), since: /** @type {(string | null)[]} */ ([]) };
     const label = `feed ${name}`;
-    const snapshotRoute = watchRoute(page, `${label} snapshot`, `**/feed/${name}`, (route) => {
+    const root = origin ? new URL("/", page.url()).href : "";
+    const snapshotRoute = watchRoute(page, `${label} snapshot`, origin ? root : `**/feed/${name}`, (route) => {
       times.snapshots.push(Date.now());
       const status = snapshot?.(times.snapshots.length) ?? 200;
       return deliverFixture(`${label}: deliver snapshot`, route, { status, contentType: "application/json", body: status === 200 ? (body?.(times.snapshots.length) ?? '{"epoch":"a","seq":1,"rows":[]}') : "{}" });
     });
-    const liveRoute = watchRoute(page, `${label} live`, `**/feed/${name}/live*`, (route) => {
+    const liveRoute = watchRoute(page, `${label} live`, origin ? `${root}live*` : `**/feed/${name}/live*`, (route) => {
       times.streams += 1;
       times.streamsAt.push(Date.now());
       times.since.push(new URL(route.request().url()).searchParams.get("since"));
@@ -151,7 +152,7 @@ async function recoveryCases(page, errors, located, feeds) {
     installingLive = true;
     await liveRoute.install();
     starting = true;
-    await driverStep(`${label}: start subscription`, page.evaluate(async ({ name, stopOnLive, stopOnPatch, throwOnReconnect, randomDraws, watchSync, relative }) => {
+    await driverStep(`${label}: start subscription`, page.evaluate(async ({ name, stopOnLive, stopOnPatch, throwOnReconnect, randomDraws, watchSync, relative, origin }) => {
       const w = /** @type {any} */ (window);
       w.__feeds ??= {};
       if (w.__feeds[name]?.stop.signal.aborted) return;
@@ -183,7 +184,7 @@ async function recoveryCases(page, errors, located, feeds) {
       }
       let live = 0;
       subscribe(
-        relative ? `.${url}` : url,
+        origin ? location.origin : relative ? `.${url}` : url,
         {
           snapshot: () => void (feed.snapshots += 1),
           patch: (/** @type {unknown} */ _, /** @type {number} */ seq) => {
@@ -205,7 +206,7 @@ async function recoveryCases(page, errors, located, feeds) {
         },
         { signal: stop.signal },
       );
-    }, { name, stopOnLive, stopOnPatch, throwOnReconnect, randomDraws, watchSync, relative }));
+    }, { name, stopOnLive, stopOnPatch, throwOnReconnect, randomDraws, watchSync, relative, origin }));
     return times;
   };
   /** Aborts the subscription and gives its status calls. @param {string} name */
@@ -393,6 +394,13 @@ async function recoveryCases(page, errors, located, feeds) {
       drop.sources[1].by === drop.sources[0].next,
     `replayed after ${catchUpMs} ms, waited ${drop.asked.map((ms) => ms?.toFixed(1) ?? "-").join(", ")} ms, page moved: ${drop.moved}; ${dropped.snapshots.length} snapshots, ${dropped.streams} streams since ${dropped.since.join(" ")}, patches ${droppedPatches.join()}`,
   );
+  const root = await feedTimes("root", () => patchEvent(2), { origin: true, stopOnPatch: 2 });
+  const rootLive = await feedLive("root", 1);
+  await stopFeed("root");
+  await unrouteFeed("root");
+  check("a feed at the bare origin opens /live rather than //live",
+    rootLive && root.snapshots.length === 1 && root.streams === 1 && root.since[0] === "a-1",
+    `${root.snapshots.length} snapshots, ${root.streams} requests to /live since ${root.since.join(" ")}`);
   // Drop a live stream after seq 2. Send both 503s and an empty, short-lived stream during
   // the outage. Once a stream resumes and applies seq 3, another drop gets the quick retry again.
   const failedFeed = await feedTimes("failed", (n) =>
