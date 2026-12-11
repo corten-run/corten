@@ -310,7 +310,7 @@ where
     F: FnOnce(Stream, Signal) -> Fut,
     Fut: Future<Output = ()>,
 {
-    let signal = Signal::default();
+    let signal = Signal::untied();
     let mut work = pin!(run(stream, signal.clone()));
     let draining = pin!(crate::draining());
     if let futures_util::future::Either::Right(((), work)) = futures_util::future::select(work.as_mut(), draining).await {

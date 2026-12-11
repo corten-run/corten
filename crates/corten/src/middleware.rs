@@ -325,7 +325,7 @@ fn rebuilt(req: &mut Request) -> crate::Signal {
     if let Some(theirs) = req.extensions().get::<crate::Signal>() {
         return theirs.clone();
     }
-    let made = crate::Signal::default();
+    let made = crate::Signal::untied();
     req.extensions_mut().insert(crate::signal::Detached(made.clone()));
     made
 }
