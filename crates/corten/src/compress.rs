@@ -91,12 +91,16 @@ impl Coding {
         }
     }
 
-    fn header(self) -> HeaderValue {
-        HeaderValue::from_static(match self {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
             Coding::Zstd => "zstd",
             Coding::Brotli => "br",
             Coding::Gzip => "gzip",
-        })
+        }
+    }
+
+    fn header(self) -> HeaderValue {
+        HeaderValue::from_static(self.name())
     }
 }
 
@@ -521,7 +525,7 @@ impl Accepts {
     }
 
     /// The coding for a body compressed as it is sent: the highest q-value, then the server's order.
-    fn now(self) -> Option<Coding> {
+    pub(crate) fn now(self) -> Option<Coding> {
         self.best(&[Coding::Zstd, Coding::Brotli, Coding::Gzip])
     }
 
@@ -610,8 +614,7 @@ pub(crate) async fn finish(
         return finish_unencoded(res, pending.as_deref());
     }
     vary(res.headers_mut());
-    let coding =
-        if accepts.any() && res.body().size_hint().exact().is_some_and(|n| n >= MIN_SIZE) { accepts.now() } else { None };
+    let coding = if accepts.any() && res.body().size_hint().exact().is_some_and(buffered_size) { accepts.now() } else { None };
     if pending.is_some_and(|pending| crate::assets::finish_match(&pending, &mut res, coding.is_some())) {
         return res;
     }
@@ -652,6 +655,15 @@ pub(crate) fn weaken_etag(headers: &mut HeaderMap) {
     }
 }
 
+pub(crate) fn buffered_size(size: u64) -> bool {
+    size >= MIN_SIZE
+}
+
+/// The same one-shot encoder for a new buffered response, planned or staged.
+pub(crate) fn encode_now(coding: Coding, bytes: &[u8]) -> Bytes {
+    Bytes::from(encode(coding, bytes, Level::Fast))
+}
+
 fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accepts, coding: Coding) -> (Bytes, Coding) {
     // A held value's stored form, only while the body is still its bytes: a handler or a
     // middleware that replaced the body keeps the extension, not the bytes it stood for.
@@ -663,10 +675,7 @@ fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accept
     match stored {
         Some(made) => made,
         // A kept answer's bytes in this coding are made once ([`crate::kept`]).
-        None => {
-            let encode = || Bytes::from(encode(coding, bytes, Level::Fast));
-            (crate::kept::Kept::coded(extensions, bytes, coding, encode), coding)
-        }
+        None => (crate::kept::Kept::coded(extensions, bytes, coding, || encode_now(coding, bytes)), coding),
     }
 }
 

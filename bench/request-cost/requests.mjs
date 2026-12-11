@@ -154,7 +154,7 @@ export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START
  * `parkedFin` holds FIN after a standalone refusal until the server enters its reactor turn.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer" | "planned-json", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -313,6 +313,11 @@ const historicalCases = {
     .../** @type {Case} */ (off[name]), ...ownAnswer[name], own: /** @type {const} */ (true),
     ...(parkedRefusals.has(name) && { parkedFin: /** @type {const} */ (true) }),
   }])),
+  "json-compressed-own": {
+    configuration: "planned-json", own: true, request: get("/json/50?m=1", ["Accept-Encoding: gzip, br"]),
+    type: "application/json", encoding: "br",
+    body: JSON.stringify(Array.from({ length: 50 }, (_, id) => ({ id, name: "A row of the JSON listing", marker: 1 }))),
+  },
   "get-handed-own": { .../** @type {Case} */ (off.get), own: true, before: "post" },
   "get-10-log-own": { .../** @type {Case} */ (off["get-10"]), own: true, accessLog: true },
   "reset-own": { .../** @type {Case} */ (off.get), own: true, turnover: "reset" },
@@ -432,7 +437,8 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
   const version = quiet ?? (keep10 ? "1.0" : "1.1");
   if (!head.startsWith(`HTTP/${version} ${status} `)) return `not a ${status}: ${head.split("\r\n")[0]}`;
   const file = name.startsWith("static-");
-  kept ||= file || turnover === "reset" || setCookie !== undefined || location !== undefined;
+  const compressedJson = name === "json-compressed-own";
+  kept ||= file || compressedJson || turnover === "reset" || setCookie !== undefined || location !== undefined;
   if ((kept || replyAfterFin || closingDrain || (status !== 200 && status !== 101)) && !hasValidFields(head)) return "invalid response header field name";
   if ((file || replyAfterFin || closingDrain || discardUpload) && head.split("\r\n").some((line) => /[\x00-\x08\x0a-\x1f\x7f]/.test(line))) return "invalid response header byte";
   const one = (/** @type {string} */ field, /** @type {string} */ value, insensitive = false) => {
@@ -486,6 +492,7 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     if (!one("content-length:", String(answer.length - end - 4)) || fieldValues(head, "transfer-encoding:").length) return "not one whole Content-Length answer and no more";
   }
   if ((quiet || discardUpload) && !one("cache-control:", "private, no-store")) return "not the quiet timeout's Cache-Control";
+  if (compressedJson && !one("vary:", "accept-encoding", true)) return "wrong compressed JSON Vary";
   if (type !== undefined) {
     const types = fieldValues(head, "content-type:");
     if (types.length !== 1 || types[0] !== type) return `expected a single Content-Type of ${type}`;
@@ -506,10 +513,12 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
   if (encoding === "zstd") {
     // Node's zlib has zstd from 22.15; the repository's .node-version is later.
     if (typeof zlib.zstdDecompressSync !== "function") throw new Error(`${name}: this Node's zlib has no zstd to read the answer with (22.15 or later has)`);
+  }
+  if (encoding !== undefined) {
     try {
-      bytes = zlib.zstdDecompressSync(bytes);
+      bytes = encoding === "zstd" ? zlib.zstdDecompressSync(bytes) : zlib.brotliDecompressSync(bytes);
     } catch (error) {
-      return `not a zstd body: ${/** @type {Error} */ (error).message}`;
+      return `not a ${encoding} body: ${/** @type {Error} */ (error).message}`;
     }
   }
   const sent = bytes.latin1Slice();

@@ -3185,11 +3185,17 @@ struct At<S> {
 /// selects this plan. The public router (including any outer service) takes the ordinary path.
 #[derive(Clone)]
 #[doc(hidden)]
-pub(crate) struct JsonFields(Arc<CompiledJson>);
+pub(crate) struct JsonFields {
+    compiled: Arc<CompiledJson>,
+    #[cfg(feature = "compress")]
+    coding: Option<crate::compress::Coding>,
+}
 
 struct CompiledJson {
     encoded: Box<[u8]>,
     headers: http::HeaderMap,
+    #[cfg(feature = "compress")]
+    varies: bool,
 }
 
 /// Private output of a matched read. The parsed map stays in an HTTP message throughout.
@@ -3218,8 +3224,12 @@ impl JsonFields {
         for (name, value) in lines.iter() {
             fields.append(name.clone(), value.clone());
         }
+        // The allowed lines below exclude Content-Encoding and Content-Range, and only
+        // allow the default Cache-Control. An eligible body varies even when sent as identity.
         #[cfg(feature = "compress")]
-        if crate::compress::varies(crate::api::JSON, &fields) {
+        let varies = crate::compress::varies(crate::api::JSON, &fields);
+        #[cfg(feature = "compress")]
+        if varies {
             crate::compress::vary(&mut fields);
         }
         let mut bytes = Vec::new();
@@ -3243,27 +3253,60 @@ impl JsonFields {
             bytes.extend_from_slice(value.as_bytes());
             bytes.extend_from_slice(b"\r\n");
         }
-        Some(Self(Arc::new(CompiledJson { encoded: bytes.into(), headers: fields })))
+        Some(Self {
+            compiled: Arc::new(CompiledJson {
+                encoded: bytes.into(),
+                headers: fields,
+                #[cfg(feature = "compress")]
+                varies,
+            }),
+            #[cfg(feature = "compress")]
+            coding: None,
+        })
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
-        &self.0.encoded
+        &self.compiled.encoded
+    }
+
+    #[cfg(feature = "compress")]
+    pub(crate) fn encode(&mut self, bytes: &mut bytes::Bytes, accepts: crate::compress::Accepts) {
+        if self.compiled.varies && crate::compress::buffered_size(bytes.len() as u64) {
+            if let Some(coding) = accepts.now() {
+                *bytes = crate::compress::encode_now(coding, bytes);
+                self.coding = Some(coding);
+            }
+        }
+    }
+
+    #[cfg(feature = "compress")]
+    pub(crate) fn coding(&self) -> Option<crate::compress::Coding> {
+        self.coding
     }
 
     /// Restore the fields before the ordinary writer handles a changed response.
     #[cold]
     pub(crate) fn materialize(&self, headers: &mut http::HeaderMap) {
-        let overrides = std::mem::replace(headers, self.0.headers.clone());
+        let overrides = std::mem::replace(headers, self.compiled.headers.clone());
+        #[cfg(feature = "compress")]
+        if let Some(coding) = self.coding {
+            headers.insert(header::CONTENT_ENCODING, http::HeaderValue::from_static(coding.name()));
+        }
         headers.extend(overrides);
     }
 }
+
+#[cfg(feature = "compress")]
+type JsonOffer = crate::compress::Accepts;
+#[cfg(not(feature = "compress"))]
+type JsonOffer = ();
 
 pub(crate) struct JsonRead {
     fields: JsonFields,
     host: crate::security::HostCheck,
     bounds: bool,
     scope: Arc<Scope>,
-    failure: Box<dyn Fn(Response) -> crate::router::Answering + Send + Sync>,
+    failure: Box<dyn Fn(Response, JsonOffer) -> crate::router::Answering + Send + Sync>,
 }
 
 impl JsonRead {
@@ -3275,7 +3318,7 @@ impl JsonRead {
         let fields = JsonFields::new(&scope.lines)?;
         let failure = {
             let (layer, scope) = (layer.clone(), scope.clone());
-            Box::new(move |res| {
+            Box::new(move |res, _offer| {
                 let (layer, scope) = (layer.clone(), scope.clone());
                 Box::pin(async move {
                     let shape = scope.mount.as_ref().and_then(|mount| mount.errors.as_ref());
@@ -3283,7 +3326,7 @@ impl JsonRead {
                     layer.policy.headers(&mut res, None, &scope.csp, false);
                     cache::settle_refused(&mut res);
                     #[cfg(feature = "compress")]
-                    let res = crate::compress::finish(res, crate::compress::negotiate(&http::HeaderMap::new()), None, None).await;
+                    let res = crate::compress::finish(res, _offer, None, None).await;
                     res
                 }) as crate::router::Answering
             })
@@ -3292,12 +3335,14 @@ impl JsonRead {
     }
 
     pub(crate) fn accepts(&self, req: &Request) -> bool {
-        // The parser already counted fields in HeaderMap::append. One entry, the Host, excludes
-        // credentials, encoding offers, framing and upgrades without scanning any header list.
+        // HeaderMap counts values, not names: Host, optionally with one Accept-Encoding line,
+        // excludes credentials, framing, upgrades and duplicated fields without scanning a list.
+        let headers = req.headers();
         matches!(*req.method(), http::Method::GET | http::Method::HEAD)
             && req.version() == http::Version::HTTP_11
-            && req.headers().len() == 1
-            && req.headers().contains_key(header::HOST)
+            && (headers.len() == 1
+                || cfg!(feature = "compress") && headers.len() == 2 && headers.contains_key(header::ACCEPT_ENCODING))
+            && headers.contains_key(header::HOST)
             && self.host.asked(req) == crate::security::Asked::Here
     }
 
@@ -3314,14 +3359,28 @@ impl JsonRead {
         // The same deadline still polls the handler, which is dropped on cancellation.
         // A URL-only reader needs none of the admitted fields. Give their storage back to the
         // connection in the reply instead of allocating and later clearing another map.
+        #[cfg(feature = "compress")]
+        let offer = if req.headers().len() == 1 { JsonOffer::default() } else { crate::compress::negotiate(req.headers()) };
+        #[cfg(not(feature = "compress"))]
+        let offer = ();
         let output = JsonOutput::prepare(&mut req, self.fields.clone());
         let mut held = Some(req);
         let res =
             page::run(Inbound(&mut held), |req| page::within(move || handler(req.take(), output), deadline), deadline, None)
                 .await;
         if res.status() != http::StatusCode::OK {
-            return (self.failure)(res).await;
+            return (self.failure)(res, offer).await;
         }
+        #[cfg(feature = "compress")]
+        let res = if offer.any() {
+            // Like the ordinary compression stage, encode after the handler's deadline and
+            // panic catch, but before the router removes the body of a HEAD response.
+            let mut res = res;
+            res.body_mut().encode_planned_json(offer);
+            res
+        } else {
+            res
+        };
         res
     }
 }

@@ -659,6 +659,12 @@ impl Output<'_> {
         out.reserve(fields.bytes().len() + 100);
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
         out.extend_from_slice(fields.bytes());
+        #[cfg(feature = "compress")]
+        if let Some(coding) = fields.coding() {
+            out.extend_from_slice(b"content-encoding: ");
+            out.extend_from_slice(coding.name().as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
         if let Some(value) = head_length {
             out.extend_from_slice(b"content-length: ");
             out.extend_from_slice(value.as_bytes());

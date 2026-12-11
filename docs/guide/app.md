@@ -1336,12 +1336,14 @@ handler that takes a `Caller`, so static files, the runtime, the health checks a
 never touch the session store.
 
 A JSON API handler returning `Json<T>` and taking only `Params` or no arguments needs no
-extra configuration. For an HTTP/1.1 `GET` or `HEAD` with exactly one field, `Host`, Corten's own server can run
-that handler and its stages in one future and write the scope's fixed response fields together.
+extra configuration. For an HTTP/1.1 `GET` or `HEAD` with only `Host`, or with `Host` and one
+`Accept-Encoding` field in a build with `compress`, Corten's own server can run that handler and
+its stages in one future and write the scope's fixed response fields together. It negotiates the
+coding for each request and uses the same size threshold and `Vary` as the ordinary stages.
 The host check, the scope's deadline, and the private JSON failure responses still apply.
-Dev mode, stored `Json<Raw>` responses, a route that can match more than one API scope, and
-requests offering compression use the ordinary stages. So do apps with outer layers or an
-access log and scopes with middleware or CORS (allowed origins): those readers must see real
+Dev mode, stored `Json<Raw>` responses and a route that can match more than one API scope use
+the ordinary stages. So do apps with outer layers or an access log and scopes with middleware or
+CORS (allowed origins): those readers must see real
 headers. `App::router()` always exposes the ordinary service. Tests through `App::test()`
 exercise those same ordinary stages, not the native plan; use a running server to test the
 planned wire response.

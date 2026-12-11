@@ -311,7 +311,7 @@ impl Middleware for Pass {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|short-head|pages|public-page|answers|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
+    let usage = "usage: <port> <api|planned-json|short-head|pages|public-page|answers|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -331,6 +331,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let app = match args.get(2).map(String::as_str) {
         Some("api" | "stalled-offer") => App::new(Routes::new()).api(url::api),
+        Some("planned-json") => App::new(Routes::new()).api(planned_json::api),
         Some("short-head") => App::new(Routes::new()).api(url::api).max_request_head(300),
         Some("quiet") => App::new(quiet_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         Some("pages") => App::new(pages::router()),
@@ -575,4 +576,26 @@ async fn read_one_then_leave(request: corten::http::Request) -> &'static str {
     drop(body);
     // Corten, not a racing handler timer, must finish this incomplete upload.
     std::future::pending().await
+}
+
+#[corten::routes(api = Root)]
+mod planned_json {
+    #[route("/")]
+    pub struct Root;
+
+    #[route("/json/50", get = crate::json_rows)]
+    pub struct Rows {
+        pub m: Option<u32>,
+    }
+}
+
+#[derive(ToJson)]
+struct JsonRow {
+    id: usize,
+    name: &'static str,
+    marker: u32,
+}
+
+async fn json_rows(Params(asked): Params<planned_json::Rows>) -> Json<[JsonRow; 50]> {
+    Json(std::array::from_fn(|id| JsonRow { id, name: "A row of the JSON listing", marker: asked.m.unwrap_or_default() }))
 }

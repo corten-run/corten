@@ -27,6 +27,9 @@ pub struct Body(Option<Pin<Box<dyn Piece>>>);
 
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
 pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
+    #[cfg(feature = "compress")]
+    fn encode_planned_json(self: Pin<&mut Self>, _: crate::compress::Accepts) {}
+
     fn empty_for_head(self: Pin<&mut Self>) -> bool {
         false
     }
@@ -126,6 +129,12 @@ impl Whole<false, crate::app::JsonFields> {
 }
 
 impl Piece for Whole<false, crate::app::JsonFields> {
+    #[cfg(feature = "compress")]
+    fn encode_planned_json(self: Pin<&mut Self>, accepts: crate::compress::Accepts) {
+        let whole = self.get_mut();
+        whole.1.encode(&mut whole.0, accepts);
+    }
+
     fn framing(&self) -> Framing<'_> {
         Framing::Json(self)
     }
@@ -150,6 +159,13 @@ impl Body {
     #[cfg(feature = "json")]
     pub(crate) fn planned_json(bytes: Bytes, fields: crate::app::JsonFields) -> Self {
         Body(Some(Box::pin(Whole::<false, _>(bytes, fields))))
+    }
+
+    #[cfg(feature = "compress")]
+    pub(crate) fn encode_planned_json(&mut self, accepts: crate::compress::Accepts) {
+        if let Some(piece) = &mut self.0 {
+            piece.as_mut().encode_planned_json(accepts);
+        }
     }
 
     #[inline(never)]
