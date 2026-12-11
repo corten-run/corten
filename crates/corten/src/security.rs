@@ -2917,7 +2917,7 @@ pub mod cookie {
     use http::header;
     use http::HeaderMap;
     use http::HeaderValue;
-    use std::borrow::Cow;
+    use std::fmt::Write as _;
 
     /// The value of cookie `name` in the request, if present.
     pub fn get<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -2934,13 +2934,12 @@ pub mod cookie {
     /// A `Set-Cookie` value: `HttpOnly; Secure; SameSite=Lax; Path=/` unless changed.
     #[derive(Clone, Debug)]
     pub struct SetCookie {
-        name: String,
-        value: String,
+        pair_and_path: String,
+        path_start: usize,
         max_age: Option<i64>,
         http_only: bool,
         secure: bool,
         same_site: &'static str,
-        path: Cow<'static, str>,
     }
 
     /// What [`SetCookie::try_new`] refused: a name or value with a character a cookie cannot carry
@@ -3016,15 +3015,14 @@ pub mod cookie {
             if !value.bytes().all(octet) {
                 return Err(InvalidCookie::Value);
             }
-            Ok(SetCookie {
-                name: name.into(),
-                value: value.into(),
-                max_age: None,
-                http_only: true,
-                secure: true,
-                same_site: "Lax",
-                path: Cow::Borrowed("/"),
-            })
+            let mut pair_and_path = String::with_capacity(name.len() + value.len() + "=; Path=/".len());
+            pair_and_path.push_str(name);
+            pair_and_path.push('=');
+            pair_and_path.push_str(value);
+            pair_and_path.push_str("; Path=");
+            let path_start = pair_and_path.len();
+            pair_and_path.push('/');
+            Ok(SetCookie { pair_and_path, path_start, max_age: None, http_only: true, secure: true, same_site: "Lax" })
         }
 
         /// Expires the cookie in the browser (sign-out).
@@ -3130,11 +3128,13 @@ pub mod cookie {
             if class & REFUSE != 0 || dotted || escaped || len > 1024 {
                 return Err(InvalidCookiePath);
             }
+            let out = &mut self.pair_and_path;
+            out.truncate(self.path_start);
             if encoded == 0 {
-                self.path = Cow::Owned(path.to_owned());
+                out.push_str(path);
                 return Ok(self);
             }
-            let mut out = String::with_capacity(len);
+            out.reserve(len);
             for b in path.bytes() {
                 if CLASS[usize::from(b)] == ENCODE {
                     out.push_str(percent_encoding::percent_encode_byte(b));
@@ -3142,14 +3142,16 @@ pub mod cookie {
                     out.push(char::from(b));
                 }
             }
-            self.path = Cow::Owned(out);
             Ok(self)
         }
 
         pub fn header(&self) -> HeaderValue {
-            let mut out = format!("{}={}; Path={}; SameSite={}", self.name, self.value, self.path, self.same_site);
+            let mut out = String::with_capacity(self.pair_and_path.len() + "; SameSite=Strict; HttpOnly; Secure".len());
+            out.push_str(&self.pair_and_path);
+            out.push_str("; SameSite=");
+            out.push_str(self.same_site);
             if let Some(age) = self.max_age {
-                out.push_str(&format!("; Max-Age={age}"));
+                write!(out, "; Max-Age={age}").expect("writing to a String");
             }
             if self.http_only {
                 out.push_str("; HttpOnly");
@@ -4552,6 +4554,14 @@ mod tests {
                 "{path:?}"
             );
         }
+    }
+
+    #[test]
+    fn changing_the_path_replaces_only_the_path() {
+        let set = cookie::SetCookie::new("s", "v==").path("/a long path").strict().max_age(-1);
+        let short = set.clone().path("/x").insecure().script_readable();
+        assert_eq!(short.header(), "s=v==; Path=/x; SameSite=Strict; Max-Age=-1");
+        assert_eq!(set.header(), "s=v==; Path=/a%20long%20path; SameSite=Strict; Max-Age=-1; HttpOnly; Secure");
     }
 
     #[test]
