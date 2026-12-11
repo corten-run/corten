@@ -228,7 +228,7 @@ export async function measureNativeGroup(context) {
     result.timedApps = timingApps.filter((app) => Object.values(result.cells[app]).every((c) => c.passes.every((p) => p.metrics !== null)));
     result.complete = result.timedApps.length === timingApps.length;
     result.timingBlocked = result.timedApps.length === 0;
-    result.comparisonEligible = summary.functionalPassed && !summary.failures.length && result.complete && result.calibrated
+    result.comparisonEligible = summary.functionalPassed === true && !summary.failures.length && result.complete && result.calibrated
       && result.timedApps.length === summary.inventory.length && options.passes >= 3 && Object.values(cpus).every((role) => role.cpuset !== null)
       && result.timedApps.every((app) => summary.apps[app].cells.every((cell) => cell.passed && !cell.gaps.length)
         && Object.values(result.cells[app]).every((c) => c.passes.every((p) => p.metrics.eligible)));

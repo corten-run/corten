@@ -288,7 +288,7 @@ test("a timed functional failure is diagnostic but not comparable", async () => 
   assert.equal(metrics.eligible, false);
   assert.equal(metrics.primaryAttempts, 66);
   assert.equal(metrics.primaryHttpLatency.samples, 66);
-  assert.equal(metrics.usefulCompletionsPerSecond, null);
+  assert.equal(metrics.usefulCompletionsPerSecond, 65 / 10.5);
   cycle.passed = true;
   assert.throws(() => deriveWindow({ ...input, observeFindings: true }));
 });
