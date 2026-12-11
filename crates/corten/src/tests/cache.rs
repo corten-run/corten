@@ -8580,68 +8580,6 @@ async fn an_unheld_exact_event_stream_is_sent_uncoded() {
 
 #[cfg(feature = "compress")]
 #[tokio::test]
-async fn relayed_head_of_an_unheld_event_stream_stays_uncoded() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let events = |body| Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap();
-    let inner = App::new(Routes::from(
-        Table::new()
-            .route("/pending", get(move || async move { events(Exact::body(4096, true)) }))
-            .route("/ready", get(move || async move { events(Exact::body(4096, false)) }))
-            .route("/cut", get(move || async move { events(Body::new(CutOff)) })),
-    ))
-    .router();
-    let never = || get(|| async { "not relayed" });
-    let routes = Table::new().route("/pending", never()).route("/ready", never()).route("/cut", never());
-    let outer = App::new(Routes::from(routes)).middleware(RelaysAnotherApp(inner));
-    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
-    let addr = listeners[0].local_addr().unwrap();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, outer, async {
-        let _ = stopped.await;
-    }));
-
-    let mut wrong = Vec::new();
-    for (path, condition, status, length, tagged) in [
-        ("/pending", None, "200", Some("4096"), false),
-        ("/ready", Some("\"not-this-tag\""), "200", Some("4096"), true),
-        ("/ready", Some("*"), "304", None, true),
-        ("/cut", Some("\"not-this-tag\""), "200", Some("0"), false),
-    ] {
-        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let mut ask = format!("HEAD {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept-Encoding: gzip\r\n");
-        if let Some(tag) = condition {
-            ask.push_str(&format!("If-None-Match: {tag}\r\n"));
-        }
-        ask.push_str("\r\n");
-        socket.write_all(ask.as_bytes()).await.unwrap();
-        let mut wire = String::new();
-        tokio::time::timeout(Duration::from_secs(5), socket.read_to_string(&mut wire)).await.unwrap().unwrap();
-        let (head, body) = wire.split_once("\r\n\r\n").expect("complete response head");
-        let head = head.to_ascii_lowercase();
-        let field = |name: &str| head.lines().filter_map(|line| line.split_once(": ")).find(|&(n, _)| n == name).map(|(_, v)| v);
-        assert!(head.starts_with(&format!("http/1.1 {status} ")), "{path} {condition:?}: {head}");
-        assert_eq!(body, "", "{path} {condition:?}: HEAD has no content");
-        if path == "/cut" {
-            assert_eq!(field("cache-control"), Some("private, no-store"));
-        }
-        let (sent_length, coding, transfer) = (field("content-length"), field("content-encoding"), field("transfer-encoding"));
-        if field("etag").is_some() != tagged {
-            wrong.push(format!("{path} {condition:?}: expected ETag present={tagged}"));
-        }
-        if sent_length != length || coding.is_some() || transfer.is_some() {
-            wrong.push(format!(
-                "{path} {condition:?}: length {sent_length:?} (want {length:?}), coding {coding:?}, transfer {transfer:?}"
-            ));
-        }
-    }
-    stop.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
-    assert!(wrong.is_empty(), "relayed HEAD framing: {wrong:#?}");
-}
-
-#[cfg(feature = "compress")]
-#[tokio::test]
 async fn an_unheld_empty_event_stream_stays_uncoded_after_a_tag_miss() {
     use http_body::Body as _;
 

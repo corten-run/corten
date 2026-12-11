@@ -27,8 +27,8 @@ pub struct Body(Option<Pin<Box<dyn Piece>>>);
 
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
 pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
-    fn empty_for_head(self: Pin<&mut Self>) -> HeadBody {
-        HeadBody::Unheld
+    fn empty_for_head(self: Pin<&mut Self>) -> bool {
+        false
     }
 
     #[cfg(test)]
@@ -65,13 +65,6 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
     }
 }
 
-/// What to keep after removing a HEAD answer's content, without giving it ownership it never had.
-pub(crate) enum HeadBody {
-    Keep,
-    Empty,
-    Unheld,
-}
-
 /// The body supplies its framing in one virtual call. Only a matched read can supply fixed fields.
 pub(crate) enum Framing<'a> {
     Ordinary(crate::h1::head::Known),
@@ -103,15 +96,6 @@ impl<const RECEIVED: bool, M: Unpin> http_body::Body for Whole<RECEIVED, M> {
 }
 
 impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
-    fn empty_for_head(self: Pin<&mut Self>) -> HeadBody {
-        if RECEIVED {
-            self.get_mut().0 = Bytes::new();
-            HeadBody::Keep
-        } else {
-            HeadBody::Empty
-        }
-    }
-
     fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
         (!RECEIVED || include_received).then_some(&mut self.get_mut().0)
     }
@@ -122,10 +106,6 @@ impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
 }
 
 impl Piece for Whole<false, Option<Box<PendingMatch>>> {
-    fn empty_for_head(self: Pin<&mut Self>) -> HeadBody {
-        HeadBody::Empty
-    }
-
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         Some(&mut self.get_mut().0)
     }
@@ -150,9 +130,9 @@ impl Piece for Whole<false, crate::app::JsonFields> {
         Framing::Json(self)
     }
 
-    fn empty_for_head(self: Pin<&mut Self>) -> HeadBody {
+    fn empty_for_head(self: Pin<&mut Self>) -> bool {
         self.get_mut().0 = Bytes::new();
-        HeadBody::Keep
+        true
     }
 
     #[cfg(test)]
@@ -174,10 +154,8 @@ impl Body {
 
     #[inline(never)]
     pub(crate) fn empty_for_head(&mut self) {
-        match self.0.as_mut().map(|piece| piece.as_mut().empty_for_head()) {
-            None | Some(HeadBody::Keep) => {}
-            Some(HeadBody::Empty) => *self = Self::empty(),
-            Some(HeadBody::Unheld) => *self = Self::received(Bytes::new()),
+        if !self.0.as_mut().is_some_and(|piece| piece.as_mut().empty_for_head()) {
+            *self = Self::empty();
         }
     }
 
@@ -309,10 +287,6 @@ impl Body {
         }
 
         impl Piece for Counted {
-            fn empty_for_head(self: Pin<&mut Self>) -> HeadBody {
-                self.get_mut().0.as_mut().empty_for_head()
-            }
-
             fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
                 self.get_mut().0.as_mut().whole_mut(include_received)
             }
