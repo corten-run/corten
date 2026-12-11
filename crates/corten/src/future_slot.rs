@@ -30,7 +30,10 @@ impl Plan {
     pub(crate) fn scope<F: Future>(self, f: F) -> impl Future<Output = F::Output> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let owner = NEXT.fetch_add(1, Ordering::Relaxed);
-        POOL.scope(Pool { owner, plan: self, slots: Default::default(), headers: Default::default() }, f)
+        POOL.scope(
+            Pool { owner, plan: self, slots: Default::default(), headers: Default::default(), extensions: Default::default() },
+            f,
+        )
     }
 }
 #[derive(Default)]
@@ -45,10 +48,20 @@ struct Pool {
     plan: Plan,
     slots: [Cell<Spare>; 2],
     headers: Cell<Option<http::HeaderMap>>,
+    extensions: Cell<http::Extensions>,
+}
+
+pub(crate) fn extensions() -> http::Extensions {
+    POOL.try_with(|pool| pool.extensions.take()).unwrap_or_default()
 }
 
 pub(crate) fn release_parts(parts: http::request::Parts) {
     let _ = POOL.try_with(|pool| {
+        let mut extensions = parts.extensions;
+        if !extensions.is_empty() && extensions.len() <= 8 {
+            extensions.clear();
+            pool.extensions.set(extensions);
+        }
         let mut headers = parts.headers;
         if (crate::response::APP_HEADERS..=32).contains(&headers.capacity()) && headers.len() <= 32 {
             headers.clear();
@@ -113,6 +126,69 @@ impl Drop for Answer {
         }
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{atomic::AtomicUsize, Arc};
+    struct Count(Arc<AtomicUsize>);
+    impl Drop for Count {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[tokio::test]
+    async fn slot_cancel_overlap_and_too_large() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let make = || {
+            let guard = Count(drops.clone());
+            async move {
+                std::future::pending::<()>().await;
+                drop(guard);
+                Response::default()
+            }
+        };
+        let mut plan = Plan::default();
+        plan.include(0, layout(|()| make()));
+        plan.scope(async {
+            let first = Answer::new(0, make());
+            assert!(matches!(first, Answer::Slot { .. }));
+            let overlap = Answer::new(0, make());
+            assert!(matches!(overlap, Answer::Boxed(_)));
+            drop(overlap);
+            drop(first);
+            assert_eq!(drops.load(Ordering::Relaxed), 2);
+            let reused = Answer::new(0, make());
+            assert!(matches!(reused, Answer::Slot { .. }));
+            drop(reused);
+            let large = [0u8; 4096];
+            let large = Answer::new(0, async move {
+                std::hint::black_box(large);
+                Response::default()
+            });
+            assert!(matches!(large, Answer::Boxed(_)));
+        })
+        .await;
+        assert_eq!(drops.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn reclaimed_maps_have_no_values() {
+        Plan::default()
+            .scope(async {
+                let (mut parts, ()) = http::Request::new(()).into_parts();
+                parts.headers = http::HeaderMap::with_capacity(crate::response::APP_HEADERS);
+                parts.headers.append("cookie", "one".parse().unwrap());
+                parts.headers.append("cookie", "two".parse().unwrap());
+                parts.extensions.insert(99u32);
+                release_parts(parts);
+                assert!(headers().is_empty());
+                assert!(extensions().get::<u32>().is_none());
+            })
+            .await;
+    }
+}
+
 impl Future for Answer {
     type Output = Response;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {

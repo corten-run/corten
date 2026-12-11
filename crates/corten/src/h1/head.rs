@@ -424,6 +424,7 @@ pub(crate) fn build(
         *body = Some(Said { framing, expects, switches: may_switch });
     }
     let (mut parts, ()) = http::Request::new(()).into_parts();
+    parts.extensions = crate::future_slot::extensions();
     parts.method = method;
     parts.uri = uri;
     parts.version = if http11 {
