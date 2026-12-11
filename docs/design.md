@@ -4020,7 +4020,7 @@ rules something out.
     `crates/corten/src/app.rs` to that depth before building both the arena entry
     (`http-arena/HttpArena@8bf890c9ba08e971cf8e2df3d424d2e7a7c608a3`) and the marketplace
     Corten app. The entry used that Corten checkout as a path dependency and `corten::listeners`
-    for both ports instead of a hard-coded TLS backlog; the run selected the default or
+    for both ports instead of a hard-coded TLS backlog. The run selected the default or
     `per_core` runtime without rebuilding.
 
 35. <a id="choice-runtime-terser"></a>**The runtime and its modules are minified by esbuild and then by
