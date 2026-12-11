@@ -57,12 +57,6 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
         None
     }
 
-    /// EXPERIMENT: the handler's answer in an unstaged route's lane. The default keeps the
-    /// handler's future in a box of its own inside the lane's.
-    fn laned(&self, lane: Arc<crate::route::Lane>, req: Request) -> Answering {
-        Box::pin(crate::route::laned(lane, self.call(req)))
-    }
-
     fn action_patches(&self) -> bool {
         false
     }
@@ -110,12 +104,6 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
     #[inline]
     fn call(&self, req: Request) -> Answering {
         Box::pin(self.handler.clone().call(req, self.state.clone()))
-    }
-
-    /// EXPERIMENT: the lane and the concrete handler future as one future, in one box.
-    #[inline]
-    fn laned(&self, lane: Arc<crate::route::Lane>, req: Request) -> Answering {
-        Box::pin(crate::route::laned(lane, self.handler.clone().call(req, self.state.clone())))
     }
 
     fn json_read(self: Arc<Self>, plan: &Arc<crate::app::JsonRead>) -> Option<Route> {
