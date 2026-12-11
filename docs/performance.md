@@ -5,9 +5,8 @@
 Speed at the user's end is Corten's first value, so every claim about it has a measured number.
 This page gathers the comparisons; how each number is taken is in the benchmark READMEs it links.
 
-The [benchmark group results](../bench/workloads/results/README.md) list measurements by
-workload and commit. Start there for the lean catalog page; the historical marketplace
-tables below measure different work.
+The [benchmark results](../bench/results/README.md) list fresh runs by workload, measured
+commit and date. The historical tables below measure different runs.
 
 ## Reading the comparisons
 

@@ -1,0 +1,42 @@
+# Benchmark results
+
+These reports compare the measured adapters on the same workload within each run. They are
+observations at the listed commits and host sizes, not a framework-wide ranking or a comparison
+between runs. A failed, incomplete, or unsupported cell is not a zero. The reports retain the
+native verdicts; publication does not requalify a run.
+
+## Republish a group
+
+From the repository root, with the downloaded output of the
+[#3073 Run a benchmark group on a throwaway droplet with its own runner](https://github.com/corten-run/corten/pull/3073) already on disk:
+
+    node bench/results/publish.mjs <group> <downloaded-run-directory>
+
+Pass the directory containing the completed run's `remote.json` and `results/`, even if the
+runner exited nonzero. The command updates that group's report, measured commit, small
+regeneration inputs, and this index. It never runs a benchmark or talks to the benchmark host.
+Use the measured revision's native report tool if its inputs are incompatible with this checkout.
+
+Catalog and Marketplace use their native Markdown renderers. JSON API uses the native report
+already written by its runner from the complete files. Those three keep the native Markdown as
+their regeneration input; the others keep the selected counts, status, and measurements.
+Regenerate any checked-in report without the download:
+
+    node bench/results/publish.mjs <group>
+
+Review the result against the source summary before committing. Publish no logs, traces,
+raw archives, credentials, host identifiers, or captured pages.
+
+<!-- Group index -->
+
+| Group | What it measures | Measured commit | Date (UTC) | Result |
+|---|---|---|---|---|
+| catalog-page | Lean HTML rendering from memory and an HTTP upstream | Pending | — | [Pending](catalog-page/report.md) |
+| localized-marketplace | Localized HTML and neutral JSON under production load | Pending | — | [Pending](localized-marketplace/report.md) |
+| hardening | Bounded HTTP resilience, directly and through a deployed edge | Pending | — | [Pending](hardening/report.md) |
+| json-api | JSON API throughput, request latency, and server cost | Pending | — | [Pending](json-api/report.md) |
+| mixed-production | Mixed production journeys and steady operation rates | Pending | — | [Pending](mixed-production/report.md) |
+| fullstack-browser | Native Marketplace journeys across browser profiles | `8c28806a331a` | 2026-12-11 | [Report](fullstack-browser/report.md) |
+| client-heavy | Mounting and updating interactive browser screens | `628589f58692` | 2026-12-11 | [Report](client-heavy/report.md) |
+| live-delivery | Delivery and slow-reader behavior with bounded browser fan-out | `7a048b8688db` | 2026-12-11 | [Report](live-delivery/report.md) |
+| recoverable-live | Reconnect, replay, and snapshot recovery plus bounded fan-out | `7a048b8688db` | 2026-12-11 | [Report](recoverable-live/report.md) |
