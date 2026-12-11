@@ -6,7 +6,7 @@ import { gateFunctional, result, runtimeInfo } from "./test-fixtures.mjs";
 import { fixedFixture } from "./fixed-test-fixtures.mjs";
 import { capturePhase } from "./phase.mjs";
 import { producerProvenance } from "./production.mjs";
-import { participantReceipt, runtimeReceipt, runtimeContext, identity, loadConfig, phases, aggregate, timedSchema, scheduledProducerSchema, timedReceiptSchema, sha256, payloads } from "./contract.mjs";
+import { participantReceipt, runtimeReceipt, runtimeContext, identity, loadConfig, phases, aggregate, timedSchema, scheduledProducerSchema, sha256, payloads } from "./contract.mjs";
 import { timedCaseProjection } from "./timed-outcomes.mjs";
 import { readFixedStreamSync } from "./fixed-stream.mjs";
 import { executeMatrix } from "./matrix.mjs";
@@ -76,11 +76,6 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         raw.runtime = runtimeReceipt(appInfo(checked.identity, context), checked.identity, context);
         checked.raw = f.put(raw);
       }
-      const native = f.load(entry.checks[p.key].native);
-      native.receipt.schema = timedReceiptSchema;
-      Object.assign(native.receipt.verified, { atMostOneUpstreamFetch: true, noTransportRetries: true, noBackgroundUpstream: true, responseAfterUpstreamCompletion: true });
-      native.receipt.transportSourceFiles = native.receipt.sourceFiles.map((s) => s.path);
-      entry.checks[p.key].native = f.put(native);
     }
   }
   const originals = new Map(Object.entries(s.apps).flatMap(([app, entry]) => s.group.cases.map((p) => [`${app}/${p.key}`, entry.runs[p.key][0].cold])));
@@ -125,7 +120,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         infos.load.Id = sha256(`${app}/${profile.key}/${pass}/${stage}`);
         let observed = 0, counted = 0, saved;
         try { saved = await capturePhase({ folder, path, stage, config, expected, options: s.options, tools: s.tools, context,
-          native: f.load(entry.checks[profile.key].native), priorTailUnobserved, io: {
+          priorTailUnobserved, io: {
             write: (_path, value) => f.put(value), reads: async () => upstream(afterReads), now: () => synthetic.command.clock.finishedAt + 20,
             async execute(opts) {
               // Assert the production command capture asks for the actual 99 path.

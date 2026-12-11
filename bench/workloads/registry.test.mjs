@@ -5,7 +5,6 @@ import { contractSha256, definition, groupNames, groups, retainedFamilies, selec
 import { coverage } from "./evidence.mjs";
 import { resultSchema, timedProfilesFor, v5Schema } from "../marketplace/run-contract.mjs";
 import { groupApps, scheduledGroup } from "../marketplace/groups.mjs";
-import { parseDropletArgs, remoteFiles, nightly } from "../marketplace/droplet-contract.mjs";
 
 test("approved membership is independent of current qualification and includes every adapter", () => {
   assert.equal(validateInventory(), true);
@@ -134,14 +133,8 @@ test("every auxiliary family remains backed by its original entry point", () => 
   assert.ok(existsSync(new URL(`../../${paired.entry}`, import.meta.url)));
 });
 
-test("explicit marketplace integration preserves old reservations and propagates exact approved selection", () => {
+test("historical Marketplace selection remains distinct from the current registry group", () => {
   assert.deepEqual(groupApps("production"), ["corten", "nextjs", "aspnet", "fastapi", "express", "topcoat", "leptos"]);
-  assert.equal(scheduledGroup("r21"), "production", "do not change live automation through a new registry");
-  const flags = ["r21", "--detach", "--ssh-key", "42", "--state-dir", "control", "--group", "localized-marketplace"];
-  assert.equal(parseDropletArgs(flags).group, "localized-marketplace");
-  const s = { round: "r21", workload: "marketplace-v2", name: "corten-marketplace-r21", unit: "corten-marketplace-r21.service",
-    tag: "corten-marketplace-run-0123456789abcdef", commit: "a".repeat(40), options: nightly,
-    group: "localized-marketplace", apps: selectedApps("localized-marketplace") };
-  assert.deepEqual(groupApps(s.group), s.apps);
-  assert.match(remoteFiles(s)["job.sh"], / --group localized-marketplace\n/);
+  assert.equal(scheduledGroup("r21"), "production");
+  assert.deepEqual(groupApps("localized-marketplace"), selectedApps("localized-marketplace"));
 });

@@ -19,11 +19,11 @@ import { bindingArtifactFromImage } from "./binding-image.mjs";
 import { EvidenceStore } from "./native-evidence.mjs";
 import { captureSource, captureBuildContext, captureTools } from "./native-source.mjs";
 import { ExecutionLedger, participantSnapshot, participantLimitsMatch, collectDockerInventory } from "./native-execution.mjs";
-import { readRegular } from "../workloads/isolated/evidence.mjs";
-import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, browserRemovalStopped, containerState, lockBrowserDocker,
-  requireBrowserCommandCpuSet, requireBrowserContainerCpuSet } from "../workloads/isolated/host-lifetime.mjs";
+import { readRegular } from "../workloads/evidence-files.mjs";
+import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, browserRemovalStopped, containerState, lockBrowserDocker } from "./docker-gate.mjs";
+import { requireBrowserCommandCpuSet, requireBrowserContainerCpuSet } from "../workloads/native-host.mjs";
 import { browserMonotonicMs, browserSealRefusal, requestBrowserExecutableSeal,
-  requestBrowserTeardownSlot } from "../workloads/isolated/process.mjs";
+  requestBrowserTeardownSlot } from "./docker-gate-channel.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -450,7 +450,7 @@ export async function run(args) {
   process.on("SIGINT", interrupt); process.on("SIGTERM", interrupt);
   try {
     const narrow = captureSource(store, commit); native.source = store.record("source", narrow);
-    const { captureSources } = await import("../workloads/isolated/contract.mjs");
+    const { captureSources } = await import("./source-binding.mjs");
     source = captureSources(commit); native.sourceBinding = store.record("source-binding", source);
     native.inputsBefore = store.record("inputs-before", captureLiveInputs(store, source));
     writeFixture(join(folder, "marketplace.json"), JSON.stringify(records));

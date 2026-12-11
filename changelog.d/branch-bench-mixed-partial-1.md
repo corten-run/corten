@@ -1,0 +1,1 @@
+- Time every Mixed Production adapter that answers and report functional findings beside its timing, without treating those findings as parity ([#3086 Time the Mixed Production adapters that pass and report the rest](https://github.com/corten-run/corten/pull/3086)).
