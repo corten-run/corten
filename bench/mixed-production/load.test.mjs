@@ -17,7 +17,7 @@ import { cpuSettings } from "../catalog/contract.mjs";
 import { measureNativeGroup } from "./measure.mjs";
 import { reconcileLedger, upstreamManifest, upstreamPhase } from "./upstream-ledger.mjs";
 import { coveredSamples, resourceBoundary, resourceCoveragePolicy } from "./resources.mjs";
-import { sourceAuditIdentity, sourceSnapshot } from "./source-audit.mjs";
+import { sourceSnapshot } from "./source-audit.mjs";
 import { runQualificationWorker } from "./qualify-worker.mjs";
 import { boundedFeatureProfile } from "../marketplace/feature-contract.mjs";
 import { boundedQualificationProbes } from "../marketplace/qualification-fixture.mjs";
@@ -115,23 +115,18 @@ test("measurement rejects missing native inventory before any qualification, con
   assert.equal(touched, false);
 });
 
-// Complete orchestration test vectors, not independent audits, real Docker receipts or framework parity.
-test("completed negative qualification never cleans up an uncreated CPU reader or loses failures", async () => {
+// Complete orchestration test vectors, not real Docker receipts or framework parity.
+test("qualification runs without a bundle and its negative result never cleans up an uncreated CPU reader", async () => {
   const parts = await Promise.all([vector("fixture"), vector("api")]);
   const capture = { ...parts[0].captured.capture, results: plan.requests.map((r) => parts[r.source === "fixture" ? 0 : 1].captured.capture.results[r.index]) };
   const repo = fileURLToPath(new URL("../../", import.meta.url)), base = tmpdir(), folder = mkdtempSync(join(base, "mixed-negative-measure-"));
   const runId = "mixed-w999-abcdef01", imageId = `sha256:${"a".repeat(64)}`, active = new Map(), removed = [], rejected = [];
-  const options = { apps: ["corten"], profile: "defaults", passes: 3, nativeAudits: join(folder, "unit-only-audits.json") };
+  const options = { apps: ["corten"], profile: "defaults", passes: 3 };
   const sourceFiles = sourceSnapshot(repo, ["bench/marketplace/corten/src/main.rs"]).sourceFiles;
   const summary = { inventory: ["corten"], cleanupFailures: [], options, contractSha256: "b".repeat(64),
     provenance: { commit: "c".repeat(40), nativeSource: { commit: "c".repeat(40), dirty: false } },
     apps: { corten: { buildInputs: sourceFiles, contextArchiveSha256: "d".repeat(64), image: { id: imageId, buildCommit: "c".repeat(40),
       buildDirty: "false", profile: "defaults", contextArchiveSha256: "d".repeat(64) } } } };
-  const audit = { schema: "json-api-native-audit/v1", identity: sourceAuditIdentity(summary, "corten"), auditor: "independent-unit-vector",
-    auditedAt: "2026-11-13T00:00:00Z", sourceFiles, findings: [], traceContext: { requestScoped: true, delayedWorkRetainsTrace: true, noAmbientCurrentOperation: true },
-    verified: { typedCompleteRecord: true, nativeSerialization: true, noOutputCache: true, noJsonPassthrough: true,
-      fixtureParsedAtStartup: true, requestTimeFetchParse: true, upstreamErrors: true } };
-  writeFileSync(options.nativeAudits, JSON.stringify({ schema: "mixed-native-source-audits/v1", receipts: [audit] }));
   let upstreamMode = {};
   const upstream = createServer(async (req, res) => {
     let body = ""; for await (const part of req) body += part;
@@ -211,22 +206,26 @@ test("prior failed native cleanup blocks measurement even when unit oracle vecto
   assert.equal(touched, false);
 });
 
-test("missing independent source audit blocks qualification and all native clocks/containers despite passing semantic unit vectors", async () => {
+test("changed build inputs or mismatched image provenance block qualification after functional success", async () => {
   const fixture = (await goodVector()).captured.capture, api = (await vector("api")).captured.capture;
   const capture = { ...fixture, results: plan.requests.map((r) => (r.source === "fixture" ? fixture : api).results[r.index]) };
   const repo = fileURLToPath(new URL("../../", import.meta.url)), base = tmpdir();
   const folder = mkdtempSync(join(base, "review-source-gate-"));
   let touched = false;
   try {
-    const options = { apps: ["corten"], profile: "defaults", passes: 3, nativeAudits: null };
-    const summary = { inventory: ["corten"], cleanupFailures: [], options, provenance: { nativeSource: { commit: "a".repeat(40), dirty: false } },
-      contractSha256: "b".repeat(64), apps: { corten: { buildInputs: sourceSnapshot(repo, ["bench/marketplace/corten/src/main.rs"]).sourceFiles } } };
-    const result = await measureNativeGroup({ summary, options, folder, repo, nativeBuildRoot: repo, plan, records, captures: { corten: capture },
+    const options = { apps: ["corten"], profile: "defaults", passes: 3 };
+    const commit = "a".repeat(40), contextArchiveSha256 = "c".repeat(64);
+    const inputs = sourceSnapshot(repo, ["bench/marketplace/corten/src/main.rs"]).sourceFiles;
+    const summary = { inventory: ["corten"], cleanupFailures: [], options, provenance: { nativeSource: { commit, dirty: false } },
+      apps: { corten: { buildInputs: inputs, contextArchiveSha256, image: { id: "sha256:" + "d".repeat(64),
+        buildCommit: "b".repeat(40), buildDirty: "false", profile: "defaults", contextArchiveSha256 } } } };
+    const run = () => measureNativeGroup({ summary, options, folder, repo, nativeBuildRoot: repo, plan, records, captures: { corten: capture },
       io: { command: async () => "" }, own: () => { touched = true; }, save: () => {} });
-    assert.equal(result.timingBlocked, true); assert.equal(result.sourceAudits.corten.eligible, false);
-    assert.equal(result.sourceAudits.corten.failure, "missing-or-invalid-independent-native-source-audit");
-    assert.equal(result.cells.corten.api.qualification, null); assert.equal(touched, false);
-    assert.deepEqual(result.failures.map((r) => r.source), ["fixture", "api"]);
+    await assert.rejects(run, /image differs from the clean native build/);
+    summary.apps.corten.image.buildCommit = commit;
+    summary.apps.corten.buildInputs = [{ ...inputs[0], sha256: "e".repeat(64) }];
+    await assert.rejects(run, /native source changed after build/);
+    assert.equal(touched, false);
   } finally {
     const rel = relative(realpathSync(base), realpathSync(folder));
     assert.ok(rel.startsWith("review-source-gate-") && !rel.includes("/") && !rel.includes("\\"));

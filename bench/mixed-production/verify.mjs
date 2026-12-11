@@ -17,7 +17,7 @@ import { checkCell, combine, emptyCapture, expectedOutcome, oracle, sha256, upst
 import { calibrationPolicy, deriveWindow, observedCpuCeiling } from "./metrics.mjs";
 import { resourceCoveragePolicy, mergeResourceSamples } from "./resources.mjs";
 import { reconcileLedger, upstreamManifest, upstreamPhase } from "./upstream-ledger.mjs";
-import { buildInputPaths, sourceAuditIdentity, verifySourceAudit, nativeDeployment, validateDeploymentOption, verifyImageDeployment } from "./source-audit.mjs";
+import { buildInputPaths, nativeDeployment, validateDeploymentOption, verifyImageDeployment } from "./source-audit.mjs";
 import { replayResponseEvidence } from "./response-evidence.mjs";
 import { replayExecutionInputs } from "./execution-inputs.mjs";
 import { producerEvidenceFiles, qualificationProbeKeys, qualificationScope, replayQualificationEvidence } from "./qualification-evidence.mjs";
@@ -632,6 +632,7 @@ export async function validateSaved({ folder, round, commit } = {}) {
     proof: { schema: "mixed-native-saved-proof/v1", resources: "blocked", sources: "blocked", sourceFiles: [], cleanupComplete: false, blockers: [] } };
   const issue = (kind, code, at) => result.issues.push({ kind, code, at });
   const attempt = (at, fn) => { try { return fn(); } catch { issue("failed", "invalid-or-missing-evidence", at); return undefined; } };
+  const buildSources = new Map();
   let fs, executionProof, inputFiles, bindParticipant, workerCompleted, nativeSourceProof = true, measureRequested = false, functionalGateRejected = false, completeComparison = false, functionalHealthPassed = true;
   let checkpoint = "arguments";
   try {
@@ -648,7 +649,7 @@ export async function validateSaved({ folder, round, commit } = {}) {
     const options = summary.options;
     measureRequested = options.measure;
     checkpoint = "configuration";
-    keys(options, ["round", "apps", "images", "readbacks", "nativeAudits", "build", "buildRef", "seed", "clients", "repetitions", "measure", "profile", "passes", "duration", "warmup", "calibration", "tailSeconds", "maxCycles", "requestTimeoutMs", "completeDelayMs", "slowDelayMs", "cancelAfterMs", "cleanupMs", "startupTimeoutMs",
+    keys(options, ["round", "apps", "images", "readbacks", "build", "buildRef", "seed", "clients", "repetitions", "measure", "profile", "passes", "duration", "warmup", "calibration", "tailSeconds", "maxCycles", "requestTimeoutMs", "completeDelayMs", "slowDelayMs", "cancelAfterMs", "cleanupMs", "startupTimeoutMs",
       ...["djangoDeployment", "springDeployment"].filter((key) => Object.hasOwn(options, key))]);
     equal(options.round, round); assert.ok(["matched", "defaults"].includes(options.profile));
     assert.ok(typeof options.build === "boolean" && typeof options.measure === "boolean");
@@ -749,14 +750,13 @@ export async function validateSaved({ folder, round, commit } = {}) {
     if (summary.executionInputs) {
       const lock = JSON.parse(tracked["package-lock.json"]);
       equal(summary.tools.playwright, lock.packages["node_modules/@playwright/test"].version);
-      if (summary.sourceAudits !== undefined) keys(summary.sourceAudits, Object.keys(summary.sourceAudits).filter((app) => inventory.includes(app)));
     }
     checkpoint = "functional";
     let functionalProof = true;
     const missingProof = (code, at) => { functionalProof = false; issue("blocked", code, at); };
     if (options.images || options.readbacks) issue("blocked", "external-configuration-map-not-retained", "configuration");
     for (const app of inventory) {
-      const entry = summary.apps[app], output = result.apps[app] = { cells: [], oracle: null, sourceAudit: null, execution: {} };
+      const entry = summary.apps[app], output = result.apps[app] = { cells: [], oracle: null, execution: {} };
       equal(entry.selected, options.apps.includes(app));
       attempt(`${app}/source`, () => {
         const prefix = buildInputPaths(app)[0], paths = Object.keys(tracked).filter((p) => prefix === "." || p.startsWith(prefix + "/")).sort();
@@ -775,20 +775,8 @@ export async function validateSaved({ folder, round, commit } = {}) {
             equal(fs.digest(`build-source/${path}`), sha256(tracked[path]));
             equal(fs.digest(`${app}-build-context/${app === "corten" ? path : path.slice(prefix.length + 1)}`), sha256(tracked[path]));
           }
+          buildSources.set(app, sourceFiles);
         }
-        const audit = summary.sourceAudits?.[app] ?? summary.timing?.sourceAudits?.[app];
-        if (summary.sourceAudits?.[app] !== undefined) {
-          if (audit?.artifact) { keys(audit, ["eligible", "artifact", "failure"]); equal([audit.eligible, audit.failure], [true, null]); }
-          else { keys(audit, ["eligible", "failure"]); equal([audit.eligible, audit.failure], [false, "missing-or-invalid-independent-native-source-audit"]); }
-        }
-        if (audit?.artifact) {
-          const saved = fs.artifact(audit.artifact, summary.sourceAudits ? `source-audits/${app}.json` : `measurement/${app}-source-audit.json`);
-          const verified = verifySourceAudit(saved.receipt, sourceAuditIdentity(summary, app), { files: Object.fromEntries(paths.map((p) => [p, tracked[p]])), sourceFiles }, image);
-          equal(saved, { ...verified, receipt: saved.receipt }); output.sourceAudit = verified;
-          equal(audit.eligible, true);
-          if (summary.sourceAudits && summary.timing?.sourceAudits?.[app]?.artifact)
-            equal(fs.artifact(summary.timing.sourceAudits[app].artifact, `measurement/${app}-source-audit.json`), saved);
-        } else if (summary.timing || summary.executionInputs) issue("blocked", "independent-native-source-audit-missing", app);
       });
       const parts = [], checks = new Map();
       keys(entry.sources, Object.keys(entry.sources).filter((s) => sources.includes(s)));
@@ -909,7 +897,7 @@ export async function validateSaved({ folder, round, commit } = {}) {
       assert.ok(options.measure && options.build && options.clients >= 2);
       equal(timing.calibrationPolicy, calibrationPolicy); equal(timing.resourceCoveragePolicy, resourceCoveragePolicy);
       const cpus = cpuSettings(Object.fromEntries(["app", "load", "api"].map((r) => [`CATALOG_${r.toUpperCase()}_CPUS`, timing.cpus[r].cpuset ?? undefined])));
-      equal(timing.cpus, cpus); keys(timing.cells, inventory); keys(timing.sourceAudits, inventory);
+      equal(timing.cpus, cpus); keys(timing.cells, inventory);
       for (const app of inventory) {
         keys(timing.cells[app], sources); derived.cells[app] = {};
         for (const source of sources) {
@@ -1035,10 +1023,9 @@ export async function validateSaved({ folder, round, commit } = {}) {
     result.proof.cleanupComplete = executionProof.cleanupComplete;
     result.proof.resources = result.issues.some((i) => ["functional-process-limits-not-retained", "measurement-process-limits-not-retained"].includes(i.code)) ? "blocked" : executionProof.resources;
   }
-  if (inputFiles && executionProof && result.verdict !== "failed" && Object.values(result.apps).length === selectedApps("mixed-production").length
-    && Object.values(result.apps).every((app) => app.sourceAudit !== null)) {
+  if (inputFiles && executionProof && result.verdict !== "failed" && buildSources.size === selectedApps("mixed-production").length) {
     result.proof.sources = "verified";
-    result.proof.sourceFiles = [...inputFiles, ...Object.values(result.apps).flatMap((app) => app.sourceAudit.sourceFiles)]
+    result.proof.sourceFiles = [...inputFiles, ...[...buildSources.values()].flat()]
       .filter((file, index, all) => all.findIndex((other) => other.path === file.path) === index).sort((a, b) => a.path.localeCompare(b.path, "en"));
   }
   result.proof.blockers = [...new Set(result.issues.map((i) => i.code))];

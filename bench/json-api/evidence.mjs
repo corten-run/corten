@@ -6,7 +6,7 @@ import { aggregate, deriveLoad, loadConfig, payloads, phases, route, sha256, ups
 import { captureLimits, deriveProductionPhase, successfulUpstream, verifyLife } from "./production.mjs";
 
 // Replay retained functional observations, not application code. In particular,
-// byte forwarding can pass this gate; only a separate native audit can qualify it.
+// byte forwarding can pass this gate; the observed checks do not prove how JSON was produced.
 export function verifyFunctional(functional, events, profile, records) {
   return functionalVerifier(profile, records)(functional, events);
 }
@@ -179,7 +179,7 @@ export function verifyAggregates(saved, runs, asked) {
   }
 }
 
-export function replayTimedRun(run, expected, options, load, tools, context, native, { prefix = false } = {}) {
+export function replayTimedRun(run, expected, options, load, tools, context, { prefix = false } = {}) {
   const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
   same(run.identity, expected, "wrong v2 timing identity");
   if (!prefix) {
@@ -215,7 +215,7 @@ export function replayTimedRun(run, expected, options, load, tools, context, nat
       }
       if (phase !== "fixed") assert.equal(load.bytes(raw.files.stdout, captureLimits.auxiliaryBytes).length, 0, "closed native stdout not empty");
       const stream = phase === "fixed" ? load.stream?.(raw.eventStream) : undefined;
-      const derived = deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, native, priorTailUnobserved });
+      const derived = deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, priorTailUnobserved });
       timedUpstreamLife = raw.after.liveness.upstream;
       same(saved.metrics, derived, `${phase} saved metrics differ from independent raw replay`);
       for (const [role, counter] of Object.entries(raw.counters)) {

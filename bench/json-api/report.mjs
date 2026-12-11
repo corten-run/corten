@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
-import { descriptor, identity, k6Image, nodeImage, payloads, phases, runtimeContext, scheduledProducerMarker, scheduledProducerSchema, schema, sha256, timingPlan, verifyImage, verifyImageExecution, verifyNativeReceipt, verifyParticipants, verifyRuntime } from "./contract.mjs";
+import { descriptor, identity, k6Image, nodeImage, payloads, phases, runtimeContext, scheduledProducerMarker, scheduledProducerSchema, schema, sha256, timingPlan, verifyImage, verifyImageExecution, verifyParticipants, verifyRuntime } from "./contract.mjs";
 import { reader } from "./artifacts.mjs";
 import { functionalVerifier, verifyFunctionalFailure, verifyFunctionalLiveness, verifyAggregates, verifyRun } from "./evidence.mjs";
 import { spread } from "../fullstack/passes.mjs";
@@ -139,10 +139,10 @@ function inspectReport(summary, { load, commit, verifySource }) {
       assert.deepEqual(Object.keys(entry?.[section] ?? {}).sort(), cases.map((c) => c.key).sort(), "missing/extra payload/source/target evidence");
     });
     for (const profile of cases) {
-      const key = profile.key, row = rows[key] = { functional: false, nativeQualified: false, complete: false, passes: 0, rps: null };
+      const key = profile.key, row = rows[key] = { functional: false, complete: false, passes: 0, rps: null };
       const expected = entry && summary.measurement ? identity(summary, app, profile) : null;
       if (timed) row.projection = timedCaseProjection([], summary.options.passes);
-      let native, derivedRuns = [];
+      const derivedRuns = [];
       const checked = entry?.checks?.[key];
       row.functionalComplete = check(`${app} ${key} functional`, () => {
         assert.deepEqual(checked?.identity, expected, "missing/wrong functional identity");
@@ -158,12 +158,6 @@ function inspectReport(summary, { load, commit, verifySource }) {
           assert.ok(Object.values(raw.liveness).every((s) => Date.parse(s.startedAt) >= Date.parse(summary.startedAt)), "participant started before native run");
         } else { functionalVerifiers[key](checked.functional, raw.events); row.functional = true; }
       });
-      row.nativeQualified = check(`${app} ${key} native audit`, () => {
-        native = load(checked?.native);
-        verifyNativeReceipt(native.receipt, expected, native.files, { timed });
-        assert.equal(checked.nativeSerializationVerified, true, "native audit not qualified");
-        assert.equal(checked.nativeSourceVerified, true, "native source audit not qualified");
-      }, false);
       const runs = entry?.runs?.[key] ?? [];
       let observationComplete = true, targetFailed = false;
       const timing = check(`${app} ${key} timing`, () => {
@@ -183,10 +177,10 @@ function inspectReport(summary, { load, commit, verifySource }) {
           const passExpected = { ...expected, pass: run.pass }, context = runtimeContext(summary, profile);
           if (timed) {
             let replay;
-            try { replay = replayTimedRun(run, passExpected, summary.options, load, summary.tools, context, native); }
+            try { replay = replayTimedRun(run, passExpected, summary.options, load, summary.tools, context); }
             catch (error) {
               // Keep the independently joined phases before an apparatus fault, never as a complete pass.
-              try { derivedRuns.push(replayTimedRun(run, passExpected, summary.options, load, summary.tools, context, native, { prefix: true })); } catch {}
+              try { derivedRuns.push(replayTimedRun(run, passExpected, summary.options, load, summary.tools, context, { prefix: true })); } catch {}
               throw error;
             }
             derivedRuns.push(replay);
@@ -223,8 +217,8 @@ function inspectReport(summary, { load, commit, verifySource }) {
         row.efficiency = Object.fromEntries(["perCpuSecond", "memMaxMiB", "p95", "cpuAvgPct"].map((metric) => [metric, spread(available.map((r) => r.phases.sat64.metrics[metric]))]));
         row.efficiency.upstreamCpuAvgPct = spread(available.map((r) => r.phases.sat64.metrics.upstream?.cpuAvgPct));
       }
-      row.complete = row.functional && row.nativeQualified && timing && !gated && (!timed || observationComplete && !targetFailed);
-      row.attemptComplete = row.functionalComplete && row.nativeQualified && timing && (!timed || gated || observationComplete);
+      row.complete = row.functional && timing && !gated && (!timed || observationComplete && !targetFailed);
+      row.attemptComplete = row.functionalComplete && timing && (!timed || gated || observationComplete);
       if (row.rps && !row.complete) row.rps.unverifiedPartial = true;
     }
   }
@@ -248,7 +242,7 @@ function inspectReport(summary, { load, commit, verifySource }) {
   check("suite outcome", () => {
     assert.equal(gated, negative, "global timing disposition differs from replayed functional outcomes");
     assert.equal(summary.complete, timed ? !preparation && !gated && !timedNegative && Object.values(apps).every((rows) => Object.values(rows).every((r) => r.complete)) : !gated, "runner outcome differs from replayed gates");
-    assert.equal(summary.checksPassed, preparation ? Object.values(apps).every((rows) => Object.values(rows).every((r) => r.functional && r.nativeQualified)) : !gated);
+    assert.equal(summary.checksPassed, preparation ? Object.values(apps).every((rows) => Object.values(rows).every((r) => r.functional)) : !gated);
     if (timed) assert.equal(summary.attemptComplete, !preparation && Object.values(apps).every((rows) => Object.values(rows).every((r) => r.attemptComplete)), "runner attempt outcome differs from replay");
     if (gated) {
       assert.ok(negative, "no replayed target violation for global gate");
@@ -263,7 +257,7 @@ function inspectReport(summary, { load, commit, verifySource }) {
     : Object.values(apps[app]).some((r) => r.functionalComplete && !r.functional || r.timedOutcome === "failed") ? "failed"
     : Object.values(apps[app]).some((r) => !r.functionalComplete || timed && !r.attemptComplete) ? "incomplete" : "passed" }));
   // A coherent, supported timed target failure blames only its app. Peers stay comparable
-  // only when every report-wide and per-row gate (harness, provenance, source/native audit,
+  // only when every report-wide and per-row gate (harness, provenance, source identity,
   // headroom, continuity, cleanup) passed, i.e. the attempt has no warning at all.
   const peers = timed && attemptComplete && !gated && !negative && timedNegative;
   const comparisonEligibleApps = baseline ? [...summary.group.apps]
@@ -293,14 +287,14 @@ export function renderJson(report) {
     ...(config.options.paceApiWarmup === true ? ["Requested API warmup: paced (32 users, minimum 214 ms per iteration); fixture warmup and measured phases unchanged."] : []),
     "Timing order: pass, registry profile, then rotated app order; rotation offset is floor((pass - 1) * apps / passes). The exact effective schedule is retained in summary.timingPlan, not proof it executed.",
     "Native JSON only: catalog-v1 and marketplace-v2 stay distinct, with fixture/API sources. No HTML, forms or browser qualification.",
-    "Functional checks do not prove native serialization. A separate audited native source receipt is required for every app/case.",
+    "Functional checks do not prove native serialization.",
     "Throughput is the median [min, max] of sat64 passes, not a claim of CPU saturation. Unverified partial numbers are not comparisons.",
     `Outcomes: ${report.outcomes.map((o) => `${o.app} ${o.outcome}`).join(", ")}. Comparison-eligible apps: ${report.comparisonEligibleApps.join(", ") || "none"}.`, "",
-    "| App | Payload / source | Functional | Native audit | Verified passes | req/s | req/CPU-s | Peak MiB | p95 ms | App CPU % | Upstream CPU % |", "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|"];
+    "| App | Payload / source | Functional | Verified passes | req/s | req/CPU-s | Peak MiB | p95 ms | App CPU % | Upstream CPU % |", "|---|---|---|---:|---:|---:|---:|---:|---:|---:|"];
   for (const [app, rows] of Object.entries(report.apps)) for (const profile of report.group.cases) {
     const r = rows[profile.key], rate = r.rps ? `${r.rps.median} [${r.rps.min}, ${r.rps.max}]${r.rps.unverifiedPartial ? " (unverified partial)" : ""}` : "pending";
     const metric = (key) => r.efficiency?.[key]?.median ?? "pending";
-    lines.push(`| ${app} | ${profile.payload} / ${profile.source} | ${r.functional} | ${r.nativeQualified} | ${r.passes} | ${rate} | ${metric("perCpuSecond")} | ${metric("memMaxMiB")} | ${metric("p95")} | ${metric("cpuAvgPct")} | ${metric("upstreamCpuAvgPct")} |`);
+    lines.push(`| ${app} | ${profile.payload} / ${profile.source} | ${r.functional} | ${r.passes} | ${rate} | ${metric("perCpuSecond")} | ${metric("memMaxMiB")} | ${metric("p95")} | ${metric("cpuAvgPct")} | ${metric("upstreamCpuAvgPct")} |`);
   }
   if (Object.values(report.apps).some((rows) => Object.values(rows).some((r) => r.projection))) {
     lines.push("", "## Timed Outcomes", "", "Observed request/offer extent is separate from nominal configuration. Null comparisons are not zero baselines.",

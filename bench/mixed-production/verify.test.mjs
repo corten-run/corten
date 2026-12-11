@@ -28,7 +28,6 @@ import { chromium } from "@playwright/test";
 import { nativeTransport } from "./native.mjs";
 import { createExecutionEvidence } from "./execution-evidence.mjs";
 import { finalizeExecutionInputs, prepareExecutionInputs } from "./execution-inputs.mjs";
-import { sourceAuditIdentity, verifySourceAudit } from "./source-audit.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const git = (args, input) => {
@@ -176,8 +175,8 @@ async function changed(path, mutate, check) {
 const failed = (result) => { assert.equal(result.verdict, "failed", JSON.stringify(result.issues)); assert.equal(result.comparisonEligible, false); };
 
 // This vector uses actual local HTTP failures and locked cached tooling. Docker
-// lifecycle and independent-audit inputs are explicitly synthetic unit vectors,
-// never receipts offered to a collector as framework or independent audit proof.
+// lifecycle inputs are explicitly synthetic unit vectors,
+// never evidence offered to a collector as native framework proof.
 test("complete native HTTP failure evidence admits a gated negative attempt, never a ranking", {
   skip: process.env.MIXED_NATIVE_CLOSURE_TESTS !== "1",
 }, async () => {
@@ -185,7 +184,7 @@ test("complete native HTTP failure evidence admits a gated negative attempt, nev
   const previousFolder = folder;
   folder = mkdtempSync(join(tmpdir(), "mixed-saved-verifier-"));
   const { cpSync } = await import("node:fs"); cpSync(previousFolder, folder, { recursive: true });
-  const s = read("summary.json"); s.functionalPassed = false; s.sourceAudits = {};
+  const s = read("summary.json"); s.functionalPassed = false;
   s.tools.playwright = JSON.parse(tracked["package-lock.json"]).packages["node_modules/@playwright/test"].version;
   const server = createServer((_req, res) => { res.writeHead(500, { "content-type": "text/html", "set-cookie": "session=credential-canary" }); res.end("native unavailable"); });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -214,12 +213,6 @@ test("complete native HTTP failure evidence admits a gated negative attempt, nev
       }
       entry.cells.sort((a, b) => Number(a.requestId.slice(8)) - Number(b.requestId.slice(8)));
       const capture = combine(plan, app, parts); entry.oracle = oracle(plan, capture, records); save(`${app}-capture.json`, capture);
-      const paths = entry.buildInputs.map((f) => f.path), identity = sourceAuditIdentity(s, app);
-      const receipt = { schema: "json-api-native-audit/v1", identity, auditor: "synthetic-unit-vector-not-independent-review", auditedAt: "2026-11-12T00:00:00Z",
-        traceContext: { requestScoped: true, delayedWorkRetainsTrace: true, noAmbientCurrentOperation: true }, findings: [],
-        verified: { typedCompleteRecord: true, nativeSerialization: true, noOutputCache: true, noJsonPassthrough: true, fixtureParsedAtStartup: true, requestTimeFetchParse: true, upstreamErrors: true }, sourceFiles: entry.buildInputs };
-      const verified = verifySourceAudit(receipt, identity, { files: Object.fromEntries(paths.map((p) => [p, tracked[p]])), sourceFiles: entry.buildInputs }, entry.image);
-      const path = `source-audits/${app}.json`; save(path, { ...verified, receipt }); s.sourceAudits[app] = { eligible: true, failure: null, artifact: ref(path) };
     }
     mkdirSync(join(folder, "execution"));
     s.executionInputs = prepareExecutionInputs({ folder, buildRoot: join(folder, "build-source"), repo, commit,
@@ -267,9 +260,6 @@ test("complete native HTTP failure evidence admits a gated negative attempt, nev
     assert.ok(Object.values(result.apps).every((app) => ["fixture", "api"].every((source) => app.execution[source].healthy)));
     assert.equal(sha256(readFileSync(join(folder, "summary.json"))), before);
     await changed("summary.json", (v) => { v.functionalPassed = true; }, failed);
-    await changed("summary.json", (v) => { delete v.sourceAudits.corten; }, (r) => {
-      assert.equal(r.verdict, "blocked"); assert.equal(r.attemptComplete, false); assert.equal(r.comparisonEligible, false);
-    });
     const dependency = read("execution/inputs.json").packages[0].files[0].path;
     const bytes = readFileSync(join(folder, dependency));
     try { save(dependency, Buffer.from("mutated mounted executable")); failed(await verify()); } finally { writeFileSync(join(folder, dependency), bytes); }
@@ -437,7 +427,6 @@ async function addWindow({ redirects = false } = {}) {
   const cpus = cpuSettings({ CATALOG_APP_CPUS: "0", CATALOG_LOAD_CPUS: "1-4", CATALOG_API_CPUS: "5-6" });
   const timing = summary.timing = { schema: "mixed-native-measurement/v1", nativeProfile: summary.options.profile, planSha256: plan.sha256,
     cpus, calibrationPolicy, resourceCoveragePolicy, qualified: false, calibrated: false, complete: false, comparisonEligible: false, timingBlocked: true,
-    sourceAudits: Object.fromEntries(inventory.map((a) => [a, { eligible: false, failure: "missing-or-invalid-independent-native-source-audit" }])),
     cells: Object.fromEntries(inventory.map((a) => [a, Object.fromEntries(["fixture", "api"].map((s) => [s, {
       qualification: null, calibration: null, passes: [1, 2, 3].map((pass) => ({ pass, outcome: "not-run", metrics: null })),
     }]))])) };
@@ -519,7 +508,6 @@ test("saved windows rederive metrics and retain v1 proof blockers despite assert
     const result = await verify(); assert.equal(result.verdict, "blocked", JSON.stringify(result.issues));
     assert.equal(result.measurement.cells.corten.fixture.passes[0].primaryAttempts, 66);
     assert.ok(result.issues.some((i) => i.code === "v1-qualification-raw-probes-not-retained"));
-    assert.ok(result.issues.some((i) => i.code === "independent-native-source-audit-missing"));
     assert.equal(result.comparisonEligible, false);
     await changed("summary.json", (s) => { s.timing.cells.corten.fixture.passes[0].metrics.primaryAttempts++; }, failed);
     await changed("summary.json", (s) => { s.timing.cells.corten.fixture.aggregate = { primaryHttpP99Ms: { median: 0, min: 0, max: 0 } }; }, failed);

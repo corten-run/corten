@@ -99,7 +99,7 @@ async function executionFixture() {
   const written = new Set();
   const save = () => {
     const checks = Object.values(s.apps).flatMap((e) => Object.values(e.checks));
-    for (const ref of [...Object.values(s.fixtures), s.cleanup, s.readTail, ...checks.flatMap((c) => [c.raw, c.native, c.failure])]) {
+    for (const ref of [...Object.values(s.fixtures), s.cleanup, s.readTail, ...checks.flatMap((c) => [c.raw, c.failure])]) {
       if (!ref || written.has(ref.path)) continue;
       writeFileSync(join(folder, ref.path), f.artifacts.get(ref.path)); written.add(ref.path);
     }
