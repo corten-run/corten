@@ -304,6 +304,11 @@ behind that request's answer. What the answer is then is the reader's: `Json`,
 `Form`, `String` and `Bytes` answer 400. An HTTP/1.1 client that sent `Expect: 100-continue` is told to
 send when the handler first asks for the body, and is told nothing if the handler answers
 without asking. The app's usual body limits and request deadline still apply.
+Of a body that has already arrived, the connection gives the app two pieces (a piece can be one
+byte, a chunk of a body of one-byte chunks) each time it runs the connection, counting what the
+handler and an answer streamed from that body take together, and then lets other connections run.
+The body's end does not count. Under a flood of one-byte chunks, a new client then waits about as
+long as on hyper's connection in v0.3.2, where without the bound it waited about twice as long.
 
 The body is read from the connection only as the handler asks for it, a read at a time. What its
 client has sent beyond that waits unread (in the socket, or in a transport that reads ahead, such
