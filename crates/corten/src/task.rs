@@ -160,25 +160,15 @@ pub(crate) fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
 #[cfg(all(test, feature = "log"))]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use crate::tests::{log_to, Lines};
 
     /// The log lines `run` writes.
     fn logged(run: impl FnOnce()) -> String {
-        #[derive(Clone)]
-        struct Lines(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for Lines {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
+        let lines = Lines(std::sync::Arc::default());
+        {
+            let _logging = log_to(&lines);
+            run();
         }
-        let lines = Lines(Arc::default());
-        let writer = lines.clone();
-        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-        tracing::subscriber::with_default(subscriber, run);
         let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
         text
     }

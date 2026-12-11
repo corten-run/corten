@@ -1,14 +1,14 @@
 use serde::Serialize;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-/// How long a connection to the upstream may sit idle in the pool before a request opens a new
-/// one instead. The catalog fixture (`bench/catalog/upstream.mjs`, on Node 26) answers with
+/// How long a connection to the upstream may sit idle in the page pool before a request opens
+/// a new one instead. The catalog fixture (`bench/catalog/upstream.mjs`, on Node 26) answers with
 /// `Keep-Alive: timeout=5` and closes a connection idle for its 5 s keep-alive timeout plus
 /// Node's 1 s buffer. A request written to a pooled connection as the fixture closes it fails in
 /// the send (reqwest keeps an idle connection for 90 s unless told otherwise), so the pool drops a
-/// connection a second before the shortest time the fixture advertises. It is not a retry: each
-/// record is still one upstream GET.
+/// connection a second before the shortest time the fixture advertises.
 pub const UPSTREAM_IDLE: Duration = Duration::from_secs(4);
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Serialize, corten::FromJson, corten::ToJson)]
 pub struct Field {
@@ -37,7 +37,10 @@ pub struct Record {
 pub enum Source {
     Fixture(Arc<HashMap<String, Arc<Record>>>),
     /// `base` is parsed once, at startup: a request clones it and adds the record's path.
-    Api { client: reqwest::Client, base: Arc<reqwest::Url> },
+    Api {
+        client: reqwest::Client,
+        base: Arc<reqwest::Url>,
+    },
 }
 
 impl Source {
@@ -61,7 +64,8 @@ impl Source {
         if base.cannot_be_a_base() {
             return Err(NOT_A_BASE.into());
         }
-        let mut client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(10));
+        let builder = || reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(UPSTREAM_TIMEOUT);
+        let mut client = builder();
         if let Some(idle) = idle {
             client = client.pool_idle_timeout(idle);
         }
@@ -69,19 +73,34 @@ impl Source {
     }
 
     pub async fn record(&self, id: &str) -> corten::Result<Option<Arc<Record>>> {
+        self.fetch(id, false).await
+    }
+
+    pub async fn native_record(&self, id: &str) -> corten::Result<Option<Arc<Record>>> {
+        self.fetch(id, true).await
+    }
+
+    async fn fetch(&self, id: &str, native_json: bool) -> corten::Result<Option<Arc<Record>>> {
         match self {
             Self::Fixture(records) => Ok(records.get(id).cloned()),
             Self::Api { client, base } => {
-                let response = client.get(record_url(base, id)?).send().await?;
-                if response.status() == reqwest::StatusCode::NOT_FOUND {
-                    return Ok(None);
+                let url = record_url(base, id)?;
+                let (status, bytes) = if native_json {
+                    crate::source_http::get(&url, None, UPSTREAM_TIMEOUT)
+                        .await
+                        .map_err(|error| error.with_status(reqwest::StatusCode::INTERNAL_SERVER_ERROR))?
+                } else {
+                    let response = client.get(url).send().await?;
+                    let status = response.status();
+                    (status, if status.is_success() { response.bytes().await? } else { Default::default() })
+                };
+                if !status.is_success() {
+                    if status == reqwest::StatusCode::NOT_FOUND {
+                        return Ok(None);
+                    }
+                    return Err(corten::Error::new(format!("catalog API returned {status} for record {id}")));
                 }
-                // Anything else that is not a success is the upstream's failure. A redirect is one:
-                // it is not followed, and its body is not read as a record.
-                if !response.status().is_success() {
-                    return Err(corten::Error::new(format!("catalog API returned {} for record {id}", response.status())));
-                }
-                let record = corten::json::from_slice(&response.bytes().await?)?;
+                let record = corten::json::from_slice(&bytes)?;
                 Ok(Some(Arc::new(record)))
             }
         }
@@ -189,5 +208,44 @@ mod tests {
         // Nothing connected to the redirect's target.
         listener.set_nonblocking(true).unwrap();
         assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[tokio::test]
+    async fn native_not_found_requires_a_complete_upstream_response() {
+        use std::{
+            io::{BufRead, BufReader, ErrorKind, Write},
+            time::Instant,
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let source = Source::api(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let upstream = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "no GET arrived");
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("accept failed: {error}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut request = BufReader::new(&mut socket);
+            let mut line = String::new();
+            loop {
+                assert_ne!(request.read_line(&mut line).unwrap(), 0);
+                if line.ends_with("\r\n\r\n") {
+                    break;
+                }
+            }
+            assert!(line.starts_with("GET /catalog/records/missing HTTP/1.1\r\n"));
+            socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{}").unwrap();
+        });
+        let answer = source.native_record("missing").await;
+        upstream.join().unwrap();
+        assert!(answer.is_err(), "truncated upstream 404 must not establish a missing record");
     }
 }

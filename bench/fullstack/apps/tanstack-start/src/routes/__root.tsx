@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
-import { HeadContent, Link, Outlet, Scripts, createRootRoute, useRouterState } from "@tanstack/react-router";
+import { HeadContent, Outlet, Scripts, createRootRoute, useRouterState } from "@tanstack/react-router";
 import { useEffect, type ReactNode } from "react";
+import { cleanupHomeSearch } from "../cleanup-home";
 import components from "../components.css?url";
 import styles from "../style.css?url";
 
@@ -14,15 +15,16 @@ export const Route = createRootRoute({
 });
 
 function Document({ children }: { children: ReactNode }) {
-  const locale = useRouterState({ select: (state) => state.location.pathname.match(/^\/marketplace\/(en-US|fr-FR|de-DE)\//)?.[1] ?? "en" });
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const marketplaceLocale = pathname.match(/^\/marketplace\/(en-US|fr-FR|de-DE)\//)?.[1];
   return (
-    <html lang={locale}>
+    <html lang={marketplaceLocale ?? "en"}>
       <head>
         <HeadContent />
       </head>
       <body>
         <header className="site-header__bar">
-          <Link to="/" activeProps={{}}>Card Market</Link>
+          <a href={marketplaceLocale ? `/${cleanupHomeSearch}` : "/"}>Card Market</a>
         </header>
         <main>{children}</main>
         <Scripts />

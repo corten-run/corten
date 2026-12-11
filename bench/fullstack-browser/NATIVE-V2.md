@@ -35,6 +35,20 @@ candidate/profile; a selected native control is not a complete group attempt.
 `expectedNativeExitCode(true)` returns 0; false returns 1; non-booleans throw.
 Native source or host observations confer no review/admission/operator authority.
 
+For a JS case that fails final same-realm cleanup, v2 replay can record an
+`observed-target-failure` only when it binds the detached root and live replacement,
+replays the retired DOM and bounded event observation, and finds the same nonzero
+resource counts at release and through the probe. All native preflight, process,
+independent observations and request/upstream reconciliation must still pass.
+The cleanup link permits only same-origin native GETs that finish by release.
+The probe must have no saved or native traffic and cannot reuse another native observer.
+Earlier unattributed resources or a second detached root with nonzero counts in
+any earlier or cleanup inventory block this disposition even if the saved gap
+is missing.
+Late or unassigned work and missing or contradictory cleanup receipts also block.
+The original counts and failure remain; this never qualifies a case or changes
+the strict capture.
+
 ## Storage API
 
 `new EvidenceStore(folder)` exclusively creates `native-evidence/`. The folder is
@@ -45,12 +59,13 @@ deduplicated structured JSON pages; `.recordJSON(name,value)` also names their r
 tool and execution-root byte identities (including the native host subject).
 Names match `[a-z][a-z0-9-]{0,79}`. `.readJSON(ref)` supplies the producer's bounded
 one-record replay before sealing (strict export never keeps the entire run hydrated).
-`.seal()` writes the exact manifest, including every deduplicated blob:
+`.seal()` writes the exact manifest, including every physical blob:
 
 ```js
-{schema:"native-browser-evidence/v4", records:{source:ref,tools:ref,execution:ref},
- structured:[/* sorted unique SHA-256 identities of structured pages */],
- packed:[/* sorted unique subset of structured page identities */],
+{schema:"native-browser-evidence/v5", records:{source:ref,tools:ref,execution:ref},
+ structured:[/* sorted unique SHA-256 identities of standalone structured pages */],
+ packed:[/* sorted unique subset of standalone structured page identities */],
+ bundles:[[bundleSha256, [[pageSha256, pageBytes], /* in byte order */]] /* sorted by bundle hash */],
  files:[ref /* sorted by path */], sha256:sha256(encoded(files))}
 ```
 
@@ -58,8 +73,9 @@ one-record replay before sealing (strict export never keeps the entire run hydra
 keys/noncanonical JSON. `openEvidence(folder)` validates the entire namespace;
 `.read(ref)` returns bytes; `.json(ref)` returns canonical JSON; `.finish()` proves
 the manifest/tree unchanged, every blob consumed and every packed page decoded through
-a successful structured read. Historical v2 raw records and v3
-uncompressed pages retain their original bounds and are read without rewriting old runs.
+a successful structured read. A store without bundles still writes v4. Historical v2
+raw records, v3 uncompressed pages, and v4 standalone packed pages retain their original
+bounds and are read without rewriting old runs.
 Outer native tree sealing
 must still include existing summary/captures/logs and this namespace. Limits:
 50,000 blobs, 256 MiB/file, 1 GiB total, 32 MiB/JSON; no links, hard links, special
@@ -70,16 +86,31 @@ post bodies, arbitrary diagnostics or process command/environment dumps belong h
 
 ### Structured Records
 
-The v4 namespace keeps the existing SHA-256 references and the binary byte contract.
-The sorted `packed` subset of `structured` marks pages stored as a single zlib stream
-over canonical JSON plus a newline. Timed DOM capture still writes byte-identical v3
-pages. After the journey, the completed-cell writer first reuses a fully retained
-raw layout, adding no files or bytes. Otherwise it checks packing before publishing
-and prefers the raw layout if it adds fewer files or bytes without adding more of
-the other. If packing fails the record or remaining inventory bounds, it tries the
-raw layout instead. The store hashes and rechecks the physical bytes like every
-other blob. Replay inflates with an output limit, rejects trailing data and refuses
-mixed-codec structural edges within a root. A raw page is canonical JSON plus a newline.
+The namespace keeps the existing logical SHA-256/path/length references and the binary byte
+contract. Each packed page is a single zlib stream over canonical JSON plus a newline.
+The raw DOM page bytes, workload and measurement criteria are unchanged. Raw writes check
+for address conflicts with bundles and virtual pages. After the journey, the completed-cell
+writer first reuses a fully retained raw layout. Otherwise it plans before writing.
+Among layouts that fit, it prefers the one with the lower maximum of the fractions of
+remaining physical slots and bytes it would consume. A tie favors raw only if it saves
+one resource without spending more of the other. An already retained page is not stored
+again. Several new packed pages go into
+one physical file named by the SHA-256 of their concatenation when that placement fits
+and the address is unused. Otherwise the same validated packed pages can be stored as
+standalone files if they fit the remaining physical budget. An over-bound plan publishes
+neither pages nor a root.
+
+Only physical files appear in `files`, under the existing `native-evidence/blobs/`
+directory. A bundle is not itself a logical reference. Its ordered list gives each virtual
+page's hash and positive length, not a path or offset. Replay derives consecutive offsets
+and requires the lengths to cover the physical file exactly. No page may appear twice or
+shadow a physical address. Bundle members are implicitly packed/structured, never repeated
+in the standalone lists. Each bounded slice is read through one checked descriptor and
+verified against its logical length and hash. Every physical file and every virtual page
+must be consumed; a raw byte read cannot substitute for successful structured replay.
+
+Replay inflates with an output limit, rejects trailing data and refuses mixed-codec
+structural edges within a root. A raw page is canonical JSON plus a newline.
 A page is a two-element tuple: `["v",value]` for
 at most 240 KiB (v3: 16 KiB) of
 canonical JSON data, `["o",[[key,ref],...]]` for ordered object members, `["l",[ref,...]]`
@@ -98,8 +129,11 @@ composed string. A fresh cache shares identical subtrees within that read only; 
 treat observations as read-only. Producer roots pass the same decoder bounds before
 acceptance. Cycles, altered aliases, duplicate object members, unknown/missing pages,
 expansion bombs and cumulative excess fail closed. The existing 50,000-file, 256-MiB/file
-and 1-GiB/tree ceilings remain unchanged. Inventory and final outer seals use bounded
-chunk hashing, not whole-file hash allocations.
+and 1-GiB/tree ceilings remain unchanged. There is also a separate 50,000 virtual-page cap
+to bound replay index memory and validation work even if tiny pages share a few physical
+files. Inventory and final outer seals use bounded chunk hashing, not whole-file hash
+allocations. The Browser validator still counts the entire depth-three tree, including
+the standalone manifest and its copy in `summary.json`, against 50,100 nodes and 1 GiB.
 Native worker/peer journal and execution-subject digests likewise stream canonical JSON
 including their original trailing newline. DOM transcript byte budgets are counted before
 materialization, including oversized shared graphs; their 32-MiB bound is unchanged.
@@ -117,13 +151,25 @@ be produced/replayed within the existing bounds. Merely splitting cells leaves r
 native DOM and proof records counted again; merely increasing limits postpones the same
 failure. The content-addressed namespace shares identical pages, and zlib reduces the
 completed records' physical footprint without changing their logical JSON, adding a
-dependency or weakening the proof oracle. This is benchmark custody, not a new
+dependency or weakening the proof oracle. In r148, 16,752 packed files held 190,719,023
+bytes for 213 cells; concatenation preserves those bytes and uses 213 bundles. Projecting
+the 27 missing rows at the largest retained per-cell cost (427 other references and
+3,540,797 bytes with no further deduplication), plus the retained outer files and both
+manifest copies, gives 45,017 blobs and 1,051,038,562 bytes. Allowing another 8,437,257
+bytes for added export rows at the largest retained row size leaves about 14.3 MB
+for late metadata and other growth. This is a projection, not a guarantee for a future run.
+This is benchmark custody, not a new
 application wire surface (see
 [standard formats](../../docs/design.md#rule-standard-formats)). Revisit if the complete
 matrix approaches the unchanged physical ceilings or a common standard supplies the same
 bounded JSON/reference/custody contract. Evidence: `native-records.test.mjs`,
 `cell-records.test.mjs` and the opt-in `large-records.test.mjs`; these are synthetic storage
-controls, not measurements or qualifications of native contenders.
+controls, not measurements or qualifications of native contenders. Set
+`BROWSER_BUNDLE_MATRIX_CONTROL=1` for the v5 control. In that 240-cell synthetic store,
+35,762 physical blobs held 30,726 virtual pages plus the unchanged raw pages and
+used 453,900,797 bytes including the manifest and summary, but not the production
+runner's build logs, fixtures or final exports. Every cell and raw DOM root replayed
+to the original canonical JSON hash.
 
 ## Source, contexts and tools
 
@@ -314,13 +360,23 @@ The inventory precedes every retained read, is bounded by the existing list,
 scalar and JSON limits, and fails closed on unsupported private metadata children
 or populated file controls. It is not a parser for arbitrary scripts, framework
 state or a claim about secrets outside these fixed native field sources.
-One native hidden public control is recognized: the sole direct `offers=all`
-input of the sole marketplace listings GET form, only while the canonical page
-query also has offers=all. Its live/default/attribute value must all equal `all`,
-its only attributes must be name/type/value, and its same-origin action must be
-the current public path without query. Otherwise it stays in the private
-inventory. This is a fixed public form contract, not a substring exception:
-another private field with value `all` still filters colliding public reads.
+Two fixed public form contracts exclude values already known from the page:
+
+1. The sole direct `offers=all` input of the sole marketplace listings GET form,
+   only while the canonical page query also has offers=all. Its same-origin
+   action must be the current public path without query.
+2. The unique direct `tag` and `item_id` input pair of the sole marketplace alert
+   POST form, only when its canonical same-origin action keeps the current
+   item path. Both fields must repeat the path's locale and item respectively.
+   Native controls associated with that form, including image submitters, count
+   by name, not by ID. A form with a custom control or a `dirname` using one
+   of the route keys does not use the exception: either can submit a key that
+   differs from the control's name.
+
+Each excluded input must be hidden, have only name/type/value attributes, and
+agree in its live, default and attribute values. No hidden reads are added to
+the transcript. These are not substring exceptions: another private field
+with the same value still filters colliding public reads.
 Noncanonical aria-hidden guard strings are refused, not normalized into a
 semantic false and retained. Public text/guard reads containing private values or
 hidden/script/style/template/meta descendants fail closed. Existing fixed bounds
@@ -418,6 +474,11 @@ receipts are the actual depth-1, pierce-false native
 responses, projected immediately. Null children means not yet populated; every
 positive child count must acquire its exact child list. Template fragments need
 explicit population even when a whole-document CDP query claims deep traversal.
+The capture session enables CDP DOM with `includeWhitespace: "all"`. With the
+default filter, Chromium can return a sole whitespace-only or empty text child
+inline while reporting zero children. The option keeps those text nodes in the
+same exact population check and existing bounds, without recording their text
+in the structural receipt or changing its format.
 Replay consumes each command and typed member, checks per-response reachability
 and order, globally unique node/backend IDs, complete acyclic document/template
 population, all native child counts, allowed UA roots, native document/frame and
@@ -511,6 +572,13 @@ to `{event,at,seq}`:
 | remove | kind:container/network/image/volume, id, code |
 | inventory | kind, scope:all/owned, code, ids |
 
+New isolated runs use `native-browser-execution/v3`. Container removal receipts
+must say `mode: stopped` (ordinary non-force removal) or `mode: forced`
+(failed-run cleanup, never qualified). Ordinary teardown gives the inspections,
+observer waits and removal one 30-second deadline; the live stop still has a
+shorter mutation slot. Saved isolated v2 execution with paired monotonic windows
+still replays with a v2 host subject and its original checks.
+
 Roles are application/upstream/artifact. Application app/case must be fixed
 candidate/registry keys; upstream app/case are null; artifact app is a candidate,
 case null. Artifacts stay stopped. Record created snapshot before start, exact
@@ -591,6 +659,10 @@ without all matching dispatch hops. Retained HTTP frame commits and parsed
 document identities must reconcile with completed document Network receipts;
 deleting the entire main Network stream cannot turn those observations into an
 empty-set success. This reconciles existing observations, not new coverage flags.
+For a Corten JS same-document route, the peer check may reuse the live result of
+`reconcileNativeNetwork` for this exact journal to bind the parser read to its
+original completed Document. The action's HTML Fetch is not a Document receipt.
+A serialized result cannot supply that binding.
 Neither leaf proves retired DOM/event probes or relaxes strict browser capture.
 
 ## Core composition
@@ -604,6 +676,14 @@ Owner forms hostSubject only from replayed leaves, never saved claims:
  participants:[{id,role,app,case,imageId,window,terminal}],
  subjectSha256, filesSha256}
 ```
+
+The v3 host subject also carries each participant's acknowledged
+`removal: {mode, at}` from the bound execution ledger. Before an ordinary
+removal, the host journal must independently show the exact container exited
+(or still created if it never started). A removing row or disappearance alone
+is not that proof. An inspect started after acknowledgement cannot show that
+container, and the closing census must confirm absence. This absence rule also
+applies to acknowledged forced cleanup, which never qualifies an isolated run.
 
 Browser windows must be actual journal bounds converted with actual timeOrigin;
 participant window conservatively spans created through pre-removal terminal

@@ -69,6 +69,11 @@ class TraceContextHttpTest {
             return super.get(id, traceparent);
         }
 
+        @Override public MarketplaceRecord getJson(String id, String traceparent) {
+            pause(traceparent);
+            return super.getJson(id, traceparent);
+        }
+
         @Override public MarketplaceRecord getForWrite(String id, String traceparent) {
             pause(traceparent);
             return super.getForWrite(id, traceparent);
@@ -150,6 +155,7 @@ class TraceContextHttpTest {
         } finally {
             if (nativeSource.delay != null) nativeSource.delay.release.countDown();
             if (bodyDelay.get() != null) bodyDelay.get().release.countDown();
+            nativeSource.close();
             upstream.stop(0);
             workers.shutdownNow();
             assertTrue(workers.awaitTermination(10, TimeUnit.SECONDS));

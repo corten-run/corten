@@ -1,0 +1,1 @@
+- The standalone Watchlist diagnostic records how long a Rust source save takes to become visible in an already-open browser tab under `corten dev`. It is not part of a production benchmark or a cross-framework comparison. [#1321 Benchmark groups: retain cold, efficiency, build, instruction and browser evidence by capability](https://github.com/corten-run/corten/issues/1321).

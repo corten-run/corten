@@ -12,10 +12,14 @@ if (Astro.request.method === "POST") {
     return new Response("Forbidden", { status: 403 });
 }
 const record = await fetchMarketplaceRecord(Astro.params.id ?? "");
-if (!record) return new Response("Not found", { status: 404 });
-const view = marketplaceView(record, locale, Astro.url.searchParams);
+if (!record) {
+  const method = Astro.request.method;
+  if (method !== "GET" && method !== "HEAD") return new Response("Not found", { status: 404 });
+  Astro.response.status = 404;
+}
+const view = record && marketplaceView(record, locale, Astro.url.searchParams);
 let message = "";
-if (Astro.request.method === "POST") {
+if (record && Astro.request.method === "POST") {
   const form = await Astro.request.formData();
   const email = String(form.get("email") ?? ""), target = String(form.get("target_price") ?? "");
   const minor = targetMinor(locale, target);
@@ -28,8 +32,9 @@ if (Astro.request.method === "POST") {
     });
   }
 }
-Astro.response.headers.set("Cache-Control", "no-store");
+if (record) Astro.response.headers.set("Cache-Control", "no-store");
 ---
+{record && view ? (
 <Base title="Marketplace | Card Market" lang={locale}>
   <link slot="head" rel="stylesheet" href="/marketplace.css" />
   <article class="marketplace">
@@ -82,3 +87,8 @@ Astro.response.headers.set("Cache-Control", "no-store");
     <section class="marketplace__included"><h2>{view.words.included}</h2><ul>{view.included.map((row) => <li><a href={row.href}>{row.title}</a> × {row.quantityText}</li>)}</ul></section>
   </article>
 </Base>
+) : (
+<Base title="Not found | Card Market">
+  <h1>Not found</h1>
+</Base>
+)}

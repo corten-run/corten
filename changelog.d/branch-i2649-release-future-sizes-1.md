@@ -1,0 +1,1 @@
+- Contributors can read staged request future sizes in CI without rebuilding the optimized test suite locally. [#2649 Keep staged future sizes from the release harness CI already builds](https://github.com/corten-run/corten/issues/2649)

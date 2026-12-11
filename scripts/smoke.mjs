@@ -22,9 +22,9 @@ import { appendPatches, retainedPatchState } from "./smoke/patches.mjs";
 import { history } from "./smoke/history.mjs";
 import { pageWrites } from "./smoke/page-writes.mjs";
 import { writeFailures } from "./smoke/write-failures.mjs";
-import { feedRecovery } from "./smoke/feeds.mjs";
+import { feedRecovery, idleFeedDisconnect } from "./smoke/feeds.mjs";
 import { patchUploads, uploads } from "./smoke/uploads.mjs";
-import { prefetch, navAlso, navAmp, navFar, navNul } from "./smoke/prefetch.mjs";
+import { prefetch, navAlso, navAmp, navFar, navNul, navTies } from "./smoke/prefetch.mjs";
 import { pageRefresh } from "./smoke/page-refresh.mjs";
 import { dataClients } from "./smoke/data-clients.mjs";
 import { svgNavigation } from "./smoke/svg-nav.mjs";
@@ -53,8 +53,8 @@ await runSmoke(async (browser) => {
   const { zero } = await submitKeys(page, holdWatch, failWatch, errors, browser, bug, cut);
   await submitQueue(holdWatch, page, abandoned, errors, zero);
   await queuedPage(browser);
-  const { redirectName } = await busyForms(page);
-  const { sectors, styleLinks, noteBorder } = await sectionNavigation(feedSources, page, redirectName, openFeeds, holdWatch, abandoned, openStreams, swaps);
+  const busyRedirect = await busyForms(page, feedSources);
+  const { sectors, styleLinks, noteBorder } = await sectionNavigation(feedSources, page, busyRedirect, openFeeds, holdWatch, abandoned, openStreams, swaps);
   await scroll(swaps, page, errors, browser, noSwaps);
   await appendPatches(browser, swaps, noSwaps);
   await redirects(browser, bug, page, live, sectors, swaps, styleLinks, noteBorder, noSwaps);
@@ -65,6 +65,7 @@ await runSmoke(async (browser) => {
   await shellChanges(prices, page, formatLoaded, signsIn, swaps, noSwaps);
   await partsInPatches(page, openStreams, browser);
   await streamRecovery(page);
+  await idleFeedDisconnect(browser);
   await feedRecovery(page, errors, located);
   const { part } = await retainedPatchState(page, browser, errors);
   await navigationMarks(page);
@@ -73,6 +74,7 @@ await runSmoke(async (browser) => {
   await fragmentTargets(browser);
   await prefetch(swaps, page, navRequests, browser, errors, noteBorder, noSwaps);
   await navAlso(browser, swaps);
+  await navTies(browser, swaps);
   await navAmp(browser, swaps);
   await navFar(browser, swaps);
   await navNul(browser, swaps);

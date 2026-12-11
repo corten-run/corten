@@ -25,9 +25,10 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve as path } from "node:path";
 import { fileURLToPath } from "node:url";
-import { problems as maskProblems, sed } from "./mask.mjs";
+import { regularBytes } from "./answers.mjs";
+import { problems as maskProblems } from "./mask.mjs";
 import { balancedPads, coverage, pads, problems as padProblems } from "./pads.mjs";
-import { requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
+import { headerBytes, maskBytes, requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
 import { comparisons, lines, PARTS, schedule } from "./schedule.mjs";
 import { ord, upperRank } from "./stats.mjs";
 
@@ -48,9 +49,9 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const FIELDS = {
   plan: ["plan", "name", "base", "head", "probe", "host", "load", "R", "placementSeconds", "pilot", "workloads"],
   probe: ["dir", "tree", "toolchain", "env", "build", "binary", "start"],
-  host: ["cpuModel", "cpus"], "host.cpus": ["server", "load", "driver"], load: ["threads", "connections", "seconds"], pilot: ["K", "why"],
+  host: ["split", "cpuModel", "cpus"], "host.cpus": ["server", "load", "driver"], load: ["threads", "connections", "seconds"], pilot: ["K", "why"],
   workload: ["name", "declared", "request", "status", "mask", "K", "sizedFrom", "seed", "reads", "reduction", "recordsSpread", "balancedPhase", "phaseFrom", "start", "expect"],
-  request: ["path", "headers", "method", "body", "batch", "script"],
+  request: ["path", "headers", "method", "body", "chunked", "batch", "script", "countStatus"],
 };
 const unknown = (o, kind, at) => (o !== null && typeof o === "object" && !Array.isArray(o) ? Object.keys(o).filter((k) => !FIELDS[kind].includes(k)).map((k) => `${at}: "${k}" is not a field of a plan`) : []);
 
@@ -72,7 +73,11 @@ export function problems(plan, { historical = false } = {}) {
   if (!startOk(p.start)) bad("probe.start: the command that serves $BIN on $PORT");
   const c = plan.host?.cpus ?? {}, cpus = [c.server, ...(Array.isArray(c.load) ? c.load : [undefined]), c.driver];
   if (!cpus.every((x) => int(x, 0)) || new Set(cpus).size !== cpus.length) bad("host.cpus: server, load (a list) and driver, CPUs of their own");
-  if (plan.host?.cpuModel !== null && (!printable(plan.host?.cpuModel) || !plan.host.cpuModel)) bad("host.cpuModel: the CPU model the run needs, or null");
+  if (plan.host?.split !== undefined && plan.host.split !== true) bad("host.split: true for a split plan, or absent");
+  const cpuModel = plan.host?.cpuModel;
+  if (plan.host?.split === true) {
+    if (!printable(cpuModel) || !cpuModel || cpuModel !== cpuModel.trim()) bad("host.cpuModel: a split plan needs one exact CPU model");
+  } else if (cpuModel !== null && (!printable(cpuModel) || !cpuModel)) bad("host.cpuModel: the CPU model the run needs, or null");
   const l = plan.load ?? {};
   if (!int(l.threads, 1) || !int(l.connections, 1) || !int(l.seconds, 1)) bad("load: wrk's threads and connections and a turn's seconds");
   if (!int(plan.R, 1)) bad("R: recorded pairs per placement");
@@ -94,7 +99,7 @@ export function problems(plan, { historical = false } = {}) {
     // replay of a known GET. The report still refuses the selected workload if it used one.
     const { script, ...request } = r;
     why.push(...requestProblems(historical && relative(script) ? request : r).map((x) => `${at}: ${x}`));
-    const statusProblem = wireStatusProblem(r, w.status);
+    const statusProblem = wireStatusProblem(r, w.status, !historical);
     if (!int(w.status, 100) || w.status > 599) bad(`${at}: status`);
     else if (statusProblem) bad(`${at}: status: ${statusProblem}`);
     if (w.K !== "pilot" && !(int(w.K, K_MIN) && w.K <= K_MAX)) bad(`${at}: K, from ${K_MIN} to ${K_MAX} or "pilot"`);
@@ -188,7 +193,7 @@ export function inputs(probe, script, expect) {
   const files = [...(existsSync(probe) ? under(probe).map((f) => [`probe/${f}`, join(probe, f)]) : []), ["plan/request.lua", script], ...(expect ? [["plan/expect.txt", expect]] : [])].sort((a, b) => (a[0] < b[0] ? -1 : 1));
   const odd = files.find(([name]) => !/^[\x21-\x5b\x5d-\x7e]+$/.test(name));
   if (odd) throw new Error(`${odd[0]}: a file's name the list of inputs cannot hold (white space, a backslash or a character outside ASCII)`);
-  const text = files.map(([name, at]) => `${createHash("sha256").update(Buffer.isBuffer(at) ? at : readFileSync(at)).digest("hex")}  ${name}\n`).join("");
+  const text = files.map(([name, at]) => `${createHash("sha256").update(Buffer.isBuffer(at) ? at : regularBytes(at)).digest("hex")}  ${name}\n`).join("");
   return { sha256: createHash("sha256").update(text).digest("hex"), files: files.length, text };
 }
 /** The line that declares them. */
@@ -220,7 +225,7 @@ export function expectProblem(text) {
 
 const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
-function dryRun(env) {
+export function dryRun(env) {
   if (env.DRYRUN !== "1") return null;
   const n = (k, d) => (env[k] === undefined ? d : Number(env[k]));
   const dry = { K: n("DRY_K", 6), R: n("DRY_R", 2), seconds: n("DRY_TURN", 1) };
@@ -301,9 +306,8 @@ async function main(argv) {
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "plan.json"), bytes);
   writeFileSync(join(out, "schedule.txt"), lines(r.schedule));
-  writeFileSync(join(out, "headers.txt"), w.request.headers.map((h) => `${h}\n`).join(""));
-  writeFileSync(join(out, "mask.json"), JSON.stringify(w.mask) + "\n");
-  writeFileSync(join(out, "mask.sed"), sed(w.mask));
+  writeFileSync(join(out, "headers.txt"), headerBytes(w.request));
+  writeFileSync(join(out, "mask.json"), maskBytes(w.mask));
   writeFileSync(join(out, "request.lua"), src.script);
   if (src.expect) copyFileSync(src.expect, join(out, "expect.txt"));
   writeFileSync(join(out, "inputs.sha256"), list.text);
@@ -314,7 +318,8 @@ async function main(argv) {
     PADS_P: r.P.join(" "), PADS_Q: r.Q.join(" "), SIDES: r.sides.join(" "), CMPS: r.comparisons.join(" "), BASE: plan.base, HEAD: plan.head,
     TOOLCHAIN: plan.probe.toolchain, BUILD: plan.probe.build, BINARY: plan.probe.binary, TREE: plan.probe.tree.join(" "), PROBE: from(plan.probe.dir),
     START: w.start ?? plan.probe.start, REQ_PATH: w.request.path, STATUS: w.status, EXPECT: w.expect ? join(out, "expect.txt") : "", EVENTS,
-    CPU_SERVER: c.server, CPU_LOAD: c.load.join(","), CPU_DRIVER: c.driver, CPU_MODEL: plan.host.cpuModel ?? "", WRK_T: plan.load.threads, WRK_C: plan.load.connections, PLACEMENT_SECONDS: plan.placementSeconds,
+    CPU_SERVER: c.server, CPU_LOAD: c.load.join(","), CPU_DRIVER: c.driver, CPU_MODEL: plan.host.cpuModel ?? "", SPLIT_HOSTS: plan.host.split ? 1 : 0,
+    WRK_T: plan.load.threads, WRK_C: plan.load.connections, PLACEMENT_SECONDS: plan.placementSeconds,
     // The host's, not the plan's (README.md, What is this host's alone): turns.sh's two servers' ports.
     PORT_A: 18081, PORT_B: 18082,
     ...(r.balancedPhase ? { PADS_HEAD: r.Q.join(" ") } : {}),

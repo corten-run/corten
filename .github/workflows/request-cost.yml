@@ -1,16 +1,7 @@
-# Counts what a request costs for a pull request against its base, with bench/request-cost, and
-# holds the change to the way its description declares (CONTRIBUTING.md, Pull requests, item 2.1):
-# instructions and allocations a request and the memory an idle connection holds, for the probe
-# built at the merge base and at the head, on one runner in one job, because a count can differ
-# between CPU models. The table is the job's summary. bench/request-cost/README.md (The hosted
-# job) says what it runs, how its verdict is read, and what a green check is: counts of the pull
-# request's own tree by its own kit, for a reviewer to read.
+# Pairs base and head on the same CPU for every reading. The required verdict only runs the
+# comparison after both disjoint parts return verified evidence (bench/request-cost/README.md).
 name: Request Cost
 
-# A pull request alone: the comparison is of a change with its base. The description is read from
-# the event as it was when the run started, so a line added to it later is read by the next run
-# a push or a reopening starts, not by a rerun of this one; an edit starts none, since it would
-# count the same commits again.
 on:
   pull_request:
 
@@ -18,26 +9,19 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# A pull request from a fork has a token that reads and no secrets: the job needs neither.
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  # One job, whose scope step decides whether the rest run: a job to scope and a job to count
-  # each waited for a runner, 2 to 15 minutes and then 5 to 17 in this job's first five runs.
-  request-cost:
+  prepare:
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 25
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+      rustc: ${{ steps.build.outputs.rustc }}
+    env:
+      CARGO_TERM_COLOR: always
     steps:
-      # STOP_AT is the cutoff for starting readings, sampled just before launching timeout:
-      # 24 minutes from the first step. The six minutes left are a reserve for a run stopped
-      # at the limit (10 seconds of grace), the table and the steps after it.
-      - name: When the readings end
-        run: echo "STOP_AT=$(($(date +%s) + 1440))" >> "$GITHUB_ENV"
-      # The whole history: the merge base is found in it, and build.sh archives each commit from it.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -47,59 +31,182 @@ jobs:
           node-version-file: .node-version
       - id: scope
         run: node scripts/benchmark-scope.mjs request-cost
-      - name: Nothing to count
-        if: steps.scope.outputs.run == 'false'
-        run: echo "Not counted, this pull request changes nothing the probe is built from or counted with (bench/request-cost/README.md, The hosted job)." >> "$GITHUB_STEP_SUMMARY"
-      # A scope that said neither has not said there is nothing to count: the job fails.
       - name: The scope said neither
         if: steps.scope.outputs.run != 'true' && steps.scope.outputs.run != 'false'
         run: |
           echo "::error::the scope step did not say whether this pull request is counted"
           exit 1
-      # No cargo cache: the two builds take under two minutes without one (the kit's page, The
-      # hosted job).
-      - name: Rust, valgrind, jemalloc and libzstd's headers
+      - name: Rust, pkg-config and libzstd's headers
         if: steps.scope.outputs.run == 'true'
         run: |
           rustup toolchain install stable --profile minimal && rustup default stable
-          sudo apt-get update && sudo apt-get install -y iproute2 valgrind libjemalloc2 pkg-config libzstd-dev
-      # The checkout is the pull request's merge with its base. The kit, and so the probe's source
-      # and job.sh, is the checkout's for both builds. The builds' directory is outside the
-      # checkout and any git repository, as build.sh requires, and one for both: where a crate is
-      # built is part of the binary. An unsuccessful build leaves its error or timeout's status
-      # and timing for the table; a successful one leaves its probe's checksum. Two builds that
-      # are one binary are compared in nothing (the kit's page).
+          sudo apt-get update && sudo apt-get install -y pkg-config libzstd-dev
+      # One build directory is deliberate: the build path can change the probe bytes.
       - name: Build the probe against the merge base, then against the head, in one directory
-        if: steps.scope.outputs.run == 'true'
-        shell: bash
-        run: bash bench/request-cost/job.sh build "$RUNNER_TEMP/request-cost"
-      # Each build's answers, then each run of the kit that compare.mjs names, on base and then on
-      # head, on one CPU. The limit is at most 120 seconds. If the clock sample is at or past
-      # STOP_AT, the reading does not start. A run that gave no figure is retried once if time remains.
-      - name: Answers, counts, allocations and idle memory
+        id: build
         if: steps.scope.outputs.run == 'true'
         shell: bash
         run: |
+          version=$(rustc +stable --version)
+          node bench/request-cost/shards.mjs compiler "$version" > /dev/null
+          printf 'rustc=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          bash bench/request-cost/job.sh build "$RUNNER_TEMP/request-cost"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.scope.outputs.run == 'true'
+        with:
+          name: request-cost-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/request-cost/base/commit
+            ${{ runner.temp }}/request-cost/base/sha256
+            ${{ runner.temp }}/request-cost/base/unbuilt
+            ${{ runner.temp }}/request-cost/head/commit
+            ${{ runner.temp }}/request-cost/head/sha256
+            ${{ runner.temp }}/request-cost/head/unbuilt
+            ${{ runner.temp }}/request-cost/bin/
+            ${{ runner.temp }}/request-cost/seconds
+          retention-days: 2
+          if-no-files-found: error
+          compression-level: 0
+
+  read:
+    needs: prepare
+    if: needs.prepare.outputs.run == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 42
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [kept, turnover]
+    steps:
+      # Bound checkout, downloads and collection together, with six minutes to seal and upload.
+      - name: When the readings end
+        run: echo "STOP_AT=$(($(date +%s) + 2160))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Valgrind, jemalloc and probe runtime libraries
+        run: sudo apt-get update && sudo apt-get install -y iproute2 valgrind libjemalloc2 libzstd1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: request-cost-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/request-cost
+      - name: Answers, counts, allocations and idle memory
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          builds=$RUNNER_TEMP/request-cost
+          node bench/request-cost/shards.mjs restore "$builds"
           cpu=$(($(nproc) - 1))
           echo "$(nproc) CPUs, the probe on CPU $cpu; open files $(ulimit -Sn) of $(ulimit -Hn)"
           lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core)' || true
-          valgrind --version; rustc --version; node --version
+          valgrind --version; node --version
           sysctl net.ipv4.tcp_tw_reuse net.ipv4.ip_local_port_range net.core.somaxconn || true
-          bash bench/request-cost/job.sh read "$RUNNER_TEMP/request-cost" "$cpu"
+          bash bench/request-cost/job.sh read "$builds" "$cpu" --reuse-identical --part "$PART"
+          node bench/request-cost/shards.mjs seal "$builds" "$PART" "$RUNNER_TEMP/request-cost-evidence" "$cpu"
           echo "sockets in TIME_WAIT: $(ss -Htan state time-wait | wc -l)"
-      # The description is the event's own copy, written to a file and read there: never text in
-      # a script. The comparison's exit status is the job's.
-      - name: The table and the verdict
-        if: steps.scope.outputs.run == 'true'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: request-cost-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/request-cost-evidence
+          retention-days: 2
+          if-no-files-found: error
+
+  request-cost:
+    needs: [prepare, read]
+    # A skipped job satisfies a required check. Keep the verdict eligible even after a
+    # prerequisite fails or is cancelled; the first step refuses rather than skipping it.
+    if: ${{ always() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Check prerequisites
+        id: prerequisites
+        if: ${{ !cancelled() }}
         shell: bash
+        env:
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          PLAN_RUN: ${{ needs.prepare.outputs.run }}
+          READ_RESULT: ${{ needs.read.result }}
         run: |
+          case "$PREPARE_RESULT:$PLAN_RUN:$READ_RESULT" in
+            success:false:skipped)
+              echo "Not counted, this pull request changes nothing the probe is built from or counted with (bench/request-cost/README.md, The hosted job)." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            success:true:success) ;;
+            *) echo "::error::Request Cost is missing a successful preparation or both readings"; exit 1 ;;
+          esac
+      - uses: actions/checkout@v7
+        if: ${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        if: ${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: ${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}
+        with:
+          name: request-cost-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/request-cost
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: ${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}
+        with:
+          name: request-cost-evidence-${{ github.run_id }}-${{ github.run_attempt }}-kept
+          path: ${{ runner.temp }}/request-cost-kept
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: ${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}
+        with:
+          name: request-cost-evidence-${{ github.run_id }}-${{ github.run_attempt }}-turnover
+          path: ${{ runner.temp }}/request-cost-turnover
+      - name: The table and the verdict
+        id: compare
+        if: ${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}
+        shell: bash
+        env:
+          BUILD_RUSTC: ${{ needs.prepare.outputs.rustc }}
+        run: |
+          node bench/request-cost/shards.mjs compiler "$BUILD_RUSTC" > /dev/null
           builds=$RUNNER_TEMP/request-cost
+          build_seconds=$(node bench/request-cost/shards.mjs build-seconds "$builds")
+          joined=$RUNNER_TEMP/request-cost-joined
+          node bench/request-cost/shards.mjs assemble "$builds" "$RUNNER_TEMP/request-cost-kept" "$RUNNER_TEMP/request-cost-turnover" "$joined"
           jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/description.md"
           status=0
-          node bench/request-cost/compare.mjs "$builds/base" "$builds/head" --description "$RUNNER_TEMP/description.md" --base "$(cat "$builds/base/commit")" --head "$(cat "$builds/head/commit")" > "$RUNNER_TEMP/table.md" || status=$?
+          node bench/request-cost/compare.mjs "$joined/base" "$joined/head" --description "$RUNNER_TEMP/description.md" --base "$(cat "$joined/base/commit")" --head "$(cat "$joined/head/commit")" --collection "$joined/collection" --source-commits > "$RUNNER_TEMP/table.md" || status=$?
           {
             cat "$RUNNER_TEMP/table.md"
             echo
-            echo "Run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT, on $(lscpu | sed -n 's/^Model name: *//p' | head -n 1), $(valgrind --version), $(rustc --version | cut -d' ' -f1-2). Seconds: $(paste -sd, "$builds/seconds" | sed 's/,/, /g'). The head is counted against the commit where it left the base's branch, not as merged: what the base gained since is in neither build. The description was read as it stood when this run started: a line added to it since is read by the next run a push or a reopening of the pull request starts, not by a rerun of this one."
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+            echo '~~~json'
+            jq . "$joined/runners.json"
+            echo '~~~'
+            echo
+            printf 'Compiler: %s.\n' "$BUILD_RUSTC"
+            echo "Run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT, on the paired readers listed above. Build seconds: $build_seconds. The head is counted against the commit where it left the base's branch, not as merged: what the base gained since is in neither build. The description was read as it stood when this run started: a line added to it since is read by the next run a push or a reopening of the pull request starts, not by a rerun of this one."
+          } | tee "$GITHUB_STEP_SUMMARY"
+          digest=$(sha256sum < "$GITHUB_STEP_SUMMARY")
+          echo "Request Cost SHA-256: ${digest%% *}"
           exit "$status"
+      - name: Require a completed verdict
+        if: ${{ always() }}
+        shell: bash
+        env:
+          PREREQUISITES_RESULT: ${{ steps.prerequisites.outcome }}
+          PLAN_RUN: ${{ needs.prepare.outputs.run }}
+          COMPARE_RESULT: ${{ steps.compare.outcome }}
+        run: |
+          case "$PREREQUISITES_RESULT:$PLAN_RUN:$COMPARE_RESULT" in
+            success:false:skipped|success:true:success) ;;
+            *) echo "::error::Request Cost did not complete its required verdict"; exit 1 ;;
+          esac
+      - name: Refuse a cancelled verdict
+        if: ${{ cancelled() }}
+        shell: bash
+        run: |
+          echo "::error::Request Cost verdict refused because the run was cancelled"
+          exit 1

@@ -31,7 +31,7 @@ public class CatalogController {
     @GetMapping("/api/catalog/{id}")
     @ResponseBody
     public ResponseEntity<CatalogRecord> json(@PathVariable String id) {
-        var record = catalog.get(id);
+        var record = catalog.getJson(id);
         if (record == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         return ResponseEntity.ok(record);
     }

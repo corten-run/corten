@@ -1,0 +1,1 @@
+- [#2311 A NumberField whose min has more decimals than its step draws and steps values off their step, so the form cannot be sent (min 0.5, step 1: 1.5 becomes 2)](https://github.com/corten-run/corten/issues/2311): The NumberField step controls now keep the browser's 1.5 instead of rounding it to 2. Server-rendered prefills are unchanged.

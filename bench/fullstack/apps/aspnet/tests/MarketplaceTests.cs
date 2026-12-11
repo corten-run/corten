@@ -1,7 +1,10 @@
 using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using AngleSharp.Html.Parser;
 using ItemPage;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -164,6 +167,7 @@ public sealed class MarketplaceTests
             {
                 services.AddHttpClient(nameof(MarketplaceSource)).ConfigurePrimaryHttpMessageHandler(() => upstream);
                 services.AddHttpClient(nameof(CatalogSource)).ConfigurePrimaryHttpMessageHandler(() => upstream);
+                services.AddHttpClient(CatalogSource.JsonClient).ConfigurePrimaryHttpMessageHandler(() => upstream);
             });
     }
 
@@ -442,6 +446,252 @@ public sealed class MarketplaceTests
         Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
         Assert.Equal("application/problem+json", failed.Content.Headers.ContentType?.MediaType);
         Assert.Equal(500, JsonDocument.Parse(await failed.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).RootElement.GetProperty("status").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("/api/catalog/record_1", "redirect")]
+    [InlineData("/api/marketplace/item_1", "redirect")]
+    [InlineData("/api/catalog/record_1", "eof")]
+    [InlineData("/api/marketplace/item_1", "eof")]
+    [InlineData("/api/catalog/record_1", "missing")]
+    [InlineData("/api/marketplace/item_1", "missing")]
+    [InlineData("/api/catalog/record_1", "unavailable")]
+    [InlineData("/api/marketplace/item_1", "unavailable")]
+    [InlineData("/api/catalog/record_1", "short-missing")]
+    [InlineData("/api/marketplace/item_1", "short-missing")]
+    [InlineData("/api/catalog/record_1", "short-success")]
+    [InlineData("/api/marketplace/item_1", "short-success")]
+    [InlineData("/api/catalog/record_1", "unterminated-missing")]
+    [InlineData("/api/marketplace/item_1", "unterminated-missing")]
+    [InlineData("/api/catalog/record_1", "reuse")]
+    [InlineData("/api/marketplace/item_1", "reuse")]
+    [InlineData("/api/catalog/record_1", "reuse-eof")]
+    [InlineData("/api/marketplace/item_1", "reuse-eof")]
+    [InlineData("/api/catalog/record_1", "cancel")]
+    public async Task NativeJsonKeepsOneReadPerGet(string path, string mode)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        stop.CancelAfter(TimeSpan.FromSeconds(15));
+        var seen = new List<(string Line, int Socket)>();
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var body = path.StartsWith("/api/catalog/")
+            ? """{"id":"record_1","title":"Title","subtitle":"Subtitle","description":"Description","tags":[],"fields":[],"related":[]}"""
+            : JsonSerializer.Serialize(Sample(), MarketplaceSource.Json);
+        async Task Serve()
+        {
+            try
+            {
+                for (int socket = 1; !stop.IsCancellationRequested; socket++)
+                {
+                    using var connection = await listener.AcceptTcpClientAsync(stop.Token);
+                    using var stream = connection.GetStream();
+                    using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+                    while (await reader.ReadLineAsync(stop.Token) is { } start)
+                    {
+                        while (!string.IsNullOrEmpty(await reader.ReadLineAsync(stop.Token))) { }
+                        seen.Add((start, socket));
+                        if (mode == "cancel")
+                        {
+                            received.TrySetResult();
+                            closed.TrySetResult(await reader.ReadLineAsync(stop.Token) is null);
+                            break;
+                        }
+                        // Close after receiving the full GET, on either a fresh or a reused socket.
+                        if ((mode, seen.Count) is ("eof", 1) or ("reuse-eof", 2)) break;
+                        var reply = (mode, seen.Count) switch
+                        {
+                            ("reuse", _) or ("reuse-eof", 1) => $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\n\r\n{body}",
+                            ("short-success", 1) => $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {Encoding.UTF8.GetByteCount(body) + 1}\r\nConnection: close\r\n\r\n{body}",
+                            ("redirect", 1) => "HTTP/1.1 302 Found\r\nLocation: /unexpected-retry\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            ("missing", 1) => "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\ngone",
+                            ("short-missing", 1) => "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\ngone",
+                            ("unterminated-missing", 1) => "HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\ngone\r\n",
+                            _ => "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nwait"
+                        };
+                        await stream.WriteAsync(Encoding.UTF8.GetBytes(reply), stop.Token);
+                        if (mode != "reuse" && (mode, seen.Count) != ("reuse-eof", 1)) break;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+        var server = Serve();
+        var previous = Environment.GetEnvironmentVariable("API_BASE");
+        try
+        {
+            Environment.SetEnvironmentVariable("API_BASE", $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}");
+            using var app = new WebApplicationFactory<Program>().WithWebHostBuilder(
+                builder => builder.UseContentRoot(Directory.GetCurrentDirectory()));
+            using var client = app.CreateClient();
+            if (mode == "cancel")
+            {
+                using var caller = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                var pending = client.GetAsync(path, caller.Token);
+                await received.Task.WaitAsync(stop.Token);
+                await caller.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+                Assert.True(await closed.Task.WaitAsync(TimeSpan.FromSeconds(3), stop.Token),
+                    "caller cancellation must close the stalled upstream socket");
+            }
+            else
+            {
+                using var response = await client.GetAsync(path, stop.Token);
+                var expectedStatus = mode switch
+                {
+                    "reuse" or "reuse-eof" => HttpStatusCode.OK,
+                    "missing" => HttpStatusCode.NotFound,
+                    _ => HttpStatusCode.InternalServerError
+                };
+                Assert.Equal(expectedStatus, response.StatusCode);
+                if (expectedStatus != HttpStatusCode.OK)
+                {
+                    Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+                    using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync(stop.Token));
+                    Assert.Equal((int)expectedStatus, problem.RootElement.GetProperty("status").GetInt32());
+                }
+                if (mode is "reuse" or "reuse-eof")
+                {
+                    using var next = await client.GetAsync(path, stop.Token);
+                    Assert.Equal(mode == "reuse" ? HttpStatusCode.OK : HttpStatusCode.InternalServerError, next.StatusCode);
+                }
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("API_BASE", previous);
+            await stop.CancelAsync();
+            await server;
+        }
+        var expected = path.Replace("/api/catalog/", "/catalog/records/").Replace("/api/marketplace/", "/marketplace/records/");
+        var first = ($"GET {expected} HTTP/1.1", 1);
+        Assert.Equal(mode is "reuse" or "reuse-eof" ? new[] { first, first } : new[] { first }, seen);
+    }
+
+    [Theory]
+    [InlineData("catalog", "headers", false)]
+    [InlineData("catalog", "ok-body", false)]
+    [InlineData("marketplace", "headers", false)]
+    [InlineData("marketplace", "ok-body", false)]
+    [InlineData("marketplace", "missing-body", false)]
+    [InlineData("marketplace", "missing-body", true)]
+    public async Task NativeJsonSettlesLocalTransportBeforeAnswering(string kind, string stall, bool deadline)
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        stop.CancelAfter(TimeSpan.FromSeconds(25));
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var status = stall == "missing-body" ? "404 Not Found" : "200 OK";
+        var prefix = stall == "headers" ? [] : Encoding.ASCII.GetBytes(
+            $"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: 64\r\n\r\n{{\"id\":");
+        var id = kind == "catalog" ? "record_1" : "item_1";
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ObservedConnection? transport = null;
+        var connections = 0;
+        var terminal = new ObserveTerminal(() => transport is { Settled: true });
+        var clientName = kind == "catalog" ? CatalogSource.JsonClient : nameof(MarketplaceSource);
+        using var app = new WebApplicationFactory<Program>().WithWebHostBuilder(builder => builder
+            .UseContentRoot(Directory.GetCurrentDirectory())
+            .ConfigureTestServices(services =>
+            {
+                services.AddSingleton<IStartupFilter>(terminal);
+                services.AddHttpClient(clientName, client => client.BaseAddress = new Uri($"http://{listener.LocalEndpoint}"))
+                    .ConfigurePrimaryHttpMessageHandler((handler, _) =>
+                    {
+                        ((SocketsHttpHandler)handler).ConnectCallback = async (context, cancel) =>
+                        {
+                            Interlocked.Increment(ref connections);
+                            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+                            try
+                            {
+                                await socket.ConnectAsync(context.DnsEndPoint, cancel);
+                                return transport = new ObservedConnection(socket, prefix.Length, reading);
+                            }
+                            catch { socket.Dispose(); throw; }
+                        };
+                    });
+            }));
+        using var client = app.CreateClient();
+        var pending = client.GetAsync($"/api/{kind}/{id}", caller.Token);
+        try
+        {
+            using var peer = await listener.AcceptTcpClientAsync(stop.Token);
+            using var stream = peer.GetStream();
+            using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+            Assert.Equal($"GET /{kind}/records/{id} HTTP/1.1", await reader.ReadLineAsync(stop.Token));
+            while (await reader.ReadLineAsync(stop.Token) is { Length: > 0 }) { }
+            if (prefix.Length != 0) await stream.WriteAsync(prefix, stop.Token);
+            // Keep the peer open. The witness is the local read, not when the peer observes FIN.
+            Assert.Same(reading.Task, await Task.WhenAny(reading.Task, pending).WaitAsync(stop.Token));
+            if (deadline)
+            {
+                using var response = await pending.WaitAsync(stop.Token);
+                Assert.Equal(HttpStatusCode.GatewayTimeout, response.StatusCode);
+                Assert.True(await terminal.ResponseStarting.Task.WaitAsync(stop.Token), "gateway answer started before local transport settled");
+            }
+            else
+            {
+                await caller.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            }
+            Assert.True(await terminal.RequestEnded.Task.WaitAsync(stop.Token), "app finished before local transport settled");
+            Assert.Equal(1, connections);
+        }
+        finally
+        {
+            await caller.CancelAsync();
+            try { (await pending.WaitAsync(stop.Token)).Dispose(); }
+            catch (OperationCanceledException) when (caller.IsCancellationRequested) { }
+        }
+    }
+
+    sealed class ObservedConnection(Socket socket, int prefixBytes, TaskCompletionSource reading)
+        : NetworkStream(socket, ownsSocket: true)
+    {
+        int received, active;
+        volatile bool disposed;
+        public bool Settled => disposed && Volatile.Read(ref active) == 0;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref active);
+            try
+            {
+                var read = base.ReadAsync(buffer, cancellationToken);
+                if (received >= prefixBytes && !read.IsCompleted) reading.TrySetResult();
+                var count = await read;
+                received += count;
+                return count;
+            }
+            finally { Interlocked.Decrement(ref active); }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing) disposed = true;
+        }
+    }
+
+    sealed class ObserveTerminal(Func<bool> settled) : IStartupFilter
+    {
+        public TaskCompletionSource<bool> ResponseStarting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> RequestEnded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> configure) => app =>
+        {
+            app.Use(next => async context =>
+            {
+                context.Response.OnStarting(() => { ResponseStarting.TrySetResult(settled()); return Task.CompletedTask; });
+                try { await next(context); }
+                finally { RequestEnded.TrySetResult(settled()); }
+            });
+            configure(app);
+        };
     }
 
     [Theory]

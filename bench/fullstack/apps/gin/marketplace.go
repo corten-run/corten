@@ -129,6 +129,7 @@ func (r *marketplaceRecord) validate() error {
 type marketplaceSource struct {
 	fixture      map[string]*marketplaceRecord
 	client       *http.Client
+	jsonClient   *recordJSONClient
 	base         string
 	publicOrigin *url.URL
 }
@@ -199,14 +200,15 @@ func newMarketplaceSource() (*marketplaceSource, error) {
 		}
 	} else {
 		s.client = newRecordHTTPClient()
+		s.jsonClient = newRecordJSONClient()
 	}
 	return s, nil
 }
 func (s *marketplaceSource) get(ctx context.Context, id string) (*marketplaceRecord, error) {
-	return s.load(ctx, id, false)
+	return s.load(ctx, id, recordPage)
 }
 
-func (s *marketplaceSource) load(ctx context.Context, id string, completeDocument bool) (*marketplaceRecord, error) {
+func (s *marketplaceSource) load(ctx context.Context, id string, mode recordReadMode) (*marketplaceRecord, error) {
 	if s.fixture != nil {
 		return s.fixture[id], nil
 	}
@@ -216,7 +218,12 @@ func (s *marketplaceSource) load(ctx context.Context, id string, completeDocumen
 	}
 	trace, _ := ctx.Value(marketplaceTraceKey{}).(marketplaceTrace)
 	trace.apply(req)
-	res, err := s.client.Do(req)
+	var res *http.Response
+	if mode == recordJSON {
+		res, err = s.jsonClient.Do(req)
+	} else {
+		res, err = s.client.Do(req)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +236,7 @@ func (s *marketplaceSource) load(ctx context.Context, id string, completeDocumen
 	}
 	var record marketplaceRecord
 	decoder := json.NewDecoder(res.Body)
-	if completeDocument {
+	if mode == recordAlert {
 		var data json.RawMessage
 		if err := decoder.Decode(&data); err != nil {
 			return nil, err
@@ -244,8 +251,15 @@ func (s *marketplaceSource) load(ctx context.Context, id string, completeDocumen
 		if err := json.Unmarshal(data, &record); err != nil {
 			return nil, err
 		}
-	} else if err := decoder.Decode(&record); err != nil {
-		return nil, err
+	} else {
+		if err := decoder.Decode(&record); err != nil {
+			return nil, err
+		}
+		if mode == recordJSON {
+			if err := recordJSONEnd(decoder); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := record.validate(); err != nil {
 		return nil, err
@@ -422,7 +436,13 @@ func (s *marketplaceSource) routes(r *gin.Engine) {
 				return
 			}
 		}
-		record, err := s.load(ctx, c.Param("id"), c.Request.Method == http.MethodPost)
+		var record *marketplaceRecord
+		var err error
+		if c.Request.Method == http.MethodPost {
+			record, err = s.load(ctx, c.Param("id"), recordAlert)
+		} else {
+			record, err = s.get(ctx, c.Param("id"))
+		}
 		if err != nil {
 			abortRecordPage(c, err)
 			return
@@ -455,7 +475,7 @@ func (s *marketplaceSource) routes(r *gin.Engine) {
 	r.Match([]string{http.MethodGet, http.MethodHead}, "/api/marketplace/:id", func(c *gin.Context) {
 		ctx := marketplaceReadContext(c.Request)
 		c.Header("Cache-Control", "no-store")
-		record, err := s.get(ctx, c.Param("id"))
+		record, err := s.load(ctx, c.Param("id"), recordJSON)
 		if err != nil {
 			c.AbortWithStatusJSON(recordSourceStatus(err), gin.H{"error": "marketplace source unavailable"})
 			return

@@ -381,6 +381,7 @@ try {
       if (!cached) await new Promise((resolve) => setTimeout(resolve, 100));
     }
     const part = await fetch(src, { headers: { range: "bytes=100-199" } });
+    const refused = await fetch(src, { headers: { "if-match": '"stale-clip"' } });
     return {
       cached,
       length,
@@ -388,12 +389,18 @@ try {
       range: part.headers.get("content-range"),
       size: part.headers.get("content-length"),
       bytes: (await part.arrayBuffer()).byteLength,
+      refused: { status: refused.status, bytes: (await refused.arrayBuffer()).byteLength },
     };
   });
   check(
     "under the service worker, a range of the clip is a 206 of those bytes after the whole file is cached",
     underWorker.cached && underWorker.status === 206 && underWorker.range === `bytes 100-199/${underWorker.length}` &&
       underWorker.size === "100" && underWorker.bytes === 100,
+    JSON.stringify(underWorker),
+  );
+  check(
+    "under the service worker, a stale If-Match on the cached whole clip reaches the server and returns an empty 412",
+    underWorker.cached && underWorker.refused.status === 412 && underWorker.refused.bytes === 0,
     JSON.stringify(underWorker),
   );
 
@@ -432,6 +439,20 @@ try {
     "assets are precompressed once, with their own ETag per coding",
     style.headers.get("content-encoding") === "br" && /-br"$/.test(style.headers.get("etag") ?? ""),
     `${style.headers.get("content-encoding")} ${style.headers.get("etag")}`,
+  );
+  const zstdStyle = await fetch(styleUrl, { headers: { "accept-encoding": "zstd" } });
+  const styleTag = zstdStyle.headers.get("etag") ?? "";
+  const styleAgain = await fetch(styleUrl, { headers: { "accept-encoding": "zstd", "if-none-match": styleTag } });
+  check(
+    "a 304 for a dynamically compressed asset keeps the 200's weak ETag",
+    zstdStyle.status === 200 &&
+      zstdStyle.headers.get("content-encoding") === "zstd" &&
+      styleTag.startsWith('W/"') &&
+      (await zstdStyle.text()) === (await style.text()) &&
+      styleAgain.status === 304 &&
+      styleAgain.headers.get("etag") === styleTag &&
+      (await styleAgain.arrayBuffer()).byteLength === 0,
+    `${zstdStyle.status} ${styleTag}, then ${styleAgain.status} ${styleAgain.headers.get("etag")}`,
   );
   const iconUrl = await page.evaluate(() => /** @type {HTMLLinkElement} */ (document.querySelector('link[rel="icon"]')).href);
   const icon = await fetch(iconUrl);
@@ -929,8 +950,7 @@ try {
 
   // Requests a client sends in one write, one with a body among them, are each answered, in
   // order, with the bytes each gets alone on a connection of its own (all but `Date` and
-  // `Connection`). With `OWN_HTTP1` set the server's own connection answers those before the body
-  // and hands the connection to hyper at it (`App::own_http1`); without it hyper answers them all.
+  // `Connection`). Corten's connection reads and answers them all, the one with the body too.
   const { hostname, port, host } = new URL(base);
   const raw = (/** @type {string} */ text) =>
     /** @type {Promise<string>} */ (

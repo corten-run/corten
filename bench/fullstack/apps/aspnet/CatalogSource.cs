@@ -9,13 +9,17 @@ public sealed record CatalogRecord(string Id, string Title, string Subtitle, str
 
 public sealed class CatalogSource
 {
+    public const string JsonClient = "CatalogJson";
     static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     readonly HttpClient http;
+    readonly IHttpClientFactory factory;
+    HttpClient? json;
     readonly Dictionary<string, CatalogRecord>? fixture;
 
     public CatalogSource(IHttpClientFactory factory)
     {
         http = factory.CreateClient(nameof(CatalogSource));
+        this.factory = factory;
         if (Environment.GetEnvironmentVariable("CATALOG_SOURCE") == "fixture")
         {
             using var file = File.OpenRead(Environment.GetEnvironmentVariable("CATALOG_FIXTURE_PATH") ?? "/fixtures/catalog.json");
@@ -42,5 +46,16 @@ public sealed class CatalogSource
         if (res.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
         res.EnsureSuccessStatusCode();
         return Validate(await res.Content.ReadFromJsonAsync<CatalogRecord>(Json) ?? throw new JsonException("Missing catalog record"));
+    }
+
+    public async Task<CatalogRecord?> GetJson(string id, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        if (fixture is not null) return fixture.GetValueOrDefault(id);
+        using var request = RecordRequest.Get($"/catalog/records/{Uri.EscapeDataString(id)}");
+        using var res = await (json ??= factory.CreateClient(JsonClient)).SendAsync(request, cancel);
+        if (res.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        res.EnsureSuccessStatusCode();
+        return Validate(await res.Content.ReadFromJsonAsync<CatalogRecord>(Json, cancel) ?? throw new JsonException("Missing catalog record"));
     }
 }

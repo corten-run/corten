@@ -1,0 +1,1 @@
+- Updated the [Fullstack Gin benchmark app's x/crypto pin](https://github.com/corten-run/corten/blob/main/bench/fullstack/server-refresh.md#fullstack-gin-xcrypto-refresh-2026-12-07) for future builds. Saved runs retain their measured inputs.

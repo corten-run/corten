@@ -166,7 +166,8 @@ impl Mode {
         matches!(self, Mode::Navigation | Mode::Action)
     }
 
-    /// The mode a request's headers ask for, as [`Req::mode`] reads it: for code that runs before
+    /// The mode a request's headers ask for, without considering its method. [`Req::mode`]
+    /// ignores these headers on CONNECT. Use this header decoder for code that runs before
     /// the handler has its `Req`, an extractor or a [`crate::Middleware`] that starts a read only
     /// a full load needs (see [`crate::Ahead`]). A handler reads `req.mode`.
     pub fn of(headers: &HeaderMap) -> Mode {
@@ -212,6 +213,29 @@ impl Mode {
         });
         let mode = if json { Mode::Data } else { Mode::Document };
         ((mode, false), accept)
+    }
+
+    /// CONNECT is not a browser fetch: a successful navigation instruction would accept a tunnel.
+    /// The selected endpoint stays a tunnel route if middleware changes the method before admission.
+    /// For other requests the stages omit the headers under an API, where they format errors as JSON.
+    fn for_request(
+        method: &http::Method,
+        extensions: &Extensions,
+        headers: Option<&HeaderMap>,
+        check_html: bool,
+    ) -> ((Mode, bool), bool) {
+        const DOCUMENT: ((Mode, bool), bool) = ((Mode::Document, false), false);
+        if *method == http::Method::CONNECT {
+            return DOCUMENT;
+        }
+        // Only the stages of a mounted API omit the headers. The tunnel endpoint is app-scoped.
+        let Some(headers) = headers else { return ((Mode::Data, false), false) };
+        let asked = Self::read(headers, check_html);
+        if asked != DOCUMENT && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
+            DOCUMENT
+        } else {
+            asked
+        }
     }
 
     /// [`Mode::said`] of the request's two headers, and whether a document was asked for by an
@@ -662,20 +686,20 @@ impl<'a> NavTo<'a> {
     }
 }
 
-/// A nav's links, from [`Req::nav_of`], each with its item, with the deepest entries that hold
-/// the page marked current. Each URL is written once, at the call.
+/// A nav's links, from [`Req::nav_of`], each with its item, with only the winning entry marked
+/// current. Each URL is written once, at the call.
 pub struct NavLinks<T> {
     /// The URLs one after another, not escaped.
     urls: String,
     /// Where each entry's URL ends, whether it is a section, how deep it is when it holds the
     /// page, its item, and whether the runtime may prefetch it.
     entries: Vec<(usize, bool, Option<usize>, T, bool)>,
-    /// The deepest of them: the entries that deep are current.
-    deepest: Option<usize>,
+    /// The index of the winner, if any.
+    winner: Option<usize>,
     /// The group the runtime ranks these links in (`data-nav-group`): 32 bits of a hash of the
     /// entries, so a patch's nav does not join another of the page's, and two equal navs agree
-    /// anyway. Navs made to collide only mark the wrong link after a navigation. A nav with other
-    /// addresses writes its group, followed by a `+`, from [`Also`] ([`Also::write_text`]).
+    /// anyway. Navs made to collide only mark the wrong link in the browser. A trailing `+` marks
+    /// a group with other addresses. Keep both parts stable across runtime and server rollouts.
     group: [u8; 8],
     /// The entries' other addresses ([`NavTo::also`]), when one has some; none, and the nav is drawn
     /// as it was before they existed.
@@ -696,12 +720,8 @@ struct Also {
 }
 
 impl Also {
-    /// Writes after the paths, escaped, what each link writes as its `data-nav-group` value: first
-    /// the group and its `+`, for a link without other addresses, then for each entry of `ends` the
-    /// group, its `+`, the quote that closes the attribute, and ` data-nav-also="` with the entry's
-    /// paths, which the link's own closing quote ends. So a link carries its other addresses in the
-    /// text it already writes, and is no larger than a link of a nav without them; and the text
-    /// shares the paths' allocation.
+    /// Writes the group and its `+`, then for each entry in `ends` the escaped `data-nav-also`
+    /// text after that same prefix.
     #[cold]
     #[inline(never)]
     fn write_text(&mut self, group: &[u8; 8]) {
@@ -751,7 +771,7 @@ impl<T> NavLinks<T> {
         let mut start = 0;
         let plain = std::str::from_utf8(&self.group).expect("hex digits");
         let also = self.also.as_deref();
-        self.entries.iter().map(move |(end, section, depth, item, prefetch)| {
+        self.entries.iter().enumerate().map(move |(index, (end, section, _, item, prefetch))| {
             let url = &self.urls[start..*end];
             start = *end;
             let group = match also {
@@ -761,10 +781,11 @@ impl<T> NavLinks<T> {
             (
                 NavLink {
                     url,
-                    section: *section,
-                    current: depth.is_some() && *depth == self.deepest,
                     group,
-                    prefetch: *prefetch,
+                    order_and_flags: (index << 3)
+                        | usize::from(*section)
+                        | (usize::from(self.winner == Some(index)) << 1)
+                        | (usize::from(*prefetch) << 2),
                 },
                 item,
             )
@@ -772,30 +793,30 @@ impl<T> NavLinks<T> {
     }
 }
 
-/// One link of a [`NavLinks`]: `href`, `data-nav`, `data-nav-group`, for an entry with other
+/// One link of a [`NavLinks`]: `href`, `data-nav`, `data-nav-group`, `data-nav-order`, for an entry with other
 /// addresses `data-nav-also` ([`NavTo::also`]), when current `aria-current="page"`, and
 /// `data-no-prefetch` for a URL its route says a hover may not fetch ([`crate::Route::may_prefetch`]).
 pub struct NavLink<'a> {
     url: &'a str,
-    section: bool,
-    current: bool,
     /// The group, and for a link with other addresses its `data-nav-also` after it
     /// ([`Also::write_text`]).
     group: &'a str,
-    prefetch: bool,
+    /// The entry index, with section, current and prefetch in the low three bits. The entries'
+    /// allocation bounds the index (each entry takes more than eight bytes).
+    order_and_flags: usize,
 }
 
 impl NavLink<'_> {
     /// Whether this link writes `aria-current="page"` for this request.
     pub fn is_current(&self) -> bool {
-        self.current
+        self.order_and_flags & 2 != 0
     }
 }
 
 impl crate::view::__private::Writes for NavLink<'_> {
     type Static = NavLink<'static>;
     const WRITES: &'static [&'static str] =
-        &["href", "data-nav", "data-nav-group", "data-nav-also", "aria-current", "data-no-prefetch"];
+        &["href", "data-nav", "data-nav-group", "data-nav-order", "data-nav-also", "aria-current", "data-no-prefetch"];
 }
 
 impl crate::view::Attrs for NavLink<'_> {
@@ -803,15 +824,37 @@ impl crate::view::Attrs for NavLink<'_> {
         out.push_str(r#" href=""#);
         crate::view::escape_into(self.url, out);
         out.push('"');
-        out.push_str(if self.section { r#" data-nav="section""# } else { " data-nav" });
-        out.push_str(r#" data-nav-group=""#);
+        out.push_str(if self.order_and_flags & 1 != 0 {
+            r#" data-nav="section" data-nav-group=""#
+        } else {
+            r#" data-nav data-nav-group=""#
+        });
         out.push_str(self.group);
+        out.push_str(r#"" data-nav-order=""#);
+        let order = self.order_and_flags >> 3;
+        if order < NAV_DIGITS.len() {
+            out.push(NAV_DIGITS[order] as char);
+        } else {
+            write_nav_order(order, out);
+        }
         out.push('"');
-        if self.current {
+        if self.is_current() {
             out.push_str(r#" aria-current="page""#);
         }
-        crate::route::no_prefetch(" href", self.prefetch, out);
+        crate::route::no_prefetch(" href", self.order_and_flags & 4 != 0, out);
     }
+}
+
+// Attribute-safe digits in ASCII order, so entry numbers compare by length then by text.
+const NAV_DIGITS: &[u8; 64] = b"-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz";
+
+#[cold]
+fn write_nav_order(order: usize, out: &mut String) {
+    let rest = order >> 6;
+    if rest != 0 {
+        write_nav_order(rest, out);
+    }
+    out.push(NAV_DIGITS[order & 63] as char);
 }
 
 /// How deep an entry is, by its path without the query, fragment or trailing `/`, when it holds
@@ -950,19 +993,20 @@ fn key(path: &str) -> std::borrow::Cow<'_, str> {
 /// site ([`is_path`]) holds no page and has no other addresses. An entry's own URL is keyed as the
 /// runtime reads it from the `href` the server wrote, where the HTML parser has made each NUL
 /// U+FFFD, so the link goes to `/a%EF%BF%BD` rather than `/a%00`. Out of line, so a nav without
-/// them is ranked as it was before they existed, by the request path as written.
+/// them is ranked by the request path as written.
 #[cold]
 #[inline(never)]
-fn rank_by_keys<T>(path: &str, urls: &str, entries: &mut [(usize, bool, Option<usize>, T, bool)], also: &Also) {
+fn rank_by_keys<T>(path: &str, urls: &str, entries: &[(usize, bool, Option<usize>, T, bool)], also: &Also) -> Option<usize> {
     let page = key(path);
     let as_written = matches!(page, std::borrow::Cow::Borrowed(_));
     let (mut start, mut from, mut own) = (0, 0, String::new());
     let mut ends = also.ends.iter();
     let mut next = ends.next();
-    for entry in entries {
+    let (mut best, mut winner) = (None, None);
+    for (index, entry) in entries.iter().enumerate() {
         let url = &urls[start..entry.0];
         start = entry.0;
-        let mut depth = match own_key(url) {
+        let depth = match own_key(url) {
             _ if !is_path(url) => None,
             Some(_) if as_written => entry.2,
             Some(end) => holds_path(&page, &url[..end], entry.1),
@@ -977,21 +1021,27 @@ fn rank_by_keys<T>(path: &str, urls: &str, entries: &mut [(usize, bool, Option<u
                 holds_path(&page, &own, entry.1)
             }
         };
+        // At the same depth, the primary URL ranks above an alias.
+        let mut rank = depth.map(|depth| (depth, true));
         if let Some(&(_, end, _)) = next.filter(|&&(url_end, ..)| url_end == entry.0) {
             for other in also.paths[from..end].split(' ') {
-                depth = depth.max(holds_path(&page, other, entry.1));
+                rank = rank.max(holds_path(&page, other, entry.1).map(|depth| (depth, false)));
             }
             from = end;
             next = ends.next();
         }
-        entry.2 = depth;
+        if rank > best {
+            best = rank;
+            winner = Some(index);
+        }
     }
+    winner
 }
 
 /// [`Req::nav_of`] at `path`.
 pub(crate) fn nav_links<'a, T>(path: &str, entries: impl IntoIterator<Item = (NavTo<'a>, T)>) -> NavLinks<T> {
     let (mut urls, mut also) = (String::new(), None);
-    let mut entries: Vec<_> = entries
+    let entries: Vec<_> = entries
         .into_iter()
         .map(|(entry, item)| {
             let start = urls.len();
@@ -1003,21 +1053,26 @@ pub(crate) fn nav_links<'a, T>(path: &str, entries: impl IntoIterator<Item = (Na
             (urls.len(), entry.section, holds(path, &urls[start..], entry.section), item, entry.to.prefetch())
         })
         .collect();
-    if let Some(also) = &also {
-        rank_by_keys(path, &urls, &mut entries, also);
-    }
-    let deepest = entries.iter().filter_map(|entry| entry.2).max();
     // The URLs, which are sections and any other addresses name the group; its 32 low bits, as
-    // hex. A nav with no other addresses hashes as it did before they existed, with the low 16 bits
+    // hex. A nav with no other addresses still hashes the low 16 bits
     // of where each URL ends. One with them hashes where each URL ends in full, which entry each
     // other address belongs to (where its URL ends) and where its paths end, so no two layouts of
     // the same text share a group: the runtime would clear the mark of one of them.
     let text = crate::fnv::extend(crate::fnv::OFFSET, urls.as_bytes());
+    let mut winner = None;
     let hash = match &also {
-        None => entries
-            .iter()
-            .fold(text, |hash, entry| crate::fnv::extend(hash, &[entry.1 as u8, (entry.0 >> 8) as u8, entry.0 as u8])),
+        None => {
+            let mut best = None;
+            entries.iter().enumerate().fold(text, |hash, (index, entry)| {
+                if entry.2 > best {
+                    best = entry.2;
+                    winner = Some(index);
+                }
+                crate::fnv::extend(hash, &[entry.1 as u8, (entry.0 >> 8) as u8, entry.0 as u8])
+            })
+        }
         Some(also) => {
+            winner = rank_by_keys(path, &urls, &entries, also);
             let hash = entries.iter().fold(text, |hash, entry| {
                 crate::fnv::extend(crate::fnv::extend(hash, &[entry.1 as u8]), &(entry.0 as u64).to_le_bytes())
             });
@@ -1033,7 +1088,7 @@ pub(crate) fn nav_links<'a, T>(path: &str, entries: impl IntoIterator<Item = (Na
     if let Some(also) = &mut also {
         also.write_text(&group);
     }
-    NavLinks { urls, entries, deepest, group, also }
+    NavLinks { urls, entries, winner, group, also }
 }
 
 #[cfg(test)]
@@ -1415,8 +1470,8 @@ pub(crate) struct Credentials {
 /// What the stages know about the page before dispatch. A handler or its extractors see the
 /// actual, possibly changed request, not this snapshot.
 pub(crate) struct RequestPage {
-    /// The request's mode where it is under no API. Under one it is `(Mode::Data, false)` and
-    /// `accepts_html` is `false` whatever the request said ([`RequestPage::read`]), so a stage
+    /// The request's mode where it is under no API. Under one a non-CONNECT request is
+    /// `(Mode::Data, false)` and `accepts_html` is `false` whatever it said ([`RequestPage::read`]), so a stage
     /// that reads either for a request under an API reads the request's headers instead.
     pub mode: (Mode, bool),
     pub accepts_html: bool,
@@ -1429,9 +1484,9 @@ impl RequestPage {
     /// `is_page`: the request is under no API. Under one, the stages ask nothing of the mode
     /// (every failure there is JSON, no answer a document the runtime swaps in, and a handler's
     /// `Req` reads the request itself), so neither header is looked up and the mode is set to a
-    /// data client's, whatever the request said.
-    pub(crate) fn read(headers: &HeaderMap, is_page: bool) -> Self {
-        let (mode, accepts_html) = if is_page { Mode::read(headers, true) } else { ((Mode::Data, false), false) };
+    /// data client's (except on CONNECT), whatever the headers said.
+    pub(crate) fn read(req: &Request, is_page: bool) -> Self {
+        let (mode, accepts_html) = Mode::for_request(req.method(), req.extensions(), is_page.then_some(req.headers()), true);
         RequestPage {
             mode,
             accepts_html,
@@ -2052,6 +2107,7 @@ impl PartialEq for Notice {
 }
 
 impl<St: Send + Sync> FromRequestParts<St> for Req {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &St) -> std::result::Result<Self, Self::Rejection> {
@@ -2067,6 +2123,9 @@ impl<St: Send + Sync> FromRequestParts<St> for Req {
         // page's GET.
         let mut req =
             Req::new(&parts.headers, &parts.extensions, &parts.uri, shared, &parts.method, parts.method != http::Method::HEAD);
+        // In a staged route's poll, one with another signal than the stages' is tied to theirs, so
+        // work the handler moves it to still marks the answer (#2205).
+        crate::signal::taken(&req.signal);
         // Middleware or a raw route can draw a page from the head it took, including after a
         // typed route answered a forwarded request. The typed endpoint handles its own head.
         if req.fills && req.write && req.signal.accepts_early_heads() && !crate::layout::LateWrite::reached(&parts.extensions) {
@@ -2098,7 +2157,7 @@ impl Req {
         notice: bool,
     ) -> Self {
         // Middleware and earlier extractors may have changed either header since the stages.
-        let (mode, fetched) = Mode::asked(headers);
+        let (mode, fetched) = Mode::for_request(method, extensions, Some(headers), false).0;
         let signal = extensions.get::<crate::Signal>();
         let write = !matches!(*method, http::Method::GET | http::Method::HEAD);
         let whole_action =
@@ -2516,7 +2575,8 @@ impl Req {
     }
 
     /// A whole nav's links, for a nav whose entries nest (a section and a page under it) or come
-    /// from data: of the entries that hold this page, only the deepest is current. Seller Desk
+    /// from data: of the entries that hold this page, only the deepest is current. At equal depth
+    /// a match at the entry's own URL wins over an alias, then the first entry wins. Seller Desk
     /// (`/account/desk`, a section) is current on `/account/desk/repricing`, and only Money
     /// (`/account/desk/money`) on its own page. An entry is a typed route or a [`crate::Local`]
     /// read from data, each with its item (a label, or the row it came from), which
@@ -2558,12 +2618,18 @@ impl Req {
     /// let _ = corten::NavTo::page(&"/account/desk");
     /// ```
     ///
-    /// Nor can a link join a group by hand, which the server did not rank:
+    /// Nor can a link join a group or set its order by hand, which the server did not rank:
     ///
     /// ```compile_fail
     /// use corten::prelude::*;
     ///
     /// let link = html! { <a data-nav-group="a">"News"</a> };
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use corten::prelude::*;
+    ///
+    /// let link = html! { <a data-nav-order="0">"News"</a> };
     /// ```
     pub fn nav_of<'a, T>(&self, entries: impl IntoIterator<Item = (NavTo<'a>, T)>) -> NavLinks<T> {
         nav_links(self.uri.path(), entries)
@@ -4136,7 +4202,7 @@ async fn errors_rendered<S: crate::app::Steps>(
     let dispatch = |pending| within_deadline(pending, next, deadline);
     if json {
         let shape = api.and_then(|mount| mount.errors.as_ref());
-        return crate::api::json_failure(run(pending, dispatch, deadline, signal).await, shared.dev, shape).await;
+        return crate::api::json_failure(run(pending, dispatch, deadline, Some(signal)).await, shared.dev, shape).await;
     }
     if shared.layout_reads.is_empty() || mode.swaps() {
         return page_or_error(shared, pending, dispatch, deadline, signal, page).await;
@@ -4192,7 +4258,7 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     // answers it as the whole document at the address it asked; its method, for what it is told.
     #[cfg(debug_assertions)]
     let plain = (page.accepts_html && !page.mode.1 && top_level(req.headers())).then(|| req.method().clone());
-    let res = run(pending, dispatch, deadline, signal).await;
+    let res = run(pending, dispatch, deadline, Some(signal)).await;
     #[cfg(debug_assertions)]
     let res = refresh_header_is_an_error(res, shared.dev);
     #[cfg(debug_assertions)]
@@ -4434,11 +4500,11 @@ fn sign_in_loops(path: &str, to: &HeaderValue) -> Option<String> {
 
 /// The handler's response, its deadline failure or, if it panics, a 500 whose message only
 /// `corten dev` shows.
-async fn run<'r, F: Future<Output = Result<Response, Late>>>(
+pub(crate) async fn run<'r, F: Future<Output = Result<Response, Late>>>(
     mut pending: Inbound<'r>,
     dispatch: impl FnOnce(Inbound<'r>) -> F,
     deadline: Option<std::time::Duration>,
-    signal: &crate::Signal,
+    signal: Option<&crate::Signal>,
 ) -> Response {
     use std::{panic::AssertUnwindSafe, pin::pin, task::Poll};
     // For the log only: a method and a URI clone without allocating.
@@ -4478,9 +4544,12 @@ async fn run<'r, F: Future<Output = Result<Response, Late>>>(
 fn deadline_failure(
     Late(waited): Late,
     deadline: Option<std::time::Duration>,
-    signal: &crate::Signal,
+    signal: Option<&crate::Signal>,
     (method, uri): (&http::Method, &Uri),
 ) -> Response {
+    if let Some(signal) = signal {
+        signal.abort(crate::Abort::Deadline);
+    }
     match waited {
         // The handler was waiting for the client to send the rest of the body: the request had
         // not arrived whole in time, which is the client's 408 (a stalled upload with the
@@ -4488,13 +4557,11 @@ fn deadline_failure(
         // warned of, as the 503 is: a large upload still being sent says the deadline is short.
         Waited::Body => {
             let limit = deadline.expect("timed out");
-            signal.abort(crate::Abort::Deadline);
             tracing::warn!("corten: {method} {} passed its {limit:?} deadline waiting for the request's body", uri.path());
             Error::corten("the request's body did not arrive in time").with_status(StatusCode::REQUEST_TIMEOUT).into_response()
         }
         // A body over its limit, read past so the client reads the 413: still the 413.
         Waited::PastLimit(over) => {
-            signal.abort(crate::Abort::Deadline);
             // Corten's own errors ([`Error::corten`]).
             match over {
                 Over::Body(limit) => Error::from(crate::extract::BodyError::TooLarge { limit }),
@@ -4504,7 +4571,6 @@ fn deadline_failure(
         }
         Waited::Nothing => {
             let limit = deadline.expect("timed out");
-            signal.abort(crate::Abort::Deadline);
             tracing::warn!("corten: {method} {} passed its {limit:?} deadline", uri.path());
             let mut res = crate::cache::unshared(StatusCode::SERVICE_UNAVAILABLE.into_response());
             res.extensions_mut().insert(Cause::TimedOut);
@@ -4513,44 +4579,51 @@ fn deadline_failure(
     }
 }
 
-/// Dispatch the ordinary request with only the state its deadline can need.
+/// Dispatch the ordinary request with only the state its deadline can need: its answer, or
+/// [`Late`] once it has waited `deadline`. The timer starts the first time the dispatch is not
+/// ready, so a handler that answers at once (a page rendered from memory) never registers one:
+/// about 600 ns a request measured with `tokio::time::timeout`. It is the connection's where the
+/// connection keeps one ([`crate::deadline`]). With a deadline, each poll starts with no wait for
+/// the body marked, so the mark read when the timer fires is that poll's; without one the dispatch
+/// is polled as it is.
+macro_rules! until_deadline {
+    ($dispatch:expr, $deadline:expr) => {{
+        use std::{pin::pin, task::Poll};
+        let mut fut = pin!($dispatch);
+        let mut timer = pin!(crate::deadline::Timer::Unset);
+        std::future::poll_fn(|cx| {
+            let Some(limit) = $deadline else { return fut.as_mut().poll(cx).map(Ok) };
+            // The mark at timeout belongs to this poll. A ready answer never registers a timer.
+            crate::extract::forget_wait();
+            if let Poll::Ready(out) = fut.as_mut().poll(cx) {
+                return Poll::Ready(Ok(out));
+            }
+            waited_until(timer.as_mut(), limit, cx)
+        })
+        .await
+    }};
+}
+
 async fn within_deadline<S: crate::app::Steps>(
     pending: Inbound<'_>,
     next: Next<'_, S>,
     deadline: Option<std::time::Duration>,
 ) -> Result<Response, Late> {
-    let req = pending.take();
-    if let Some(limit) = deadline {
-        within(limit, next.run(req)).await
-    } else {
-        Ok(next.run(req).await)
-    }
+    until_deadline!(next.run(pending.take()), deadline)
 }
 
-/// [`within`] waited its limit, and what the future's last poll waited for of the request body
+pub(crate) async fn within<F: Future<Output = Response>>(
+    dispatch: impl FnOnce() -> F,
+    deadline: Option<std::time::Duration>,
+) -> Result<Response, Late> {
+    until_deadline!(dispatch(), deadline)
+}
+
+/// The deadline expired, and what the future's last poll waited for of the request body
 /// ([`crate::extract::Arriving`]).
-struct Late(Waited);
+pub(crate) struct Late(Waited);
 
-/// `fut`'s output, or [`Late`] once it has waited `limit`. The timer starts the first time `fut`
-/// is not ready, so a handler that answers at once (a page rendered from memory) never registers
-/// one: about 600 ns a request measured with `tokio::time::timeout`. It is the connection's where
-/// the connection keeps one ([`crate::deadline`]). Each poll of `fut` starts
-/// with no wait for the body marked, so the mark read when the timer fires is that poll's.
-async fn within<F: Future>(limit: std::time::Duration, fut: F) -> Result<F::Output, Late> {
-    use std::{pin::pin, task::Poll};
-    let mut fut = pin!(fut);
-    let mut timer = pin!(crate::deadline::Timer::Unset);
-    std::future::poll_fn(|cx| {
-        crate::extract::forget_wait();
-        if let Poll::Ready(out) = fut.as_mut().poll(cx) {
-            return Poll::Ready(Ok(out));
-        }
-        waited_until(timer.as_mut(), limit, cx)
-    })
-    .await
-}
-
-/// Like `within`, with one more possible stage: filling a page that no typed route has filled.
+/// Like `within_deadline`, with one more possible stage: filling a page that no typed route has filled.
 async fn within_late<S: crate::app::Steps>(
     pending: Inbound<'_>,
     next: Next<'_, S>,
@@ -5140,6 +5213,14 @@ mod carried_tests {
             let read = Mode::read(&headers, check_html);
             assert_eq!(Mode::asked(&headers), read.0);
             assert_eq!(Mode::of(&headers), read.0 .0);
+            let mut extensions = Extensions::new();
+            let plain = ((Mode::Document, false), false);
+            assert_eq!(Mode::for_request(&http::Method::GET, &extensions, Some(&headers), check_html), read);
+            assert_eq!(Mode::for_request(&http::Method::CONNECT, &extensions, Some(&headers), check_html), plain);
+            for route in [crate::upgrade::TunnelRoute::Selected, crate::upgrade::TunnelRoute::Admitted] {
+                extensions.insert(route);
+                assert_eq!(Mode::for_request(&http::Method::GET, &extensions, Some(&headers), check_html), plain);
+            }
             read
         };
         // The mode, whether the runtime sent the request, and whether a document was asked for by
