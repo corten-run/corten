@@ -4720,6 +4720,62 @@ async fn a_client_that_closes_its_side_and_goes_or_reads_nothing_is_not_served_w
     }
 }
 
+/// A browser closing an idle EventSource can send just a FIN. Drop its open-ended body
+/// without waiting for new events, while an ordinary streamed response still gets to finish
+/// behind the same FIN.
+#[tokio::test(start_paused = true)]
+async fn an_idle_event_stream_releases_its_body_on_fin() {
+    use futures_util::{stream, StreamExt};
+    use tokio::sync::oneshot;
+
+    for (content_type, content_length, closes) in
+        [("Text/Event-Stream; charset=utf-8", None, true), ("text/plain", None, false), ("text/event-stream", Some("25"), false)]
+    {
+        let (io, mut client) = PipelineIo::new(1, usize::MAX).await;
+        let (dropped, mut released) = oneshot::channel::<()>();
+        let (send, next) = oneshot::channel::<()>();
+        let mut source = Some((dropped, next));
+        let service = tower::service_fn(move |_: Request<Body>| {
+            let (dropped, next) = source.take().unwrap();
+            let mut response = Response::new(Body::from_stream(
+                stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"data: first\n\n"))]).chain(stream::once(async move {
+                    let _held = dropped;
+                    next.await.unwrap();
+                    Ok(Bytes::from_static(b"data: last\n\n"))
+                })),
+            ));
+            response.headers_mut().insert("content-type", content_type.parse().unwrap());
+            if let Some(content_length) = content_length {
+                response.headers_mut().insert("content-length", content_length.parse().unwrap());
+            }
+            let inner = Box::pin(async move { Ok::<_, std::convert::Infallible>(response) });
+            crate::watch::Answer { inner, watch: None, connect: false }
+        });
+        let ending = AtomicBool::new(false);
+        let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        let mut first = [0; 1024];
+        let read = client.read(&mut first).await.unwrap();
+        assert!(first[..read].windows(b"data: first\n\n".len()).any(|w| w == b"data: first\n\n"));
+        assert_eq!(released.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+
+        client.shutdown().await.unwrap();
+        if closes {
+            assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
+            assert_eq!(released.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+            assert_eq!(client.read(&mut first).await.unwrap(), 0);
+        } else {
+            assert!(poll_once(serving.as_mut()).await.is_pending());
+            assert_eq!(released.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+            send.send(()).unwrap();
+            assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
+            let mut tail = String::new();
+            client.read_to_string(&mut tail).await.unwrap();
+            assert!(tail.contains("data: last\n\n"), "{tail}");
+        }
+    }
+}
+
 /// The quiet bound behind a half-close holds without a send timeout, at 60 s: an answer not
 /// begun is replaced by the connection's 503, which says `connection: close` to an HTTP/1.1
 /// request and nothing of the connection to an HTTP/1.0 one, whose close is its default; an
