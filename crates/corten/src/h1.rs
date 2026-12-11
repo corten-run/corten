@@ -2,7 +2,7 @@
 //! Why Corten uses it:
 //! `docs/design.md#choice-own-http1`.
 //!
-//! [`serve`] is one connection: a loop that reads a request's head ([`head`]), calls the
+//! [`serve_with_readiness`] is one connection: a loop that reads a request's head ([`head`]), calls the
 //! connection's service with it, reads the request's body as the app asks for it ([`body`]),
 //! writes the answer, and goes on to the next request, including on a kept HTTP/1.0 connection.
 //! A committed 101 or successful CONNECT takes the watched IO and unread bytes instead,
@@ -102,15 +102,17 @@
 //! remembered, complete requests are answered in order under the usual connection-ending
 //! rules, and a quiet wait after EOF or the abandoned-upload discard limit is bounded by the
 //! send timeout, or by [`QUIET`] where it is `None`. A handler the bound ends is answered 503;
-//! an answer already begun is cut. A read error ends the connection: any active body read is
-//! failed first, and the app's reader polled once to see it, and nothing it answers then is
-//! written; the answers already made go out where the transport takes them without waiting.
+//! an answer already begun is cut. A started live feed subscription is cut on EOF when its
+//! producer waits and its output has flushed. A read error ends the connection:
+//! any active body read is failed first, and the app's reader polled once to see it, and nothing
+//! it answers then is written; the answers already made go out where the transport takes them
+//! without waiting.
 //! The look for an error comes before the handler or a resumed body is polled, while app work
 //! waits, and while delivery is blocked, where unread input does not prevent it.
 //! On orderly close, shut the write side and drain briefly only with evidence of unread input.
 //!
 //! When a read or write fails, how much went out before the failure still depends on when the
-//! task yields or waits, which differs from hyper. Clean EOF alone does not cut the answer.
+//! task yields or waits, which differs from hyper. Otherwise clean EOF alone does not cut the answer.
 //!
 //! **What a connection that waits for a request holds.** Its two buffers, each as large as its
 //! client made it and no larger than a bound: the read buffer begins at [`FIRST`] bytes and
@@ -142,7 +144,7 @@ use http::{header, HeaderMap, Method, StatusCode, Version};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use body::{Asks, Broken, Feed, Step};
-use head::{Asked, Coding, Head, Known, Refusal};
+use head::{Asked, Coding, Head, Refusal};
 
 use crate::{body::Body, upgrade::Offered, watch::Answered};
 
@@ -191,6 +193,24 @@ pub(crate) const AHEAD: u8 = 16;
 /// How many requests in a row a connection answers without waiting before it lets other tasks
 /// run, as hyper's loop (16 turns). Independent of the send bound.
 const TURN: u32 = 16;
+/// How many pieces of a request's body a connection gives the app in one poll of its task
+/// before it lets other tasks run ([`Conn::feed`], `given`). One count for the request: the
+/// piece handed over with it ([`Conn::request`]), what its handler takes
+/// ([`Conn::poll_answer`]) and what an answer that streams from the body takes
+/// ([`Conn::poll_waiting`], and the look at the top of [`Conn::poll_body`]). Nothing past the
+/// count is given in that poll. Where a handler, or an answer that waits, is given the piece
+/// that fills the count, the poll ends with it and the app takes it at the start of the next
+/// ([`Fed::Filled`]); where the look at the top of [`Conn::poll_body`] gives it, the answer
+/// takes it in that poll and its next ask ends the poll ([`Fed::Spent`]). The body's end, with
+/// its trailers, is not a piece: where it is all that can come next it is given past the count
+/// ([`body::Decoder::ends_next`]) and the poll goes on,
+/// so a body does not cost a poll for its end. Each request answered in one poll (as many as
+/// [`TURN`]) begins its own count, as the piece handed over with it stands for the one hyper
+/// reads ahead of its app, which a dropped body's rule counts on ([`Conn::pass`]). A piece can
+/// be one byte, a chunk of a body of one-byte chunks, and each is a turn of the app's code: so
+/// this counts pieces, not bytes. hyper gives its app one piece a poll.
+/// `docs/design.md#choice-own-http1`.
+const PIECES: u8 = 2;
 
 #[cfg(test)]
 std::thread_local! {
@@ -205,7 +225,7 @@ std::thread_local! {
     pub(crate) static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The most room a read buffer of this thread had that was made for a look, which had none.
     pub(crate) static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// The largest future [`serve`] has made on this thread, in bytes.
+    /// The largest future [`serve_with_readiness`] has made on this thread, in bytes.
     pub(crate) static SERVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times a connection of this thread began to wait for a request with nothing unread
     /// and nothing unsent, the most room its two buffers had as it did, and the most header lines
@@ -546,6 +566,9 @@ struct Conn<I> {
     /// client's end ([`Conn::poll_body`]).
     waited: bool,
     vectored: bool,
+    /// The pieces of the request's body given to the app since the task last waited, or since
+    /// the request began ([`PIECES`]).
+    given: u8,
     /// The connection's end of the body of the request being answered, until the body has been
     /// read to its end, has failed, or has been dropped by the app and read past or given up
     /// ([`Conn::poll_feed`]). While it is here, what is unread is the body's, and no head is read.
@@ -661,6 +684,16 @@ enum Fed {
     EndedAhead,
     /// The feed ended or was given up while no app reader was waiting to be polled here.
     Released,
+    /// As [`Fed::Again`], with the piece that fills the request's count for this poll
+    /// ([`PIECES`]): the caller wakes the task. A handler, or an answer that waits, is polled
+    /// again only after other tasks have run, and then takes the piece first; after the look at
+    /// the top of [`Conn::poll_body`] the answer is polled on and takes it in this poll.
+    Filled,
+    /// The app asked for a piece past the request's count for this poll: nothing was read, and
+    /// the caller wakes the task and lets other tasks run. This is for a count filled where the
+    /// poll went on: by the look at the top of [`Conn::poll_body`] ([`Fed::Filled`]), or by a
+    /// piece given to a reader on another task.
+    Spent,
     /// Reading the transport failed. The HTTP loop drops the connection without reporting
     /// the OS error, so an ordinary body piece does not need to carry an `io::Error` slot.
     Disconnected,
@@ -703,13 +736,34 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             },
             waited: true,
             vectored,
+            given: 0,
         }
+    }
+
+    /// Standalone admission holds one complete request, without asking the service for a permit yet.
+    /// Returns true if a transport refusal has already been written and the connection must close.
+    #[inline(never)]
+    fn receive(&mut self, held: &mut impl PendingHead, watch: Option<&crate::watch::Watch>) -> Result<bool, Refusal> {
+        if let Some((asked, received)) = self.parse::<_, false>(&mut ReceiveHead)? {
+            let Ok(req) = received.into_inner();
+            if let Some(status) = crate::security::transport_refusal(&req) {
+                if let Some(watch) = watch {
+                    watch.busy();
+                }
+                let mut headers = HeaderMap::new();
+                headers.insert(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE);
+                self.write_last(status, asked.http11, &mut headers);
+                return Ok(true);
+            }
+            held.put(asked, req);
+        }
+        Ok(false)
     }
 
     /// Dispatches a complete head in place. Only the handler's future and the facts needed to
     /// write its answer leave here, not another copy of the request's parts.
     #[inline(never)]
-    fn parse<S: tower_service::Service<http::Request<Body>>>(
+    fn parse<S: tower_service::Service<http::Request<Body>>, const SWITCHES: bool>(
         &mut self,
         service: &mut S,
     ) -> Result<Option<(Asked, S::Future)>, Refusal> {
@@ -781,7 +835,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let http11 = scanned.http11;
         let mut body = None;
         let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)?;
-        head.offer(&mut self.switch, self.tunnels);
+        if SWITCHES {
+            head.offer(&mut self.switch, self.tunnels);
+        } else if let Some(said) = &mut body {
+            said.switches = false;
+        }
         let Head { parts, keep_alive, .. } = head;
         self.http11 = http11;
         let asked = Asked { head: parts.method == Method::HEAD, http11, keep_alive };
@@ -930,7 +988,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// (`first`: no request has been read yet, so the one arriving is read and answered). A send
     /// that failed ends it as these do (`Ok(0)`), as it did before a read error had a way of its
     /// own: the delivery behind it ([`Conn::deliver`]) finds the failure again. `Err` is the read's
-    /// alone, a failed read's or the header timeout's ([`serve`] tells them apart).
+    /// alone, a failed read's or the header timeout's ([`serve_with_readiness`] tells them apart).
     ///
     /// Where the send before this one waited, the read comes first. A clean end leaves every
     /// complete answer in the queue; unlike a reset, it does not end a pending delivery. A read
@@ -1012,10 +1070,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                             #[cfg(test)]
                             ENDS_SEEN.set(ENDS_SEEN.get() + usize::from(self.eof));
                         }
-                        // The watch expires only while idle: from accept to the first head, or
-                        // from the last answer's flush to the next head. A look runs only while
-                        // a request is answered or behind unflushed answers. A release check here
-                        // raised the `close-own` instruction count (`docs/design.md#own-http1-half-close`).
+                        // The idle watch runs from acceptance or the last reply's flush through
+                        // standalone admission. This look runs while answering or before a
+                        // flush starts that clock. A final admission 503 stops the clock too.
+                        // A release check here raised the `close-own` count (`docs/design.md#own-http1-half-close`).
                         Err(error) => {
                             debug_assert!(!crate::watch::header_timed_out(&error));
                             return Err(self.fail_read(error));
@@ -1111,7 +1169,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         matches!(&self.quiet, Quiet::Timed(timed) if timed.timer.is_elapsed())
     }
 
-    /// How [`serve`] ends a connection whose answer cannot go on ([`End`]). After a failed read
+    /// How [`serve_with_readiness`] ends a connection whose answer cannot go on ([`End`]). After a failed read
     /// the answers already made are offered once ([`Conn::offer`]), and nothing waits. Out of
     /// line and boxed, so these rare endings add no states or code of their own to the serving
     /// future's ordinary path. What the close leaves to drain, as [`Conn::close`].
@@ -1146,10 +1204,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         error
     }
 
-    /// Where the quiet bound ended a handler before its answer began: the 503 the deadline
-    /// answers with, behind the answers before it, and the connection closes. The app's error
-    /// page is not made here, as the handler that would have answered is given up: the
-    /// answer has no body, and is no cache's ([`crate::cache::PRIVATE_NO_STORE`]).
+    /// The 503 for a quiet-bound handler or a standalone head abandoned before dispatch. It
+    /// goes behind the answers before it, then the connection closes. There is no app error
+    /// page or body, and no cache may store it ([`crate::cache::PRIVATE_NO_STORE`]).
     #[cold]
     fn unavailable(&mut self, asked: Asked) {
         let mut headers = HeaderMap::new();
@@ -1174,7 +1231,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// that waits for the client is marked for the deadline ([`crate::extract::Arriving`]).
     ///
     /// Apart from the path of a request that has no body, which is made where it was before
-    /// bodies were read ([`serve`]).
+    /// bodies were read ([`serve_with_readiness`]).
     #[cold]
     #[inline(never)]
     fn request(&mut self, parts: http::request::Parts, said: head::Said, head: usize) -> http::Request<Body> {
@@ -1195,6 +1252,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let feed = Feed::new(decoder, said.expects && parts.version == Version::HTTP_11, within);
         let (coming, expects) = feed.coming();
         self.feed = Some(feed);
+        self.given = 0;
         if !expects {
             self.feed(None); // No IO when reading only buffered bytes.
         }
@@ -1215,22 +1273,29 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// client closed its side before its end, fails there: the app's read of it does, and the
     /// connection ends with this request's answer, since where the next request begins is not
     /// known. A transport error also fails the read before this connection ends. [`Fed::Again`]
-    /// when the one that waited is this task.
+    /// when the one that waited is this task, [`Fed::Filled`] when that piece is the
+    /// [`PIECES`]th of this poll and more than the body's end may follow. Past that, nothing is
+    /// read or given ([`Fed::Spent`]) unless all that can come next is the body's end.
     fn feed(&mut self, mut cx: Option<&mut Context<'_>>) -> Fed {
         loop {
             let Some(feed) = &self.feed else { return Fed::Nothing };
-            let (again, over) = {
+            let (again, over, filled) = {
                 let mut reading = feed.reading();
+                if self.given >= PIECES && !reading.decoder.ends_next(self.inbox.data()) {
+                    return Fed::Spent;
+                }
                 match reading.decoder.step(&mut self.inbox) {
                     Step::Piece(piece) => {
+                        self.given += 1;
                         let whole = reading.decoder.given();
                         reading.cut = reading.decoder.partway() && self.inbox.filled;
-                        (feed.give(piece, whole, cx.as_deref_mut()), whole)
+                        let filled = self.given >= PIECES && !reading.decoder.ends_next(self.inbox.data());
+                        (feed.give(piece, whole, cx.as_deref_mut()), whole, filled)
                     }
-                    Step::End(trailers) => (feed.end(trailers, cx.as_deref_mut()), true),
+                    Step::End(trailers) => (feed.end(trailers, cx.as_deref_mut()), true, false),
                     Step::Wrong => {
                         self.ends = true;
-                        (feed.fail(Broken::Reading, cx.as_deref_mut()), true)
+                        (feed.fail(Broken::Reading, cx.as_deref_mut()), true, false)
                     }
                     Step::More => {
                         let Some(cx) = cx.as_deref_mut() else { return Fed::Nothing };
@@ -1241,19 +1306,19 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                             Poll::Ready(Ok(_)) => {
                                 self.eof = true;
                                 self.ends = true;
-                                (feed.fail(Broken::Reading, Some(cx)), true)
+                                (feed.fail(Broken::Reading, Some(cx)), true, false)
                             }
                             Poll::Ready(Err(error)) => {
-                                // As `end_read`, field by field while the feed is held: the header
-                                // timeout ends the body as a clean end does, and any other error
-                                // is a failed read.
+                                // As `end_read`, field by field while the feed is held. A header
+                                // timeout is not a hard read error. Admission has already stopped
+                                // the head clock before this body is given to the service.
                                 if crate::watch::header_timed_out(&error) {
                                     self.eof = true;
                                 } else {
                                     self.read_failed = true;
                                 }
                                 self.ends = true;
-                                (feed.fail(Broken::Reading, Some(cx)), true)
+                                (feed.fail(Broken::Reading, Some(cx)), true, false)
                             }
                         }
                     }
@@ -1262,7 +1327,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             if over {
                 self.feed = None;
             }
-            return if again {
+            return if again && filled && !over {
+                Fed::Filled
+            } else if again {
                 Fed::Again
             } else if over {
                 Fed::Released
@@ -1406,7 +1473,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             let fed = self.poll_feed(cx, false);
             match fed {
                 Fed::Disconnected => return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
-                Fed::Again => cx.waker().wake_by_ref(), // The receiver is polled by itself.
+                // The receiver is polled by itself; one that has had its pieces, after other tasks.
+                Fed::Again | Fed::Filled | Fed::Spent => cx.waker().wake_by_ref(),
                 _ => {}
             }
             Poll::Ready(if fed == Fed::EndedAhead || self.ends { self.poll_left(cx) } else { Ok(()) })
@@ -1422,7 +1490,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn poll_behind(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.poll_feed(cx, false) {
             Fed::Disconnected => return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
-            Fed::Again => cx.waker().wake_by_ref(), // The receiver is polled by itself.
+            // The receiver is polled by itself; one that has had its pieces, after other tasks.
+            Fed::Again | Fed::Filled | Fed::Spent => cx.waker().wake_by_ref(),
             _ => {}
         }
         if self.feed.is_none() {
@@ -1434,27 +1503,51 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         Poll::Pending
     }
 
+    /// The task returns to its runtime where `pending` (or has, behind `yield_now`): it waited,
+    /// and the request's next pieces count for the next poll ([`PIECES`]). A request begins its
+    /// count when it is made ([`Conn::request`]), so the wait for a head is not noted here.
+    #[inline(always)]
+    fn waits(&mut self, pending: bool) {
+        if pending {
+            self.waited = true;
+            self.given = 0;
+        }
+    }
+
     /// While an answer's body waits, check for a read error before writing more, as hyper
     /// reads before it writes. If [`Conn::poll_body`] already looked on this poll (`waited`),
     /// do not look twice. Flush the answer so far and bound any quiet wait.
-    fn poll_meanwhile(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+    fn poll_meanwhile(&mut self, cx: &mut Context<'_>, body: &Body, coding: &Coding) -> io::Result<bool> {
         if !self.waited {
             self.poll_left(cx)?;
         }
         // Everything written so far goes out: the answers before this one, the pieces of a
         // stream.
-        self.send_while_waiting(cx)
+        let flushed = self.flush_while_waiting(cx)?;
+        self.bound_body_wait(cx, flushed, body, coding)?;
+        Ok(flushed)
+    }
+
+    fn bound_body_wait(&mut self, cx: &mut Context<'_>, flushed: bool, _body: &Body, _coding: &Coding) -> io::Result<()> {
+        // A feed's producer is pending here, not just its writer. Keep it alive until all
+        // produced bytes have flushed, and do not arm a quiet timer just to cut it now.
+        #[cfg(feature = "feed")]
+        if flushed && self.eof && self.gone > self.begun && !matches!(_coding, Coding::Length(_)) && _body.is_live_feed() {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        self.bound_wait(cx, flushed)
     }
 
     fn send_while_waiting(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
-        let flushed = match self.poll_send(cx) {
-            Poll::Ready(result) => {
-                result?;
-                true
-            }
-            Poll::Pending => false,
-        };
+        let flushed = self.flush_while_waiting(cx)?;
         self.bound_wait(cx, flushed)
+    }
+
+    fn flush_while_waiting(&mut self, cx: &mut Context<'_>) -> io::Result<bool> {
+        match self.poll_send(cx) {
+            Poll::Ready(result) => result.map(|()| true),
+            Poll::Pending => Ok(false),
+        }
     }
 
     fn bound_wait(&mut self, cx: &mut Context<'_>, flushed: bool) -> io::Result<()> {
@@ -1506,7 +1599,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     async fn deliver(&mut self) -> bool {
         poll_fn(|cx| {
             let sent = self.poll_deliver(cx, false, true);
-            self.waited |= sent.is_pending();
+            self.waits(sent.is_pending());
             sent
         })
         .await
@@ -1517,10 +1610,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// handler and the answers before it. A handler still waiting after EOF or the discard cap
     /// is held to the quiet bound once those earlier answers are flushed. A failure ends the
     /// handler before it is polled; the answers before it go out if they can without waiting
-    /// ([`serve`]).
+    /// ([`serve_with_readiness`]).
     ///
     /// A handler that waits for its request's body is given the next piece of it and polled
-    /// again ([`Conn::poll_feed`]), [`TURN`] times at the most before other tasks run. Where
+    /// again ([`Conn::poll_feed`]), until it has been given [`PIECES`] in this poll (the one handed
+    /// over with the request among them); other tasks run before it is polled with the last. Where
     /// that read fails, the handler is polled once more to see the error, and whatever it
     /// answers is dropped unwritten.
     fn poll_answer<F>(
@@ -1535,7 +1629,6 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         F: Future<Output = Result<http::Response<Answered>, Infallible>>,
     {
         self.poll_left(cx)?;
-        let mut turns = 0;
         let mut running = answering.as_mut().as_pin_mut().expect("the handler is still running");
         // Its body's read failed in this poll, and it is polled once more to see the error. That
         // read ended the body, so the loop ends at the next look at the body, and only then is
@@ -1592,13 +1685,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.poll_left(cx)?;
                     break;
                 }
+                Fed::Filled | Fed::Spent => {
+                    cx.waker().wake_by_ref();
+                    break;
+                }
                 Fed::Nothing => break,
                 Fed::Disconnected => return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
-            }
-            turns += 1;
-            if turns == TURN {
-                cx.waker().wake_by_ref();
-                break;
             }
         }
         if failed {
@@ -1631,14 +1723,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         closing: &AtomicBool,
         turn: &mut u32,
     ) -> Written {
-        use http_body::Body;
         // A latched EOF ends HTTP/1.0 persistence only after the last buffered request.
         if (closing.load(Relaxed) || self.unkept || !asked.http11 && self.eof && self.nothing_unread()) && self.switch.is_none() {
             asked.keep_alive = false;
         }
         let (mut parts, body) = answer.into_parts();
-        let known =
-            if body.is_end_stream() { Known::Nothing } else { body.size_hint().exact().map_or(Known::Unknown, Known::Exactly) };
+        let shape = body.body.framing();
         if self.waited {
             head::tick();
             self.waited = false;
@@ -1650,17 +1740,25 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // encoding as HEAD so the encoder does not synthesize Content-Length: 0; unlike
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
-        let policy = body.body.policy();
+        #[cfg(any(debug_assertions, test))]
+        let deferred = matches!(shape, crate::body::Framing::Ordinary(_, Some(_)));
         #[cfg(any(debug_assertions, test))]
         assert!(
-            policy.is_some() || parts.extensions.get::<crate::security::PolicyOwed>().is_none(),
+            deferred || parts.extensions.get::<crate::security::PolicyOwed>().is_none(),
             "the answer lost its deferred security policy"
         );
-        let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing, policy)
-            .map(|(coding, last)| (coding, TUNNEL || last));
+        let written = match shape {
+            crate::body::Framing::Ordinary(known, policy) => {
+                head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing, policy)
+            }
+            crate::body::Framing::Json(read) => {
+                read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
+            }
+        }
+        .map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {
             #[cfg(test)]
-            if policy.is_some() {
+            if deferred {
                 DEFERRED.set(DEFERRED.get() + 1);
             }
             // The next request's headers are built in this map: none of this answer's may remain.
@@ -1785,7 +1883,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// What an answer's body gives next: a piece, or `None` at its end (and at its trailers, which
     /// are not sent: the body ends there). `Err` when the body fails, and when it panics: the
     /// panic has been reported where it happened, and it ends this answer as a failure does, not
-    /// the task, which has the answers before this one to send ([`serve`]).
+    /// the task, which has the answers before this one to send ([`serve_with_readiness`]).
     fn poll_piece(cx: &mut Context<'_>, body: &mut Answered) -> Poll<io::Result<Option<Bytes>>> {
         use http_body::Body;
         let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Pin::new(&mut *body).poll_frame(cx)));
@@ -1800,10 +1898,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
 
     /// What the connection does where an answer's body waits ([`Conn::poll_meanwhile`]), and for
     /// one that waits for its request's body (an echo, a stream made from what the client
-    /// sends): it is given the next piece of that and asked again ([`Conn::poll_feed`]),
-    /// [`TURN`] times at the most before other tasks run; what is written of the answer goes out
-    /// first, each time, as with hyper, which flushes before it reads on. So an answer whose
-    /// body fails with its request's has begun by then, and is cut short.
+    /// sends): it is given the next piece of that and asked again ([`Conn::poll_feed`]), until
+    /// the request has been given [`PIECES`] in this poll of the task, counted with what its
+    /// handler took and the piece handed over with it; other tasks run before it is asked with
+    /// the last. What is written of the answer goes out first, each time, as with hyper, which
+    /// flushes before it reads on. So an answer whose body fails with its request's has begun
+    /// by then, and is cut short.
     ///
     /// At the request body's end, look for a read error before polling the response body again.
     /// This is where hyper looks after reading the last piece; for Corten only a read error
@@ -1818,15 +1918,20 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     ///
     /// Apart from [`Conn::poll_body`], which a body that does not wait never leaves.
     #[inline(never)]
-    fn poll_waiting(&mut self, cx: &mut Context<'_>, body: &mut Answered, late: bool) -> Poll<io::Result<Option<Bytes>>> {
+    fn poll_waiting(
+        &mut self,
+        cx: &mut Context<'_>,
+        body: &mut Answered,
+        late: bool,
+        coding: &Coding,
+    ) -> Poll<io::Result<Option<Bytes>>> {
         if late {
             if let Poll::Ready(Err(error)) = self.poll_send(cx) {
                 return Poll::Ready(Err(error));
             }
         }
-        let mut turns = 0;
         loop {
-            self.poll_meanwhile(cx)?;
+            let flushed = self.poll_meanwhile(cx, &body.body, coding)?;
             if self.feed.is_none() {
                 return Poll::Pending;
             }
@@ -1840,15 +1945,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             if self.feed.is_none() {
                 self.poll_left(cx)?;
                 if fed != Fed::Again {
-                    self.bound_wait(cx, !self.stalled)?;
+                    self.bound_body_wait(cx, flushed, &body.body, coding)?;
                 }
             }
             if fed != Fed::Again {
-                return Poll::Pending;
-            }
-            turns += 1;
-            if turns == TURN {
-                cx.waker().wake_by_ref();
+                if matches!(fed, Fed::Filled | Fed::Spent) {
+                    cx.waker().wake_by_ref();
+                }
                 return Poll::Pending;
             }
             if let Poll::Ready(next) = Self::poll_piece(cx, body)? {
@@ -1889,6 +1992,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 _ if self.read_failed => {
                     return Poll::Ready(Err(Self::read_failed_under(cx, body, matches!(ahead, Some(None)))));
                 }
+                // The request's count for this poll filled, or asked past.
+                Fed::Filled | Fed::Spent => {
+                    cx.waker().wake_by_ref();
+                    false
+                }
                 fed => fed == Fed::EndedAhead,
             }
         } else {
@@ -1905,13 +2013,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             // written behind it: a client that reads slowly holds the stream back. The body is
             // asked first for what follows, once, and that is kept until what is written has
             // gone. So a body that fails there has failed before any of its answer had to go,
-            // and the answer is not begun ([`serve`]), as with hyper, which asks a body for
+            // and the answer is not begun ([`serve_with_readiness`]), as with hyper, which asks a body for
             // more before it flushes; and one that waits there is sent as far as it has come.
             if self.large.is_some() || self.out.len() - self.sent >= FLUSH_AT {
                 if ahead.is_none() {
                     match Self::poll_piece(cx, body)? {
                         Poll::Ready(next) => *ahead = Some(next),
-                        Poll::Pending => match self.poll_waiting(cx, body, late)? {
+                        Poll::Pending => match self.poll_waiting(cx, body, late, coding)? {
                             Poll::Ready(next) => *ahead = Some(next),
                             Poll::Pending => return Poll::Pending,
                         },
@@ -1923,7 +2031,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 Some(next) => next,
                 None => match Self::poll_piece(cx, body)? {
                     Poll::Ready(next) => next,
-                    Poll::Pending => match self.poll_waiting(cx, body, late)? {
+                    Poll::Pending => match self.poll_waiting(cx, body, late, coding)? {
                         Poll::Ready(next) => next,
                         Poll::Pending => return Poll::Pending,
                     },
@@ -1946,6 +2054,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// Writes a piece of an answer's body, which is not empty, as the answer's coding frames it;
     /// `ends`: it is the body's last. `Some` when the body is written to its end: whether the
     /// connection can go on to another request.
+    #[inline(always)]
     fn piece(&mut self, mut piece: Bytes, ends: bool, coding: &mut Coding) -> Option<bool> {
         match coding {
             Coding::Length(left) => {
@@ -2110,6 +2219,145 @@ pub(crate) fn has_clock() -> bool {
 
 type Written = (Answered, Option<(Coding, bool)>);
 
+/// A service's readiness policy, chosen by type so App does not need the standby path.
+pub(crate) trait Readiness<S> {
+    const MAY_WAIT: bool;
+    type Held: PendingHead;
+    fn watch(service: &S) -> Option<&crate::watch::Watch>;
+    /// Ends a held request's wait before its refusal is written and drained.
+    fn abandon(service: &mut S);
+}
+
+/// Reuse the App's parser unchanged. This service only returns the parsed request; the actual
+/// standalone service is asked to take it after transport validation.
+struct ReceiveHead;
+
+impl tower_service::Service<http::Request<Body>> for ReceiveHead {
+    type Response = http::Request<Body>;
+    type Error = Infallible;
+    type Future = std::future::Ready<Result<Self::Response, Self::Error>>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, req: http::Request<Body>) -> Self::Future {
+        std::future::ready(Ok(req))
+    }
+}
+
+/// Only a standalone connection has room for a request held across a wait.
+pub(crate) trait PendingHead: Default + Send {
+    fn put(&mut self, asked: Asked, req: http::Request<Body>);
+    fn occupied(&mut self) -> bool;
+    fn take(&mut self) -> Option<(Asked, http::Request<Body>)>;
+}
+
+impl PendingHead for () {
+    fn put(&mut self, _: Asked, _: http::Request<Body>) {
+        unreachable!("an always-ready service never holds a head");
+    }
+
+    fn occupied(&mut self) -> bool {
+        false
+    }
+
+    fn take(&mut self) -> Option<(Asked, http::Request<Body>)> {
+        None
+    }
+}
+
+pub(crate) type HeldHead = Option<(Asked, http::Request<Body>)>;
+
+impl PendingHead for HeldHead {
+    fn put(&mut self, asked: Asked, req: http::Request<Body>) {
+        *self = Some((asked, req));
+    }
+
+    fn occupied(&mut self) -> bool {
+        self.is_some()
+    }
+
+    fn take(&mut self) -> Self {
+        Option::take(self)
+    }
+}
+
+/// A validated standalone head is waiting for admission. `Some(true)` starts the call;
+/// `Some(false)` answers 503; `None` is a transport failure. A clean half-close ends only the
+/// input. Keep the held request under the header clock, without reading past buffered bytes.
+fn poll_admission<I, S, R>(conn: &mut Conn<I>, service: &mut S, closing: &AtomicBool, cx: &mut Context<'_>) -> Poll<Option<bool>>
+where
+    I: AsyncRead + AsyncWrite + Unpin + 'static,
+    S: tower_service::Service<http::Request<Body>, Error = Infallible>,
+    R: Readiness<S>,
+{
+    // The head is already read. Like App, answer it if it can start now; stop and the
+    // idle clock bound only a readiness wait.
+    if let Poll::Ready(Ok(())) = service.poll_ready(cx) {
+        return Poll::Ready(Some(true));
+    }
+    if closing.load(Relaxed) || R::watch(service).is_some_and(crate::watch::Watch::expired) {
+        return Poll::Ready(Some(false));
+    }
+    conn.waited = true;
+    if conn.inbox.is_empty() && !conn.eof {
+        match conn.inbox.poll_fill(&mut conn.io, cx, conn.limit) {
+            Poll::Ready(Ok(0)) => conn.eof = true,
+            Poll::Ready(Ok(_)) => {}
+            Poll::Ready(Err(error)) if crate::watch::header_timed_out(&error) => return Poll::Ready(Some(false)),
+            Poll::Ready(Err(error)) => {
+                drop(conn.fail_read(error));
+                conn.offer(cx, io::ErrorKind::ConnectionAborted.into());
+                return Poll::Ready(None);
+            }
+            Poll::Pending => {
+                conn.together = false;
+                conn.rest();
+            }
+        }
+    }
+    if let Poll::Ready(Err(_)) = conn.poll_send(cx) {
+        return Poll::Ready(None);
+    }
+    // The send above can start the next header clock. Register even with input buffered or at EOF.
+    if R::watch(service).is_some_and(|watch| watch.expired_or_register(cx)) {
+        return Poll::Ready(Some(false));
+    }
+    Poll::Pending
+}
+
+// The direct connection fixtures use unwrapped IO, without a listener's header watch.
+#[cfg(test)]
+pub(crate) fn serve<'a, I, S>(
+    io: I,
+    service: S,
+    http: crate::app::OwnHttp1,
+    send_timeout: Option<Duration>,
+    tunnels: bool,
+    closing: &'a AtomicBool,
+) -> impl Future<Output = Option<(I, Bytes, Offered)>> + 'a
+where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + 'a,
+{
+    struct Immediate;
+    impl<S> Readiness<S> for Immediate {
+        const MAY_WAIT: bool = false;
+        type Held = ();
+
+        fn watch(_: &S) -> Option<&crate::watch::Watch> {
+            None
+        }
+
+        fn abandon(_: &mut S) {
+            unreachable!("an always-ready service never holds a head");
+        }
+    }
+
+    serve_with_readiness::<_, _, Immediate>(io, service, http, send_timeout, tunnels, closing)
+}
+
 pin_project_lite::pin_project! {
     /// The closing drain, prepared by [`Conn::start_drain`]. It discards input behind the last
     /// answer until EOF, a read error or the remaining byte allowance, and waits for more no longer
@@ -2176,7 +2424,7 @@ fn drain_turn<I: AsyncRead + Unpin>(io: &mut I, cx: &mut Context<'_>, left: &mut
 /// only until its handler is called, or an answer only until its head is written, is in a block
 /// that ends before the next wait. The closing drain is the future's last wait, at its top level,
 /// so its timer has room no other wait uses ([`Drain`]).
-pub(crate) fn serve<'a, I, S>(
+pub(crate) fn serve_with_readiness<'a, I, S, R>(
     io: I,
     mut service: S,
     http: crate::app::OwnHttp1,
@@ -2187,6 +2435,7 @@ pub(crate) fn serve<'a, I, S>(
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + 'a,
+    R: Readiness<S>,
 {
     let mut conn = Conn::new(io, http.head, send_timeout, http.clock);
     conn.tunnels = tunnels;
@@ -2198,20 +2447,31 @@ where
             // How many requests have been answered since the task last waited.
             let mut turn = 0;
             let offer = loop {
-                // Asked before a head is read, as hyper asks, and not with the request in hand: what is
-                // held across a wait is held by every connection, in this future.
-                if poll_fn(|cx| service.poll_ready(cx)).await.is_err() {
+                // The always-ready connection keeps the original path, with no request held
+                // across a readiness wait. A standalone socket cannot reserve a service permit here.
+                if !R::MAY_WAIT && poll_fn(|cx| service.poll_ready(cx)).await.is_err() {
                     return None;
                 }
+                let mut held = R::Held::default();
                 let (asked, answering) = loop {
-                    match conn.parse(&mut service) {
-                        Ok(Some(started)) => break started,
-                        Ok(None) => {}
-                        Err(refusal) => {
-                            break 'closed conn.refuse(refusal).await;
+                    if R::MAY_WAIT {
+                        match conn.receive(&mut held, R::watch(&service)) {
+                            Ok(true) => break 'closed conn.close().await,
+                            Ok(false) => {}
+                            Err(refusal) => break 'closed conn.refuse(refusal).await,
+                        }
+                    } else {
+                        match conn.parse::<_, true>(&mut service) {
+                            Ok(Some(started)) => break started,
+                            Ok(None) => {}
+                            Err(refusal) => break 'closed conn.refuse(refusal).await,
                         }
                     }
                     let ended = poll_fn(|cx| {
+                        if R::MAY_WAIT && held.occupied() {
+                            return poll_admission::<_, _, R>(&mut conn, &mut service, closing, cx)
+                                .map(|admitted| admitted.map(|admitted| !admitted));
+                        }
                         let read = conn.poll_head(cx, closing, first);
                         conn.waited |= read.is_pending();
                         read.map(|read| match read {
@@ -2232,7 +2492,19 @@ where
                     // them and for its shutdown under the send timeout. If delivery waits, keep
                     // looking for a read error as for any other blocked delivery.
                     if ended {
+                        if R::MAY_WAIT {
+                            if let Some((asked, _)) = held.take() {
+                                R::abandon(&mut service);
+                                conn.unavailable(asked);
+                            }
+                        }
+                        drop(held);
                         break 'closed if conn.deliver().await { conn.close().await } else { DrainLeft::NONE };
+                    }
+                    if R::MAY_WAIT {
+                        if let Some((asked, req)) = held.take() {
+                            break (asked, service.call(req));
+                        }
                     }
                 };
                 first = false;
@@ -2242,7 +2514,7 @@ where
                     let mut answering = pin!(Some(answering));
                     let answer = poll_fn(|cx| {
                         let answer = conn.poll_answer(cx, answering.as_mut(), asked, closing, &mut turn);
-                        conn.waited |= answer.is_pending();
+                        conn.waits(answer.is_pending());
                         answer
                     });
                     answer.await
@@ -2277,7 +2549,7 @@ where
                     let mut ahead = None;
                     let wrote = poll_fn(|cx| {
                         let wrote = conn.poll_body(cx, &mut body, &mut coding, &mut ahead);
-                        conn.waited |= wrote.is_pending();
+                        conn.waits(wrote.is_pending());
                         wrote
                     });
                     match wrote.await {
@@ -2311,7 +2583,7 @@ where
                 if conn.feed.is_some() {
                     let read = poll_fn(|cx| {
                         let read = conn.poll_behind(cx);
-                        conn.waited |= read.is_pending();
+                        conn.waits(read.is_pending());
                         read
                     });
                     if read.await.is_err() {
@@ -2333,7 +2605,7 @@ where
                 }
                 if yielding {
                     tokio::task::yield_now().await;
-                    conn.waited = true;
+                    conn.waits(true);
                 }
                 // Shutdown that began while this answer was made or sent ends the connection here, as
                 // one that began before its head was written does (above): no request behind it is
@@ -2375,6 +2647,99 @@ mod tests {
         let mut conn = Conn::new(io, 32 * 1024, None, true);
         let result = poll_fn(|cx| Poll::Ready(conn.try_close_read(cx))).await;
         assert!(matches!(result, Poll::Ready(Ok(1))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn public_server_admits_a_complete_ready_head_when_the_idle_watch_has_just_expired() {
+        use std::sync::Arc;
+        use tokio::io::AsyncWriteExt;
+
+        struct ReadyAtTick(Arc<crate::watch::Watch>);
+        impl tower_service::Service<http::Request<Body>> for ReadyAtTick {
+            type Response = ();
+            type Error = Infallible;
+            type Future = std::future::Ready<Result<(), Infallible>>;
+
+            fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn call(&mut self, _: http::Request<Body>) -> Self::Future {
+                std::future::ready(Ok(()))
+            }
+        }
+        impl Readiness<Self> for ReadyAtTick {
+            const MAY_WAIT: bool = true;
+            type Held = HeldHead;
+
+            fn watch(service: &Self) -> Option<&crate::watch::Watch> {
+                Some(&service.0)
+            }
+
+            fn abandon(service: &mut Self) {
+                service.0.busy();
+            }
+        }
+
+        let (mut client, io) = tokio::io::duplex(128);
+        client.write_all(b"GET /held HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        let clock = crate::watch::Clock::start(Some(Duration::from_millis(150)), None).unwrap();
+        let mut service = ReadyAtTick(clock.watch());
+        let mut conn = Conn::new(io, 32 * 1024, None, true);
+        assert!(poll_fn(|cx| conn.inbox.poll_fill(&mut conn.io, cx, conn.limit)).await.unwrap() > 0);
+        let mut held = HeldHead::default();
+        assert!(!conn.receive(&mut held, Some(&service.0)).unwrap() && held.occupied());
+        // A tick may land after the transport saw the complete head but before dispatch.
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            poll_fn(|cx| if service.0.expired_or_register(cx) { Poll::Ready(()) } else { Poll::Pending }),
+        )
+        .await
+        .unwrap();
+        let stopping = AtomicBool::new(false);
+        let admitted = poll_fn(|cx| poll_admission::<_, _, ReadyAtTick>(&mut conn, &mut service, &stopping, cx)).await;
+        assert_eq!(admitted, Some(true));
+    }
+
+    #[tokio::test]
+    async fn public_server_a_transport_refusal_drains_after_the_idle_watch_expires() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let clock = crate::watch::Clock::start(Some(Duration::from_millis(20)), None).unwrap();
+        for (head, status) in [
+            ("GET / HTTP/1.1\r\nHost: bad/host\r\n\r\n", StatusCode::BAD_REQUEST),
+            (
+                "CONNECT localhost:80 HTTP/1.1\r\nHost: localhost:80\r\nExpect: 100-continue\r\n\r\n",
+                StatusCode::EXPECTATION_FAILED,
+            ),
+            ("CONNECT localhost:80 HTTP/1.1\r\nHost: localhost:80\r\n\r\n", StatusCode::NOT_IMPLEMENTED),
+        ] {
+            let (mut client, io) = tokio::io::duplex(512);
+            client.write_all(head.as_bytes()).await.unwrap();
+            let watch = clock.watch();
+            let io = crate::watch::Watched { io, watch: Some(watch.clone()), _open: None };
+            let mut conn = Conn::new(io, 32 * 1024, None, true);
+            assert_eq!(poll_fn(|cx| conn.inbox.poll_fill(&mut conn.io, cx, conn.limit)).await.unwrap(), head.len());
+            // The complete head was read in time, but its validation and its close run after expiry.
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                poll_fn(|cx| if watch.expired_or_register(cx) { Poll::Ready(()) } else { Poll::Pending }),
+            )
+            .await
+            .unwrap();
+            let tail = b"GET /unread HTTP/1.1\r\nHost: localhost\r\n\r\n";
+            client.write_all(tail).await.unwrap();
+            client.shutdown().await.unwrap();
+            let mut held = HeldHead::default();
+            assert!(conn.receive(&mut held, Some(&watch)).unwrap() && !held.occupied());
+            let DrainLeft(Some(left)) = conn.close().await else { panic!("{status} left the idle watch on") };
+            Drain::new(&mut conn.io, left).await;
+            assert_eq!(conn.io.io.read(&mut [0]).await.unwrap(), 0, "the refusal left unread bytes");
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).await.unwrap();
+            assert!(reply.starts_with(&format!("HTTP/1.1 {} ", status.as_u16())), "{reply}");
+            assert!(reply.ends_with("\r\n\r\n"), "{reply}");
+        }
     }
 
     /// A look past an upload given up (`ends`) that meets the header timeout ends the reading as

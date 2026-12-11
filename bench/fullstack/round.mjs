@@ -1,4 +1,4 @@
-// The parts of a round that run-all.mjs and droplet.mjs share and round.test.mjs tests: the
+// The parts of a round that run-all.mjs and the former launcher share and round.test.mjs tests: the
 // steps, run-all.mjs's calls with their time limits, where a stopped round goes on, and the systemd
 // unit a round runs under on a droplet. No side effects.
 import { spawnSync } from "node:child_process";
@@ -46,7 +46,7 @@ export const roundDirectory = (/** @type {string} */ round) =>
  * but never writes the matched tier's numbers into an r<n> round or the defaults' into an m<n>.
  * @param {string} round
  * @param {string} tier "defaults" or "matched"
- * @param {{ full?: boolean }=} options full: run-all.mjs, summarize.mjs and droplet.mjs, which
+ * @param {{ full?: boolean }=} options full: run-all.mjs, summarize.mjs and the former launcher, which
  *   make or read a whole round
  */
 export const roundNameError = (round, tier, { full = false } = {}) => {
@@ -55,7 +55,7 @@ export const roundNameError = (round, tier, { full = false } = {}) => {
     if (full || /^r\d+$/.test(round)) return `a matched-tier round is named m<n> (m1), not ${round}, so the defaults tier's trend (r<n>) never reads it`;
     return null;
   }
-  return /^m\d+$/.test(round) ? `${round} is a matched-tier round's name (m<n>): run it with BENCH_TIER=matched (droplet.mjs --tier matched), or name it otherwise` : null;
+  return /^m\d+$/.test(round) ? `${round} is a matched-tier round's name (m<n>): run it with BENCH_TIER=matched (the former launcher --tier matched), or name it otherwise` : null;
 };
 
 /**
@@ -73,7 +73,7 @@ export const stepsUntil = (from, until) => {
 };
 
 /**
- * The steps droplet.mjs's browser suite runs with run-all.mjs: the browser step alone (parity, look,
+ * The steps the former launcher's browser suite runs with run-all.mjs: the browser step alone (parity, look,
  * bytes, browser timing), then bench/browser's pass. Not the build step after it: in round browser-4
  * (2026-11-11, a c-8; its log, not committed, as the round stopped there) build.mjs took 11, 22 and
  * 8 minutes for Corten, Leptos and topcoat, the first three it builds, and the builds' budget
@@ -82,7 +82,7 @@ export const stepsUntil = (from, until) => {
 export const browserSuite = { from: "browser", until: "browser" };
 
 /**
- * Why a droplet.mjs suite cannot start with this fixtures/items.json, or null. The full-stack,
+ * Why a former launcher suite cannot start with this fixtures/items.json, or null. The full-stack,
  * browser and hardening rounds serve their items from it (the item API, harden's item server) and
  * git does not keep it, so a fresh checkout has none; the live suite has no items. A file that is
  * empty or not JSON with the items the rounds load (item_1) fails the same way. It refuses two
@@ -106,7 +106,7 @@ export const fixtureError = (suite, text) => {
 export const startMinutes = 2;
 
 /**
- * The hours a full-stack round's unit may run (droplet.mjs): every call's limit, the waits for the
+ * The hours a full-stack round's unit may run (the former launcher): every call's limit, the waits for the
  * apps to start and the build budget fit in it (round.test.mjs checks). r14 ran in 6.3 hours, from
  * cold start to its summary. 23 from #813, whose mixed phase gave the api page call 80 minutes more.
  */
@@ -346,12 +346,15 @@ export const countProgressSnapshot = (directory) => [
 
 export const JOURNALED_BUILD_ARG = "--journaled-build";
 export const PENDING_DIRECT_BUILD = ".build-pending";
+export const REBUILD_PENDING_PREFIX = ".docker-rebuild-";
+export const REBUILD_PENDING_SUFFIX = ".pending.json";
+export const rebuildPendingNote = (/** @type {string} */ round) => REBUILD_PENDING_PREFIX + round + REBUILD_PENDING_SUFFIX;
 export const FULLSTACK_BOOT_ID = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
 export const STANDALONE_CHECKOUT = "/bench";
 export const COLLECTION_OWNER_PREFIX = "collect-";
 export const buildCustodyPrefix = (/** @type {string} */ checkout) => `${checkout}.fullstack-custody-`;
 
-/** A launch can replace the checkout, so preserve unresolved direct custody in every round.
+/** A launch can replace the checkout, so preserve unresolved build custody in every round.
  * @param {string} results absolute Fullstack results directory on the droplet
  * @param {string} refusal
  */
@@ -360,6 +363,7 @@ export const noPendingDirectBuild = (results, refusal = "build container custody
   [ ! -L "$root" ] && { [ ! -e "$root" ] || [ -d "$root" ]; } || exit 4
   shopt -s dotglob nullglob
   for entry in "$root"/*; do
+    case "$entry" in "$root"/${quote(REBUILD_PENDING_PREFIX)}*${quote(REBUILD_PENDING_SUFFIX)}) exit 4 ;; esac
     [ ! -L "$entry" ] || exit 4
     [ ! -d "$entry" ] || {
       marker="$entry/${PENDING_DIRECT_BUILD}"
@@ -417,7 +421,7 @@ export const parseSnapshot = (line) => {
  * and no job queued, so the unit was ended when each was taken. That does not show that no run
  * came and went between them (a stopped unit that is not enabled is unloaded and reads as one that
  * never ran; unitProperties). What is relied on is the unit ended at the moment it matters:
- * droplet.mjs destroys a droplet whose round started only on snapshots taken after its download,
+ * the former launcher destroys a droplet whose round started only on snapshots taken after its download,
  * and the clear re-reads the progress file and the unit (clearAfterCustody). Nothing is collected,
  * cleared or destroyed on less: a single snapshot, or a state and a queue read apart, may be a
  * moment a start was completing.
@@ -431,7 +435,7 @@ export const snapshotsEnded = (before, after) => {
 };
 
 /**
- * The script droplet.mjs runs on a droplet before it starts a round there, before it removes
+ * The script the former launcher runs on a droplet before it starts a round there, before it removes
  * anything an earlier round of that name left (its progress file, or all of /bench). It disables
  * and stops the round's unit, so a reboot cannot start the old round again while the new one is
  * set up, and refuses (exit 4, as a launch refused for its custody exits; a reason on stderr,
@@ -523,7 +527,7 @@ export const relaunchCustody = (unitName, progressFile, { unitDir = "/etc/system
 };
 
 /**
- * Where droplet.mjs holds the host's shared checkout during launch or collection:
+ * Where the former launcher holds the host's shared checkout during launch or collection:
  * a symbolic link whose target is the owner's token, made with `ln -sT`,
  * which fails when anything is at the path (without -T, a directory there would get the link
  * inside it), so launches of different rounds cannot both hold it. Outside /bench, which a launch
@@ -536,8 +540,8 @@ export const launchGuardPath = `${checkoutGate}/start-round.sh`;
 export const countProgressPath = `${checkoutGate}/count-progress.mjs`;
 
 /**
- * Whether a path in droplet.mjs's upload is a file only a droplet's round writes and run-all.mjs
- * or droplet.mjs reads there (a round's progress file or log): one from this working tree, put on
+ * Whether a path in the former launcher's upload is a file only a droplet's round writes and run-all.mjs
+ * or the former launcher reads there (a round's progress file or log): one from this working tree, put on
  * the droplet by the upload, would stand in for the droplet's own (a local "t finished" line made
  * a new round read as finished). The upload leaves them out and refuses an archive holding one.
  * @param {string} member a path as `tar -t` lists it
@@ -591,7 +595,7 @@ export const takeLaunch = (lock, token) => [
   legacyLaunchFence(lock),
   `ln -sT ${quote(token)} ${quote(lock)} 2>/dev/null`,
   `if [ "$(readlink ${quote(lock)} 2>/dev/null)" != ${quote(token)} ]; then`,
-  `  echo "the launch lock ${lock} is held ($(readlink ${quote(lock)} 2>/dev/null || echo 'not a link: something else is at its path')): another droplet.mjs is launching on this host, or one stopped part way through its launch. When none is and no benchmark unit is running or queued, remove it on the droplet (rm ${lock}) and launch again" >&2`,
+  `  echo "the launch lock ${lock} is held ($(readlink ${quote(lock)} 2>/dev/null || echo 'not a link: something else is at its path')): another launcher is active on this host, or one stopped part way through its launch. When none is and no benchmark unit is running or queued, remove it on the droplet (rm ${lock}) and launch again" >&2`,
   "  exit 3",
   "fi",
 ].join("\n");
@@ -680,7 +684,7 @@ export const summarizeRoundLog = (/** @type {string} */ log) => {
  * unit that means the guard took the checkout gate and reported readiness. A start that returned
  * anything else may only have lost its reply from systemd
  * (over D-Bus) while its job goes on, and no later query of the manager can tie what it reads to
- * this start, so it prints nothing. droplet.mjs runs it under the flock its other steps use; output
+ * this start, so it prints nothing. The former launcher runs it under the flock its other steps use; output
  * without that line (startSettled) leaves whether the unit is starting unknown.
  * @param {string} lock
  * @param {string} token

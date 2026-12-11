@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { runtimeEngine } from "../catalog/apparatus.mjs";
 import { locales, workload } from "./contract.mjs";
 import { records } from "./fixtures.mjs";
-import { browserRowsSchema, cpuSettings, inventory, passPlan, profileEncoding, rawPassName, resultSchema, sources, stageAggregate, timedProfilesFor } from "./run-contract.mjs";
+import { appUpstreamSysctls, browserRowsSchema, cpuSettings, inventory, passPlan, profileEncoding, rawPassName, resultSchema, sources, stageAggregate, timedProfilesFor } from "./run-contract.mjs";
 import { admitted, boundedFeatureProfile, boundedQualificationSettings, featureProfile, produceBoundedQualification, qualification, qualificationSettings } from "./feature-contract.mjs";
 import { groupApps } from "./groups.mjs";
 import { boundedQualificationProbes, qualificationProbes } from "./qualification-fixture.mjs";
@@ -74,6 +74,8 @@ export function summaryFixture(commit, { historical = false, schema = resultSche
 export function writeSavedFixture(folder, commit, tree, options) {
   const s = summaryFixture(commit, options); s.evidenceVersion = evidenceVersion;
   const v7 = s.schema === browserRowsSchema;
+  const producer = producerEvidence(tree, { browserRows: v7 });
+  if (producer.upstreamSysctls) s.measurement.appUpstreamSysctls = appUpstreamSysctls;
   const timedProfiles = timedProfilesFor(s.schema);
   const { featureProfile: profile, qualificationSettings: settings } = s.measurement;
   s.tools.upstream.image = nodeImage;
@@ -101,6 +103,7 @@ export function writeSavedFixture(folder, commit, tree, options) {
   write("images.json", images); write("tools.json", Object.fromEntries(Object.keys(s.tools).map((k) => [k, { id: s.tools[k].imageId, cmd: k === "upstream" ? ["node"] : k === "checker" ? ["/bin/bash"] : null,
     entrypoint: k === "k6" ? ["k6"] : k === "upstream" ? ["docker-entrypoint.sh"] : null, ...(k === "k6" ? { repoDigests: [k6Image], platform: s.tools.k6.platform, version: s.tools.k6.version, versionOutput: s.tools.k6.versionOutput } : {}) }])));
   const appRuntime = (app, source, extra = {}) => runtime(app, "app", 2 ** 30, { cmd: images[app].cmd,
+    ...(producer.upstreamSysctls && source === "api" ? { appUpstreamSysctls } : {}),
     env: { MARKETPLACE_SOURCE: source, MARKETPLACE_FIXTURE_PATH: "/fixtures/marketplace.json", API_BASE: `http://${upstream.name}:8080`, PORT: "8080", HOSTS: `${s.runId}-${app},localhost,127.0.0.1`,
       PROFILE: settings.nativeProfile, MAX_CONNECTIONS: String(settings.maxConnections) }, ulimits: [{ Name: "nofile", Soft: 65536, Hard: 65536 }], mounts: [mount("/fixtures")], ...extra });
   let gateClock = Date.parse("2026-01-01T00:00:02.000Z");
@@ -192,7 +195,7 @@ export function writeSavedFixture(folder, commit, tree, options) {
   write("host.txt", `Synthetic test kernel\nmodel name : ${s.host.cpu}\n${s.host.onlineCpus}\n`);
   write("fixture.json", JSON.stringify(records()));
   const cleanupStart = Math.max(...Object.values(s.apps).flatMap((a) => Object.values(a.runs).flatMap((runs) => runs.map((r) => Date.parse(r.finishedAt))))) + 1000;
-  if (producerEvidence(tree, { browserRows: v7 }).runtimeObservations) {
+  if (producer.runtimeObservations) {
     const apps = Object.fromEntries(s.options.apps.map((app) => {
       const entry = s.apps[app];
       entry.runtimeObservation = app === "nextjs" ? { status: "observed", imageId: entry.imageId, engine: "node", version: "26.13.1" }

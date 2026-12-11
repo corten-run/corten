@@ -9,8 +9,8 @@ import { isDeepStrictEqual } from "node:util";
 import { figure, readings, unsupported } from "./compare.mjs";
 import { checkIdleSample } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
-import { connect, sendEach, start } from "./probe.mjs";
-import { cases, casesFor, masked, selectConnection } from "./requests.mjs";
+import { checkFileRepresentation, connect, sendEach, start } from "./probe.mjs";
+import { cases, casesFor, selectConnection } from "./requests.mjs";
 import { differences, historicalPlan, normalizedReleaseAnswer, releaseAnswer, releaseMarkers, verifyDeclaredDifference } from "./release-differences.mjs";
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -143,16 +143,16 @@ async function captureChanges(identity, side, binary, cpu, directory, collection
       } else {
         const connection = await connect(name, port, undefined, deadline);
         try {
+          if (name.startsWith("static-304-")) await checkFileRepresentation(connection, name, port);
           for (let i = 0; i < 3; i += 1) {
             connection.write(request(port));
             const bytes = await connection.answer();
-            const { why } = releaseAnswer(identity, side, name, bytes, native);
+            const { why, bytes: clean } = releaseAnswer(identity, side, name, bytes, native, { live: true });
             assert.equal(why, null, `${side} ${name}: ${why}`);
-            const clean = masked(bytes);
             first ??= clean;
             assert.ok(first.equals(clean), `${side} ${name}: answer not repeatable`);
           }
-          await connection.finishCapture();
+          await connection.finishAnswers();
         } finally {
           connection.socket.destroy();
         }

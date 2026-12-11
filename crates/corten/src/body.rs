@@ -26,7 +26,16 @@ pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub struct Body(Option<Pin<Box<dyn Piece>>>);
 
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
-trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
+pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
+    fn empty_for_head(self: Pin<&mut Self>) -> bool {
+        false
+    }
+
+    #[cfg(test)]
+    fn json_fields(&self) -> Option<&crate::app::JsonFields> {
+        None
+    }
+
     /// The rest of the body in its box. Only request reads include complete incoming frames.
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         None
@@ -46,13 +55,27 @@ trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
         None
     }
 
-    fn policy(&self) -> Option<&crate::security::DeferredPolicy> {
-        None
+    #[cfg(feature = "feed")]
+    fn is_live_feed(&self) -> bool {
+        false
+    }
+
+    fn framing(&self) -> Framing<'_> {
+        use crate::h1::head::Known;
+        let known =
+            if self.is_end_stream() { Known::Nothing } else { self.size_hint().exact().map_or(Known::Unknown, Known::Exactly) };
+        Framing::Ordinary(known, None)
     }
 }
 
+/// The body supplies its framing and any deferred response fields in one virtual call.
+pub(crate) enum Framing<'a> {
+    Ordinary(crate::h1::head::Known, Option<&'a crate::security::DeferredPolicy>),
+    Json(&'a Whole<false, crate::app::JsonFields>),
+}
+
 /// The whole body, sent as one piece.
-struct Whole<const RECEIVED: bool, M = ()>(Bytes, M);
+pub(crate) struct Whole<const RECEIVED: bool, M = ()>(Bytes, M);
 
 impl<const RECEIVED: bool, M: Unpin> http_body::Body for Whole<RECEIVED, M> {
     type Data = Bytes;
@@ -98,8 +121,10 @@ impl Piece for Whole<false, crate::security::DeferredPolicy> {
         Some(&self.0)
     }
 
-    fn policy(&self) -> Option<&crate::security::DeferredPolicy> {
-        Some(&self.1)
+    fn framing(&self) -> Framing<'_> {
+        use crate::h1::head::Known;
+        let known = if self.0.is_empty() { Known::Nothing } else { Known::Exactly(self.0.len() as u64) };
+        Framing::Ordinary(known, Some(&self.1))
     }
 }
 
@@ -117,7 +142,51 @@ impl Piece for Whole<false, Option<Box<PendingMatch>>> {
     }
 }
 
+impl Whole<false, crate::app::JsonFields> {
+    pub(crate) fn write(&self, out: crate::h1::head::Output<'_>) -> crate::h1::head::Written {
+        out.json(&self.1, self.0.len() as u64)
+    }
+}
+
+impl Piece for Whole<false, crate::app::JsonFields> {
+    fn framing(&self) -> Framing<'_> {
+        Framing::Json(self)
+    }
+
+    fn empty_for_head(self: Pin<&mut Self>) -> bool {
+        self.get_mut().0 = Bytes::new();
+        true
+    }
+
+    #[cfg(test)]
+    fn json_fields(&self) -> Option<&crate::app::JsonFields> {
+        Some(&self.1)
+    }
+}
+
 impl Body {
+    #[inline]
+    pub(crate) fn framing(&self) -> Framing<'_> {
+        self.0.as_ref().map_or(Framing::Ordinary(crate::h1::head::Known::Nothing, None), |piece| piece.framing())
+    }
+
+    #[cfg(feature = "json")]
+    pub(crate) fn planned_json(bytes: Bytes, fields: crate::app::JsonFields) -> Self {
+        Body(Some(Box::pin(Whole::<false, _>(bytes, fields))))
+    }
+
+    #[inline(never)]
+    pub(crate) fn empty_for_head(&mut self) {
+        if !self.0.as_mut().is_some_and(|piece| piece.as_mut().empty_for_head()) {
+            *self = Self::empty();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn json_fields(&self) -> Option<&crate::app::JsonFields> {
+        self.0.as_ref()?.json_fields()
+    }
+
     /// A body read from `body`, as it comes.
     pub fn new<B>(body: B) -> Self
     where
@@ -129,11 +198,39 @@ impl Body {
         if let Some(own) = (&mut body as &mut dyn std::any::Any).downcast_mut::<Option<Body>>() {
             return own.take().expect("taken once");
         }
-        Body(Some(Box::pin(Boxing { body: body.expect("taken once") })))
+        Body(Some(Box::pin(Boxing { body: body.expect("taken once"), _kind: () })))
+    }
+
+    /// Wrap a feed producer without losing its subscription identity. A replacement body
+    /// made with `Body::new` or `Body::from_stream` does not inherit it.
+    #[doc(hidden)]
+    #[cfg(feature = "feed")]
+    pub fn wrap_feed<B>(feed: corten_feed::FeedBody, wrap: impl FnOnce(corten_feed::FeedBody) -> B) -> Self
+    where
+        B: http_body::Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<BoxError>,
+    {
+        let live = feed.is_subscription();
+        let body = wrap(feed);
+        if live {
+            Body(Some(Box::pin(Boxing { body, _kind: LiveFeed })))
+        } else {
+            Self::new(body)
+        }
+    }
+
+    #[cfg(feature = "feed")]
+    pub(crate) fn is_live_feed(&self) -> bool {
+        self.0.as_ref().is_some_and(|body| body.is_live_feed())
+    }
+
+    pub(crate) fn piece(piece: impl Piece) -> Self {
+        Body(Some(Box::pin(piece)))
     }
 
     /// A complete incoming frame. If the app returns it as its answer, it is still a received
-    /// stream, not an app-created whole answer for `held` or `held_mut`.
+    /// stream, not an app-created whole answer for `held` or `held_mut`. The tag stage sends the
+    /// bytes it read from a body it did not hold in one too ([`crate::cache::tag`]).
     pub(crate) fn received(bytes: Bytes) -> Self {
         Body(Some(Box::pin(Whole::<true>(bytes, ()))))
     }
@@ -163,8 +260,12 @@ impl Body {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn policy(&self) -> Option<&crate::security::DeferredPolicy> {
-        self.0.as_ref().and_then(|body| body.policy())
+        match self.framing() {
+            Framing::Ordinary(_, policy) => policy,
+            Framing::Json(_) => None,
+        }
     }
 
     /// A body with nothing in it.
@@ -245,7 +346,19 @@ impl Body {
         S::Ok: Into<Bytes>,
         S::Error: Into<BoxError>,
     {
-        Body(Some(Box::pin(Streamed { stream })))
+        Self::piece(Streamed { stream, _kind: () })
+    }
+
+    #[cfg(all(feature = "feed", feature = "compress"))]
+    pub(crate) fn from_encoded_stream<S>(stream: S, live_feed: bool) -> Self
+    where
+        S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static,
+    {
+        if live_feed {
+            Self::piece(Streamed { stream, _kind: LiveFeed })
+        } else {
+            Self::from_stream(stream)
+        }
     }
 
     /// The body's pieces as a stream (its trailers, if any, are skipped).
@@ -346,13 +459,14 @@ impl http_body::Body for Body {
 
 pin_project_lite::pin_project! {
     /// A body of another type, its error boxed.
-    struct Boxing<B> {
+    struct Boxing<B, Kind> {
         #[pin]
         body: B,
+        _kind: Kind,
     }
 }
 
-impl<B> http_body::Body for Boxing<B>
+impl<B, Kind> http_body::Body for Boxing<B, Kind>
 where
     B: http_body::Body<Data = Bytes>,
     B::Error: Into<BoxError>,
@@ -374,22 +488,37 @@ where
     }
 }
 
-impl<B> Piece for Boxing<B>
+impl<B> Piece for Boxing<B, ()>
 where
     B: http_body::Body<Data = Bytes> + Send + 'static,
     B::Error: Into<BoxError>,
 {
 }
 
-pin_project_lite::pin_project! {
-    /// A body made of a stream's pieces.
-    struct Streamed<S> {
-        #[pin]
-        stream: S,
+#[cfg(feature = "feed")]
+struct LiveFeed;
+
+#[cfg(feature = "feed")]
+impl<B> Piece for Boxing<B, LiveFeed>
+where
+    B: http_body::Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<BoxError>,
+{
+    fn is_live_feed(&self) -> bool {
+        true
     }
 }
 
-impl<S> http_body::Body for Streamed<S>
+pin_project_lite::pin_project! {
+    /// A body made of a stream's pieces.
+    struct Streamed<S, Kind> {
+        #[pin]
+        stream: S,
+        _kind: Kind,
+    }
+}
+
+impl<S, Kind> http_body::Body for Streamed<S, Kind>
 where
     S: TryStream,
     S::Ok: Into<Bytes>,
@@ -406,12 +535,22 @@ where
     }
 }
 
-impl<S> Piece for Streamed<S>
+impl<S> Piece for Streamed<S, ()>
 where
     S: TryStream + Send + 'static,
     S::Ok: Into<Bytes>,
     S::Error: Into<BoxError>,
 {
+}
+
+#[cfg(all(feature = "feed", feature = "compress"))]
+impl<S> Piece for Streamed<S, LiveFeed>
+where
+    S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static,
+{
+    fn is_live_feed(&self) -> bool {
+        true
+    }
 }
 
 /// A [`Body`]'s pieces as a stream: [`Body::into_data_stream`].
