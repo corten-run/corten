@@ -159,6 +159,7 @@ test("the collector refuses missing collection, moved commits and incorrect bina
 test("normalize only the recognized x86 displacement, preserving other bytes", () => {
   assert.deepEqual(relativeOperand(0x1000, Buffer.from("e8fb0f0000", "hex"), "call 2000"), { from: 1, width: 4, target: 0x2000 });
   assert.deepEqual(relativeOperand(0x1000, Buffer.from("488b05f90f0000", "hex"), "mov 0xff9(%rip),%rax # 2000"), { from: 3, width: 4, target: 0x2000 });
+  assert.deepEqual(relativeOperand(0x1000, Buffer.from("ff15fa0f0000", "hex"), "call *0xffa(%rip) # 2000"), { from: 2, width: 4, target: 0x2000 });
   assert.equal(relativeOperand(0x1000, Buffer.from("488b05f90f0000", "hex"), "mov 0xff9(%rip),%rax # 2001"), null);
 });
 

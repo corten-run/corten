@@ -113,7 +113,7 @@ export function relativeOperand(address, bytes, operands) {
   else if (bytes.length === 6 && bytes[0] === 0x0f && (bytes[1] & 0xf0) === 0x80) [from, width] = [2, 4];
   else if (bytes.length === 2 && (bytes[0] === 0xeb || (bytes[0] & 0xf0) === 0x70)) [from, width] = [1, 1];
   else {
-    const rip = /(?:^|[\s,])(-?0x[0-9a-f]+)\(%rip\).*#\s*([0-9a-f]+)\b/.exec(operands);
+    const rip = /(?:^|[\s,])\*?(-?0x[0-9a-f]+)\(%rip\).*#\s*([0-9a-f]+)\b/.exec(operands);
     if (!rip || /%(?:fs|gs):/.test(operands)) return null;
     const displacement = hex(rip[1]);
     if (address + bytes.length + displacement !== hex(rip[2])) return null;
