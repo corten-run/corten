@@ -1390,6 +1390,24 @@ establish a general ranking.
       `old`, and its medians, at a standard deviation of 2.05%, give an estimated 69 by the
       smoothed resample, where the normal model, which they reject, gives 91); K = 30 is not to be
       used by default; and the run's own A/A still decides.
+
+      **Workloads on separate hosts.** A plan may run its workloads at the same time on separate
+      quiet hosts ([design Choice 72](docs/design.md#choice-placement-runs)). Before its first
+      turn it names the host each workload runs on, the setup every host is prepared with, and
+      what is done when a host fails its checks or is lost. A workload's pilot, when the plan
+      runs one, and its gated part, the change and the A/A read in both directions, run on the
+      host it was given, one part at a time on a host. No workload's placements or pairs are
+      divided among hosts, and no workload's A/A stands for another's. No workload is moved
+      after any reading is seen, but to replace, as the plan declared, a host that failed its
+      checks or was lost before that workload's first turn. Each host is held to all that item 2
+      asks of a single host: the plan's CPU model and setup, builds, answers, counters, seeds,
+      sizing and thresholds. A workload's K, bounds and spread are its own host's, never pooled
+      with another's, and the description names each workload's host beside what its
+      `results/host.txt` and `host-id.txt` record. A part that fails, is lost with its host or
+      does not resolve is what it would be on one host, and is not run again elsewhere. This
+      changes when workloads run, not whether a change is counted or measured, what it owes or
+      how a reading is read: a plan already declared is read as declared, the catalog counts a
+      plan declares are taken as above, and the trend's standing plan is unchanged.
    2. Memory (allocation, buffer sizes, copies, data layout): the count and times, because a
       count does not see cache misses or memory stalls, and the same count can take longer.
       For the item page, `render_cost` in `examples/card-market` prints the times of building,

@@ -566,7 +566,11 @@ side's aligned sections, its list and the second pads' lines.
 10. It does not know whether a part of a plan has been run before. It refuses a work directory
     that already holds results; a second run in another work directory or on another host, or
     results thrown away, it cannot see. Running each part once and keeping what it left is the
-    author's.
+    author's. So is running a workload's parts on the host its plan gave it, when a plan runs
+    its workloads on separate hosts (Pull requests, item 2): a work directory holds one
+    workload's part, so the kit needs nothing more, but a gated part checks only that its host
+    has the pilot's CPU model, and `results/host-id.txt` records the model, microcode, kernel
+    and system, not which host it was.
 11. It compares an A/A's setup with a plan's only so far. For a K from the plan's own pilot: the
     workload, the plan file and the files it names by path, which is everything a plan says, and
     the CPU model.
