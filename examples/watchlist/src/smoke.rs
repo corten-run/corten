@@ -824,8 +824,8 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
             <form method="get" action={url::ReplaceSharedRefPart { instance }} data-patch><button>"Replace part"</button></form>
             if instance == 2 {
                 <PartBoundary on:change={shared_ref_scope::run(scope)}>
-                    {opaque}
                     <SharedRefPart bundle={SharedRefsPageRefs} instance={instance} replaced={replaced} />
+                    {opaque}
                 </PartBoundary>
             } else {
                 <SharedRefPart bundle={SharedRefsPageRefs} instance={instance} replaced={replaced} />
