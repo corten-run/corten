@@ -373,8 +373,9 @@ impl Decoder {
     /// behind it that `inbox` already holds whole, within [`GATHER`] bytes ([`gathered`]), and
     /// `gathered` is raised by how many it took in. A body that has had a byte of a chunk
     /// extension, or a zero before a size, gathers nothing from then on, as such chunks are
-    /// never gathered and looking for them would cost each chunk of it. Their bytes are moved down over the framing
-    /// between them in the read's own buffer, so the piece still shares that buffer and nothing is
+    /// never gathered and looking behind each chunk of it would cost that chunk more than the
+    /// check at its end that says not to. Their bytes are moved down over the framing between
+    /// them in the read's own buffer, so the piece still shares that buffer and nothing is
     /// allocated. Behind the last chunk gathered the decoder is where it is behind any chunk, so
     /// whatever follows is found right or wrong by the next step, as it would have been.
     pub(crate) fn gather(&mut self, inbox: &mut Inbox, gathered: &mut u32) -> Step {

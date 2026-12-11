@@ -12398,7 +12398,8 @@ rules something out.
     piece and is left to the decoder, so a body is found right or wrong, and ends with the same
     trailers, exactly as before, which the decoder's tests check at every cut of each body. A
     body that has had an extension (or a zero before a size, which counts with them) gathers
-    nothing more, so its chunks do not pay for the look. A piece that gathered fills the poll's
+    nothing more, so its chunks do not pay for looking behind them, only for the check at each
+    chunk's end that says not to (counted below). A piece that gathered fills the poll's
     count by itself: the work a poll gives the app stays bounded by bytes, not by how small the
     chunks are, and a flood of one-byte chunks costs a poll for each 256 bytes of what has
     arrived where it cost one for each two chunks. The piece handed over with the request stays
