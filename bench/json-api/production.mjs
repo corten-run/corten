@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { appUpstreamSocketPolicy, loadConfig, scheduledProducerSchema, sha256, summarizeResourceWindow, upstreamReadDelta, verifyParticipants, verifyRuntime } from "./contract.mjs";
+import { appUpstreamSocketPolicy, delayedUpstreamAtBound, loadConfig, scheduledProducerSchema, sha256, summarizeResourceWindow,
+  upstreamCpuBoundPct, upstreamReadDelta, verifyParticipants, verifyRuntime } from "./contract.mjs";
 import { deriveTimedObservation } from "./timed-outcomes.mjs";
 import { streamLimits, timestampNs } from "./fixed-stream.mjs";
 import { replayScheduledLoadResources } from "./load-resource-proof.mjs";
@@ -145,12 +146,10 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
   // The single-threaded upstream must have headroom below one core, not its two-core quota.
   if (scheduled ? !stats.load.loadHasHeadroom : stats.load.cpuMaxPct >= expected.cpus.load.quota * 80)
     reasons.push("load-generator-with-added-stock-output-lacks-observed-headroom");
-  // A row received while stopping the sampler may describe CPU used before
-  // k6 exited. It can veto headroom, but cannot supply in-window coverage.
-  if (expected.source === "api" && (stats.upstream.cpuMaxPct >= 80 || raw.samples.upstream.some((s) =>
-    s.t > finish && s.t <= raw.after.at && Number.isFinite(s.cpu) && s.cpu >= 80 && Number.isFinite(s.mem) && s.mem > 0)))
+  if (expected.source === "api" && (stats.upstream.cpuMaxPct >= upstreamCpuBoundPct
+    || delayedUpstreamAtBound(raw.samples.upstream, finish, raw.after.at)))
     reasons.push("single-process-upstream-lacks-observed-headroom");
-  if (expected.source === "api" && (raw.counters.upstream.after - raw.counters.upstream.before) / (raw.clock.k6DurationMs * 10) >= 80)
+  if (expected.source === "api" && (raw.counters.upstream.after - raw.counters.upstream.before) / (raw.clock.k6DurationMs * 10) >= upstreamCpuBoundPct)
     reasons.push("counted-single-process-upstream-lacks-observed-headroom");
   const reads = upstreamReadDelta(raw.upstreamReads);
   if (!successfulUpstream(raw.before.upstreamResponses, raw.upstreamReads.before)

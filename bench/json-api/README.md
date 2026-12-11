@@ -471,6 +471,8 @@ must be below 80% of its configured quota.
 The existing upstream is **one Node process**, not a worker pool: API attribution requires
 both sampled peak and counted average below 80% of one core. A busy upstream row received
 while stopping the sampler can fail headroom without contributing to the reported statistics.
+The standalone `headroom.mjs` reader shows that same bound while keeping its peak and
+estimates based on samples inside the k6 lifetime.
 These observations include
 the instrumented load's added I/O; synthetic fixtures do not establish native headroom.
 Counter windows conservatively include observation overhead; these limits do not prove

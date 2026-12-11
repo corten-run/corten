@@ -253,6 +253,16 @@ export function summarizeResourceWindow(rows, start, end) {
   return summarizeSamples(samples);
 }
 
+export const upstreamCpuBoundPct = 80;
+
+// The sampler can deliver a row after k6 exits that reflects CPU used during load.
+// It can veto headroom through the terminal observation, but cannot supply coverage.
+export function delayedUpstreamAtBound(rows, end, observedAt) {
+  return Array.isArray(rows) && Number.isFinite(observedAt) && rows.some((s) =>
+    s?.t > end && s.t <= observedAt && Number.isFinite(s.cpu) && s.cpu >= upstreamCpuBoundPct
+    && Number.isFinite(s.mem) && s.mem > 0);
+}
+
 export function deriveLoad(raw, expected, phase, options, tools, context) {
   context = { ...context, load: loadConfig(options, phase) };
   assert.deepEqual(raw.identity, expected, "wrong raw load identity");
