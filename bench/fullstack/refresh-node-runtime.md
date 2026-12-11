@@ -35,7 +35,7 @@ What moved:
    marketplace, hardening, mixed production, the native browser group, `conform.mjs`,
    `harden.mjs`, `run-all.mjs`, `bench/live/run.mjs` and the Django qualifier.
 2. The script-started `node:24-bookworm-slim` images (the browser suite's item API in
-   `droplet.mjs` and the listings-feed failover client) and the `node:24-bookworm` default
+   the former launcher and the listings-feed failover client) and the `node:24-bookworm` default
    of `fixture-publication.test.mjs` take the same slim image. That test's container runs
    only `sh`, `mkdir`, `cp` and `node`, which the slim image has; nothing in it needed
    the full image.
@@ -45,10 +45,10 @@ What moved:
    probe still has bash's `/dev/tcp` and GNU `date +%s%N`.
 4. A new cloud reservation saves `trixieUpstream: true` and its job pulls the Debian 13
    image; a reservation saved before keeps the job bytes it uploaded, which pull the
-   Debian 12 one ([CLOUD.md](../workloads/CLOUD.md#public-source-permissions)).
+   Debian 12 one (the former cloud guide).
 
 The two old pins that [Scope and integration](#scope-and-integration) left to other owners
-are resolved: `droplet.mjs` moves here, and the Django qualifier, which already ran
+are resolved: the former launcher moves here, and the Django qualifier, which already ran
 Node 26.13.1 by digest (that table's `node:24-bookworm-slim` was stale), moves here too.
 
 **Comparison note (2026-11-24).** These base images are comparison inputs that changed at
@@ -198,11 +198,11 @@ Both are resolved by the Debian 13 refresh above:
 
 | File | Existing input | Owner boundary | Resolution |
 |---|---|---|---|
-| `bench/fullstack/droplet.mjs` | `node:24-bookworm-slim` for the browser item API | Cloud owner | `node:26.13.1-trixie-slim` by digest, 2026-11-24 |
+| `the former Fullstack cloud launcher` | `node:24-bookworm-slim` for the browser item API | Cloud owner | `node:26.13.1-trixie-slim` by digest, 2026-11-24 |
 | `bench/fullstack/apps/django/qualify-production.mjs` | `node:24-bookworm-slim` for upstream (already `node:26.13.1-bookworm-slim` by digest; this entry was stale) | Server owner | `node:26.13.1-trixie-slim` by digest, 2026-11-24 |
 
-The search also covered `bench/workloads/cloud-*.mjs`, `droplet.mjs` and
-`isolated/**`; no additional literal Node image pins were found there at the base.
+The search also covered `bench/workloads/cloud-*.mjs`, the former launcher and
+the former isolated controller tree; no additional literal Node image pins were found there at the base.
 Those paths and all other server/.NET/Rust application subtrees remain untouched.
 Historical result files are not refresh targets. The descriptive Node 24 references
 in the fullstack and JSON API READMEs remain an integration documentation follow-up.

@@ -1118,7 +1118,7 @@ async function validateNativeV2(input) {
     // The core binding covers imported helpers as well as browser/build roots.
     // This fixed local module is never selected by saved input. Like an isolated
     // binding, it requires the exact clean measured HEAD; no historical upgrade.
-    const { captureSources } = await import("../workloads/isolated/contract.mjs");
+    const { captureSources } = await import("./source-binding.mjs");
     const binding = captureSources(input.commit); same(root("sourceBinding", "source-binding"), binding, "Canonical execution-source binding differs");
     const sources = { commit: binding.commit, files: binding.files };
     result.sources = sources;

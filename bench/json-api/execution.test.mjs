@@ -8,9 +8,6 @@ import { descriptor, imageCommandEvidence, loadConfig, participantReceipt, runti
 import { inspectJson } from "./report.mjs";
 import { result, runtimeInfo } from "./test-fixtures.mjs";
 import { gateFunctionalFixture, productionFixture } from "./production-fixtures.mjs";
-import { producerSources } from "./production.mjs";
-import { inspectNative } from "../workloads/isolated/native-replay.mjs";
-import { composePhase } from "../workloads/isolated/composition.mjs";
 
 const substitutions = [
   ["command", (i) => { i.Config.Cmd = ["node", "--eval", "process.exit(1)"]; }],
@@ -99,9 +96,6 @@ async function executionFixture() {
   const folder = executionFolder = mkdtempSync(join(tmpdir(), "json-execution-test-"));
   const p = descriptor().cases[0], f = gateFunctionalFixture(await productionFixture(folder, { cells: [] }), "express", p);
   const s = f.summary, checked = s.apps.express.checks[p.key];
-  const binding = { request: { group: "json-api", round: s.round, commit: s.commit }, selection: { apps: s.group.apps },
-    preparation: { fixtures: [] }, execution: { effectiveOptions: s.options }, resources: { expectedCpus: s.measurement.cpus },
-    sources: { commit: s.commit, files: producerSources.map((name) => ({ path: `bench/json-api/${name}`, sha256: sha256(readFileSync(new URL(name, import.meta.url))) })) } };
   const written = new Set();
   const save = () => {
     const checks = Object.values(s.apps).flatMap((e) => Object.values(e.checks));
@@ -110,25 +104,18 @@ async function executionFixture() {
       writeFileSync(join(folder, ref.path), f.artifacts.get(ref.path)); written.add(ref.path);
     }
     writeFileSync(join(folder, "summary.json"), JSON.stringify(s)); };
-  const compose = (native) => composePhase(binding, native, { cleanupComplete: true, resources: "verified" },
-    [{ terminal: true, code: 1, error: null, cancelled: false, forced: false, success: false }]);
   save();
-  const positive = await inspectNative(binding, folder);
-  assert.equal(positive.status, "failed"); assert.equal(positive.attemptComplete, true);
-  assert.equal(compose(positive).outcome, "native-validated");
-  assert.ok(compose(positive).appOutcomes.every((r) => !r.comparisonEligible));
-  return { f, s, checked, binding, save, compose, folder, original: checked.raw };
+  assert.equal(inspectJson(s, { load: f.load }).attemptComplete, true);
+  return { f, s, checked, save, original: checked.raw };
 }
 for (const role of ["app", "upstream"]) for (const field of ["command", "entrypoint", "path", "args"])
-  test(`saved negative JSON ${role} ${field} substitution cannot become a native-validated failed target`, async () => {
-    const { f, s, checked, binding, save, compose, folder, original } = await (negativeExecution ??= executionFixture());
+  test(`saved negative JSON ${role} ${field} substitution cannot become a complete failed attempt`, async () => {
+    const { f, s, checked, save, original } = await (negativeExecution ??= executionFixture());
     const raw = f.load(original), receipt = role === "app" ? raw.runtime : raw.participants[role];
     receipt.configuration[field] = field === "path" ? "/unreviewed/node" : ["/unreviewed/node", "--eval", "process.exit(1)"];
     checked.raw = f.put(raw); save();
     const report = inspectJson(s, { load: f.load });
     assert.equal(report.attemptComplete, false, `${role}/${field}`); assert.equal(report.baseline, false);
-    const native = await inspectNative(binding, folder);
-    assert.equal(native.status, "invalid", `${role}/${field}`); assert.equal(native.attemptComplete, false);
-    assert.notEqual(compose(native).outcome, "native-validated");
-    checked.raw = original; save(); assert.equal((await inspectNative(binding, folder)).attemptComplete, true);
+    checked.raw = original; save();
+    assert.equal(inspectJson(s, { load: f.load }).attemptComplete, true);
   });

@@ -254,8 +254,7 @@ allocated core, which is 320% on the default and 960% on c-16. The single-proces
 upstream bounds stay below 80% of one core, sampled and counted. The layout changes
 apparatus placement for future runs only. It does not by itself resolve the separate
 upstream peak seen in the Corten API warmups, it is not a measured speedup, and
-timings across placements are not comparable. How a fleet selects it is in
-[CLOUD.md](../workloads/CLOUD.md#json-api-c-16-placement-opt-in).
+timings across placements are not comparable. See [the remote runner](../REMOTE.md) for remote execution.
 
 #### Opt-in c-32 load placement
 
@@ -270,7 +269,7 @@ stay on 4-7. The sampler accounts for all 20 load CPUs; the same 80%-per-core
 fence now requires below 1600%. Upstream bounds, rates, warmups and scenarios are
 unchanged. Replay requires the exact marker and its CPU and generator records.
 This is apparatus calibration, not a qualified result or a speedup.
-See [CLOUD.md](../workloads/CLOUD.md#json-api-c-32-placement-opt-in) for selection.
+The layout is selected by the native runner, not by host size alone.
 
 #### Load resource acquisition
 

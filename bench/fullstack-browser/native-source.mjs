@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { immutableGit } from "../mixed-production/immutable-git.mjs";
 import { nativeBuildArchiveArgs } from "../mixed-production/build-context.mjs";
 import { packageFiles } from "../mixed-production/execution-inputs.mjs";
-import { readRegular, physical } from "../workloads/isolated/evidence.mjs";
+import { readRegular, physical } from "../workloads/evidence-files.mjs";
 import { candidates } from "./contract.mjs";
 import { sourceRoots as clientSourceRoots } from "../client-heavy/contract.mjs";
 import { exact, sha256 } from "./native-evidence.mjs";

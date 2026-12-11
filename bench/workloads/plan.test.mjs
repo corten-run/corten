@@ -1,16 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { nightly } from "../marketplace/droplet-contract.mjs";
 import { groupDescriptor } from "../catalog/group.mjs";
 import { descriptor as jsonDescriptor } from "../json-api/contract.mjs";
 import { groupNames } from "./registry.mjs";
-import { selection } from "./cloud-contract.mjs";
 import { documentedCoverage } from "./docs.mjs";
 import { coverage } from "./evidence.mjs";
 import { plan } from "./plan.mjs";
 import { deploymentPlan } from "./deployments.mjs";
-import { runnerFor } from "./run.mjs";
+import { runnerFor } from "./registry.mjs";
 
 test("planning discovers current official options, but never fabricates ready evidence", () => {
   for (const name of groupNames) {
@@ -18,34 +16,11 @@ test("planning discovers current official options, but never fabricates ready ev
     assert.ok(p.coverage.cells.every((c) => c.parity === "not-run" && c.measurement === "not-run"));
     assert.deepEqual(p.deploymentIntent, deploymentPlan(name));
     assert.equal(p.deploymentIntent.execution, "plan-only; not execution authorization or certification");
-    if (name === "localized-marketplace") assert.deepEqual(p.execution.options, nightly);
-    else if (name === "catalog-page") {
-      assert.equal(p.execution.runner, "bench/catalog/run.mjs");
-      assert.deepEqual(p.execution.descriptor, groupDescriptor(name));
-      assert.equal(p.execution.status, "requires-exact-image-page-and-json-browser-gates");
-      assert.equal(p.execution.cloud.runner, "bench/catalog/droplet.mjs");
-      assert.equal(p.execution.cloud.hostContract, "bench/catalog/droplet-contract.mjs");
-      assert.equal(p.execution.groupedFleet.runner, "bench/workloads/fleet.mjs");
-      assert.equal(p.execution.groupedFleet.hostContract, "bench/workloads/cloud-contract.mjs");
-      assert.deepEqual(p.execution.groupedFleet.host, { size: "c-16", region: "sfo2", image: "ubuntu-24-04-x64" });
-      assert.equal(p.execution.groupedFleet.loadLayout, "c16-generator-v1");
-      assert.deepEqual(Object.fromEntries(Object.entries(p.execution.groupedFleet.cpus).map(([role, { quota, cpuset }]) => [role, [quota, cpuset]])),
-        { app: [1, "1"], api: [2, "2-3"], load: [12, "4-15"] });
-      assert.doesNotMatch(p.execution.cloud.settings, /grouped host/);
-      assert.equal(p.execution.cloud.group, name);
-      assert.equal(p.execution.cloud.status, "explicit-merged-commit-independent-state-root-native-gates-required");
-    }
-    else if (name === "json-api") {
-      assert.equal(p.execution.runner, "bench/json-api/run.mjs");
-      assert.deepEqual(p.execution.descriptor, jsonDescriptor());
-      assert.equal(p.execution.status, "requires-exact-image-json-gates-and-independent-native-source-audits");
-      assert.match(p.execution.cloud, /native runner does not launch or collect droplets/);
-    } else {
-      assert.equal(p.execution.status, "native-apparatus-requires-complete-qualification");
-      assert.equal(p.execution.runner, runnerFor(name).entry);
-      assert.ok(readFileSync(new URL(`../../${p.execution.runner}`, import.meta.url), "utf8").length > 0);
-      assert.match(p.execution.cloud, /native runner does not launch or collect droplets/);
-    }
+    assert.equal(p.execution.runner, runnerFor(name).entry);
+    assert.ok(readFileSync(new URL(`../../${p.execution.runner}`, import.meta.url), "utf8").length > 0);
+    assert.deepEqual(p.execution.remote, { runner: "bench/remote.mjs", guide: "bench/REMOTE.md" });
+    if (name === "catalog-page") assert.deepEqual(p.execution.descriptor, groupDescriptor(name));
+    if (name === "json-api") assert.deepEqual(p.execution.descriptor, jsonDescriptor());
   }
 });
 test("documented group and retained evidence matrices are generated from the registry", () => {
@@ -92,25 +67,6 @@ test("planning keeps coverage fields, not extra verdicts from supplied cells", (
   for (const field of ["artifact", "measurementArtifact"]) {
     const bad = { ...ledger, cells: [{ ...measured, measurement: "failed", metrics: undefined, [field]: extra }, ...ledger.cells.slice(1)] };
     assert.throws(() => plan(name, bad), /artifact references must be strings/);
-  }
-});
-
-test("each group supported by the fleet points to it without promising availability or qualification", () => {
-  const plans = selection().groups.map(({ group, apps }) => ({ group, apps, p: JSON.parse(JSON.stringify(plan(group))) }));
-  assert.deepEqual(plans.filter(({ p }) => !p.execution.groupedFleet).map(({ group }) => group), [],
-    "fleet groups missing from the read-only plans");
-  for (const { group, apps, p } of plans) {
-    const { groupedFleet, cloud } = p.execution;
-    assert.deepEqual(p.selected, apps, group);
-    assert.equal(groupedFleet?.runner, "bench/workloads/fleet.mjs", group);
-    assert.equal(groupedFleet.hostContract, "bench/workloads/cloud-contract.mjs");
-    assert.equal(groupedFleet.runbook, "bench/workloads/CLOUD.md");
-    assert.equal(groupedFleet.status, "plan-only; saved placement, approval and native qualification required");
-    if (group !== "catalog-page") {
-      for (const key of ["host", "loadLayout", "cpus"]) assert.ok(!Object.hasOwn(groupedFleet, key), `${group} ${key}`);
-      assert.doesNotMatch(cloud ?? "", /not-integrated/);
-    }
-    assert.ok(p.coverage.cells.every(({ measurement }) => measurement === "not-run"));
   }
 });
 

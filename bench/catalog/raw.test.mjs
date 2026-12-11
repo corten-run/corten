@@ -16,13 +16,11 @@ import { groupDescriptor, groupResultSchema, qualificationIdentity, timingPlan }
 import { inspectCatalog, renderCatalog } from "./report.mjs";
 import { rawSchema, replayCatalog, containerEvidence, upstreamImage, checkerImage, imageCommandEvidence, checkBoundaryEvidence, verifyCheckBoundary } from "./raw.mjs";
 import { recordAttemptSchema } from "./record-attempt.mjs";
-import { inspectNative } from "../workloads/isolated/native-replay.mjs";
 import { sampleStats, summarizeSamples } from "./stats.mjs";
 import { validateSaved } from "./verify.mjs";
 import { ImagePinRefusal, k6Image, k6Provenance } from "../load-tool.mjs";
 import { inspect } from "node:util";
 import { collectTimedPhase, readFailureClasses, readTimedLoad, verifyTimedPhase } from "./timed.mjs";
-import { composePhase } from "../workloads/isolated/composition.mjs";
 import { latestStableSchema } from "../workloads/latest-stable.mjs";
 import { loadSummary, timedFixture } from "./timed-fixture.mjs";
 import { failureClass, requestOutcome } from "./load-outcome.js";
@@ -704,29 +702,6 @@ test("timed producer preserves normal threshold exit99 and all secondary sampler
   }
 });
 
-test("timed saved native replay composes failed apps with exit1, never exit99 or missing cleanup", async () => {
-  const f = timedFixture(fixture()), folder = mkdtempSync(join(tmpdir(), "catalog-timed-native-"));
-  try {
-    for (const [path, bytes] of f.files) { mkdirSync(dirname(join(folder, path)), { recursive: true }); writeFileSync(join(folder, path), bytes); }
-    const binding = { request: { group: "catalog-page", round: f.summary.round, commit: f.commit },
-      selection: { apps: f.summary.group.apps, contractSha256: f.summary.group.contractSha256 },
-      execution: { effectiveOptions: f.summary.options }, resources: { requestedCpuEnv: {}, expectedCpus: f.summary.measurement.cpus }, preparation: { fixtures: [] },
-      latestStable: { schema: latestStableSchema, group: "catalog-page", valid: true, status: "not-applicable", groupComparisonEligible: null } };
-    const saved = validateSaved({ folder, round: f.summary.round, commit: f.commit });
-    assert.equal(saved.status, "verified"); assert.equal(saved.report.baseline, false);
-    const native = await inspectNative(binding, folder);
-    assert.equal(native.status, "failed"); assert.equal(native.attemptComplete, true);
-    const host = { resources: "verified", cleanupComplete: true }, command = { terminal: true, code: 1, signal: null, error: null, cancelled: false, forced: false, success: false };
-    const composed = composePhase(binding, native, host, [command]);
-    assert.equal(composed.outcome, "native-validated");
-    assert.ok(composed.appOutcomes.every((r) => r.app === "fastapi" ? r.outcome === "failed" && !r.comparisonEligible : r.outcome === "passed" && r.comparisonEligible));
-    for (const code of [0, 2, 99]) assert.notEqual(composePhase(binding, native, host, [{ ...command, code }]).outcome, "native-validated");
-    assert.notEqual(composePhase(binding, native, { ...host, cleanupComplete: false }, [command]).outcome, "native-validated");
-    rmSync(join(folder, "api/fastapi/p1-page/sat256-boundary.json"));
-    assert.notEqual((await inspectNative(binding, folder)).status, "failed");
-  } finally { assert.equal(dirname(folder), tmpdir()); rmSync(folder, { recursive: true, force: true }); }
-});
-
 test("timed raw replay refuses exit99 without attributable complete native evidence", () => {
   const root = "api/fastapi/p1-page", boundary = `${root}/sat256-boundary.json`;
   const changes = [
@@ -994,7 +969,7 @@ test("catalog replay rejects every extra mount and unhealthy participant boundar
   });
 });
 
-test("catalog saved API and isolated bridge reject source overlays and interrupted participants", async (t) => {
+test("catalog saved API rejects source overlays and interrupted participants", async (t) => {
   for (const { name, mutate } of [...overlays, ...participantStates, ...executionOverrides]) await t.test(name, async () => {
     const f = failedFixture(), proof = JSON.parse(f.files.get(boundaryFile));
     mutate(proof); f.put(boundaryFile, proof);
@@ -1003,30 +978,21 @@ test("catalog saved API and isolated bridge reject source overlays and interrupt
       for (const [path, bytes] of f.files) { mkdirSync(dirname(join(folder, path)), { recursive: true }); writeFileSync(join(folder, path), bytes); }
       const saved = validateSaved({ folder, round: f.summary.round, commit: f.commit });
       assert.equal(saved.status, "invalid"); assert.equal(saved.complete, false);
-      const b = { request: { group: "catalog-page", round: f.summary.round, commit: f.commit },
-        selection: { apps: f.summary.group.apps, contractSha256: f.summary.group.contractSha256 },
-        execution: { effectiveOptions: f.summary.options }, resources: { requestedCpuEnv: {}, expectedCpus: f.summary.measurement.cpus } };
-      const report = await inspectNative(b, folder);
-      assert.equal(report.status, "invalid"); assert.equal(report.attemptComplete, false);
-      assert.ok(report.outcomes.every((row) => row.outcome === "not-run"));
     } finally { assert.equal(dirname(folder), tmpdir()); rmSync(folder, { recursive: true, force: true }); }
   });
 });
 
-test("the real catalog saved API feeds the fixed isolated replay for positive and failed attempts", async () => {
+test("the catalog saved API distinguishes positive, failed and incomplete attempts", () => {
   for (const f of [fixture(), failedFixture()]) {
     const folder = mkdtempSync(join(tmpdir(), "catalog-core-attempt-"));
     try {
       for (const [path, bytes] of f.files) { mkdirSync(dirname(join(folder, path)), { recursive: true }); writeFileSync(join(folder, path), bytes); }
-      const b = { request: { group: "catalog-page", round: f.summary.round, commit: f.commit },
-        selection: { apps: f.summary.group.apps, contractSha256: f.summary.group.contractSha256 },
-        execution: { effectiveOptions: f.summary.options }, resources: { requestedCpuEnv: {}, expectedCpus: f.summary.measurement.cpus } };
-      const report = await inspectNative(b, folder), failed = !!f.summary.timingDisposition;
-      assert.equal(report.status, failed ? "failed" : "verified"); assert.equal(report.attemptComplete, true);
-      assert.deepEqual(report.comparisonEligibleApps, failed ? [] : b.selection.apps);
+      const inspect = () => validateSaved({ folder, round: f.summary.round, commit: f.commit });
+      const report = inspect(), failed = !!f.summary.timingDisposition;
+      assert.equal(report.status, failed ? "failed" : "verified"); assert.equal(report.complete, true);
       if (failed) {
         rmSync(join(folder, "api/gin/checker.json"));
-        assert.equal((await inspectNative(b, folder)).status, "blocked", "missing raw proof is not a complete target failure");
+        assert.equal(inspect().status, "blocked", "missing raw proof is not a complete target failure");
       }
     } finally { assert.equal(dirname(folder), tmpdir()); rmSync(folder, { recursive: true, force: true }); }
   }

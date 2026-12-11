@@ -3,7 +3,7 @@
 // dashboard. Results land in results/<round>/; summarize.mjs prints docs/performance.md's
 // client-heavy table from them.
 // Usage: node run-all.mjs <round>
-// droplet.mjs (bench/fullstack) runs it on a Linux droplet with `--suite browser`.
+// the former launcher (bench/fullstack) runs it on a Linux droplet with `--suite browser`.
 import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";

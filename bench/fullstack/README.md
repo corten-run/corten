@@ -476,13 +476,13 @@ thresholds, and the trend detector reports no drift or warning. These runs do no
 
 ### Browser pass at `3fb4b1ac` (round browser-4, 2026-11-11)
 
-`droplet.mjs browser-4 --suite browser` reran parity, bytes and the browser timing for all
+the former launcher’s `browser-4 --suite browser` invocation reran parity, bytes and the browser timing for all
 twenty apps on a c-8 droplet (Xeon Platinum 8358, not the 8280 of browser-3), with Corten at
 `3fb4b1ac`. Every browser run worked, and parity passed on 17 pages for every app. Corten's item page
 loads 15.0 KB of JavaScript (gzip, three files; browser-3 6.9 KB in four). All rows are in
 [results/browser-4](results/browser-4); the browser table in
 [docs/performance.md](../../docs/performance.md#in-the-browser) is still round r16's. The round
-did not run as `droplet.mjs` intends; in order, from `run.log`:
+did not run as the former launcher intends; in order, from `run.log`:
 
 1. `fixtures/items.json` was missing on the droplet, so six apps did not answer on the first
    start (13:41 UTC). The operator copied the file onto the droplet and restarted the unit at
@@ -532,7 +532,7 @@ difference between the two cannot be put down to any one of them.
 
 ### Browser pass after the many-rows change (round browser-3, 2026-10-23)
 
-`droplet.mjs browser-3 --suite browser` reran parity, bytes and the browser timing for all
+the former launcher’s `browser-3 --suite browser` invocation reran parity, bytes and the browser timing for all
 fourteen apps on a c-8 droplet (Xeon Platinum 8280), with Corten at `77002fe` (the runtime that
 finds ref names in many new rows with one query per name); the other apps are unchanged. Every
 browser run worked and parity passed on 16 pages for every app. Corten's item page loads 6.9 KB of
@@ -566,7 +566,7 @@ no list a script fills.
 
 ### Browser pass on the views runtime (round browser-1, 2026-10-23)
 
-`droplet.mjs browser-1 --suite browser` reran parity, bytes and the browser timing for all
+the former launcher’s `browser-1 --suite browser` invocation reran parity, bytes and the browser timing for all
 fourteen apps on a fresh c-8 droplet (Xeon Platinum 8280), with Corten at the commit that loads
 handler modules as module scripts and serves views; the other apps are unchanged from r3. Every
 browser run worked. Corten's item page now loads 6.8 KB of
@@ -599,7 +599,7 @@ Corten's desktop interactive 54 ms (r3: 58), phone 454 ms (r3: 442), client navi
 
 ### ASP.NET Core with native AOT, the item as JSON (round aot1, 2026-11-04)
 
-`droplet.mjs aot1 --apps corten,aspnet,aspnet-aot` ran the round's steps for three apps on one
+the former launcher’s `aot1 --apps corten,aspnet,aspnet-aot` invocation ran the round's steps for three apps on one
 c-8 droplet (Xeon Platinum 8168), the tree at `origin/main` `4a32139` with this app added. One
 run each; differences under about 10% are noise (caveat 1). The instruction counts are missing:
 the droplet restarted as `count.mjs` began, as r8's and r12's did (caveat 11), and the round went
@@ -671,7 +671,7 @@ whole scheme such as `https:`). The
 From format 2 (after round conform2), each round's conform step (`run-all.mjs`, between the
 instruction counts and the browser step) writes the matrix from the round's own images to
 `results/<round>/conformance.json`, so a round's tables are read beside the work its apps did,
-not conform2's (`droplet.mjs` says which commit the images were built from, as `imagesFrom`).
+not conform2's (the former launcher says which commit the images were built from, as `imagesFrom`).
 Format 2 adds three columns and counts a fourth: a read that fails (the item API,
 `conform-items.mjs`, answers 500 for one item) counts as any 5xx, as HTML on the page and JSON or
 problem+json on the JSON; the 64 KiB header counts when it is refused, by a 4xx (431 is the
@@ -810,7 +810,7 @@ before its writes blocked. Where it falls short:
    harden-local3's passes, with no reset. It is the race described above, which hyper's close without reading the rest of the body
    decides.
 
-The table has no droplet round yet: `droplet.mjs <round> --suite harden` runs it (Running it).
+The table has no matching remote round.
 
 ### Corten's item API path
 
@@ -1379,9 +1379,9 @@ three runs:
 
 1. Machine: a DigitalOcean CPU-optimized droplet (`c-8`: 8 dedicated vCPUs, Intel Xeon Platinum
    8168 at 2.7 GHz in r12 to r16, 16 GB), Ubuntu 24.04, kernel 6.8, Docker 29.9, Node 24, created for the run
-   and destroyed after it (`droplet.mjs`). The round runs on the droplet by itself, as a systemd
+   and destroyed after it (the former launcher). The round runs on the droplet by itself, as a systemd
    unit (`corten-bench-<round>`), so it does not need the machine that started it:
-   `droplet.mjs --detach` starts it and leaves, and `droplet.mjs <round> --collect` later
+   the former launcher’s `--detach` invocation starts it and leaves, and the former launcher’s `<round> --collect` invocation later
    downloads the results and destroys the droplet once the round has ended (or says where it is).
    On the droplet, `run-all.mjs --unattended` gives each call a time limit (at least twice the
    longest it took in r14, conform's twice a local estimate; the builds' in item 10) and stops one that runs past it
@@ -1410,7 +1410,7 @@ three runs:
    count step that had not ended. That is checked before a start writes anything, and the cut file
    is left as it is, so a start stopped part way through cannot hide it from the next.
    An unattended round checks the other rounds' journals before it writes anything or clears the
-   host. `droplet.mjs` does the same on a reused droplet (`--host`, with or without `--from`)
+   host. the former launcher does the same on a reused droplet (`--host`, with or without `--from`)
    before it removes a progress file or all of `/bench`. It refuses (exit 4) unless systemd
    confirms, each query succeeding, that its unit is
    either unknown to it or was disabled and stopped (both succeeding), that it cannot start at
@@ -1556,7 +1556,7 @@ three runs:
    Fullstack round. Read older downloads where they were saved; no migration is required.
    Browser's separate `bench/browser/results/<round>/` path and direct local runs are unchanged.
    The upload leaves out the working tree's own
-   `results-<round>.progress` and `results-<round>.log` files, and `droplet.mjs` refuses an
+   `results-<round>.progress` and `results-<round>.log` files, and the former launcher refuses an
    archive that holds one, as the clear comes before the upload is unpacked. Each launch builds,
    checks and sends its own temporary archive, even if another host launches from the same tree.
    The launcher removes its archive after the transfer or on failure or Ctrl-C.
@@ -1603,7 +1603,7 @@ three runs:
    CPU and memory are sampled from `docker stats` each second; from r7 each
    phase's CPU time is also read from the container's cgroup counter before and after it
    (`cpu-time.mjs`, `<app>-<phase>-cpu.json`). From r8 the tables' CPU at the fixed rate is that
-   counted time. A round may run these phases three or five times (`droplet.mjs --passes 3`,
+   counted time. A round may run these phases three or five times (the former launcher’s `--passes 3` invocation,
    `BENCH_PASSES` on the droplet; one unless set): the apps take turns, every app's first pass and
    then every app's second, so a drift of the machine falls on every app alike, and each pass writes
    its own files (pass 2 on add `-p<pass>`, `passes.mjs`), and `passes.json` the count.
@@ -1766,7 +1766,7 @@ three runs:
    continues after a confirmed refusal. The probe checks names and counts only;
    one row a CPU and the running times are the count's checks. Each set is written
    to `count-kernel.txt` before it runs, so a host that stops during one leaves its name. A host
-   that stops cannot refuse: `droplet.mjs` notices one that does not answer (`--stall`). A count's
+   that stops cannot refuse: the former launcher notices one that does not answer (`--stall`). A count's
    `perf` that does not exit within 30 s of being asked to stop, nor 5 s after it is killed, fails
    the count as no answer. A `perf`, probe or count, whose end is not seen may still count or be
    stuck in the kernel, so the count is not retried and no further load runs: `count.mjs` exits 4,
@@ -1778,7 +1778,7 @@ three runs:
    before anything else it does for that invocation, so a 4 is kept whatever fails after it, and
    past a 4 or a signal it asks Docker only to remove its lock, killed after 10 s and not waited
    for past then, so a Docker client stuck in the kernel does not hold up the halt; run again, it
-   reads that halt from its ledger and refuses before it asks Docker anything. `droplet.mjs` turns off the droplet's automatic
+   reads that halt from its ledger and refuses before it asks Docker anything. the former launcher turns off the droplet's automatic
    package updates before provisioning, so a reboot comes back on the kernel `perf` was installed
    for.
 6. Browser (`browser.mjs`): every app running at once on the app core, items from the item API,
@@ -2033,10 +2033,10 @@ partly measures what Corten does that the others do not: the feature matrix show
 without its security headers, host list, same-origin write check or deadline. The matched tier
 runs apps that add a production profile, each with its framework's own documented middleware, so
 its tables compare the same work. It has rounds of its own, named `m<n>` and run on their own
-cadence: `droplet.mjs <m-round> --tier matched` (`BENCH_TIER=matched` on the droplet; an `m<n>`
+cadence: the former launcher’s `<m-round> --tier matched` invocation (`BENCH_TIER=matched` on the droplet; an `m<n>`
 round is the matched tier's without the flag, so `--collect` and `--attach` need none) runs its
 apps, each started with `PROFILE=matched` and `MAX_CONNECTIONS`, in every step that starts one
-(cold start included). `run-all.mjs`, `summarize.mjs` and `droplet.mjs` refuse a matched round
+(cold start included). `run-all.mjs`, `summarize.mjs` and the former launcher refuse a matched round
 not named `m<n>`; every step that writes into a round (`cold-start.mjs`, `run-ssr.mjs`,
 `count.mjs`, `conform.mjs`, `bytes.mjs`), run by hand as well, refuses the matched tier's
 numbers in an `r<n>` round and the defaults' in an `m<n>` one; and `trend.mjs`, which reads
@@ -2101,7 +2101,7 @@ used 46% to 61% of its core, while the edge used at most 205% of its four CPUs a
 90% in three of four phases (82% to 92%), so a local run cannot test the edge; on a droplet it
 used 96% to 100% directly (r16). A matched round's numbers stand only
 where its saturation phases are not marked. Before m1 is read, Corten runs on its droplet directly
-(`droplet.mjs --edge off`, whose summary says `edge: "off"`) and through the edge, to check its
+(the former launcher’s `--edge off` invocation, whose summary says `edge: "off"`) and through the edge, to check its
 core is as busy both ways; this has not been run yet. k6 keeps its
 connections, so its handshakes are few; each cold browser load is a new context, so its handshake
 is in the load. Cold start, the instruction counts, the feature matrix and the bytes reach the app
@@ -2185,7 +2185,7 @@ fifth and seventh in that survey, left the four when FastAPI and Express joined 
    without hovering, so they do not prefetch).
 5. `nextjs`: Next.js fixes its config when it builds, so the tier runs an image of its own,
    `cb-nextjs-matched`, built with `--build-arg PROFILE=matched` (`buildArgs` in `apps.mjs`, which
-   `droplet.mjs` builds from, and the build step's recipe in a matched round, `builds.mjs`); the
+   the former launcher builds from, and the build step's recipe in a matched round, `builds.mjs`); the
    defaults tier's `cb-nextjs` is built from the same config as before. That build adds axum-maud's
    security headers to every answer, and its CSP and `Cache-Control: private, no-cache` to the
    JSON, from `next.config.mjs`'s `headers()`, and the pages' CSP from a Proxy (`proxy.matched.ts`,
@@ -2407,9 +2407,9 @@ was not killed for memory, and answered that request 200; degraded when it is up
 cold, so a JIT's warm-up is in its first seconds' latencies. The probe runs under `timeout` inside
 its container, so a phase cut off at its limit leaves no connections for the next one. `results/<round>/hardening.json` keeps each phase's record and its cell;
 `node harden.mjs [apps|all] [round] [phases]` runs some phases again and keeps the rest, and exits
-1 when a phase could not run or nothing was written, which `droplet.mjs` reads as a round that
+1 when a phase could not run or nothing was written, which the former launcher reads as a round that
 stopped short. The step
-has its own cadence, not every round's (`droplet.mjs <round> --suite harden`, about eight minutes
+has its own cadence, not every round's (the former launcher’s `<round> --suite harden` invocation, about eight minutes
 an app, estimated from local runs), and in the matched tier (`BENCH_TIER=matched`) runs its apps
 with the production profile. It reaches each app directly, with no edge, on the defaults tier's
 c-8 and cores, so it measures the bare app: a deployment's proxy in front of it may absorb some of
@@ -2606,7 +2606,7 @@ So a loss that only time sees is not caught here: instruction counts do not see 
 locks) or how well the instructions run (Instructions per request), and throughput is compared
 only within a round (caveat 1).
 
-`droplet.mjs` runs it when it collects a full round, which writes `results/<round>/trend.json`
+the former launcher runs it when it collects a full round, which writes `results/<round>/trend.json`
 (each number's baseline round and why, its commit range, latest value, share worse than both,
 sum and limit, the series, and the paths of the round's summary, the baseline's summary and the
 raw file) and prints a table, a `DRIFT:` line for each number that drifted and a `WARN:` line
@@ -2796,7 +2796,7 @@ maintainer instead. r16's report, the first to read it, found no drift and no wa
     12-minute step, and the image's Maven runs inside each 20-minute measured build of the Docker
     rebuild benchmark (`docker-rebuild.mjs`), a nominal 1m40s left for the rest, and in the image
     builds of Mixed Production, the hardening evidence check (20 minutes each) and JSON API
-    (60 minutes). The setup step of a default or legacy Live round on a droplet (`droplet.mjs`)
+    (60 minutes). The setup step of a default or legacy Live round on a droplet (the former launcher)
     builds every image inside one 90-minute limit that all of them share; it is not Spring's
     own, and `builds.test.mjs` checks only that Spring's Maven runs alone fit in it. Two
     enclosing limits are checked as sums: the Catalog parity job's 95 minutes cover the Spring
@@ -2875,26 +2875,11 @@ Official r17 and later nightly rounds use [marketplace v2](../marketplace/nightl
 use a distinct diagnostic identity here to avoid mixing the baselines.
 
 A round serves its items from `fixtures/items.json`, which git does not keep: a fresh checkout
-writes it with `fixtures/fetch.mjs` (below) or copies one, and `droplet.mjs` refuses to start a
-round without it.
+writes it with `fixtures/fetch.mjs` (below) or copies one.
+For the current workload groups, use their own runners or [the remote runner](../REMOTE.md).
 
 ```sh
-# On a fresh droplet, created and destroyed for the run (needs doctl and an SSH key there):
-node bench/fullstack/droplet.mjs legacy1 --ssh-key <id> [--region sfo2]   # waits for the round
-node bench/fullstack/droplet.mjs legacy1 --ssh-key <id> --detach          # or start it and leave,
-node bench/fullstack/droplet.mjs legacy1 --collect                        # then collect it later
-# A few apps against each other, without the other apps' hours (r14's eighteen took 6.3):
-node bench/fullstack/droplet.mjs aot2 --ssh-key <id> --apps corten,aspnet,aspnet-aot --detach
-# Each load phase three times, the apps taking turns, for medians and ranges:
-node bench/fullstack/droplet.mjs p1 --ssh-key <id> --apps corten,axum-maud --passes 3 --detach
-# The hardening step alone (slow clients, oversized requests, floods), every app or --apps:
-node bench/fullstack/droplet.mjs h1 --ssh-key <id> --suite harden --detach
-# A round of the matched tier (named m<n>; its apps with the production profile), and its collect:
-# A c-16, as the edge has six cores; a hardening round of the tier (--suite harden) has no edge and
-# runs on a c-8.
-node bench/fullstack/droplet.mjs m1 --ssh-key <id> --tier matched --detach
-node bench/fullstack/droplet.mjs m1 --collect
-# Or by hand, from the repository root: the images, the fixture, then everything.
+# From the repository root: the images, the fixture, then everything.
 docker build -f examples/card-market/Dockerfile -t cb-corten .
 for app in nextjs tanstack-start sveltekit react-router leptos topcoat axum-maud gin drogon django rails laravel aspnet aspnet-aot spring phoenix astro nuxt; do
   docker build -t cb-$app bench/fullstack/apps/$app
@@ -3074,7 +3059,7 @@ This does not rewrite previously saved summaries.
    ([Benchmark results](../../CONTRIBUTING.md#benchmark-results)).
    `node bench/fullstack/pack.mjs <round>` prints the archive's size and SHA-256; it does not
    publish the archive or write `raw.txt`.
-   `droplet.mjs` packs a finished full-stack round once it has downloaded it; after a round run by
+   the former launcher packs a finished full-stack round once it has downloaded it; after a round run by
    hand and summarized, `node bench/fullstack/pack.mjs <round>` does. It lists the archive back
    and removes a file only when the listing has it. r14's raw output was 1,156 files and 1.64 MB,
    337 KB as this clone's Git pack holds them; as `raw.tar.xz` it is one file of 175 KB (measured).
