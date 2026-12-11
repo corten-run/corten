@@ -391,7 +391,10 @@ impl AnswerHeaders for UnstagedHeaders {
 pub(crate) struct Unstaged<H>(pub(crate) H);
 
 impl<H: Handler<T, S>, T, S> Handler<T, S> for Unstaged<H> {
+    type Output = Response;
+
     const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
+    const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
 
     #[inline]
     fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
