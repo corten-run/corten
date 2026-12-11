@@ -2,10 +2,10 @@
   "schema": "benchmark-publication/v1",
   "run": {
     "group": "fullstack-browser",
-    "commit": "8c28806a331a71837f78f1acb894dca9a29a98f1",
+    "commit": "ac299f4fc886d8e12647da8fa54fef367fa46f9d",
     "size": "c-8",
     "region": "sfo2",
-    "startedAt": "2026-12-11T01:24:22Z",
+    "startedAt": "2026-12-11T13:28:06Z",
     "exitCode": 1
   },
   "data": {
@@ -25,29 +25,13 @@
       },
       {
         "app": "nextjs",
-        "captured": 21,
-        "unsupported": 3,
+        "captured": 24,
+        "unsupported": 0,
         "failed": 0,
         "other": 0,
         "total": 24,
-        "passed": false,
-        "findings": [
-          {
-            "key": "fixture-en-US-mobile-js",
-            "outcome": "unsupported",
-            "finding": "Document resource proof unavailable."
-          },
-          {
-            "key": "fixture-fr-FR-mobile-js",
-            "outcome": "unsupported",
-            "finding": "Document resource proof unavailable."
-          },
-          {
-            "key": "api-fr-FR-mobile-js",
-            "outcome": "unsupported",
-            "finding": "Document resource proof unavailable."
-          }
-        ]
+        "passed": true,
+        "findings": []
       },
       {
         "app": "nuxt",
@@ -61,27 +45,6 @@
       },
       {
         "app": "react-router",
-        "captured": 22,
-        "unsupported": 0,
-        "failed": 2,
-        "other": 0,
-        "total": 24,
-        "passed": false,
-        "findings": [
-          {
-            "key": "fixture-de-DE-mobile-js",
-            "outcome": "failed",
-            "finding": "Failed or unfinished requests at initial navigation."
-          },
-          {
-            "key": "api-fr-FR-mobile-js",
-            "outcome": "failed",
-            "finding": "Failed or unfinished requests at initial navigation."
-          }
-        ]
-      },
-      {
-        "app": "rails",
         "captured": 24,
         "unsupported": 0,
         "failed": 0,
@@ -89,6 +52,22 @@
         "total": 24,
         "passed": true,
         "findings": []
+      },
+      {
+        "app": "rails",
+        "captured": 23,
+        "unsupported": 0,
+        "failed": 1,
+        "other": 0,
+        "total": 24,
+        "passed": false,
+        "findings": [
+          {
+            "key": "fixture-en-US-mobile-js",
+            "outcome": "failed",
+            "finding": "Failed or unfinished requests at initial navigation."
+          }
+        ]
       },
       {
         "app": "laravel",
@@ -132,19 +111,13 @@
       },
       {
         "app": "leptos",
-        "captured": 23,
-        "unsupported": 1,
+        "captured": 24,
+        "unsupported": 0,
         "failed": 0,
         "other": 0,
         "total": 24,
-        "passed": false,
-        "findings": [
-          {
-            "key": "api-en-US-desktop-js",
-            "outcome": "unsupported",
-            "finding": "The destroyed realm could not supply a fresh retired-DOM observation."
-          }
-        ]
+        "passed": true,
+        "findings": []
       }
     ]
   }
