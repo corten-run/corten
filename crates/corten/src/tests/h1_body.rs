@@ -599,12 +599,11 @@ async fn a_body_dropped_behind_gathered_chunks_is_never_kept_where_hypers_closes
 }
 
 /// A body found wrong, or cut short by its client's end, behind two frames a handler took and
-/// held a moment before it dropped the body, answering a moment later. Behind two one-byte
-/// chunks, the fault is in the piece hyper read ahead of the handler while it held the body, so
-/// neither answer says the connection closes, though it does. Behind three or four, own gave the chunks behind
-/// the first gathered into the second frame and counts each it gathered as a piece hyper gave
-/// the handler and read past, so no piece it reads behind the drop is the one hyper read ahead:
-/// the fault is past it, and both answers say `connection: close`.
+/// held a moment before it dropped the body, answering a moment later. Behind three or four
+/// one-byte chunks, own gave the chunks behind the first gathered into the second frame and
+/// counts each it gathered as a piece hyper gave the handler, so the fault comes no sooner to own
+/// than to hyper: each answers once and closes the connection, and own's answer says it closes
+/// exactly when hyper's does (which of them hyper's does depends on where its read-ahead stood).
 #[tokio::test(start_paused = true)]
 async fn a_body_found_wrong_behind_gathered_chunks_is_answered_as_hyper_answers_it() {
     let pair = pair();
@@ -619,7 +618,7 @@ async fn a_body_found_wrong_behind_gathered_chunks_is_answered_as_hyper_answers_
             let says = |outcome: &Outcome| find(&outcome.before.0, b"\r\nconnection: close\r\n").is_some();
             wrong.unless(did(&ours) == did(&theirs) && says(&ours) == says(&theirs), what);
             let answered = answers(&theirs.before.0).len() == 1;
-            wrong.unless(answered && says(&theirs) == (chunks > 2) && !did(&theirs).1, what);
+            wrong.unless(answered && !did(&theirs).1, what);
         }
     }
     wrong.none();
