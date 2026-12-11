@@ -2089,6 +2089,63 @@ test("the workflow wires example omission only to the example jobs and accounts 
   assert.match(verdict.run, /firefox-feeds\) test "\$\(cat "\$RUNNER_TEMP\/ran"\)" = listings-resources ;;/);
 });
 
+test("the hosted Gallery shares only the app network and records success after cleanup", {
+  skip: process.platform === "win32" && "requires Linux Bash and GNU timeout",
+}, t => {
+  const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const steps = jobs.smoke.steps;
+  const image = steps.find(step => step.name === "Playwright's image");
+  const gallery = steps.find(step => step.name === "ui-gallery");
+  assert.match(image.run, /echo "PLAYWRIGHT_IMAGE=\$image" >> "\$GITHUB_ENV"/);
+  const dir = mkdtempSync(join(tmpdir(), "corten-gallery-scope-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const put = (name, body) => writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
+  put("docker", `printf '%s\\n' "$*" >> "$RUNNER_TEMP/docker"
+case "$1:$2" in
+  build:-f) ;;
+  run:-d) echo "$GALLERY_ID" ;;
+  inspect:--format) test "$4" = "$GALLERY_ID" && echo "$GALLERY_IP" ;;
+  run:--rm) exit "$BROWSER_STATUS" ;;
+  rm:-f) test "$4" = "$GALLERY_ID" && exit "$REMOVE_STATUS" ;;
+  *) exit 90 ;;
+esac`);
+  put("curl", `printf '%s\\n' "$*" >> "$RUNNER_TEMP/curl"`);
+  const id = "a".repeat(64);
+  for (const [name, galleryId, ip, browser, remove, result] of [
+    ["success", id, "172.17.0.2", 0, 0, 0],
+    ["bad-id", "not-an-id", "172.17.0.2", 0, 0, 1],
+    ["no-address", id, "", 0, 0, 1],
+    ["browser-error", id, "172.17.0.2", 47, 0, 47],
+    ["cleanup-error", id, "172.17.0.2", 0, 48, 48],
+    ["browser-and-cleanup-error", id, "172.17.0.2", 47, 48, 47],
+  ]) {
+    const cwd = join(dir, name);
+    mkdirSync(cwd);
+    const run = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", gallery.run], {
+      cwd, timeout: 8000, encoding: "utf8", env: { ...process.env, PATH: `${dir}:${process.env.PATH}`,
+        PWD: cwd, RUNNER_TEMP: cwd, PLAYWRIGHT_IMAGE: "gallery-test-browser", GALLERY_ID: galleryId,
+        GALLERY_IP: ip, BROWSER_STATUS: `${browser}`, REMOVE_STATUS: `${remove}` },
+    });
+    assert.ifError(run.error);
+    assert.equal(run.status, result, `${name}: ${run.stderr}`);
+    const calls = readFileSync(join(cwd, "docker"), "utf8").trim().split("\n");
+    assert.equal(calls[1], "run -d --network bridge corten-ui-gallery");
+    const runsBrowser = galleryId === id && !!ip;
+    assert.equal(calls.length, galleryId !== id ? 2 : runsBrowser ? 5 : 4, name);
+    if (galleryId === id) {
+      assert.equal(calls[2], `inspect --format {{(index .NetworkSettings.Networks "bridge").IPAddress}} ${id}`, name);
+      assert.equal(calls.at(-1), `rm -f -v ${id}`, name);
+    }
+    if (runsBrowser) {
+      assert.equal(calls[3], `run --rm --network container:${id} --ipc host -v ${cwd}:/src -w /src `
+        + "-e SMOKE_LAN=http://172.17.0.2:8080 gallery-test-browser node examples/ui-gallery/smoke.mjs http://localhost:8080", name);
+      assert.match(readFileSync(join(cwd, "curl"), "utf8"), / http:\/\/172\.17\.0\.2:8080\/\n$/);
+    } else assert.ok(!existsSync(join(cwd, "curl")), name);
+    assert.equal(existsSync(join(cwd, "ran")), result === 0, name);
+    assert.equal(run.stdout.includes("::warning::Gallery container cleanup failed"), browser !== 0 && remove !== 0, name);
+  }
+});
+
 test("Gin-only example smoke reuse requires every example step on the exact main base attempt", async t => {
   const { cwd, env, git, write, commit, rename, merge } = fixture(t, { cumulative: false });
   const gin = "bench/fullstack/apps/gin/go.sum";
