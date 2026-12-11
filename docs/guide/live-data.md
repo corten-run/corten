@@ -377,11 +377,11 @@ handler calls `subscribe(feed, { snapshot, patch, status }, { signal })`. When t
 proxy closes its sending side, HTTP/1 releases a started subscription once it sees EOF, the
 producer is waiting, and the output has flushed. Leave the sending side open while you still
 want events. Return the `FeedResponse` as the handler's answer if you do not need to wrap it.
-To track presence or metrics around the stream, take the response with `into_http()` and use
-`response.map(|body| corten::http::Body::wrap_feed(body, your_wrapper))`, where
-`your_wrapper` takes the feed body and returns an HTTP body that polls and owns it. Reboxing the
-raw feed with `Body::new` or making an ordinary stream with `Body::from_stream` does not preserve
-idle-disconnect behavior.
+To track presence or metrics around the stream, take the status, headers and body from
+`into_http().into_parts()`. Use `corten::http::Body::wrap_feed(body, your_wrapper)`, where
+`your_wrapper` takes the feed body and returns an HTTP body that polls and owns it, then return
+`Relay::new(parts.status, parts.headers, wrapped)`. Reboxing the raw feed with `Body::new` or
+making an ordinary stream with `Body::from_stream` does not preserve idle-disconnect behavior.
 Finite replies and other event streams keep the ordinary rule
 ([connection behavior](app.md#cortens-own-connection)).
 

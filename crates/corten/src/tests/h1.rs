@@ -4994,7 +4994,7 @@ async fn an_idle_feed_releases_its_subscriber_on_fin() {
         }
     };
     let served = Served::start(App::new(Routes::from(Table::new().route("/", get(handler)))), true).await;
-    assert_idle_feed_releases_on_fin(served, &feed).await;
+    assert_idle_feed_releases_on_fin(served, &feed, [false, cfg!(feature = "compress")]).await;
 }
 
 #[cfg(feature = "feed")]
@@ -5014,12 +5014,17 @@ async fn a_publicly_wrapped_idle_feed_releases_its_subscriber_on_fin() {
         }
     };
     let served = Served::start(App::new(Routes::from(Table::new().route("/", get(handler)))), true).await;
-    assert_idle_feed_releases_on_fin(served, &feed).await;
+    // Relay preserves the source's encoding; it does not compress the response.
+    assert_idle_feed_releases_on_fin(served, &feed, [false]).await;
 }
 
 #[cfg(feature = "feed")]
-async fn assert_idle_feed_releases_on_fin<T: corten_feed::Row>(served: Served, feed: &corten_feed::Feed<T>) {
-    for gzip in [false, cfg!(feature = "compress")] {
+async fn assert_idle_feed_releases_on_fin<T: corten_feed::Row>(
+    served: Served,
+    feed: &corten_feed::Feed<T>,
+    encodings: impl IntoIterator<Item = bool>,
+) {
+    for gzip in encodings {
         let mut client = TcpStream::connect(served.addr).await.unwrap();
         let request = if gzip { format!("GET / HTTP/1.1\r\n{HOST}Accept-Encoding: gzip\r\n\r\n") } else { GET.to_owned() };
         client.write_all(request.as_bytes()).await.unwrap();
