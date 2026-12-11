@@ -309,7 +309,10 @@ async fn a_matching_static_range_agrees_with_and_without_middleware() {
         let staged_reply = staged.clone().oneshot(request()).await.unwrap();
         assert_eq!((plain_reply.status(), staged_reply.status()), (status, status), "{offer:?}/{range}");
         for name in [header::ETAG, header::CACHE_CONTROL, header::CONTENT_RANGE, header::CONTENT_ENCODING, header::VARY] {
-            assert!(plain_reply.headers().get_all(&name).iter().eq(staged_reply.headers().get_all(&name).iter()), "{offer:?}/{range}: {name}");
+            assert!(
+                plain_reply.headers().get_all(&name).iter().eq(staged_reply.headers().get_all(&name).iter()),
+                "{offer:?}/{range}: {name}"
+            );
         }
         let bytes: &[u8] = if status == StatusCode::PARTIAL_CONTENT {
             for headers in [plain_reply.headers(), staged_reply.headers()] {
