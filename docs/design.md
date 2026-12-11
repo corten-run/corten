@@ -9150,20 +9150,53 @@ rules something out.
     signal (in its `found` list, with a bit of `drawn` saying so, so the signal is no larger). The
     app reads the tied signals' marks onto the stages' (`Signal::gather`) once the route has
     answered, before it reads the stages' marks, so a mark the moved work made before the handler
-    returned reaches the answer, as one through the request's own signal does. What stays unseen
-    is a mark made off the poll through no such `Req`: a bare render (`to_html()`) in a moved task,
-    whose text is placed, as the handler's watch does not see it either (above); a `Req` made off
-    the poll from a request or parts the handler moved there with another signal; and a caller,
-    address, zone or connection value read off the poll from such parts. Each needs a handler that
-    moves the request itself and reads it again elsewhere; a `Req` or extractor taken by the handler
-    and moved, as the guide shows, is covered. Marks made after the answer was settled (a task not
+    returned reaches the answer, as one through the request's own signal does. A signal made in
+    a poll (`Signal::default()`: an extractor of the app's own that puts it in the request, a
+    handler that gives it to the whole request or its parts) is tied the same way when it is
+    made (`Signal::default` takes it as `Req`'s extractor takes its signal), so a request or
+    parts the handler gives it and moves to a task still mark the answer through a `Req` made, or
+    a caller read, there
+    ([#3106 Marks made in a task from a request or parts the handler moved there with another signal stay out of the answer's caching](https://github.com/corten-run/corten/issues/3106)).
+    Corten's own signals (a write's `finish`, an upgraded connection's work, the one made for a
+    rebuilt request, a task's) are made untied (`Signal::untied`), and the usual request makes
+    none in its polls, so it pays nothing for this. What stays unseen has no link to the route,
+    and is described here rather than refused: a bare render (`to_html()`) in a moved task, whose
+    text is placed, as the handler's watch does not see it either (above), since the text is a
+    `String`, which carries no mark, and the task's thread is not the route's poll (a `Rendered`
+    made there and placed, or `req.rendered` through a moved `Req`, carries it); and a `Req` made,
+    or a caller, address, zone or connection value read, in a moved task from a request or parts
+    with no signal, or with one made in that task, outside any poll. Seeing those would take a link
+    Corten does not have: a second copy of the stages' signal in the request's extensions, under a
+    type of Corten's own an app cannot name (one allocation more on every staged request, and
+    still gone where the app rebuilds the extensions), or a count of such marks shared across
+    requests (which would make other requests' answers private, an app's tests' among them).
+    Neither can it be refused: a draw or a read in a task cannot tell whether what it makes will be
+    placed in a route's answer, and both are fine in work that answers no request. Each needs a
+    handler that moves the request itself and gives it no signal, or one made in the task; the guide
+    says to make the `Req` and read the caller in the handler and move those, or to place a
+    `Rendered`. Marks made after the answer was settled (a task not
     awaited, a body sent later) are not seen by any watch, here or on main. The thread's mark is left set where it
     was before or the poll made it, also when the poll unwinds, so a route polled inside another
     (a handler that answers a request of another app in process) marks the outer one too: an answer
-    made private that could have been shared, never the other way round. Only `Keyed` reads the
-    mark, and clears it first, so one that an app's middleware, an error page or another request
-    left on the thread counts for no route. An unstaged route has no stages and keeps its watch
-    alone (above).
+    made private that could have been shared, never the other way round. Only `Keyed` and the
+    error page's custody (below) read the mark, and clear it first, so one that an app's
+    middleware or another request left on the thread counts for no route. An unstaged route has
+    no stages and keeps its watch alone (above).
+
+    The app's error page (`ErrorPageFn`) runs after the route, outside `Keyed`, and its extractors
+    see the request again (`page::Asked`, with the request's signal), so one of the app's own
+    could replace or take that signal there, and a caller read then went unseen (a key drawn
+    there was already seen by the error page's own watch, which reads the thread's draw whatever
+    the signal). An error page in place of a handler's own failure goes out with the
+    `Cache-Control`, tag and date it writes, so such a page did reach a shared cache
+    (`tests::cache::marks_an_error_page_made_through_a_replaced_signal_reach_the_answer` fails at
+    `49712a33d` for a caller read through a replaced or removed signal, which went out
+    `public, max-age=60` with the CDN headers, and shows a page that reads nothing kept shared
+    there and here; its rows for a key pass at both). Its work is polled in custody of the request's
+    signal too (`signal::InCustody`, inside the box the error page's future already was, so no
+    request's future is larger), and gathers the signals tied to it as it ends, before the app
+    reads the marks it settles the error page by. The request's signal is cloned for it, on error
+    pages alone.
 
     The first fix for that issue (`9049646e4`, not merged) instead made private, with no tag, every
     answer of a staged route whose handler took an extractor of the app's own, drew or not, since

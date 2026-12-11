@@ -2081,9 +2081,14 @@ the route's work runs on and gives it to the request's own signal. A fragment re
 or `ConnectionInfo` read after an extractor took the signal away still makes the answer private.
 A `Req` the handler takes, or makes itself while it runs, can be moved to a task it spawns and
 awaits, a blocking task or a thread of its own: what it marks there is seen too, whatever its
-signal. Not seen: a bare `to_html()` in such a task, a `Req` made inside one from a request or
-parts the handler moved there with another signal, and a caller read there from those parts;
-make the `Req` and read the caller in the handler and move those instead. So a `Public` handler
+signal. So can the request or its parts, given a signal made while the route's extractors and
+handler run (`Signal::default()` in the handler, or one an extractor of the app's own put in): a
+`Req` made of them there, or a caller read there, is seen. Not seen: a bare `to_html()` in such a
+task, whose text carries no mark (render a `Rendered` there and place it, or render with a moved
+`Req`), and a `Req` made or a caller read in one from a request or parts with no signal, or with
+one made in that task; make the `Req` and read the caller in the handler and move those instead.
+The app's error page is watched as a route is: a key drawn or a caller read there through a
+signal one of its extractors replaced or took away keeps it from shared caches. So a `Public` handler
 draws its forms itself, an answer whose body may draw a key later is not `Public`, says
 `Cache-Control: private` itself and carries none of those headers ([live data](live-data.md)),
 and a per-visitor key never goes in a feed's rows, snapshot or replay.

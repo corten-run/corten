@@ -1,0 +1,2 @@
+- A submit key or caller read through a signal made in a staged route's handler or extractor now reaches the answer's caching from a task the request was moved to, and from the app's error page. Purge affected URLs from shared caches after upgrading.
+  [#3106 Marks made in a task from a request or parts the handler moved there with another signal stay out of the answer's caching](https://github.com/corten-run/corten/issues/3106)
