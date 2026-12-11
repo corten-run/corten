@@ -36,15 +36,23 @@ else:
 
 
 def plain():
-    return http.client.HTTPConnection("localhost", port, timeout=10)
+    return http.client.HTTPConnection("127.0.0.1", port, timeout=10)
 
 
 def secure():
-    return http.client.HTTPSConnection("localhost", 8081, timeout=10, context=context)
+    return http.client.HTTPSConnection("127.0.0.1", 8081, timeout=10, context=context)
 
 
-def request(conn, method, path, body=None, headers=None, chunked=False):
-    conn.request(method, path, body, headers or {}, encode_chunked=chunked)
+def request(conn, method, path, body=None, headers=None):
+    conn.putrequest(method, path, skip_accept_encoding=True)
+    for name, value in (headers or {}).items():
+        conn.putheader(name, value)
+    chunked = body is not None and not isinstance(body, bytes)
+    if chunked:
+        conn.putheader("Transfer-Encoding", "chunked")
+    elif body is not None:
+        conn.putheader("Content-Length", str(len(body)))
+    conn.endheaders(body, encode_chunked=chunked)
     r = conn.getresponse()
     data = r.read()
     if r.status != 200:
@@ -61,7 +69,7 @@ def baseline(conn, i):
     elif kind == 1:
         data, _ = request(conn, "POST", path, b"20")
     else:
-        data, _ = request(conn, "POST", path, iter([b"20"]), chunked=True)
+        data, _ = request(conn, "POST", path, iter([b"20"]))
     assert int(data) == a + b + (20 if kind else 0)
 
 
@@ -75,7 +83,7 @@ for group in range(30):  # limited-conn retires the connection after ten request
         baseline(conn, group*10 + i)
     conn.close()
 
-with socket.create_connection(("localhost", port), timeout=10) as s, s.makefile("rb") as f:
+with socket.create_connection(("127.0.0.1", port), timeout=10) as s, s.makefile("rb") as f:
     for _ in range(16):
         s.sendall(b"GET /pipeline HTTP/1.1\r\nHost: localhost\r\n\r\n" * 16)
         for _ in range(16):
