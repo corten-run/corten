@@ -10295,8 +10295,11 @@ rules something out.
     accepted with a machine or boot ID that does not match its posted assignment; or the
     release binary's own placement is asked to be checked.
 
-    Last checked: 2026-12-11, replayed the 46 archived pilots and 24 complete gates with the
-    model and placement ranks of `ac299f4fc8` without a new campaign; 2026-11-22 for the source pads of each side of
+    Last checked: 2026-12-11, replayed 46 archived pilots and 24 complete archived gates
+    without a new campaign. The inventory and replay script are under
+    [`evidence/fixed-pr-placement-classes-3119`](https://github.com/corten-run/corten/tree/evidence/fixed-pr-placement-classes-3119/fixed-pr-placement-classes-3119),
+    commit `4ea70f5e5fe1dc037676a18eff4f79e68f26617c`, using the kit at `013ca5c9a`;
+    2026-11-22 for the source pads of each side of
     [#1955 Give a kept answer again with three fewer allocations](https://github.com/corten-run/corten/pull/1955)
     and main against main (`abbd6113f`, `9f628467d` and `ba72c5f23`, tag
     `evidence/cheaper-ask-1925`, as [design Choice 70](#choice-kept-pages) records them);
@@ -10719,18 +10722,20 @@ rules something out.
     between builds. Source reachability is not enough: inlining, thin LTO and layout can change
     the executable comparison. The reach map must use the counted windows of both binaries,
     show all changed or unmatched functions and what cases hit them, and survive independent
-    review. Until the kit can print it, the exception is unavailable. The reach-map follow-up
+    review. Until the kit can print it, the exception is unavailable.
+    [#3122 Print what each Request Cost case reaches in the built binaries before waiving a noisy instruction count](https://github.com/corten-run/corten/issues/3122)
     also adds request variants to check work outside the repeated fixtures. The +0.5% instruction,
-    allocation and idle rules stay. A separate follow-up will count syscalls by name and allocated
-    bytes, and require a multi-worker measured case for changes to locks or shared atomics.
-    New measured plans use [Choice 72](#choice-placement-runs)'s
-    fixed classes and +2% of total cycles; [Choice 71](#choice-layout-floor) applies only where
-    the legacy rule did. A reading already declared finishes under its original rules. A future
-    simulated cost estimate is report-only and cannot fail a pull request. It runs in its own
-    process and job on kept connections only, without changing the authoritative counted
-    readings. Pin its geometry, measure placement sensitivity and score independent archived
-    pairs against measured user cycles and instructions alone before reconsidering it as a
-    decision metric.
+    allocation and idle rules stay.
+    [#3123 Count syscalls and allocated bytes per request, and measure lock changes with more than one worker](https://github.com/corten-run/corten/issues/3123)
+    tracks the extra counts and multi-worker readings for changes to locks or shared atomics.
+    New measured plans use [Choice 72](#choice-placement-runs)'s fixed classes and +2% of total
+    cycles; [Choice 71](#choice-layout-floor) applies only where the legacy rule did. A reading
+    already declared finishes under its original rules.
+    [#3125 Score a report-only simulated cost estimate without changing Request Cost's counted instructions](https://github.com/corten-run/corten/issues/3125)
+    tracks a future estimate that cannot fail a pull request. It runs in its own process and job
+    on kept connections only, without changing the authoritative counted readings. Pin its
+    geometry, measure placement sensitivity and score independent archived pairs against measured
+    user cycles and instructions alone before reconsidering it as a decision metric.
 
     The [standing trend](../bench/placement/README.md#the-trend), owned by maintainers, compares
     `main` with the last release on its standing workloads across placements. No pull request
@@ -10742,11 +10747,13 @@ rules something out.
     it could not reveal an isolated +2% step concealed by those savings. A release tag need
     not be an ancestor of `main`, as the 2026-12-03 row shows.
 
-    The planned next comparison is against the prior row's head, not a subtraction of rows.
+    [#3124 Read the weekly placement trend against its previous head so release-relative savings cannot hide a new cost](https://github.com/corten-run/corten/issues/3124)
+    tracks a matched comparison against the prior row's head, not a subtraction of rows.
     It adds workload coverage and flags a resolved lower bound above +0.5%. That veto is
-    prospective until the runner implements it. The underlying coverage gap is tracked in
-    [#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113). Maintainers bisect a step with a lower bound
-    of at least +1% across first-parent merges with the same workload and resolved A/As, then
+    prospective until the runner implements it. For the original coverage gap, see
+    [#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113).
+    Maintainers bisect a step with a lower bound of at least +1% across first-parent merges
+    with the same workload and resolved A/As, then
     check attribution with a direct narrow comparison. Unresolved readings must not become
     bisect verdicts. A weaker or diffuse drift has no single culprit established by a bisect;
     the prospective per-merge counted series helps trace the counted part and does not measure
