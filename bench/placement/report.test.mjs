@@ -276,7 +276,34 @@ test("pass: the change's bound under +1% and the A/A resolved in both readings",
   near(r.json["change-plain"].measures["instructions, user"].recorded.bound, 0);
 });
 
-test("an undeclared workload keeps the fixture's resolution, schedule and reports byte for byte", () => {
+test("shadow curtailment waits for the late placement that can flip the margin", () => {
+  const seed = 3;
+  const edit = (p) => { p.workloads[0].K = 8; p.workloads[0].seed = seed; };
+  const order = schedule("gated", "plain", 8, seed)
+    .filter((s) => s.comparison === "change-plain").map((s) => s.i);
+  assert.notEqual(order.at(-1), 8, "the late placement must not also be last in index order");
+  const change = (last) => (c, i) => c === "aa-plain" ? 0 : i === order[0] ? 0.02 : i === order.at(-1) ? last : 0;
+  const miss = report(results({ edit, change: change(0.02) }));
+  const pass = report(results({ edit, change: change(0) }));
+  for (const [r, holds, gate] of [[miss, false, "misses +1%"], [pass, true, "meets +1%"]]) {
+    assert.equal(r.exit, 0);
+    assert.equal(r.json.gated.margin, gate);
+    assert.equal(r.json["change-plain"].placements.length, 8);
+    const shadow = r.json.gated.shadowCurtailment;
+    assert.equal(shadow.settledAt, 8);
+    assert.deepEqual(shadow.outcomes, { resolution: 7, margin: 8 });
+    assert.deepEqual(shadow.checks.aaRecordedMargin, { rank: 7, operator: "<", threshold: 0.01, turn: 7, holds: true, verdictSettled: false });
+    assert.deepEqual(shadow.checks.changeMargin, { rank: 7, operator: "<", threshold: 0.01, turn: 8, holds, verdictSettled: true });
+    assert.match(r.md, /Fixed-K curtailment \(shadow only\)/);
+  }
+  const incomplete = report(results({ edit, change: change(0), touch: (res) => {
+    rmSync(join(res, "change-plain", `p${String(order.at(-1)).padStart(3, "0")}`, "placement.txt"));
+  } }));
+  assert.equal(incomplete.exit, 1);
+  assert.equal(incomplete.json.gated.shadowCurtailment, undefined);
+});
+
+test("an undeclared workload keeps the fixture's resolution, schedule and non-shadow reports byte for byte", () => {
   // Keep the original compiler label in this byte fixture when the runnable example advances.
   const res = results({ edit: (p) => { p.probe.toolchain = "1.100.0"; },
     change: (c, i) => (c === "aa-plain" ? (i - 3) / 1000 : 0.002 + i / 1000) });
@@ -286,9 +313,12 @@ test("an undeclared workload keeps the fixture's resolution, schedule and report
   writeFileSync(legacy, "s/^.*$/not an answer/\n");
   assert.deepEqual(report(res), r, "a saved plan's unused sed file does not change its report");
   const pilot = resolve(EXAMPLE, "pilot", "plain");
+  const md = r.md.replace(/^## Fixed-K curtailment \(shadow only\)\n[\s\S]*?(?=^## )/m, "");
+  const json = structuredClone(r.json);
+  delete json.gated.shadowCurtailment;
   assert.deepEqual([
     sha(declaration(pilot).join("\n")), sha(readFileSync(join(res, "plan", "resolved.json"))), sha(readFileSync(join(res, "schedule.txt"))),
-    sha(r.md), sha(JSON.stringify(r.json, null, 1) + "\n"),
+    sha(md), sha(JSON.stringify(json, null, 1) + "\n"),
   ], [
     "fc3e5ea5a30cf90d1cbb40833cf408376a59d28398321acfcc5eff645fa636e2",
     "74f1d745e5d53956053c0f8c0d9a50aaf4a20607e0c81dc03189a029783c488e",
@@ -893,6 +923,7 @@ test("balanced-phase is per workload and its gated reading is sized from a block
   const dir = run(), got = report(dir);
   assert.equal(got.exit, 0, got.md);
   assert.deepEqual([got.json.balancedPhase, got.json.K, got.json.gated.reading], [true, 6, "pass"]);
+  assert.equal(got.json.gated.shadowCurtailment, undefined);
   near(got.json.gated.aaBound, 0); near(got.json.gated.aaBoundSwapped, 0);
   near(got.json.gated.changeBound, 0.006);
   assert.match(got.md, /K = 6 blocks \(24 placements per comparison\)/);
@@ -1036,6 +1067,7 @@ test("a dry run says what it is on its page and sizes nothing", () => {
   const gated = report(results({ dry: {} }));
   for (const word of ["**DRY RUN: a test of the scripts, read for nothing.", "K = 6 is the dry run's, not one the plan declares or the sizing check passed.", `\`plain\`: **pass${U}**`]) assert.ok(gated.md.includes(word), word);
   assert.deepEqual([gated.json.dry, gated.json.K, gated.json.sized], [true, 6, null]);
+  assert.equal(gated.json.gated.shadowCurtailment, undefined);
 });
 
 const RUN = "0f8fad5b-d9cb-469f-a165-70867728950e";

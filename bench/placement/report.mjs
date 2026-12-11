@@ -48,7 +48,7 @@ import { binaryDigests, checkedCounts, placementName, placementOrderError, place
 import { EVENTS, inputs, K_MAX, K_MIN, problems, resolve, setup } from "./plan.mjs";
 import { answerProof, checkGetInputs, checkScript } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
-import { across, block, margin, MARGIN, median, ord, pct, phaseEffect, placement, resolution, win } from "./stats.mjs";
+import { across, block, margin, MARGIN, median, ord, pct, phaseEffect, placement, resolution, shadowCurtailment, win } from "./stats.mjs";
 
 const COLUMNS = `pair,version,requests,${EVENTS.replace(/[^A-Za-z0-9,]/g, "_")}`;
 const MEASURES = {
@@ -451,6 +451,28 @@ export function report(dir, { phaseFrom = null } = {}) {
     out.push(w.recordsSpread
       ? `- The spread: the plan declares that this A/A records a placement spread for the workload. ${canRecord ? `It is complete and resolved, so it gives ${fmt(aa.recorded.min)} to ${fmt(aa.recorded.max)}, which is recorded only by a pull request that changes the Choice.` : "It is not a complete, resolved A/A, so it records none."}`
       : "- The spread: the plan declares that this A/A records no placement spread, so it records none whatever it read.", "");
+    const aaResult = results[`aa-${W}`], changeResult = results[`change-${W}`];
+    if (!dry && !balancedPhase && aaResult.complete && changeResult.complete) {
+      // The checked schedule puts the comparisons back to back at each index. Look
+      // once per index in execution order, not in the saved observations' index order.
+      const paired = run.schedule.filter((s) => s.comparison === `aa-${W}`).map(({ i }) => {
+        const a = aaResult.observations[i - 1].stats[GATE], c = changeResult.observations[i - 1].stats[GATE];
+        return [a.median, a.swapped, c.median];
+      });
+      const shadow = shadowCurtailment(paired, { rank: run.rank, lowerRank: run.lowerRank, readsMargin: reads("margin"), reduction: reads("reduction") ? w.reduction : null });
+      if (shadow) {
+        json.gated.shadowCurtailment = shadow;
+        const labels = {
+          aaRecordedMargin: "A/A as recorded: resolution", aaSwappedMargin: "A/A labels swapped: resolution", changeMargin: "Change: margin",
+          aaRecordedReduction: "A/A as recorded: reduction", aaSwappedReduction: "A/A labels swapped: reduction", changeReduction: "Change: reduction",
+        };
+        out.push("## Fixed-K curtailment (shadow only)", "",
+          `The final threshold verdict was fixed after paired placement ${shadow.settledAt} of ${K} (${Object.entries(shadow.outcomes).map(([name, turn]) => `${name}: ${turn}`).join("; ")}). This holds only over valid numerical completions. All ${K} paired placements ran; the shadow does not pass, fail or stop a run.`, "",
+          "| Check | Fixed rank test (fraction) | First paired placement fixed | Holds | Final verdict fixed by then |",
+          "| --- | --- | ---: | --- | --- |",
+          ...Object.entries(shadow.checks).map(([name, x]) => `| ${labels[name]} | ${ord(x.rank)} value \`${x.operator} ${x.threshold}\` | ${x.turn} | ${x.holds ? "yes" : "no"} | ${x.verdictSettled ? "yes" : "no"} |`), "");
+      }
+    }
   }
   for (const c of run.comparisons) {
     const r = results[c];
