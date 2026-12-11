@@ -135,11 +135,13 @@ pub struct ClientIp(pub IpAddr);
 impl ClientIp {
     /// The address of who sent `req`, for a [`crate::Middleware`] (a limit by address), the
     /// same address as a handler that takes `Option<ClientIp>` gets. `Ok(None)` means the
-    /// address is unavailable. Missing trusted proxy settings are an error, not an absent
-    /// address. Return that error as a response to log and refuse the request with a 500.
-    /// An answer that used the address is private to it, as a handler's would be.
+    /// address is unavailable. Missing trusted proxy settings are logged and returned as an
+    /// error, not an absent address. Return that error as a response to refuse the request with
+    /// a 500. An answer that used the address is private to it, as a handler's would be.
     pub fn of(req: &mut crate::http::Request) -> crate::Result<Option<Self>> {
-        let (found, fresh) = Self::look(req.extensions(), req.headers())?;
+        let (found, fresh) = Self::look(req.extensions(), req.headers()).inspect_err(|error| {
+            tracing::error!(%error, "corten: ClientIp::of cannot read the client address");
+        })?;
         if fresh {
             req.extensions_mut().insert(Found(found));
         }
@@ -209,8 +211,9 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
         ClientIp::find(parts).map_err(IntoResponse::into_response)?.ok_or_else(|| {
             Error::corten(
-                "corten::ClientIp: no client address was available; supply Call::peer in a test or PeerAddr from a custom \
-                 connection loop, or take Option<ClientIp> where no address is valid",
+                "corten::ClientIp: the request has no client address (a Unix socket with no Policy::proxy, a listener \
+                 without socket addresses, a router served without a PeerAddr, or a test without Call::peer); take \
+                 Option<ClientIp> where no address is valid",
             )
             .with_status(StatusCode::INTERNAL_SERVER_ERROR)
             .into_response()

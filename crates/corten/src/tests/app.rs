@@ -608,6 +608,22 @@ async fn a_middleware_reads_the_client_address() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "even a cached address cannot stand in for missing policy");
 }
 
+#[cfg(feature = "log")]
+#[test]
+fn client_ip_logs_missing_context_even_when_the_error_is_discarded() {
+    let lines = Lines(Arc::default());
+    let _logs = log_to(&lines);
+    let mut request = Request::new(Body::empty());
+    request.extensions_mut().insert(crate::Signal::with_body_limit(1024));
+    assert!(matches!(crate::ClientIp::of(&mut request), Ok(None)), "valid settings with no peer");
+    assert!(lines.0.lock().unwrap().is_empty(), "no peer is not an error");
+
+    request.extensions_mut().remove::<crate::Signal>();
+    assert!(crate::ClientIp::of(&mut request).ok().flatten().is_none());
+    let log = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("corten::ClientIp: missing the deadline stage's trusted proxies"), "{log}");
+}
+
 /// `App::layer` is made once, around the whole app; it sees the request before its route is
 /// matched, and may change the answer's body: after the layer the router empties a `HEAD`'s and
 /// gives it that body's length, and leaves any other answer's length to the server, which writes

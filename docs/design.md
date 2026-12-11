@@ -3092,8 +3092,12 @@ rules something out.
     to the request path, also measure cycles under load as
     [CONTRIBUTING](../CONTRIBUTING.md#pull-requests) describes.
 
-    Stands on: reasoned (the JSON read plan uses the handler's concrete reader and return
-    types, the existing route-to-scope resolution and an uninterrupted path to the native
+    Stands on: reasoned (a reader cannot supply a setting its stage did not install.
+    `extractors_reject_a_router_missing_its_stages` drives a bare router with no signal and
+    with a signal without scope settings. It checks that readers that need missing context log
+    the reason and return an unshared 500, and that an optional upgrade still accepts a request
+    that offers no switch); reasoned (the JSON read plan uses the handler's concrete reader and
+    return types, the existing route-to-scope resolution and an uninterrupted path to the native
     writer); measured (against `ba8aeb9643`, `29c84c5a16` took 11,763 instead of 17,119
     instructions per request at depth 1 and 8,998 instead of 14,385 at depth 16 for a 202-byte
     JSON answer. Both depths took 9 allocations instead of 14. Callgrind, one kept connection,
@@ -3442,7 +3446,9 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-11, reopened after finding at `142d894628` that the one pass kept
+    Last checked: 2026-12-11, `extractors_reject_a_router_missing_its_stages` at `ba07544736`
+    covered the missing-context rule, including both forms of a missing deadline context;
+    2026-12-11, reopened after finding at `142d894628` that the one pass kept
     `Personal` on a bare `Unshared` answer after a caller read and the full stages did not.
     Both already sent it private. Keep the pass for its measured saving on short answers:
     the full stages now keep the same mark and the parity test compares it, not just the
@@ -9143,8 +9149,8 @@ rules something out.
     decides how an answer is cached also notes a mark of the thread's: a form's new submit key
     drawn (`SubmitField`'s render, with any request's signal or none, so a field's `to_html` in
     text too, and a `Rendered` that holds one as it is placed, wherever it was rendered), a caller
-    read (`Signal::mark_personal`, `Signal::mark_caller`, and a read of `Caller`, `ClientZone`
-    or `ConnectionInfo` that finds no signal to mark at all) and a locale negotiated
+    read (`Signal::mark_personal`, `Signal::mark_caller`, and a read of `Caller` or
+    `ConnectionInfo` that finds no signal to mark at all) and a locale negotiated
     from `Accept-Language` (`Signal::ask_language`). `Keyed` clears that mark before it
     polls the route and gives the stages' signal what it finds after. A poll runs on one thread
     from start to end, so it does not matter which signal a mark went to, nor which thread a

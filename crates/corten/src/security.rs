@@ -69,7 +69,7 @@ impl ReportTo for http::Uri {
 
 /// The CSP nonce for this request: `req.nonce()` in a layout, or `nonce: Nonce` as an
 /// extractor in a handler that writes HTML itself. Asking for it is what puts it in the
-/// response's CSP. Without the page stage's nonce slot (for example, under `App::api`), the
+/// response's CSP. Without the deadline stage's CSP nonce slot (for example, under `App::api`), the
 /// extractor rejects with a 500.
 #[derive(Clone, Debug)]
 pub struct Nonce(pub Arc<str>);

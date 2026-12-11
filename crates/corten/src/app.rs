@@ -1360,8 +1360,9 @@ impl<M: Middleware> App<M> {
     }
 
     /// A tower layer around the whole app, outside the router and every stage of
-    /// [`crate::middleware`], for what must see the raw request first: a cap on body size, a limit
-    /// per address, a trace span. It sees the request before its route is matched (so with no
+    /// [`crate::middleware`], for what must see the raw request first: a cap on body size or a
+    /// trace span. Use [`App::middleware`] for a limit that reads [`crate::ClientIp`], which needs
+    /// the app's trusted proxy settings. A layer sees the request before its route is matched (so with no
     /// [`crate::middleware::MatchedPath`]), and the route's answer with its body: the router
     /// empties a `HEAD`'s body after every layer, keeping its length, and the server writes any
     /// other answer's `Content-Length` from the body it is handed, so a layer may change the
