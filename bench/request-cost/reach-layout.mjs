@@ -27,11 +27,16 @@ export function normalizedData(path, elf, bytes, code) {
     if (![start, file, end, file + end - start].every(Number.isSafeInteger) || file + end - start > bytes.length) throw new Error("invalid initialized data extent");
     if ([...sections.values()].some(entry => entry.name === name)) throw new Error("ambiguous initialized ELF section name");
     const raw = bytes.subarray(file, file + end - start);
-    sections.set(index, { name, start, end, raw, normalized: Buffer.from(raw), relocations: [] });
+    sections.set(index, { name, start, end, raw, normalized: Buffer.from(raw), relocations: [], symbols: [] });
   }
   for (const line of elf.split("\n")) {
     const symbol = /^\s*\d+:\s+([0-9a-f]+)\s+([1-9]\d*)\s+OBJECT\s+\S+\s+\S+\s+(\d+)\s+(\S+)\s*$/.exec(line);
-    if (symbol && sections.has(symbol[3])) nameAt(hex(symbol[1]), JSON.stringify([sections.get(symbol[3]).name, symbol[4]]));
+    const section = symbol && sections.get(symbol[3]);
+    if (!section) continue;
+    const address = hex(symbol[1]), size = Number(symbol[2]);
+    if (!Number.isSafeInteger(address + size) || address < section.start || address + size > section.end) throw new Error("invalid initialized ELF object extent");
+    nameAt(address, JSON.stringify([section.name, symbol[4]]));
+    section.symbols.push({ name: symbol[4], start: address - section.start, size });
   }
   const targets = new Map();
   for (const [at, names] of locations) {
@@ -60,8 +65,13 @@ export function normalizedData(path, elf, bytes, code) {
       section.relocations.push([offset, m[2], m[3]]);
     }
   }
-  const data = byAddress.map(({ name, raw, normalized, relocations }) => ({
+  const data = byAddress.map(({ name, raw, normalized, relocations, symbols }) => ({
     name, digest: digest(raw), normalized: digest(Buffer.concat([normalized, Buffer.from(JSON.stringify(relocations))])),
+    symbols: [...new Map(symbols.map(({ name, start, size }) => {
+      const relative = relocations.filter(([at]) => at >= start && at < start + size).map(([at, ...value]) => [at - start, ...value]);
+      const hash = digest(Buffer.concat([normalized.subarray(start, start + size), Buffer.from(JSON.stringify(relative))]));
+      return [`${start}:${size}:${name}`, { name, size, hash }];
+    })).values()],
   }));
   return { targets, data };
 }
