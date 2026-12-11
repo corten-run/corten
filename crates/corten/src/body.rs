@@ -35,8 +35,12 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
         }
     }
 
-    fn needs_follow(&self) -> bool {
-        self.size_hint().exact().is_none()
+    fn stream_state(&self) -> StreamState {
+        if self.size_hint().exact().is_some() {
+            StreamState::Sized
+        } else {
+            StreamState::Open
+        }
     }
 
     #[cfg(test)]
@@ -84,6 +88,14 @@ pub(crate) enum Framing<'a> {
 /// an exact length in the headers if allowed. Neither kind of empty marker needs an allocation.
 struct Head<const EXACT: bool, const RELAYED: bool>;
 
+#[derive(PartialEq, Eq)]
+pub(crate) enum StreamState {
+    Sized,
+    Open,
+    /// No stated representation size, but there are no frames left to watch or encode.
+    Discarded,
+}
+
 impl<const EXACT: bool, const RELAYED: bool> http_body::Body for Head<EXACT, RELAYED> {
     type Data = Bytes;
     type Error = BoxError;
@@ -106,8 +118,12 @@ impl<const EXACT: bool, const RELAYED: bool> http_body::Body for Head<EXACT, REL
 }
 
 impl<const EXACT: bool, const RELAYED: bool> Piece for Head<EXACT, RELAYED> {
-    fn needs_follow(&self) -> bool {
-        false
+    fn stream_state(&self) -> StreamState {
+        if EXACT {
+            StreamState::Sized
+        } else {
+            StreamState::Discarded
+        }
     }
 
     fn for_head(self: Pin<Box<Self>>) -> Body {
@@ -223,8 +239,8 @@ impl Body {
         }
     }
 
-    pub(crate) fn needs_follow(&self) -> bool {
-        self.0.as_ref().is_some_and(|piece| piece.needs_follow())
+    pub(crate) fn stream_state(&self) -> StreamState {
+        self.0.as_ref().map_or(StreamState::Sized, |piece| piece.stream_state())
     }
 
     #[cfg(test)]

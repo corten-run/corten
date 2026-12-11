@@ -684,9 +684,8 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
     // A body of stated size Corten does not hold (an app's own `Body::new`, or what the tag stage
     // read from one) goes out as a buffered one does: uncoded, with its length and its trailer
     // frames. An event stream of no stated size, or held bytes, is coded.
-    if crate::http::transfer_coded(res.headers())
-        || (http_body::Body::size_hint(res.body()).exact().is_some() && res.body().held().is_none())
-    {
+    let state = res.body().stream_state();
+    if crate::http::transfer_coded(res.headers()) || (state == crate::body::StreamState::Sized && res.body().held().is_none()) {
         return finish_unencoded(res, pending);
     }
     let Some(coder) = coding.and_then(StreamCoder::new) else {
@@ -704,6 +703,11 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.remove(header::ACCEPT_RANGES);
     weaken_etag(&mut parts.headers);
+    if state == crate::body::StreamState::Discarded {
+        // This router selected the coding for an inner HEAD. Keep its marker, not a new stream
+        // that would hide the fact that no content, not even a gzip trailer, may be sent.
+        return Response::from_parts(parts, body);
+    }
     #[cfg(feature = "feed")]
     let live_feed = body.is_live_feed();
     let chunks = futures_util::stream::unfold(Some((body.into_data_stream(), coder)), |state| async move {

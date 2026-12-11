@@ -41,6 +41,11 @@ commits. This measures neither an early refusal nor socket work or latency. Repo
 staged GET (`--ignored --exact request_cost`, with `ROUTER_TARGET` unset) alongside the 405.
 Do not subtract that GET's count from the 405: the two cases do different work.
 
+For a middleware that returns another router's HEAD, build the all-feature release library
+tests and count `--ignored --exact tests::cache::relayed_head_cost` with the same two
+`ROUTER_REQUESTS` values. Set `EXACT_HEAD=1` for an exact-size unheld event stream or leave
+it unset for an unsized stream. Both offer gzip; neither count includes writing the wire head.
+
 ## The cases
 
 Each case measures one request unless the table names a request pair. The `api` and `pages`

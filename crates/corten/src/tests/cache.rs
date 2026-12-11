@@ -8581,17 +8581,19 @@ async fn an_unheld_exact_event_stream_is_sent_uncoded() {
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn relayed_head_of_an_exact_unheld_body_matches_get() {
-    relayed_head_matches_get(true).await;
+    relayed_head_matches_get(true, true).await;
 }
 
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn relayed_head_of_an_unsized_body_matches_get() {
-    relayed_head_matches_get(false).await;
+    relayed_head_matches_get(false, true).await;
+    // The outer router alone negotiates the event stream's coding.
+    relayed_head_matches_get(false, false).await;
 }
 
 #[cfg(feature = "compress")]
-fn relayed_events(exact: bool) -> App<RelaysAnotherApp> {
+fn relayed_events(exact: bool, inner_stages: bool) -> App<RelaysAnotherApp> {
     let route = get(move || async move {
         let body = if exact {
             Exact::body(4096, false)
@@ -8600,7 +8602,8 @@ fn relayed_events(exact: bool) -> App<RelaysAnotherApp> {
         };
         Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap()
     });
-    let inner = App::new(Routes::from(Table::new().route("/", route))).router();
+    let inner = Table::new().route("/", route);
+    let inner = if inner_stages { App::new(Routes::from(inner)).router() } else { Router::from(inner) };
     App::new(Routes::from(Table::new().route("/", get(|| async { "not relayed" })))).middleware(RelaysAnotherApp(inner))
 }
 
@@ -8609,7 +8612,7 @@ fn relayed_events(exact: bool) -> App<RelaysAnotherApp> {
 #[tokio::test]
 #[ignore]
 async fn relayed_head_cost() {
-    let router = relayed_events(std::env::var_os("EXACT_HEAD").is_some()).router();
+    let router = relayed_events(std::env::var_os("EXACT_HEAD").is_some(), true).router();
     let count: usize = std::env::var("ROUTER_REQUESTS").unwrap().parse().unwrap();
     for _ in 0..count {
         let req = Request::head("/").header(header::ACCEPT_ENCODING, "gzip").body(Body::empty()).unwrap();
@@ -8620,10 +8623,10 @@ async fn relayed_head_cost() {
 }
 
 #[cfg(feature = "compress")]
-async fn relayed_head_matches_get(exact: bool) {
+async fn relayed_head_matches_get(exact: bool, inner_stages: bool) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let outer = relayed_events(exact);
+    let outer = relayed_events(exact, inner_stages);
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
