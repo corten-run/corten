@@ -390,7 +390,6 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "Sec-Fetch-Dest: document\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Site: none\r\n";
   const expected = {
     get: ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
-    "text-planned": ["planned-text", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
     post: ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nContent-Length: 2\r\n\r\n20`],
     "post-absolute": ["api", `POST http://localhost:8123/baseline11?a=1&b=2 HTTP/1.1\r\n${host}Origin: http://localhost:8123\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n20`],
     unstaged: ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
@@ -466,6 +465,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "closing-drain-own": ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n${`GET /socket HTTP/1.1\r\n${host}\r\n`.repeat(128)}`, "close", "closing-drain", "own"],
     "body-reset-own": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nContent-Length: 400\r\nExpect: 100-continue\r\n\r\n `, "close", "body-reset", "own"],
     "stalled-offer-own": ["stalled-offer", Array.from({ length: 16 }, (_, i) => `GET /unstaged11?a=${i + 1} HTTP/1.1\r\n${host}\r\n`).join(""), "close", "stalled-offer", "own"],
+    "text-planned": ["planned-text", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
   };
   assert.deepEqual(
     Object.fromEntries(
