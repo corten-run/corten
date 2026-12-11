@@ -4484,7 +4484,7 @@ mod tests {
             assert_eq!(refused.unwrap_err(), cookie::InvalidCookiePath, "{path:?}");
             // `path` panics with a fixed message: never the path, which may hold request text.
             let set = std::panic::catch_unwind(|| cookie::SetCookie::new("s", "v").path(path));
-            assert_eq!(set.unwrap_err().downcast_ref::<String>().map(String::as_str), Some("invalid cookie path"), "{path:?}");
+            assert_eq!(set.unwrap_err().downcast_ref::<&str>().copied(), Some("invalid cookie path"), "{path:?}");
         }
         // Up to 1,024 bytes once encoded is kept: 1,021 with escapes, 1,024 without.
         let longest = format!("/{}", "\u{e9}".repeat(170));
