@@ -157,8 +157,10 @@ from that too, with room left
 for the platform's health probes: they wait behind a full cap like any other connection, and a
 platform restarts an app whose liveness probe keeps timing out. Past the cap,
 connections wait in each listener's queue. `corten::listeners` asks for 1,024 per socket, subject
-to the OS cap. The kernel holds what queued clients have sent even while the app is at its cap
-([measured queue cost](../design.md#choice-listen-backlog)). The Dockerfile `corten new` writes preloads jemalloc in the image's last
+to the OS cap. By how Linux queues connections (reasoned), a client chooses how much to send before
+the app accepts it, up to the queued socket's receive buffer. The
+[measured queue cost](../design.md#choice-listen-backlog) used clients sending 1 KiB each, not a
+bound on what the kernel can hold. The Dockerfile `corten new` writes preloads jemalloc in the image's last
 stage with that background thread and a 512 KiB thread cache, which keeps brotli's buffers between
 responses for a page up to about 200 KB ([design Choice 23](../design.md#choice-jemalloc-image));
 with it, on a quiet Linux host, the floods above left 9.3 to 10.3 MiB where glibc's allocator left

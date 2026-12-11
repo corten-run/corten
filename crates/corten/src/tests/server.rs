@@ -1777,45 +1777,32 @@ fn has_ipv6_loopback() -> bool {
 }
 
 /// A burst finishes connecting before the server accepts one, on a listener bound to an
-/// explicit host and on each of the loopback pair. Linux queues backlog plus one, so 1,025
-/// connections distinguish a backlog of 1,024 from a smaller one. At 511 the 513th would wait.
+/// explicit host and on each of the loopback pair. Linux queues one more than the effective
+/// backlog, so this checks the largest burst the requested depth and the OS cap allow.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_burst_of_connections_waits_in_the_queue_not_for_a_retransmit() {
     let somaxconn: usize = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap().trim().parse().unwrap();
-    const SMALL_BURST: usize = 200;
-    let burst = if somaxconn >= 1_024 {
-        1_025
-    } else if somaxconn > SMALL_BURST {
-        eprintln!("skipped the full burst: net.core.somaxconn is {somaxconn}; checking the smaller burst");
-        SMALL_BURST
-    } else {
-        eprintln!("skipped: net.core.somaxconn is {somaxconn}, too low for the backlog check");
-        return;
-    };
+    let burst = somaxconn.min(1_024) + 1;
     for listeners in [crate::app::bind(Some("127.0.0.1"), 0).await.unwrap(), crate::app::bind(None, 0).await.unwrap()] {
         for listener in &listeners {
             let addr = listener.local_addr().unwrap();
             let wait = Duration::from_millis(900);
-            let mut queued = 0;
             for n in 1..=burst {
                 let connected = tokio::time::timeout(wait, tokio::net::TcpStream::connect(addr))
                     .await
-                    .unwrap_or_else(|_| panic!("{addr}: connection {n} waited for a retransmission"));
-                // A narrow ephemeral port range can run out before the accept queue fills.
-                // Require at least the smaller burst, and still verify every queued socket.
-                if queued >= SMALL_BURST
-                    && connected.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::AddrNotAvailable)
-                {
-                    eprintln!("skipped the rest of the burst: ran out of client ports after {queued} connections");
-                    break;
-                }
+                    .unwrap_or_else(|_| panic!("{addr}: connection {n}/{burst} waited for a retransmission"))
+                    .unwrap_or_else(|error| {
+                        if error.kind() == std::io::ErrorKind::AddrNotAvailable {
+                            panic!("{addr}: ran out of client ports at connection {n}/{burst}: {error}");
+                        }
+                        panic!("{addr}: connection {n}/{burst} failed: {error}");
+                    });
                 // Closing the client sends a FIN but leaves the connection queued for accept.
                 // This doesn't need a client descriptor for every slot in the queue.
-                drop(connected.unwrap());
-                queued += 1;
+                drop(connected);
             }
-            for n in 1..=queued {
+            for n in 1..=burst {
                 tokio::time::timeout(wait, listener.accept())
                     .await
                     .unwrap_or_else(|_| panic!("{addr}: connection {n} was not queued"))

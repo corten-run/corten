@@ -3987,7 +3987,9 @@ rules something out.
     a second for a retry. A full queue also holds more kernel memory while `App::max_connections`
     keeps it from draining. With each queued client sending 1 KiB, receive memory charged for
     queued sockets rose from 2.00 to 4.00 MiB and active TCP slab growth from 1.20 to 2.37 MiB.
-    Those are full-queue costs, not allocations made by an idle listener.
+    These measurements are for cooperative clients filling the queue, not a bound or allocations
+    made by an idle listener. By how Linux queues connections (reasoned), each client chooses
+    how much to send before accept, up to the queued socket's receive buffer.
 
     The OS caps the requested depth: Linux at `net.core.somaxconn` (defaults to 4,096 since 5.4,
     128 before), macOS at `kern.ipc.somaxconn` (128 by default, so a larger queue needs a raised
@@ -4017,11 +4019,12 @@ rules something out.
     2026-12-11, the synchronized TCP and TLS bursts, the one-CPU page runs and the full-queue
     memory measurements on Linux release builds without PGO, using Corten
     `6a5eb77a27e3ff858b90e7d2c894deec14c74c2c`. For each depth the build set `BACKLOG` in
-    `crates/corten/src/app.rs` to that depth before building both the arena entry
-    (`http-arena/HttpArena@8bf890c9ba08e971cf8e2df3d424d2e7a7c608a3`) and the marketplace
-    Corten app. The entry used that Corten checkout as a path dependency and `corten::listeners`
-    for both ports instead of a hard-coded TLS backlog. The run selected the default or
-    `per_core` runtime without rebuilding.
+    `crates/corten/src/app.rs` to that depth before building both the arena entry and the marketplace
+    Corten app. The HttpArena entry SHA (`http-arena/HttpArena@8bf890c9ba08e971cf8e2df3d424d2e7a7c608a3`)
+    identifies an unpublished local snapshot. The entry used that Corten checkout as a path dependency
+    and `corten::listeners` for both ports instead of a hard-coded TLS backlog. The run selected
+    the default or `per_core` runtime without rebuilding. The synchronized burst used a Python
+    `asyncio` generator (`burst.py`) that is not in the Corten repository.
 
 35. <a id="choice-runtime-terser"></a>**The runtime and its modules are minified by esbuild and then by
     terser.** Every page of every app loads the runtime, so its bytes are paid on each first
