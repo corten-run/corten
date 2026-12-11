@@ -9190,7 +9190,8 @@ rules something out.
     opposite order. Allocations a request are the same at all three (16 blocks for the text),
     but for the route whose extractor puts another signal in, which takes 23 blocks and 5,651
     bytes where main takes 19 and 5,427: its `Req`'s signal is kept on the stages' signal (an
-    entry in its list and the list itself) until the answer is settled. The 26 instructions more
+    entry in its list and the list itself) for as long as that signal lives, until the response body
+    ends or longer while the app holds a clone of it. The 26 instructions more
     on every staged request than the custody alone are the stages' address left on the thread
     for each poll and compared by each `Req`, and the look for tied signals before the answer is
     settled. A request a middleware rebuilt without the stages' signal, to a handler that takes

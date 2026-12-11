@@ -195,7 +195,9 @@ const KEY_DRAWN: u8 = 2;
 const TIED: u8 = 4;
 
 /// The signals of `Req`s a route made with another signal than the stages' ([`taken`]), kept on
-/// the stages' signal (in [`Inner::found`], so it is no larger) until the answer is settled.
+/// the stages' signal (in [`Inner::found`], so it is no larger) for as long as that signal lives:
+/// until the response body ends, or longer while the app holds a clone. They are read when the
+/// answer is settled; the list is bounded by the request's own `Req`s.
 #[derive(Default)]
 struct Tied(std::sync::Mutex<Vec<Signal>>);
 
