@@ -2,7 +2,7 @@ import http from "node:http";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { errors as playwrightErrors } from "@playwright/test";
-import { engine, skip, check, cleanUp, driverStep, deliverFixture, watchRoute, withCleanup } from "./helpers.mjs";
+import { base, engine, skip, check, cleanUp, driverStep, deliverFixture, watchRoute, withCleanup } from "./helpers.mjs";
 
 /** @param {string} name @param {Promise<unknown>} wait @param {number} timeout */
 export const observe = (name, wait, timeout) => driverStep(name, wait.then(() => true, (cause) => {
@@ -48,6 +48,43 @@ export function stopRetryFetch() {
   probe.restore?.();
   delete probe.restore;
   delete probe.fetches;
+}
+
+/** @param {import("@playwright/test").Browser} browser */
+export async function idleFeedDisconnect(browser) {
+  const page = await driverStep("idle feed: open an isolated page", browser.newPage());
+  await withCleanup(async () => {
+    await driverStep("idle feed: visit the Watchlist fixture", page.goto(base + "/smoke/quoted"));
+    const result = await driverStep("idle feed: open and close a native EventSource", page.evaluate(async () => {
+      const path = "/smoke/feed/idle";
+      const readers = async () => {
+        const result = await fetch(path + "/readers", { cache: "no-store", signal: AbortSignal.timeout(1000) });
+        if (!result.ok) throw new Error("idle feed reader count was unavailable");
+        return /** @type {number} */ (await result.json());
+      };
+      const before = await readers();
+      const source = new EventSource(path);
+      let open;
+      try {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("idle feed did not open")), 5000);
+          source.onopen = () => { clearTimeout(timer); resolve(undefined); };
+          source.onerror = () => { clearTimeout(timer); reject(new Error("idle feed failed to open")); };
+        });
+        open = await readers();
+      } finally {
+        source.close();
+      }
+      let after = await readers();
+      for (const until = performance.now() + 5000; after !== 0 && performance.now() < until;) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        after = await readers();
+      }
+      return { before, open, after };
+    }), 14_000);
+    check("closing an idle EventSource promptly releases the server's reader",
+      result.before === 0 && result.open === 1 && result.after === 0, JSON.stringify(result));
+  }, () => driverStep("idle feed: close the isolated page", page.close()));
 }
 
 export function feedRecovery(page, errors, located) {

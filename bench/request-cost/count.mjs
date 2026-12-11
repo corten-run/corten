@@ -37,7 +37,7 @@ import { allocatorCalls, nonRequestCalls } from "./allocations.mjs";
 import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
 import { answerConnection } from "./own-http1.mjs";
 import { WithoutOwnHttp1, checkFileRepresentation, connect, counted, send, sendEach, start } from "./probe.mjs";
-import { historicalExpected } from "./release-differences.mjs";
+import { hasHistoricalCookiePath, historicalExpected } from "./release-differences.mjs";
 import { cases, countCases, recorded, screenDocument, selectConnection, unexpectedScreenDocument } from "./requests.mjs";
 
 const nativeConnection = process.env.REQUEST_COST_NATIVE === "1";
@@ -74,8 +74,12 @@ const names = countCases(values.cases ?? (strict ? "get-own,pipeline-own" : unde
 if (strict && names.some((name) => name !== "get-own" && name !== "pipeline-own")) {
   throw new Error("--strict-pipelining takes only get-own and pipeline-own");
 }
-// Only the release plan names exact cases here; no expectation is inferred from a response.
+// The paired collectors select from source history, never from a response.
 const historical = new Map((values["historical-v031"]?.split(",") ?? []).map((name) => [name, historicalExpected(name, nativeConnection)]));
+const source = process.env.REQUEST_COST_SOURCE_COMMIT;
+if (source !== undefined && names.includes("cookie-path") && hasHistoricalCookiePath(source)) {
+  historical.set("cookie-path", historicalExpected("cookie-path", nativeConnection));
+}
 // The 240 requests before the counted ones are written `depth` at a time too: above 240 none would be.
 if (depth > WARM) throw new Error(`--depth takes at most ${WARM}`);
 if (values.reps !== undefined && (values.allocations || values.answers !== undefined)) throw new Error("--reps is for instruction counts: --allocations and --answers read one run");

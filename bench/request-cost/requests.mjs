@@ -210,7 +210,7 @@ const off = {
   json: { configuration: "answers", request: get("/json"), type: "application/json", body: "42" },
   "cookie-path": {
     configuration: "response-fields", request: get("/cookie-path"), body: "1",
-    setCookie: "a=1; Path=/caf\u00e9; SameSite=Lax; HttpOnly; Secure",
+    setCookie: "a=1; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure",
   },
   "redirect-target": {
     configuration: "response-fields", request: get("/redirect-target"), status: 301, body: "",
@@ -556,7 +556,7 @@ export class Answers {
 
 /** Verify an entire capture before masking each HTTP head independently.
  * @param {string} name @param {Buffer} bytes
- * @param {Omit<Case, "status"> & { status?: number }} [expected] The release-only reader may name a historical expectation.
+ * @param {Omit<Case, "status"> & { status?: number }} [expected] A paired run may name a source-selected historical expectation.
  * @param {{ live?: boolean }} [options] A live capture cannot supply a previously masked Date. */
 export function recorded(name, bytes, expected = cases[name], { live = false } = {}) {
   if (expected?.turnover === "no-answer") return { bytes, why: checkAnswer(name, expected, bytes) };
