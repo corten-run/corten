@@ -13,7 +13,7 @@ import { cpuSettings } from "../catalog/contract.mjs";
 import { memoryMiB, summarizeSamples } from "../catalog/stats.mjs";
 import { spread } from "../fullstack/passes.mjs";
 import { boundedFeatureProfile, boundedQualificationSettings, featureProfile, qualification, sourceFeatures, validateProbes } from "../marketplace/feature-contract.mjs";
-import { checkCell, combine, emptyCapture, expectedOutcome, functionalFindings, oracle, sha256, timingExclusion, upstreamEvidence } from "./capture.mjs";
+import { answeredFunctionalRequest, checkCell, combine, emptyCapture, expectedOutcome, functionalFindings, oracle, sha256, timingExclusion, upstreamEvidence } from "./capture.mjs";
 import { calibrationPolicy, deriveWindow, observedCpuCeiling } from "./metrics.mjs";
 import { resourceCoveragePolicy, mergeResourceSamples } from "./resources.mjs";
 import { reconcileLedger, upstreamManifest, upstreamPhase } from "./upstream-ledger.mjs";
@@ -759,6 +759,7 @@ export async function validateSaved({ folder, round, commit } = {}) {
     }
     checkpoint = "functional";
     let functionalProof = true;
+    const answeredApps = new Set();
     const missingProof = (code, at) => { functionalProof = false; issue("blocked", code, at); };
     if (options.images || options.readbacks) issue("blocked", "external-configuration-map-not-retained", "configuration");
     for (const app of inventory) {
@@ -833,6 +834,7 @@ export async function validateSaved({ folder, round, commit } = {}) {
           output.cells.push(cell);
           if (!fs.has(path)) { cell.reasons.push("raw-request-artifact-missing"); issue("blocked", "raw-request-artifact-missing", path); continue; }
           const raw = attempt(path, () => fs.read(path));
+          if (partialTiming && answeredFunctionalRequest(raw, request)) answeredApps.add(app);
           if (raw?.evidence?.responseSchema !== "mixed-native-response-source/v1") nativeSourceProof = false;
           if (["not-run", "dropped"].includes(raw?.row?.outcome) || !raw?.evidence?.stages?.length
             || raw?.evidence?.gaps?.some((gap) => ["preparation-or-injector-failed", "capture-failed-after-primary-start"].includes(gap))) nativeSourceProof = false;
@@ -895,9 +897,8 @@ export async function validateSaved({ folder, round, commit } = {}) {
     }
     result.complete = inventory.every((app) => sources.every((s) => summary.apps[app].sources[s]?.complete === true))
       && Object.values(result.apps).every((a) => a.cells.every((c) => !c.reasons.includes("raw-request-artifact-missing")));
-    const exclusions = partialTiming ? Object.fromEntries(options.apps.map((app) => [app, timingExclusion({
-      ...summary.apps[app], cells: result.apps[app].cells,
-    })]).filter(([, reason]) => reason)) : {};
+    const exclusions = partialTiming ? Object.fromEntries(options.apps.map((app) => [app,
+      timingExclusion(summary.apps[app], answeredApps.has(app))]).filter(([, reason]) => reason)) : {};
     if (partialTiming) {
       equal(summary.timingExcluded, exclusions);
       result.timingExcluded = exclusions;

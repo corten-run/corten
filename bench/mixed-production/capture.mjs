@@ -136,9 +136,17 @@ export function functionalFindings(plan, cells) {
   });
 }
 
-export function timingExclusion(entry) {
+export function answeredFunctionalRequest(saved, request) {
+  if (saved?.row?.request?.id !== request.id || saved.evidence?.requestId !== request.id || saved.evidence.source !== request.source
+    || !Array.isArray(saved.evidence.stages)) return false;
+  return saved.evidence.stages.some(({ stage, status, elapsedMs }) =>
+    ["form-discovery", "primary", "native-redirect", "state-before", "state-after", "state-readback"].includes(stage)
+    && Number.isInteger(status) && status >= 100 && status <= 599 && Number.isFinite(elapsedMs) && elapsedMs >= 0);
+}
+
+export function timingExclusion(entry, answered) {
   if (!entry.image) return "native image unavailable";
-  if (entry.cells.some((cell) => cell.status >= 100 && cell.status <= 599)) return null;
+  if (answered) return null;
   return Object.values(entry.sources).some((source) => source.container)
     ? "no functional requests answered" : "native app did not start";
 }

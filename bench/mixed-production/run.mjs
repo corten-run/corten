@@ -59,7 +59,7 @@ export async function run(args) {
   finally { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
   const inventory = registry.selectedApps("mixed-production");
   const { createPlan } = mixed;
-  const { combine, emptyCapture, functionalFindings, oracle, sha256, sleep, timingExclusion } = capturesAPI;
+  const { answeredFunctionalRequest, combine, emptyCapture, functionalFindings, oracle, sha256, sleep, timingExclusion } = capturesAPI;
   options.apps ??= [...inventory];
   assert.ok(options.apps.every((app) => inventory.includes(app)), "app outside selected mixed-production inventory");
   const here = dirname(fileURLToPath(import.meta.url)), repo = resolve(here, "../..");
@@ -274,9 +274,12 @@ export async function run(args) {
     if (!options.measure) {
       summary.timingBlockReason = "functional-only run: request --measure for production observations";
     } else {
-      const timingApps = inventory.filter((app) => options.apps.includes(app) && !timingExclusion(summary.apps[app]));
-      summary.timingExcluded = Object.fromEntries(options.apps.filter((app) => !timingApps.includes(app))
-        .map((app) => [app, timingExclusion(summary.apps[app])]));
+      summary.timingExcluded = Object.fromEntries(options.apps.map((app) => [app, timingExclusion(summary.apps[app],
+        plan.requests.some((request) => {
+          const path = join(folder, app, request.source, `${request.id}.json`);
+          return existsSync(path) && answeredFunctionalRequest(JSON.parse(readFileSync(path, "utf8")), request);
+        }))]).filter(([, reason]) => reason));
+      const timingApps = inventory.filter((app) => options.apps.includes(app) && !Object.hasOwn(summary.timingExcluded, app));
       if (!timingApps.length) summary.timingBlockReason = "no selected adapter built, started and answered";
       else try {
         const { measureNativeGroup } = await import("./measure.mjs");

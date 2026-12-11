@@ -905,8 +905,8 @@ test("semantic genuine unsent drops remain oracle-valid recorded failures, not i
   await withSavedFiles(["summary.json", path, capturePath, combinedPath], async () => {
     const actual = read(path), source = read(capturePath), combined = read(combinedPath), s = read("summary.json");
     actual.row = unsent(request, "dropped"); actual.evidence = { requestId: request.id, source: request.source, gaps: [], stages: [] };
-    source.capture.results[request.index] = actual.row; actual.check = checkCell(plan, source.capture, records, request); save(path, actual);
-    assert.deepEqual(actual.check, { passed: false, error: "expected completed, got dropped" });
+    source.capture.results[request.index] = actual.row; actual.check = checkCell(plan, source.capture, records, request, false); save(path, actual);
+    assert.deepEqual(actual.check, { passed: false, error: null });
     Object.assign(source.cells.find((c) => c.requestId === request.id), { outcome: "dropped", status: 0, ...actual.check, gaps: [] }); save(capturePath, source);
     combined.results[request.index] = actual.row; save(combinedPath, combined); s.apps.corten.oracle = oracle(plan, combined, records);
     assert.equal(s.apps.corten.oracle.valid, true); assert.equal(s.apps.corten.oracle.result.functionalPassed, false);
@@ -915,7 +915,7 @@ test("semantic genuine unsent drops remain oracle-valid recorded failures, not i
     const before = objectInventory(folder), result = await verify(); assert.deepEqual(objectInventory(folder), before);
     assert.equal(result.verdict, "blocked", JSON.stringify(result.issues)); assert.equal(result.functionalPassed, false); assert.equal(result.comparisonEligible, false);
     const cell = result.apps.corten.cells.find((c) => c.requestId === request.id);
-    assert.equal(cell.outcome, "dropped"); assert.equal(cell.passed, false); assert.ok(cell.reasons.includes("expected completed, got dropped"));
+    assert.equal(cell.outcome, "dropped"); assert.equal(cell.passed, false); assert.ok(cell.reasons.includes("native-outcome-not-successful"));
     assert.ok(!cell.reasons.includes("raw-request-evidence-invalid"));
   });
 });

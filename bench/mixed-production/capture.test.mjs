@@ -4,7 +4,7 @@ import { records as fixture } from "../marketplace/fixtures.mjs";
 import { expectedPage, labels } from "../marketplace/records.mjs";
 import { createPlan } from "../workloads/mixed.mjs";
 import { selectedApps } from "../workloads/registry.mjs";
-import { captureSource, checkCell, combine, emptyCapture, expectedOutcome, functionalFindings, oracle, responseOutcome, timingExclusion, unsent, upstreamEvidence } from "./capture.mjs";
+import { answeredFunctionalRequest, captureSource, checkCell, combine, emptyCapture, expectedOutcome, functionalFindings, oracle, responseOutcome, timingExclusion, unsent, upstreamEvidence } from "./capture.mjs";
 import { formatResult, parseArgs, runExitCode } from "./run.mjs";
 
 const record = fixture().item_1; record.contents = []; record.included_in = [];
@@ -147,7 +147,6 @@ test("records why a successful HTTP response failed the planned deadline", async
   assert.deepEqual(checkCell(plan, capture, records, request, false), { passed: false, error: null });
   const findings = functionalFindings(plan, cells);
   assert.deepEqual(findings.map((c) => c.requestId), failures.map((c) => c.requestId));
-  assert.equal(timingExclusion({ image: {}, cells, sources: {} }), null);
   const status = { options: { measure: true, apps: ["corten", "topcoat"] }, functionalPassed: false, timingBlocked: false,
     functionalFindings: { topcoat: findings }, timingExcluded: {}, timing: { timedApps: ["corten", "topcoat"] }, failures: [], cleanupFailures: [] };
   assert.equal(runExitCode(status), 0);
@@ -166,8 +165,14 @@ test("timing admission requires an image and an answered native request, not an 
   assert.equal(timingExclusion(entry), "native app did not start");
   entry.sources.fixture = { container: {} };
   assert.equal(timingExclusion(entry), "no functional requests answered");
-  entry.cells.push({ status: 500, passed: false });
-  assert.equal(timingExclusion(entry), null);
+  const request = plan.requests[0];
+  const saved = { row: { ...unsent(request), outcome: "network-error" }, evidence: {requestId: request.id, source: request.source,
+    gaps: ["capture-failed-after-primary-start"], stages: [{ stage: "primary", status: 303, elapsedMs: 1 }] } };
+  assert.equal(timingExclusion(entry, answeredFunctionalRequest(saved, request)), null);
+  for (const stage of [{ stage: "primary", status: 0, elapsedMs: 1 }, { stage: "readiness", status: 200, elapsedMs: 1 }]) {
+    saved.evidence.stages = [stage];
+    assert.equal(timingExclusion(entry, answeredFunctionalRequest(saved, request)), "no functional requests answered");
+  }
 });
 
 test("real native success evidence is required even for rejected writes and failure statuses", () => {
