@@ -942,7 +942,9 @@ pub(crate) const READ_FOR_A_TAG: usize = crate::extract::BODY_LIMIT;
 
 /// Makes `parts`, those of a `200`, those of the `304 Not Modified` sent in its place, with `tag`:
 /// what a cache updates its copy with (RFC 9110 15.4.5), not the body's type or length, and the
-/// `Vary` compression would have given the `200`.
+/// `Vary` compression would have given the `200`. In line: called, a matched tag's `304` counted
+/// 11 instructions more a request (callgrind, a held 12,000-byte page, at `b06528b51`).
+#[inline(always)]
 fn not_modified(parts: &mut http::response::Parts, tag: Option<&[u8; 20]>) {
     parts.status = StatusCode::NOT_MODIFIED;
     #[cfg(feature = "compress")]
