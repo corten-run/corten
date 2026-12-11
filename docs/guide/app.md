@@ -3574,10 +3574,11 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    rest, `%` included, are sent as given. A route's `href()` escapes more than a browser does
    (`'`, `@` in a parameter), so pass the href, not the text it was made from, and leave off any
    query or fragment. A path no request can match is refused: no leading `/`, a semicolon, a `?`
-   or `#`, a `|` (browsers disagree on it), an ASCII control byte, a backslash, a `.` or `..` segment, an escaped letter, digit or
-   `-._~`, or more than 1,024 bytes once encoded. Like `new`, `path` panics on one, which suits
-   a literal; for a path that holds text a request sent (a route whose parameter came from the
-   URL), `SetCookie::try_path` returns an `InvalidCookiePath` the handler answers instead.
+   or `#`, a `|` (browsers disagree on it), an ASCII control byte, a backslash, a `.` or `..`
+   segment, an escaped letter, digit or `-._~`, or more than 1,024 bytes once encoded. Like
+   `new`, `path` panics on one, which suits a literal; for a path that holds text a request sent
+   (a route whose parameter came from the URL), `SetCookie::try_path` returns an
+   `InvalidCookiePath` the handler answers instead.
    A return address the sign-in page was given (`?next=/account/cart`) is text from outside:
    `corten::Local::parse(&next)` keeps it only when it is a path on this site (not `//host`,
    `/\host`, a `..` segment or a full URL, so the redirect cannot lead elsewhere; nor a
