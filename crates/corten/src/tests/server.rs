@@ -1783,11 +1783,12 @@ fn has_ipv6_loopback() -> bool {
 #[tokio::test]
 async fn a_burst_of_connections_waits_in_the_queue_not_for_a_retransmit() {
     let somaxconn: usize = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap().trim().parse().unwrap();
+    const SMALL_BURST: usize = 200;
     let burst = if somaxconn >= 1_024 {
         1_025
-    } else if somaxconn > 200 {
+    } else if somaxconn > SMALL_BURST {
         eprintln!("skipped the full burst: net.core.somaxconn is {somaxconn}; checking the smaller burst");
-        200
+        SMALL_BURST
     } else {
         eprintln!("skipped: net.core.somaxconn is {somaxconn}, too low for the backlog check");
         return;
@@ -1796,13 +1797,25 @@ async fn a_burst_of_connections_waits_in_the_queue_not_for_a_retransmit() {
         for listener in &listeners {
             let addr = listener.local_addr().unwrap();
             let wait = Duration::from_millis(900);
+            let mut queued = 0;
             for n in 1..=burst {
-                let connected = tokio::time::timeout(wait, tokio::net::TcpStream::connect(addr)).await;
+                let connected = tokio::time::timeout(wait, tokio::net::TcpStream::connect(addr))
+                    .await
+                    .unwrap_or_else(|_| panic!("{addr}: connection {n} waited for a retransmission"));
+                // A narrow ephemeral port range can run out before the accept queue fills.
+                // Require at least the smaller burst, and still verify every queued socket.
+                if queued >= SMALL_BURST
+                    && connected.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::AddrNotAvailable)
+                {
+                    eprintln!("skipped the rest of the burst: ran out of client ports after {queued} connections");
+                    break;
+                }
                 // Closing the client sends a FIN but leaves the connection queued for accept.
                 // This doesn't need a client descriptor for every slot in the queue.
-                drop(connected.unwrap_or_else(|_| panic!("{addr}: connection {n} waited for a retransmission")).unwrap());
+                drop(connected.unwrap());
+                queued += 1;
             }
-            for n in 1..=burst {
+            for n in 1..=queued {
                 tokio::time::timeout(wait, listener.accept())
                     .await
                     .unwrap_or_else(|_| panic!("{addr}: connection {n} was not queued"))
