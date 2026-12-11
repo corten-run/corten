@@ -12138,9 +12138,10 @@ rules something out.
     *Decision (2026-12-11): keep answering a client that closed only its sending side, as the
     [2026-11-29 decision](https://github.com/corten-run/corten/issues/2406#issuecomment-7257327472)
     requires, and tell the two apart rather than take every FIN for a cancellation.* On plain
-    TCP on Linux, when a handler waits behind a known EOF on an HTTP/1.1 request whose bytes are
-    all read and none of its answer has been written, the connection writes one
-    `HTTP/1.1 100 Continue` ahead of that answer, once a connection. Every HTTP/1.1 client must
+    TCP on Linux, when a handler waits behind a known EOF on an HTTP/1.1 request whose body the
+    connection no longer holds for the app (it had none, it came whole with the head, or it was
+    read to its end or given up) and none of its answer has been written, the connection writes
+    one `HTTP/1.1 100 Continue` ahead of that answer, once a connection. Every HTTP/1.1 client must
     accept an interim answer it did not ask for (RFC 9110, section 15.2). A peer that has closed
     its socket answers those bytes with a reset (RFC 1122, section 4.2.2.13). After a FIN a read
     keeps returning EOF, but Linux leaves the reset's error in `SO_ERROR`; the connection asks for
@@ -12162,11 +12163,20 @@ rules something out.
     HTTP/1.0), only plain TCP (TLS takes a TCP FIN without `close_notify` for a read error
     already; other transports keep the rule above), only Linux, where the reset's `SO_ERROR` on a
     socket that read a FIN was confirmed in the kernel's `tcp_reset` and by test; only before
-    an answer begins and with the request body read (a started answer's own writes meet the
-    reset; a body still arriving fails its read at the EOF). A half-closed reader is sent one
-    `100` it did not ask for, and a client that reads only the first status line of what it is
-    sent takes that for the answer. A peer that vanished without a reset, or a middlebox that
-    drops resets, is still held to the deadline and the quiet bound. The differential gate runs
+    an answer begins (a started answer's own writes meet the reset); and only once the
+    connection no longer holds the request's body, so a handler that waits before it reads a
+    body that did not come whole with its head (a chunked one, one behind
+    `Expect: 100-continue`, one not all there yet) is not probed until that body has been read,
+    and a body still arriving fails its read at the EOF. A half-closed reader is sent one `100`
+    it did not ask for (two where it asked with `Expect: 100-continue` and its handler waits
+    after reading the body, which RFC 9110 allows too), and a client that reads only the first
+    status line of what it is sent takes that for the answer. The reset reaches Corten only
+    where Corten's socket is the closed one: nginx speaks HTTP/1.0 to an upstream unless
+    `proxy_http_version 1.1` is set, so its requests get no probe, and a TCP relay that passes
+    the FIN on as a half-close (Docker's userland port proxy, a TCP-mode load balancer) takes
+    the reset on its own socket and leaves Corten's open. Those, a peer that vanished without
+    a reset, and a middlebox that drops resets, are still held to the deadline and the quiet
+    bound. The differential gate runs
     over in-memory pipes, which carry no reset and get no probe, so its streams and pins are
     unchanged; fixed tests over TCP hold the rule. No Mixed Production round has been run on
     this rule.

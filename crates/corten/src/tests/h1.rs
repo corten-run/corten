@@ -4886,6 +4886,8 @@ async fn a_client_that_closes_its_side_behind_whole_requests_is_answered_each() 
         ),
         ("pipelined behind one that waits", format!("{waits}{GET}{GET}"), "", vec![200; 3], "hi", false),
         ("an answer that streams", format!("GET /stream HTTP/1.1\r\n{HOST}\r\n"), "", vec![200], "second\r\n0\r\n\r\n", false),
+        // The probe goes behind the streamed answer, whole, ahead of the one that waits.
+        ("one that waits behind an answer that streams", format!("GET /stream HTTP/1.1\r\n{HOST}\r\n{waits}"), "", vec![200; 2], "waited", true),
         ("a whole request and half of one", waits.clone(), "GET / HTTP/1.1\r\nhost: lo", vec![200], "waited", false),
         ("half of a request alone", String::new(), "GET / HTTP/1.1\r\nhost: lo", vec![], "", false),
     ];
@@ -4901,10 +4903,15 @@ async fn a_client_that_closes_its_side_behind_whole_requests_is_answered_each() 
             let (got, closed) = read(&mut client, SOON).await;
             assert!(closed, "{name}: the connection closes behind the answers: {got}");
             let probe = "HTTP/1.1 100 Continue\r\n\r\n";
-            let got = if *probed && cfg!(target_os = "linux") {
-                got.strip_prefix(probe).unwrap_or_else(|| panic!("{name}: the probe comes first: {got}")).to_owned()
+            let probes = usize::from(*probed && cfg!(target_os = "linux"));
+            let interims = expected.iter().filter(|status| **status == 100).count();
+            assert_eq!(got.matches(probe).count(), interims + probes, "{name}: one probe on Linux where it waits, none elsewhere: {got}");
+            let got = if probes == 1 {
+                // Right ahead of the last answer, behind the whole of every answer before it.
+                let last = got.rfind("HTTP/1.1 200").unwrap();
+                assert_eq!(got.get(last - probe.len()..last), Some(probe), "{name}: the probe comes right ahead of the last answer: {got}");
+                format!("{}{}", &got[..last - probe.len()], &got[last..])
             } else {
-                assert!(!got.starts_with(probe) || expected.first() == Some(&100), "{name}: no probe: {got}");
                 got
             };
             assert_eq!(&statuses(&got), expected, "{name}, strict: {strict}: {got}");
@@ -6125,7 +6132,7 @@ async fn a_handler_without_a_deadline_releases_its_connection_after_its_client_c
 /// call running after the client's FIN, where ASP.NET and Express cancel it). On Linux the
 /// handler such a client left waiting is dropped a round trip after the close, not at the quiet
 /// bound or the deadline: the `100 Continue` the connection writes ahead of its answer draws
-/// the closed socket's reset (`docs/design.md#own-http1-half-close`). Both orders: the close
+/// the closed socket's reset (`docs/design.md#own-http1-fin-probe`). Both orders: the close
 /// sent once the handler waits, and sent right behind the request, before the connection has
 /// polled the handler. The connection's place is given back with it. Before the change the
 /// handler, with no deadline and a 30-second send timeout, held the only connection past the

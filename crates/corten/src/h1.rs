@@ -598,10 +598,11 @@ const _: () = assert!(PASSED <= u32::MAX as usize);
 /// [`crate::App::send_timeout`] is `None`: its default. Behind a proxy, the proxy's clean close of
 /// its connection is how its client's abort arrives, and a half-close looks the same.
 const QUIET: Duration = Duration::from_secs(60);
-/// How long after a known EOF's `100 Continue` probe has flushed the connection first asks the
-/// kernel whether its client reset it, doubling after each look that finds no reset, up to the
-/// quiet bound ([`Conn::probe`]). A client that closed altogether answers the probe with a reset
-/// a round trip after it goes; one that only closed its sending side reads it.
+/// How long after the quiet wait begins, once a known EOF's `100 Continue` probe has flushed, the
+/// connection first asks the kernel whether its client reset it, doubling after each look that
+/// finds no reset, up to the quiet bound ([`Conn::probe`]). A client that closed altogether
+/// answers the probe with a reset a round trip after it goes; one that only closed its sending
+/// side reads it.
 const RESET_CHECK: Duration = Duration::from_millis(1);
 /// The longest a closing connection waits for more of what its client sent behind the last answer.
 /// Bytes already there when the wait ends may still be read and discarded ([`Drain`]).
@@ -1662,14 +1663,22 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// that byte with a reset (RFC 1122, section 4.2.2.13), which ends the connection as any
     /// reset does and drops the handler ([`Conn::poll_quiet`] looks); a client still reading
     /// gets the answer behind it. Not for an HTTP/1.0 request, which may not be sent a `1xx`,
-    /// nor a body still being read (whose read fails at the EOF), a switch or tunnel, other
-    /// transports (TLS takes a TCP FIN without `close_notify` for a read error already), or a
-    /// runtime with no clock to time the looks. Called while not yet probed: written once a
-    /// connection.
+    /// nor while the connection still holds the request's body for the app (`feed`: a body that
+    /// did not come whole with its head and has not been read to its end or given up), a switch
+    /// or tunnel, other transports (TLS takes a TCP FIN without `close_notify` for a read error
+    /// already), or a runtime with no clock to time the looks. Every answer before this one is
+    /// whole in `out` by now, and nothing is written behind a large piece still going out; the
+    /// look at `large` keeps that so. Called while not yet probed: written once a connection.
     #[cold]
     #[inline(never)]
     fn probe(&mut self, http11: bool) {
-        if !cfg!(target_os = "linux") || !http11 || self.feed.is_some() || self.switch.is_some() || self.quiet.bound().is_none() {
+        if !cfg!(target_os = "linux")
+            || !http11
+            || self.feed.is_some()
+            || self.switch.is_some()
+            || self.large.is_some()
+            || self.quiet.bound().is_none()
+        {
             return;
         }
         if !(&self.io as &dyn std::any::Any).is::<crate::watch::Watched<tokio::net::TcpStream>>() {
@@ -2163,9 +2172,10 @@ fn timer(bound: Duration, written: u64) -> Pin<Box<Timed>> {
     Box::pin(Timed { bound, written, timer: tokio::time::sleep(bound), check: None })
 }
 
-/// After a probe ([`Conn::probe`]) has flushed: whether the client has reset the connection,
-/// asked of the kernel [`RESET_CHECK`] after the quiet wait began and then at waits that double,
-/// up to `bound`, the quiet bound. The reset, where one came.
+/// After a probe ([`Conn::probe`]): whether the client has reset the connection, asked of the
+/// kernel [`RESET_CHECK`] after the quiet wait began (which it does only once everything written,
+/// the probe included, has flushed) and then at waits that double, up to `bound`, the quiet
+/// bound. The reset, where one came.
 #[cold]
 #[inline(never)]
 fn poll_reset<I: 'static>(

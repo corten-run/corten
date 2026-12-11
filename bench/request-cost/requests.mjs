@@ -570,8 +570,12 @@ export function recorded(name, bytes, expected = cases[name], { live = false } =
   const probed = expected?.quiet === "1.1" && bytes.subarray(0, CONTINUE.length).equals(Buffer.from(CONTINUE));
   const interim = expected?.discardUpload || probed ? Buffer.from(CONTINUE) : undefined;
   if (interim && !bytes.subarray(0, interim.length).equals(interim)) return { bytes, why: "not one exact 100 Continue before the final answer" };
+  const rest = interim ? bytes.subarray(interim.length) : bytes;
+  if (expected?.quiet && rest.subarray(0, CONTINUE.length).equals(Buffer.from(CONTINUE))) {
+    return { bytes, why: expected.quiet === "1.1" ? "more than one 100 Continue before the 503" : "a 100 Continue sent to an HTTP/1.0 request" };
+  }
   const reader = new Answers({ bodyless304: expected?.status === 304 });
-  const frames = reader.push(interim ? bytes.subarray(interim.length) : bytes);
+  const frames = reader.push(rest);
   const count = expected?.stalledOffer ? OFFER_REPLIES : expected?.afterPost ? 2 : 1;
   if (frames.length !== count || reader.pending) {
     return { bytes, why: expected?.stalledOffer ? `expected ${OFFER_REPLIES} complete answers and no more`

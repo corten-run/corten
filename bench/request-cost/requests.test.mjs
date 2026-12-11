@@ -323,9 +323,9 @@ test("an HTTP/1.1 quiet timeout may follow one FIN probe; HTTP/1.0 and a second 
   const probed = Buffer.concat([Buffer.from(CONTINUE), current]);
   assert.equal(recorded("quiet-timeout-own", probed).why, null);
   assert.equal(String(recorded("quiet-timeout-own", probed).bytes), CONTINUE + String(masked(current)));
-  assert.throws(() => recorded("quiet-timeout-own", Buffer.concat([Buffer.from(CONTINUE), probed])), /without Content-Length/);
+  assert.equal(recorded("quiet-timeout-own", Buffer.concat([Buffer.from(CONTINUE), probed])).why, "more than one 100 Continue before the 503");
   const old = Buffer.from(`HTTP/1.0 503 Service Unavailable\r\n${headers}\r\n`);
-  assert.throws(() => recorded("quiet-timeout-10-own", Buffer.concat([Buffer.from(CONTINUE), old])), /without Content-Length/);
+  assert.equal(recorded("quiet-timeout-10-own", Buffer.concat([Buffer.from(CONTINUE), old])).why, "a 100 Continue sent to an HTTP/1.0 request");
 });
 
 test("a capture expected to be silent is held to the expectation it is given, not the named case's", () => {
