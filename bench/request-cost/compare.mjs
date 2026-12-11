@@ -222,21 +222,24 @@ export function figure(text, expect, refused) {
     return proof?.valid && reading.watchFrees?.warm === proof.warm.watch && reading.watchFrees?.counted === proof.counted.watch ? proof.counted : null;
   };
   if (expect.kind === "allocations") {
-    const sound = ["allocations", "frees"].every((kind) => whole(found[kind]) && (!turnover || (
+    const wholeCalls = turnover || expect.case.startsWith("static-");
+    const sound = ["allocations", "frees"].every((kind) => whole(found[kind]) && (!wholeCalls || (
       whole(found.serving?.[kind]) && whole(found.others?.[kind]) && found[kind] === found.serving[kind] + found.others[kind]
     )));
     if (!sound || found.allocations < found.requests || !witnessed(found)) return null;
-    if (turnover) {
-      if (found.pace?.batch !== TURNOVER_ALLOCATION_PACE.batch || found.pace?.pauseMs !== TURNOVER_ALLOCATION_PACE.pauseMs) return null;
-      const sweep = swept(found);
-      const serving = found.serving.calls;
-      if (!sweep || !isAllocatorCalls(found.calls) || !isAllocatorCalls(serving)) return null;
+    if (wholeCalls) {
+      const serving = found.serving?.calls;
+      if (!isAllocatorCalls(found.calls) || !isAllocatorCalls(serving)) return null;
       const total = allocatorTotals(found.calls);
       const servingTotal = allocatorTotals(serving);
       if (total.allocations !== found.allocations || total.frees !== found.frees ||
           servingTotal.allocations !== found.serving.allocations || servingTotal.frees !== found.serving.frees ||
-          Object.entries(serving).some(([name, count]) => count > (found.calls[name] ?? 0)) ||
-          (found.calls.free ?? 0) - (serving.free ?? 0) !== sweep.free) return null;
+          Object.entries(serving).some(([name, count]) => count > (found.calls[name] ?? 0))) return null;
+      if (turnover) {
+        if (found.pace?.batch !== TURNOVER_ALLOCATION_PACE.batch || found.pace?.pauseMs !== TURNOVER_ALLOCATION_PACE.pauseMs) return null;
+        const sweep = swept(found);
+        if (!sweep || (found.calls.free ?? 0) - (serving.free ?? 0) !== sweep.free) return null;
+      }
       const why = nonRequestCalls(serving, found.calls, found.requests);
       if (why) {
         refused?.(why);
@@ -688,14 +691,15 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const compared = answers.filter(({ state }) => state !== "uncompared");
   const units = native ? `${compared.length} slots (${new Set(compared.map(({ name }) => cases[name])).size} distinct configurations)` : `${compared.length} cases`;
   const where = compared.length === answers.length ? `all ${units}` : `${units} both ran`;
+  const captureRule = "with `Date` and non-static `ETag` masked";
   const answered = single ? unread.length > 0 ? `No answer was recorded in ${unread.join(", ")}.` : `One answer was recorded in each of the ${units}.` : (oneBinary === undefined ? [
     differ.length > 0 ? `The two builds answer differently in ${differ.join(", ")}: a count of two builds that answer differently compares two different jobs, which the review weighs.` : "",
     unread.length > 0 ? `No answer to compare in ${unread.join(", ")}.` : "",
-    differ.length + unread.length === 0 ? `Both builds give the same answer, byte for byte with its \`Date\` and \`ETag\` masked, in ${where}.` : "",
+    differ.length + unread.length === 0 ? `Both builds give the same answer, byte for byte ${captureRule}, in ${where}.` : "",
   ] : [
     differ.length > 0 ? `Readings of the same binary recorded different answers in ${differ.join(", ")}.` : "",
     unread.length > 0 ? `One or both readings recorded no answer in ${unread.join(", ")}.` : "",
-    differ.length + unread.length === 0 ? `Both readings recorded the same answer, byte for byte with its \`Date\` and \`ETag\` masked, in ${where}.` : "",
+    differ.length + unread.length === 0 ? `Both readings recorded the same answer, byte for byte ${captureRule}, in ${where}.` : "",
   ]).filter(Boolean).join(" ");
   const notCompared =
     uncompared.size === 0
@@ -757,6 +761,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
     verdict,
     ...(single ? ["The tables show one set of observed readings, not a comparison."] : oneBinary === undefined ? [] : ["The tables below show the available readings from two runs of one binary, not a comparison of two binaries."]),
     answered,
+    "Static ETags are retained. Static 304 captures are header-only and require no `Content-Length`, stricter than [RFC 9110 §8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6), which permits it.",
     ...(pairs.length > 0 ? [`For ${pairs.map(code).join(", ")}, the instructions and allocations are per connection and include both requests, not just the refusal.`] : []),
     ...(offers.length > 0 ? [`For ${offers.map(code).join(", ")}, the instructions and allocations are per connection and include all ${OFFER_REPLIES} requests, not just the offer.`] : []),
     "### Instructions per request or connection",
