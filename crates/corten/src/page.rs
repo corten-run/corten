@@ -1417,19 +1417,15 @@ where
     H: ErrorPageFn<T, S>,
     S: Clone + Send + Sync + 'static,
 {
-    Box::new(move |failure: Failure, parts: Parts| {
-        // Its extractors and handler run in custody of the request's signal, as a route's do, so
-        // a key drawn or a caller read through a signal one of them replaced or took away still
-        // reaches the answer's caching (#3106).
-        let stages = parts.extensions.get::<crate::Signal>().cloned();
-        Box::pin(crate::signal::InCustody::new(page.clone().answer(failure, parts, state.clone()), stages))
-    })
+    Box::new(move |failure: Failure, parts: Parts| Box::pin(page.clone().answer(failure, parts, state.clone())))
 }
 
 /// The app's error page for `failure`, sent with its status.
 pub(crate) async fn error_page(shared: &Shared, asked: Asked, failure: Failure) -> Response {
     let status = failure.status();
     let waits = failure.request_at_fault();
+    // The request's signal, which the error page's extractors may replace in its request.
+    let stages = asked.signal.clone();
     let mut parts = asked.parts();
     // In a debug build, what the failure says is kept for the plain text below: an unlisted
     // component in the layout fails the page and its error page alike.
@@ -1441,8 +1437,19 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked, failure: Failure) 
     // The replacement page runs outside the route handler's submit-key watch.
     let mut render = (shared.error_page)(failure, parts);
     let mut watch = crate::form::KeyWatch::default();
-    let (mut res, drew_key) =
-        std::future::poll_fn(move |cx| watch.poll(Pin::new(&mut render), cx).map(|res| (res, watch.drew()))).await;
+    let (mut res, drew_key) = std::future::poll_fn(move |cx| {
+        // Its extractors and handler run in custody of the request's signal, as a route's do, so a
+        // caller read or a locale negotiated through a signal one of them replaced or took away,
+        // or in a task a `Req` or a signal made there was moved to, reaches the answer (#3106).
+        let custody = crate::signal::Custody::start(&stages);
+        let polled = watch.poll(Pin::new(&mut render), cx);
+        drop(custody);
+        polled.map(|res| {
+            stages.gather();
+            (res, watch.drew())
+        })
+    })
+    .await;
     if res.status().is_success() {
         *res.status_mut() = status;
     } else if !res.status().is_redirection() {
