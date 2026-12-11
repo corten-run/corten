@@ -311,8 +311,8 @@ The body's end does not count. Small chunks that have arrived together are given
 up to 64 bytes with their framing, and such a piece is all a run gives behind the piece taken
 first. The piece handed over with the request, a chunk too large to share 64 bytes, and every
 chunk of a body from its first chunk extension or zero before a size on are given one at a time.
-Under a flood of one-byte chunks, a new client then waits about as long as on hyper's connection
-in v0.3.2, where without the bound it waited about twice as long.
+Under a flood of one-byte chunks, a new client then waited no longer than on hyper's connection
+in v0.3.2 when measured, where without the bound it waited about twice as long.
 
 The body is read from the connection only as the handler asks for it, a read at a time. What its
 client has sent beyond that waits unread (in the socket, or in a transport that reads ahead, such
