@@ -3419,7 +3419,7 @@ impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED> {
                 asset,
                 #[cfg(feature = "compress")]
                 given,
-            } = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref()).await;
+            } = self.layer.secure::<PLANNED>(pending, route, accepts_coding, self.scope.as_deref()).await;
             #[cfg(feature = "compress")]
             let res = crate::compress::finish(res, coding, asset, given);
             #[cfg(not(feature = "compress"))]
@@ -3594,9 +3594,14 @@ impl Secured {
 impl<S: Steps> Layer<S> {
     /// The security policy around the request: the host and same-origin checks first, the
     /// headers last.
-    // Both stage dispatchers use this future. Keep it inlined into their ordinary pass.
-    #[inline(always)]
-    async fn secure(&self, mut pending: Inbound<'_>, route: Route, accepts_coding: bool, scope: Option<&Scope>) -> Secured {
+    // Keep one security future per stage dispatcher so each can inline its only call.
+    async fn secure<const PLANNED: bool>(
+        &self,
+        mut pending: Inbound<'_>,
+        route: Route,
+        accepts_coding: bool,
+        scope: Option<&Scope>,
+    ) -> Secured {
         let req = pending.get();
         let headers = req.headers();
         let mut origin = Origin::new(headers);
