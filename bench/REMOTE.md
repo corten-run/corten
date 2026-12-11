@@ -52,7 +52,7 @@ complete group; the remote launcher does not take `--part`.
 The launcher polls status over SSH every 30 seconds, allowing up to 20 seconds
 per poll. SSH and SCP do not reuse shared connections. After cloud-init,
 the guest enables SSH keepalives so it can close connections whose clients
-stop responding (normally after about one minute). A disconnection during
+stop responding. A disconnection during
 polling does not stop the job. The host packs its results into one archive,
 which is copied back and unpacked under `bench/results-remote/` with
 `run.log` and `remote.json`.
