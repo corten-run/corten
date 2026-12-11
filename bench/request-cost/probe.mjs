@@ -457,12 +457,13 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
  * return that `pace`. Fails when the first thread did not serve, when the turnover sweep missed
  * a boundary, or on a kept connection when the other threads exceed the tick allowance.
  * @param {string} binary @param {string} name
- * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean, strict?: boolean, expected?: Parameters<typeof unexpected>[2] }} how `scratch`: a directory for the dumps
+ * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean, strict?: boolean, expected?: Parameters<typeof unexpected>[2], reach?: (profiles: string[], instructions: number) => import('./reach.mjs').Reach | null }} how `scratch`: a directory for the dumps
  */
-export async function counted(binary, name, { cpu, port, depth, scratch, allocations = false, strict, expected }) {
+export async function counted(binary, name, { cpu, port, depth, scratch, allocations = false, strict, expected, reach }) {
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
+  if (reach) options.push("--dump-instr=yes");
   const { configuration, hosts, own, accessLog, turnover, afterPost, parkedFin, quiet, replyAfterFin, discardUpload, closingDrain, bodyReset, stalledOffer, request } = /** @type {typeof cases[string]} */ (cases[name]);
   const fin = quiet || replyAfterFin;
   const watchClose = parkedFin ? "parked" : Boolean(afterPost && own);
@@ -565,7 +566,8 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
+  const observed = reach?.(turnover ? [profile, ...rest] : [profile], window.serving + (turnover ? window.others : 0));
+  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, reach: observed, watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */

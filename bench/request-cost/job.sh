@@ -408,21 +408,27 @@ read|read-release|diagnose)
       out=$output/$side/$file
       stdout=$out
       if [ "$releasing" = yes ]; then stdout=$output/release-reading.tmp; fi
-      answer_args=()
-      if [ "$script" = count.mjs ]; then answer_args=("${historical_args[@]}"); fi
+      extra_args=()
+      if [ "$script" = count.mjs ]; then extra_args=("${historical_args[@]}"); fi
+      # The identical-binary path and release comparisons need no reach proof.
+      if [ "${4:-}" = --reuse-identical ] && [ "${digests[base]}" != unbuilt ] &&
+         [ "${digests[head]}" != unbuilt ] && [ "${digests[base]}" != "${digests[head]}" ]; then
+        case "$file" in count-*.json) extra_args+=(--reach) ;; esac
+      fi
       for attempt in 1 2; do
         echo "$(date +%T) $side $file, attempt $attempt"
         if [ "$releasing" = yes ]; then binary=$(release_probe "$side"); fi
         status=0
         # shellcheck disable=SC2086 # the options are words
-        collect "$side" node "$kit/$script" "$binary" --cpu "$cpu" $options "${answer_args[@]}" > "$stdout" 2> "$out.said" < /dev/null || status=$?
+        collect "$side" node "$kit/$script" "$binary" --cpu "$cpu" $options "${extra_args[@]}" > "$stdout" 2> "$out.said" < /dev/null || status=$?
         if [ "$status" = 0 ]; then
           if [ "$releasing" = yes ]; then
             digest=$(sha256sum < "$stdout")
             printf '%s %s %s %s\n' "$release_id" "$side" "$file" "${digest%% *}" >> "$output/release-readings"
             mv -- "$stdout" "$out"
           fi
-          cat "$out"
+          # Keep the reach lists in the sealed receipt, not in the job log.
+          if [ "${extra_args[0]:-}" = --reach ]; then cat "$out.said"; else cat "$out"; fi
           rm "$out.said"
           break
         fi

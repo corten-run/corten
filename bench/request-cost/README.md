@@ -571,6 +571,43 @@ planned reading must be valid. A deadline, missing reading or unexplained
 difference does not establish readiness. As with
 ordinary readings, retry a refused reading, not a figure you did not like.
 
+## Counted-window reach
+
+For two distinct built probes, the hosted job's **Download the reach map** link gives the changed
+machine-code extents and the counted windows that reached them. For a local comparison collected
+with `job.sh read <build-directory> <cpu> --reuse-identical`, use the same directory for both
+arguments below. In the hosted job the second argument is the assembled, verified readings.
+
+```sh
+node bench/request-cost/reach-report.mjs <build-directory> <readings-directory> > reach.json
+```
+
+Reach collection requires GNU `readelf` (`binutils`) and the probes' full ELF symbol tables.
+`count.mjs --json --reach` reads instruction addresses from the very same three Callgrind dumps
+as the counts: only the serving thread for kept rows, all counted threads for turnover. Warm-up,
+answer captures, allocation runs and callees' inclusive costs are not used. The receipt names
+its probe by SHA-256; the report checks that digest and the window's instruction total. An
+unavailable reach map does not turn a valid count into a refusal or change the gate's verdict.
+
+`code` lists changed, added, removed and unmatched extents, even when no recorded window
+reached them. Names are the exact ELF symbols (aliases of the same extent stay together); an
+identity must be unique on both sides to compare its raw bytes, with no address or relocation
+normalization. A repeated identity or a symbol with no byte extent is unmatched. An executable
+section with no function symbols, such as a PLT, is compared as a whole. Instructions outside
+known probe extents or in an unknown object are unattributed; named objects outside the probe
+are tallied separately, not byte-matched. The map does not compare data, external libraries,
+source reach or any request not made by the fixture.
+
+`cases` lists both sets of counts and medians, the absolute width of base's three-window span
+(`baseSpan`) and the signed median movement (`movement`). Each extent's per-side `reached` list
+identifies the row by its receipt filename and the one-based window numbers. An empty list
+means no validated window reached the extent, not that a missing window would not reach it.
+Missing or unattributed reach cannot show that a row was unaffected. Check the ordinary verdict
+for answers, allocations and idle memory. The map cannot waive any miss or substitute for an
+independent review of which workloads cover the affected path. Each row still repeats one
+request fixture (or one fixed sequence); a second independent request variant per case is
+not collected yet.
+
 ## How a number is read
 
 **Instructions.** A count is one run of the probe under callgrind. The client checks the case's

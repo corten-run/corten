@@ -38,6 +38,7 @@ import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
 import { answerConnection } from "./own-http1.mjs";
 import { WithoutOwnHttp1, checkFileRepresentation, connect, counted, send, sendEach, start } from "./probe.mjs";
 import { hasHistoricalCookiePath, historicalExpected } from "./release-differences.mjs";
+import { image, windowReach } from "./reach.mjs";
 import { cases, countCases, recorded, screenDocument, selectConnection, unexpectedScreenDocument } from "./requests.mjs";
 
 const nativeConnection = process.env.REQUEST_COST_NATIVE === "1";
@@ -56,6 +57,7 @@ const { values, positionals } = parseArgs({
     "answer-digests": { type: "string" },
     "historical-v031": { type: "string" },
     "strict-pipelining": { type: "boolean", default: false },
+    reach: { type: "boolean", default: false },
     json: { type: "boolean", default: false },
   },
 });
@@ -86,6 +88,7 @@ if (values.reps !== undefined && (values.allocations || values.answers !== undef
 if (values.answers !== undefined && depth !== 1) throw new Error("--answers sends its requests one at a time: it takes no --depth");
 if (values.answers !== undefined && values.json) throw new Error("--json is of a count: --answers writes files");
 if (values["answer-digests"] !== undefined && values.answers === undefined) throw new Error("--answer-digests requires --answers");
+if (values.reach && (!values.json || values.allocations || values.answers !== undefined)) throw new Error("--reach requires --json instruction counts");
 const reps = whole("reps", values.reps ?? "3");
 const port = whole("port", values.port);
 const cpu = values.cpu;
@@ -110,16 +113,28 @@ async function count() {
   if (!values.json) console.log(row(["case", "median", "least", "most", "seconds", "other threads", "counts"]));
   await forCases(names, "instruction counts", async (name) => {
     const windows = [];
+    let executable;
+    if (values.reach) {
+      try { executable = image(binary); }
+      catch (error) { console.error(`Reach unavailable: ${error instanceof Error ? error.message : String(error)}`); }
+    }
+    const reach = executable && ((/** @type {string[]} */ profiles, /** @type {number} */ instructions) => {
+      try { return windowReach(executable, profiles, instructions); }
+      catch (error) {
+        console.error(`Reach unavailable: ${error instanceof Error ? error.message : String(error)}`);
+        return null;
+      }
+    });
     try {
-      for (let rep = 0; rep < reps; rep += 1) windows.push(await counted(binary, name, { cpu, port, depth, strict, scratch, expected: historical.get(name) }));
+      for (let rep = 0; rep < reps; rep += 1) windows.push(await counted(binary, name, { cpu, port, depth, strict, scratch, reach, expected: historical.get(name) }));
     } catch (error) {
       if (!(error instanceof WithoutOwnHttp1)) throw error;
       unsupported("instructions", name, error);
       return;
     }
     const turnover = cases[name]?.turnover;
-    const readings = windows.map(({ serving, seconds, others, threads, watchFrees, watchProfiles, postReads, refusalClose, finReply, discardReads, drainReads, resetReads, offerReads }) => ({
-      instructions: turnover ? serving + others : serving, seconds, others, threads, ...(turnover && { serving, watchFrees, watchProfiles }),
+    const readings = windows.map(({ serving, seconds, others, threads, reach, watchFrees, watchProfiles, postReads, refusalClose, finReply, discardReads, drainReads, resetReads, offerReads }) => ({
+      instructions: turnover ? serving + others : serving, seconds, others, threads, ...(reach !== undefined && { reach }), ...(turnover && { serving, watchFrees, watchProfiles }),
       ...(postReads && { postReads }), ...(refusalClose && { refusalClose }),
       ...(finReply && { finReply }), ...(discardReads && { discardReads }), ...(drainReads && { drainReads }),
       ...(resetReads && { resetReads }), ...(offerReads && { offerReads }),
@@ -128,9 +143,11 @@ async function count() {
     // The longest window, and the most the other threads ran in one, with how many they were.
     const seconds = Math.max(...windows.map((window) => window.seconds)).toFixed(1);
     const most = windows.reduce((a, b) => (b.others > a.others ? b : a));
-    const measured = { ...of("instructions", name), counts, median: median(counts), windows: readings };
+    const measured = { ...of("instructions", name), counts, median: median(counts), windows: readings, ...(executable && { probeSha256: executable.sha256 }) };
     const split = turnover ? ` (serving + others per window; warm/count watch frees: ${windows.map(({ serving, others, watchFrees }) => `${serving} + ${others}; ${watchFrees?.warm}/${watchFrees?.counted}`).join(", ")})` : "";
-    console.log(values.json ? JSON.stringify(measured) : row([label(name), median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split);
+    const human = row([label(name), median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split;
+    if (values.reach) console.error(human);
+    console.log(values.json ? JSON.stringify(measured) : human);
   });
 }
 

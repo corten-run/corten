@@ -1,0 +1,166 @@
+// The reach of the counted instructions in a probe ELF, not a call graph or a source map.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync, realpathSync } from "node:fs";
+
+const sha256 = (/** @type {Buffer} */ bytes) => createHash("sha256").update(bytes).digest("hex");
+/** @typedef {{ kind: 'function' | 'section', names: string[], start: number, size: number, digest: string | null }} Code */
+/** @typedef {{ binary: string, sha256: string, code: Code[], ends: number[] }} Image */
+/** @typedef {{ functions: number[], mapped: number, outside: number, unknown: number }} Reach */
+
+/** Read the actual bytes using GNU readelf's ELF section offsets and symbol extents. @param {string} binary */
+export function image(binary) {
+  const path = realpathSync(binary);
+  const bytes = readFileSync(path);
+  const elf = execFileSync("readelf", ["-WSs", "--", path], {
+    encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, maxBuffer: 16 * 1024 * 1024,
+  });
+  const code = executableCode(elf, bytes);
+  let end = 0;
+  const ends = code.map(({ start, size }) => (end = Math.max(end, start + size)));
+  return { binary: path, sha256: sha256(bytes), code, ends };
+}
+
+/** @param {string} elf @param {Buffer} bytes @returns {Code[]} */
+export function executableCode(elf, bytes) {
+  if (!/^Symbol table '\.symtab' /m.test(elf)) throw new Error("probe ELF has no full symbol table");
+  const sections = new Map();
+  const functions = new Map();
+  const lines = elf.split("\n");
+  for (const line of lines) {
+    const section = /^\s*\[\s*(\d+)\]\s+(\S+)\s+PROGBITS\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+[0-9a-f]+\s+(\S+)/.exec(line);
+    if (!section || !section[6].includes("X")) continue;
+    const [, index, name, address, offset, length] = section;
+    const [start, file, size] = [address, offset, length].map((n) => Number.parseInt(n, 16));
+    if (![start, file, size, start + size, file + size].every(Number.isSafeInteger) || file + size > bytes.length) {
+      throw new Error("invalid executable ELF section extent");
+    }
+    sections.set(index, { name, start, file, size, sized: false, unsized: false });
+  }
+  for (const line of lines) {
+    const symbol = /^\s*\d+:\s+([0-9a-f]+)\s+(\d+)\s+(?:FUNC|IFUNC)\s+\S+\s+\S+\s+(\d+)\s+(\S+)\s*$/.exec(line);
+    if (!symbol) continue;
+    const [, address, length, index, name] = symbol;
+    const section = sections.get(index);
+    if (!section) continue;
+    const start = Number.parseInt(address, 16), size = Number(length);
+    const offset = start - section.start;
+    if (!Number.isSafeInteger(offset + size) || offset < 0 || offset + size > section.size) {
+      throw new Error("invalid executable ELF function extent");
+    }
+    const key = `${start}:${size}`;
+    if (size) section.sized = true;
+    else section.unsized = true;
+    let entry = functions.get(key);
+    if (!entry) {
+      entry = { kind: "function", names: new Set(), start, size, digest: size ? sha256(bytes.subarray(section.file + offset, section.file + offset + size)) : null };
+      functions.set(key, entry);
+    }
+    entry.names.add(name);
+  }
+  if (!functions.size) throw new Error("probe ELF has no executable function symbols");
+  const code = Array.from(functions.values(), (entry) => ({ ...entry, names: [...entry.names].sort() }));
+  // Linker stubs such as .plt often have no ELF function symbols. Compare the entire section
+  // in that case, not a guess at its function names or which bytes of a stub matter.
+  for (const { name, start, file, size, sized, unsized } of sections.values()) {
+    if (sized || unsized || !size) continue;
+    code.push({ kind: "section", names: [name], start, size, digest: sha256(bytes.subarray(file, file + size)) });
+  }
+  return code.sort((a, b) => a.start - b.start || a.size - b.size);
+}
+
+/** Find all extents containing an instruction. Overlapping functions both get credit. @param {Image} image @param {number} at */
+function covering({ code, ends }, at) {
+  let first = 0, stop = code.length;
+  while (first < stop) {
+    const mid = (first + stop) >>> 1;
+    if (ends[mid] < at) first = mid + 1;
+    else stop = mid;
+  }
+  const found = [];
+  for (let i = first; i < code.length && code[i].start <= at; i++) {
+    const { start, size } = code[i];
+    if (at < start + size || (!size && at === start)) found.push(i);
+  }
+  return found;
+}
+
+/**
+ * Read self Ir only: the cost line immediately after `calls=` is inclusive, not another
+ * execution of its caller. Count every self cost and reconcile it against each dump's total.
+ * `ob=` is the charged object; `cob=` is only the called object's name. Never use the warm dump.
+ * @param {Image} image @param {string[]} profiles @param {number} expected @returns {Reach}
+ */
+export function windowReach(image, profiles, expected) {
+  let mapped = 0, outside = 0, unknown = 0;
+  const functions = new Set();
+  const locations = new Map();
+  for (const profile of profiles) {
+    let object, inclusive = false, positions = false, events = false, total, sum = 0;
+    for (const line of profile.split("\n")) {
+      if (line.startsWith("positions:")) positions = line.trimEnd() === "positions: instr line";
+      else if (line.startsWith("events:")) events = line.trimEnd() === "events: Ir";
+      else if (line.startsWith("totals:")) total = Number(line.slice(7));
+      else if (line.startsWith("ob=")) object = line.slice(3);
+      else if (line.startsWith("calls=")) inclusive = true;
+      else if (/^[0-9]/.test(line)) {
+        const cost = /^(0x[0-9a-f]+|\d+) \d+ (\d+)\s*$/.exec(line);
+        if (!cost || !positions || !events) throw new Error("unexpected Callgrind instruction cost line");
+        if (inclusive) { inclusive = false; continue; }
+        const ir = Number(cost[2]);
+        sum += ir;
+        if (ir === 0) continue;
+        if (object === image.binary) {
+          let ids = locations.get(cost[1]);
+          if (ids === undefined) {
+            ids = covering(image, Number(cost[1]));
+            locations.set(cost[1], ids);
+          }
+          if (!ids.length) unknown += ir;
+          else {
+            mapped += ir;
+            for (const id of ids) functions.add(id);
+          }
+        } else if (!object || object === "???") unknown += ir;
+        else outside += ir;
+      }
+    }
+    if (!positions || !events || inclusive || !Number.isSafeInteger(total) || total !== sum) {
+      throw new Error("Callgrind self costs do not account for the dump's instructions");
+    }
+  }
+  if (!mapped || mapped + outside + unknown !== expected) throw new Error("reach does not account for the counted window");
+  return { functions: [...functions].sort((a, b) => a - b), mapped, outside, unknown };
+}
+
+/**
+ * Match a unique exact alias set, then compare its bytes. A repeated identity or an extent
+ * without bytes is unmatched, never an unchanged function. A missing unique identity is an
+ * addition/removal, not a guess based on similarly demangled names or where the code landed.
+ * @param {Code[]} base @param {Code[]} head
+ * @returns {{ status: 'changed' | 'added' | 'removed' | 'unmatched', base?: number, head?: number }[]}
+ */
+export function differences(base, head) {
+  const group = (/** @type {Code[]} */ code) => {
+    const byName = new Map();
+    for (const [i, entry] of code.entries()) {
+      const key = JSON.stringify([entry.kind, entry.names]);
+      if (!byName.has(key)) byName.set(key, []);
+      byName.get(key).push(i);
+    }
+    return byName;
+  };
+  const as = group(base), bs = group(head);
+  /** @type {ReturnType<typeof differences>} */
+  const result = [];
+  for (const key of new Set([...as.keys(), ...bs.keys()])) {
+    const a = as.get(key) ?? [], b = bs.get(key) ?? [];
+    if (a.length > 1 || b.length > 1 || a.some((i) => base[i].digest === null) || b.some((i) => head[i].digest === null)) {
+      for (const i of a) result.push({ status: "unmatched", base: i });
+      for (const i of b) result.push({ status: "unmatched", head: i });
+    } else if (!a.length) result.push({ status: "added", head: b[0] });
+    else if (!b.length) result.push({ status: "removed", base: a[0] });
+    else if (base[a[0]].digest !== head[b[0]].digest) result.push({ status: "changed", base: a[0], head: b[0] });
+  }
+  return result;
+}
