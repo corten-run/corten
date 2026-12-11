@@ -33,7 +33,8 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `probe.build` | The build command, run in the probe's copy. |
 | `probe.binary` | The built binary under the target directory, as `release/probe`. |
 | `probe.start` | The command that serves `$BIN` on `127.0.0.1:$PORT`: the allocator, its settings and the probe's configuration belong here, since a server sees `PATH`, `HOME`, `PORT` and `BIN` and nothing else of the shell `run.sh` is run from. It must be, or `exec`, the process that listens: the kit stops the process the command is and nothing it started, so a command that starts the server and waits (a shell that does not `exec` it, say) can end on TERM and leave the server listening, and `verify.sh` fails when anything still accepts on its port after a stop. A workload may give a `start` of its own. |
-| `host.cpuModel` | Text the host's CPU model must contain, or `null` for any. |
+| `host.split` | `true` for a split plan, otherwise absent. The individual assignments go in the posted plan. |
+| `host.cpuModel` | For a split plan, the exact CPU model all hosts must have, as `sh run.sh --host-id` prints it after `model `. Otherwise, text the host's CPU model must contain, or `null` for any. |
 | `host.cpus` | `server`, `load` (a list) and `driver`: CPUs of their own for the server, `wrk`, and the driver with `perf`. |
 | `load` | `threads` and `connections` of `wrk`, and a turn's `seconds`. |
 | `R` | Recorded pairs per placement, after one that is not. |
@@ -568,16 +569,18 @@ side's aligned sections, its list and the second pads' lines.
     that already holds results; a second run in another work directory or on another host, or
     results thrown away, it cannot see. Running each part once and keeping what it left is the
     author's. For [workloads on separate hosts](../../CONTRIBUTING.md#workloads-on-separate-hosts),
-    declare the assignments in the posted plan, not in `plan.json`. The kit checks the CPU model
-    but does not enforce those assignments. `results/host-id.txt` records model, microcode,
-    kernel and OS, plus `machine-id` (the SHA-256 of `corten-placement/v1`, a newline, the Linux
-    machine ID, and a final newline) and `boot-id` (the Linux boot UUID). Keep those IDs in the
-    qualification record for the declared host label. For each part a reviewer can match them
-    to that record and, when there is a pilot in the same plan, to its IDs. Match each
-    `placement.txt` to its part's run ID and check its UTC `started` and `ended` lines for
-    overlap between parts assigned to one host. A host record is not an attestation of quiet
-    or physical hardware. Older receipts lack the two IDs; their model and timestamps alone
-    cannot show that two parts ran on the same machine.
+    run `sh run.sh --host-id` from the kit directory on each host before any turn. It prints the
+    same fields as `results/host-id.txt` without running a probe: model, microcode, kernel, OS,
+    `machine-id` (the SHA-256 of `corten-placement/v1`, a newline, the Linux machine ID, and a final
+    newline) and `boot-id` (the Linux boot UUID). Put those two IDs alongside each host label in
+    the posted plan or amended assignment, not in `plan.json`. The kit enforces the exact CPU
+    model in `plan.json` for a split plan but does not enforce the posted assignments. Match
+    each part's IDs to its posted assignment. Match each `placement.txt` to its part's run ID
+    and check its UTC `started` and `ended` lines for overlap between parts assigned to one host.
+    Equal fingerprints alone do not identify one machine: cloned images can carry the same
+    machine ID. The boot ID distinguishes their running instances. The record does not attest
+    quiet or physical hardware. Older receipts lack the IDs; model and timestamps alone cannot
+    show that two parts ran on the same machine.
 11. It compares an A/A's setup with a plan's only so far. For a K from the plan's own pilot: the
     workload, the plan file and the files it names by path, which is everything a plan says, and
     the CPU model.
@@ -651,8 +654,9 @@ files of those names under the tag `evidence/deadline-timer-2`; about a fifth of
 ## Tests
 
 `npm run check` runs `pads.test.mjs`, `stats.test.mjs`, `map.test.mjs`, `report.test.mjs`,
-`answers.test.mjs`, `trend.test.mjs` and `verify.test.mjs` without a bench host. Two of them read earlier runs' kept files where they are kept, under the
-tags `evidence/placement-sizing-1999` (an A/A's counts) and `evidence/placement-aligned-code-6`
+`answers.test.mjs`, `trend.test.mjs` and `verify.test.mjs` without a bench host. The Linux
+fixture that runs the full dry-run pipeline skips when `/etc/machine-id` is missing. Two test
+files read earlier runs' kept files under the tags `evidence/placement-sizing-1999` (an A/A's counts) and `evidence/placement-aligned-code-6`
 (the maps), which are too large for `bench/`; in a checkout without those tags they fail with the
 `git fetch` that brings them ([`tags.mjs`](tags.mjs)).
 

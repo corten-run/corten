@@ -100,6 +100,15 @@ test("the example plan is usable, and each field that is not is named", () => {
   bad((p) => { p.workloads[0].mask = [{ header: "age", value: "3" }]; }, "age has a field other than header and range");
 });
 
+test("a split plan requires an exact CPU model without changing older plans", () => {
+  for (const cpuModel of [null, undefined, "", " ", " Model "])
+    has(problems(plan((p) => { p.host.split = true; p.host.cpuModel = cpuModel; })), "host.cpuModel: a split plan needs one exact CPU model");
+  has(problems(plan((p) => { p.host.split = false; })), "host.split: true for a split plan, or absent");
+  assert.deepEqual(problems(plan((p) => { p.host.split = true; p.host.cpuModel = "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz"; })), []);
+  assert.deepEqual(problems(plan((p) => { p.host.cpuModel = null; })), []);
+  assert.deepEqual(problems(plan((p) => { p.host.cpuModel = "Xeon"; })), []);
+});
+
 test("a chunked plan declares every body byte and cannot supply its own framing", () => {
   const usable = { method: "POST", path: "/post", headers: [], body: "é\0", chunked: [1, 2], batch: 3 };
   const withRequest = (request) => problems(plan((p) => { p.workloads[0].request = request; }));
@@ -459,12 +468,15 @@ test("the runner records distinct machines and boots without exposing raw machin
   const source = readFileSync(join(here, "run.sh"), "utf8").replaceAll("\r\n", "\n");
   const record = source.match(/^record_host_id\(\) \{\n[\s\S]*?^\}/m)?.[0];
   assert.ok(record, "run.sh must write a host identity");
-  assert.match(source, /^record_host_id >"\$RES\/host-id\.txt" \|\| finish 1 /m);
+  assert.match(source, /^record_host_id "\$model" >"\$RES\/host-id\.txt" \|\| finish 1 /m);
   const firstMachine = "a".repeat(32), secondMachine = "b".repeat(32);
   const firstBoot = "12345678-9abc-def0-1234-56789abcdef0", secondBoot = "12345678-9abc-def0-1234-56789abcdef1";
   const fixtures = [
     [firstMachine, firstBoot], [firstMachine, secondBoot], [secondMachine, firstBoot],
-    ["missing", firstBoot], [firstMachine, "missing"], ["invalid", firstBoot], [firstMachine, "invalid"],
+    ["missing", firstBoot], [firstMachine, "missing"],
+    ["invalid", firstBoot], [firstMachine, "invalid"],
+    ["g" + firstMachine.slice(1), firstBoot], [firstMachine, firstBoot.replace("-", "a")],
+    ["0".repeat(32), firstBoot],
   ];
   const got = spawnSync("sh", ["-u", "-c", `
 cat() {
@@ -476,11 +488,10 @@ cat() {
 }
 awk() { printf '%s\\n' 0x1; }
 uname() { printf '%s\\n' fixture-kernel; }
-model='Same CPU model'
 ${record}
 while [ "$#" -gt 0 ]; do
     fixture_machine=$1 fixture_boot=$2
-    record_host_id
+    record_host_id 'Same CPU model'
     printf 'exit %s\\n' "$?"
     shift 2
 done
@@ -490,7 +501,7 @@ done
     const id = createHash("sha256").update(`corten-placement/v1\n${machine}\n`).digest("hex");
     return `model Same CPU model\nmicrocode 0x1\nkernel fixture-kernel\nmachine-id ${id}\nboot-id ${boot}\nexit 0\n`;
   });
-  assert.equal(got.stdout.replaceAll("\r\n", "\n").replace(/^os .*\n/gm, ""), receipts.join("") + "exit 1\n".repeat(4));
+  assert.equal(got.stdout.replaceAll("\r\n", "\n").replace(/^os .*\n/gm, ""), receipts.join("") + "exit 1\n".repeat(fixtures.length - receipts.length));
 });
 
 test("the placement writer does not finish a receipt for changed binary bytes", (t) => {

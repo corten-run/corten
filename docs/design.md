@@ -9934,30 +9934,22 @@ rules something out.
     models are useful across applicable runs; matched probes
     and resolved catalog A/As stand in for what the image's change can resolve; on independently
     qualified hosts of one setup, the host does not interact with the change enough to alter a
-    workload's verdict); measured (two K = 100 `api` pilots on the same recorded setup, base
-    `2e96b6493` against itself for
-    [#2860 Serve CONNECT tunnels an app opts into on both HTTP/1.1 connections](https://github.com/corten-run/corten/pull/2860),
-    rejected independence at lag-1 p = 0.016 and 0.010, respectively. The second used a new
-    order seed and also rejected the run-order test at p = 0.002. Neither pilot sized a gate.
-    The recurrence does not establish its cause or support another sizing rule); measured (one
-    run for
+    workload's verdict); measured (one run for
     [#2002 Compare the header lines most requests carry before searching or parsing them](https://github.com/corten-run/corten/pull/2002),
     [archived under `evidence/stage-header-checks-2002`](https://github.com/corten-run/corten/tree/evidence/stage-header-checks-2002/stage-header-checks-2002):
     three workloads each ran on its own Xeon Platinum 8280, and all three A/As resolved at
     K = 60. The run did not repeat any workload on a second host or compare the elapsed time
     with a one-host run, and used no pilot-sized gates); measured (on one host for
     [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049),
-    six pilots took 6.67 hours of turns, from the start and last placement in each
-    `results/progress.log` in the retained `phase2-pilot-control-evidence.tgz` archive. The
-    `planned` pilot was ineligible. The five posted gates took 6.23 hours, including
-    [`page`'s 56 minutes 5 seconds](https://github.com/corten-run/corten/pull/3049#issuecomment-7607553694)
-    and [`control`'s 58 minutes 50 seconds](https://github.com/corten-run/corten/pull/3049#issuecomment-7608879463),
-    for 12.90 hours of turns in all); reasoned (replaying those times two workloads to each
-    of three hosts gives an estimated 4.87 hours on the busiest host if `pipeline` shares with
-    `planned`, the best pairing in hindsight. An assignment fixed before the pilots that paired
-    `pipeline` with any other workload would instead have taken 5.65 to 5.85 hours in the
-    replay. Total turns are unchanged; no builds, host preparation or provisioning are in
-    those figures, and no split of that plan was run); reasoned (each workload's measurements
+    base `ba8aeb9643`, the [six pilot and five gate progress logs](https://github.com/corten-run/corten/tree/evidence/split-workloads-3049-timing/split-workloads-3049-timing)
+    give 6.67 hours of pilot turns and 6.23 hours of gate turns, 12.90 hours in all. The
+    `planned` pilot was ineligible. The [log SHA-256 manifest](https://github.com/corten-run/corten/blob/evidence/split-workloads-3049-timing/split-workloads-3049-timing/SHA256SUMS)
+    has SHA-256 `ceffd735d10c51fab0f7fcfd7795d70474d22d372b0aeda001e1fd2821a9bb2a`.
+    A replay estimate from those measurements, with two workloads to each of three hosts, is
+    4.87 hours on the busiest host if `pipeline` shares with `planned`, the best pairing in
+    hindsight. Pairing `pipeline` with any other workload gives an estimated 5.65 to 5.85 hours.
+    Total turns are unchanged; no builds, host preparation or provisioning are in those figures,
+    and no split of that plan was run); reasoned (each workload's measurements
     stay paired within one host, so splitting the schedule changes when a comparison is
     read, not what it compares); value
     (Fast, and proven fast; Verified, not assumed, README Values).
@@ -10160,16 +10152,10 @@ rules something out.
     `plain` pilot's report and refusal to size K, the two run-order tests in `pilot.mjs` at
     `380ead3e1`, and the `unstaged` gated report's K and A/A bounds. The rules for sizing and
     reading are unchanged;
-    2026-12-10, reopened for repeated run-order failures after checking the two CONNECT `api`
-    pilots' host records for base `2e96b6493`, the posted
-    [fresh plan](https://github.com/corten-run/corten/pull/2860#issuecomment-7494834463)
-    and [the decision to leave `api` unread](https://github.com/corten-run/corten/pull/2860#issuecomment-7504762589).
-    The eligibility and sizing rules stand; 2026-12-10, the three-host run's declared plan,
-    start logs and gated reports under
-    `evidence/stage-header-checks-2002` (`2fb31fbaa`), and the retained pilot logs and posted
-    gate times through `control` on
-    [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049).
-    The three-host timing for the latter is a replay, not a new run.
+    2026-12-10, the three-host run's declared plan, start logs and gated reports under
+    `evidence/stage-header-checks-2002` (`2fb31fbaa`), and the six pilot and five gate progress
+    logs under `evidence/split-workloads-3049-timing` (base `ba8aeb9643`). The three-host timing
+    for the latter is a replay, not a new run.
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at

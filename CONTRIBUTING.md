@@ -1396,10 +1396,13 @@ establish a general ranking.
       Linux hosts ([design Choice 72](docs/design.md#choice-placement-runs)). This does not split
       single-build comparisons or their [Choice 71](docs/design.md#choice-layout-floor) layout
       controls. In the posted plan, before the first turn anywhere under it (including a dry-run
-      turn), name each workload's host by a label tied to its machine and boot record, and
-      declare the common setup, including one exact CPU model for all hosts. Declare any
-      differences in kernel or microcode by host and report the observed versions alongside
-      the results. The differences do not relax the setup matching required for sizing.
+      turn), assign each workload to a host label and give each label's machine ID fingerprint
+      and Linux boot ID. Never run the candidate to choose the hosts. Declare the common setup,
+      including one exact CPU model for all hosts (`"split": true` and the full `cpuModel` in
+      `plan.json`'s `host`). Declare any differences in kernel or microcode by host and report
+      the observed versions with the results. The differences do not relax the setup matching
+      required for sizing. The [placement kit](bench/placement/README.md#what-it-does-not-do)
+      gives the command for recording the IDs before a turn.
 
       A workload's pilot, if this plan runs one, and its gated part (change and two-direction
       A/A) stay on its assigned machine and boot. No part, placement or pair is split, and no
@@ -1412,18 +1415,25 @@ establish a general ranking.
 
       A host may be replaced only before the plan's first turn, if it is lost or fails those
       checks. Keep the refusal or loss record, qualify the replacement and post the amended
-      assignment before any host turns. After that first turn the assignments are fixed, even
-      for a workload that has not started. If a host is lost, reboots or fails its checks, keep
-      what it left: unstarted parts are not read and failed or incomplete comparisons have no
-      bound. An unresolved A/A does not pass. None is rerun on another host under that plan.
-      Where the ineligible-pilot rule above permits a new plan, it may name a different host
-      if that change addresses the cause of ineligibility; keep the original refusal and declare
-      the new setup before any of its turns.
+      assignment with its fingerprint and boot ID before any host turns. After the first turn
+      the assignments are fixed, even for a workload that has not started. Keep a refusal
+      before a part's first turn. The part may start in a new work directory on its assigned
+      machine and boot after the refusal is corrected and the host checks pass, but only if
+      the record shows that part turned nothing. If a host is lost, reboots or fails its
+      checks and cannot continue under these rules, keep what it left: unstarted parts are
+      not read and failed or incomplete comparisons have no bound. An unread workload does
+      not pass unless the maintainer accepts it as unread. An unresolved A/A does not pass.
+      No part is moved to another host under that plan. A later plan may read the workload
+      elsewhere only where item 2 already permits a new reading. Where the ineligible-pilot
+      rule above permits a new plan, the maintainer must accept the stated cause and how a
+      change of host addresses it before a new host is used. Keep the original refusal and
+      post the new assignment before any turn under the new plan.
 
       For a catalog count not already taken, declare its host before the same first turn. Run
       the count and its image A/A alone on that host under the catalog rule above. It must use
       the plan's CPU model and pass the applicable host checks, but need not use the host of the
-      probe workload named for that target. An earlier count that binds is not taken again.
+      probe workload named for that target. A count an earlier plan declared and took is not
+      taken again.
       Plans already declared before this rule is on `main` are read as declared. The choice of
       counted or measured, the coverage owed and the trend's standing plan do not change.
    2. Memory (allocation, buffer sizes, copies, data layout): the count and times, because a

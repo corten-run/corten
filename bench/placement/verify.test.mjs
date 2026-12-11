@@ -280,7 +280,8 @@ test("verify.sh uses the head pad list from a balanced plan, not the first list 
 });
 
 test("balanced gated dry run builds, verifies and turns q on the head; a failed turn drops its block", {
-  skip: !tools || spawnSync("sh", ["-c", "command -v cc && command -v readelf && command -v git"]).status !== 0,
+  skip: !tools ? LINUX.skip : !existsSync("/etc/machine-id") ? "needs /etc/machine-id to record the host" :
+    spawnSync("sh", ["-c", "command -v cc && command -v readelf && command -v git"]).status !== 0 ? "needs cc, readelf and git" : false,
 }, (t) => {
   const dir = join(tmp, "balanced-gated"), work = join(dir, "work"), kit = join(dir, "bench", "placement"), bin = join(dir, "tools");
   t.after(() => { for (const port of [18083, ...PORTS]) assert.ok(!taken(port), `still listening on ${port}`); });
@@ -310,6 +311,13 @@ test("balanced gated dry run builds, verifies and turns q on the head; a failed 
   if (cpus.length < 2) { t.skip("needs separate CPUs for the fixture server and load"); return; }
   const pl = JSON.parse(readFileSync(join(here, "example", "plan.json")));
   pl.base = pl.head = commit;
+  const host = ok("sh", join(kit, "run.sh"), "--host-id");
+  const model = /^model (.+)$/m.exec(host)?.[1];
+  assert.ok(model && model.length > 1 && /[A-Za-z0-9]/.test(model), host);
+  assert.match(host, /^machine-id [a-f0-9]{64}$/m);
+  assert.match(host, /^boot-id [a-f0-9-]{36}$/m);
+  pl.host.split = true;
+  pl.host.cpuModel = model;
   const driver = cpus[2] ?? Math.max(...cpus) + 1;
   pl.host.cpus = { server: cpus[0], load: [cpus[1]], driver };
   pl.probe = { ...pl.probe, tree: ["Cargo.lock"], env: {}, build: "fixture-build", start: "$BIN $PORT" };
@@ -362,6 +370,14 @@ for event in $(printf '%s' "$events" | tr ',' ' '); do printf '12345,,%s,1000,10
   const { P, Q } = JSON.parse(readFileSync(join(work, "plan", "resolved.json")));
   assert.deepEqual(readdirSync(join(work, "bin")).filter((x) => x.startsWith("head-p")).sort(), Q.map((q) => `head-p${q}`).sort());
   assert.ok(P.every((p) => !existsSync(join(work, "bin", `head-p${p}`))));
+  // A substring was enough on older plans. A split part must refuse it before preflight.
+  const partialModel = model.match(/[A-Za-z0-9]/)[0];
+  writeFileSync(resolved, shell.replace(/^CPU_MODEL=.*$/m, `CPU_MODEL='${partialModel}'`));
+  const wrongHost = run("sh", [join(kit, "run.sh"), work]);
+  assert.equal(wrongHost.status, 1, wrongHost.stdout + wrongHost.stderr);
+  assert.match(wrongHost.stdout, /not the split plan's exact CPU model/);
+  assert.ok(!existsSync(join(work, "results")));
+  writeFileSync(resolved, shell);
   // This includes 60 answer checks and 40 placements, each running fresh processes.
   const r = run("sh", [join(kit, "run.sh"), work], 600000);
   assert.equal(r.status, 1, r.stdout + r.stderr);

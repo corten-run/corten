@@ -1,4 +1,5 @@
 #!/bin/sh
+# run.sh --host-id: print the host record for a declaration without running a probe.
 # run.sh <work dir>: turns the part in <work dir>/plan/ (plan.mjs) on the binaries build.sh made,
 # with nothing else run or logged into on the host meanwhile. Start it detached, so a dropped
 # session does not stop it:
@@ -44,6 +45,25 @@
 # placement is rerun, replaced or dropped for its result"). run.sh cannot see another work
 # directory or host, so that a plan's part has not been run elsewhere is the author's to keep.
 set -u
+cpu_model() { awk -F': *' '/^model name/ { print $2; exit }' /proc/cpuinfo; }
+record_host_id() {
+    machine=$(cat /etc/machine-id) && boot=$(cat /proc/sys/kernel/random/boot_id) || return 1
+    [ "${#machine}" -eq 32 ] && [ "$machine" != 00000000000000000000000000000000 ] && [ "${#boot}" -eq 36 ] || return 1
+    printf '%s\n' "$machine" | LC_ALL=C grep -Eq '^[0-9a-f]{32}$' || return 1
+    printf '%s\n' "$boot" | LC_ALL=C grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' || return 1
+    # Keep a placement-kit fingerprint rather than publishing the system's machine ID.
+    machine=$(printf 'corten-placement/v1\n%s\n' "$machine" | sha256sum) || return 1
+    printf '%s\n' "model $1" \
+        "microcode $(awk -F': *' '/^microcode/ { print $2; exit }' /proc/cpuinfo)" \
+        "kernel $(uname -r)" \
+        "os $([ -f /etc/os-release ] && . /etc/os-release && echo "$PRETTY_NAME")" \
+        "machine-id ${machine%% *}" "boot-id $boot"
+}
+if [ "$#" -eq 1 ] && [ "$1" = --host-id ]; then
+    record_host_id "$(cpu_model)" || { echo "run.sh: cannot record a valid machine and boot ID" >&2; exit 1; }
+    exit 0
+fi
+
 RES=
 finish() { # <exit code> <outcome: what>
     trap - EXIT INT TERM
@@ -55,7 +75,7 @@ trap 'st=$?; finish $st "unexpected-exit: run.sh stopped with status $st before 
 trap 'finish 130 "killed: run.sh got INT"' INT
 trap 'finish 143 "killed: run.sh got TERM"' TERM
 [ $# -eq 1 ] && [ -f "$1/plan/resolved.sh" ] || finish 2 "refused: usage: run.sh <work dir>   (after plan.mjs and build.sh)"
-unset PADS_HEAD PHASE_MODEL PHASE_SHA
+unset PADS_HEAD PHASE_MODEL PHASE_SHA SPLIT_HOSTS
 . "$1/plan/resolved.sh"
 K_LABEL="$K placements"
 [ -z "${PADS_HEAD:-}" ] || K_LABEL="$K balanced-phase blocks ($((4 * K)) placements per comparison)"
@@ -65,8 +85,12 @@ B=$WORK/bin; PL=$WORK/plan
 [ "$(sha256sum "$PL/plan.json" | cut -d' ' -f1)" = "$PLAN_SHA" ] || finish 1 "refused: plan/plan.json is not the plan plan.mjs resolved"
 [ "$(sha256sum "$PL/inputs.sha256" | cut -d' ' -f1)" = "$INPUTS_SHA" ] || finish 1 "refused: plan/inputs.sha256 is not the list plan.mjs wrote"
 command -v timeout >/dev/null || finish 1 "refused: no timeout command (coreutils) to bound a placement"
-model=$(awk -F': *' '/^model name/ { print $2; exit }' /proc/cpuinfo)
-[ -z "$CPU_MODEL" ] || case "$model" in *"$CPU_MODEL"*) ;; *) finish 1 "refused: this host's CPU is '$model', not the plan's '$CPU_MODEL'" ;; esac
+model=$(cpu_model)
+if [ "${SPLIT_HOSTS:-0}" = 1 ]; then
+    [ -n "$CPU_MODEL" ] && [ "$model" = "$CPU_MODEL" ] || finish 1 "refused: this host's CPU is '$model', not the split plan's exact CPU model '$CPU_MODEL'"
+else
+    [ -z "$CPU_MODEL" ] || case "$model" in *"$CPU_MODEL"*) ;; *) finish 1 "refused: this host's CPU is '$model', not the plan's '$CPU_MODEL'" ;; esac
+fi
 [ -z "$SIZED_MODEL" ] || [ "$model" = "$SIZED_MODEL" ] || finish 1 "refused: this host's CPU is '$model', and K was checked from an A/A read on '$SIZED_MODEL': an A/A sizes a run on its own setup"
 if [ "$DRY" = 0 ] && [ -n "${PADS_HEAD:-}" ]; then
     [ -n "${PHASE_SHA:-}" ] && [ "$(sha256sum "$PL/resolved.json" | cut -d' ' -f1)" = "$PHASE_SHA" ] || finish 1 "refused: no unchanged balanced-phase admission from plan.mjs"
@@ -82,20 +106,7 @@ RUN_ID=sealed-v1-$(cat /proc/sys/kernel/random/uuid) || finish 1 "refused: canno
 cp -R "$PL" "$RES/plan"
 say() { echo "$*" | tee -a "$RES/progress.log"; }
 
-record_host_id() {
-    machine=$(cat /etc/machine-id) && boot=$(cat /proc/sys/kernel/random/boot_id) || return 1
-    [ "${#machine}" -eq 32 ] && [ "$machine" != 00000000000000000000000000000000 ] && [ "${#boot}" -eq 36 ] || return 1
-    printf '%s\n' "$machine" | LC_ALL=C grep -Eq '^[0-9a-f]{32}$' || return 1
-    printf '%s\n' "$boot" | LC_ALL=C grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' || return 1
-    # Keep a placement-kit fingerprint rather than publishing the system's machine ID.
-    machine=$(printf 'corten-placement/v1\n%s\n' "$machine" | sha256sum) || return 1
-    printf '%s\n' "model $model" \
-        "microcode $(awk -F': *' '/^microcode/ { print $2; exit }' /proc/cpuinfo)" \
-        "kernel $(uname -r)" \
-        "os $([ -f /etc/os-release ] && . /etc/os-release && echo "$PRETTY_NAME")" \
-        "machine-id ${machine%% *}" "boot-id $boot"
-}
-record_host_id >"$RES/host-id.txt" || finish 1 "refused: cannot record a valid machine and boot ID (results/host-id.txt)"
+record_host_id "$model" >"$RES/host-id.txt" || finish 1 "refused: cannot record a valid machine and boot ID (results/host-id.txt)"
 
 # The counters, counted for a process that is attached to as a turn's server is, all at 100%.
 pf=$RES/preflight; mkdir -p "$pf"
