@@ -1665,8 +1665,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     #[cold]
     #[inline(never)]
     fn probe(&mut self, http11: bool) {
-        if !cfg!(target_os = "linux") || !http11 || self.feed.is_some() || self.switch.is_some() || self.quiet.bound().is_none()
-        {
+        if !cfg!(target_os = "linux") || !http11 || self.feed.is_some() || self.switch.is_some() || self.quiet.bound().is_none() {
             return;
         }
         if !(&self.io as &dyn std::any::Any).is::<crate::watch::Watched<tokio::net::TcpStream>>() {

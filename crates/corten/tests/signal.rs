@@ -77,8 +77,10 @@ async fn next(rx: &mut mpsc::UnboundedReceiver<Abort>) -> Abort {
     tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("the signal never aborted").unwrap()
 }
 
-/// hyper aborts on a clean FIN. Corten's own connection treats a FIN as a possible half-close
-/// and aborts a quiet handler only after the send timeout, but a reset aborts it promptly.
+/// hyper aborts on a clean FIN. Corten's own connection treats a FIN as a possible half-close,
+/// and a reset aborts promptly. On Linux over TCP it tells a closed socket from a half-close by
+/// the reset its interim `100` draws, so a clean close aborts promptly too; elsewhere a quiet
+/// handler is aborted only after the send timeout (`docs/design.md#own-http1-fin-probe`).
 #[tokio::test]
 async fn a_client_that_closes_the_connection_aborts_the_request() {
     const SEND_TIMEOUT: Duration = Duration::from_millis(250);
@@ -106,7 +108,7 @@ async fn a_client_that_closes_the_connection_aborts_the_request() {
             assert_eq!(next(&mut rx).await, Abort::Disconnected, "{close}");
             let elapsed = closed.elapsed();
             println!("HTTP/1.1 disconnect seen {elapsed:?} after {close}");
-            if !reset {
+            if !reset && !cfg!(target_os = "linux") {
                 assert!(elapsed >= SEND_TIMEOUT, "clean close aborted in {elapsed:?}, before {SEND_TIMEOUT:?}");
             }
             assert!(elapsed < ABORT_LIMIT, "{close} took {elapsed:?} to abort, expected under {ABORT_LIMIT:?}");

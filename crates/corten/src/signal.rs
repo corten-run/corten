@@ -82,9 +82,12 @@ pub enum Abort {
     /// The client went away before the response was sent: it closed the connection, cancelled the
     /// fetch, or left a stream. A read or write error ends the
     /// connection. A clean read-side EOF may be a half-close and does not itself cancel the
-    /// answer; a quiet wait after it, or after an abandoned upload's discard limit, ends with
-    /// this reason after [`crate::App::send_timeout`], or 60 seconds when that is `None`, and a
-    /// client whose answer had not started is sent a 503.
+    /// answer. On plain TCP on Linux, an HTTP/1.1 handler still waiting behind it with nothing
+    /// written has an interim `100 Continue` sent ahead of its answer, and a client that closed
+    /// its socket answers that with a reset, which ends with this reason about a round trip
+    /// later. Otherwise a quiet wait after the EOF, or after an abandoned upload's discard limit,
+    /// ends with this reason after [`crate::App::send_timeout`], or 60 seconds when that is
+    /// `None`, and a client whose answer had not started is sent a 503.
     Disconnected,
     /// The handler ran past the app's deadline ([`crate::App::deadline`]) and the client got 503,
     /// or 408 when the handler was waiting for the client to send the body (413 while a body over
