@@ -1,0 +1,1 @@
+- Future Fullstack and Live Gin benchmark builds use the [pinned Go 1.27.5 builder on Alpine 3.25](https://github.com/corten-run/corten/blob/main/bench/workloads/version-refresh-go.md#alpine-325-builder-for-gin). The Debian runtime and existing measurements are unchanged.
