@@ -20,14 +20,21 @@ export function resetPlan(port) {
 /** @param {Parameters<typeof socketEvents>[0]} lines
  * @param {{head:number, first:number, connections:number}} plan */
 async function* resetSteps(lines, { head, first, connections }) {
-  const steps = ["empty", "park", "wake", "park:head", "wake", "head", "writeAttempt", "continue",
+  const steps = ["listener-empty", "empty", "park", "wake", "park:head", "wake", "head", "writeAttempt", "continue",
     "park", "wake", "park:byte", "wake", "byte", "park:reset", "wake", "reset", "close"];
-  let accepted = 0, step = 0, socket = -1;
+  let accepted = 0, step = 0, socket = -1, listener = -1;
   let boundary = "accept";
   let dumpInterrupted = false;
   let finalDump = "";
-  for await (const { event, fd, size, limit } of socketEvents(lines, { overlapping: true, strictReset: true })) {
-    if (event === "acceptError") throw new Error(`body reset trace saw a failed accept (${size})`);
+  for await (const { event, fd, size, limit, listener: acceptedOn } of socketEvents(lines, { overlapping: true, strictReset: true })) {
+    if (event === "acceptError") {
+      // The listener drains readiness after the successful accept, before the socket's first read.
+      if (socket === -1 || step !== 0 || fd !== listener || size !== constants.errno.EAGAIN) {
+        throw new Error(`body reset trace saw an unexpected failed accept (${size})`);
+      }
+      step++;
+      continue;
+    }
     if (event === "dump" || boundary === "terminal") {
       if (event === "dump" && boundary === "terminal" && !finalDump) finalDump = "waiting";
       else if (finalDump === "waiting" && event === "pollError" && size === constants.errno.EINTR) finalDump = "interrupted";
@@ -40,6 +47,7 @@ async function* resetSteps(lines, { head, first, connections }) {
       if (boundary !== "accept") throw new Error("body reset trace accepted another socket before the completed inter-connection wake");
       accepted++;
       socket = fd;
+      listener = acceptedOn ?? -1;
       step = 0;
       continue;
     }

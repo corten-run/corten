@@ -105,7 +105,8 @@ test("an incomplete body reset is proved by a same-socket read error after the i
   const wake = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
   const interrupted = wake.replace("Success(0x1)", "Failure(0x4)");
   const turn = [poll, wake], ready = [...turn, ...turn];
-  const waiting = [accept, read("[sync] --> Failure(0xb)"), ...ready];
+  const listenerEmpty = accept.replace("Success(0x4)", "Failure(0xb)");
+  const waiting = [accept, listenerEmpty, read("[sync] --> Failure(0xb)"), ...ready];
   const interim = [...waiting, data, continued];
   const prefix = [...interim, ...ready, first, ...turn];
   const complete = [...prefix, ...asyncReset, close, poll];
@@ -121,7 +122,13 @@ test("an incomplete body reset is proved by a same-socket read error after the i
   });
   await t.test("refuses a failed accept before the successful retry", async () => {
     const failedAccept = accept.replace("Success(0x4)", "Failure(0x4)");
-    await assert.rejects(countedTrace([...complete, wake, failedAccept, ...complete], { ...plan, connections: 2 }), /failed accept/);
+    for (const unexpected of [failedAccept, listenerEmpty]) {
+      await assert.rejects(countedTrace([...complete, wake, unexpected, ...complete], { ...plan, connections: 2 }), /failed accept/);
+    }
+    await assert.rejects(countedTrace([accept, failedAccept, ...complete.slice(1)]), /failed accept/);
+    await assert.rejects(countedTrace([accept, listenerEmpty, ...complete.slice(1)]), /failed accept/);
+    await assert.rejects(countedTrace([accept, listenerEmpty.replace("( 3,", "( 7,"), ...complete.slice(2)]), /failed accept/);
+    await assert.rejects(countedTrace([accept, ...complete.slice(2)]), /expected listener-empty/);
   });
   assert.deepEqual(await countedTrace(complete), { ...plan, sequence: "parked-upload-reset/v3" });
   await assert.rejects(checkBodyResets(complete, plan), /incomplete body reset trace/);

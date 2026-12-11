@@ -31,7 +31,7 @@ export async function* socketEvents(lines, { overlapping = false, strictReset = 
       const [, id, kind, rawFd] = start;
       const fd = Number(rawFd);
       pending = undefined;
-      if (kind === "accept" || kind === "accept4") pending = { id, event: "accept" };
+      if (kind === "accept" || kind === "accept4") pending = { id, event: "accept", listener: fd };
       else if (sockets.has(fd)) {
         if (kind === "close") pending = { id, fd, event: "close" };
         else if (kind === "shutdown") {
@@ -49,12 +49,12 @@ export async function* socketEvents(lines, { overlapping = false, strictReset = 
     if (!pending || !line.startsWith(pending.id)) continue;
     const result = /--> (Success|Failure)\((0x[\da-f]+|\d+)\)/i.exec(line);
     if (!result) continue;
-    const { event, limit, fd = Number(result[2]) } = pending;
+    const { event, limit, listener, fd = Number(result[2]) } = pending;
     pending = undefined;
     const size = Number(result[2]);
     if (result[1] !== "Success") {
       if (event === "wake") yield { event: "pollError", fd, size };
-      if (event === "accept" && strictReset) yield { event: "acceptError", fd: -1, size };
+      if (event === "accept" && strictReset) yield { event: "acceptError", fd: listener ?? -1, size };
       if (event === "receive") yield { event: "receiveError", fd, size, limit };
       continue;
     }
@@ -62,6 +62,6 @@ export async function* socketEvents(lines, { overlapping = false, strictReset = 
       if (!overlapping) sockets.clear();
       sockets.add(fd);
     } else if (event === "close") sockets.delete(fd);
-    yield { event, fd, size, limit };
+    yield { event, fd, size, limit, ...(strictReset && event === "accept" && { listener }) };
   }
 }
