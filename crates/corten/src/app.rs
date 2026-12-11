@@ -2734,7 +2734,11 @@ impl OwnConnection {
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
     {
-        tokio::spawn(crate::deadline::Keeps::new(self.serve(async move { wrap(io).await.ok() }, router, peer)));
+        tokio::spawn(crate::header_reuse::scope(crate::deadline::Keeps::new(self.serve(
+            async move { wrap(io).await.ok() },
+            router,
+            peer,
+        ))));
     }
 
     /// One connection, from its step (`step`: the IO it gives, or `None` when it fails) to its

@@ -75,7 +75,11 @@ impl<S: Send + Sync, T: FromRequestParts<S>> FromRequest<S, private::ViaParts> f
 
     fn from_request(req: Request, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
         let (mut parts, _) = req.into_parts();
-        async move { T::from_request_parts(&mut parts, state).await }
+        async move {
+            let value = T::from_request_parts(&mut parts, state).await;
+            crate::header_reuse::release(parts.headers);
+            value
+        }
     }
 }
 
@@ -161,7 +165,7 @@ impl<S: Send + Sync> FromRequest<S> for bytes::Bytes {
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
         let limit = crate::extract::body_limit(req.extensions());
-        crate::extract::whole(req.into_body(), limit).await
+        crate::extract::whole(crate::header_reuse::body(req), limit).await
     }
 }
 
@@ -172,7 +176,7 @@ impl<S: Send + Sync> FromRequest<S> for String {
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
         let limit = crate::extract::body_limit(req.extensions());
-        let bytes = crate::extract::whole(req.into_body(), limit).await?;
+        let bytes = crate::extract::whole(crate::header_reuse::body(req), limit).await?;
         String::from_utf8(bytes.into()).map_err(|error| {
             BodyRejection::new(
                 StatusCode::BAD_REQUEST,
@@ -188,7 +192,7 @@ impl<S: Send + Sync> FromRequest<S> for crate::http::Body {
     type Rejection = Infallible;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, Infallible> {
-        Ok(req.into_body())
+        Ok(crate::header_reuse::body(req))
     }
 }
 

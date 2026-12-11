@@ -511,6 +511,7 @@ pub mod extract;
 pub mod form;
 mod h1;
 mod handler;
+mod header_reuse;
 mod html;
 pub mod http;
 pub mod i18n;
