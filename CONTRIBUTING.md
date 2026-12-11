@@ -24,7 +24,7 @@ examples/seller-desk/ A seller's inventory desk: a client-heavy screen built wit
 examples/listings-feed/ A seller's listings kept live by a feed on corten-cluster, served by several instances, and the failover benchmark; smoke.mjs tests the page
 examples/ui-gallery/ corten-ui and every UI kit component; smoke.mjs tests them in a browser
 examples/corten-site/ Corten's own site, a page that demonstrates itself, with the files that deploy it; smoke.mjs tests it
-docs/              Guides (docs/guide), design decisions and limits, surfaces (architecture.md)
+docs/              Guides (docs/guide), design decisions and limits, surfaces (architecture.md), designs not yet built (docs/proposals)
 skills/corten/     The agent skill for building apps on Corten
 bench/fullstack/     Historical marketplace implementations and diagnostic scripts; localization work differs
 bench/marketplace/   Equivalent-localization marketplace v2, the nightly workload from official r17
