@@ -29,9 +29,9 @@ const resources = observe ? await import("./resources.mjs") : null;
 const readEngine = resources?.engineReader(
   (!process.env.DOCKER_CONTEXT && process.env.DOCKER_HOST) || docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}"),
 );
-// nginx 1.31.10 since 2026-11-26 (1.31.9 from 2026-11-20); failover-r1 and -r2 ran nginx:1.27-alpine,
+// nginx 1.31.11 since 2026-12-11 (1.31.10 from 2026-11-26, 1.31.9 from 2026-11-20); failover-r1 and -r2 ran nginx:1.27-alpine,
 // so compare across those changes as a changed input. Each result records `nginx -v`.
-const nginxImage = "nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae";
+const nginxImage = "nginx:1.31.11-alpine@sha256:05bbdd396baa23e1a0d84ea5d8794b5fc2ff3f1039570159041fd859d7fec96e";
 const containers = ["fb-lb", "fb-a", "fb-b", "fb-nats", "fb-pg"];
 const net = ["--network", "feedbench"];
 const db = "postgres://postgres:postgres@10.77.77.10/feeds";
