@@ -1745,6 +1745,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             crate::body::Framing::Json(read) => {
                 read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
             }
+            crate::body::Framing::RelayedHead => {
+                head::Output { out: &mut self.out, parts: &mut parts, asked: framing }.relayed_head()
+            }
         }
         .map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {

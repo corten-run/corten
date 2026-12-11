@@ -956,7 +956,7 @@ impl Drop for Watch {
 /// a stream's fragments (a live part, rendered as the stream is read) are written in the
 /// request's, as the page was.
 pub(crate) fn follow(res: Response, watch: Watch, #[cfg_attr(not(feature = "zones"), allow(unused))] zoned: bool) -> Response {
-    if res.body().size_hint().exact().is_some() {
+    if !res.body().needs_follow() {
         watch.0.abort(Abort::Responded);
         return res;
     }

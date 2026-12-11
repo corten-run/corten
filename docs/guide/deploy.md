@@ -749,7 +749,9 @@ A body that fails while read gives an empty `private, no-store` answer instead
 tag, does not count. Use `Media::stream` or `Media::stream_sized` for a download Corten can
 compress chunk by chunk. If the app sets a `Transfer-Encoding` other than bare `chunked` itself,
 or one Corten cannot parse, Corten does not add a content coding under it; a bare `chunked` only
-frames the bytes, so a content coding goes inside it as usual.
+frames the bytes, so a content coding goes inside it as usual. When middleware returns another
+router's answer to the same `HEAD`, discarding the content does not turn a stream into held
+bytes: the relayed head keeps the GET representation's coding and does not invent a zero length.
 
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for
