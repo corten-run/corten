@@ -237,7 +237,7 @@ export function roundsIn(results) {
     // The commit the automation wrote, and whether conform.mjs saw the tree dirty, which commit.txt
     // does not say.
     if (existsSync(file)) return { commit: readFileSync(file, "utf8").trim(), dirty: recorded?.endsWith("-dirty") === true };
-    // A round droplet.mjs has just collected has no commit.txt yet (the nightly automation writes
+    // A round the former launcher has just collected has no commit.txt yet (the nightly automation writes
     // it after the collect), but conform.mjs recorded the commit its images were built from
     // ("-dirty" when the tree had changes: the commit still places it among the rounds, and the
     // round is marked dirty so a drift it shows is not credited to that commit alone).

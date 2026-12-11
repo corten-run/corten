@@ -7,7 +7,7 @@ const tooling = [".node-version", "package.json", "package-lock.json", ".dockeri
   "scripts/benchmark-scope.mjs", "scripts/steady.mjs"];
 const rustInputs = ["Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain", "rust-toolchain.toml", "crates"];
 const kernelInputs = [...tooling, ".github/workflows/benchmark-evidence.yml", "bench", "scripts"];
-// Includes the core suite's committed source-custody roots, checked against captureSources.
+// Portable native evidence also binds committed framework and documentation inputs.
 const evidenceInputs = [...kernelInputs, ...rustInputs,
   "README.md", "CONTRIBUTING.md", "AGENTS.md", "docs", "examples/card-market"];
 // What the Request Cost job counts, and what it counts with: the crates the request path is built

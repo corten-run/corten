@@ -26,7 +26,6 @@ import { discoverReactEndpoint } from "./bindings.mjs";
 import { ExecutionLedger, replayExecution, participantSnapshot } from "./native-execution.mjs";
 import { OwnedDocker } from "./run.mjs";
 import { NativeNetworkAudit } from "./cancellations.mjs";
-import { inspectBrowserParticipants } from "../workloads/isolated/host-lifetime.mjs";
 import { recordSchema, stageSummary } from "./cell-records.mjs";
 
 test("isolated runner binds Docker actor limits and refuses to start outside the delegated scope", async () => {
@@ -53,7 +52,7 @@ test("native caller v2 replays actual failed-start cleanup and rejects missing b
   const { EvidenceStore } = await import("./native-evidence.mjs");
   const { captureSource, captureTools } = await import("./native-source.mjs");
   const { ExecutionLedger } = await import("./native-execution.mjs");
-  const { captureSources } = await import("../workloads/isolated/contract.mjs");
+  const { captureSources } = await import("./source-binding.mjs");
   const { schema, settings, retainedFamilies } = await import("./contract.mjs");
   const { exportBrowserCaptures } = await import("./capture.mjs");
   const commit = await command("git", ["rev-parse", "HEAD"]), source = captureSources(commit);
@@ -129,7 +128,7 @@ test("saved isolated replay retains the v2 host subject when monotonic windows a
   const { exportBrowserCaptures } = await import("./capture.mjs");
   const { schema, settings, retainedFamilies, browserCpus } = await import("./contract.mjs");
   const nativeSource = await import("./native-source.mjs");
-  const isolatedContract = await import("../workloads/isolated/contract.mjs");
+  const isolatedContract = await import("./source-binding.mjs");
   const commit = "a".repeat(40), task = "browser-abcdef", fixture = records();
   const files = ["package-lock.json", "bench/package-lock.json"].map((path) => ({ path, mode: "100644", sha256: sha256(path) }));
   const binding = { commit, files }, browser = "b".repeat(64);
@@ -137,7 +136,7 @@ test("saved isolated replay retains the v2 host subject when monotonic windows a
   // capture files, summary reader and resulting host subject all use real replay.
   t.mock.module("./native-source.mjs", { exports: { ...nativeSource, replaySource: () => binding,
     replayTools: () => ({ node: "c".repeat(64), browser, lockSha256: files[0].sha256, benchLockSha256: files[1].sha256 }) } });
-  t.mock.module("../workloads/isolated/contract.mjs", { exports: { ...isolatedContract, captureSources: () => binding } });
+  t.mock.module("./source-binding.mjs", { exports: { ...isolatedContract, captureSources: () => binding } });
   const { validateSaved } = await import("./verify.mjs?legacy-execution-test");
   using folder = mkdtempDisposableSync(join(tmpdir(), "browser-legacy-execution-"));
   const app = "nextjs", profile = plan.cases[0], id = "d".repeat(64), imageId = "sha256:" + "e".repeat(64);
@@ -899,26 +898,6 @@ test("grouped Docker receipts stay on the host clock through a forward step", (t
     assert.throws(() => replay(altered));
   }
 
-  const path = `/system.slice/docker-${id}.scope`, cgroup = `0::${path}\n`;
-  const stat = `123 (native) S ${[1, ...Array(17).fill(0), 1230, 0].join(" ")}`;
-  const group = (path, procs, cpu = "100000 100000", memory = String(2 ** 30)) => ({ path, files: {
-    "cgroup.procs": procs, "cgroup.events": "populated 1", "cpu.stat": "usage_usec 1", "cpu.max": cpu,
-    "cpuset.cpus.effective": "1", "memory.current": "1", "memory.peak": "1", "memory.max": memory, "memory.events": "oom_kill 0",
-  } });
-  const sample = (offset, state, kernel = null) => ({ at: base + offset, docker: { inventory: state ? [id] : [], gaps: [],
-    participants: state ? [{ startedAt: base + offset, endedAt: base + offset + 2, container: { id, imageId, state, restartCount: 0 }, kernel }] : [] } });
-  const observation = { context: { dockerBaseline: [], bootId: "boot" }, samples: [sample(0), sample(350, running,
-    { bootId: "boot", at: base + 351, stat, cgroup, groups: [group(path, "123")],
-      ancestors: [group("/system.slice", ""), group("/", "", null, null)],
-      processes: [{ stat, cgroup, executableSha256: "c".repeat(64) }] }), sample(700, terminal), sample(900)] };
-  const subject = { schema: "native-browser-host-subject/v3", ...execution };
-  assert.equal(inspectBrowserParticipants(subject, observation), true);
-  const earlyRemoval = structuredClone(subject);
-  earlyRemoval.participants[0].removal.at = base + 699;
-  assert.equal(inspectBrowserParticipants(earlyRemoval, observation), false, "a stopped sample after the acknowledgement is not proof");
-  const wrongClock = structuredClone(subject);
-  wrongClock.participants[0].window.endedAt -= 100;
-  assert.throws(() => inspectBrowserParticipants(wrongClock, observation), /invalid Browser Docker terminal receipt/);
 });
 
 test("native journey identity must match its original execution participant and process window", () => {
@@ -938,7 +917,7 @@ test("native journey identity must match its original execution participant and 
     assert.throws(() => validateCaseParticipant(app, key, { provenance: p }, changed));
 });
 test("native caller retains all bound inputs including imported helpers and non-module files", () => {
-  const paths = ["bench/mixed-production/immutable-git.mjs", "bench/workloads/isolated/evidence.mjs", "scripts/steady.mjs", "README.md"];
+  const paths = ["bench/mixed-production/immutable-git.mjs", "bench/workloads/evidence-files.mjs", "scripts/steady.mjs", "README.md"];
   const files = paths.map((path) => ({ path, sha256: sha256(readFileSync(new URL(`../../${path}`, import.meta.url))) }));
   const bodies = new Map(), store = { blob(body) {
     const ref = { path: `native-evidence/blobs/${sha256(body)}`, bytes: body.length, sha256: sha256(body) };

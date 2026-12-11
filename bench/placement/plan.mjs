@@ -49,7 +49,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const FIELDS = {
   plan: ["plan", "name", "base", "head", "probe", "host", "load", "R", "placementSeconds", "pilot", "workloads"],
   probe: ["dir", "tree", "toolchain", "env", "build", "binary", "start"],
-  host: ["cpuModel", "cpus"], "host.cpus": ["server", "load", "driver"], load: ["threads", "connections", "seconds"], pilot: ["K", "why"],
+  host: ["split", "cpuModel", "cpus"], "host.cpus": ["server", "load", "driver"], load: ["threads", "connections", "seconds"], pilot: ["K", "why"],
   workload: ["name", "declared", "request", "status", "mask", "K", "sizedFrom", "seed", "reads", "reduction", "recordsSpread", "balancedPhase", "phaseFrom", "start", "expect"],
   request: ["path", "headers", "method", "body", "chunked", "batch", "script", "countStatus"],
 };
@@ -73,7 +73,11 @@ export function problems(plan, { historical = false } = {}) {
   if (!startOk(p.start)) bad("probe.start: the command that serves $BIN on $PORT");
   const c = plan.host?.cpus ?? {}, cpus = [c.server, ...(Array.isArray(c.load) ? c.load : [undefined]), c.driver];
   if (!cpus.every((x) => int(x, 0)) || new Set(cpus).size !== cpus.length) bad("host.cpus: server, load (a list) and driver, CPUs of their own");
-  if (plan.host?.cpuModel !== null && (!printable(plan.host?.cpuModel) || !plan.host.cpuModel)) bad("host.cpuModel: the CPU model the run needs, or null");
+  if (plan.host?.split !== undefined && plan.host.split !== true) bad("host.split: true for a split plan, or absent");
+  const cpuModel = plan.host?.cpuModel;
+  if (plan.host?.split === true) {
+    if (!printable(cpuModel) || !cpuModel || cpuModel !== cpuModel.trim()) bad("host.cpuModel: a split plan needs one exact CPU model");
+  } else if (cpuModel !== null && (!printable(cpuModel) || !cpuModel)) bad("host.cpuModel: the CPU model the run needs, or null");
   const l = plan.load ?? {};
   if (!int(l.threads, 1) || !int(l.connections, 1) || !int(l.seconds, 1)) bad("load: wrk's threads and connections and a turn's seconds");
   if (!int(plan.R, 1)) bad("R: recorded pairs per placement");
@@ -314,7 +318,8 @@ async function main(argv) {
     PADS_P: r.P.join(" "), PADS_Q: r.Q.join(" "), SIDES: r.sides.join(" "), CMPS: r.comparisons.join(" "), BASE: plan.base, HEAD: plan.head,
     TOOLCHAIN: plan.probe.toolchain, BUILD: plan.probe.build, BINARY: plan.probe.binary, TREE: plan.probe.tree.join(" "), PROBE: from(plan.probe.dir),
     START: w.start ?? plan.probe.start, REQ_PATH: w.request.path, STATUS: w.status, EXPECT: w.expect ? join(out, "expect.txt") : "", EVENTS,
-    CPU_SERVER: c.server, CPU_LOAD: c.load.join(","), CPU_DRIVER: c.driver, CPU_MODEL: plan.host.cpuModel ?? "", WRK_T: plan.load.threads, WRK_C: plan.load.connections, PLACEMENT_SECONDS: plan.placementSeconds,
+    CPU_SERVER: c.server, CPU_LOAD: c.load.join(","), CPU_DRIVER: c.driver, CPU_MODEL: plan.host.cpuModel ?? "", SPLIT_HOSTS: plan.host.split ? 1 : 0,
+    WRK_T: plan.load.threads, WRK_C: plan.load.connections, PLACEMENT_SECONDS: plan.placementSeconds,
     // The host's, not the plan's (README.md, What is this host's alone): turns.sh's two servers' ports.
     PORT_A: 18081, PORT_B: 18082,
     ...(r.balancedPhase ? { PADS_HEAD: r.Q.join(" ") } : {}),

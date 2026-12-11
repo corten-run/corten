@@ -4,8 +4,8 @@ import { records as fixture } from "../marketplace/fixtures.mjs";
 import { expectedPage, labels } from "../marketplace/records.mjs";
 import { createPlan } from "../workloads/mixed.mjs";
 import { selectedApps } from "../workloads/registry.mjs";
-import { afterFunctionalGate, captureSource, checkCell, combine, emptyCapture, expectedOutcome, oracle, responseOutcome, unsent, upstreamEvidence } from "./capture.mjs";
-import { parseArgs } from "./run.mjs";
+import { answeredFunctionalRequest, captureSource, checkCell, combine, emptyCapture, expectedOutcome, functionalFindings, oracle, responseOutcome, timingExclusion, unsent, upstreamEvidence } from "./capture.mjs";
+import { formatResult, parseArgs, runExitCode } from "./run.mjs";
 
 const record = fixture().item_1; record.contents = []; record.included_in = [];
 const records = { item_1: record }, plan = createPlan({ seed: 7, clients: 2, repetitions: 1, records });
@@ -119,30 +119,60 @@ for (const [name, attack] of Object.entries(attacks)) test(`oracle gate rejects 
   attack(row);
   const result = oracle(plan, capture, records);
   assert.ok(!result.valid || !result.result.functionalPassed, name);
-  let timed = false;
-  const inventory = selectedApps("mixed-production");
-  const captures = Object.fromEntries(inventory.map((app) => [app, { ...capture, app }]));
-  await assert.rejects(afterFunctionalGate({ apps: inventory, inventory, plan, captures, records }, async () => { timed = true; }), /timing blocked/);
-  assert.equal(timed, false);
 });
 
-test("retains all nine contenders and blocks incomplete, missing and unsupported inventory", async () => {
-  const inventory = selectedApps("mixed-production");
-  assert.deepEqual(inventory, ["corten", "aspnet", "spring", "django", "express", "fastapi", "topcoat", "gin", "drogon"]);
-  await assert.rejects(afterFunctionalGate({ apps: ["corten"], inventory, plan, captures: {}, records }, () => assert.fail()), /incomplete inventory/);
-  const captures = Object.fromEntries(inventory.map((app) => [app, emptyCapture(plan, app)]));
-  assert.equal(oracle(plan, captures.corten, records).result.functionalPassed, false);
-  await assert.rejects(afterFunctionalGate({ apps: inventory, inventory, plan, captures, records }, () => assert.fail()), /timing blocked/);
-  assert.deepEqual(unsent(plan.requests[0]), captures.corten.results[0]);
+test("records why a successful HTTP response failed the planned deadline", async () => {
+  const part = await testVector("api", ({ transport, injector }) => {
+    const send = transport.send, read = injector.read;
+    transport.send = async (request, ...args) => request.variant === "deadline"
+      ? { status: 200, error: null, contentType: request.accept, contentEncoding: "identity" }
+      : send(request, ...args);
+    injector.read = async (id) => {
+      const observed = await read(id);
+      return observed.mode === "deadline" ? { ...observed, cancelled: 0, completed: 1 } : observed;
+    };
+  });
+  const { parts } = await goodCapture(), capture = combine(plan, "topcoat", [parts[0], part]);
+  assert.equal(oracle(plan, capture, records).valid, true);
+  assert.equal(oracle(plan, capture, records).result.functionalPassed, false);
+  const cells = part.cells.map((c) => ({ ...c, source: "api" })), failures = cells.filter((c) => c.variant === "deadline");
+  assert.ok(failures.length > 0);
+  for (const c of failures) assert.deepEqual([c.passed, c.status, c.error], [false, 200, "expected deadline, got completed"]);
+  const request = plan.requests.find((r) => r.id === failures[0].requestId);
+  const wrongPage = structuredClone(capture);
+  wrongPage.results[request.index].page = null;
+  assert.deepEqual(checkCell(plan, wrongPage, records, request), {
+    passed: false, error: "mixed contract: localized page/listings/message differs; expected deadline, got completed",
+  });
+  assert.deepEqual(checkCell(plan, capture, records, request, false), { passed: false, error: null });
+  const findings = functionalFindings(plan, cells);
+  assert.deepEqual(findings.map((c) => c.requestId), failures.map((c) => c.requestId));
+  const status = { options: { measure: true, apps: ["corten", "topcoat"] }, functionalPassed: false, timingBlocked: false,
+    functionalFindings: { topcoat: findings }, timingExcluded: {}, timing: { timedApps: ["corten", "topcoat"] }, failures: [], cleanupFailures: [] };
+  assert.equal(runExitCode(status), 0);
+  assert.match(formatResult(status), /corten: timed \| topcoat: timed, .*expected deadline, got completed/);
+  for (const timedApps of [["corten"], ["topcoat"], []]) assert.equal(runExitCode({ ...status, timing: { timedApps } }), 1);
+  assert.equal(runExitCode({ ...status, timingBlocked: true }), 1);
+  for (const stage of ["execution-evidence-seal", "timing-evidence-pack", "timing-evidence-budget"])
+    assert.equal(runExitCode({ ...status, cleanupFailures: [{ stage }] }), 1);
 });
 
-test("the oracle gate can admit complete valid evidence without certifying production readiness", async () => {
-  const { capture } = await goodCapture(), inventory = selectedApps("mixed-production");
-  const captures = Object.fromEntries(inventory.map((app) => [app, { ...capture, app }]));
-  let calls = 0;
-  const result = await afterFunctionalGate({ apps: inventory, inventory, plan, captures, records }, async () => { calls++; return "gate-open"; });
-  assert.equal(result, "gate-open"); assert.equal(calls, 1);
-  assert.equal(oracle(plan, captures.corten, records).result.readyForLoad, false);
+test("timing admission requires an image and an answered native request, not an oracle pass", () => {
+  assert.deepEqual(selectedApps("mixed-production"), ["corten", "aspnet", "spring", "django", "express", "fastapi", "topcoat", "gin", "drogon"]);
+  const entry = { cells: [{ status: 0 }], sources: {} };
+  assert.equal(timingExclusion(entry), "native image unavailable");
+  entry.image = {};
+  assert.equal(timingExclusion(entry), "native app did not start");
+  entry.sources.fixture = { container: {} };
+  assert.equal(timingExclusion(entry), "no functional requests answered");
+  const request = plan.requests[0];
+  const saved = { row: { ...unsent(request), outcome: "network-error" }, evidence: {requestId: request.id, source: request.source,
+    gaps: ["capture-failed-after-primary-start"], stages: [{ stage: "primary", status: 303, elapsedMs: 1 }] } };
+  assert.equal(timingExclusion(entry, answeredFunctionalRequest(saved, request)), null);
+  for (const stage of [{ stage: "primary", status: 0, elapsedMs: 1 }, { stage: "readiness", status: 200, elapsedMs: 1 }]) {
+    saved.evidence.stages = [stage];
+    assert.equal(timingExclusion(entry, answeredFunctionalRequest(saved, request)), "no functional requests answered");
+  }
 });
 
 test("real native success evidence is required even for rejected writes and failure statuses", () => {

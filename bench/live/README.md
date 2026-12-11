@@ -189,49 +189,7 @@ before the probe does not infer a version. These are observations from the
 running image instance, not compiler versions or load qualification. Older
 rounds have no receipt unless they explicitly requested it.
 
-The isolated `native-feed-runtime-observations` recipe for both Live groups
-requires the same native feed and fan-out windows as `native-feed-measure`.
-Replay requires the recipe's measured-source binding: the receipt and plan
-cannot supply their own expected probe or parser hashes. For a new monitored
-single-group cloud attempt, select the recipe at
-[preparation](../workloads/CLOUD.md#live-runtime-observations-opt-in).
-Default jobs omit the flag. The short-lived probe runs outside the workload
-windows but still inside the monitored command, not outside its custody or
-cleanup checks. Live Delivery records its workload-end clock before the
-last probe, after it has written the measured window manifests.
-
-Checked-in bounded native captures are under `evidence/native-delivery/` and
-`bench/recoverable-live/evidence/native-recovery/`. They are raw correctness evidence from a
-concurrently loaded local workstation, not a framework ranking or a passing whole group.
-`parity.test.mjs` mutates those real captures to reject wrong DOM, duplicate effects, lost
-updates, queue overflows hidden by labels, leaks, raw-wire mismatches, altered provenance and
-invented aggregates. These offline hostile tests do not replace rerunning the native ports.
-
-Current explicit native-feed evidence is retained separately: `evidence/native-feed-corten/`
-(Corten delivery), `evidence/native-feed-peers/` (Express and ASP.NET delivery),
-`evidence/native-feed-gin/` (Gin delivery), and `bench/recoverable-live/evidence/native-feed-corten/`
-plus `native-feed-aspnet/` (six recovery cases each). Each app passed its required native
-cases before all three requested measurement levels. These are separate partial rounds,
-not a manufactured passing whole-group ledger. Earlier build/rate/timing failures remain
-unchanged in their original captures. [Validation record](VALIDATION.md) lists checks,
-limits, measured observations and every changed path.
-
-The gzip captures checked in under `evidence/` here and in `bench/recoverable-live/evidence/` stay
-where they are: their paths are cited and the hostile tests read them, and removing them would
-shrink no full clone, since their blobs stay reachable in history. `scripts/bench-size.allow`
-lists each at its blob. New captures are not committed. A normal full clone fetches every version
-of a committed file still reachable in history, so Git
-ignores the gzip files `parity.mjs` writes under its default outputs, `results/parity/` here
-and `bench/recoverable-live/results/`; the round's `coverage.json`, `plan.json` and other JSON
-there stay visible. A new round commits its summary and provenance; a maintainer publishes the
-captures where they will be kept, and the provenance records where they can be fetched and their
-SHA-256 ([Benchmark results](../../CONTRIBUTING.md#benchmark-results)). `npm run check` fails
-on a `.json.gz` or other name with an archive suffix under `bench/`, in any commit of the pull
-request, unless the base's list has it at that path and blob.
-
-Historical `native-live-plan/v1` evidence retains its original three-port inventory. The
-verifier checks that versioned inventory, not today's available adapters; adding a port never
-upgrades an old missing row to a passing qualification or changes its identity.
+For remote execution, see [the remote runner](../REMOTE.md).
 
 ### Bounded Fan-Out
 
@@ -368,8 +326,6 @@ so a slow fan-out stretches the publishing time).
 docker build -f bench/live/apps/corten/Dockerfile -t cb-live-corten .
 node bench/live/run.mjs <round> [clients=1000,10000] [apps=all] [rate=10] [seconds=30]
 node bench/live/summarize.mjs <round>
-# or on a fresh DigitalOcean droplet, created and destroyed for the run
-node bench/fullstack/droplet.mjs <round> --ssh-key <id> --suite live
 ```
 
 ## Results

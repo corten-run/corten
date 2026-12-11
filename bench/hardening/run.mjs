@@ -19,8 +19,8 @@ import { nativeBuildContext } from "../mixed-production/build-context.mjs";
 import { records, writeFixture } from "../marketplace/fixtures.mjs";
 import { featureProfile, qualificationSettings } from "../marketplace/feature-contract.mjs";
 import { edgeImage, edgeCertImage } from "../fullstack/edge.mjs";
-import { captureNativeCpuScope, requireNativeCommandCpuSet } from "../workloads/isolated/host-lifetime.mjs";
-import { hardeningActorCpus, hardeningCpuGate, hardeningGateMs, hardeningRoleCpu } from "../workloads/isolated/native-roles.mjs";
+import { captureNativeCpuScope, requireNativeCommandCpuSet } from "../workloads/native-host.mjs";
+import { hardeningActorCpus, hardeningCpuGate, hardeningGateMs, hardeningRoleCpu } from "../workloads/native-cpus.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
