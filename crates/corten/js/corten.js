@@ -217,6 +217,7 @@ const elementOwn = Element.prototype;
 const parentElementOf = getter(Node.prototype, "parentElement");
 const childNodesOf = getter(Node.prototype, "childNodes");
 const nodeNameOf = getter(Node.prototype, "nodeName");
+const baseURIOf = getter(Node.prototype, "baseURI");
 const textOf = getter(Node.prototype, "textContent");
 const localNameOf = getter(elementOwn, "localName");
 const outerOf = getter(elementOwn, "outerHTML");
@@ -862,7 +863,7 @@ observer.observe(document.documentElement, { childList: true, subtree: true });
 export function subscribe(url, handlers, { signal } = {}) {
   if (signal?.aborted) return;
   // A retained subscription must keep its feed when a same-document navigation changes the URL.
-  const base = document.baseURI;
+  const base = baseURIOf(document);
   /** @type {EventSource | null} */
   let source = null;
   /** @type {AbortController | null} */
@@ -908,13 +909,12 @@ export function subscribe(url, handlers, { signal } = {}) {
     wait(next, Math.max(1, (failures += 1) >> 1));
   }
 
-  /** Resnapshot after a reset or gap, keeping credit for quiet live time. @param {number} age */
-  function resync(age) {
+  /** Keep credit for quiet live time when a new snapshot is needed. @param {number} age */
+  function rearm(age) {
     if (age >= 1000) {
       failures = 0;
       quick = true;
     }
-    return sync();
   }
 
   /** @param {boolean} [shown] the status already says `syncing` */
@@ -979,8 +979,9 @@ export function subscribe(url, handlers, { signal } = {}) {
     es.addEventListener("sync", () => {
       const age = opened === undefined ? 0 : performance.now() - opened;
       if (!fresh || age > 900) {
+        rearm(age);
         refused = 0;
-        return void resync(age);
+        return void sync();
       }
       es.close();
       source = null;
@@ -990,18 +991,17 @@ export function subscribe(url, handlers, { signal } = {}) {
     es.addEventListener("patch", (event) => {
       const receivedAt = performance.now();
       const batch = patchOf(/** @type {MessageEvent<string>} */ (event).data);
-      // Not a patch (a server of another version, a route that sends other events): the write it
-      // carried is lost, so load the snapshot, after a backoff that grows while the patches after it
-      // are not either.
-      if (!batch) {
+      if (batch && batch.seq <= seq) return;
+      if (batch?.seq !== seq + 1) {
+        rearm(receivedAt - (opened ?? receivedAt));
+        if (batch) return void sync();
+        // Not a patch: back off before resnapshotting, even if the stream had stayed live.
         console.error(new Error(`corten: feed ${url} sent a bad patch`));
         es.close();
         source = null;
         status("syncing");
         return void wait(() => sync(true), (rejected += 1));
       }
-      if (batch.seq <= seq) return;
-      if (batch.seq !== seq + 1) return void resync(receivedAt - (opened ?? receivedAt));
       seq = batch.seq;
       quick = true;
       failures = 0;

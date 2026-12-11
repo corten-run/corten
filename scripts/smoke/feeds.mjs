@@ -164,7 +164,13 @@ async function recoveryCases(page, errors, located, feeds) {
       const url = `/feed/${name}`;
       if (relative) {
         const original = location.href;
-        stop.signal.addEventListener("abort", () => { history.replaceState(history.state, "", original); }, { once: true });
+        const form = document.createElement("form");
+        form.name = "baseURI";
+        document.body.append(form);
+        stop.signal.addEventListener("abort", () => {
+          form.remove();
+          history.replaceState(history.state, "", original);
+        }, { once: true });
       }
       if (randomDraws) {
         const random = Math.random;
@@ -282,7 +288,7 @@ async function recoveryCases(page, errors, located, feeds) {
   // opened the server sends `sync`. A server of the smoke's own holds the stream (a route cannot
   // answer in two parts); later streams are held open with nothing on them.
   const resetName = "a sync on a stream open longer than its first moments loads the snapshot at once";
-  const steadyName = "a quiet stream that stays live earns another spread retry across a reset, a gap or a drop";
+  const steadyName = "a quiet stream earns another spread retry across any resnapshot path or a drop";
   if (engine === "webkit") {
     skip(resetName, "a routed request is cross-origin there");
     skip(steadyName, "a routed request is cross-origin there");
@@ -300,8 +306,8 @@ async function recoveryCases(page, errors, located, feeds) {
       res.write("retry: 1000\n\n");
       if (req.url === "/steady") {
         ++steadyOpens;
-        if (steadyOpens <= 5 && steadyOpens % 2) res.end();
-        else if (steadyOpens <= 6) steadyStream = res;
+        if (steadyOpens <= 7 && steadyOpens % 2) res.end();
+        else if (steadyOpens <= 8) steadyStream = res;
         return;
       }
       if (++streamsOpened === 1)
@@ -321,25 +327,31 @@ async function recoveryCases(page, errors, located, feeds) {
       const resetGap = feed.snapshots.length === 2 && syncsSent.length ? feed.snapshots[1] - syncsSent[0] : NaN;
       check(resetName, feed.snapshots.length === 2 && resetGap < 500, `${feed.snapshots.length} snapshots, the second ${resetGap} ms after the sync was sent`);
 
-      const steady = await feedTimes("steady", () => "", { forward: `http://127.0.0.1:${resetPort}/steady`, stopOnLive: 7, randomDraws: [0.25, 0.75, 0.5, 0.4] });
+      const loggedAt = errors.length;
+      let badSent = 0;
+      const steady = await feedTimes("steady", () => "", { forward: `http://127.0.0.1:${resetPort}/steady`, stopOnLive: 9, randomDraws: [0.25, 0.75, 0.5, 0.4, 0.6] });
       const settle = async (/** @type {number} */ n, /** @type {string} */ body) => {
         if (!(await feedLive("steady", n))) return false;
         // Wait from the browser's open, not from the server sending headers.
         await delay(1100);
+        if (n === 6) badSent = Date.now();
         steadyStream?.end(body);
         return true;
       };
       const steadyLive = await settle(2, 'event: sync\ndata: {"reason":"cursor-expired"}\n\n') &&
         await settle(4, 'event: patch\nid: a-3\ndata: {"seq":3,"changes":[]}\n\n') &&
-        await settle(6, "") && await feedLive("steady", 7);
+        await settle(6, 'event: patch\ndata: {}\n\n') && await settle(8, "") && await feedLive("steady", 9);
       await stopFeed("steady");
       const trace = await retryTrace("steady");
-      const drops = [0, 2, 4, 5];
-      check(steadyName, steadyLive && steady.snapshots.length === 3 && steadyOpens === 7 &&
-        drops.map((i) => trace.asked[i]).join() === "35,65,50,44" &&
+      const drops = [0, 2, 4, 6, 7];
+      const badWait = steady.snapshots[3] - badSent;
+      const logged = errors.length === loggedAt + 1 && errors[loggedAt].includes("feed /feed/steady sent a bad patch");
+      if (logged) errors.splice(loggedAt, 1);
+      check(steadyName, steadyLive && steady.snapshots.length === 4 && steadyOpens === 9 &&
+        logged && badWait >= 900 && drops.map((i) => trace.asked[i]).join() === "35,65,50,44,56" &&
         drops.every((i) => trace.sources[i + 1]?.by === trace.sources[i]?.next) &&
         (await feedPatches("steady")).length === 0,
-      `${steadyOpens} streams, ${steady.snapshots.length} snapshots, retry timers ${trace.asked.join(", ")} ms`);
+      `${steadyOpens} streams, ${steady.snapshots.length} snapshots, retry timers ${trace.asked.join(", ")} ms, bad patch resnapshot after ${badWait} ms`);
     }, () => cleanUp(
       () => unrouteFeed("steady"),
       () => unrouteFeed("reset"),
@@ -388,7 +400,7 @@ async function recoveryCases(page, errors, located, feeds) {
   const drop = await retryTrace("dropped");
   const catchUpMs = Math.round(drop.lastPatchAt - (drop.sources[0]?.closed ?? NaN));
   check(
-    "an isolated live feed drop promptly replays from the original relative URL after same-document navigation",
+    "a relative feed ignores a form named baseURI and promptly replays from its original URL after navigation",
     drop.moved && caughtUp && dropped.snapshots.length === 1 && dropped.streams === 2 && dropped.since[1] === "a-2" &&
       droppedPatches.join() === "2,3" && drop.sources.length === 2 && quick(drop.asked[0]) &&
       drop.sources[1].by === drop.sources[0].next,
