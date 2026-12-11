@@ -102,15 +102,16 @@
 //! remembered, complete requests are answered in order under the usual connection-ending
 //! rules, and a quiet wait after EOF or the abandoned-upload discard limit is bounded by the
 //! send timeout, or by [`QUIET`] where it is `None`. A handler the bound ends is answered 503;
-//! an answer already begun is cut. A read error ends the connection: any active body read is
-//! failed first, and the app's reader polled once to see it, and nothing it answers then is
+//! an answer already begun is cut. An open-ended event stream that would wait after its answer
+//! has begun is cut on EOF without waiting for the next event. A read error ends the connection:
+//! any active body read is failed first, and the app's reader polled once to see it, and nothing it answers then is
 //! written; the answers already made go out where the transport takes them without waiting.
 //! The look for an error comes before the handler or a resumed body is polled, while app work
 //! waits, and while delivery is blocked, where unread input does not prevent it.
 //! On orderly close, shut the write side and drain briefly only with evidence of unread input.
 //!
 //! When a read or write fails, how much went out before the failure still depends on when the
-//! task yields or waits, which differs from hyper. Clean EOF alone does not cut the answer.
+//! task yields or waits, which differs from hyper. Otherwise clean EOF alone does not cut the answer.
 //!
 //! **What a connection that waits for a request holds.** Its two buffers, each as large as its
 //! client made it and no larger than a bound: the read buffer begins at [`FIRST`] bytes and
@@ -1637,6 +1638,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let (mut parts, body) = answer.into_parts();
         let known =
             if body.is_end_stream() { Known::Nothing } else { body.size_hint().exact().map_or(Known::Unknown, Known::Exactly) };
+        let events = known == Known::Unknown
+            && parts.status == StatusCode::OK
+            && parts.headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).is_some_and(|value| {
+                crate::api::media_type(value).eq_ignore_ascii_case("text/event-stream")
+            });
         if self.waited {
             head::tick();
             self.waited = false;
@@ -1649,7 +1655,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
         let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
-            .map(|(coding, last)| (coding, TUNNEL || last));
+            .map(|(coding, last)| (coding, TUNNEL || last, events && !matches!(coding, Coding::Length(_))));
         if written.is_ok() {
             // The next request's headers are built in this map: none of this answer's may remain.
             debug_assert!(parts.headers.is_empty());
@@ -2096,7 +2102,7 @@ pub(crate) fn has_clock() -> bool {
     clock
 }
 
-type Written = (Answered, Option<(Coding, bool)>);
+type Written = (Answered, Option<(Coding, bool, bool)>);
 
 pin_project_lite::pin_project! {
     /// The closing drain, prepared by [`Conn::start_drain`]. It discards input behind the last
@@ -2248,7 +2254,7 @@ where
                         break 'closed conn.end_with(if conn.quiet_ran_out() { End::Cut } else { End::Failed }).await;
                     }
                 };
-                let Some((mut coding, mut last)) = written else {
+                let Some((mut coding, mut last, events)) = written else {
                     break 'closed conn.close().await;
                 };
                 if last && conn.switch.is_some() {
@@ -2265,6 +2271,12 @@ where
                     let mut ahead = None;
                     let wrote = poll_fn(|cx| {
                         let wrote = conn.poll_body(cx, &mut body, &mut coding, &mut ahead);
+                        // A browser or proxy can end an EventSource with only a FIN. Unlike a
+                        // finite reply, a waiting stream can keep its subscription indefinitely.
+                        // EOF may have arrived during this poll, so check before parking again.
+                        if wrote.is_pending() && events && conn.eof && conn.gone > conn.begun {
+                            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+                        }
                         conn.waited |= wrote.is_pending();
                         wrote
                     });

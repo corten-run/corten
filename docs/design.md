@@ -11894,9 +11894,17 @@ rules something out.
     without processing more requests. The live judge requires zero cases of the hyper
     reference opening an unadmitted tunnel, with or without a half-close.
 
-    <a id="own-http1-half-close"></a>**A client that closes its side.** A clean FIN alone does
-    not cancel a complete request (RFC 9112, section 9.6). The ordinary connection-ending rules
-    still apply. Bound quiet work after EOF or an exhausted abandoned-upload discard, and treat
+    <a id="own-http1-half-close"></a>**A client that closes its side.** A clean FIN alone
+    does not cancel a complete request (RFC 9112, section 9.6). The ordinary connection-ending rules
+    still apply. Once an open-ended `200 text/event-stream` starts, cut it if EOF is known and
+    the answer would wait. Browser and proxy closes can look like half-closes; an idle feed
+    otherwise holds its reader until its writes detect loss. This uses the response's existing
+    media type and framing, not a new app option. Length-framed responses and other streams
+    keep the ordinary rule. Revisit the exception if clients need to half-close and keep
+    reading open-ended event streams, or a transport can reliably distinguish those peers
+    from departed readers.
+
+    Bound quiet work after EOF or an exhausted abandoned-upload discard, and treat
     a reset as an error, not EOF. A reset ends processing after one best-effort offer of completed
     answers; it does not wait or drain. The quiet floor under `send_timeout(None)` is not a
     shutdown deadline, so TLS can still hold its connection while sending `close_notify`. The

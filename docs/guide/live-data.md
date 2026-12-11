@@ -10,7 +10,9 @@ For server-rendered parts that change (a status line, a notification count), str
 `corten::live(stream)` turns a stream of rendered HTML into server-sent events, and
 `<corten-live src>` swaps each fragment into the page by `id`, like a form's patch. No script of
 your own; the stream closes when the element leaves the page. When the stream ends the element
-stays as it is instead of reconnecting. A server shutting down ends its streams first, and those
+stays as it is instead of reconnecting. A browser or proxy that closes cleanly releases a waiting
+event stream as soon as the server sees EOF ([connection behavior](app.md#cortens-own-connection)).
+A server shutting down ends its streams first, and those
 browsers reconnect. A part that is only slow to read, and does not change once drawn, needs no
 stream: the page's own handler answers it ([A slow part](#a-slow-part)).
 
