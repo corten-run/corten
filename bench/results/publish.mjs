@@ -277,14 +277,23 @@ function showNative({ status, tables }, group) {
       && Array.isArray(rows) && rows.every((row) => Array.isArray(row) && row.length === columns.length && row.every(validCell)),
     "invalid saved native table");
   }
+  const hasRows = (first, metric) => tables.some(({ columns, rows }) => columns[0] === first
+    && columns.includes(metric) && rows.some(([app]) => publicWords.has(app) || app.startsWith("Fail: ")));
+  const hasComparison = group === "catalog-page"
+    ? ["Memory page successful req/s", "Memory page req/s"].some((metric) => hasRows("Framework", metric))
+    : group === "json-api" ? hasRows("App", "Verified passes") : hasRows("Framework", "req/s");
+  requireThat(hasComparison || (group === "localized-marketplace" && hasRows("Candidate", "Result")),
+    "native report has no comparison or admission rows");
+  requireThat(status !== "complete" || hasComparison, "complete native report has no comparison rows");
   if (group === "catalog-page") {
     const outcomes = tables.find((t) => t.columns[3] === "Passed / failed / requested passes");
     const headline = tables.find((t) => t.columns[0] === "Framework");
     if (outcomes && headline) {
       headline.columns = [...headline.columns, "Timed result"];
       headline.rows = headline.rows.map((row) => {
-        const runs = outcomes.rows.filter(([app]) => app === row[0]).map((r) => r[3].split("/").map(Number));
-        const verdict = runs.some(([, failed]) => failed > 0) ? "Fail" :
+        const adapter = row[0].replace(/^Fail: /, "");
+        const runs = outcomes.rows.filter(([app]) => app === adapter).map((r) => r[3].split("/").map(Number));
+        const verdict = adapter !== row[0] || runs.some(([, failed]) => failed > 0) ? "Fail" :
           runs.length === 6 && runs.every(([pass, fail, asked]) => pass === asked && fail === 0 && asked > 0) ? "Pass" : "Incomplete";
         return [...row, verdict];
       });
