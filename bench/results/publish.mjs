@@ -281,20 +281,31 @@ function showNative({ status, tables }, group) {
   const adapterId = (label) => label.replace(/^Fail: /, "");
   const catalogHeadlines = tables.filter(({ columns }) => columns[0] === "Framework"
     && columns.some((c) => c === "Memory page successful req/s" || c === "Memory page req/s"));
-  const hasMetric = (table, metric) => {
-    const i = table.columns.indexOf(metric);
-    return i >= 0 && table.rows.some((row) => adapterIds.has(adapterId(row[0])) && numeric.test(row[i]));
+  const positiveRate = (rate) => numeric.test(rate) && !rate.endsWith(" (unverified partial)")
+    && Number(rate.split(" ")[0].replaceAll(",", "")) > 0;
+  const hasComparisonRows = (complete = false) => {
+    const hasMetric = (table, metric) => {
+      const i = table.columns.indexOf(metric);
+      return i >= 0 && table.rows.some((row) => {
+        if (!adapterIds.has(adapterId(row[0])) || !numeric.test(row[i])) return false;
+        if (!complete) return true;
+        if (row[0] !== adapterId(row[0])) return false;
+        return group === "json-api"
+          ? /^[1-9]\d*$/.test(row[i]) && positiveRate(row[table.columns.indexOf("req/s")] ?? "")
+          : positiveRate(row[i]);
+      });
+    };
+    return group === "catalog-page"
+      ? catalogHeadlines.some((table) => table.columns.some((metric) => metric.startsWith("Memory page ") && hasMetric(table, metric)))
+      : group === "json-api"
+        ? tables.some((table) => table.columns[0] === "App" && hasMetric(table, "Verified passes"))
+        : tables.some((table) => table.columns[0] === "Framework" && hasMetric(table, "req/s"));
   };
-  const hasComparison = group === "catalog-page"
-    ? catalogHeadlines.some((table) => table.columns.some((metric) => metric.startsWith("Memory page ") && hasMetric(table, metric)))
-    : group === "json-api"
-      ? tables.some((table) => table.columns[0] === "App" && hasMetric(table, "Verified passes"))
-      : tables.some((table) => table.columns[0] === "Framework" && hasMetric(table, "req/s"));
   const hasAdmission = group === "localized-marketplace" && tables.some(({ columns, rows }) =>
     columns[0] === "Candidate" && columns[1] === "Result"
     && rows.some(([app, result]) => adapterIds.has(app) && ["admitted", "excluded, not timed"].includes(result)));
-  requireThat(hasComparison || hasAdmission, "native report has no comparison or admission rows");
-  requireThat(status !== "complete" || hasComparison, "complete native report has no comparison rows");
+  requireThat(hasComparisonRows() || hasAdmission, "native report has no comparison or admission rows");
+  requireThat(status !== "complete" || hasComparisonRows(true), "complete native report has no verified comparison rows");
   if (group === "catalog-page") {
     const outcomes = tables.find((t) => t.columns[3] === "Passed / failed / requested passes");
     if (outcomes) for (const headline of catalogHeadlines) {
