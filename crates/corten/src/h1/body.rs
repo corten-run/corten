@@ -368,7 +368,9 @@ impl Decoder {
 
     /// As [`Decoder::step`], but a piece that ends where its chunk does takes in the chunks
     /// behind it that `inbox` already holds whole, within [`GATHER`] bytes ([`gathered`]), and
-    /// `gathered` is raised by how many it took in. Their bytes are moved down over the framing
+    /// `gathered` is raised by how many it took in. A body that has had a byte of a chunk
+    /// extension, or a zero before a size, gathers nothing from then on, as such chunks are
+    /// never gathered and looking for them would cost each chunk of it. Their bytes are moved down over the framing
     /// between them in the read's own buffer, so the piece still shares that buffer and nothing is
     /// allocated. Behind the last chunk gathered the decoder is where it is behind any chunk, so
     /// whatever follows is found right or wrong by the next step, as it would have been.
@@ -436,7 +438,9 @@ impl Decoder {
                         *size -= count as u64;
                         if *size == 0 {
                             *state = State::DataCr;
-                            if let Some(gathered) = gathered {
+                            // A body that has had an extension (or a zero before a size) has
+                            // them on its chunks, which are not gathered: it does not look.
+                            if let Some(gathered) = gathered.filter(|_| *extensions == 0) {
                                 let (kept, read) = self::gathered(inbox.data_mut(), count, gathered);
                                 if read > count {
                                     let piece = inbox.take(kept);
@@ -1416,5 +1420,10 @@ mod tests {
         // A chunk behind that would cross the bound is left whole for the next piece.
         let crossing = format!("1\r\na\r\nFA\r\n{}\r\n0\r\n\r\n", "b".repeat(250));
         assert_eq!(decoded(crossing.as_bytes(), &[], true).3, [1, 250]);
+        // A body that has had an extension, or a zero before a size, gathers no more chunks.
+        for sent in ["1;x\r\na\r\n1\r\nb\r\n1\r\nc\r\n0\r\n\r\n", "01\r\na\r\n1\r\nb\r\n1\r\nc\r\n0\r\n\r\n"] {
+            assert_eq!(decoded(sent.as_bytes(), &[], true).3, [1, 1, 1], "{sent:?}");
+        }
+        assert_eq!(decoded(b"1\r\na\r\n1\r\nb\r\n1;x\r\nc\r\n1\r\nd\r\n1\r\ne\r\n0\r\n\r\n", &[], true).3, [2, 1, 1, 1]);
     }
 }
