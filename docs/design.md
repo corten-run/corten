@@ -9072,22 +9072,25 @@ rules something out.
     that renders on a separately constructed request outside extraction is still responsible for
     that render. Unstaged routes keep their existing policy.
 
-    What conservatively treating a harmless extractor this way costs, against `6f659f673`:
-    in a Linux release build, an in-process request for plain text, public text with the store off,
-    and a kept public text hit took 15, 20 and 18 allocations, respectively, on both builds.
-    With a custom extractor returning a constant and middleware adding shared-cache headers and an
-    `ETag`, text went from 18 to 20 allocations and JSON from 20 to 22, each 180 more bytes
-    requested. Three batches of 200 requests after ten warmups gave identical counts, including
-    request construction and body consumption; no reallocations. These are origin costs only.
+    What conservatively treating a harmless extractor this way costs, measured on the merge of
+    `main` at `803ec8ea0` against that commit: in a Linux release build, in-process requests
+    (request construction, the router and reading the body, every allocation and reallocation
+    counted) for plain text, `Public` text with the store off, and text through Corten's own
+    extractor with middleware adding shared-cache headers and an `ETag` took 20, 24 and 21
+    allocation calls on both builds (22, 26 and 21 with a browser's `Accept-Encoding`, which has
+    the answer tagged). With a custom extractor returning a constant and the same middleware,
+    text went from 21 to 22 calls and JSON from 23 to 24, each 172 more bytes requested, with
+    either `Accept-Encoding`. Three runs of three batches of 200 requests after ten warmups gave
+    identical counts. These are origin costs only.
 
     Losing a cache hit is a separate cost. A loopback HTTP/1.1 client asked for the same
-    1,792-byte `Public` text three times: first GET, unconditional repeat, then `If-None-Match`.
-    With Corten's `State`, both builds sent 200/200/304, 2,553/2,561/716 response bytes
-    (headers included, no compression), and ran the handler once. A downstream `State` extractor
-    returning a constant did the same before; afterward it sent 200/200/200, 2,509 bytes each
-    time, and ran the handler three times. The conditional GET to that upgraded route carried the
-    earlier build's actual validator.
-    A fresh Chromium context fetching twice normally and once with `cache: "no-cache"` made two
+    1,792-byte `Public` text three times: first GET, unconditional repeat, then `If-None-Match`
+    with the tag the repeat carried, sending a browser's `Accept-Encoding` to a build without
+    compression. With Corten's `State`, both builds sent 200/200/304, 2,534/2,542/697 response
+    bytes (headers included), and ran the handler once. A downstream `State` extractor returning
+    a constant did the same before; afterward it sent 200/200/200, 2,490 bytes each time, ran the
+    handler three times and gave no validator. Against `6f659f673`, and not repeated since,
+    a fresh Chromium context fetching twice normally and once with `cache: "no-cache"` made two
     origin requests (200/304) when it could serve the fresh repeat itself. With the custom extractor
     after the change it made three (all 200); it had no validator. No remote CDN or WAN latency was
     measured. An origin's new headers cannot evict an existing fresh copy elsewhere.
@@ -9480,9 +9483,9 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-11-28 for extractor store admission with
+    Last checked: 2026-12-10 for extractor store admission with
     `only_framework_state_extraction_can_enable_the_kept_store`, the allocation and HTTP/1.1 counts
-    above and Chromium 159.0.8154.6; 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    above at `803ec8ea0` with Rust 1.100.1 (Chromium 159.0.8154.6 on 2026-11-28); 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
     `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
     before counting, then two opposite-order rounds of 1,000 requests per case and build. A
     rebuilt request to a handler with no arguments saved five allocations and about 958
