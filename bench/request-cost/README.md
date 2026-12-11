@@ -657,7 +657,39 @@ The body reset uses the ordinary route that reads a full text body. After exactl
 `100 Continue`, the client sends one byte, waits for it to be read, then resets the TCP
 connection instead of sending FIN. The count requires the serving thread to read that
 byte and then get Linux `ECONNRESET` on the same accepted socket while the declared body
-is still incomplete. Corten reports a read failure to the pending body reader. The
+is still incomplete. In counted windows (`parked-upload-reset/v4`), each successful accept
+is followed by epoll registration, TCP socket setup and one would-block accept on the same
+listener before the accepted socket's first read. The client holds the head until that socket reads would-block and the reactor
+finishes its first ready turn and waits again. It holds the body byte through the same two
+waits after the interim write. After the byte is read, the next blocking poll releases the reset.
+Each intervening poll must return one ready event. Between connections, the trace must
+show a close, a blocking poll and its one-event result before the next accept, without
+an extra poll. The kit records byte offsets immediately before and after **both** dump
+requests. Each cut must fall between whole trace lines. Only inside each dump may the
+pending wait return `EINTR` once. The replacement wait must be outstanding in the guest
+trace at the end of that dump: an async `epoll_wait` entry with no logged completion at
+the cut. This does not prove the thread is asleep in the kernel.
+After warmup, that same pending poll must return one event before the next accept.
+After the last close, no ready result is allowed through the counted dump's end.
+
+The witness reads Valgrind's `--trace-syscalls=yes` log with no syscall-name filter.
+From the first accept entry through the counted dump it checks every serving-thread
+entry **and** result against the Linux x86-64 sequence in [body-reset.mjs](body-reset.mjs).
+That includes the monotonic clock reads around each turn, the 8-byte wake write before
+the interim send, the failed write-side shutdown after reset, epoll removal and close.
+One coarse-clock read can occur between the listener's would-block and the first socket
+read. Only the decoded `epoll_wait` form with a nonzero wait is supported; another
+reactor call, an unknown trace form, or an unmatched completion refuses the count.
+In the [hosted Request Cost run](https://github.com/corten-run/corten/actions/runs/48806237123/job/150092267278),
+Valgrind printed the `setsockopt` descriptor `10` as 133143986186 because it printed the full
+register. The witness compares only the low 32 bits of 32-bit syscall arguments, as the kernel
+does. It checks descriptor identity after that conversion and does not truncate pointers or
+`size_t` lengths.
+This is guest syscall evidence, not a trace of arbitrary userspace work, other threads,
+startup before the first accept, or shutdown after the final cut. Earlier receipts
+require their original kit.
+The count includes these turns: do not compare it to a pre-change count as a server cost.
+Corten reports a read failure to the pending body reader. The
 trace must end with that socket closed. An answer-only capture holds just the interim
 reply; it does not prove what error the server read. The count includes connection
 turnover, not just error handling, and has no switch-off counterpart.

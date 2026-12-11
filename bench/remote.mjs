@@ -32,7 +32,7 @@ Groups: ${Object.keys(groups).join(", ")}`;
 const quote = (s) => "'" + String(s).replaceAll("'", "'\\''") + "'";
 const shell = (args) => args.map(quote).join(" ");
 const show = (args) => console.log(shell(args));
-function command([bin, ...args], { timeout = 90_000, signal, detached } = {}) {
+export function command([bin, ...args], { timeout = 90_000, signal, detached } = {}) {
   const limit = AbortSignal.timeout(timeout);
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { cwd: repo, signal: signal ? AbortSignal.any([signal, limit]) : limit,
@@ -223,6 +223,9 @@ tar -xf source.tgz -C repo
 tar -xf git.tgz -C repo/.git
 rm source.tgz git.tgz
 cloud-init status --wait
+printf 'ClientAliveInterval 30\\nClientAliveCountMax 2\\n' > /etc/ssh/sshd_config.d/00-corten-bench.conf
+/usr/sbin/sshd -t
+systemctl reload ssh.service
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o Acquire::Retries=3 update -qq
 apt-get install -y -qq ca-certificates curl docker.io docker-buildx git
@@ -269,7 +272,8 @@ exec ${shell(p.run)}
 
 export function transport(p, ip) {
   const login = `root@${ip}`, dir = `${p.output}/.upload`;
-  const flags = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
+  const flags = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ControlPath=none",
+    "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
     "-o", "StrictHostKeyChecking=accept-new", "-o", `UserKnownHostsFile=${dir}/known_hosts`];
   const ssh = (script) => ["ssh", ...flags, login, script];
   const scp = (...args) => ["scp", ...flags, ...args];
