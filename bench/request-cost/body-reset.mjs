@@ -124,7 +124,7 @@ async function* resetSteps(lines, { head, first, connections }) {
       await call("accept4", [listener, ptr, ptr, "526336"], -11);
       const readArgs = [socket, ptr, positive, "0", "0x0", "0x0"];
       // The trace can include one CLOCK_MONOTONIC_COARSE sample before this read.
-      let row = await next("optional clock_gettime or recvfrom", -11);
+      let row = await next("clock_gettime then result 0, or recvfrom then result -11");
       if (row.name === "clock_gettime") {
         match("clock_gettime", ["6", ptr], row);
         await result(0);

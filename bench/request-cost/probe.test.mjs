@@ -180,6 +180,12 @@ test("an incomplete body reset is proved by a same-socket read error after the i
       });
     }
   });
+  await t.test("names both valid paths when a syscall replaces the optional clock or first read", async () => {
+    const lines = complete.with(setup.length, ok(777, "unknown_call", ""));
+    await assert.rejects(countedTrace(lines), {
+      message: "body reset trace has an unsupported syscall at warmup entry 5: sys_unknown_call (777), args []; expected clock_gettime then result 0, or recvfrom then result -11",
+    });
+  });
   await t.test("bounds the refusal for oversized names, numbers and arguments", async () => {
     const secret = "private_argument";
     const rejected = ok("9".repeat(1000), "unknown_" + "x".repeat(1000),
