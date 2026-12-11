@@ -400,6 +400,11 @@ impl Body {
         Self::piece(Streamed { stream, _kind: () })
     }
 
+    #[cfg(feature = "compress")]
+    pub(crate) fn encoded_head<S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static>(stream: S) -> Self {
+        Self::piece(Streamed { stream, _kind: Head::<false, true> })
+    }
+
     #[cfg(all(feature = "feed", feature = "compress"))]
     pub(crate) fn from_encoded_stream<S>(stream: S, live_feed: bool) -> Self
     where
@@ -601,6 +606,13 @@ where
 {
     fn is_live_feed(&self) -> bool {
         true
+    }
+}
+
+#[cfg(feature = "compress")]
+impl<S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static> Piece for Streamed<S, Head<false, true>> {
+    fn for_head(self: Pin<Box<Self>>) -> Body {
+        Body::piece(Head::<false, true>)
     }
 }
 

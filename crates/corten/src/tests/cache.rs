@@ -8593,6 +8593,22 @@ async fn relayed_head_of_an_unsized_body_matches_get() {
 }
 
 #[cfg(feature = "compress")]
+#[tokio::test]
+async fn an_outer_coder_can_send_the_empty_member_when_a_get_borrows_an_inner_head() {
+    use std::io::Read;
+
+    let mut body = Body::from_stream(futures_util::stream::iter([Ok::<_, std::io::Error>("event")]));
+    body.empty_for_head();
+    let res = Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap();
+    let mut offer = HeaderMap::new();
+    offer.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+    let res = crate::compress::finish(res, crate::compress::negotiate(&offer), None, None);
+    assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(flate2::read::GzDecoder::new(bytes.as_ref()).read_to_end(&mut Vec::new()).unwrap(), 0);
+}
+
+#[cfg(feature = "compress")]
 fn relayed_events(exact: bool, inner_stages: bool) -> App<RelaysAnotherApp> {
     let route = get(move || async move {
         let body = if exact {
