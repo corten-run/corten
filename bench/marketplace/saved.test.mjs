@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { browserRowsSchema, passPlan, resultSchema, stageAggregate, timedProfiles, v5Schema } from "./run-contract.mjs";
+import { appUpstreamSysctls, browserRowsSchema, passPlan, resultSchema, stageAggregate, timedProfiles, v5Schema } from "./run-contract.mjs";
 import { compare } from "./compare.mjs";
 import { boundedFeatureProfile, featureProfile } from "./feature-contract.mjs";
 import { sampleStats, summarizeSamples } from "../catalog/stats.mjs";
@@ -57,7 +57,7 @@ test("a summary-only native round passes the read-only summary reader", () => {
 
 test("a current producer requires runtime observations from its exact images after load", (t) => {
   const folder = temporary(t), args = { folder, round: "r17", commit }, tree = sourceTree(commit);
-  assert.deepEqual(producerEvidence(tree), { schema: resultSchema, runtimeObservations: true });
+  assert.deepEqual(producerEvidence(tree), { schema: resultSchema, runtimeObservations: true, upstreamSysctls: true });
   const summary = writeSavedFixture(folder, commit, tree, { whole: true });
   assert.deepEqual(validateSaved(args), summary);
   assert.match(report(summary), /Runtime evidence: 1\/8 candidate images reported installed versions after timing/);
@@ -78,13 +78,43 @@ test("a current producer requires runtime observations from its exact images aft
   assert.throws(() => validateSaved(args), /differ from the measured producer requirement/);
 });
 
+test("measured app socket settings are required on HTTP gates, cold starts and phase receipts only", (t) => {
+  const tree = sourceTree(commit), folder = temporary(t), args = { folder, round: "r17", commit };
+  const saved = writeSavedFixture(folder, commit, tree, { whole: true });
+  assert.deepEqual(saved.measurement.appUpstreamSysctls, appUpstreamSysctls);
+  assert.deepEqual(validateSaved(args), saved);
+  assert.match(report(saved), /HTTP-source app containers: outbound ports/);
+  Object.assign(saved.host, { platform: "linux", release: "synthetic", node: "v26.13.1", docker: "synthetic" });
+  const next = structuredClone(saved);
+  next.round = next.options.round = "r18";
+  assert.equal(compare(next, saved).compatible, true);
+  delete saved.measurement.appUpstreamSysctls;
+  assert.match(compare(next, saved).warnings.join(" "), /Incompatible measurement; no deltas/);
+  for (const [relative, edit] of [
+    ["summary.json", row => { delete row.measurement.appUpstreamSysctls; }],
+    ["api/corten/app-container.json", row => { delete row.appUpstreamSysctls; }],
+    ["api/corten/p1-neutral-json/cold-container.json", row => { row.appUpstreamSysctls["net.ipv4.tcp_tw_reuse"] = "2"; }],
+    ["api/corten/p1-neutral-json/sat64-receipt.json", row => { delete row.app.appUpstreamSysctls; }],
+    ["fixture/corten/app-container.json", row => {
+      const inspect = { Name: "/synthetic", Config: { Env: ["MARKETPLACE_SOURCE=fixture"] },
+        HostConfig: { Sysctls: appUpstreamSysctls }, Mounts: [] };
+      row.appUpstreamSysctls = containerReceipt(inspect).appUpstreamSysctls;
+    }],
+  ]) {
+    const path = join(folder, relative), original = readFileSync(path);
+    const row = JSON.parse(original); edit(row); writeFileSync(path, JSON.stringify(row));
+    assert.throws(() => validateSaved(args), /upstream socket settings differ/);
+    writeFileSync(path, original);
+  }
+});
+
 test("an older v6 producer replays without runtime evidence and the report remains unchanged", (t) => {
   const { commit: measured, tree } = measuredSource(t, resultSchema, `export const resultSchema = "${resultSchema}";\n`);
   const folder = temporary(t), args = { folder, round: "r17", commit: measured };
-  assert.deepEqual(producerEvidence(tree), { schema: resultSchema, runtimeObservations: false });
+  assert.deepEqual(producerEvidence(tree), { schema: resultSchema, runtimeObservations: false, upstreamSysctls: false });
   const summary = writeSavedFixture(folder, measured, tree, { whole: true });
   assert.deepEqual(validateSaved(args), summary);
-  assert.doesNotMatch(report(summary), /Runtime evidence:/);
+  assert.doesNotMatch(report(summary), /Runtime evidence:|HTTP-source app containers: outbound ports/);
   for (const [name, app] of Object.entries(summary.apps)) app.runtimeObservation = { status: "unavailable",
     reason: ["nextjs", "aspnet", "django"].includes(name) ? "probe-failed" : "no-runtime-probe" };
   writeFileSync(join(folder, "summary.json"), JSON.stringify(summary));
@@ -263,6 +293,17 @@ test("marketplace Docker projections retain omitted optional defaults as null wi
   for (const Cmd of ["node", ["node\0evil"], [1]]) {
     assert.deepEqual(imageReceipt({ Config: { Cmd } }).cmd, Cmd, "malformed values must not normalize to an empty default");
   }
+});
+
+test("Docker receipts observe only the two app socket settings, without filling in defaults", () => {
+  const container = { Name: "/synthetic", Config: { Env: ["MARKETPLACE_SOURCE=api"] }, HostConfig: {}, Mounts: [] };
+  assert.deepEqual(containerReceipt(container).appUpstreamSysctls, {});
+  container.HostConfig.Sysctls = { ...appUpstreamSysctls, "net.ipv4.tcp_tw_reuse": "2", arbitrary: "not retained" };
+  assert.deepEqual(containerReceipt(container).appUpstreamSysctls, { ...appUpstreamSysctls, "net.ipv4.tcp_tw_reuse": "2" });
+  container.Config.Env = ["MARKETPLACE_SOURCE=fixture"];
+  assert.deepEqual(containerReceipt(container).appUpstreamSysctls, { ...appUpstreamSysctls, "net.ipv4.tcp_tw_reuse": "2" });
+  container.HostConfig.Sysctls = { arbitrary: "not retained" };
+  assert.equal(Object.hasOwn(containerReceipt(container), "appUpstreamSysctls"), false);
 });
 
 test("marketplace checker image Config must be an object before optional defaults reach replay", async (t) => {

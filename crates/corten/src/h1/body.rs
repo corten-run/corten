@@ -336,6 +336,26 @@ impl Decoder {
         matches!(self, Decoder::Length(1..) | Decoder::Chunked { state: State::Data, .. })
     }
 
+    /// Whether all that can come next from `data` is the body's end, so a connection that has
+    /// given the app its pieces for a poll gives the end in that poll too (`PIECES`): where the
+    /// last chunk's line has begun as clients send it, a size of `0` and a byte that is no digit
+    /// behind it (that byte and the trailers are then `step`'s to find right or wrong, and no
+    /// piece can follow). Looked for only where a chunk's data or the line end behind it has just
+    /// been taken; anything else (a size of more zeros among them) is `false`, and costs a poll.
+    #[inline]
+    pub(crate) fn ends_next(&self, data: &[u8]) -> bool {
+        let line = match self {
+            Decoder::Length(left) => return *left == 0,
+            Decoder::Chunked { state: State::DataCr, .. } => match data {
+                [b'\r', b'\n', line @ ..] => line,
+                _ => return false,
+            },
+            Decoder::Chunked { state: State::Start, .. } => data,
+            Decoder::Chunked { .. } => return false,
+        };
+        matches!(line, [b'0', next, ..] if !next.is_ascii_hexdigit())
+    }
+
     /// The next of the body in what `inbox` holds: at most one piece.
     pub(crate) fn step(&mut self, inbox: &mut Inbox) -> Step {
         match self {
@@ -1060,6 +1080,35 @@ mod tests {
             assert!(matches!(decoder.step(&mut Inbox::holding(prefix)), Step::More), "{prefix:?}");
             assert!(matches!(decoder.step(&mut Inbox::holding(b"\n")), Step::Wrong), "{prefix:?}");
         }
+    }
+
+    /// Behind a chunk's data, the body's end is found to be all that can come next only where the
+    /// last chunk's size line has begun, `0` and then a byte that is no digit; and where it is
+    /// found, the next step gives no piece and waits for nothing.
+    #[test]
+    fn only_the_last_chunks_line_ends_a_body_next() {
+        let behind: [(&[u8], bool); 9] = [
+            (b"\r\n0\r\n\r\n", true),
+            (b"\r\n0 \t;probe=sample\r\n\r\n", true),
+            (b"\r\n0\r\nx-t: 1\r\n\r\n", true),
+            (b"\r\n00\r\n\r\n", false),
+            (b"\r\n0", false),
+            (b"\r\n0a\r\n", false),
+            (b"\r\n1\r\ny\r\n0\r\n\r\n", false),
+            (b"\r", false),
+            (b"", false),
+        ];
+        for (after, ends) in behind {
+            let mut decoder = Decoder::chunked(LIMIT);
+            let mut inbox = Inbox::holding(&[b"1\r\nx".as_slice(), after].concat());
+            assert!(matches!(decoder.step(&mut inbox), Step::Piece(_)));
+            assert_eq!(decoder.ends_next(inbox.data()), ends, "{after:?}");
+            if ends {
+                assert!(matches!(decoder.step(&mut inbox), Step::End(_)), "{after:?}");
+            }
+        }
+        assert!(Decoder::chunked(LIMIT).ends_next(b"0\r\n\r\n"));
+        assert!(!Decoder::chunked(LIMIT).ends_next(b"10\r\n"));
     }
 
     #[test]

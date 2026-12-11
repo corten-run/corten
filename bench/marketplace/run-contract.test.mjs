@@ -4,7 +4,23 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { browserRowsSchema, rawPassName, timedProfilesFor, v3Schema, v4Schema, v5Schema } from "./run-contract.mjs";
 import { loadCommand, readLoadWithCoding } from "./raw-contract.mjs";
+import * as marketplaceContract from "./run-contract.mjs";
 import { afterPhase, appStop, cpuSettings, imageProvenance, inventory, parseArgs, passPlan, phaseEnd, profileStop, readLoadSummary, readOutcome, resultSchema, roundIdentity, stageAggregate, statsPhaseErrors, timedProfiles, upstreamErrors } from "./run-contract.mjs";
+test("only HTTP-source app containers receive the outbound socket settings", () => {
+  const setup = { name: "mkt-app", network: "mkt-net", cpus: cpuSettings({}),
+    fixtureDir: "/round/fixtures", apiBase: "http://mkt-upstream:8080", image: "image-id", group: null };
+  for (const group of [null, "localized-marketplace"]) {
+    const fixture = marketplaceContract.appArgs({ ...setup, source: "fixture", group });
+    const api = marketplaceContract.appArgs({ ...setup, source: "api", group });
+    assert.ok(!fixture.includes("--sysctl"));
+    assert.equal(api.at(-1), setup.image);
+    const at = api.indexOf("--sysctl");
+    assert.deepEqual(api.slice(at, at + 4), ["--sysctl", "net.ipv4.ip_local_port_range=1024 65535", "--sysctl", "net.ipv4.tcp_tw_reuse=1"]);
+    api.splice(at, 4);
+    assert.deepEqual(api, fixture.map(arg => arg === "MARKETPLACE_SOURCE=fixture" ? "MARKETPLACE_SOURCE=api" : arg));
+  }
+});
+
 test("versioned round namespace and safe defaults", () => {
   assert.match(inventory.nextjs.label, /Pages Router/);
   assert.doesNotMatch(inventory.phoenix.label, /LiveView/);
