@@ -13,6 +13,15 @@ export function resetPlan(port) {
   return { head: head.length, first: first.length, sequence };
 }
 
+// Keep a malformed entry from copying an unbounded field or argument list into a refusal.
+/** @param {(RegExp|string)[]} fields */
+function describeArgs(fields) {
+  const shown = fields.slice(0, 8).map(field => typeof field === "string"
+    ? JSON.stringify(field.length > 32 ? field.slice(0, 29) + "..." : field) : String(field));
+  if (fields.length > shown.length) shown.push(`... ${fields.length - shown.length} more`);
+  return `(${shown.join(", ")})`;
+}
+
 // Each helper consumes both halves of one call, except park(): its outstanding
 // completion is what lets the client release a piece while the server is waiting.
 /** @param {Parameters<typeof resetRecords>[0]} lines
@@ -27,8 +36,11 @@ async function* resetSteps(lines, { head, first, connections }) {
   /** @param {string} name @param {(RegExp|string)[]} fields @param {import("./socket-events.mjs").ResetRecord} row */
   function match(name, fields, row) {
     const args = row.args ?? [];
-    if (row.name !== name || fields.length !== args.length || !fields.every((field, i) =>
-      typeof field === "string" ? field === args[i] : field.test(args[i]))) refuse(name, row.name);
+    if (row.name !== name) refuse(name, row.name);
+    if (fields.length !== args.length || !fields.every((field, i) =>
+      typeof field === "string" ? field === args[i] : field.test(args[i]))) {
+      refuse(name + describeArgs(fields), name + describeArgs(args));
+    }
     return args;
   }
   /** @param {number} [expected] */

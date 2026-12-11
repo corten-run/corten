@@ -124,6 +124,17 @@ test("an incomplete body reset is proved by a same-socket read error after the i
   const two = { ...plan, connections: 2 };
   const counted = { ...plan, connections: WARM + 1 };
   const warm = Array.from({ length: WARM }, (_, i) => i ? [...next, ...complete] : complete).flat();
+  await t.test("a syscall argument refusal shows the expected fields and the observed arguments", async () => {
+    const withOption = (args) => countedTrace([...setup.slice(0, 2), ok(54, "setsockopt", args)]);
+    const expected = String.raw`body reset trace expected setsockopt("4", "6", "1", /^0x[\da-f]*[1-9a-f][\da-f]*$/, "4"), got setsockopt`;
+    for (const args of [["4", "6", "2", "0xabc", "4"], ["4", "6", "1", "0xabc", "4", "0"]]) {
+      await assert.rejects(withOption(args.join(", ")), { message: expected + "(" + args.map(x => JSON.stringify(x)).join(", ") + ")" });
+    }
+    const oversized = ["9".repeat(2048), ...Array(99).fill("0")];
+    await assert.rejects(withOption(oversized.join(", ")), error =>
+      error instanceof Error && error.message.startsWith(expected) && error.message.includes("...") &&
+      error.message.includes("92 more") && error.message.length <= 300);
+  });
   await t.test("refuses every other serving-thread call between connections", async () => {
     for (const [nr, name] of [[7, "poll"], [270, "pselect6"], [426, "io_uring_enter"], [777, "unknown_call"]]) {
       await assert.rejects(countedTrace([...complete, ...next, ok(nr, name, "0"), ...complete], two), /body reset trace/);
