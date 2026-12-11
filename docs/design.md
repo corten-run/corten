@@ -12072,11 +12072,15 @@ rules something out.
     polls. The connection now gives a request's body two pieces in a poll of its task, and then
     lets other tasks run (`PIECES` in `crates/corten/src/h1.rs`). One count takes in the piece
     handed over with the request, what its handler takes and what an answer streamed from the
-    body takes. The poll ends with the piece that fills the count, which the app takes at the
-    start of the next, so in each poll the app takes two pieces, the last poll's second and this
-    poll's first. The body's end, with its trailers, is not a piece: where nothing but the last
-    chunk's line of `0` can come next it is given in the poll that gave the last piece, which
-    then takes that piece and the end too, so a body costs no poll for its end.
+    body takes, and nothing past the count is given in that poll. Where the handler, or an answer
+    waiting for the body, is given the piece that fills the count, the poll ends with it and the
+    app takes it at the start of the next, so in each poll the app takes two pieces, the last
+    poll's second and this poll's first. Where the look before an answer's next write gives that
+    piece, the answer takes it in the same poll and its next ask ends the poll. Either way the
+    connection gives the app no more than two pieces in a poll. The body's end, with its
+    trailers, is not a piece: where nothing but the last chunk's line of `0` can come next it is
+    given in the poll that gave the last piece, which then takes that piece and the end too, so
+    a body costs no poll for its end.
     Each request answered in one poll (as many as `TURN`) begins its own count, as the piece
     handed over with it stands for the one hyper reads ahead of its app, on which the rule for a
     body the app dropped depends.
@@ -12118,11 +12122,12 @@ rules something out.
     3.24.0, Rust 1.100.1), three windows of 1,000 requests a case, every case on Corten's
     connection. A POST of 18 one-byte chunks that have all arrived (`post-chunked-own`) ran
     48,504 instructions a request against 44,728 (+3,776, +8.4%), and with chunk extensions
-    54,435 against 50,660 (+7.5%): about 210 instructions a chunk for the polls of the
-    connection's task that two pieces a poll adds, with the same 18 allocations. Giving the end
-    in the poll of the last piece saves one of those polls a body; the first reading of the bound
-    (`41a8bd30e`, which counted the end as a piece and the piece handed over with the request
-    not at all) ran +3,990 on the same row. Two cases counted for this reading only, and not
+    54,435 against 50,660 (+7.5%), with the same 18 allocations: about 540 instructions for each
+    poll of the connection's task that two pieces a poll adds, a self-wake and a requeue, as the
+    18 chunks take 9 polls against the base's 2 (which let other tasks run once, at 16). Giving
+    the end in the poll of the last piece saves one of those polls a body; the first reading of
+    the bound (`41a8bd30e`, which counted the end as a piece and the piece handed over with the
+    request not at all) ran +3,990 on the same row. Two cases counted for this reading only, and not
     added to the kit, put the bound on larger pieces: a POST whose 65,536-byte body is framed by
     `Content-Length` ran a median 1,227,785 instructions against 1,227,006 (+779, +0.06%), and
     an answer that echoes such a body as it arrives 27,453 against 26,646 (+807, +3.0%), each

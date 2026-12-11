@@ -195,10 +195,13 @@ const TURN: u32 = 16;
 /// before it lets other tasks run ([`Conn::feed`], `given`). One count for the request: the
 /// piece handed over with it ([`Conn::request`]), what its handler takes
 /// ([`Conn::poll_answer`]) and what an answer that streams from the body takes
-/// ([`Conn::poll_waiting`], and the look at the top of [`Conn::poll_body`]). The poll ends with
-/// the piece that fills the count, and the app takes it at the start of the next
-/// ([`Fed::Filled`]). The body's end, with its trailers, is not a piece: where it is all that
-/// can come next it is given past the count ([`body::Decoder::ends_next`]) and the poll goes on,
+/// ([`Conn::poll_waiting`], and the look at the top of [`Conn::poll_body`]). Nothing past the
+/// count is given in that poll. Where a handler, or an answer that waits, is given the piece
+/// that fills the count, the poll ends with it and the app takes it at the start of the next
+/// ([`Fed::Filled`]); where the look at the top of [`Conn::poll_body`] gives it, the answer
+/// takes it in that poll and its next ask ends the poll ([`Fed::Spent`]). The body's end, with
+/// its trailers, is not a piece: where it is all that can come next it is given past the count
+/// ([`body::Decoder::ends_next`]) and the poll goes on,
 /// so a body does not cost a poll for its end. Each request answered in one poll (as many as
 /// [`TURN`]) begins its own count, as the piece handed over with it stands for the one hyper
 /// reads ahead of its app, which a dropped body's rule counts on ([`Conn::pass`]). A piece can
@@ -678,12 +681,13 @@ enum Fed {
     /// The feed ended or was given up while no app reader was waiting to be polled here.
     Released,
     /// As [`Fed::Again`], with the piece that fills the request's count for this poll
-    /// ([`PIECES`]): the caller wakes the task and lets other tasks run before it polls the app's
-    /// end again, which then takes the piece first.
+    /// ([`PIECES`]): the caller wakes the task. A handler, or an answer that waits, is polled
+    /// again only after other tasks have run, and then takes the piece first; after the look at
+    /// the top of [`Conn::poll_body`] the answer is polled on and takes it in this poll.
     Filled,
     /// The app asked for a piece past the request's count for this poll: nothing was read, and
-    /// the caller wakes the task and lets other tasks run. The piece that fills the count ends
-    /// the poll ([`Fed::Filled`]), so this is for a count filled where the poll went on: by a
+    /// the caller wakes the task and lets other tasks run. This is for a count filled where the
+    /// poll went on: by the look at the top of [`Conn::poll_body`] ([`Fed::Filled`]), or by a
     /// piece given to a reader on another task.
     Spent,
     /// Reading the transport failed. The HTTP loop drops the connection without reporting
