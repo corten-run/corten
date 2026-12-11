@@ -4161,7 +4161,11 @@ rules something out.
     with Chromium, Firefox and WebKit each playing and seeking the clip, and on Windows with
     Chromium and Firefox; 2026-11-10, the count on `97a63a92` and `92d38464`; 2026-11-10, the
     count on `84719c0f` and `a7b1c808`; 2026-12-11, on `d82effdf87`, the HTTP/1 wire test for
-    deferred ranges and refusals with an app-supplied transfer coding.
+    deferred ranges and refusals with an app-supplied transfer coding; 2026-12-11, Request Cost's
+    counted cases on `18471ec1` against `7205a01c`, over a kept socket: a matching range 26,565 to
+    25,102 instructions and 19 to 16 allocations a request (26,760 to 25,298 and 19 to 16 with
+    middleware), an ordinary GET within two instructions at 14 allocations; seeking and latency were
+    not measured again.
 
 38. <a id="choice-json-derives"></a>**A type's JSON role is the derive that names its direction,
     `ToJson` to write and `FromJson` to read, not a data-role attribute.** Each derive is already
