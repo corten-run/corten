@@ -761,7 +761,9 @@ other shared inputs, to an app directory the matrix does not list yet, or to the
 selects them all. Editing the Catalog policy (`scripts/catalog-scope.mjs`) or shared scope
 script selects every app. Request Cost does not load the Catalog policy; an edit confined
 to it does not count requests. Editing only the tests runs them in `npm run check` without
-selecting an app. A manual run or a push without a usable base and diff also selects them all;
+selecting an app. A pull request that edits only the Catalog policy, the shared scope script, its
+test and this guide can reuse the Rust jobs from a `codex/catalog-scope-` branch ([Checks](../../CONTRIBUTING.md#checks)).
+A manual run or a push without a usable base and diff also selects them all;
 a change to none of these builds none
 ([Checks](../../CONTRIBUTING.md#checks)).
 

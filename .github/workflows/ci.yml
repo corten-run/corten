@@ -144,7 +144,7 @@ jobs:
     if: >-
       github.event_name == 'pull_request'
       && (startsWith(github.head_ref, 'codex/prose-') || startsWith(github.head_ref, 'codex/bench-input-')
-      || startsWith(github.head_ref, 'codex/request-cost-'))
+      || startsWith(github.head_ref, 'codex/request-cost-') || startsWith(github.head_ref, 'codex/catalog-scope-'))
       && github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)
     runs-on: ubuntu-26.04
     timeout-minutes: 2
@@ -188,7 +188,7 @@ jobs:
         run: |
           decision=$(node "$RUNNER_TEMP/corten-rust-scope.mjs") || decision=run
           case "$decision" in
-            prose-only|bench-inputs-only)
+            prose-only|bench-inputs-only|catalog-scope-only)
               echo "rust=$decision" >> "$GITHUB_OUTPUT"
               echo "The verified main base covers both Rust lanes ($decision)." ;;
             request-cost-only)
@@ -212,7 +212,7 @@ jobs:
         run: |
           echo "rust-checks: $CHECKS, rust-release: $RELEASE"
           case "$EVENT:$SCOPE:$DECISION" in
-            pull_request:success:prose-only|pull_request:success:bench-inputs-only)
+            pull_request:success:prose-only|pull_request:success:bench-inputs-only|pull_request:success:catalog-scope-only)
               test "$CHECKS:$RELEASE" = skipped:skipped ;;
             pull_request:success:request-cost-only)
               test "$CHECKS:$RELEASE" = success:skipped ;;
@@ -224,7 +224,8 @@ jobs:
     if: >-
       !cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')
       && !(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success'
-      && (needs.rust-pr-scope.outputs.rust == 'prose-only' || needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'))
+      && (needs.rust-pr-scope.outputs.rust == 'prose-only' || needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'
+      || needs.rust-pr-scope.outputs.rust == 'catalog-scope-only'))
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -288,7 +289,7 @@ jobs:
       !cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')
       && !(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success'
       && (needs.rust-pr-scope.outputs.rust == 'prose-only' || needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'
-      || needs.rust-pr-scope.outputs.rust == 'request-cost-only'))
+      || needs.rust-pr-scope.outputs.rust == 'request-cost-only' || needs.rust-pr-scope.outputs.rust == 'catalog-scope-only'))
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
