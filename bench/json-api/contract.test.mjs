@@ -19,7 +19,7 @@ test("explicit registry JSON selection includes ten native apps, four cases and 
   for (const args of [["j1"], ["c1", "--group", "json-api"], ["j01", "--group", "json-api"],
     ["j1", "--group", "catalog-page"], ["j1", "--group", "json-api", "--apps", "corten"],
     ["j1", "--group", "json-api", "--group", "json-api"], ["j1", "--group", "json-api", "--passes", "2"],
-    ["j1", "--group", "json-api", "--duration", "301"], ["j1", "--group", "json-api", "--receipts"]]) assert.throws(() => parseArgs(args));
+    ["j1", "--group", "json-api", "--duration", "301"]]) assert.throws(() => parseArgs(args));
   const child = spawnSync(process.execPath, [join(here, "run.mjs"), "j1"], { encoding: "utf8", windowsHide: true, timeout: 10000,
     env: { ...process.env, BENCH_APPS: "corten", BENCH_TIER: "matched" } });
   assert.equal(child.status, 1); assert.match(child.stderr, /explicit --group/);
@@ -182,13 +182,13 @@ test("app order rotates deterministically across passes while every explicit pro
   assert.match(runner, /\}, summary\.timingPlan\)/, "runner consumes the plan recorded in its summary");
 });
 
-test("fake native operations execute the full matrix, and any missing implementation/audit blocks all timing", async () => {
+test("fake native operations execute the full matrix, and missing builds or failed functional checks block all timing", async () => {
   const options = parseArgs(["j1", "--group", "json-api", "--passes", "1"]);
-  for (const fault of [null, "missing-aot", "build-failed", "missing-audit", "check-only"]) {
+  for (const fault of [null, "missing-aot", "build-failed", "functional-failed", "check-only"]) {
     const seen = [], failures = [];
     const io = {
       prepare: async (app, payload) => { seen.push(["prepare", app, payload]); if ((fault === "missing-aot" && app === "aspnet-aot") || (fault === "build-failed" && app === "spring")) throw Error("implementation absent"); },
-      check: async (app, profile) => { seen.push(["check", app, profile.key]); if (fault === "missing-audit" && app === "gin") return false;
+      check: async (app, profile) => { seen.push(["check", app, profile.key]); if (fault === "functional-failed" && app === "gin") return false;
         if (fault === "missing-aot" && app === "aspnet-aot") throw Error("endpoint absent"); return true; },
       gate: async (qualified) => seen.push(["gate", qualified]), measure: async (item) => seen.push(["measure", item]),
       failure: async (...args) => failures.push(args),

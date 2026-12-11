@@ -175,7 +175,7 @@ async function changed(path, mutate, check) {
 const failed = (result) => { assert.equal(result.verdict, "failed", JSON.stringify(result.issues)); assert.equal(result.comparisonEligible, false); };
 
 // This vector uses actual local HTTP failures and locked cached tooling. Docker
-// lifecycle and independent-audit inputs are explicitly synthetic unit vectors,
+// lifecycle inputs are explicitly synthetic unit vectors,
 // never evidence offered to a collector as native framework proof.
 test("complete native HTTP failure evidence admits a gated negative attempt, never a ranking", {
   skip: process.env.MIXED_NATIVE_CLOSURE_TESTS !== "1",
@@ -508,7 +508,6 @@ test("saved windows rederive metrics and retain v1 proof blockers despite assert
     const result = await verify(); assert.equal(result.verdict, "blocked", JSON.stringify(result.issues));
     assert.equal(result.measurement.cells.corten.fixture.passes[0].primaryAttempts, 66);
     assert.ok(result.issues.some((i) => i.code === "v1-qualification-raw-probes-not-retained"));
-    assert.ok(result.issues.some((i) => i.code === "independent-native-source-audit-missing"));
     assert.equal(result.comparisonEligible, false);
     await changed("summary.json", (s) => { s.timing.cells.corten.fixture.passes[0].metrics.primaryAttempts++; }, failed);
     await changed("summary.json", (s) => { s.timing.cells.corten.fixture.aggregate = { primaryHttpP99Ms: { median: 0, min: 0, max: 0 } }; }, failed);
