@@ -22,9 +22,6 @@ test("Evidence scopes the full diff on pull requests and main without fail-open 
   const manual = workflow.on.workflow_dispatch.inputs.native_only;
   assert.equal(manual.type, "boolean");
   assert.equal(manual.default, false);
-  const dockerExit = workflow.on.workflow_dispatch.inputs.docker_exit_control;
-  assert.equal(dockerExit.type, "boolean");
-  assert.equal(dockerExit.default, false);
   const cold = workflow.on.workflow_dispatch.inputs.cold_tools;
   assert.equal(cold.type, "boolean");
   assert.equal(cold.default, false);

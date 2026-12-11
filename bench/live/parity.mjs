@@ -19,8 +19,8 @@ import { inspectFormat, kernelCommand } from "./measurement.mjs";
 import { verifyResources } from "./resources.mjs";
 import { fanoutJourney, fanoutProfile, kernelObservation, verifyFanout, waitForFanoutDrain } from "./fanout.mjs";
 import { liveActorCpus, liveApplication, liveGroup } from "../workloads/native-cpus.mjs";
-import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, containerState, lockBrowserDocker,
-  requireNativeCommandCpuSet, requireNativeContainerCpuSet } from "../workloads/native-host.mjs";
+import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, containerState, lockBrowserDocker } from "../fullstack-browser/docker-gate.mjs";
+import { requireNativeCommandCpuSet, requireNativeContainerCpuSet } from "../workloads/native-host.mjs";
 import { liveWorkloadClock, liveWorkloadEndFile, liveWorkloadEndSchema } from "../workloads/native-process.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, "../..");
