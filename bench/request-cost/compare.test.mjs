@@ -11,19 +11,44 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readings } from "./compare.mjs";
 import { WARM, median } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import * as release from "./release.mjs";
-import { differences, releaseAnswer } from "./release-differences.mjs";
-import { cases, postReadBounds } from "./requests.mjs";
+import { differences, hasHistoricalCookiePath, historicalPlan, releaseAnswer, verifyDeclaredDifference } from "./release-differences.mjs";
+import { cases, casesFor, postReadBounds } from "./requests.mjs";
+import { assembleShards, buildSeconds, compilerVersion, restoreProbes, sealShard } from "./shards.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { discardPlan } from "./abandoned-upload.mjs";
+import { closingDrainPlan } from "./closing-drain.mjs";
+import { resetPlan } from "./body-reset.mjs";
 import { answer } from "./test-answer.mjs";
 
 const CASES = Object.keys(cases).length;
 /** The cases counted 16 at a time, and the idle readings, each taken RUNS times on a build. */
 const DEEPS = 5;
 const READINGS = 6;
+
+test("hosted Request Cost requires a complete stable compiler line and both build timings", (t) => {
+  const version = "rustc 1.100.1 (20ddd0171 2026-11-25)";
+  assert.equal(compilerVersion(version), version);
+  for (const bad of ["", "rustc ", "rustc mocked", "rustc 1.100.1", version + "\r", version + "\n", version + "\nextra"]) {
+    assert.throws(() => compilerVersion(bad), /expected a stable compiler version/);
+  }
+
+  const builds = mkdtempSync(join(tmpdir(), "request-cost-build-timing-"));
+  t.after(() => rmSync(builds, { recursive: true, force: true }));
+  const path = join(builds, "seconds");
+  assert.throws(() => buildSeconds(builds), /not a regular evidence path: seconds/);
+  const timing = "build base 12\nbuild head 0\n";
+  writeFileSync(path, timing);
+  assert.equal(buildSeconds(builds), "build base 12, build head 0");
+  for (const bad of ["", "build base 12\n", "build head 0\nbuild base 12\n", timing + "\n", timing + "answers 5\n"]) {
+    writeFileSync(path, bad);
+    assert.throws(() => buildSeconds(builds), /invalid build timing/);
+  }
+});
 
 const kit = dirname(fileURLToPath(import.meta.url));
 const names = Object.keys(cases);
@@ -49,7 +74,7 @@ function diagnostics(runs) {
       const digest = existsSync(at) ? createHash("sha256").update(readFileSync(at)).digest("hex") : "-";
       return `${side} ${file} ${digest}`;
     }));
-    writeFileSync(join(directory, "complete"), ["a".repeat(40), "b".repeat(40), ...entries, ""].join("\n"));
+    writeFileSync(join(directory, "complete"), ["a".repeat(40), "b".repeat(40), "historical", ...entries, ""].join("\n"));
   };
   const seed = () => {
     for (const side of sides) for (const { file } of diagnosticPlan) observer(side, file);
@@ -74,15 +99,15 @@ const figures = () => ({
  * run's growth in pages of `page` bytes.
  * @param {string} file @param {number[] | number} measured
  */
-function printed(file, measured, page = 4_096) {
-  const of = /** @type {Record<string, any>} */ (expect[file]);
-  const turnover = cases[of.case]?.turnover;
+function printed(file, measured, page = 4_096, native = false) {
+  const of = /** @type {Record<string, any>} */ ({ ...expect[file], connection: native ? "native" : "historical" });
+  const scenario = casesFor(native)[of.case];
+  const turnover = scenario?.turnover;
   const watchFrees = { warm: 240, counted: of.requests };
   const watchProfiles = {
     warm: [{ thread: 2, instructions: 24_243, free: 244, watch: 240 }],
     counted: [{ thread: 2, instructions: 100_243, free: of.requests, watch: of.requests }],
   };
-  const scenario = cases[of.case];
   const port = 8080;
   const { head, end } = scenario?.afterPost ? postReadBounds(scenario.request(port)) : { head: 0, end: 0 };
   const connections = WARM + of.requests;
@@ -90,6 +115,14 @@ function printed(file, measured, page = 4_096) {
     case: of.case, port, head, end, starts: Array(connections).fill(0),
     ...(scenario.own && { close: POST_CLOSE_SEQUENCE, drained: connections }),
   } } : {};
+  const bound = (/** @type {number} */ n) => ({ armed: n, fired: scenario?.quiet ? n : 0 });
+  const fin = scenario?.quiet || scenario?.replyAfterFin ? { finReply: { case: of.case, port, requestBytes: scenario.request(port).length,
+    connections: WARM + of.requests, bound: { warm: bound(WARM), counted: bound(of.requests) } } } : {};
+  const discard = scenario?.discardUpload ? { discardReads: { case: of.case, port, ...discardPlan(port), connections: WARM + of.requests } } : {};
+  const drain = scenario?.closingDrain ? { drainReads: { case: of.case, port, ...closingDrainPlan(port), connections: WARM + of.requests } } : {};
+  const reset = turnover === "reset" ? { resetReads: connections } : scenario?.bodyReset ? { resetReads: { case: of.case, port, ...resetPlan(port), connections: WARM + of.requests } } : {};
+  const offer = scenario?.stalledOffer ? { offerReads: { case: of.case, port, requestBytes: scenario.request(port).length,
+    replies: 16, connections: WARM + of.requests, offers: { warm: WARM, counted: of.requests } } } : {};
   const refusal = scenario?.parkedFin ? { refusalClose: {
     case: of.case, port, end: scenario.request(port).length, close: REFUSAL_CLOSE_SEQUENCE, drained: connections,
   } } : {};
@@ -98,18 +131,19 @@ function printed(file, measured, page = 4_096) {
     const others = turnover ? 100_243 : 243;
     const windows = counts.map((each) => {
       const instructions = each * of.requests;
-      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post, ...refusal };
+      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post, ...refusal, ...fin, ...discard, ...drain, ...reset, ...offer };
     });
     return JSON.stringify({ ...of, counts, median: median(counts), windows }) + "\n";
   }
   if (of.kind === "allocations") {
     const [allocations, frees] = /** @type {[number, number]} */ (measured);
-    const otherFrees = Math.min(1000, frees);
-    const split = turnover && {
+    const otherFrees = turnover ? Math.min(1000, frees) : 0;
+    const split = (turnover || of.case.startsWith("static-")) && {
       serving: { allocations, frees: frees - otherFrees, calls: { malloc: allocations, free: frees - otherFrees } },
-      others: { allocations: 0, frees: otherFrees }, watchFrees, watchProfiles, pace: { batch: 160, pauseMs: 1250 },
+      others: { allocations: 0, frees: otherFrees },
+      ...(turnover && { watchFrees, watchProfiles, pace: { batch: 160, pauseMs: 1250 } }),
     };
-    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post, ...refusal }) + "\n";
+    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post, ...refusal, ...fin, ...discard, ...drain, ...reset, ...offer }) + "\n";
   }
   const grown = /** @type {number} */ (measured) * page;
   // Resident memory is whole pages, so the reading before is one too, in either page size.
@@ -117,13 +151,20 @@ function printed(file, measured, page = 4_096) {
   return JSON.stringify({ ...of, bytes: Math.round(grown / of.connections), before, after: before + grown, grown, page, seconds: 0.6, ...observed, allocator: { ...observed.allocator, live: grown } }) + "\n";
 }
 
+/** @param {string} file @param {Buffer} bytes @param {boolean} native */
+function bindAnswer(file, bytes, native = false) {
+  writeFileSync(`${file}.connection`, `${native ? "native" : "historical"} ${createHash("sha256").update(bytes).digest("hex")}\n`);
+}
+
 /**
  * A directory with two builds' runs, each a file as `readings` names it, and their answers.
  * `edit` changes the figures before they are written; a figure set to null leaves no file.
  * @param {import("node:test").TestContext} t
  * @param {(base: ReturnType<typeof figures>, head: ReturnType<typeof figures>) => void} [edit]
+ * @param {string[]} [nativeSides]
+ * @param {boolean} [bindAnswers]
  */
-function builds(t, edit = () => {}) {
+function builds(t, edit = () => {}, nativeSides = [], bindAnswers = true) {
   const directory = mkdtempSync(join(tmpdir(), "request-cost-compare-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const [base, head] = [figures(), figures()];
@@ -131,8 +172,14 @@ function builds(t, edit = () => {}) {
   for (const [side, build] of /** @type {const} */ ([["base", base], ["head", head]])) {
     const at = join(directory, side);
     mkdirSync(join(at, "answers"), { recursive: true });
-    for (const name of names) writeFileSync(join(at, "answers", `${name}.http`), answer(name));
-    const write = (/** @type {string} */ file, /** @type {number[] | number | null} */ measured) => measured !== null && writeFileSync(join(at, file), printed(file, measured, build.page));
+    const native = nativeSides.includes(side);
+    for (const name of names) {
+      const file = join(at, "answers", `${name}.http`);
+      const bytes = answer(name, native);
+      writeFileSync(file, bytes);
+      if (bindAnswers) bindAnswer(file, bytes, native);
+    }
+    const write = (/** @type {string} */ file, /** @type {number[] | number | null} */ measured) => measured !== null && writeFileSync(join(at, file), printed(file, measured, build.page, native));
     for (const [name, counts] of Object.entries(build.count)) write(`count-${name}.json`, counts);
     for (const [name, counts] of Object.entries(build.deep)) write(`count-16-${name}.json`, counts);
     for (const [name, calls] of Object.entries(build.allocations)) write(`allocations-${name}.json`, calls);
@@ -149,35 +196,63 @@ const readMeasured = "Read from the description: `Request path: measured`, at li
 /** The verdict's line of a table. @param {string} markdown */
 const verdict = (markdown) => /** @type {string} */ (markdown.split("\n").find((line) => line.startsWith("**")));
 
-const RELEASE = { tag: "v0.3.1", base: "907da923b9088fde5f433be20d61613e41d91777", head: "a".repeat(40), kit: "b".repeat(40) };
+const STATIC_HISTORICAL = ["static-match-range", "static-stale-range", "static-match-range-pass",
+  "static-match-unsatisfiable", "static-304-zstd", "static-304-zstd-pass"];
+const HISTORICAL = ["prefill-f32", "prefill-f64", "options-star", "connect-tunnel", "connect-portless", "cookie-path", ...STATIC_HISTORICAL];
+const RELEASE = { tag: "v0.3.1", base: "907da923b9088fde5f433be20d61613e41d91777", head: "a".repeat(40),
+  kit: "b".repeat(40), historical: { base: HISTORICAL, head: [] } };
 const { releaseReadings, releaseReport } = release;
 const legacy = (name) => {
+  if (name === "cookie-path") return Buffer.from(answer(name).toString("utf8").replace("/caf%C3%A9", "/caf\u00e9"));
+  if (name === "static-stale-range") return answer("static-range");
+  if (name === "static-match-unsatisfiable") {
+    return Buffer.from(answer(name).toString("latin1").replace("vary: accept-encoding\r\n", ""), "latin1");
+  }
+  if (name.startsWith("static-304-zstd")) {
+    return Buffer.from(answer(name).toString("latin1").replace("etag: W/", "etag: "), "latin1");
+  }
+  if (name === "static-match-range" || name === "static-match-range-pass") {
+    const wire = answer(name).toString("latin1");
+    const field = "content-range: bytes 157-1180/3520\r\n";
+    return Buffer.from(wire.replace(field, "").replace("content-type:", field + "content-type:"), "latin1");
+  }
   if (!name.startsWith("prefill-")) {
     const body = '{"title":"Not Found","status":404}';
-    return Buffer.from(`HTTP/1.1 404 Not Found\r\ncontent-type: application/problem+json\r\ncontent-length: ${body.length}\r\nvary: accept-encoding\r\ndate: -\r\n\r\n${body}`);
+    return Buffer.from(`HTTP/1.1 404 Not Found\r\ncontent-type: application/problem+json\r\ncontent-length: ${body.length}\r\n${name.startsWith("connect-") ? "connection: close\r\n" : ""}vary: accept-encoding\r\ndate: -\r\n\r\n${body}`);
   }
   const [head, doc] = answer(name).toString("latin1").split("\r\n\r\n");
   const body = name === "prefill-f32" ? doc.replace('value="335545.10"', 'value="335545.09"') : doc.replace('value="0.35"', 'value="0"');
   return Buffer.from(`${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\n\r\n${body}`, "latin1");
 };
 
-function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, headGet = null,
+function releaseBuilds(t, { baseOwn = false, headOwn = true, headNative = false, baseGet = null, headGet = null,
   sameProbe = false, identity = RELEASE, beforeAnswers = () => {}, afterDigests = () => {} } = {}) {
-  const paths = builds(t);
+  const paths = builds(t, undefined, headNative ? (baseOwn ? ["base", "head"] : ["head"]) : [], false);
+  const mixed = headNative && !baseOwn;
+  const changes = differences(identity, mixed);
   const root = dirname(paths.base);
   const bin = join(root, "bin");
   mkdirSync(bin);
   for (const side of ["base", "head"]) {
     const built = Buffer.from(sameProbe ? "same probe" : side);
-    const capability = (side === "base" ? baseOwn : headOwn) ? "with\n" : "without\n";
+    const capability = side === "head" && headNative ? "native\n" : (side === "base" ? baseOwn : headOwn) ? "with\n" : "without\n";
     writeFileSync(join(bin, identity[side]), built);
     writeFileSync(join(bin, identity[side] + ".own-http1"), capability);
     writeFileSync(join(paths[side], "commit"), identity[side] + "\n");
     writeFileSync(join(paths[side], "own-http1"), capability);
     writeFileSync(join(paths[side], "sha256"), createHash("sha256").update(built).digest("hex") + "\n");
   }
-  for (const name of differences(identity.base).keys()) {
-    writeFileSync(join(paths.base, "answers", name + ".http"), legacy(name));
+  for (const side of ["base", "head"]) {
+    for (const name of identity.historical[side]) writeFileSync(join(paths[side], "answers", name + ".http"), legacy(name));
+  }
+  for (const name of changes.keys()) {
+    if (name === "empty-leading-lines") {
+      const staged = ["content-type: text/plain; charset=utf-8", "content-security-policy: default-src 'none'; frame-ancestors 'none'",
+        "x-content-type-options: nosniff", "referrer-policy: strict-origin-when-cross-origin", "x-frame-options: DENY",
+        "cross-origin-opener-policy: same-origin", "cache-control: private, no-cache", "vary: accept-encoding"];
+      const wire = answer(name).toString("latin1").replace("\r\ndate:", `\r\n${staged.join("\r\n")}\r\ndate:`);
+      writeFileSync(join(paths.base, "answers", name + ".http"), wire, "latin1");
+    }
     if (name.startsWith("connect-")) {
       const extra = name === "connect-tunnel" ? "content-type: text/plain; charset=utf-8\r\n" : "";
       const captured = answer(name).toString("latin1").replace("\r\ndate:", `\r\n${extra}vary: accept-encoding\r\ndate:`);
@@ -201,7 +276,7 @@ function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, hea
   if (headGet) writeFileSync(join(paths.head, "count-get.json"), printed("count-get.json", headGet));
   beforeAnswers(paths);
   const { collectionId } = release.beginReleaseReadings(root, identity);
-  const historic = [...differences(identity.base).keys()];
+  const historic = [...changes.keys()];
   const groups = [
     ["historical", historic],
     ["kept", names.filter((name) => !historic.includes(name) && !cases[name].turnover)],
@@ -218,7 +293,7 @@ function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, hea
     }
   }
   const record = join(root, "release-readings");
-  const rows = releaseReadings(identity.base).flatMap(({ file }) => ["base", "head"].map((side) => {
+  const rows = releaseReadings(identity, { native: headNative, mixed }).flatMap(({ file }) => ["base", "head"].map((side) => {
     const sum = createHash("sha256").update(readFileSync(join(paths[side], file))).digest("hex");
     return `${collectionId} ${side} ${file} ${sum}\n`;
   }));
@@ -226,20 +301,245 @@ function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, hea
   return { root, ...paths, collectionId, seal: () => release.sealRelease(root, identity, collectionId) };
 }
 
-test("the release tag alone selects the five exact historical answers, not the ordinary PR oracle", () => {
-  const changed = ["prefill-f32", "prefill-f64", "options-star", "connect-tunnel", "connect-portless"];
-  assert.deepEqual([...differences(RELEASE.base).keys()], changed);
-  assert.deepEqual(releaseReadings(RELEASE.base), readings().filter(({ expect }) => !changed.includes(expect.case)));
-  assert.deepEqual(releaseReadings(RELEASE.head), readings());
-  for (const name of changed) {
-    const old = legacy(name);
-    assert.equal(releaseAnswer(RELEASE.base, "base", name, old).why, null);
-    assert.equal(releaseAnswer(RELEASE.base, "head", name, answer(name)).why, null);
-    assert.notEqual(releaseAnswer(RELEASE.base, "head", name, old).why, null);
-    assert.notEqual(releaseAnswer(RELEASE.head, "base", name, old).why, null);
-    assert.notEqual(releaseAnswer(RELEASE.base, "base", name, answer(name)).why, null);
-    assert.notEqual(releaseAnswer(RELEASE.base, "base", name, Buffer.concat([old, Buffer.from("x")])).why, null);
+test("only a release can pair a hyper-only tag with a native-only candidate", (t) => {
+  const at = releaseBuilds(t, { headNative: true });
+  at.seal();
+  const report = release.sealedReleaseReport(at.root, RELEASE);
+  assert.match(report.connectionComparison, /tag on hyper.*candidate on Corten's native connection/);
+  assert.ok(report.casesCompared.includes("get"));
+  assert.ok(report.notCompared.some((row) => row.case === "get-own" && row.unavailable?.join() === "base"));
+  assert.ok(report.notCompared.some((row) => row.case === "long-method-head" && row.answers?.length === 2));
+  assert.throws(() => compare(at.base, at.head), /both probes must support the native connection/);
+  const extraHeader = releaseBuilds(t, { headNative: true, beforeAnswers({ head }) {
+    const at = join(head, "answers", "post-long-many-fields.http");
+    writeFileSync(at, readFileSync(at, "utf8").replace("\r\ndate:", "\r\nx-example: unexpected\r\ndate:"));
+  } });
+  assert.throws(() => extraHeader.seal(), /post-long-many-fields: response differs outside the declared wire change/);
+});
+
+test("the exact v0.3.2 patch keeps the checked mixed-transport differences", (t) => {
+  const identity = { ...RELEASE, tag: "v0.3.2", base: "124aafa8c937672c9bdc8f856751e51b8bb8a7ec" };
+  const changed = ["empty-leading-lines", "long-method-head", "post-long-many-fields", "post-long-method-byte"];
+  assert.deepEqual([...differences(identity, true).keys()], [...HISTORICAL, ...changed]);
+  assert.deepEqual([...differences(identity).keys()], HISTORICAL);
+  assert.deepEqual([...differences({ ...identity, base: "c".repeat(40) }, true).keys()], HISTORICAL);
+
+  const at = releaseBuilds(t, { identity, headNative: true });
+  at.seal();
+  const report = release.sealedReleaseReport(at.root, identity);
+  assert.ok(report.casesCompared.includes("get"));
+  for (const name of ["cookie-path", ...changed]) {
+    assert.ok(report.notCompared.some((row) => row.case === name && row.answers?.length === 2), name);
+    assert.ok(!report.readings.some(({ file }) => file === `count-${name}.json`), name);
   }
+  const unrelated = releaseBuilds(t, { identity, headNative: true, beforeAnswers({ head }) {
+    const file = join(head, "answers", "cookie-path.http");
+    writeFileSync(file, readFileSync(file, "utf8").replace("date:", "x-other: different\r\ndate:"));
+  } });
+  assert.throws(unrelated.seal, /cookie-path: response differs outside the declared wire change/);
+});
+
+test("an ordinary pair selects the cookie answer on each side of the encoding commit", (t) => {
+  const { base, head } = builds(t);
+  const git = (...args) => {
+    const result = spawnSync("git", args, { cwd: kit, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const merge = "56ace22c0f66a7cddbd0d1943eb67ae388fde2d7";
+  const prior = git("rev-parse", merge + "^1");
+  const topic = git("rev-parse", merge + "^2");
+  assert.equal(hasHistoricalCookiePath(prior), true);
+  assert.equal(hasHistoricalCookiePath(topic), false);
+  assert.equal(hasHistoricalCookiePath(merge), false);
+  assert.throws(() => hasHistoricalCookiePath("0".repeat(40)), /needs a commit object/);
+  assert.throws(() => hasHistoricalCookiePath(git("rev-parse", prior + "^{tree}")), /needs a commit object/);
+  // An annotated tag of a pre-encoding commit peels to it in merge-base, so it must be refused by identity.
+  const tag = spawnSync("git", ["hash-object", "-t", "tag", "-w", "--stdin"], { cwd: kit, encoding: "utf8",
+    input: `object ${prior}\ntype commit\ntag cookie-path-probe\ntagger Probe <probe@example.invalid> 0 +0000\n\nprobe\n` });
+  assert.equal(tag.status, 0, tag.stderr);
+  assert.throws(() => hasHistoricalCookiePath(tag.stdout.trim()), /needs a commit object/);
+  const save = (dir, bytes) => {
+    const file = join(dir, "answers", "cookie-path.http");
+    writeFileSync(file, bytes);
+    bindAnswer(file, bytes, false);
+  };
+  const compareHeads = (b, h) => compare(base, head, { sourceCommits: { base: b, head: h } });
+  save(base, legacy("cookie-path"));
+  const crossed = compareHeads(prior, topic);
+  assert.equal(crossed.status, 0, crossed.markdown);
+  writeFileSync(join(base, "commit"), prior + "\n");
+  writeFileSync(join(head, "commit"), topic + "\n");
+  const cli = spawnSync(process.execPath, [join(kit, "compare.mjs"), base, head, "--source-commits"], { encoding: "utf8" });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.equal(cli.stdout, crossed.markdown);
+  assert.ok(crossed.markdown.includes("The two builds answer differently in `cookie-path`"));
+  assert.match(compareHeads(merge, merge).markdown, /cookie-path.*wrong or duplicate Set-Cookie/);
+  save(head, legacy("cookie-path"));
+  assert.equal(compareHeads(prior, prior).status, 0);
+  assert.match(compareHeads(prior, topic).markdown, /cookie-path.*wrong or duplicate Set-Cookie/);
+});
+
+test("a mixed release counts matching historical answers while excluding both kinds of wire change", (t) => {
+  const identity = { ...RELEASE, historical: { base: HISTORICAL, head: ["prefill-f32"] } };
+  const at = releaseBuilds(t, { identity, headNative: true });
+  at.seal();
+  const report = release.sealedReleaseReport(at.root, identity);
+  const preserved = report.readings.find(({ file }) => file === "count-prefill-f32.json");
+  assert.ok(preserved?.base?.median > 0 && preserved?.head?.median > 0);
+  assert.ok(report.casesCompared.includes("prefill-f32"));
+  for (const name of ["prefill-f64", "options-star", "connect-tunnel", "connect-portless", "empty-leading-lines",
+    "long-method-head", "post-long-many-fields", "post-long-method-byte"]) {
+    assert.ok(report.notCompared.some((row) => row.case === name && row.answers?.length === 2), name);
+    assert.ok(!report.readings.some(({ file }) => file === `count-${name}.json`), name);
+  }
+  const receipt = join(at.head, "count-prefill-f32.json");
+  const reading = JSON.parse(readFileSync(receipt, "utf8"));
+  assert.equal(reading.connection, "native");
+  writeFileSync(receipt, JSON.stringify({ ...reading, connection: "historical" }));
+  assert.throws(at.seal, /head count-prefill-f32\.json: no whole figure/);
+});
+
+test("ordinary switchable pairs reject missing or mixed collection modes", (t) => {
+  const { base, head } = builds(t);
+  for (const side of [base, head]) writeFileSync(join(side, "own-http1"), "with\n");
+  assert.equal(compare(base, head).status, 0);
+  for (const mode of ["native", undefined]) {
+    const row = JSON.parse(printed("count-get.json", [20_000, 20_000, 20_001]));
+    writeFileSync(join(head, "count-get.json"), JSON.stringify({ ...row, connection: mode }));
+    const found = compare(base, head);
+    assert.equal(found.status, 1);
+    assert.match(found.markdown, /`get` .*no figure/);
+  }
+});
+
+test("a native-only verdict distinguishes answer slots from configurations", (t) => {
+  const { base, head } = builds(t, undefined, ["base", "head"]);
+  writeFileSync(join(base, "own-http1"), "with\n");
+  writeFileSync(join(head, "own-http1"), "native\n");
+  const found = compare(base, head);
+  assert.equal(found.status, 0, found.markdown);
+  assert.match(found.markdown, /all 89 slots \(67 distinct configurations\)/);
+});
+
+test("a manual comparison refuses an answer left by the other collection mode", (t) => {
+  for (const native of [true, false]) {
+    const { base, head } = builds(t, undefined, native ? ["base", "head"] : []);
+    for (const side of [base, head]) writeFileSync(join(side, "own-http1"), "with\n");
+    const options = { native, description: counting };
+    assert.equal(compare(base, head, options).status, 0);
+
+    const file = join(base, "answers", "get.http");
+    // This header is not singled out by the GET oracle, but the saved bytes must still match.
+    const stale = Buffer.from(answer("get", !native).toString("latin1").replace("\r\ndate:", "\r\nx-other-mode: 1\r\ndate:"), "latin1");
+    writeFileSync(file, stale);
+    const refused = () => {
+      const found = compare(base, head, options);
+      assert.equal(found.status, 1);
+      assert.match(found.markdown, /`get` has no answer on base .*capture is not bound to the .* collection mode/);
+    };
+    refused(); // The old answer alone, left beside the new mode's record.
+    bindAnswer(file, stale, !native);
+    refused(); // The old answer and its own record.
+    rmSync(`${file}.connection`);
+    refused(); // A capture from before the mode was recorded.
+  }
+});
+
+test("history distinguishes a patch, a mixed successor, and a main-line candidate before any response", () => {
+  const { base, head } = RELEASE;
+  const includes = (kind) => (marker, commit) => marker === base ? commit === base || kind !== "main"
+    : commit === head && (kind === "main" || (kind === "mixed" && marker.startsWith("f87898e654")));
+  assert.deepEqual(historicalPlan(base, head, includes("patch")), { base: HISTORICAL, head: HISTORICAL });
+  assert.deepEqual(historicalPlan(base, head, includes("mixed")), { base: HISTORICAL, head: HISTORICAL.slice(1) });
+  assert.deepEqual(historicalPlan(base, head, includes("main")), RELEASE.historical);
+  assert.throws(() => historicalPlan(base, head, (_marker, commit) => commit === base), /candidate predates/);
+  assert.throws(() => historicalPlan(base, head, (marker, commit) => marker === base && commit === base), /does not descend/);
+});
+
+test("the release plan selects exact answers without changing the ordinary oracle", () => {
+  assert.deepEqual([...differences(RELEASE).keys()], HISTORICAL);
+  assert.deepEqual(releaseReadings(RELEASE), readings().filter(({ expect }) => !HISTORICAL.includes(expect.case)));
+  const patch = { ...RELEASE, historical: { base: HISTORICAL, head: HISTORICAL } };
+  assert.deepEqual(releaseReadings(patch), readings());
+  const newer = { ...RELEASE, base: "c".repeat(40), historical: { base: [], head: [] } };
+  assert.deepEqual(releaseReadings(newer), readings());
+  for (const name of HISTORICAL.filter((name) => !name.startsWith("static-"))) {
+    const old = legacy(name);
+    assert.notEqual(releaseAnswer(newer, "base", name, old).why, null);
+    assert.equal(releaseAnswer(RELEASE, "base", name, old).why, null);
+    assert.equal(releaseAnswer(RELEASE, "head", name, answer(name)).why, null);
+    assert.notEqual(releaseAnswer(RELEASE, "head", name, old).why, null);
+    assert.equal(releaseAnswer(patch, "head", name, old).why, null);
+    assert.notEqual(releaseAnswer(patch, "head", name, answer(name)).why, null);
+    assert.notEqual(releaseAnswer(RELEASE, "base", name, answer(name)).why, null);
+    assert.notEqual(releaseAnswer(patch, "head", name, Buffer.concat([old, Buffer.from("x")])).why, null);
+  }
+});
+
+test("a declared static field move does not allow a changed reason phrase", () => {
+  for (const name of ["static-match-range", "static-match-range-pass"]) {
+    const current = answer(name);
+    const old = legacy(name);
+    const markers = () => [{}, {}];
+    const otherReason = (bytes) => Buffer.from(bytes.toString("latin1").replace("206 Partial Content", "206 Other Reason"), "latin1");
+    assert.doesNotThrow(() => verifyDeclaredDifference(name, old, current, markers));
+    assert.throws(() => verifyDeclaredDifference(name, current, otherReason(current), markers), /outside the declared wire change/);
+    assert.throws(() => verifyDeclaredDifference(name, old, otherReason(current), markers), /outside the declared wire change/);
+  }
+});
+
+test("the declared stale range status change requires both exact reason phrases", () => {
+  const name = "static-stale-range";
+  const old = legacy(name), current = answer(name);
+  const markers = () => [{}, {}];
+  const withReason = (bytes) => Buffer.from(bytes.latin1Slice().replace(/^(HTTP\/1\.1 \d+) [^\r\n]+/, "$1 Other Reason"), "latin1");
+  assert.doesNotThrow(() => verifyDeclaredDifference(name, old, current, markers));
+  assert.throws(() => verifyDeclaredDifference(name, withReason(old), current, markers), /outside the declared wire change/);
+  assert.throws(() => verifyDeclaredDifference(name, old, withReason(current), markers), /outside the declared wire change/);
+});
+
+test("the release seals the source-selected static differences without counting them", (t) => {
+  const identity = { ...RELEASE, tag: "v0.3.2", base: "124aafa8c937672c9bdc8f856751e51b8bb8a7ec" };
+  const at = releaseBuilds(t, { identity, headNative: true });
+  at.seal();
+  const report = release.sealedReleaseReport(at.root, identity);
+  assert.deepEqual(report.notCompared.filter((row) => row.case.startsWith("static-")).map((row) => row.case),
+    Object.keys(cases).filter((name) => STATIC_HISTORICAL.includes(name)));
+  for (const name of STATIC_HISTORICAL) {
+    assert.ok(!report.readings.some(({ file }) => file === `count-${name}.json` || file === `allocations-${name}.json`), name);
+  }
+  for (const name of ["static-stale-range", "static-304-zstd", "static-304-zstd-pass"]) {
+    assert.ok(releaseAnswer(identity, "head", name, legacy(name), true).why, name);
+    assert.ok(releaseAnswer(identity, "base", name, answer(name)).why, name);
+  }
+  for (const name of ["static-get", "static-range", "static-304-identity", "static-304-identity-pass"]) {
+    assert.ok(report.casesCompared.includes(name), name);
+    assert.ok(report.readings.some(({ file }) => file === `allocations-${name}.json`), name);
+  }
+  const extra = releaseBuilds(t, { identity, headNative: true, beforeAnswers({ base }) {
+    const path = join(base, "answers", "static-stale-range.http");
+    writeFileSync(path, readFileSync(path, "latin1").replace("date:", "x-unexpected: 1\r\ndate:"), "latin1");
+  } });
+  assert.throws(() => extra.seal(), /static-stale-range: response differs outside the declared wire change/);
+});
+
+test("a compatible patch seals, replays and counts the cases that keep the old answers", (t) => {
+  const identity = { ...RELEASE, historical: { base: HISTORICAL, head: HISTORICAL } };
+  const at = releaseBuilds(t, { identity, headOwn: false });
+  at.seal();
+  const report = release.sealedReleaseReport(at.root, identity);
+  assert.deepEqual(report.casesCompared.filter((name) => HISTORICAL.includes(name)),
+    names.filter((name) => HISTORICAL.includes(name)));
+  for (const name of HISTORICAL) {
+    const expected = readings().filter(({ expect }) => expect.case === name);
+    assert.ok(expected.length);
+    for (const { file } of expected) assert.ok(report.readings.some((row) => row.file === file && row.base && row.head));
+  }
+  assert.throws(() => release.sealedReleaseReport(at.root, RELEASE), /different builds/);
+  assert.throws(() => releaseBuilds(t, {
+    identity, headOwn: false, beforeAnswers: ({ head }) => writeFileSync(join(head, "answers", "prefill-f32.http"), answer("prefill-f32")),
+  }), /head prefill-f32: not the body/);
 });
 
 test("a published maintenance-branch tag and a newer main candidate bind as exact separate commits", (t) => {
@@ -272,7 +572,7 @@ test("a published maintenance-branch tag and a newer main candidate bind as exac
   const bind = (candidate) => run(process.execPath, [join(checkout, "release.mjs"), "pair", "v0.3.1", candidate]);
   const result = bind(head);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), { tag: "v0.3.1", base, head, kit: head });
+  assert.deepEqual(JSON.parse(result.stdout), { tag: "v0.3.1", base, head, kit: head, historical: { base: [], head: [] } });
   const out = join(at, "builds");
   const bin = join(out, "bin");
   mkdirSync(bin, { recursive: true });
@@ -287,7 +587,7 @@ test("a published maintenance-branch tag and a newer main candidate bind as exac
     writeFileSync(join(files, "commit"), `${commit}\n`);
     writeFileSync(join(files, "sha256"), `${sum}\n`);
     writeFileSync(join(files, "own-http1"), `${capability}\n`);
-    expectedPins.push(`${side} ${commit} ${sum} ${capability}`);
+    expectedPins.push(`${side} ${commit} ${sum} ${capability} 0`);
   }
   const begin = run(process.execPath, [join(checkout, "release.mjs"), "begin", out]);
   assert.equal(begin.status, 0, begin.stderr);
@@ -310,7 +610,7 @@ test("the release report keeps every equivalent reading and explains exclusions 
   assert.ok(report.casesCompared.includes("prefill-f32-exact"));
   assert.equal(report.notCompared.find((row) => row.case === "connect-tunnel").answers.length, 2);
   assert.deepEqual(report.notCompared.find((row) => row.case === "get-own").unavailable, ["base"]);
-  assert.equal(report.readings.length, releaseReadings(RELEASE.base).length);
+  assert.equal(report.readings.length, releaseReadings(RELEASE).length);
   assert.equal(report.readings.find((row) => row.file === "count-get-own.json").base, null);
   assert.ok(report.readings.find((row) => row.file === "count-get-own.json").head.median > 0);
 });
@@ -338,8 +638,7 @@ test("release comparisons refuse missing counts, changed probe identity and unex
 });
 
 test("the release candidate cannot lose the tag's own HTTP/1 capability", (t) => {
-  const at = releaseBuilds(t, { baseOwn: true, headOwn: false });
-  assert.throws(() => releaseReport(at.root, RELEASE), /candidate lost App::own_http1/);
+  assert.throws(() => releaseBuilds(t, { baseOwn: true, headOwn: false }), /candidate lost native HTTP\/1 support/);
 });
 
 test("a sealed release binds figures and answers to their exact probe", (t) => {
@@ -375,7 +674,7 @@ test("an answer replaced before sealing cannot pass as the other build's equival
 });
 
 test("repeat instruction counts that disagree on the same binary are not regressions or silent equivalence", (t) => {
-  const identity = { ...RELEASE, base: "c".repeat(40) };
+  const identity = { ...RELEASE, base: "c".repeat(40), historical: { base: [], head: [] } };
   for (const [base, head, inconsistent] of [
     [20_000, 21_000, true], [21_000, 20_000, true], [20_000, 20_400, undefined], [20_000, 20_000, undefined],
   ]) {
@@ -510,7 +809,7 @@ test("a reading omitted for a historical wire difference cannot appear in a rele
 test("intentional release wire differences cannot hide unrelated headers or body content", (t) => {
   const header = (text) => text.replace("\r\ndate:", "\r\nx-example: unexpected\r\ndate:");
   for (const [name, change] of [
-    ...[...differences(RELEASE.base).keys()].map((name) => [name, header]),
+    ...[...differences(RELEASE).keys()].map((name) => [name, header]),
     ["prefill-f32", (text) => text.replace('lang="en"', 'lang="de"')],
   ]) {
     const at = releaseBuilds(t, { beforeAnswers({ head }) {
@@ -544,7 +843,7 @@ test("release comparisons normalize only build markers proved by each side's pag
   }
   const at = releaseBuilds(t, { beforeAnswers: markPages });
   assert.deepEqual(releaseReport(at.root, RELEASE).buildMarkerDifferences.map((row) => row.case), ["page"]);
-  const identity = { ...RELEASE, base: "c".repeat(40) };
+  const identity = { ...RELEASE, base: "c".repeat(40), historical: { base: [], head: [] } };
   const identical = releaseBuilds(t, { baseOwn: true, sameProbe: true, identity, beforeAnswers: markPages });
   assert.throws(identical.seal, /page: identical probes produced different answers/);
   for (const alter of [
@@ -573,7 +872,7 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
       [`allocations-${name}.json`, "allocations", 1, 1000],
     ]);
   }
-  assert.deepEqual(all[0], { file: "count-get.json", script: "count.mjs", options: ["--json", "--cases", "get"], expect: { kind: "instructions", case: "get", depth: 1, requests: 1000 } });
+  assert.deepEqual(all[0], { file: "count-get.json", script: "count.mjs", options: ["--json", "--cases", "get"], expect: { kind: "instructions", case: "get", depth: 1, requests: 1000, connection: "historical" } });
   assert.deepEqual(all.filter(({ options }) => options.includes("--depth")).map(({ file, options, expect: of }) => [file, options.join(" "), of.requests]), [
     ["count-16-pipeline.json", "--json --depth 16 --cases pipeline", 992],
     ["count-16-get.json", "--json --depth 16 --cases get", 992],
@@ -599,6 +898,27 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   const lines = spawnSync(process.execPath, [join(kit, "compare.mjs"), "--readings"], { encoding: "utf8" });
   assert.equal(lines.status, 0, lines.stderr);
   assert.deepEqual(lines.stdout.trimEnd().split("\n"), all.map(({ file, script, options }) => [file, script, ...options].join(" ")));
+});
+
+test("the two hosted parts are disjoint and reconstruct the unchanged full plan", () => {
+  const all = readings();
+  const kept = readings({ part: "kept" });
+  const turnover = readings({ part: "turnover" });
+  assert.deepEqual([...kept, ...turnover], all);
+  assert.equal(new Set([...kept, ...turnover].map(({ file }) => file)).size, all.length);
+  assert.ok(kept.some(({ script }) => script === "idle.mjs"));
+  assert.ok(kept.every(({ expect: { case: name }, script }) => script === "idle.mjs" || !cases[name]?.turnover));
+  assert.ok(turnover.length > 0 && turnover.every(({ expect: { case: name }, script }) => script === "count.mjs" && cases[name]?.turnover));
+  for (const [part, plan] of [["kept", kept], ["turnover", turnover]]) {
+    const r = spawnSync(process.execPath, [join(kit, "compare.mjs"), "--readings", "--part", part], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.trimEnd().split("\n"), plan.map(({ file, script, options }) => [file, script, ...options].join(" ")));
+  }
+  for (const args of [["--readings", "--part", "other"], ["--readings", "--allocator", "--part", "kept"], ["base", "head", "--part", "turnover"]]) {
+    const r = spawnSync(process.execPath, [join(kit, "compare.mjs"), ...args], { encoding: "utf8" });
+    assert.equal(r.status, 2, args.join(" "));
+    assert.equal(r.stdout, "");
+  }
 });
 
 test("every retained post-body window proves the receive boundaries on all its own connections", () => {
@@ -647,6 +967,145 @@ test("own post-body counts must all prove the current close sequence without cha
         run.allocations++;
         assert.equal(figure(JSON.stringify(run), expect[file]), null, "a single extra malloc still refuses");
       }
+    }
+  }
+});
+
+test("a reset figure needs a failed read on every warm and counted socket", () => {
+  for (const [file, measured] of [["count-reset-own.json", [20_000, 20_000, 20_002]], ["allocations-reset-own.json", [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    assert.notEqual(figure(JSON.stringify(run), expect[file]), null);
+    const last = run.windows?.at(-1) ?? run;
+    const bodyFile = file.replace("reset-own", "body-reset-own");
+    const bodyRun = JSON.parse(printed(bodyFile, measured));
+    const body = bodyRun.windows?.at(-1) ?? bodyRun;
+    const correct = last.resetReads;
+    [last.resetReads, body.resetReads] = [body.resetReads, last.resetReads];
+    assert.equal(figure(JSON.stringify(run), expect[file]), null, "an upload reset cannot witness a head read");
+    assert.equal(figure(JSON.stringify(bodyRun), expect[bodyFile]), null, "a head reset cannot witness an upload prefix");
+    last.resetReads = correct - 1;
+    assert.equal(figure(JSON.stringify(run), expect[file]), null);
+    delete last.resetReads;
+    assert.equal(figure(JSON.stringify(run), expect[file]), null);
+  }
+});
+
+for (const name of ["quiet-timeout-own", "quiet-timeout-10-own", "half-close-reply-own"]) test(`every retained ${name} count proves EOF and the expected timer branch`, () => {
+  for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    assert.ok(figure(JSON.stringify(run), expect[file]), file + ": complete");
+    const last = (run.windows ?? [run]).at(-1);
+    const receipt = last.finReply;
+    const { warm, counted } = receipt.bound;
+    for (const wrong of [undefined, { ...receipt, case: "close-own" }, { ...receipt, port: 80 },
+      { ...receipt, port: "8080" }, { ...receipt, requestBytes: receipt.requestBytes - 1 }, { ...receipt, connections: receipt.connections - 1 },
+      { ...receipt, bound: undefined }, { ...receipt, bound: { warm: counted, counted: warm } },
+      { ...receipt, bound: { warm: { ...warm, fired: warm.fired === 0 ? warm.armed : 0 }, counted } },
+      { ...receipt, bound: { warm, counted: { ...counted, armed: counted.armed - 1 } } },
+      { ...receipt, bound: { warm, counted: { ...counted, fired: counted.fired === 0 ? counted.armed : 0 } } }]) {
+      last.finReply = wrong;
+      assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
+    }
+  }
+});
+
+test("every retained abandoned-upload count binds the cap and staged reads for the entire window", () => {
+  const name = "abandoned-upload-cap-own";
+  for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    assert.ok(figure(JSON.stringify(run), expect[file]), file + ": complete");
+    const last = (run.windows ?? [run]).at(-1);
+    const receipt = last.discardReads;
+    for (const wrong of [undefined, { ...receipt, case: "half-close-reply-own" }, { ...receipt, port: 80 },
+      { ...receipt, port: "8080" }, { ...receipt, head: receipt.head - 1 }, { ...receipt, first: 2 },
+      { ...receipt, tail: receipt.tail - 1 }, { ...receipt, connections: receipt.connections - 1 }]) {
+      last.discardReads = wrong;
+      assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
+    }
+  }
+});
+
+test("every retained closing-drain reading witnesses its exact queued pipeline on the entire window", () => {
+  const name = "closing-drain-own";
+  for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    assert.ok(figure(JSON.stringify(run), expect[file]), file + ": complete");
+    const last = (run.windows ?? [run]).at(-1);
+    const receipt = last.drainReads;
+    for (const wrong of [undefined, { ...receipt, case: "close-own" }, { ...receipt, port: 80 }, { ...receipt, port: "8080" },
+      { ...receipt, head: receipt.head - 1 }, { ...receipt, tail: receipt.tail - 1 }, { ...receipt, connections: receipt.connections - 1 }]) {
+      last.drainReads = wrong;
+      assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
+    }
+  }
+});
+
+test("every body reset reading binds its warm and counted connections to the request prefix", () => {
+  const name = "body-reset-own";
+  for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    assert.ok(figure(JSON.stringify(run), expect[file]));
+    for (const reading of run.windows ?? [run]) {
+      const receipt = reading.resetReads;
+      for (const wrong of [undefined, { ...receipt, case: "close-own" }, { ...receipt, port: 80 },
+        { ...receipt, head: receipt.head - 1 }, { ...receipt, first: 0 }, { ...receipt, connections: receipt.connections - 1 }]) {
+        reading.resetReads = wrong;
+        assert.equal(figure(JSON.stringify(run), expect[file]), null);
+      }
+      reading.resetReads = receipt;
+    }
+  }
+});
+
+test("a body reset spread above the counted budget is inconclusive on either side", (t) => {
+  const name = "body-reset-own", file = `count-${name}.json`;
+  const { base, head } = builds(t, (before, after) => {
+    before.count[name] = [41_745, 41_181, 41_471];
+    after.count[name] = [41_400, 41_400, 41_400];
+  });
+  let report = compare(base, head, { description: counting });
+  assert.equal(report.status, 1, "an apparent saving cannot pass on noisy base windows");
+  assert.match(verdict(report.markdown), /`body-reset-own` is inconclusive: base's span 564 exceeds the budget of 207/);
+  assert.match(report.markdown, /^\| `body-reset-own` \| 41,471 \| 41,400 \|\s*\|\s*\| 41745 41181 41471 \([^\n]+ \| 41400 41400 41400 \([^\n]+ \| inconclusive: within-build spread \|$/m);
+
+  writeFileSync(join(base, file), printed(file, [40_000, 39_900, 40_100]));
+  writeFileSync(join(head, file), printed(file, [40_500, 40_000, 40_300]));
+  report = compare(base, head, { description: counting });
+  assert.equal(report.status, 1);
+  assert.match(verdict(report.markdown), /`body-reset-own` is inconclusive: head's span 500 exceeds the budget of 200/);
+  assert.doesNotMatch(verdict(report.markdown), /runs 300 more instructions/);
+  report = compare(base, head, { description: measuring });
+  assert.equal(report.status, 0);
+  assert.equal(report.holds, false, "measured declarations still report the counted decision");
+
+  writeFileSync(join(head, file), printed(file, [40_201, 40_300, 40_401]));
+  report = compare(base, head, { description: counting });
+  assert.match(verdict(report.markdown), /`body-reset-own` runs 300 more instructions/);
+  writeFileSync(join(head, file), printed(file, [40_100, 40_200, 40_301]));
+  report = compare(base, head, { description: counting });
+  assert.equal(report.status, 1, "head's higher median does not enlarge the base budget");
+  assert.match(verdict(report.markdown), /`body-reset-own` is inconclusive: head's span 201 exceeds the budget of 200/);
+  writeFileSync(join(head, file), printed(file, [40_100, 40_200, 40_300]));
+  writeFileSync(join(base, "count-reset-own.json"), printed("count-reset-own.json", [40_500, 40_000, 40_300]));
+  writeFileSync(join(head, "count-reset-own.json"), printed("count-reset-own.json", [40_300, 40_300, 40_300]));
+  assert.equal(compare(base, head, { description: counting }).status, 0, "the exact budget still counts; the rule is only for body-reset-own");
+});
+
+test("the stalled-offer figure needs a bound wire receipt and one offer per warm and counted connection", () => {
+  const name = "stalled-offer-own";
+  for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    assert.ok(figure(JSON.stringify(run), expect[file]));
+    for (const reading of run.windows ?? [run]) {
+      const receipt = reading.offerReads;
+      for (const wrong of [undefined, { ...receipt, case: "body-reset-own" }, { ...receipt, port: 80 },
+        { ...receipt, requestBytes: receipt.requestBytes - 1 }, { ...receipt, replies: 15 },
+        { ...receipt, connections: receipt.connections - 1 }, { ...receipt, offers: { warm: 239, counted: 1000 } },
+        { ...receipt, offers: { warm: 240, counted: 1001 } }]) {
+        reading.offerReads = wrong;
+        assert.equal(figure(JSON.stringify(run), expect[file]), null);
+      }
+      reading.offerReads = receipt;
     }
   }
 });
@@ -823,7 +1282,8 @@ test("a change inside the budget passes as counted, and the table gives every ru
   assert.equal(verdict(markdown), `**Passes as counted.** No case's instruction count rises by more than +0.5% of base's, no case's allocations rise, idle memory does not rise, and both builds gave every case its answer. ${readCounted}`);
   assert.match(markdown, /^### Instructions per request or connection$/m);
   assert.match(markdown, /^### Allocations per request or connection$/m);
-  assert.ok(markdown.split("\n").includes(`Both builds give the same answer, byte for byte with its \`Date\` and \`ETag\` masked, in all ${CASES} cases.`), markdown);
+  assert.ok(markdown.split("\n").includes(`Both builds give the same answer, byte for byte with \`Date\` and non-static \`ETag\` masked, in all ${CASES} cases.`), markdown);
+  assert.match(markdown, /Static ETags are retained\. Static 304 captures are header-only and require no `Content-Length`/);
     assert.match(markdown, /For `post-long-many-fields`, `post-long-method-byte`, `post-long-many-fields-own`, `post-long-method-byte-own`, the instructions and allocations are per connection and include both requests/);
   // Each count, the longest window's seconds and the most the other threads ran in a window.
   assert.ok(markdown.includes("| `get` | 20,000 | 20,100 | +100 | +0.500% | 20000 20000 20001 (0.9 s; others 243 in 1) | 20100 20100 20101 (0.9 s; others 243 in 1) |  |"), markdown);
@@ -1088,6 +1548,20 @@ test("a turnover allocation receipt requires whole multiples on all threads", ()
       assert.equal(found, null);
       assert.match(reasons.join("\n"), /all threads malloc: 26001 calls in 1000 requests/);
     }
+  }
+});
+
+test("static allocation receipts need whole serving and all-thread call maps", () => {
+  for (const name of Object.keys(cases).filter((name) => name.startsWith("static-"))) {
+    const file = `allocations-${name}.json`;
+    const good = JSON.parse(printed(file, [1000, 0]));
+    const check = (value) => figure(JSON.stringify(value), expect[file]);
+    assert.ok(check(good), name);
+    const { serving, others, ...missing } = good;
+    assert.equal(check(missing), null, name);
+    assert.equal(check({ ...good, allocations: 1001, calls: { malloc: 1001 }, others: { ...others, allocations: 1 } }), null, name);
+    assert.equal(check({ ...good, allocations: 2000, calls: { malloc: 2000 },
+      serving: { ...serving, allocations: 1001, calls: { malloc: 1001 } }, others: { ...others, allocations: 999 } }), null, name);
   }
 });
 
@@ -1396,7 +1870,10 @@ test("a description that declares no way fails only when the rule does not hold,
 
 test("builds that answer differently are said to and fail nothing; a case either build gave no whole answer to is not a pass", (t) => {
   const differ = builds(t);
-  writeFileSync(join(differ.head, "answers", "post.http"), Buffer.from(answer("post").latin1Slice().replace("date: -", "date: -\r\nvary: accept"), "latin1"));
+  const post = join(differ.head, "answers", "post.http");
+  const changed = Buffer.from(answer("post").latin1Slice().replace("date: -", "date: -\r\nvary: accept"), "latin1");
+  writeFileSync(post, changed);
+  bindAnswer(post, changed);
   const said = compare(differ.base, differ.head, { description: counting });
   assert.equal(said.status, 0);
   assert.match(said.markdown, /^\*\*Passes as counted\.\*\*.*\n\nThe two builds answer differently in `post`: a count of two builds that answer differently compares two different jobs, which the review weighs\.$/m);
@@ -1420,6 +1897,21 @@ test("builds that answer differently are said to and fail nothing; a case either
     assert.ok(verdict(markdown).includes("`page-public` has no answer on base and head (`not the public page's Cache-Control`)"));
     assert.match(markdown, /^No answer to compare in `get`, `post`, `pipeline`, `text`, `page`, `page-public`, `page-browser`\.$/m);
   }
+});
+
+test("silent refusal needs a present, empty capture on both builds", (t) => {
+  const { base, head } = builds(t);
+  assert.equal(compare(base, head, { description: counting }).status, 0);
+  const missing = join(base, "answers", "unsendable-head-own.http");
+  rmSync(missing);
+  const absent = compare(base, head, { description: counting });
+  assert.equal(absent.status, 1);
+  assert.match(verdict(absent.markdown), /`unsendable-head-own` has no answer on base \(`no capture`\)/);
+  writeFileSync(missing, "");
+  writeFileSync(join(head, "answers", "unsendable-head-own.http"), answer("close-own"));
+  const nonempty = compare(base, head, { description: counting });
+  assert.equal(nonempty.status, 1);
+  assert.match(verdict(nonempty.markdown), /`unsendable-head-own` has no answer on head \(`expected no answer bytes`\)/);
 });
 
 test("the comparison requires one OPTIONS answer and the declared CONNECT status", (t) => {
@@ -1569,7 +2061,7 @@ test("a case with own_http1 on that base's probe could not run is not compared, 
   assert.ok(markdown.includes("| before any byte, own_http1 on | none | 36,864,000 |  |  |  | none none none | 36,864,000 (36,864,000) 36,864,000 (36,864,000) 36,864,000 (36,864,000) | not compared |"), markdown);
   // Every row of a case with the switch on, the one at a depth of 16 and the three idle readings, and no other.
   assert.equal(markdown.match(/\| not compared \|$/gm)?.length, OWNED.length + 1 + OWNED.length + 3);
-  assert.ok(markdown.includes(`Both builds give the same answer, byte for byte with its \`Date\` and \`ETag\` masked, in ${CASES - OWNED.length} cases both ran.`), markdown);
+  assert.ok(markdown.includes(`Both builds give the same answer, byte for byte with \`Date\` and non-static \`ETag\` masked, in ${CASES - OWNED.length} cases both ran.`), markdown);
   assert.doesNotMatch(markdown, /no figure|over the budget|\| rose \||not decided/);
   // Head's probe could not run what base's ran: no figure, which cannot be counted, as any other.
   const lost = builds(t);
@@ -1660,7 +2152,7 @@ test("every switch-on row validates head's evidence the same way with or without
     for (const name of OWNED) {
       const at = join(head, "answers", `${name}.http`);
       if (state === "missing" || state === "refused") rmSync(at);
-      if (state === "malformed") writeFileSync(at, answer(name).subarray(0, -1));
+      if (state === "malformed") writeFileSync(at, cases[name]?.turnover === "no-answer" ? "H" : answer(name).subarray(0, -1));
       if (state === "wrong case") writeFileSync(at, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
       if (state === "refused") writeFileSync(join(head, "answers", `${name}.unsupported`), `${WITHOUT}\n`);
     }
@@ -1778,6 +2270,164 @@ test("a single verified observation reports only the head readings, and fails on
   assert.match(incomplete.markdown, /Its evidence is incomplete: .*allocations has no figure on head.*idle memory .* has no figure on head.*`get` has no answer on head/);
 });
 
+function hostedPair(t, single = false, id = { run: "123", attempt: "2", merge: "a".repeat(40), base: "b".repeat(40), head: "c".repeat(40) }) {
+  const at = builds(t);
+  const root = dirname(at.base);
+  const hash = (text) => createHash("sha256").update(text).digest("hex");
+  const probes = ["probe", single ? "probe" : "other probe"];
+  mkdirSync(join(root, "bin"));
+  for (const [i, side] of ["base", "head"].entries()) {
+    writeFileSync(join(at[side], "commit"), id[side] + "\n");
+    writeFileSync(join(at[side], "sha256"), hash(probes[i]) + "\n");
+    writeFileSync(join(at[side], "own-http1"), "with\n");
+    writeFileSync(join(root, "bin", id[side]), probes[i]);
+    writeFileSync(join(root, "bin", id[side] + ".own-http1"), "with\n");
+  }
+  const collection = single ? `single ${hash(probes[0])} with\n` : `pair ${probes.map(hash).join(" ")}\n`;
+  writeFileSync(join(root, "collection"), collection);
+  writeFileSync(join(root, "seconds"), "build base 6\nbuild head 5\nanswers 2\nreadings 1\n");
+  const artifacts = { kept: join(root, "kept-artifact"), turnover: join(root, "turnover-artifact") };
+  const seal = () => {
+    for (const [i, part] of ["kept", "turnover"].entries()) {
+      const plan = readings({ part }).map(({ file, script, options }) => [file, script, ...options].join(" "));
+      writeFileSync(join(root, "readings"), plan.join("\n") + "\n");
+      sealShard(root, part, artifacts[part], id, { cpu: i, model: `test CPU ${i}`, valgrind: "valgrind-test", node: process.version });
+    }
+  };
+  const out = join(root, "assembled");
+  return { at, root, id, out, artifacts, collection, seal };
+}
+
+test("the two hosted artifacts reproduce the ordinary verdict without mixing probes or CPUs", (t) => {
+  for (const single of [false, true]) {
+    const { at, root, id, out, artifacts, collection, seal } = hostedPair(t, single);
+    restoreProbes(root, id);
+    seal();
+    assembleShards(root, artifacts, out, id);
+    const options = { description: counting, collection };
+    const expected = compare(at.base, at.head, options);
+    assert.equal(expected.status, 0);
+    assert.deepEqual(compare(join(out, "base"), join(out, "head"), options), expected);
+    assert.equal(existsSync(join(out, "base", "answers", "get.http")), !single);
+    assert.deepEqual(JSON.parse(readFileSync(join(out, "runners.json"), "utf8")).map((r) => [r.part, r.cpu]), [["kept", 0], ["turnover", 1]]);
+  }
+});
+
+test("the hosted commands agree on the exact merge, pair and attempt", { skip: process.platform !== "linux" }, (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "request-cost-hosted-checkout-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const tools = join(cwd, "tools");
+  mkdirSync(tools);
+  writeFileSync(join(tools, "valgrind"), "#!/bin/sh\nprintf '%s\\n' 'fixture-valgrind'\n", { mode: 0o755 });
+  const env = fixtureGitEnv({ PATH: tools + ":" + process.env.PATH, GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "2" });
+  const run = (program, args, vars = {}) => spawnSync(program, args, { cwd, env: { ...env, ...vars }, encoding: "utf8", timeout: 10_000 });
+  const git = (...args) => {
+    const result = run("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args]);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const commit = (message) => {
+    git("commit", "--allow-empty", "-qm", message);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-qb", "main");
+  const base = commit("fork point");
+  git("switch", "-qc", "change");
+  const head = commit("PR head");
+  git("switch", "-q", "main");
+  const firstParent = commit("main advanced");
+  git("merge", "--no-ff", "--no-edit", "change");
+  const merge = git("rev-parse", "HEAD");
+  assert.notEqual(base, firstParent);
+  const { root, out, artifacts, collection } = hostedPair(t, false, { run: "123", attempt: "2", merge, base, head });
+  const shard = (args, vars = {}) => run(process.execPath, [join(kit, "shards.mjs"), ...args], { GITHUB_SHA: merge, ...vars });
+  const wrong = shard(["restore", root], { GITHUB_SHA: head });
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stderr, /checkout differs from hosted merge commit/);
+  const restore = shard(["restore", root]);
+  assert.equal(restore.status, 0, restore.stderr);
+  for (const part of /** @type {const} */ (["kept", "turnover"])) {
+    const plan = readings({ part }).map(({ file, script, options }) => [file, script, ...options].join(" ")).join("\n");
+    writeFileSync(join(root, "readings"), plan + "\n");
+    const seal = shard(["seal", root, part, artifacts[part], "0"]);
+    assert.equal(seal.status, 0, seal.stderr);
+  }
+  const args = ["assemble", root, artifacts.kept, artifacts.turnover, out];
+  const stale = shard(args, { GITHUB_RUN_ATTEMPT: "3" });
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /shard receipt or evidence does not match/);
+  assert.equal(existsSync(out), false);
+  const assembled = shard(args);
+  assert.equal(assembled.status, 0, assembled.stderr);
+  const verdict = compare(join(out, "base"), join(out, "head"), { description: counting, collection });
+  assert.equal(verdict.status, 0, verdict.markdown);
+});
+
+test("hosted assembly refuses missing, swapped, stale, or changed shard evidence before producing a verdict", (t) => {
+  const { root, id, out, artifacts, seal } = hostedPair(t);
+  seal();
+  assert.throws(() => assembleShards(root, { ...artifacts, turnover: join(root, "missing") }, out, id), /cannot read a shard receipt/);
+  assert.throws(() => assembleShards(root, { ...artifacts, turnover: artifacts.kept }, out, id), /does not match/);
+  assert.throws(() => assembleShards(root, artifacts, out, { ...id, attempt: "3" }), /does not match/);
+  assert.throws(() => assembleShards(root, artifacts, out, { ...id, merge: "d".repeat(40) }), /does not match/);
+  const foreign = join(artifacts.turnover, "head", "count-get.json");
+  writeFileSync(foreign, "unlisted");
+  assert.throws(() => assembleShards(root, artifacts, out, id), /unexpected shard artifact entry/);
+  unlinkSync(foreign);
+  const expected = join(artifacts.kept, "head", "count-get.json");
+  writeFileSync(expected, "substitute a figure");
+  assert.throws(() => assembleShards(root, artifacts, out, id), /does not match/);
+  unlinkSync(expected);
+  assert.throws(() => assembleShards(root, artifacts, out, id), /does not match/);
+  assert.equal(existsSync(out), false);
+});
+
+test("a different verified probe pair cannot reuse already sealed hosted artifacts", (t) => {
+  const { at, root, id, out, artifacts, seal } = hostedPair(t);
+  seal();
+  const replacement = "different verified probe";
+  writeFileSync(join(root, "bin", id.head), replacement);
+  writeFileSync(join(at.head, "sha256"), createHash("sha256").update(replacement).digest("hex") + "\n");
+  restoreProbes(root, id);
+  assert.throws(() => assembleShards(root, artifacts, out, id), /does not match/);
+  assert.equal(existsSync(out), false);
+});
+
+test("an unbuilt head cannot contribute readings but still receives the ordinary failure report", (t) => {
+  const { at, root, id, out, artifacts, seal } = hostedPair(t);
+  const collection = `pair ${readFileSync(join(at.base, "sha256"), "utf8").trim()} unbuilt\n`;
+  unlinkSync(join(at.head, "sha256"));
+  writeFileSync(join(at.head, "unbuilt"), "fixture failed to build\n");
+  writeFileSync(join(root, "collection"), collection);
+  seal();
+  assembleShards(root, artifacts, out, id);
+  assert.equal(existsSync(join(out, "head", "count-get.json")), false);
+  const result = compare(join(out, "base"), join(out, "head"), { description: counting, collection });
+  assert.equal(result.status, 1);
+  assert.match(result.markdown, /fixture failed to build/);
+});
+
+test("hosted assembly cannot turn a reading absent at collection time into a counted pass", (t) => {
+  const { at, root, id, out, artifacts, collection, seal } = hostedPair(t);
+  unlinkSync(join(at.head, "allocations-quiet-timeout-own.json"));
+  seal();
+  assembleShards(root, artifacts, out, id);
+  const result = compare(join(out, "base"), join(out, "head"), { description: counting, collection });
+  assert.equal(result.status, 1);
+  assert.match(verdict(result.markdown), /quiet-timeout-own.*allocations has no figure on head/);
+});
+
+test("hosted restoration and sealing require the exact probe bytes and the requested plan", (t) => {
+  const { root, id, artifacts } = hostedPair(t);
+  const binary = join(root, "bin", id.head);
+  writeFileSync(binary, "different bytes");
+  assert.throws(() => restoreProbes(root, id), /probe checksum differs/);
+  writeFileSync(binary, "other probe");
+  writeFileSync(join(root, "readings"), "wrong plan\n");
+  assert.throws(() => sealShard(root, "kept", artifacts.kept, id, { cpu: 0, model: "test", valgrind: "valgrind-test", node: process.version }), /wrong plan/);
+  assert.equal(existsSync(artifacts.kept), false);
+});
+
 test("a single-observation receipt cannot change the verdict for different, failed, or unverified builds", (t) => {
   const at = builds(t);
   const collection = `single ${SUM} with\n`;
@@ -1854,7 +2504,10 @@ test("base and head that are one binary pass under any declaration, whatever the
     build.count.text = null;
   });
   for (const at of [inside, missing]) sums(at, `${SUM}\n`, `${SUM}\n`);
-  writeFileSync(join(missing.head, "answers", "post.http"), Buffer.from(answer("post").latin1Slice().replace("date: -", "date: -\r\nvary: accept"), "latin1"));
+  const post = join(missing.head, "answers", "post.http");
+  const changed = Buffer.from(answer("post").latin1Slice().replace("date: -", "date: -\r\nvary: accept"), "latin1");
+  writeFileSync(post, changed);
+  bindAnswer(post, changed);
   rmSync(join(missing.head, "answers", "get.http"));
   const one = "**One binary: nothing compared.** Base and head built the same probe, byte for byte (SHA-256 `" + SUM + "`), so any figures below are the runner's readings of one binary and decide nothing, whatever the description declares (README.md, The hosted job). As two builds the rule would ";
   for (const [description, read] of /** @type {[string, string][]} */ ([[counting, readCounted], [measuring, readMeasured], ["", "Read from the description: no declaration line."]])) {

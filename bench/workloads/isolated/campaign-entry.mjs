@@ -6,14 +6,16 @@ import { pathToFileURL } from "node:url";
 import { auditWaitMs, campaignRounds } from "./campaign-contract.mjs";
 import { alternateCampaignPlacements } from "./contract.mjs";
 import { catalogFleetPlacement, jsonFleetPlacementFor } from "../cloud-contract.mjs";
-import { groupNames } from "../registry.mjs";
+import { groupNames, liveGroup } from "../registry.mjs";
 import { digest, durable, physical, readRegular } from "./evidence.mjs";
 import { superviseControlStream } from "./control-stream-remote.mjs";
 
 export { auditWaitMs };
 export function parseCampaignArgs(args) {
   assert.ok(Array.isArray(args) && args.every((v) => typeof v === "string"));
-  assert.ok([5, 7, 9].includes(args.length), `usage: campaign-entry.mjs rN --commit SHA --state-dir /bench/campaign [--group GROUP [--load-layout c16-generator-v1|json-c16-generator-v1|json-c32-generator-v1 | --placement ${alternateCampaignPlacements.join("|")}]]`);
+  const runtimeObservations = args.at(-1) === "--runtime-observations";
+  if (runtimeObservations) args = args.slice(0, -1);
+  assert.ok([5, 7, 9].includes(args.length), `usage: campaign-entry.mjs rN --commit SHA --state-dir /bench/campaign [--group GROUP [--load-layout c16-generator-v1|json-c16-generator-v1|json-c32-generator-v1 | --placement ${alternateCampaignPlacements.join("|")}] [--runtime-observations]]`);
   const [round, commitFlag, commit, stateFlag, stateRoot, groupFlag, group, modeFlag, mode] = args;
   campaignRounds(round);
   assert.equal(commitFlag, "--commit"); assert.match(commit, /^[a-f0-9]{40}$/);
@@ -26,8 +28,10 @@ export function parseCampaignArgs(args) {
       || modeFlag === "--load-layout" && jsonFleetPlacementFor(group, mode)
       || modeFlag === "--placement" && group !== "catalog-page" && alternateCampaignPlacements.includes(mode), "unknown group placement");
   }
+  if (runtimeObservations) assert.ok(liveGroup(group), "runtime observations require one Live group");
   return Object.freeze({ round, commit, stateRoot, ...(group === undefined ? {} : { group }),
-    ...(modeFlag === "--load-layout" ? { loadLayout: mode } : modeFlag === "--placement" ? { placement: mode } : {}) });
+    ...(modeFlag === "--load-layout" ? { loadLayout: mode } : modeFlag === "--placement" ? { placement: mode } : {}),
+    ...(runtimeObservations ? { runtimeObservations: true } : {}) });
 }
 
 // The parent/operator controls delivery to this same-UID private inbox. JSON fields
@@ -46,8 +50,15 @@ export function readAuditInbox(directory, group = "json-api") {
   return { delivery: JSON.parse(bytes), sha256: digest(bytes) };
 }
 
-export async function runCampaignEntry(args) {
+export function runCampaignEntry(args) {
+  return runEntry(args, {});
+}
+
+// The CLI reads only the stage set here, never the rejection or its properties.
+async function runEntry(args, entry) {
+  entry.stage = "arguments";
   const input = parseCampaignArgs(args);
+  entry.stage = "initialization";
   const [{ bindCampaign, bindGroupCampaign }, { createCampaign }, { bootstrapControl, controlOperation, waitControlAdmission }] =
     await Promise.all([import("./campaign-contract.mjs"), import("./campaign.mjs"), import("./control-admission.mjs")]);
   const abort = new AbortController(), cancel = () => abort.abort();
@@ -63,18 +74,28 @@ export async function runCampaignEntry(args) {
       && readAuditInbox(handle.directory, transport.group)?.sha256 === transport.sha256;
   } });
   try {
+    entry.stage = "bootstrap-marker";
     const { offlineHandoff, ...control } = bootstrapControl(input);
     if (offlineHandoff) assert.ok(input.group, "offline handoff requires one group");
+    if (input.runtimeObservations) assert.ok(!offlineHandoff, "runtime observations require a monitored Live group");
+    entry.stage = "bootstrap-admission";
     const admission = await waitControlAdmission(control, "bootstrap", { signal: abort.signal, deadline: Date.now() + 45 * 60000 });
     if (offlineHandoff) assert.equal(admission.apparatus, undefined, "offline handoff has a stream apparatus");
+    entry.stage = "monitor-connect";
     if (admission.apparatus) {
       stream = await superviseControlStream(control, admission, abort);
     }
+    if (input.runtimeObservations) assert.ok(stream, "runtime observations require a monitored Live group");
+    entry.stage = "activation";
     controlOperation(control, "activate");
+    entry.stage = "plan-binding";
     const request = { round: input.round, commit: input.commit };
-    const plan = input.group === undefined ? bindCampaign(request) : bindGroupCampaign({ ...request, group: input.group }, input.loadLayout ?? input.placement);
+    const plan = input.group === undefined ? bindCampaign(request) : bindGroupCampaign({ ...request, group: input.group,
+      ...(input.runtimeObservations ? { runtimeObservations: true } : {}) }, input.loadLayout ?? input.placement);
+    entry.stage = "begin";
     handle = await campaign.begin(plan, { stateRoot: input.stateRoot, signal: abort.signal,
       control: { binding: control, admission, stream, ...(offlineHandoff ? { offlineHandoff: true } : {}) } });
+    entry.stage = null;
     let status = campaign.status(handle), deadline = null;
     while (status.state === "active" || status.state === "blocked-review-needed") {
       stream?.progress(status);
@@ -154,7 +175,10 @@ export async function runCampaignEntry(args) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  runCampaignEntry(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (error) => {
-    console.error("isolated-campaign-failed; preserve owned state and native evidence"); process.exitCode = 2;
+  const entry = {};
+  runEntry(process.argv.slice(2), entry).then((code) => { process.exitCode = code; }, () => {
+    console.error(entry.stage === null ? "isolated-campaign-failed; preserve owned state and native evidence"
+      : `isolated-campaign-failed; stage=${entry.stage}`);
+    process.exitCode = 2;
   });
 }

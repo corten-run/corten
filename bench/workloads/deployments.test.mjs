@@ -136,8 +136,10 @@ test("both Laravel recipes pin the PHP 8.6 base and install mbstring", () => {
   for (const suite of ["fullstack", "live"]) {
     const recipe = readFileSync(new URL(`../${suite}/apps/laravel/Dockerfile`, import.meta.url), "utf8");
     const lines = recipe.split(/\r?\n/);
-    assert.equal(lines.find((line) => line.startsWith("FROM ")), `FROM ${base} AS tools`, suite);
-    const install = lines.find((line) => line.startsWith("RUN install-php-extensions "));
+    const from = lines.flatMap((line, index) => line.startsWith("FROM ") ? [index] : []);
+    assert.equal(lines[from[0]], `FROM ${base} AS ${suite === "fullstack" ? "php-tools" : "tools"}`, suite);
+    if (suite === "fullstack") assert.deepEqual(from.slice(2).map((index) => lines[index]), ["FROM php-tools AS tools", "FROM tools"]);
+    const install = lines.slice(from[0] + 1, from[1]).find((line) => line.startsWith("RUN install-php-extensions "));
     assert.ok(install?.trim().split(/\s+/).includes("mbstring"), `${suite}: install mbstring`);
   }
 });
@@ -190,7 +192,7 @@ test("live representatives use dispatched native ports and missing recovery port
   const gin = manifest("live-delivery", "gin").configuration;
   assert.deepEqual(gin.command, ["./server"]);
   assert.equal(gin.builds.app.context, "bench/live/apps/gin");
-  assert.match(gin.runtime, /Go 1\.27\.4/);
+  assert.match(gin.runtime, /Go 1\.27\.5/);
   assert.equal(manifest("recoverable-live", "laravel").implementation, "source-present");
   assert.throws(() => deploymentDescriptor("recoverable-live", "laravel", "laravel-frankenphp-jit", binding(manifest("fullstack-browser", "laravel").configuration)), /implementation.*source-present/);
   for (const app of ["topcoat", "leptos"]) {
@@ -226,8 +228,8 @@ test("live representatives use dispatched native ports and missing recovery port
 test("native live runtime descriptions match their checked-in build inputs", () => {
   const sources = [
     ["rails", "CRuby 4.0.10", "ruby:4.0.10-slim@sha256:"],
-    ["phoenix", "Elixir 1.20.5 / OTP 29.1.3 release", "elixir:1.20.5-otp-29@sha256:"],
-    ["gin", "Go 1.27.4 native", "golang:1.27.4-alpine@sha256:"],
+    ["phoenix", "Elixir 1.20.5 / OTP 29.2 release", "elixir:1.20.5-otp-29@sha256:"],
+    ["gin", "Go 1.27.5 native", "golang:1.27.5-alpine3.24@sha256:"],
   ];
   for (const [app, runtime, image] of sources) {
     const dockerfile = readFileSync(new URL(`../live/apps/${app}/Dockerfile`, import.meta.url), "utf8");
@@ -244,12 +246,24 @@ test("native live runtime descriptions match their checked-in build inputs", () 
 test("both Phoenix recipes pin the images for the advertised OTP patch and release OS", () => {
   // The Elixir tag names only the OTP major; the digest distinguishes patch releases.
   const expected = [
-    "FROM elixir:1.20.5-otp-29@sha256:028a755eef5692f4f64b06c68104b7a326e0f610646e9d8faa8d3a651f1060f3 AS tools",
+    "FROM elixir:1.20.5-otp-29@sha256:d1bb8fde23a55a659c2059417ce4ad099e3efc95e8b444315f5874877fccd02e AS tools",
     "FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
   ];
   for (const suite of ["fullstack", "live"]) {
     const recipe = readFileSync(new URL(`../${suite}/apps/phoenix/Dockerfile`, import.meta.url), "utf8");
     assert.deepEqual(recipe.split(/\r?\n/).filter((line) => /^FROM (elixir|debian):/.test(line)), expected, suite);
+  }
+});
+
+test("both Gin recipes and modules use the reviewed Go patch and x/net version", () => {
+  const builder = "golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968";
+  for (const [suite, stage] of [["fullstack", "tools"], ["live", "build"]]) {
+    const app = new URL(`../${suite}/apps/gin/`, import.meta.url);
+    const recipe = readFileSync(new URL("Dockerfile", app), "utf8");
+    assert.equal(recipe.split(/\r?\n/).find((line) => line.startsWith("FROM ")), `FROM ${builder} AS ${stage}`, suite);
+    const mod = readFileSync(new URL("go.mod", app), "utf8");
+    assert.match(mod, /^go 1\.27\.5\r?$/m, suite);
+    assert.match(mod, /^\s*golang\.org\/x\/net v0\.64\.0(?: \/\/ indirect)?\r?$/m, suite);
   }
 });
 

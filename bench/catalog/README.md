@@ -390,6 +390,11 @@ and the guarded check commands in bash; only the probe test also needs GNU `time
 host without bash skips the shell tests, and one without GNU `timeout` skips only the probe test,
 each with its reason; hosted CI always runs them.
 
+The harness adds Google's Docker Hub cache to its hosted runner's Docker daemon before starting
+the browser container. Docker-backed checks in that container use the runner's socket, so their
+pinned pulls try the cache before Docker Hub. The shared mirror helper checks the reload within
+its deadline; a failed setup still fails the harness. The image pins and benchmark hosts are unchanged.
+
 On pull requests and pushes to `main`, the hosted Leptos cell reuses only the Dockerfile's
 `tools` stage, from a completed, successful Catalog run on this repository's `main`.
 Manual dispatches use the ordinary builder. Reuse checks the downloaded archive's digest
@@ -738,19 +743,27 @@ and the apps that share a driver it changed (`aspnet-aot` runs the JSON jobs ins
 to the framework's Rust inputs (`crates`, `Cargo.toml`, `Cargo.lock`, `.cargo`, the toolchain
 files) or to `bench/catalog/corten` selects Corten. The standalone Corten Cargo locks under
 `bench/marketplace/corten` and `bench/live/apps/corten`, this guide and the listed fleet-controller files
-select Corten and both JSON jobs. This includes `bench/workloads/fleet.mjs` and its unit
-test. The workload CI test (`ci.test.mjs`) and the bootstrap tests (`cloud-bootstrap.test.mjs` and
+select Corten and both JSON jobs. The standalone multicore topology checker
+(`bench/workloads/multicore/topology.mjs`) and its dedicated `multicore-topology.test.mjs`
+use the same selection and retain the workload and Benchmark Evidence checks. The fleet list
+includes `bench/workloads/fleet.mjs`, its unit test, and the production suite's
+`fleet-pre-upload-tests.mjs` helper. The workload CI test (`ci.test.mjs`)
+and the bootstrap tests (`cloud-bootstrap.test.mjs` and
 `cloud-bootstrap-execution.test.mjs`) also select Corten and both JSON jobs. All three still run in
 `npm run check:workloads`; the Linux SSH ingress check still runs in Benchmark Evidence.
 The [server dependency refresh note](../fullstack/server-refresh.md), Fullstack guide,
-paired counter (`count-pairs.mjs`, `count-perf.mjs`), and its
-`count-pairs.test.mjs` and `round.test.mjs` suites have the same selection. Both suites still
-run in `npm run check`. The Catalog harness and Benchmark Evidence checks still run. A change to the benchmark's
+standalone round helper (`round.mjs`), summary (`summarize.mjs`), paired counter (`count-pairs.mjs`, `count-perf.mjs`),
+and the `count-pairs.test.mjs` and `round.test.mjs` suites have the same selection. Both suites still
+run in `npm run check`. The Catalog harness and Benchmark Evidence checks still run. The separate
+Live Phoenix `mix.exs` and `mix.lock` select Benchmark Evidence and its kernel check, not Catalog
+parity or JSON. Catalog Phoenix still uses its own Mix manifest and lock. A change to the benchmark's
 other shared inputs, to an app directory the matrix does not list yet, or to the workflow
 selects them all. Editing the Catalog policy (`scripts/catalog-scope.mjs`) or shared scope
 script selects every app. Request Cost does not load the Catalog policy; an edit confined
 to it does not count requests. Editing only the tests runs them in `npm run check` without
-selecting an app. A manual run or a push without a usable base and diff also selects them all;
+selecting an app. A pull request that edits only the Catalog policy, the shared scope script, its
+test and this guide can reuse the Rust jobs from a `codex/catalog-scope-` branch ([Checks](../../CONTRIBUTING.md#checks)).
+A manual run or a push without a usable base and diff also selects them all;
 a change to none of these builds none
 ([Checks](../../CONTRIBUTING.md#checks)).
 
@@ -765,10 +778,11 @@ tests also run in `npm run check:workloads`; Benchmark Evidence and the kernel
 checks still run. Changes to the workload registry, dispatcher or shared
 contracts still select all Catalog adapters.
 
-The Fullstack Browser guide and `native-responses.test.mjs` keep the Catalog harness,
-Corten parity and both JSON jobs. `native-browser-dom.mjs` additionally selects Next.js
-parity, which imports it. Benchmark Evidence and the kernel checks still run for all
-three paths. Other Fullstack Browser files use the shared-input rule.
+Fullstack Browser's `README.md`, `LIFECYCLE.md`, `native-responses.test.mjs` and
+`lifecycle-proof.test.mjs` keep the Catalog harness, Corten parity and both JSON jobs.
+`native-browser-dom.mjs` additionally selects Next.js parity, which imports it. Benchmark
+Evidence and the kernel checks still run for those paths. Other Fullstack Browser files,
+including the shared `lifecycle.mjs` producer and verifier, use the shared-input rule.
 
 The Leptos and Topcoat `Cargo.lock` files, Rails `Gemfile.lock` and `README.md`, and
 Laravel `composer.lock`, `Dockerfile`, `README.md` and `test/inputs.mjs` under
@@ -776,7 +790,12 @@ Laravel `composer.lock`, `Dockerfile`, `README.md` and `test/inputs.mjs` under
 They do not select the Catalog harness, parity or JSON jobs; the scope job still runs.
 The corresponding locks under `bench/fullstack/apps` still select their adapters.
 Benchmark Evidence and the kernel checks still see these files. Other files under
-`bench/live` use the shared-input rule except the Corten lock listed above.
+`bench/live` use the shared-input rule except the Corten lock listed above and
+`bench/live/review.test.mjs`. That review test, the isolated `live-delivery.test.mjs`
+and the campaign tests' `test-fixtures/live-campaign.mjs` keep
+the Catalog harness, Corten parity and both JSON jobs, not other adapter builds.
+The review test still runs in `npm run check:groups:host`, the isolated tests run
+in Benchmark Evidence, and all three paths still select the kernel checks.
 
 The workload-only `bench/workloads/deployments.test.mjs`,
 `bench/workloads/cloud-account-settlement.test.mjs` and the settlement test's
@@ -784,6 +803,11 @@ The workload-only `bench/workloads/deployments.test.mjs`,
 jobs. The tests still run in `npm run check:workloads`; all three paths still select
 Benchmark Evidence and the kernel checks. The production deployment and account
 code still use the shared-input rule.
+
+The isolated `bench/workloads/isolated/host-lifetime-durability.test.mjs` also does not
+select Catalog harness, parity or JSON jobs. Benchmark Evidence and the native Linux
+kernel check both run it directly. Changes to the host observer itself still use the
+shared-input rule.
 
 The runner creates the shared upstream container with `--pull=missing`. Docker reuses
 the pinned Node image for the requested platform or downloads it within the ten-minute

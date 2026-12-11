@@ -1,6 +1,6 @@
 // Included in measured guardian bytes, never a remote-selected import.
 import { streamLimits } from "./control-stream.mjs";
-export default function streamSource(paceAudit, monitoredListener) { return String.raw`
+export default function streamSource(paceAudit, monitoredListener, leaseMs = streamLimits.legacyLeaseMs) { return String.raw`
 def stream_replace(path, value):
     stage = path.parent / ('.stage-' + secrets.token_hex(16))
     write(stage, encoded(value))
@@ -138,7 +138,7 @@ def stream_watchdog_loop(root, registration):
         now = time.monotonic_ns()
         assert int(registration['createdMonoNs']) <= now < int(registration['deadlineMonoNs'])
         assert lease['id'] == registration['id'] and lease['host'] == registration['host']
-        assert 0 < int(lease['expiresMonoNs']) - now <= 15000000000
+        assert 0 < int(lease['expiresMonoNs']) - now <= ${leaseMs * 1000000}
         assert 0 <= now - int(lease['observedMonoNs']) <= 2000000000
         assert type(lease['renewal']) == int and lease['renewal'] >= renewal
         renewal = lease['renewal']
@@ -294,7 +294,7 @@ def stream_monitor(root, expected):
         'socket': socket, 'members': members, 'createdMonoNs': str(at), 'deadlineMonoNs': str(at + 172800000000000)}
     stream_sample(registration)
     write(root / 'stream-registration.json', encoded(registration))
-    lease_until, challenge, challenge_at, renewal = at + 15000000000, None, 0, 0
+    lease_until, challenge, challenge_at, renewal = at + ${leaseMs * 1000000}, None, 0, 0
     sequence, incoming, outgoing, journal_bytes, sampled, sample_sequence = 0, b'', b'', 0, 0, 0
     material, state_hash, delivery, terminal, sealed = iter(()), None, None, False, False
 ${paceAudit ? "    audit_bytes, audit_window = 0, 256 * 1024 - 65536  # Leave room for one maximum-sized frame.\n" : ""}    observations = os.open(root / 'stream-observations.jsonl', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -394,7 +394,7 @@ ${paceAudit ? `                # A write can drain our buffer while the transpor
                         continue
                     assert challenge is not None and payload == challenge and time.monotonic_ns() < lease_until
                     renewal += 1
-                    challenge, lease_until = None, time.monotonic_ns() + 15000000000
+                    challenge, lease_until = None, time.monotonic_ns() + ${leaseMs * 1000000}
 ${paceAudit ? "                    audit_bytes = 0\n" : ""}                elif kind == 'close':
                     assert terminal and payload == {}
                     return 0

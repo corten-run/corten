@@ -37,9 +37,9 @@ serveProviderWorker({
     if (mode === "first-handoff-rollback" && !retryClockSet && observed.credentialExited) {
       retryClockSet = true; return rewindNextSample();
     }
-    // The first post-close sample proves the original request closed; the
-    // second is the retry checkpoint. Rewind only the sample after that.
-    if (mode === "retry-start-rollback" && !retryClockSet && lastReset?.request && lastReset.socket && ++closedSamples === 2) {
+    // The first post-close sample proves closure; the next two bracket the
+    // pause and checkpoint. Rewind only the sample that starts the retry.
+    if (mode === "retry-start-rollback" && !retryClockSet && lastReset?.request && lastReset.socket && ++closedSamples === 3) {
       retryClockSet = true;
       const clock = Date.now, checkpoint = clock() + 1;
       // Only the first sample inside the retry goes backwards. A later
@@ -89,7 +89,7 @@ serveProviderWorker({
       });
     });
     req.once("error", (error) => {
-      if (url.pathname === "/v2/account" && error.code === "ECONNRESET") lastReset = closed;
+      if ((url.pathname === "/v2/account" || url.pathname === "/v2/droplets/123") && error.code === "ECONNRESET") lastReset = closed;
     });
     if (mode === "unobserved-close" || mode === "reset-unobserved-close" || mode === "catalog-unobserved-close" && url.pathname === "/v2/sizes") {
       // Withhold the proof listener, not native closure: destruction alone must

@@ -10,6 +10,32 @@ The runner snapshots `native-browser-platform-lifetimes/v2` at the original cuto
 `harnessClosedLifecycle` is a separate journal after that closure and cannot certify native
 navigation cleanup. CDP sessions are local to the runner's owned Chromium browser.
 
+When the hosted startup-omnibox smoke cannot prove platform retirement, its failure
+summary counts each affected request ID once and describes up to eight without printing
+their IDs. It reports fixture/resource classes and receipt order relative to dispatch, the
+replacement commit and the journal seal, not raw URLs or timestamps. Only on a request
+refusal, the test looks for late responses and terminals for up to 200 ms after the proof
+check, before closing the context. It distinguishes a late same-ID receipt for a single
+dispatch, ambiguous reuse and no receipt seen in that window. It reports response timing
+only for a matching frame, loader and resource type; a terminal is matched by request ID
+alone. Multiple sealed responses or terminals are reported as ambiguous without timing.
+A fixture label needs its exact URL digest; an ID already reused at the seal reports
+no hop attribution. The sealed proof never uses these later receipts. This does not change
+capture, replay or qualification.
+
+For new runs the launcher explicitly passes `--enable-automation` and
+`--disable-back-forward-cache`. Before enabling target discovery, the same
+browser CDP session reads Chromium's command line under a
+bounded deadline. The journal keeps only whether the required disable switch
+was observed without a contradictory enable, the observation timestamps, and
+the page target and context that replay matches to that inventory. It does not keep
+arguments or command errors. Missing, false, unbound or out-of-window startup
+evidence cannot prove document destruction: with the back-forward cache
+enabled, a cached realm can disappear from CDP yet be restored on Back.
+Same-document cleanup still needs its live retired-root observations. Replay
+historical evidence with its exact measured source; do not infer a startup
+observation for an older run.
+
 For a JS-enabled replacement Home with same-origin GET fetches after landing settled,
 the runner may retain a separate `lateHomeTail` receipt. It uses one native clock
 sample and one target census after the final request ledger and upstream read, within
@@ -49,10 +75,12 @@ including unrelated resources or late upstream work, still blocks the cell.
   pathname, response status and native loading-finished/failed receipts. Worker networking
   is not included in that page session's coverage.
 - Browser `Target.targetCreated`, `targetInfoChanged`, `targetDestroyed`: target ID, type,
-  browser-context ID and opener ID when available. No auto-attach pause or target termination.
+  browser-context ID and opener ID when available. For Chromium's exact built-in omnibox
+  popup, record a fixed marker, not the internal URL. No auto-attach pause or target termination.
 - Successful `Target.setDiscoverTargets({discover:true})`: host command start/completion and
-  actual empty native result, before the initial inventory. A coverage flag or successful
-  inventory cannot supply this receipt; a failed command records an observation failure.
+  actual empty native result recorded before the initial inventory. A target filter can hide
+  workers from discovery and both inventories and cannot support the proof. A coverage flag
+  or successful inventory cannot supply this receipt; a failed command records an observation failure.
 
 ## What this proves
 
@@ -82,6 +110,20 @@ events. Coverage/session failures, missing unique identities, other same-context
 targets, child-frame contexts or any application-context dedicated/shared/service worker
 target make proof unknown. Unknown browser-context ownership is not assumed unrelated.
 Targets explicitly assigned to another browser context are not charged to this consumer.
+Chromium's own headless startup omnibox is not an application target in either platform
+retirement or worker-absence replay. It stays in the target ledger. The exception needs the
+same marked, opener-free target in the app context at discovery and both inventories, with
+creation recorded before the unfiltered discovery acknowledgement and no later change or
+destruction. An unmarked, late or changed browser UI target proves nothing.
+Both proofs reconcile discovery events with the initial and terminal inventories in journal order.
+An unmatched target transition, changed target identity, destruction of the application page, or
+uncovered child activity through the seal refuses. Later harness teardown is outside that proof.
+
+If the hosted Home replacement smoke refuses with `uncovered-native-target-type`, its assertion
+prints up to eight distinct observations through the seal: inventory or event, phase, coarse
+target type and scheme, and the relationship that made it relevant. It prints no URLs, paths,
+target or context IDs, or unrecognized strings. These are diagnostic hints, not an exception to the
+proof or a copy of the journal.
 
 The realm association itself reads the actual observer realm using `uniqueContextId`, not
 a recyclable numeric context ID. A matched destruction/clear plus a different committed
@@ -101,11 +143,52 @@ retired DOM, zero resources or a retired event probe.
 `classifyNoJSRequests(journal)` returns `native-no-js-request-proof/v1`, retaining every
 request and native failure. It binds actual script-disabled context configuration, native
 document/frame/loader, CDP parser initiator, DOM stylesheet/image/preload declarations and
-observed header/meta CSP facts. Parser assets require direct parser provenance, a known
+observed header/meta CSP facts. The preload inventory records only links declaring preload,
+modulepreload or prefetch. An inline icon is not a preload; this does not omit any HTTP
+requests or alter their provenance requirements. Parser assets require direct parser provenance, a known
 stylesheet initiator, or a stylesheet declared in the same Document's response Link header
 and live DOM. The header proof requires a successful CSS response, matching document dispatch
 and response URL digests, the same frame and loader, and response order. It retains no Link
 text and does not change the initiator.
+Playwright omits favicon URLs from its request ledger. The native journal still retains them.
+An icon attempt at the default same-origin URL, bound to the current top-level document and
+canceled before any HTTP-stack receipt, is reconciled separately. Replay derives the query-free
+`/favicon.ico` URL from the loopback port in the independent document identity read and compares
+its digest to the dispatch and commit. No raw URL is retained. The native dispatch must follow
+the start of exactly one original action or cleanup window and the matching document response;
+the cancellation must be received within that window. The attempt must match that phase's
+observed document and loader. An outgoing item cannot supply Home's icon even after the click.
+For a same-document item route, the existing HTML Fetch and parser proof can bind the
+changed URL to the original commit and live context. The native icon dispatch must be
+after that Fetch finishes, and its cancellation must be received by the route's parser
+read. The original action window and all HTTP-stack contradiction checks still apply.
+For SvelteKit data routes and Hotwire Home, the pre-wire icon must additionally
+follow the route's proved history event. The Home attempt must match that
+framework's existing cleanup observer and its resource checkpoint; neither
+the action window nor the ordinary landing window moves.
+For Leptos same-document Home, the existing parser and history proof can bind the live Home
+URL to the original HTTP commit. The icon's document digest, frame and loader must match that
+transition on the continuously live default context. Its earliest possible native dispatch
+must be after the history event was received, and its cancellation must be received by the
+existing after-cleanup checkpoint within the cleanup deadline. A matching URL or an earlier
+history event alone is not enough. This accounts for a browser-only attempt, not what scheduled
+it or an HTTP request.
+For a replacement Home, new captures can bind one exact late icon cancellation received during
+the existing native landing observation, after Playwright settlement but before terminal observation
+and the original cleanup deadline. This adds no wait, changes no action or ordinary network cutoff,
+and does not admit a late icon on replay without the matching capture record.
+The evidence does not distinguish a declared icon from an implicit one. An `Other` dispatch
+to the icon pathname with a prefetch purpose or Chromium's Link-preload flag is not an icon
+candidate in either JS mode. Only true markers are saved, not header values or Link text.
+A response-side extra-info receipt rules out a pre-wire cancellation even if Chromium reports
+no normal response event. Only its request ID and observation time are recorded, not headers or
+cookies. A second dispatch or any contradictory HTTP-stack or terminal receipt in the sealed
+journal rules out the attempt. Any later native network receipt with the same request ID also
+rules it out. The observer must cover the context until harness teardown starts; a premature
+detach is not a close receipt. The closed journal cannot supply observations to the proof. An unrelated receipt
+has no effect. An explicit fetch, image, prefetch, on-wire response, or unfinished attempt still
+refuses if coverage is missing.
+The app cleanup cutoff and journal seal do not move.
 Chromium can load WebAssembly from a document's `rel=preload as=fetch` declaration with
 JavaScript disabled. An `Other` request is a parser asset only when the known document
 parser initiated a same-origin, non-redirected GET, one unconditional live preload has
@@ -126,6 +209,13 @@ Asset classification cannot borrow an unverified document's CSP/ownership facts.
 Both validators reconcile every observed HTTP commit's frame/loader/path with its final
 native document request, response and loading-finished receipt, preserving redirect hops.
 Every successful asset needs its own ordered, identity-matched response and terminal receipt.
+If the real Chromium no-JavaScript loopback test cannot classify, it reports fixed boolean
+and count fields for the two Wasm fixtures: document binding, declaration, response and
+terminal, and the native ExtraInfo receipt, including its clock and arrival checks. This is
+diagnostic output only; no journal rows, IDs, URLs, or header values go in that message.
+For the positive loopback fixtures only, the server waits to finish each Wasm body until the
+observer receives its matching native request ExtraInfo. This controls browser event order in
+the test; a late, duplicate or missing receipt in a saved journal still refuses.
 Missing whole network streams, missing committed loaders and deleted asset responses are
 unknown coverage, not proof of no work. Page/Network enable receipts are required as well as
 the declared coverage flags. The Chromium apparatus tests exercise these deletions against
@@ -249,6 +339,25 @@ In r175 at measured source `c610af4f6090bad7ba3b38aa206f15ff0ef9bd57`, four Rail
 retained complete network evidence for all four reads. The other eight JS cells lacked a
 landing Fetch body; the no-JS stylesheet attribution failures are also separate. This route
 check does not waive those failures or qualify r175.
+
+### Livewire Home network evidence
+
+The Livewire JS cleanup link can fetch Home HTML without replacing the document. Only a
+marked Livewire context can bind that one native Fetch and its matching browser response
+to the header click, the original item document and the distinct Home scope. The exact
+loopback Home address and its existing post-cleanup resource checkpoint must agree with
+the native parser read. The Fetch must finish by the first cleanup checkpoint; the bounded
+read of its body may arrive later, by the parser observation. The default Home icon can be
+attributed only if Chromium canceled it before reaching the HTTP stack, after the Fetch
+completed and before the checkpoint.
+The terminal inventory must bind the same default context and the exact Home URL hash from
+the owned browser target, not just its pathname or the earlier parser read. A contradictory
+address or default-context change after the first Home checkpoint also refuses. No native
+network receipt, including a fresh Fetch or socket, or change in the browser request ledger
+is allowed between seal and context close. The closure journal can contradict, but cannot
+supply, the sealed icon cancellation.
+This proves network ownership only; it does not clear a retained listener, DOM change or
+resource gap.
 
 ### Corten landing and cleanup
 

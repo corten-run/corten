@@ -506,8 +506,8 @@ async fn an_app_layer_is_made_once_outside_the_router() {
     assert!(!matched.load(Ordering::Relaxed), "a layer runs before the route is matched");
 }
 
-/// A `HEAD` is given no length where its `GET` has none. A `101` is among them, which a test over
-/// a socket cannot ask for: hyper hands the connection on after one.
+/// The router gives a `HEAD` no length where its `GET` has none, including a handler's `101`.
+/// This checks the router's response before the connection can change it.
 #[tokio::test]
 async fn a_head_says_no_length_where_its_get_has_none() {
     let routes = Table::new()

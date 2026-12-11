@@ -7,6 +7,7 @@ import { descriptor as jsonDescriptor } from "../json-api/contract.mjs";
 import { groupNames } from "./registry.mjs";
 import { selection } from "./cloud-contract.mjs";
 import { documentedCoverage } from "./docs.mjs";
+import { coverage } from "./evidence.mjs";
 import { plan } from "./plan.mjs";
 import { deploymentPlan } from "./deployments.mjs";
 import { runnerFor } from "./run.mjs";
@@ -52,6 +53,48 @@ test("documented group and retained evidence matrices are generated from the reg
   assert.equal(doc, documentedCoverage(doc), "run node bench/workloads/docs.mjs");
 });
 
+test("planning does not give supplied evidence a new workload contract", () => {
+  const name = "live-delivery";
+  const [cell] = coverage(name).cells;
+  const measured = { ...cell, implementation: "implemented", parity: "passed", measurement: "complete",
+    reason: "Reported by the supplied ledger", artifact: "native.json", metrics: { rps: 1 } };
+  const ledger = { ...coverage(name, [measured]), readyForLoad: true };
+  assert.throws(() => plan(name, ledger.cells), /versioned coverage ledger/);
+  assert.throws(() => plan(name, null), /versioned coverage ledger/);
+  for (const mismatch of [
+    { schema: "benchmark-group-coverage/v0" }, { registry: "old-registry" }, { group: "recoverable-live" },
+    { contractSha256: "0".repeat(64) }, { apps: ledger.apps.slice(0, -1) }, { cases: [] },
+  ]) {
+    assert.throws(() => plan(name, { ...ledger, ...mismatch }), /does not match the current group contract/);
+  }
+  const failed = { ...cell, implementation: "implemented", parity: "failed", reason: "Retained failure" };
+  const failedLedger = coverage(name, [failed]);
+  assert.equal(plan(name, failedLedger).coverage.cells[0].parity, "failed");
+  assert.throws(() => plan(name, { ...failedLedger, cells: failedLedger.cells.slice(1) }), /every adapter\/case/);
+  assert.throws(() => plan(name, { ...ledger, cells: [] }), /every adapter\/case/);
+  assert.throws(() => plan(name, { ...failedLedger, cells: [failedLedger.cells[1], ...failedLedger.cells.slice(1)] }), /duplicate coverage cell/);
+  assert.throws(() => plan(name, { ...ledger, cells: [{ ...measured, parity: "failed" }, ...ledger.cells.slice(1)] }), /unequal work/);
+  const supplied = plan(name, ledger);
+  assert.equal(supplied.coverageSource, "supplied-ledger-not-replayed");
+  assert.deepEqual(supplied.coverage, coverage(name, [measured]));
+  assert.ok(!Object.hasOwn(supplied.coverage, "readyForLoad"));
+  assert.ok(!Object.hasOwn(plan(name), "coverageSource"));
+});
+
+test("planning keeps coverage fields, not extra verdicts from supplied cells", () => {
+  const name = "live-delivery";
+  const [cell] = coverage(name).cells;
+  const measured = { ...cell, implementation: "implemented", parity: "passed", measurement: "complete",
+    artifact: "native.json", measurementArtifact: "measurements.json", metrics: { rps: 1 } };
+  const extra = { readyForLoad: true, qualification: { verified: true }, provenance: { commit: "unknown" } };
+  const ledger = coverage(name, [{ ...measured, ...extra }]);
+  assert.deepEqual(plan(name, ledger).coverage.cells[0], measured);
+  for (const field of ["artifact", "measurementArtifact"]) {
+    const bad = { ...ledger, cells: [{ ...measured, measurement: "failed", metrics: undefined, [field]: extra }, ...ledger.cells.slice(1)] };
+    assert.throws(() => plan(name, bad), /artifact references must be strings/);
+  }
+});
+
 test("each group supported by the fleet points to it without promising availability or qualification", () => {
   const plans = selection().groups.map(({ group, apps }) => ({ group, apps, p: JSON.parse(JSON.stringify(plan(group))) }));
   assert.deepEqual(plans.filter(({ p }) => !p.execution.groupedFleet).map(({ group }) => group), [],
@@ -71,17 +114,21 @@ test("each group supported by the fleet points to it without promising availabil
   }
 });
 
-test("planning lists the paired reload probe separately from official inventory and coverage", () => {
+test("planning lists standalone reload and repeat-mount probes separately from group evidence", () => {
   for (const name of groupNames) {
     const p = JSON.parse(JSON.stringify(plan(name)));
     assert.deepEqual(p.standaloneDiagnostics, [
       { id: "paired-save-to-reload", entry: "bench/fullstack/paired-reload.mjs", apps: ["corten", "nextjs"] },
+      { id: "client-heavy-repeat-mount", entry: "bench/client-heavy/retention.mjs", apps: ["corten", "react", "vue", "solid", "svelte", "remix"] },
     ]);
+    for (const { entry } of p.standaloneDiagnostics) {
+      assert.ok(readFileSync(new URL(`../../${entry}`, import.meta.url), "utf8").length > 0, entry);
+    }
     assert.match(p.retainedFamiliesNote, /retainedFamilies and deploymentIntent\.retainedFamilies preserve historical wording/);
     assert.match(p.retainedFamiliesNote, /No grouped save-to-reload harness is implemented/);
     assert.match(p.retainedFamiliesNote, /Standalone diagnostics do not supply group evidence/);
     assert.deepEqual(p.retainedFamilies, p.deploymentIntent.retainedFamilies);
     assert.equal(p.retainedFamilies.find(({ id }) => id === "save-to-reload").status, "not-implemented");
-    assert.ok(!p.retainedFamilies.some(({ id }) => id === "paired-save-to-reload"));
+    assert.ok(!p.retainedFamilies.some(({ id }) => p.standaloneDiagnostics.some((diagnostic) => diagnostic.id === id)));
   }
 });

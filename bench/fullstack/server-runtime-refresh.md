@@ -1,5 +1,12 @@
 # Server runtime refresh
 
+**Base images, 2026-12-05.** See the [Python, Ruby and Spring base image re-pin](server-refresh.md#base-image-re-pin-2026-12-05). Earlier rows here retain the original build inputs.
+
+**Phoenix security update, 2026-12-10.** Both Phoenix Dockerfiles now build on
+Elixir 1.20.5 with [OTP 29.2](https://github.com/erlang/otp/releases/tag/OTP-29.2)
+by digest; see the [Phoenix and OTP security refresh](server-refresh.md#phoenix-and-otp-security-refresh-2026-12-10).
+The release runtime stays on Debian 13.8. Earlier rows here retain their original build inputs.
+
 **Phoenix update, 2026-11-28.** The Fullstack and Live Dockerfiles now build on
 Elixir 1.20.5 with [OTP 29.1.3](https://github.com/erlang/otp/releases/tag/OTP-29.1.3)
 and run the release on Debian 13.8 (`trixie-20261123-slim`), both by digest.

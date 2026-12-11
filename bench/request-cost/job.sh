@@ -11,13 +11,14 @@
 #   from two. An unsuccessful build leaves its error or timeout's status and timing at
 #   <directory>/<side>/unbuilt (see compare.mjs's STOPPED) and fails nothing here.
 #   Exit status 1, with nothing built, when there is no merge base.
-# bash job.sh read <directory> <cpu> [--reuse-identical]
+# bash job.sh read <directory> <cpu> [--reuse-identical [--part kept|turnover]]
 #   Each build's switch capability, then the kept answers and readings (including idle) on both
 #   sides, then the turnover answers and readings. `compare.mjs --readings` names the runs.
 #   Each runs on base then head, the probe held to <cpu>. Clears both builds' previous evidence
 #   first. A build with `unbuilt` is not run at all, whatever it left.
 #   With --reuse-identical, check fresh checksums and, for matching probes, the capability
 #   records. Record the selected collection mode and collect head alone only when both agree.
+#   --part selects a disjoint subset of the hosted plan in a separate build-directory copy.
 #   Just before launching timeout, sample the clock and skip the run if it is at or past
 #   STOP_AT (seconds since the epoch, required); otherwise the limit is the time left at that
 #   sample, at most 120 seconds, with 10 seconds' grace before KILL. A run that fails or is
@@ -35,7 +36,7 @@
 #   only documented changed answers separately; node release.mjs report verifies completeness.
 set -eo pipefail
 
-usage() { echo "usage: bash job.sh build <directory> | bash job.sh read <directory> <cpu> [--reuse-identical] | bash job.sh diagnose <directory> <cpu> <new-diagnostic-directory> | bash job.sh build-release <new-directory> vX.Y.Z <candidate-commit> | bash job.sh read-release <directory> <cpu>" >&2; exit 2; }
+usage() { echo "usage: bash job.sh build <directory> | bash job.sh read <directory> <cpu> [--reuse-identical [--part kept|turnover]] | bash job.sh diagnose <directory> <cpu> <new-diagnostic-directory> | bash job.sh build-release <new-directory> vX.Y.Z <candidate-commit> | bash job.sh read-release <directory> <cpu>" >&2; exit 2; }
 kit=$(cd "$(dirname "$0")" && pwd -P)
 builds=${2:-}
 
@@ -125,19 +126,31 @@ build|build-release)
       echo "the probe built against $side: sha256 $(cat "$builds/$side/sha256")"
     fi
     echo "build $side $((SECONDS - began))" >> "$builds/seconds"
-    if [ "$1" = build-release ] && [ ! -f "$builds/$side/sha256" ]; then exit 1; fi
+    if [ "$1" = build-release ]; then
+      [ -f "$builds/$side/sha256" ] || exit 1
+      cp "$builds/bin/$commit.own-http1" "$builds/$side/own-http1"
+    fi
   done
   ;;
 read|read-release|diagnose)
   mode=$1
   releasing=no
+  part=()
   if [ "$mode" = read-release ]; then
     [ $# -eq 3 ] || usage
     mode=read
     releasing=yes
   fi
   if [ "$mode" = read ]; then
-    [ $# -eq 3 ] || { [ $# -eq 4 ] && [ "$4" = --reuse-identical ]; } || usage
+    case $# in
+      3) ;;
+      4) [ "$4" = --reuse-identical ] || usage ;;
+      6)
+        [ "$4" = --reuse-identical ] && [ "$5" = --part ] || usage
+        case "$6" in kept|turnover) part=(--part "$6") ;; *) usage ;; esac
+        ;;
+      *) usage ;;
+    esac
   else
     [ $# -eq 4 ] || usage
   fi
@@ -183,49 +196,99 @@ read|read-release|diagnose)
     fi
     return "$status"
   }
+  # Ordinary comparisons require one collection mode for the pair. A release pins the
+  # per-side modes in its own plan and uses only those modes for the collection.
+  unset REQUEST_COST_NATIVE
+  if [ "$releasing" = no ]; then
+    for side in base head; do
+      binary=$(probe "$side")
+      if [ -n "$binary" ] && printf 'native\n' | cmp -s -- - "$binary.own-http1"; then
+        export REQUEST_COST_NATIVE=1
+      fi
+    done
+    if [ "${REQUEST_COST_NATIVE:-}" = 1 ]; then
+      for side in base head; do
+        binary=$(probe "$side")
+        if [ -n "$binary" ] && ! { printf 'with\n' | cmp -s -- - "$binary.own-http1" || printf 'native\n' | cmp -s -- - "$binary.own-http1"; }; then
+          echo "::error::both probes must support the native connection for a native-only comparison" >&2
+          exit 1
+        fi
+      done
+      echo "Both probes use Corten's native connection in all reading slots."
+    fi
+  fi
+  collect() {
+    local side=$1 source
+    shift
+    if [ "$releasing" = yes ]; then
+      REQUEST_COST_NATIVE=${release_modes[$side]} within "$@"
+    elif [ "$2" = "$kit/count.mjs" ]; then
+      source=$(cat "$builds/$side/commit") || return
+      REQUEST_COST_SOURCE_COMMIT=$source within "$@"
+    else
+      within "$@"
+    fi
+  }
   output=$builds
   sides=(base head)
+  historical_args=()
   if [ "$mode" = read ]; then
     plan=readings
     if [ "$releasing" = yes ]; then
       changed=$(node "$kit/release.mjs" changed "$builds")
+      common_historical=$(node "$kit/release.mjs" matching-historical "$builds")
+      if [ -n "$common_historical" ]; then historical_args=(--historical-v031 "$common_historical"); fi
       rm -f -- "$output/release-complete" "$output/release-readings" "$output/release-answers" "$output/release-reading.tmp"
       node "$kit/release.mjs" plan "$builds" > "$output/$plan"
     else
-      node "$kit/compare.mjs" --readings > "$output/$plan"
+      node "$kit/compare.mjs" --readings "${part[@]}" > "$output/$plan"
     fi
     groups=$(node -p 'const {cases} = require(process.argv[1]); [false, true].map(turn => Object.keys(cases).filter(name => Boolean(cases[name].turnover) === turn).join(",")).join(" ")' "$kit/requests.mjs")
     kept=${groups%% *}
     turnover=${groups#* }
     IFS=, read -r -a cases <<< "$kept,$turnover"
+    case "${part[1]:-}" in
+      kept) turnover= ;;
+      turnover) kept= ;;
+    esac
     rm -f -- "$builds/collection"
     # Clear both sides before looking for a probe or checking the cutoff. Keep unrelated captures,
     # commits, checksums and build logs.
     for side in base head; do
       at=$builds/$side
-      evidence=("$at/own-http1")
+      evidence=()
+      if [ "$releasing" = no ]; then evidence+=("$at/own-http1"); fi
       for name in "${cases[@]}"; do
-        evidence+=("$at/answers/$name.http" "$at/answers/$name.unsupported")
+        evidence+=("$at/answers/$name.http.connection" "$at/answers/$name.http" "$at/answers/$name.unsupported")
       done
       while read -r file _; do
         evidence+=("$at/$file" "$at/$file.refused" "$at/$file.said")
       done < "$output/$plan"
       rm -f -- "${evidence[@]}"
     done
-    for side in base head; do
-      binary=$(probe "$side")
-      if [ -n "$binary" ] && [ -f "$binary.own-http1" ]; then cp "$binary.own-http1" "$builds/$side/own-http1"; fi
-    done
-    if [ "$releasing" = yes ]; then
+    if [ "$releasing" = no ]; then
+      for side in base head; do
+        binary=$(probe "$side")
+        if [ -n "$binary" ] && [ -f "$binary.own-http1" ]; then cp "$binary.own-http1" "$builds/$side/own-http1"; fi
+      done
+    else
       pinned=$(node "$kit/release.mjs" begin "$builds")
       release_id=${pinned%%$'\n'*}
-      declare -A release_commits release_checksums release_switches
-      while read -r side commit checksum capability; do
+      declare -A release_commits release_checksums release_switches release_modes
+      while read -r side commit checksum capability native; do
         release_commits[$side]=$commit
         release_checksums[$side]=$checksum
         release_switches[$side]=$capability
+        release_modes[$side]=$native
       done <<< "${pinned#*$'\n'}"
-      kept=$(node -p 'process.argv[1].split(",").filter(name => !process.argv[2].split(",").includes(name)).join(",")' "$kept" "$changed")
+      if [ "${release_modes[base]}" != "${release_modes[head]}" ]; then
+        echo "Release: unsuffixed slots compare the tag on hyper and the candidate on Corten's native connection."
+      fi
+      unchanged() {
+        node -p 'process.argv[1].split(",").filter(name => !process.argv[2].split(",").includes(name)).join(",")' "$1" "$changed"
+      }
+      kept=$(unchanged "$kept")
+      turnover=$(unchanged "$turnover")
       for side in base head; do
         within node "$kit/release.mjs" capture "$builds" "$side" "$cpu" "${release_checksums[$side]}" "${release_switches[$side]}" "$release_id"
       done
@@ -253,7 +316,7 @@ read|read-release|diagnose)
         # Both probes use the same kit, CPU, allocator and environment in this job.
         capability=$builds/head/own-http1
         if ! cmp -s -- "$builds/base/own-http1" "$capability" ||
-           ! { printf 'with\n' | cmp -s -- - "$capability" || printf 'without\n' | cmp -s -- - "$capability"; }; then
+           ! { printf 'with\n' | cmp -s -- - "$capability" || printf 'without\n' | cmp -s -- - "$capability" || printf 'native\n' | cmp -s -- - "$capability"; }; then
           echo "::error::identical probes do not have matching valid HTTP/1 capability records" >&2
           exit 1
         fi
@@ -275,12 +338,12 @@ read|read-release|diagnose)
         fi
         [ -n "$binary" ] || continue
         if [ "$releasing" = yes ]; then
-          if ! digests=$(within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" --answer-digests "$release_id" < /dev/null); then
+          if ! digests=$(collect "$side" node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" --answer-digests "$release_id" "${historical_args[@]}" < /dev/null); then
             echo "::warning::not every answer from $side"
             return 1
           fi
           printf '%s\n' "$digests" | within node "$kit/release.mjs" record-answers "$builds" "$side" "$phase" "$release_id" || return 1
-        elif ! within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" < /dev/null; then
+        elif ! collect "$side" node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" < /dev/null; then
           echo "::warning::not every answer from $side"
         fi
       done
@@ -313,7 +376,9 @@ read|read-release|diagnose)
       diagnostic_probes[$side]=$binary
     done
     mkdir -- "$output/base" "$output/head"
-    printf '%s\n' "${diagnostic_probes[base]##*/}" "${diagnostic_probes[head]##*/}" > "$output/complete.tmp"
+    connection=historical
+    if [ "${REQUEST_COST_NATIVE:-}" = 1 ]; then connection=native; fi
+    printf '%s\n' "${diagnostic_probes[base]##*/}" "${diagnostic_probes[head]##*/}" "$connection" > "$output/complete.tmp"
     plan=allocator-readings
     node "$kit/compare.mjs" --readings --allocator > "$output/$plan"
   fi
@@ -343,12 +408,14 @@ read|read-release|diagnose)
       out=$output/$side/$file
       stdout=$out
       if [ "$releasing" = yes ]; then stdout=$output/release-reading.tmp; fi
+      answer_args=()
+      if [ "$script" = count.mjs ]; then answer_args=("${historical_args[@]}"); fi
       for attempt in 1 2; do
         echo "$(date +%T) $side $file, attempt $attempt"
         if [ "$releasing" = yes ]; then binary=$(release_probe "$side"); fi
         status=0
         # shellcheck disable=SC2086 # the options are words
-        within node "$kit/$script" "$binary" --cpu "$cpu" $options > "$stdout" 2> "$out.said" < /dev/null || status=$?
+        collect "$side" node "$kit/$script" "$binary" --cpu "$cpu" $options "${answer_args[@]}" > "$stdout" 2> "$out.said" < /dev/null || status=$?
         if [ "$status" = 0 ]; then
           if [ "$releasing" = yes ]; then
             digest=$(sha256sum < "$stdout")

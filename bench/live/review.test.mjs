@@ -37,13 +37,16 @@ test("a legacy Live round cannot acquire version observations", async () => {
     await save("plan.json", marked);
     await assert.rejects(verifyRound(directory), /native scenario code differs from the plan/);
     await save("plan.json", { ...marked, isolated: true });
-    await assert.rejects(verifyRound(directory), /runtime observations are standalone only/);
+    await assert.rejects(verifyRound(directory), /isolated Live runtime observations differ from the bound sources/);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test("the isolated Live path refuses runtime observations before Docker or output", async () => {
-  await assert.rejects(runLiveAdapters({ group: "live-delivery", isolated: true, runtimeObservations: true },
-    { spawn() { assert.fail("must not start a command"); } }), /runtime observations are standalone only/);
+test("isolated Live observations require a full built native-feed measurement before Docker or output", async () => {
+  const valid = { group: "live-delivery", isolated: true, runtimeObservations: true, profile: "native-feed", build: true, measure: true };
+  for (const change of [{ profile: "bounded" }, { build: false }, { measure: false }, { requested: "express" }, { group: "json-api" }]) {
+    await assert.rejects(runLiveAdapters({ ...valid, ...change }, { spawn() { assert.fail("must not start a command"); } }),
+      /isolated Live runtime observations require a full built native-feed measurement/);
+  }
 });
 
 async function runtimeProbeInputs() {
@@ -127,12 +130,12 @@ test("observe Phoenix from the running Live release, not the Catalog release", a
       assert.deepEqual(args.slice(0, 4), ["exec", containerId, "/app/bin/native_live", "eval"]);
       assert.match(args[4], /\/app\/releases\/OTP_VERSION/);
       assert.deepEqual(options, { timeout: 10_000, maxBuffer: 4096, killSignal: "SIGKILL" });
-      return { status: 0, signal: null, stdout: "unrecorded warning\ncorten-runtime: 1.20.5 29 17.1.1 29.1.3\n" };
+      return { status: 0, signal: null, stdout: "unrecorded warning\ncorten-runtime: 1.20.5 29 17.1.3 29.2\n" };
     },
   });
   assert.deepEqual(stages, ["inspect", "exec", "inspect"]);
   assert.deepEqual(row, { ...binding, observation: { status: "observed", imageId,
-    engine: "elixir", version: "1.20.5", otpMajor: "29", erts: "17.1.1", otpBuild: "29.1.3" } });
+    engine: "elixir", version: "1.20.5", otpMajor: "29", erts: "17.1.3", otpBuild: "29.2" } });
 });
 
 test("bound probe failures keep only fixed reasons, and compiled apps need no probe", async () => {

@@ -1,12 +1,122 @@
 // node --test bench/request-cost/requests.test.mjs
 import assert from "node:assert/strict";
+import { copyFileSync, mkdtempSync, rmdirSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
-import { Answers, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+import { Answers, CONTINUE, FILE_TAG, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+
+test("saved static file replies bind the full tag, selected range, bytes and bodyless status", async () => {
+  const { answer: fixture } = await import("./test-answer.mjs");
+  for (const name of Object.keys(cases).filter((key) => key.startsWith("static-"))) {
+    const bytes = fixture(name);
+    const saved = recorded(name, bytes);
+    assert.equal(saved.why, null, name);
+    assert.equal(recorded(name, saved.bytes).why, null, name);
+    const wire = bytes.toString("latin1");
+    const changed = name === "static-match-unsatisfiable" ? wire.replace("*/3520", "*/3521") : wire.replace(FILE_TAG, '"-"');
+    assert.ok(recorded(name, Buffer.from(changed, "latin1")).why, name);
+    const addField = (field) => Buffer.from(wire.replace("\r\ndate:", () => `\r\n${field}\r\ndate:`), "latin1");
+    assert.match(recorded(name, addField("Accept-Ranges: bytes")).why, /unexpected Accept-Ranges/, name);
+    if (wire.startsWith("HTTP/1.1 206")) {
+      const end = wire.indexOf("\r\n\r\n") + 4;
+      const shifted = String(cases["static-get"].body).slice(68, 1092);
+      assert.equal(shifted.length, wire.length - end);
+      assert.match(recorded(name, Buffer.from(wire.slice(0, end) + shifted, "latin1")).why, /not the body/, name);
+      assert.match(recorded(name, Buffer.from(wire.replace("157-1180", "158-1181"), "latin1")).why, /wrong Content-Range/, name);
+    }
+    if (wire.startsWith("HTTP/1.1 304")) {
+      assert.ok(recorded(name, Buffer.concat([bytes, Buffer.from("x")])).why);
+      assert.ok(unexpected(name, Buffer.from(wire.replace("vary:", "content-length: 0\r\nvary:"))));
+      assert.match(recorded(name, addField("Connection: keep-alive, CLOSE")).why, /unexpected Connection: close/, name);
+      assert.match(recorded(name, addField("X-Probe: a\x00b")).why, /invalid response header byte/, name);
+    }
+  }
+});
+
+test("a static 304 requires one IMF-fixdate before masking and accepts the saved mask", async () => {
+  const { answer: fixture } = await import("./test-answer.mjs");
+  const name = "static-304-identity";
+  const wire = fixture(name).latin1Slice();
+  const withDate = (field) => Buffer.from(wire.replace("date: -\r\n", field), "latin1");
+  const live = withDate("Date:Sun, 06 Nov 1994 08:49:37 GMT\r\n");
+  assert.equal(unexpected(name, live), null);
+  const saved = recorded(name, live, undefined, { live: true });
+  assert.equal(saved.why, null);
+  assert.match(saved.bytes.latin1Slice(), /\r\nDate: -\r\n/);
+  assert.equal(recorded(name, saved.bytes).why, null);
+  for (const date of ["", "date: \r\n", "date: -\r\ndate: -\r\n", "date: not-an-http-date\r\n",
+    "date: Sunday, 06-Nov-94 08:49:37 GMT\r\n", "date: Sun, 31 Nov 1994 08:49:37 GMT\r\n"]) {
+    assert.match(unexpected(name, withDate(date)), /Date/);
+    assert.match(recorded(name, withDate(date)).why, /Date/);
+  }
+  assert.match(unexpected(name, fixture(name)), /Date/);
+  assert.match(recorded(name, fixture(name), undefined, { live: true }).why, /Date/);
+});
+
+test("a static 206 retains Vary before masking", async () => {
+  const { answer: fixture } = await import("./test-answer.mjs");
+  const missingVary = Buffer.from(fixture("static-range").latin1Slice().replace("vary: accept-encoding\r\n", ""), "latin1");
+  assert.match(recorded("static-range", missingVary).why, /Vary/);
+});
+
+test("the static range occurs at exactly one offset in the fixture", () => {
+  const file = String(cases["static-get"].body);
+  const slice = String(cases["static-range"].body);
+  assert.equal(file.indexOf(slice), 157);
+  assert.equal(file.lastIndexOf(slice), 157);
+});
+
+test("response fields require one exact encoded cookie path or raw UTF-8 redirect target", () => {
+  for (const [name, status, field, value, body] of [
+    ["cookie-path", "200 OK", "Set-Cookie", "a=1; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure", "1"],
+    ["redirect-target", "301 Moved Permanently", "Location", "/caf\u00e9?city=Z\u00fcrich", ""],
+  ]) {
+    const start = `HTTP/1.1 ${status}\r\nContent-Length: ${body.length}\r\n`;
+    const line = `${field}: ${value}\r\n`;
+    const response = (/** @type {string} */ fields, /** @type {BufferEncoding} */ encoding = "utf8") =>
+      Buffer.from(start + fields + "\r\n" + body, encoding);
+    const right = response(line);
+    assert.equal(unexpected(name, right), null);
+    assert.deepEqual(recorded(name, right), { bytes: right, why: null });
+    assert.equal(unexpected(name, response(line.replace(": ", ":\r\n "))), "invalid response header field name");
+    const wrongBytes = name === "cookie-path"
+      ? [response(line.replace("%C3%A9", "\u00e9")), response(line.replace("%C3%A9", "%c3%a9")),
+        response(line.replace("%C3%A9", "%25C3%25A9"))]
+      : [response(line, "latin1"), response(line.replace("\u00e9", "%C3%A9")), response(line.replace("\u00e9", "\u00c3\u00a9"))];
+    for (const wrong of [response(""), response(line + line), ...wrongBytes]) {
+      assert.equal(unexpected(name, wrong), `wrong or duplicate ${field}`);
+      assert.equal(recorded(name, wrong).why, `wrong or duplicate ${field}`);
+    }
+    const reason = "not one whole Content-Length answer and no more";
+    for (const wrong of [response(line + `Content-Length: ${body.length}\r\n`),
+      response(line + "Transfer-Encoding: chunked\r\n")]) {
+      assert.equal(unexpected(name, wrong), reason);
+      assert.equal(recorded(name, wrong).why, reason);
+    }
+    const missing = Buffer.from(`HTTP/1.1 ${status}\r\n${line}\r\n${body}`);
+    assert.equal(unexpected(name, missing), reason);
+    assert.throws(() => recorded(name, missing), /^Error: an answer without Content-Length:/);
+  }
+});
+
+test("the placement kit can load the one hashed request module without its neighbors", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "placement-request-module-"));
+  const file = join(dir, "requests.mjs");
+  copyFileSync(new URL("./requests.mjs", import.meta.url), file);
+  t.after(() => { unlinkSync(file); rmdirSync(dir); });
+  const copied = await import(pathToFileURL(file).href);
+  assert.equal(copied.chunkedBody(Buffer.from("a"), [1]).toString(), "1\r\na\r\n0\r\n\r\n");
+  for (const [name, scenario] of Object.entries(cases)) {
+    assert.deepEqual(copied.cases[name].request(8123), scenario.request(8123), name);
+  }
+});
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|quiet-timeout(?:-10)?-own)$/;
+  const notPipelined = /^(?:(?:switch|close|connect-tunnel|connect-portless|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|reset-own|quiet-timeout(?:-10)?-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
   assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
@@ -14,12 +124,96 @@ test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them w
   for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one split head at a time/);
   }
-  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own"]) {
+  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "half-close-reply-own", "abandoned-upload-cap-own", "closing-drain-own", "body-reset-own", "stalled-offer-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one request per connection/);
   }
 });
 
 const answer = (/** @type {string} */ body, more = "", status = "200 OK") => Buffer.from(`HTTP/1.1 ${status}\r\ncontent-length: ${Buffer.byteLength(body, "latin1")}\r\n${more}\r\n${body}`, "latin1");
+
+for (const [field, why] of [["Connection: close", /unexpected Connection: close/], ["Transfer-Encoding: chunked", /Content-Length/]]) {
+  test(`reset-own refuses ${field} on its length-framed kept answer`, () => {
+    const bytes = answer("3", `${field}\r\n`);
+    assert.match(String(unexpected("reset-own", bytes)), why);
+    assert.match(String(recorded("reset-own", bytes).why), why);
+  });
+}
+
+test("the successful reply after a half-close is a single plain 200 without Connection: close", () => {
+  const name = "half-close-reply-own";
+  const type = "content-type: text/plain; charset=utf-8\r\n";
+  assert.equal(recorded(name, answer("waited", type)).why, null);
+  assert.match(recorded(name, answer("waited", type + "connection: close\r\n")).why ?? "", /unexpected Connection/);
+  assert.match(recorded(name, answer("waited", type + "content-length: 6\r\n")).why ?? "", /not one whole/);
+  assert.match(recorded(name, answer("waited", type, "503 Service Unavailable")).why ?? "", /not a 200/);
+  assert.ok(recorded(name, answer("not it", type)).why);
+});
+
+test("the closing-drain reply rejects a malformed framing field", () => {
+  const name = "closing-drain-own";
+  const fields = "content-type: text/plain; charset=utf-8\r\nconnection: close\r\n";
+  assert.equal(recorded(name, answer("ok", fields)).why, null);
+  assert.match(recorded(name, answer("ok", fields + "Transfer-Encoding : chunked\r\n")).why ?? "", /invalid response header field name/);
+});
+
+test("the new reply cases refuse control bytes before masking a saved date", () => {
+  const type = "content-type: text/plain; charset=utf-8\r\n";
+  const close = "connection: close\r\n";
+  const final = (/** @type {string} */ date) => answer("", close + "cache-control: private, no-store\r\n" + date, "503 Service Unavailable");
+  const builders = {
+    "closing-drain-own": (/** @type {string} */ date) => answer("ok", type + close + date),
+    "half-close-reply-own": (/** @type {string} */ date) => answer("waited", type + date),
+    "abandoned-upload-cap-own": (/** @type {string} */ date) => Buffer.concat([Buffer.from(CONTINUE), final(date)]),
+    "stalled-offer-own": (/** @type {string} */ date) => Buffer.concat(Array.from({ length: 16 }, (_, i) => answer(String(i + 1), type + (i === 7 ? date : "")))),
+  };
+  for (const [name, capture] of Object.entries(builders)) {
+    const good = recorded(name, capture("Date:\tThu, 03 Dec 2026 12:00:00 GMT\r\n"));
+    assert.equal(good.why, null, name);
+    for (const control of ["\x00", "\x0c", "\x7f"]) {
+      const bad = capture(`Date: Thu, 03 Dec 2026${control} 12:00:00 GMT\r\n`);
+      const refused = recorded(name, bad);
+      assert.match(refused.why ?? "", /invalid response header byte/, name);
+      assert.deepEqual(refused.bytes, bad, name);
+      assert.notDeepEqual(refused.bytes, good.bytes, name);
+    }
+  }
+});
+
+test("an abandoned upload capture must retain its exact 100 and one bodyless private 503", () => {
+  const name = "abandoned-upload-cap-own";
+  const headers = "connection: close\r\ncache-control: private, no-store\r\n";
+  const prefix = Buffer.from(CONTINUE);
+  const final = answer("", headers, "503 Service Unavailable");
+  const complete = Buffer.concat([prefix, final]);
+  assert.deepEqual(recorded(name, complete), { why: null, bytes: complete });
+  assert.match(recorded(name, final).why ?? "", /exact 100 Continue/);
+  assert.match(recorded(name, Buffer.concat([prefix, answer("", "connection: close\r\n", "503 Service Unavailable")])).why ?? "", /Cache-Control/);
+  assert.match(recorded(name, Buffer.concat([prefix, answer("x", headers, "503 Service Unavailable")])).why ?? "", /not the body/);
+  assert.match(recorded(name, Buffer.concat([complete, final])).why ?? "", /not one whole answer/);
+  assert.throws(() => recorded(name, Buffer.concat([prefix, complete])), /without Content-Length/);
+});
+
+test("the body reset capture allows only the interim reply", () => {
+  const name = "body-reset-own";
+  const interim = Buffer.from("HTTP/1.1 100 Continue\r\n\r\n");
+  assert.equal(recorded(name, interim).why, null);
+  for (const wrong of [Buffer.alloc(0), interim.subarray(0, -1), Buffer.concat([interim, answer("")])]) {
+    assert.match(recorded(name, wrong).why ?? "", /not one exact 100 Continue before the reset/);
+  }
+});
+
+test("the stalled offer capture has sixteen ordered answers and no more", () => {
+  const name = "stalled-offer-own";
+  const answers = Array.from({ length: 16 }, (_, i) => answer(String(i + 1), "Content-Type: text/plain; charset=utf-8\r\nDate: now\r\n"));
+  const full = Buffer.concat(answers);
+  const good = recorded(name, full);
+  assert.equal(good.why, null);
+  assert.equal(good.bytes.latin1Slice(), full.latin1Slice().replaceAll("Date: now", "Date: -"));
+  for (const wrong of [full.subarray(0, -1), Buffer.concat([...answers, answers[0]]), Buffer.concat([full, Buffer.from("extra")])]) {
+    assert.match(recorded(name, wrong).why ?? "", /expected 16 complete answers and no more/);
+  }
+  assert.match(recorded(name, Buffer.concat([answers[1], answers[0], ...answers.slice(2)])).why ?? "", /answer 1: not the body/);
+});
 
 test("prefill cases require HTML with the exact value and rendered bounds", () => {
   const html = "Content-Type: text/html; charset=utf-8\r\n";
@@ -95,10 +289,11 @@ test("OPTIONS * requires a whole bodyless 204 with exactly the probe's methods",
 
 test("CONNECT over ordinary HTTP requires the exact refusal, not any non-success status", () => {
   for (const name of ["connect-tunnel", "connect-tunnel-own"]) {
-    assert.equal(unexpected(name, answer("Not implemented.", "", "501 Not Implemented")), null);
+    assert.equal(unexpected(name, answer("Not implemented.", "Connection: close\r\n", "501 Not Implemented")), null);
+    assert.match(String(unexpected(name, answer("Not implemented.", "", "501 Not Implemented"))), /Connection: close/);
     assert.match(String(unexpected(name, answer("Not implemented.", "Content-Length : 0\r\n", "501 Not Implemented"))), /invalid response header field name/);
     assert.match(String(unexpected(name, answer("Not implemented.", "", "400 Bad Request"))), /not a 501/);
-    assert.match(String(unexpected(name, answer("different", "", "501 Not Implemented"))), /not the body/);
+    assert.match(String(unexpected(name, answer("different", "Connection: close\r\n", "501 Not Implemented"))), /not the body/);
   }
 });
 
@@ -120,6 +315,15 @@ test("saved quiet-timeout captures keep the selected HTTP version and connection
   assert.match(String(recorded("quiet-timeout-own", old).why), /not a 503/);
   const wronglyClosed = Buffer.from(String(current).replace("HTTP/1.1", "HTTP/1.0"));
   assert.match(String(recorded("quiet-timeout-10-own", wronglyClosed).why), /unexpected Connection field/);
+});
+
+test("a capture expected to be silent is held to the expectation it is given, not the named case's", () => {
+  const empty = Buffer.alloc(0);
+  assert.deepEqual(recorded("unsendable-head-own", empty), { bytes: empty, why: null });
+  assert.equal(recorded("unsendable-head-own", Buffer.from("HTTP/1.1 200 OK\r\n\r\n")).why, "expected no answer bytes");
+  const silent = { ...cases["unsendable-head-own"] };
+  assert.deepEqual(recorded("get", empty, silent), { bytes: empty, why: null });
+  assert.equal(recorded("get", Buffer.from("x"), silent).why, "expected no answer bytes");
 });
 
 test("a post-body capture keeps both complete answers in order and masks only their own heads", () => {
@@ -167,10 +371,10 @@ test("standalone head cases check exact status, body, framing and connection fie
     assert.match(String(wrong(sent.latin1Slice() + sent.latin1Slice())), /Content-Length/, name);
     assert.throws(() => countCases(name, 16), /one request per connection/, name);
   }
-  const fields = "Content-Type: text/plain; charset=utf-8\r\n";
+  const fields = "Content-Type: text/plain; charset=utf-8\r\nConnection: close\r\n";
   for (const name of ["connect-portless", "connect-portless-own"]) {
     assert.equal(unexpected(name, answer("Bad request.", fields, "400 Bad Request")), null);
-    assert.match(String(unexpected(name, answer("Bad request.", fields + "Connection: keep-alive, CLOSE\r\n", "400 Bad Request"))), /unexpected Connection: close/);
+    assert.match(String(unexpected(name, answer("Bad request.", fields + "Connection: keep-alive, CLOSE\r\n", "400 Bad Request"))), /single Connection: close/);
     assert.match(String(unexpected(name, answer("Not implemented.", fields, "501 Not Implemented"))), /not a 400/);
     assert.match(String(unexpected(name, answer("Bad request.", fields + "Content-Length: 12\r\n", "400 Bad Request"))), /Content-Length/);
   }
@@ -211,7 +415,19 @@ test("each case is its request, byte for byte, to its configuration", () => {
     media: ["answers", `GET /media HTTP/1.1\r\n${host}\r\n`],
     "media-stream": ["answers", `GET /media-stream HTTP/1.1\r\n${host}\r\n`],
     json: ["answers", `GET /json HTTP/1.1\r\n${host}\r\n`],
+    "cookie-path": ["response-fields", `GET /cookie-path HTTP/1.1\r\n${host}\r\n`],
+    "redirect-target": ["response-fields", `GET /redirect-target HTTP/1.1\r\n${host}\r\n`],
     "rebuilt-json": ["rebuilt", `GET /rebuilt-json HTTP/1.1\r\n${host}\r\n`],
+    "static-get": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}\r\n`],
+    "static-range": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\n\r\n`],
+    "static-match-range": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\nIf-Match: "0f7aa279888e1555"\r\n\r\n`],
+    "static-stale-range": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\nIf-Match: "stale"\r\n\r\n`],
+    "static-match-range-pass": ["static-pass", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\nIf-Match: "0f7aa279888e1555"\r\n\r\n`],
+    "static-match-unsatisfiable": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=4096-\r\nIf-Match: "0f7aa279888e1555"\r\n\r\n`],
+    "static-304-identity": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: "0f7aa279888e1555"\r\n\r\n`],
+    "static-304-identity-pass": ["static-pass", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: "0f7aa279888e1555"\r\n\r\n`],
+    "static-304-zstd": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: W/"0f7aa279888e1555"\r\nAccept-Encoding: zstd\r\n\r\n`],
+    "static-304-zstd-pass": ["static-pass", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: W/"0f7aa279888e1555"\r\nAccept-Encoding: zstd\r\n\r\n`],
     "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
     "post-chunked": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +
       "1\r\n1\r\n1\r\n2\r\n1\r\n3\r\n1\r\n4\r\n1\r\n5\r\n1\r\n6\r\n1\r\n7\r\n1\r\n8\r\n1\r\n9\r\n".repeat(2) + "0\r\n\r\n"],
@@ -219,8 +435,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
       Array.from("123456789123456789", (digit) => `1 \t;probe=sample\r\n${digit}\r\n`).join("") + "0 \t;probe=sample\r\n\r\n"],
     "get-10": ["api", `GET /baseline11?a=1&b=2 HTTP/1.0\r\n${host}Connection: keep-alive\r\n\r\n`],
     "options-star": ["api", `OPTIONS * HTTP/1.1\r\n${host}\r\n`],
-    "connect-tunnel": ["api", `CONNECT localhost:8123 HTTP/1.1\r\n${host}\r\n`],
-    "connect-portless": ["api", `CONNECT localhost HTTP/1.1\r\n${host}\r\n`],
+    "connect-tunnel": ["api", `CONNECT localhost:8123 HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
+    "connect-portless": ["api", `CONNECT localhost HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
     "empty-leading-lines": ["api", `${"\r\n".repeat(34)}GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
     "long-method-head": ["short-head", "A".repeat(300), "close"],
     "short-method-head": ["short-head", `${"A".repeat(20)} /${"x".repeat(278)}`, "close"],
@@ -240,12 +456,19 @@ test("each case is its request, byte for byte, to its configuration", () => {
     ...Object.fromEntries(own.map((name) => [`${name}-own`, [...expected[/** @type {keyof typeof expected} */ (name)], "own"]])),
     "get-handed-own": [...expected.get, "own", "post"],
     "get-10-log-own": [...expected["get-10"], "own", "log"],
+    "reset-own": [...expected.get, "reset", "own"],
+    "unsendable-head-own": ["unsendable-head", `GET /unsendable-head HTTP/1.1\r\n${host}\r\n`, "no-answer", "own"],
     "quiet-timeout-own": ["quiet", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-1.1", "own"],
     "quiet-timeout-10-own": ["quiet", `GET /wait HTTP/1.0\r\n${host}\r\n`, "close", "fin-1.0", "own"],
+    "half-close-reply-own": ["fin-reply", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-before-reply", "own"],
+    "abandoned-upload-cap-own": ["discard", `POST /discard HTTP/1.1\r\n${host}Content-Length: 32768\r\nExpect: 100-continue\r\n\r\nx${"y".repeat(24 * 1024)}`, "close", "discard-upload", "own"],
+    "closing-drain-own": ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n${`GET /socket HTTP/1.1\r\n${host}\r\n`.repeat(128)}`, "close", "closing-drain", "own"],
+    "body-reset-own": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nContent-Length: 400\r\nExpect: 100-continue\r\n\r\n `, "close", "body-reset", "own"],
+    "stalled-offer-own": ["stalled-offer", Array.from({ length: 16 }, (_, i) => `GET /unstaged11?a=${i + 1} HTTP/1.1\r\n${host}\r\n`).join(""), "close", "stalled-offer", "own"],
   };
   assert.deepEqual(
     Object.fromEntries(
-      Object.entries(cases).map(([name, { configuration, hosts, own, accessLog, request, before, afterPost, turnover, quiet }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(turnover ? [turnover] : []), ...(quiet ? [`fin-${quiet}`] : []), ...(afterPost ? ["after-post"] : []), ...(own ? ["own"] : []), ...(before ? [before] : []), ...(accessLog ? ["log"] : [])]]),
+      Object.entries(cases).map(([name, { configuration, hosts, own, accessLog, request, before, afterPost, turnover, quiet, replyAfterFin, discardUpload, closingDrain, bodyReset, stalledOffer }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(turnover ? [turnover] : []), ...(quiet ? [`fin-${quiet}`] : []), ...(replyAfterFin ? ["fin-before-reply"] : []), ...(discardUpload ? ["discard-upload"] : []), ...(closingDrain ? ["closing-drain"] : []), ...(bodyReset ? ["body-reset"] : []), ...(stalledOffer ? ["stalled-offer"] : []), ...(afterPost ? ["after-post"] : []), ...(own ? ["own"] : []), ...(before ? [before] : []), ...(accessLog ? ["log"] : [])]]),
     ),
     all,
   );

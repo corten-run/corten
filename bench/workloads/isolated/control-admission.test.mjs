@@ -1,11 +1,12 @@
 // Offline native SSH fence: install shape, readback refusals and bounded diagnostics.
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
+import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
 // A namespace import lets this file run against the r62 module, which lacks the new exports.
 import * as admission from "./control-admission.mjs";
-const { beginOfflineWindow, offlineFenceRules, verifyOfflineFence } = admission;
+const { beginOfflineWindow, offlineFenceRules, verifyOfflineFence, verifyOfflineWindow } = admission;
 const fenceOutcome = (r) => admission.fenceOutcome(r);
 const installOfflineFence = () => admission.installOfflineFence();
 import { binding } from "../test-fixtures/control-stream-fixture.mjs";
@@ -28,6 +29,43 @@ function installedPolicy() {
     { rule: { family: "inet", table, chain: "input", handle: 3, expr: [tcpMatch, { counter: { packets: 0, bytes: 0 } }, { drop: null }] } },
   ] };
 }
+
+// Exact installed readbacks from Ubuntu 24.04, Debian 13, and Ubuntu 26.04
+// in disposable Docker network namespaces, using the production rules.
+const readbacks = JSON.parse(readFileSync(new URL("../test-fixtures/offline-fence-readbacks.json", import.meta.url), "utf8"));
+for (const readback of readbacks) {
+  const { version } = readback.nftables[0].metainfo;
+  test(`nftables ${version}: replay the captured fence without rewriting its policy`, () => {
+    const bytes = JSON.stringify(readback);
+    const before = verifyOfflineFence(readback);
+    const after = structuredClone(readback);
+    after.nftables[3].rule.expr[3].counter = { packets: 2, bytes: 120 };
+    assert.deepEqual(verifyOfflineWindow({ before: readback, after }), { packets: 2, bytes: 120 });
+    assert.deepEqual(verifyOfflineFence(after).policy, before.policy);
+    assert.deepEqual(before.policy.rules[2].rule.expr[1], readback.nftables[3].rule.expr[1]);
+    assert.equal(JSON.stringify(readback), bytes);
+  });
+}
+
+test("explicit nftables flag masks do not admit another version or a different mask or policy", () => {
+  const newer = readbacks[1];
+  const edits = [
+    (rows) => { rows[0].metainfo.version = "1.1.4"; },
+    (rows) => { rows[0].metainfo.version = "1.0.9"; },
+    (rows) => { rows[3].rule.expr[1].match.left["&"][1]["|"].pop(); },
+    (rows) => { rows[3].rule.expr[1].match.left["&"][1]["|"].push("urg"); },
+    (rows) => { rows[3].rule.expr[1].match.left["&"][1].comment = "foreign field"; },
+    (rows) => { rows[3].rule.expr[1].match.right = "ack"; },
+    (rows) => { rows[3].rule.expr[2].limit.rate = 9; },
+    (rows) => { rows[4].rule.expr[2] = { accept: null }; },
+  ];
+  for (const edit of edits) {
+    const changed = structuredClone(newer);
+    edit(changed.nftables);
+    assert.throws(() => verifyOfflineFence(changed), { code: "ERR_ASSERTION" });
+  }
+  assert.throws(() => verifyOfflineWindow({ before: newer, after: readbacks[2] }), /native SSH fence changed/);
+});
 
 // A host model: nft behind taskset, plus the guardian window calls. It models
 // Noble's refusal of `nft -f -` on Node's socket stdin; the real refusal is

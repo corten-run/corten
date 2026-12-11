@@ -209,9 +209,17 @@ browser captures, independent deployment review or a complete measured matrix.
 ```sh
 node bench/workloads/plan.mjs catalog-page
 node bench/workloads/plan.mjs localized-marketplace
-node bench/workloads/plan.mjs fullstack-browser --evidence cells.json
+node bench/workloads/plan.mjs live-delivery --evidence bench/live/evidence/native-delivery/coverage.json
 node --test bench/workloads/*.test.mjs
 ```
+
+The optional `--evidence` input takes a full versioned `coverage.json` ledger, not a bare
+array of cells. Use the measured checkout: the ledger's group, contract hash, adapter
+roster and cases must match the plan's, and every adapter/case cell must be present.
+The plan displays supplied cells as
+`supplied-ledger-not-replayed`. It keeps only known coverage fields, including artifact
+references; it does not carry forward extra verdict or provenance fields. It does not
+check source, images or raw artifacts; use the native verifier for those checks.
 
 Planning is read-only and never creates cloud work. For an authorized official localized
 round use the [marketplace launch and collection procedure](../marketplace/nightly.md), with
@@ -326,6 +334,7 @@ results distinct from measured zero, and use the registry at the measured commit
 | `distributed-reliability` | [run.mjs](../../examples/listings-feed/bench/run.mjs) | Corten-only diagnostic |
 | `distributed-failover` | [failover.mjs](../../examples/listings-feed/bench/failover.mjs) | Corten-only diagnostic |
 | `paired-save-to-reload` | [paired-reload.mjs](../fullstack/paired-reload.mjs) | Standalone; not part of grouped runs |
+| `client-heavy-repeat-mount` | [retention.mjs](../client-heavy/retention.mjs) | Standalone; not part of grouped runs |
 <!-- retained:end -->
 
 Use the [Fullstack command guide](../fullstack/README.md#running-it) and its
@@ -338,9 +347,11 @@ per-group commands in [Implementation status](#implementation-status), not these
 
 No grouped `save-to-reload` implementation or qualified result is recorded. The
 [standalone paired probe](../fullstack/README.md#paired-save-to-visible-reload) covers one warm
-source edit in Corten Card Market and Next.js; the registry lists it separately in
-`standaloneDiagnostics`, outside the campaign contract. The read-only `plan.mjs` output lists
-those diagnostics in the same separate field, not as group coverage or results. Its
+source edit in Corten Card Market and Next.js. The
+[Client Heavy repeat-mount diagnostic](../client-heavy/README.md#repeated-lifecycle-diagnostic)
+checks resource and DOM retention over repeated mounts in the same document, not load or
+navigation performance. The read-only `plan.mjs` output lists both in
+`standaloneDiagnostics`, not as group coverage or results. Its
 `retainedFamiliesNote` marks the historical wording in both copies of the group inventory,
 which is unchanged for compatible replay. The registry lists the
 [standalone Watchlist diagnostic](../fullstack/README.md#watchlist-save-to-visible-reload)

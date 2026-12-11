@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { readRetiredDOM } from "./retired.mjs";
-import { hotwireHomeTimers, hotwireResourceOwners, replacedRealm } from "./lifecycle.mjs";
+import { probeRetainedLivewireSubmit, readLivewireForm, readRetiredDOM } from "./retired.mjs";
+import { boundedSend, hotwireHomeTimers, hotwireResourceOwners, replacedRealm } from "./lifecycle.mjs";
 import { leptosCleanupAction, unattributedCleanup } from "./document-navigation.mjs";
 
 class DocumentRootNotReady extends Error {
@@ -17,12 +17,14 @@ export function installResourceObserver(mode = false) {
   if (globalThis.__fullstackBrowserAudit) return;
   const entries = [], roots = new Map(), rootIds = new WeakMap(), callbacks = new WeakMap();
   const add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener;
+  const dispatch = EventTarget.prototype.dispatchEvent, prevent = Event.prototype.preventDefault;
+  const NativeSubmit = SubmitEvent, apply = Reflect.apply, select = Element.prototype.querySelectorAll;
   const targetIds = new WeakMap(), doc = document, win = window, nav = window.navigation;
   const traceCortenLanding = mode === true, traceLeptos = mode === "leptos", traceSvelteKit = mode === "sveltekit";
-  const traceNuxt = mode === "nuxt";
+  const traceNuxt = mode === "nuxt", traceLivewire = mode === "livewire";
   const documentRegistration = traceNuxt ? "nuxt-document-registration"
     : traceSvelteKit ? "sveltekit-document-registration" : "corten-resource-registration";
-  const traceRegistration = (traceCortenLanding || traceLeptos || traceSvelteKit || traceNuxt) && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
+  const traceRegistration = (traceCortenLanding || traceLeptos || traceSvelteKit || traceNuxt || traceLivewire) && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
     ? console.debug.bind(console) : null;
   const getConnection = traceNuxt && Object.getOwnPropertyDescriptor(Navigator.prototype, "connection")?.get;
   const connection = getConnection ? getConnection.call(navigator) : null;
@@ -40,6 +42,7 @@ export function installResourceObserver(mode = false) {
   const contains = Node.prototype.contains, matches = Element.prototype.matches;
   let targetSequence = 0;
   const documentTarget = (target, kind, type) => {
+    if (traceLivewire && kind === "subscriptions" && target === doc) return "document";
     if (kind === "listeners") {
       if (target === doc) return "document";
       if (target === win) return "window";
@@ -51,6 +54,7 @@ export function installResourceObserver(mode = false) {
     }
     if (!(target instanceof Element) || getRoot.call(target) !== doc || closest.call(target, "article.marketplace")) return null;
     if (target === documentElement.call(doc)) return "document-element";
+    if (traceLivewire && kind === "listeners" && matches.call(target, "header a[href]")) return "header-link";
     return kind === "listeners" ? "connected-element" : null;
   };
   const documentShadow = (target) => {
@@ -99,16 +103,17 @@ export function installResourceObserver(mode = false) {
     return rootIds.get(root);
   };
   const realm = [...crypto.getRandomValues(new Uint32Array(4))].map((v) => v.toString(16).padStart(8, "0")).join("");
-  const entry = (kind, target = null, eventType = null, oneShotClock = false) => {
+  const entry = (kind, target = null, eventType = null, oneShotClock = false, observerType = null, observerIdentity = null) => {
     const source = new Error().stack.split("\n").slice(2, 6).map((line) => line.replace(/https?:\/\/[^\s)]+/g, (value) => {
       try { const u = new URL(value); return u.pathname; } catch { return "[URL]"; }
     }));
     const tooling = source.some((line) => /InjectedScript\._setup(?:GlobalListenersRemovalDetection|HitTargetInterceptors)/.test(line));
     const value = { kind, target: target ? new WeakRef(target) : null, scope: scopeOf(target), active: true, source, tooling };
     if (eventType !== null) value.type = eventType;
-    if ((traceCortenLanding || traceSvelteKit) && traceRegistration && oneShotClock && !tooling && !value.scope) {
+    if ((traceCortenLanding || traceSvelteKit || traceLivewire) && traceRegistration && oneShotClock && !tooling && !value.scope) {
       value.documentTarget = [entries.length + 1, ++targetSequence, "one-shot-clock"];
-      traceRegistration(documentRegistration, ...value.documentTarget);
+      if (traceLivewire) traceRegistration("livewire-document-registration", ...value.documentTarget, "Timeout", observerIdentity);
+      else traceRegistration(documentRegistration, ...value.documentTarget);
     }
     if (!tooling && !value.scope && (kind === "listeners" || kind === "subscriptions")) {
       const type = documentTarget(target, kind, eventType);
@@ -121,6 +126,8 @@ export function installResourceObserver(mode = false) {
           traceRegistration(documentRegistration, value.documentTarget[0], value.documentTarget[1], type);
         if (traceNuxt && traceRegistration && kind === "listeners" && type)
           traceRegistration(documentRegistration, ...value.documentTarget, eventType);
+        if (traceLivewire && traceRegistration && ["document", "window", "header-link"].includes(type))
+          traceRegistration("livewire-document-registration", ...value.documentTarget, observerType ?? eventType, observerIdentity);
       }
     }
     entries.push(value); return value;
@@ -175,8 +182,10 @@ export function installResourceObserver(mode = false) {
     if (!original) continue;
     const timers = timerFamilies[start.includes("Animation") ? "animation" : start.includes("Idle") ? "idle" : "clock"];
     globalThis[start] = function(callback, ...args) {
-      const clock = traceSvelteKit ? args[0] === 0 || args[0] === 100 || args[0] === 3600000 : args[0] === 65;
-      const owned = entry("timers", null, null, start === "setTimeout" && clock && typeof callback === "function"); let id;
+      const delay = args[0] === undefined ? 0 : args[0];
+      const clock = traceLivewire ? delay === 0 || delay === 150 || delay === 200
+        : traceSvelteKit ? args[0] === 0 || args[0] === 100 || args[0] === 3600000 : args[0] === 65;
+      const owned = entry("timers", null, null, start === "setTimeout" && clock && typeof callback === "function", null, traceLivewire ? delay : null); let id;
       const wrapped = typeof callback === "function" ? function(...values) {
         if (!repeat) { owned.active = false; timers.delete(id); }
         return invoke(owned, callback, this, values);
@@ -217,7 +226,12 @@ export function installResourceObserver(mode = false) {
       const value = Reflect.apply(observe, this, [target, ...args]);
       if (state) {
         let owned = state.targets.get(target);
-        if (!owned) { owned = entry("subscriptions", target); state.targets.set(target, owned); state.subscriptions.add(owned); }
+        if (!owned || traceLivewire && !owned.active) {
+          if (owned) state.subscriptions.delete(owned);
+          if (traceLivewire && target === doc) state.identity ??= ++targetSequence;
+          owned = entry("subscriptions", target, null, false, name, state.identity ?? null);
+          state.targets.set(target, owned); state.subscriptions.add(owned);
+        }
         else if (!owned.active) delete owned.documentTarget; // A new observation cannot reuse a released registration.
         owned.active = true;
       }
@@ -272,7 +286,7 @@ export function installResourceObserver(mode = false) {
     return result;
   };
   let astroAnnouncements, nextAstroAnnouncement = 0;
-  Object.defineProperty(globalThis, "__fullstackBrowserAudit", { value: {
+  const audit = {
     astroRoute() {
       const announcer = doc.querySelector(".astro-route-announcer[aria-live=assertive]"), root = documentElement.call(doc);
       if (!announcer || !root) return { realm, announcement: null, settled: false };
@@ -312,13 +326,32 @@ export function installResourceObserver(mode = false) {
       }
       return { before, after: root.outerHTML, dispatched, owned: counts(scope), windowEvents };
     },
+    probeSubmit(scope, root, form) {
+      const requireDetached = () => {
+        const forms = apply(select, root, [".marketplace__alert form"]);
+        if (roots.get(scope)?.deref() !== root || apply(isConnected, root, []) || forms.length !== 1
+          || forms[0] !== form || apply(isConnected, form, []))
+          throw new Error("Retired Livewire form is not the exact detached element");
+      };
+      requireDetached();
+      const probe = audit.probe(scope);
+      requireDetached();
+      const event = new NativeSubmit("submit", { bubbles: true, cancelable: true });
+      apply(prevent, event, []);
+      apply(dispatch, form, [event]);
+      return { probe, submitted: root.outerHTML };
+    },
     root(scope) { return roots.get(scope)?.deref() ?? null; },
-  }, configurable: false, writable: false });
+  };
+  Object.defineProperty(globalThis, "__fullstackBrowserAudit", { value: traceLivewire ? Object.freeze(audit) : audit,
+    configurable: false, writable: false });
 }
 
 export const leptosResourceObserverSource = `(${installResourceObserver.toString().replaceAll("\r\n", "\n")})("leptos");`;
 
 export const nuxtResourceObserverSource = `(${installResourceObserver.toString().replaceAll("\r\n", "\n")})("nuxt");`;
+
+export const livewireResourceObserverSource = `(${installResourceObserver.toString().replaceAll("\r\n", "\n")})("livewire");`;
 
 function installHotwireResourceObserver(install, roles) {
   const registrations = new Map(), doc = document, win = window;
@@ -381,6 +414,38 @@ function installHotwireResourceObserver(install, roles) {
 export const hotwireResourceObserverSource = `(${installHotwireResourceObserver.toString().replaceAll("\r\n", "\n")})(`
   + `${installResourceObserver.toString().replaceAll("\r\n", "\n")}, ${JSON.stringify(hotwireResourceOwners)});`;
 
+export async function observeRetiredLivewireSubmit(page, dispatch) {
+  const session = await page.context().newCDPSession(page);
+  let stopped, deadline, submitHit = false;
+  session.on("Debugger.paused", (event) => {
+    submitHit ||= event.reason === "EventListener" && event.data?.eventName === "listener:submit";
+    // Chromium stops before a callback, including one behind a closed slot.
+    // Abort this dispatch before the retained handler runs or removes itself.
+    stopped ??= boundedSend(session, "Debugger.resume", { terminateOnResume: true }).then(() => true, () => false);
+  });
+  try {
+    await boundedSend(session, "Debugger.enable");
+    await boundedSend(session, "DOMDebugger.setEventListenerBreakpoint", { eventName: "submit" });
+    let result;
+    try {
+      result = await Promise.race([dispatch(), new Promise((_, reject) => {
+        deadline = setTimeout(() => reject(new Error("Retired Livewire submit observation deadline exceeded")), 5000);
+      })]);
+    } catch (error) {
+      if (!stopped) throw error;
+    }
+    if (stopped) {
+      if (!await stopped) throw new Error("Could not stop the paused Livewire submit probe");
+      throw new Error(submitHit ? "Retired Livewire probe reached a submit handler"
+        : "Retired Livewire submit probe stopped at an unrelated debugger pause");
+    }
+    return result;
+  } finally {
+    clearTimeout(deadline);
+    await session.detach();
+  }
+}
+
 export class ResourceAudit {
   constructor(page, cdp, javaScriptEnabled, lifecycle = null) {
     this.page = page; this.cdp = cdp; this.javaScriptEnabled = javaScriptEnabled; this.events = [];
@@ -411,17 +476,24 @@ export class ResourceAudit {
     const found = after.scopes.find((s) => s.scope === before.scope);
     return { scope: before.scope, owned: found?.owned ?? null, connected: found?.connected ?? null, basis: "Document-start native primitive ledger", probeAvailable: Boolean(found) };
   }
-  async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false, svelteKit = false, hotwire = false, nuxt = false, home = "/" }) {
+  async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false, svelteKit = false, hotwire = false, nuxt = false, livewireForm = false, home = "/" }) {
     const evidence = { outcome: "failed", before: null, navigation: null, retired: null, probe: null, after: null, failures: [] };
-    let handle;
+    let handle, livewireHandle;
     const offset = network.rows.length;
     let probeOffset = null;
     const hash = (value) => createHash("sha256").update(value).digest("hex");
+    const observeForm = async (expected) => {
+      try {
+        const state = await handle.evaluate(readLivewireForm, { form: livewireHandle, expected });
+        return state && { ...state, scope: evidence.before.scope, at: performance.now() };
+      } catch { return null; }
+    };
     try {
       evidence.before = await this.checkpoint();
       if (svelteKit) evidence.svelteKitRuntimeBefore = await this.lifecycle.svelteKitResourceReceipt(evidence.before);
       if (hotwire) evidence.hotwireRuntimeBefore = await this.lifecycle.hotwireResourceReceipt(evidence.before);
       if (nuxt) evidence.nuxtRuntimeBefore = await this.lifecycle.documentResourceReceipt(evidence.before);
+      if (livewireForm) evidence.livewireRuntimeBefore = await this.lifecycle.documentResourceReceipt(evidence.before);
       handle = await this.retain(evidence.before);
       if (!handle) throw new Error("No native marketplace scope remains to retire");
       const anchor = this.page.locator(`header a[href=${JSON.stringify(home)}]`).first();
@@ -439,6 +511,10 @@ export class ResourceAudit {
           leptosAction = await handle.evaluate(readRetiredDOM, { ...document, leptos: { document: from, action, connected: true } });
           evidence.leptosBeforeActionSha256 = hash(leptosAction);
         } catch { /* The detached read below requires the connected observation. */ }
+      }
+      if (livewireForm) {
+        livewireHandle = await handle.$(".marketplace__alert form").catch(() => null);
+        evidence.livewireForm = { before: livewireHandle ? await observeForm(null) : null };
       }
       evidence.navigation = { via: "native-header-link", path: destination?.pathname ?? "/", at: performance.now() };
       await anchor.click(this.javaScriptEnabled ? {} : { timeout: timeoutMs });
@@ -470,6 +546,8 @@ export class ResourceAudit {
       }
       if (pendingRealm && !after) throw new Error("Cleanup landing document root unavailable before deadline");
       evidence.after = after;
+      if (livewireForm && after?.realm === evidence.before.realm)
+        evidence.livewireRuntimeAfter = await this.lifecycle.documentResourceReceipt(after);
       evidence.retired = this.retired(evidence.before, after);
       if (svelteKit && after?.realm === evidence.before.realm)
         evidence.svelteKitRuntimeAfter = await this.lifecycle.svelteKitResourceReceipt(after);
@@ -539,27 +617,41 @@ export class ResourceAudit {
       evidence.released = await this.checkpoint();
       if (svelteKit) evidence.svelteKitRuntimeReleased = await this.lifecycle.svelteKitResourceReceipt(evidence.released);
       if (hotwire) evidence.hotwireRuntimeReleased = await this.lifecycle.hotwireResourceReceipt(evidence.released);
+      if (livewireForm) evidence.livewireRuntimeReleased = await this.lifecycle.documentResourceReceipt(evidence.released);
       evidence.retired = this.retired(evidence.before, evidence.released);
+      if (evidence.livewireForm?.before) evidence.livewireForm.released = await observeForm(evidence.livewireForm.before.component);
       probeOffset = network.rows.length;
       const errorsAt = runtimeErrors.length;
-      const probe = await this.page.evaluate((scope) => globalThis.__fullstackBrowserAudit.probe(scope), evidence.before.scope);
+      const livewireProbe = evidence.livewireForm?.before
+        ? await observeRetiredLivewireSubmit(this.page, () =>
+          handle.evaluate(probeRetainedLivewireSubmit, { form: livewireHandle, scope: evidence.before.scope })) : null;
+      const probe = livewireProbe?.probe
+        ?? await this.page.evaluate((scope) => globalThis.__fullstackBrowserAudit.probe(scope), evidence.before.scope);
       evidence.probe = { observer: randomUUID(), scope: evidence.before.scope, kind: "retired-page-event", at: performance.now(),
         beforeSha256: hash(probe.before), immediateSha256: hash(probe.after), dispatched: probe.dispatched, owned: probe.owned };
+      if (livewireProbe) {
+        if (livewireProbe.submitted !== probe.after) throw new Error("Retired Livewire submit changed the detached markup");
+        evidence.probe.livewireSubmit = true;
+        evidence.probe.livewireNativeHandlerAbsent = true;
+      }
       if (probe.windowEvents) evidence.probe.windowEvents = probe.windowEvents;
       await new Promise((r) => setTimeout(r, observationMs)); await network.drain();
+      if (evidence.livewireForm?.before) evidence.livewireForm.final = await observeForm(evidence.livewireForm.before.component);
       const html = await handle.evaluate((root) => root.outerHTML);
       try {
         const sameDocumentLeptos = leptosHome && evidence.released.realm === evidence.before.realm;
         if (sameDocumentLeptos && !leptosAction) throw new Error("Connected Leptos form declaration unavailable");
-        const metadata = sameDocumentLeptos ? { ...document, leptos: { document: from, action: leptosAction } } : document;
+        const metadata = sameDocumentLeptos ? { ...document, leptos: { document: from, action: leptosAction } }
+          : livewireForm ? { ...document, livewireForm: true } : document;
         const { leptosActionHref, ...dom } = await handle.evaluate(readRetiredDOM, metadata);
         evidence.dom = { observer: randomUUID(), scope: evidence.before.scope, ...dom,
           ...(sameDocumentLeptos ? { leptosActionSha256: hash(leptosActionHref) } : {}) };
       } catch (error) { evidence.domError = error.message; }
       evidence.probe.afterSha256 = hash(html); evidence.probe.afterAt = performance.now();
       const final = await this.checkpoint();
-      if (probe.windowEvents || hotwire) evidence.probe.resources = final;
+      if (probe.windowEvents || hotwire || livewireForm) evidence.probe.resources = final;
       if (hotwire) evidence.probe.hotwireRuntime = await this.lifecycle.hotwireResourceReceipt(final);
+      if (livewireForm) evidence.probe.livewireRuntime = await this.lifecycle.documentResourceReceipt(final);
       evidence.probe.afterResources = final.scopes.find((s) => s.scope === evidence.before.scope)?.owned ?? null;
       evidence.probe.requests = structuredClone(network.rows.slice(probeOffset)); evidence.probe.errors = runtimeErrors.slice(errorsAt);
       if (!evidence.retired.owned || Object.values(evidence.retired.owned).some(Boolean) || Object.values(probe.owned).some(Boolean) || !evidence.probe.afterResources || Object.values(evidence.probe.afterResources).some(Boolean)) throw new Error("Retired native scope still owns browser resources");
@@ -571,6 +663,7 @@ export class ResourceAudit {
     finally {
       await network.drain(); network.annotate?.();
       evidence.requests = structuredClone(network.rows.slice(offset, probeOffset ?? network.rows.length));
+      if (livewireHandle) await livewireHandle.dispose().catch(() => {});
       if (handle) await handle.dispose().catch(() => {});
     }
     return evidence;

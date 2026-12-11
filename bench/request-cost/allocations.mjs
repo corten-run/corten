@@ -8,9 +8,13 @@ const FREES = new Set(["free", "sdallocx", "dallocx"]);
 
 /** The instructions a profile holds: its `totals` line, which callgrind writes last. @param {string} profile */
 export function instructions(profile) {
-  const totals = /^totals: (\d+)$/m.exec(profile);
-  if (!totals) throw new Error("a profile without a totals line");
-  return Number(totals[1]);
+  const first = /^totals:/m.exec(profile);
+  if (!first) throw new Error("a profile without a totals line");
+  const totals = /^totals: (\d+)\r?\n(?:\r?\n)*(?![\s\S])/.exec(profile.slice(first.index));
+  if (!totals) throw new Error("a profile must have one complete terminal totals line");
+  const count = Number(totals[1]);
+  if (!Number.isSafeInteger(count)) throw new Error("a profile's instruction total is outside the safe integer range");
+  return count;
 }
 
 /**
@@ -44,7 +48,7 @@ export function allocatorCalls(profile, from) {
   return { ...allocatorTotals(calls), calls };
 }
 
-/** A turnover window with a non-multiple in either call map is not a count.
+/** A window requiring whole per-request calls has no figure with a non-multiple in either map.
  * @param {Record<string, number>} serving @param {Record<string, number>} all @param {number} requests */
 export function nonRequestCalls(serving, all, requests) {
   for (const [scope, calls] of /** @type {const} */ ([["serving thread", serving], ["all threads", all]])) {

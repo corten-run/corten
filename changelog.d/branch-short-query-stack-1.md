@@ -1,0 +1,1 @@
+- Typed route queries with up to two name-value pairs no longer allocate storage for the pairs. Values, ordering, and errors are unchanged ([#2169 A route's query is run through the form decoder even when it holds nothing to decode, about 260 instructions a request](https://github.com/corten-run/corten/issues/2169)).

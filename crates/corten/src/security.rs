@@ -75,6 +75,7 @@ impl ReportTo for http::Uri {
 pub struct Nonce(pub Arc<str>);
 
 impl<S: Send + Sync> FromRequestParts<S> for Nonce {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     /// Without a [`Policy`] nothing checks a nonce, so any fresh one is as good.
@@ -1076,6 +1077,21 @@ pub(crate) fn base64_groups(bytes: &[u8]) -> impl Iterator<Item = [u8; 4]> + '_ 
     })
 }
 
+/// A scope replays these in order; it never looks up a name in them after startup.
+pub(crate) struct Lines(Box<[(HeaderName, HeaderValue)]>);
+
+impl Lines {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &(HeaderName, HeaderValue)> {
+        self.0.iter()
+    }
+}
+
+impl From<&HeaderMap> for Lines {
+    fn from(headers: &HeaderMap) -> Self {
+        Self(headers.iter().map(|(name, value)| (name.clone(), value.clone())).collect())
+    }
+}
+
 /// A policy in use: its CSP split around the nonce, and the headers that do not change.
 pub(crate) struct Applied {
     policy: Policy,
@@ -1483,21 +1499,14 @@ impl Applied {
     /// does differently for who asked to an answer this takes. Returns whether it did; `res` is
     /// untouched when not.
     #[inline]
-    pub(crate) fn ready(
-        &self,
-        res: &mut Response,
-        lines: &HeaderMap,
-        nonce: Option<&NonceSlot>,
-        csp: &Csp,
-        caller: bool,
-    ) -> bool {
+    pub(crate) fn ready(&self, res: &mut Response, lines: &Lines, nonce: Option<&NonceSlot>, csp: &Csp, caller: bool) -> bool {
         // A page brings more than its type: it is told apart here, without a call.
         res.headers().len() <= 1 && self.give(res, lines, nonce, csp, caller)
     }
 
     /// [`Applied::ready`], for an answer with one header at most.
     #[inline(never)]
-    fn give(&self, res: &mut Response, lines: &HeaderMap, nonce: Option<&NonceSlot>, csp: &Csp, caller: bool) -> bool {
+    fn give(&self, res: &mut Response, lines: &Lines, nonce: Option<&NonceSlot>, csp: &Csp, caller: bool) -> bool {
         let kind = match res.headers().iter().next() {
             None => None,
             Some((name, kind)) if name == header::CONTENT_TYPE => Some(kind),
@@ -1521,8 +1530,8 @@ impl Applied {
         }
         let headers = res.headers_mut();
         // Room for them and one more (`Vary`), as `headers` reserves: the map grows at most once.
-        headers.reserve(lines.len() + 1);
-        for (name, value) in lines {
+        headers.reserve(lines.0.len() + 1);
+        for (name, value) in &lines.0 {
             headers.append(name, value.clone());
         }
         // One visitor's, for an app that relays it inline ([`crate::cache::Personal`]).
@@ -1676,7 +1685,8 @@ impl<'a> Origin<'a> {
     }
 
     fn site(&mut self) -> Option<&'a HeaderValue> {
-        *self.site.get_or_insert_with(|| self.headers.get("sec-fetch-site"))
+        const SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
+        *self.site.get_or_insert_with(|| self.headers.get(&SITE))
     }
 
     pub(crate) fn host(&mut self) -> Option<&'a HeaderValue> {
@@ -1695,9 +1705,9 @@ impl<'a> Origin<'a> {
     }
 
     fn permits(&mut self, allowed: &[String], https_only: bool, uri: &http::Uri) -> bool {
-        let origin = self.value().and_then(|v| v.to_str().ok()).map(|o| o.trim_end_matches('/').to_ascii_lowercase());
-        if let Some(origin) = &origin {
-            if allowed.iter().any(|allowed| allowed == origin) {
+        let origin = self.value().and_then(|v| v.to_str().ok()).map(|o| o.trim_end_matches('/'));
+        if let Some(origin) = origin {
+            if allowed.iter().any(|allowed| allowed.eq_ignore_ascii_case(origin)) {
                 return true;
             }
         }
@@ -1709,8 +1719,8 @@ impl<'a> Origin<'a> {
         }
         match origin {
             None => true,
-            Some(origin) if origin == "null" => false,
-            Some(origin) => origin_of_host(&origin, https_only, request_host(uri, || self.host())),
+            Some(origin) if origin.eq_ignore_ascii_case("null") => false,
+            Some(origin) => origin_of_host(origin, https_only, request_host(uri, || self.host())),
         }
     }
 }
@@ -1899,7 +1909,7 @@ pub(crate) enum Asked {
     Elsewhere,
     /// Not a request HTTP allows: `400`.
     Malformed,
-    /// A tunnel (`CONNECT` to a host and port), which Corten does not make: `501`.
+    /// A well-formed tunnel target: `501` unless the app has an authority-form endpoint.
     Tunnel,
 }
 
@@ -1907,13 +1917,11 @@ impl Asked {
     /// The answer to a request that goes no further, with a few words for a person who reads it.
     /// Either is Corten's refusal ([`crate::cache::Unshared`]), for an app that relays it inline too.
     ///
-    /// The `400` leaves the connection open, as the `421` does and as RFC 9112 lets it: the
-    /// server read the message's head and knows where its body ends, so the next request on the
-    /// connection is read as it would be after any other answer (9.3), and hyper closes one whose
-    /// request body it cannot finish reading, as after any answer that leaves a body unread. The
-    /// sections that have a server close after a `400` are those where the message's length is
-    /// in doubt (6.1, 6.3), and hyper answers those itself, as it does a request-line it cannot
-    /// parse (a target that is not UTF-8): its own `400`, and the connection closed.
+    /// Like the `421`, this `400` does not itself require a close: Corten has parsed the head
+    /// and can reuse the connection if it reaches the body's end (RFC 9112, 9.3). The connection
+    /// closes if it cannot finish reading a dropped body, or after refusing a `CONNECT`.
+    /// Ambiguous framing (6.1, 6.3) and an unparseable request line instead get the parser's
+    /// own `400` and close.
     #[inline]
     pub(crate) fn refusal(self) -> Option<Response> {
         match self {
@@ -2000,9 +2008,10 @@ fn host_lines(headers: &HeaderMap) -> (Option<&HeaderValue>, bool) {
 /// target, two things are refused with a `400`, which the same section lets a server answer an
 /// invalid request-line with: a byte outside ASCII, which no URI holds (RFC 3986 2; a client
 /// sends it percent-encoded), and `*` with a method other than `OPTIONS`, the one it is for
-/// (3.2.4). A `CONNECT` to a host and port is answered `501` once both hosts are each one,
-/// whichever they name ([`Asked::Tunnel`]). What else the parse lets through that no URI holds (a `|`, a `%` before
-/// no hex) and a target that is a host alone with a method other than `CONNECT` (3.2.3) are
+/// (3.2.4). A wire `CONNECT` needs an authority-form target (3.2.3). A `CONNECT` to a host and
+/// port is answered `501` without an endpoint once both hosts are each one, whichever they name
+/// ([`Asked::Tunnel`]). What else the parse lets through that no URI holds (a `|`, a `%` before
+/// no hex) and a target that is a host alone with a method other than `CONNECT` are
 /// answered as before. The `Host` is read once for these and for the names, so a request the
 /// app answers costs a look at whether any name has two lines, a look at whether its target is
 /// ASCII, and the read of its `Host`.
@@ -2023,6 +2032,9 @@ fn read<'h>(req: &Request, lines: impl FnOnce() -> (Option<&'h HeaderValue>, boo
     // Keep the path-form check inline on unstaged routes; the choice of authority must agree with `request_host`.
     match (req.uri().authority(), host) {
         (None, host) => {
+            if wire_connect(req) {
+                return Asked::Malformed;
+            }
             // A target with no authority is a path and query or `*`, whole.
             if !req.uri().path_and_query().is_some_and(|target| ordinary(target.as_str().as_bytes())) {
                 if let Some(asked) = unordinary(req) {
@@ -2037,6 +2049,12 @@ fn read<'h>(req: &Request, lines: impl FnOnce() -> (Option<&'h HeaderValue>, boo
         }
         (Some(target), host) => targeted(target.as_str(), host, req, hosts),
     }
+}
+
+/// The server's original CONNECT, not a request an app builds or a layer rewrites to CONNECT.
+#[inline]
+fn wire_connect(req: &Request) -> bool {
+    *req.method() == Method::CONNECT && req.extensions().get::<crate::access::WireConnect>().is_some()
 }
 
 /// Whether a path and query has nothing [`unordinary`] refuses: it is ASCII, and not `*`, which
@@ -2095,6 +2113,8 @@ fn malformed(req: &Request) -> Asked {
 enum Refused {
     /// More than one `Host` line.
     Lines,
+    /// A wire CONNECT whose target is not authority form.
+    TunnelTarget,
     /// `*` with a method other than `OPTIONS`.
     Star,
     /// A target with a byte outside ASCII.
@@ -2116,6 +2136,7 @@ impl Refused {
         let last = Refused::TunnelPort;
         match last {
             Refused::Lines
+            | Refused::TunnelTarget
             | Refused::Star
             | Refused::Unencoded
             | Refused::Unnamed
@@ -2138,6 +2159,7 @@ impl Refused {
         let target = req.uri().path_and_query().map_or("", |target| target.as_str());
         match (hosts.next(), hosts.next()) {
             (_, Some(_)) => Refused::Lines,
+            _ if (req.uri().authority().is_none() || req.uri().scheme().is_some()) && wire_connect(req) => Refused::TunnelTarget,
             _ if target == "*" && *req.method() != Method::OPTIONS => Refused::Star,
             _ if !target.is_ascii() => Refused::Unencoded,
             (None, _) if req.extensions().get::<Unnamed>().is_some() => Refused::Unnamed,
@@ -2172,6 +2194,7 @@ impl Refused {
             Refused::Lines => {
                 format!("it has {} Host lines, and HTTP allows one", req.headers().get_all(header::HOST).iter().count())
             }
+            Refused::TunnelTarget => "its CONNECT request-target must be a host and port alone".to_owned(),
             Refused::Star => "its request-target is *, which is for OPTIONS alone".to_owned(),
             Refused::Unencoded => "its request-target has a byte outside ASCII, which a client sends percent-encoded".to_owned(),
             Refused::Unnamed => {
@@ -2229,9 +2252,9 @@ pub(crate) struct Unnamed;
 /// looked at first, and only a request without one is given the mark. Where `Host` is not
 /// first it is most often near it, so the names are read in turn and not searched by hash.
 ///
-/// Inlined always: it has two callers, the service of hyper's connection and the one of Corten's
-/// own (`crate::h1`), and a function with two the compiler may keep out of line on hyper's path,
-/// as it did the router's future (`crate::router::RouterFuture`).
+/// Inlined always: a function with two callers the compiler may keep out of line, as it did the
+/// router's future (`crate::router::RouterFuture`) when hyper's connection also served apps. Test
+/// builds still call it from hyper's reference connection as well as Corten's own (`crate::h1`).
 #[inline(always)]
 pub(crate) fn mark_unnamed(req: &mut Request) {
     if req.headers().keys().next() != Some(&header::HOST) {
@@ -2268,16 +2291,21 @@ fn unnamed(req: &Request) -> Asked {
 /// RFC 9110 4.2.4 says a recipient should treat a user there as an error, and 9112 3.2 that a
 /// server should answer an invalid request-target with a `400` or a redirect, each less than
 /// 3.2 says of `Host`. The rest of the target is held to what an origin-form one is held to
-/// ([`unordinary`]). A `CONNECT` to a host and port asks for a tunnel, which Corten does not
-/// make: once its `Host` and its target's host and port are each one (a `400` where either is
+/// ([`unordinary`]). A `CONNECT` to a host and port asks for a tunnel: once its `Host` and
+/// its target's host and port are each one (a `400` where either is
 /// not, as 3.2 has it of every request), and its target has a port ([`tunnel_port`]; a `400`
-/// where it has none, as 9110 9.3.6 has it), it is answered so ([`Asked::Tunnel`]), whichever
-/// host it names, since no route can take it.
+/// where it has none, as 9110 9.3.6 has it), it goes to the selected tunnel endpoint or gets
+/// a [`Asked::Tunnel`] refusal, whichever host it names. Neither authority is subject to the
+/// app's host list for CONNECT: the proxy handler authorizes the destination, and RFC 9110
+/// 15.5.20 forbids a proxy to generate a 421.
 #[cold]
 #[inline(never)]
 fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Option<&[String]>) -> Asked {
     let tunnel = *req.method() == Method::CONNECT && req.uri().scheme().is_none();
     if !tunnel {
+        if wire_connect(req) {
+            return Asked::Malformed;
+        }
         if let Some(asked) = unordinary(req) {
             return asked;
         }
@@ -2288,8 +2316,16 @@ fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Opti
     };
     match line {
         Asked::Here if tunnel => match named(target.as_bytes(), None) {
-            Asked::Here if tunnel_port(target) => Asked::Tunnel,
-            Asked::Here => Asked::Malformed,
+            Asked::Here if !tunnel_port(target) => Asked::Malformed,
+            Asked::Here
+                if matches!(
+                    req.extensions().get::<crate::upgrade::TunnelRoute>(),
+                    Some(crate::upgrade::TunnelRoute::Selected)
+                ) =>
+            {
+                Asked::Here
+            }
+            Asked::Here => Asked::Tunnel,
             refused => refused,
         },
         Asked::Here => named(target.as_bytes(), hosts),
@@ -2927,6 +2963,19 @@ pub mod cookie {
 
     impl std::error::Error for InvalidCookie {}
 
+    /// What [`SetCookie::try_path`] refused: a path no request path can equal, so a browser would
+    /// keep the cookie and never send it back (or, over 1,024 bytes, scope it to another path).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct InvalidCookiePath;
+
+    impl std::fmt::Display for InvalidCookiePath {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a cookie path no request path can match")
+        }
+    }
+
+    impl std::error::Error for InvalidCookiePath {}
+
     impl SetCookie {
         /// Panics if the name or value contains characters a cookie cannot carry; a session token
         /// should be URL-safe base64 or hex. For a value from elsewhere (a token another service
@@ -3005,12 +3054,86 @@ pub mod cookie {
             self
         }
 
-        /// Panics on a path that does not start with `/`, or has a `;` or a control character.
+        /// The app's own path, as its links write it: a typed route's `href()`, or a literal. A
+        /// browser matches a cookie's path against the request's byte for byte (RFC 6265 5.1.4),
+        /// and asks for the path its link wrote, encoded. So a byte the URL Standard's path
+        /// percent-encode set holds (non-ASCII, a space, `"`, `<`, `>`, `^`, `` ` ``, `{`, `}`)
+        /// is percent-encoded here, as Chromium's URL parser does: `path("/café")` is
+        /// `Path=/caf%C3%A9`. Every other byte is sent as given, `%` included, so a path already
+        /// encoded matches links that write the same escapes. A route's `href()` escapes more
+        /// than that (`'`, `(`, `@` and the like, in a parameter), so pass the href, not the text
+        /// it was made from.
+        ///
+        /// Panics on a path no request path can equal in every browser: one that does not start
+        /// with `/`, has a `;`, a `?` or `#` (a query or fragment: pass the path alone), a `|`
+        /// (Chromium asks for `%7C`, Firefox for `|`), an ASCII control byte, a `\`, a `.` or `..`
+        /// segment, an escaped letter, digit or `-._~` (`%2e`, `%61`: WebKit may ask for those as
+        /// the plain character), or is longer than the 1,024 bytes a browser
+        /// keeps once encoded (it drops a longer `Path` and scopes the cookie to the request's
+        /// directory instead). Like [`SetCookie::new`] it suits the app's own literals; for a path
+        /// that holds text a request sent (a route whose parameter came from the URL),
+        /// [`SetCookie::try_path`] lets the handler answer.
         #[track_caller]
-        pub fn path(mut self, path: &str) -> Self {
-            assert!(path.starts_with('/') && !path.bytes().any(|b| b == b';' || b.is_ascii_control()), "invalid cookie path");
-            self.path = path.into();
-            self
+        pub fn path(self, path: &str) -> Self {
+            match self.try_path(path) {
+                Ok(cookie) => cookie,
+                Err(InvalidCookiePath) => panic!("invalid cookie path"),
+            }
+        }
+
+        /// The cookie with that path, encoded as [`SetCookie::path`] says, or
+        /// [`InvalidCookiePath`] where `path` would panic. `?` on it in a handler is a 500.
+        ///
+        /// ```
+        /// use corten::security::cookie::{InvalidCookiePath, SetCookie};
+        ///
+        /// let long = format!("/{}", "a".repeat(1024));
+        /// assert_eq!(SetCookie::new("s", "v").try_path(&long).unwrap_err(), InvalidCookiePath);
+        /// assert!(SetCookie::new("s", "v").try_path("/caf\u{e9}").is_ok());
+        /// ```
+        pub fn try_path(mut self, path: &str) -> Result<Self, InvalidCookiePath> {
+            // Each byte's class, ORed over the path: one load a byte, as `route`'s encoder does.
+            const ENCODE: u8 = 1;
+            const REFUSE: u8 = 2;
+            const PERCENT: u8 = 4;
+            const CLASS: [u8; 256] = {
+                let mut table = [0; 256];
+                let mut b = 0;
+                while b < 256 {
+                    table[b] = match b as u8 {
+                        b';' | b'\\' | b'?' | b'#' | b'|' | 0..=0x1f | 0x7f => REFUSE,
+                        b'%' => PERCENT,
+                        b' ' | b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'}' | 0x80.. => ENCODE,
+                        _ => 0,
+                    };
+                    b += 1;
+                }
+                table
+            };
+            let class = path.bytes().fold(0, |all, b| all | CLASS[usize::from(b)]);
+            let encoded = if class & ENCODE == 0 { 0 } else { path.bytes().filter(|&b| CLASS[usize::from(b)] == ENCODE).count() };
+            let dotted = path.contains("/.") && path.split('/').any(|s| s == "." || s == "..");
+            // An escaped `.` is unreserved, so this refuses an escaped dot segment (`%2e`) too.
+            let escaped = class & PERCENT != 0 && crate::route::escapes_unreserved(path);
+            if !(path.starts_with('/') && class & REFUSE == 0 && !dotted && !escaped && path.len() + 2 * encoded <= 1024) {
+                return Err(InvalidCookiePath);
+            }
+            if encoded == 0 {
+                self.path = path.into();
+                return Ok(self);
+            }
+            let mut out = String::with_capacity(path.len() + 2 * encoded);
+            for b in path.bytes() {
+                if CLASS[usize::from(b)] == ENCODE {
+                    out.push('%');
+                    out.push(char::from(b"0123456789ABCDEF"[usize::from(b >> 4)]));
+                    out.push(char::from(b"0123456789ABCDEF"[usize::from(b & 15)]));
+                } else {
+                    out.push(char::from(b));
+                }
+            }
+            self.path = out;
+            Ok(self)
         }
 
         pub fn header(&self) -> HeaderValue {
@@ -3024,7 +3147,7 @@ pub mod cookie {
             if self.secure {
                 out.push_str("; Secure");
             }
-            HeaderValue::try_from(out).expect("checked in try_new and path")
+            HeaderValue::try_from(out.into_bytes()).expect("checked in try_new and path")
         }
     }
 }
@@ -3509,6 +3632,35 @@ mod tests {
         assert_eq!(twice(&["other.example"]), Asked::Elsewhere);
         assert_eq!(twice(&["localhost", "localhost"]), Asked::Malformed);
         assert_eq!(twice(&[]), Asked::Here);
+    }
+
+    #[test]
+    fn both_host_checks_require_authority_form_for_a_connect_read_from_the_wire() {
+        let policy = Policy::new();
+        for (target, expected) in [
+            ("/tunnel?sample=not-logged", Asked::Malformed),
+            ("http://localhost/tunnel", Asked::Malformed),
+            ("*", Asked::Malformed),
+            ("localhost:443", Asked::Tunnel),
+        ] {
+            let mut read = http::Request::builder()
+                .method("CONNECT")
+                .uri(target)
+                .header("host", "localhost")
+                .body(crate::http::Body::empty())
+                .unwrap();
+            mark_unnamed(&mut read);
+            read.extensions_mut().insert(crate::access::WireConnect);
+            assert_eq!(policy.host_check().asked(&read), expected, "{target}");
+            assert_eq!(policy.asked(&read, &mut Origin::new(read.headers())), expected, "{target}");
+            if expected == Asked::Malformed {
+                let reason = Refused::of(&read);
+                assert_eq!(reason, Refused::TunnelTarget, "{target}");
+                let line = reason.line(&read);
+                assert!(line.ends_with("its CONNECT request-target must be a host and port alone"), "{line}");
+                assert!(!line.contains("not-logged"), "{line}");
+            }
+        }
     }
 
     /// What the log says of a refused request: its reason, each with a line of its own, and
@@ -4049,14 +4201,10 @@ mod tests {
             https_only.same_origin(&post, &uri, &headers(&[("sec-fetch-site", "same-origin"), ("origin", "http://app.example")])),
             "Sec-Fetch-Site still decides when it is sent"
         );
-        assert!(
-            Policy::new().hsts().allow_origin("http://legacy.example").same_origin(
-                &post,
-                &uri,
-                &headers(&[("origin", "http://legacy.example"), ("host", "app.example")])
-            ),
-            "an origin the app allows is its own choice"
-        );
+        let allows = Policy::new().hsts().allow_origin("http://legacy.example");
+        for origin in ["http://legacy.example", "HTTP://Legacy.Example/"] {
+            assert!(write(&allows, origin, "app.example"), "an origin the app allows is its own choice");
+        }
 
         // Default ports: http 80, https 443.
         for policy in [&https_only, &either] {
@@ -4309,20 +4457,84 @@ mod tests {
     }
 
     #[test]
-    fn a_path_with_a_control_character_panics_where_it_is_set_not_when_sent() {
-        for path in ["/a\nb", "/a\rb", "/a\tb", "/a\x01", "/a\x7f", "/a;b", "a"] {
+    fn a_path_no_request_can_match_panics_where_it_is_set_not_when_sent() {
+        // No request path equals these: a browser drops a `\` for `/`, removes dot segments
+        // (escaped ones too), may ask for an escaped unreserved character as itself, ends the
+        // path at `?` or `#`, and drops a `Path` longer than 1,024 bytes once encoded.
+        let long = format!("/{}", "\u{e9}".repeat(171));
+        let over = format!("/{}", "a".repeat(1024));
+        for path in [
+            "/a\nb",
+            "/a\rb",
+            "/a\tb",
+            "/a\x01",
+            "/a\x7f",
+            "/a;b",
+            "a",
+            "/e\\f",
+            "/a/../b",
+            "/a/./b",
+            "/..",
+            "/a/.",
+            "/a/%2e%2e/b",
+            "/a/%2E/b",
+            "/a/.%2e",
+            "/a/%2e.",
+            "/%61",
+            "/a%7E",
+            "/a%2Db",
+            "/a|b",
+            "/a%7e",
+            "/a?b",
+            "/a#b",
+            &long,
+            &over,
+        ] {
+            let refused = cookie::SetCookie::new("s", "v").try_path(path);
+            assert_eq!(refused.unwrap_err(), cookie::InvalidCookiePath, "{path:?}");
+            // `path` panics with a fixed message: never the path, which may hold request text.
             let set = std::panic::catch_unwind(|| cookie::SetCookie::new("s", "v").path(path));
-            assert!(set.is_err(), "{path:?}");
+            assert_eq!(set.unwrap_err().downcast_ref::<&str>().copied(), Some("invalid cookie path"), "{path:?}");
         }
+        // Up to 1,024 bytes once encoded is kept: 1,021 with escapes, 1,024 without.
+        let longest = format!("/{}", "\u{e9}".repeat(170));
+        assert_eq!(
+            cookie::SetCookie::new("s", "v").path(&longest).header().len(),
+            "s=v; Path=; SameSite=Lax; HttpOnly; Secure".len() + 1021
+        );
+        let at = format!("/{}", "a".repeat(1023));
+        assert_eq!(
+            cookie::SetCookie::new("s", "v").path(&at).header(),
+            format!("s=v; Path={at}; SameSite=Lax; HttpOnly; Secure")
+        );
         assert_eq!(
             cookie::SetCookie::new("s", "v").path("/account").header(),
             "s=v; Path=/account; SameSite=Lax; HttpOnly; Secure"
         );
-        // A non-ASCII path is not a control character: it is set and sent as its UTF-8 bytes.
+        // A browser asks for a non-ASCII path percent-encoded and matches the cookie's path
+        // against that byte for byte, so the cookie's is sent encoded too.
         assert_eq!(
-            cookie::SetCookie::new("s", "v").path("/caf\u{e9}").header().as_bytes(),
-            "s=v; Path=/caf\u{e9}; SameSite=Lax; HttpOnly; Secure".as_bytes()
+            cookie::SetCookie::new("s", "v").path("/caf\u{e9}").header(),
+            "s=v; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure"
         );
+        // The rest of the URL Standard's path set is encoded as a browser does; a `%` is kept,
+        // so a path already encoded is sent as given.
+        for (path, sent) in [
+            ("/a b\"<>^`{}", "/a%20b%22%3C%3E%5E%60%7B%7D"),
+            ("/caf%C3%A9", "/caf%C3%A9"),
+            ("/100%", "/100%"),
+            ("/a%zz", "/a%zz"),
+            ("/a%27s/%2F%40", "/a%27s/%2F%40"),
+            ("/a..b/.c/", "/a..b/.c/"),
+            ("/a!$&'()*+,=@[]~:-._", "/a!$&'()*+,=@[]~:-._"),
+            ("/z\u{fc}rich/caf\u{e9}", "/z%C3%BCrich/caf%C3%A9"),
+        ] {
+            assert_eq!(
+                cookie::SetCookie::new("s", "v").path(path).header(),
+                format!("s=v; Path={sent}; SameSite=Lax; HttpOnly; Secure"),
+                "{path:?}"
+            );
+        }
     }
 
     #[test]
