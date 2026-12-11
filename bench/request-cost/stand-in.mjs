@@ -276,6 +276,10 @@ function serve() {
           if (line === "GET /json") { body = "42"; type = "content-type: application/json\r\n"; }
           if (line === "GET /media" || line === "GET /media-stream") { body = line === "GET /media" ? "ok" : "st"; type = "content-type: application/octet-stream\r\n"; }
         }
+        if (configuration === "json-read" && line === "GET /read/7") {
+          body = "7";
+          type = "content-type: application/json\r\n";
+        }
         if (configuration === "rebuilt" && line === "GET /rebuilt-json") {
           body = "42";
           type = "content-type: application/json\r\n";

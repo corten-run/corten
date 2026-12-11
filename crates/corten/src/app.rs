@@ -3292,13 +3292,33 @@ impl JsonRead {
     }
 
     pub(crate) fn accepts(&self, req: &Request) -> bool {
-        // The parser already counted fields in HeaderMap::append. One entry, the Host, excludes
-        // credentials, encoding offers, framing and upgrades without scanning any header list.
-        matches!(*req.method(), http::Method::GET | http::Method::HEAD)
-            && req.version() == http::Version::HTTP_11
-            && req.headers().len() == 1
-            && req.headers().contains_key(header::HOST)
-            && self.host.asked(req) == crate::security::Asked::Here
+        if !matches!(*req.method(), http::Method::GET | http::Method::HEAD) || req.version() != http::Version::HTTP_11 {
+            return false;
+        }
+        let headers = req.headers();
+        if headers.len() != 1 {
+            // Decline compression offers before scanning the rest of a browser's fields.
+            // Identity alone needs no negotiation; even a second line must be identity.
+            if !headers.get_all(header::ACCEPT_ENCODING).iter().all(|value| value.as_bytes().eq_ignore_ascii_case(b"identity")) {
+                return false;
+            }
+            // An API does not negotiate a page mode or locale, revalidate a page, or apply
+            // the write's Fetch Metadata check here. Neither the URL-only handler nor a
+            // middleware can see these fields. The native parser handles persistence and
+            // framing before dispatch; admit only the plain keep-alive token.
+            if !headers.iter().all(|(name, value)| match name.as_str() {
+                "host" | "accept-encoding" | "user-agent" | "accept-language" | "cache-control" | "pragma" | "referer"
+                | "priority" | "sec-fetch-dest" | "sec-fetch-mode" | "sec-fetch-site" | "sec-fetch-user" | "sec-ch-ua"
+                | "sec-ch-ua-mobile" | "sec-ch-ua-platform" => true,
+                "accept" => value == "*/*" || value.as_bytes().eq_ignore_ascii_case(b"application/json"),
+                "connection" => value.as_bytes().eq_ignore_ascii_case(b"keep-alive"),
+                _ => false,
+            }) {
+                return false;
+            }
+        }
+        // The ordinary host check also rejects repeated Host lines.
+        headers.contains_key(header::HOST) && self.host.asked(req) == crate::security::Asked::Here
     }
 
     pub(crate) async fn run<F: Future<Output = Response>>(

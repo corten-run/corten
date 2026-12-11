@@ -57,6 +57,21 @@ const FILE_RANGE = "Range: bytes=157-1180";
 const FILE_PART = FILE_BODY.slice(157, 1181);
 
 const get = (path, more = [], version = "1.1") => (port) => Buffer.from([`GET ${path} HTTP/${version}`, `Host: localhost:${port}`, ...more, "", ""].join("\r\n"), "latin1");
+
+// Captured on localhost from Firefox 159, with only the authority replaced. The identity
+// variant changes the encoding offer to model a proxy forwarding the read without compression.
+const firefoxRead = (accept, encoding, priority) => (port) => get("/read/7", [
+  "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0",
+  `Accept: ${accept}`,
+  "Accept-Language: en-US",
+  `Accept-Encoding: ${encoding}`,
+  `Referer: http://localhost:${port}/`,
+  "Connection: keep-alive",
+  "Sec-Fetch-Dest: empty",
+  "Sec-Fetch-Mode: cors",
+  "Sec-Fetch-Site: same-origin",
+  `Priority: ${priority}`,
+])(port);
 /** A GET with `Host` after the browser's lines: the last of eight. */
 const last = (path) => (port) => Buffer.from([`GET ${path} HTTP/1.1`, ...BROWSER, `Host: localhost:${port}`, "", ""].join("\r\n"), "latin1");
 /** A GET whose `Host` is `name` and the port. */
@@ -154,9 +169,13 @@ export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START
  * `parkedFin` holds FIN after a standalone refusal until the server enters its reactor turn.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
- * @type {Record<string, Case>}
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
  */
+/** @type {Pick<Case, "configuration" | "type" | "body">} */
+const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
+const browserEncoding = "gzip, deflate, br, zstd";
+
+/** @type {Record<string, Case>} */
 const off = {
   // A staged route in an API: typed query parameters in, a short String out.
   get: { configuration: "api", request: get("/baseline11?a=1&b=2"), body: "3" },
@@ -208,6 +227,15 @@ const off = {
   media: { configuration: "answers", request: get("/media"), type: "application/octet-stream", body: "ok" },
   "media-stream": { configuration: "answers", request: get("/media-stream"), type: "application/octet-stream", body: "st" },
   json: { configuration: "answers", request: get("/json"), type: "application/json", body: "42" },
+  "json-read-host": { ...jsonRead, request: get("/read/7") },
+  "json-read-curl": { ...jsonRead, request: get("/read/7", ["User-Agent: curl/8.23.0", "Accept: */*"]) },
+  "json-read-node": { ...jsonRead, request: get("/read/7", [
+    "Connection: keep-alive", "Accept: */*", "Accept-Language: *", "Sec-Fetch-Mode: cors", "User-Agent: node",
+    "Accept-Encoding: gzip, deflate",
+  ]) },
+  "json-read-browser": { ...jsonRead, request: firefoxRead("*/*", browserEncoding, "u=0") },
+  "json-read-corten": { ...jsonRead, request: firefoxRead("application/json", browserEncoding, "u=4") },
+  "json-read-identity": { ...jsonRead, request: firefoxRead("application/json", "identity", "u=4") },
   "cookie-path": {
     configuration: "response-fields", request: get("/cookie-path"), body: "1",
     setCookie: "a=1; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure",
