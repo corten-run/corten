@@ -12088,15 +12088,18 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-10, `b310f9e319` (feed-only EOF exception): the loopback test
-    observes the feed lose its subscriber after TCP FIN within the 5 s test bound, before any
-    keep-alive. Deterministic pipe tests deliver the tail of ordinary SSE in HTTP/1.0 and
-    HTTP/1.1 and drain a blocked subscription's ready bytes, including the chunk terminator
-    when the producer ends. The generic tail and slow-reader controls failed at `8cf531a332`.
-    The x86-64 Linux all-features debug connection future was 728 bytes at `8cf531a332`
-    and 720 bytes at `b310f9e319`. Before any fix, an idle benchmark feed held its reader
-    for 30.009 s on local TCP after a clean close. These are teardown and layout checks,
-    not comparative request cost or whole-group qualification;
+    Last checked: 2026-12-10, `59235c3ee` (feed-only EOF exception): the loopback test
+    observes both identity and gzip feeds lose their subscriber after TCP FIN within the
+    5 s test bound, before any keep-alive. Chromium, Firefox and WebKit closed a native
+    EventSource against a quiet Watchlist feed and its reader count went from one to zero.
+    Deterministic pipe tests deliver the tail of ordinary SSE in HTTP/1.0 and HTTP/1.1,
+    including a replacement for a feed body, and flush a slow reader's ready bytes plus the
+    chunk terminator when the producer ends. The generic tail and slow-reader controls failed
+    at `8cf531a332`. The x86-64 Linux all-features debug connection future was 720 bytes
+    at `8c28806a33`, 728 bytes at `8cf531a332`, and 720 bytes with the body policy.
+    Before any fix, an idle benchmark feed held its reader for 30.009 s on local TCP after a
+    clean close. These are teardown and layout checks, not comparative request cost or
+    whole-group qualification;
     2026-12-09, `468ae42586351e24a2502bf42b3f7510053813e6`: the
     [hosted release check](https://github.com/corten-run/corten/actions/runs/48308596493/job/148319427749)
     ran the CONNECT admission tests and both canonical HTTP/1.1 comparisons. Each feature set
