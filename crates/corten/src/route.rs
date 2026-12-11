@@ -4622,13 +4622,13 @@ impl crate::router::Stages for Lane {
             res.headers_mut().insert(http::header::CACHE_CONTROL, crate::cache::PRIVATE);
             return Box::pin(std::future::ready(unstaged_headers(res)));
         }
-        Box::pin(laned(self, route.call(req)))
+        route.laned(self, req)
     }
 }
 
 /// `answering` in `lane`: its answer with [`unstaged_headers`], or a `500` when the handler
 /// panics, and under an API's prefix a failure as the API's JSON.
-async fn laned<F>(lane: std::sync::Arc<Lane>, answering: F) -> crate::response::Response
+pub(crate) async fn laned<F>(lane: std::sync::Arc<Lane>, answering: F) -> crate::response::Response
 where
     F: std::future::Future<Output = crate::response::Response>,
 {
