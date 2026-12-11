@@ -22,10 +22,10 @@ for (const name of ['laravel-echo', 'pusher-js', 'esbuild']) {
   console.log(JSON.stringify({ ...receipt, name, version: value.version, integrity: value.dist.integrity }));
 }
 for (const [url, extract, expected] of [
-  ['https://www.php.net/releases/?json&version=8.5', value => value.version, '8.5.12'],
-  ['https://api.github.com/repos/php/frankenphp/releases/latest', value => value.tag_name, 'v1.13.5'],
+  ['https://www.php.net/releases/?json&version=8.6', value => value.version, '8.6.0'],
+  ['https://api.github.com/repos/php/frankenphp/releases/latest', value => value.tag_name, 'v1.14.1'],
   ['https://nodejs.org/dist/index.json', value => value.find(item => /^v\d+\.\d+\.\d+$/.test(item.version)).version, 'v26.13.1'],
-  ['https://api.github.com/repos/composer/composer/releases/latest', value => value.tag_name, '2.11.2'],
+  ['https://api.github.com/repos/composer/composer/releases/latest', value => value.tag_name, '2.11.3'],
 ]) {
   const { value, ...receipt } = await metadata(url), version = extract(value);
   assert.equal(version, expected); console.log(JSON.stringify({ ...receipt, version }));

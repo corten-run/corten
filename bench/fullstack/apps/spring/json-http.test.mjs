@@ -14,8 +14,8 @@ import { checkJsonApp } from "../../../workloads/json-check.mjs";
 // Build target/app.jar with `mvn -B package` first. These are native HTTP checks,
 // not production qualification or performance measurements. No profile overrides.
 const directory = fileURLToPath(new URL(".", import.meta.url));
-const nativeImage = /^FROM (\S+) AS build$/m.exec(readFileSync(new URL("Dockerfile", import.meta.url), "utf8"))?.[1];
-assert.match(nativeImage ?? "", /^maven:[^\s@]+@sha256:[a-f0-9]{64}$/, "native JSON test uses the pinned production Java toolchain");
+const nativeImage = /^FROM (eclipse-temurin:\S+)\r?$/m.exec(readFileSync(new URL("Dockerfile", import.meta.url), "utf8"))?.[1];
+assert.match(nativeImage ?? "", /^eclipse-temurin:[^\s@]+@sha256:[a-f0-9]{64}$/, "native JSON test uses the pinned production runtime");
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", timeout: 30000 }).trim();
 const hostGatewayArgs = (platform) => platform === "linux" ? ["--add-host", "host.docker.internal:host-gateway"] : [];
 
@@ -24,6 +24,32 @@ test("native Linux Docker gets a host gateway without overriding Desktop host re
   assert.deepEqual(hostGatewayArgs("win32"), []);
   assert.deepEqual(hostGatewayArgs("darwin"), []);
 });
+
+async function checkNoReplay(server, base, path, record) {
+  const [serve] = server.listeners("request");
+  const upstreamPath = `/${path}/records/${record.id}`;
+  const url = `${base}/api/${path}/${record.id}`;
+  const read = () => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(5000) });
+  let attempts = 0;
+  const failFirst = (req, res) => {
+    if (req.method === "GET" && req.url === upstreamPath && ++attempts === 1) {
+      // The upstream has received the GET. Drop the connection before it returns any headers.
+      req.socket.destroy();
+    } else serve(req, res);
+  };
+  server.off("request", serve).on("request", failFirst);
+  try {
+    const response = await read();
+    assert.deepEqual({ status: response.status, attempts }, { status: 500, attempts: 1 });
+    assert.equal((await response.json()).status, 500);
+    const next = await read();
+    assert.equal(next.status, 200);
+    assert.deepEqual(await next.json(), record);
+    assert.equal(attempts, 2);
+  } finally {
+    server.off("request", failFirst).on("request", serve);
+  }
+}
 
 test("native Spring/Jackson passes the shared JSON gate for both payloads and sources", { timeout: 900000 }, async (t) => {
   const folder = mkdtempSync(join(tmpdir(), "spring-json-gate-"));
@@ -47,6 +73,7 @@ test("native Spring/Jackson passes the shared JSON gate for both payloads and so
             "-p", "127.0.0.1::8080", "-v", `${directory}target:/app:ro`, "-v", `${folder}:/fixtures:ro`,
             "-e", `API_BASE=http://host.docker.internal:${server.address().port}`,
             "-e", `CATALOG_SOURCE=${source}`, "-e", `MARKETPLACE_SOURCE=${source}`,
+            "-e", "PROFILE=",
             nativeImage, "java", "-jar", "/app/app.jar");
           started = true;
           const port = JSON.parse(docker("inspect", "--format", "{{json .NetworkSettings.Ports}}", name))["8080/tcp"][0].HostPort;
@@ -61,6 +88,7 @@ test("native Spring/Jackson passes the shared JSON gate for both payloads and so
             assert.ok(Date.now() < deadline, "Spring startup exceeded 150 seconds");
             await new Promise((resolve) => setTimeout(resolve, 250));
           }
+          if (source === "api") await checkNoReplay(server, base, definition.path, Object.values(definition.records)[0]);
           const observed = [];
           const result = await checkJsonApp({ payload: definition.payload, base, records: definition.records, source, upstream,
             observe: (row) => { observed.push(row); } });

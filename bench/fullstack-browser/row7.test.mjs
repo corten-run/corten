@@ -578,7 +578,7 @@ test("row7: actual socket receipts require unique ordered bounded native clocks"
   });
   const base = await listen(server); let browser, journal;
   try {
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, args: ["--enable-automation", "--disable-back-forward-cache"] });
     const context = await browser.newContext(); await context.addInitScript(installResourceObserver);
     try {
       const page = await context.newPage(), cdp = await context.newCDPSession(page);
@@ -598,7 +598,8 @@ test("row7: actual socket receipts require unique ordered bounded native clocks"
       const retiredAt = performance.now(); await page.goto(base + "/after"); await observe();
       await journal.finishObservation({ observationMs: 25, realms: [before.realm] });
       const snapshot = journal.snapshot(), original = JSON.stringify(snapshot), options = { realm: before.realm, retiredAt, observationMs: 25 };
-      assert.equal(validatePlatformRetirement(snapshot, options).outcome, "proved");
+      const proof = validatePlatformRetirement(snapshot, options);
+      assert.equal(proof.outcome, "proved", proof.reason);
       const event = (j, suffix) => j.events.find((e) => e.event === "Network.webSocket" + suffix);
       for (const [name, mutate] of [
         ["missing close", (j) => { j.events = j.events.filter((e) => e.event !== "Network.webSocketClosed"); }],

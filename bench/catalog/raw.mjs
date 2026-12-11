@@ -11,7 +11,7 @@ import { summarizeSamples, memoryMiB } from "./stats.mjs";
 import { assertPinned, assertSameEvidence, k6Fields, k6Image, verifyK6Provenance } from "../load-tool.mjs";
 import { timedRawSchema, verifyTimedPhase, verifyTimedContinuity } from "./timed.mjs";
 import { isDeepStrictEqual } from "node:util";
-import { workerAware, workerRawSchema, workerCommand, verifyControl, verifySource, verifyWorkers } from "./apparatus.mjs";
+import { runtimeAware, workerAware, workerCommand, verifyControl, verifyRuntimeReceipt, verifySource, verifyWorkers } from "./apparatus.mjs";
 import { verifyArtifactIndex, verifyPreflight } from "./preflight.mjs";
 import { receiptPrefix } from "./check.mjs";
 
@@ -90,15 +90,16 @@ export function verifyCheckBoundary(proof, summary, app, source, failed) {
   };
   const execution = (info, image, command = image?.Cmd) => {
     assert.ok(image && typeof image === "object" && !Array.isArray(image), "image execution observation missing");
-    assert.deepEqual(Object.keys(image).sort(), ["Cmd", "Entrypoint"]);
+    assert.ok(isDeepStrictEqual(Object.keys(image).sort(), ["Cmd", "Entrypoint"]), "image execution observation has a missing or unexpected field");
     for (const value of [image.Entrypoint, image.Cmd, command]) assert.ok(value === null
       || Array.isArray(value) && value.every((s) => typeof s === "string" && !s.includes("\0")), "invalid image command observation");
-    assert.deepEqual(info.Config.Entrypoint, image.Entrypoint, "container entrypoint differs from inspected image");
-    assert.deepEqual(info.Config.Cmd, command, "native command differs");
+    // A refusal must not keep either saved argv on an AssertionError.
+    assert.ok(isDeepStrictEqual(info.Config.Entrypoint, image.Entrypoint), "container entrypoint differs from inspected image");
+    assert.ok(isDeepStrictEqual(info.Config.Cmd, command), "native command differs");
     const argv = [...(image.Entrypoint ?? []), ...(command ?? [])];
     assert.ok(argv.length && argv[0].length, "image executable missing");
-    assert.equal(info.Path, argv[0], "container executable differs");
-    assert.deepEqual(info.Args, argv.slice(1), "container executable arguments differ");
+    assert.ok(Object.is(info.Path, argv[0]), "container executable differs");
+    assert.ok(isDeepStrictEqual(info.Args, argv.slice(1)), "container executable arguments differ");
   };
   running(runtime, entry.imageId, "app", 2 ** 30);
   execution(runtime, entry.imageExecution);
@@ -142,7 +143,7 @@ export function verifyCheckBoundary(proof, summary, app, source, failed) {
 }
 
 export function replayCatalog(summary, { readJson, readText }, commit, expectedContractSha256) {
-  assert.ok([rawSchema, timedRawSchema, workerRawSchema].includes(summary.savedEvidence?.schema), "native raw evidence version missing");
+  assert.ok(workerAware(summary) || [rawSchema, timedRawSchema].includes(summary.savedEvidence?.schema), "native raw evidence version missing");
   assert.equal(summary.options?.group, "catalog-page", "raw group validation requires catalog-page");
   const report = inspectCatalog(summary, commit);
   if (expectedContractSha256 !== undefined) assert.equal(report.group.contractSha256, expectedContractSha256, "native catalog contract differs from requested contract");
@@ -150,7 +151,12 @@ export function replayCatalog(summary, { readJson, readText }, commit, expectedC
   const workers = workerAware(summary);
   const documentHeaders = report.group.documentHeaders;
   if (documentHeaders) assert.ok(workers, "document-header contract requires worker-aware native evidence");
-  if (workers) { verifySource(summary, { readJson, readText }); verifyArtifactIndex(summary, { readJson, readText }); }
+  let runtimeObservations;
+  if (workers) {
+    verifySource(summary, { readJson, readText });
+    const runtimeReceipt = verifyArtifactIndex(summary, { readText });
+    if (runtimeAware(summary)) runtimeObservations = verifyRuntimeReceipt(JSON.parse(runtimeReceipt), summary);
+  }
   const timed = (workers || summary.savedEvidence.schema === timedRawSchema) && !gated;
   assert.ok(summary.timingDisposition === undefined || gated, "unknown timing disposition");
   if (timed) {
@@ -260,8 +266,8 @@ export function replayCatalog(summary, { readJson, readText }, commit, expectedC
             assert.ok(!timedIds.has(client.id), "cold probe container reused"); timedIds.add(client.id);
             assert.equal(client.runId, summary.runId); assert.equal(client.name, `/${appName}-probe`);
             assert.equal(client.imageId, summary.tools.upstream.imageId);
-            assert.deepEqual(client.command, ["node", "/bench/catalog/cold.mjs", `http://${appName}:8080`,
-              "/catalog/record_1", String(summary.options.startupTimeout)]);
+            assert.ok(isDeepStrictEqual(client.command, ["node", "/bench/catalog/cold.mjs", `http://${appName}:8080`,
+              "/catalog/record_1", String(summary.options.startupTimeout)]), "cold probe command differs");
             const clientCpu = probeCpu(summary.measurement);
             assert.equal(client.quotaNanoCpus, clientCpu.quota * 1e9, "cold probe quota differs");
             assert.equal(client.cpuset, clientCpu.cpuset, "cold probe affinity differs");
@@ -404,6 +410,7 @@ export function replayCatalog(summary, { readJson, readText }, commit, expectedC
     }
   }
   return { ...report, ...(gated ? { status: "COMPLETE ATTEMPT: functional failure; not a baseline" } : {}),
+    ...(runtimeObservations === undefined ? {} : { runtimeObservations }),
     ...(workers ? { rawVerified: true, apparatusPreflight: gated ? "not run: functional gate" : "passed" } : {}),
     attemptComplete: true, outcomes, comparisonEligibleApps: gated ? [] : outcomes.filter((r) => r.outcome === "passed").map((r) => r.app) };
 }

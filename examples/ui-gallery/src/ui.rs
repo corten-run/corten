@@ -39,10 +39,10 @@ pub mod button;
 ///
 /// ```
 /// use corten::prelude::*;
-/// use ui_gallery::ui::card::{Card, CardPanel, CardSize};
+/// use ui_gallery::ui::card::{Card, CardPanel, CardSize, CardSurface};
 ///
-/// let _ = html! { <section class={Card { size: CardSize::Sm }}></section> };
-/// let _ = html! { <section class={CardPanel { size: CardSize::Md }}></section> };
+/// let _ = html! { <section class={Card { size: CardSize::Sm, surface: CardSurface::Raised }}></section> };
+/// let _ = html! { <section class={CardPanel { size: CardSize::Md, surface: CardSurface::Raised }}></section> };
 /// ```
 #[rustfmt::skip]
 #[path = "../../../crates/corten-cli/kit/card.rs"]
@@ -307,19 +307,18 @@ pub(crate) mod tests {
         let href = page.text().split_once(r#"<link rel="stylesheet" href=""#).expect("the stylesheet is linked").1;
         let href = corten::Local::parse(href.split_once('"').unwrap().0).unwrap();
         let first = app.get(&href).header(header::ACCEPT_ENCODING, "identity").await;
-        let plain_tag = first.headers()[header::ETAG].clone();
-        let sent = |coding: &'static str, tag: &'static str| {
+        let sent = |coding: &'static str, suffix: &'static str| {
             let (app, href) = (app.clone(), href.clone());
-            // The stored form's tag is the file's with its coding's (`"0123..ef-br"`).
-            let stored_tag = format!("{}-{tag}\"", plain_tag.to_str().unwrap().trim_end_matches('"'));
             async move {
                 // Until the stored forms are made (once, at the highest levels, started by the first
                 // request that accepts one), each answer is compressed per request at the fastest
                 // level, under the weak form of the file's tag (`W/"0123..ef"`).
+                // The stored form has a strong, coding-specific tag over the encoded bytes.
                 for _ in 0..1200 {
                     let res = app.get(&href).header(header::ACCEPT_ENCODING, coding).await;
-                    let got = res.headers().get(header::CONTENT_ENCODING).map(|v| v.to_str().unwrap().to_owned());
-                    if got.as_deref() == Some(coding) && res.headers()[header::ETAG] == stored_tag.as_str() {
+                    let got = res.headers().get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok());
+                    let tag = res.headers()[header::ETAG].to_str().unwrap();
+                    if got == Some(coding) && tag.starts_with('"') && tag.ends_with(suffix) {
                         return res.bytes().len();
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -327,7 +326,7 @@ pub(crate) mod tests {
                 panic!("the stored {coding} form was never sent");
             }
         };
-        let (now_raw, now_brotli, now_gzip) = (first.bytes().len(), sent("br", "br").await, sent("gzip", "gz").await);
+        let (now_raw, now_brotli, now_gzip) = (first.bytes().len(), sent("br", "-br\"").await, sent("gzip", "-gz\"").await);
         let near = |stated: usize, now: usize| stated.abs_diff(now) * 100 <= now * 3;
         assert!(
             near(raw, now_raw) && near(brotli, now_brotli) && near(gzip, now_gzip),
@@ -558,14 +557,33 @@ pub(crate) mod tests {
     /// A card's and a panel's size is a class of their own, `Md` none, so a dense card is one look.
     #[test]
     fn a_card_and_a_panel_carry_their_size() {
-        use super::card::{Card, CardPanel, CardSize};
+        use super::card::{Card, CardPanel, CardSize, CardSurface};
         use corten::view::Render;
-        let md = corten::html! { <section class={Card { size: CardSize::Md }}></section> }.to_html();
+        let md = corten::html! {
+            <section class={Card { size: CardSize::Md, surface: CardSurface::Raised }}></section>
+        }
+        .to_html();
         assert_eq!(md, r#"<section class="card__card"></section>"#);
-        let sm = corten::html! { <section class={Card { size: CardSize::Sm }}></section> }.to_html();
+        let sm = corten::html! {
+            <section class={Card { size: CardSize::Sm, surface: CardSurface::Raised }}></section>
+        }
+        .to_html();
         assert_eq!(sm, r#"<section class="card__card card__sm"></section>"#);
-        let panel = corten::html! { <section class={CardPanel { size: CardSize::Sm }}></section> }.to_html();
+        let panel = corten::html! {
+            <section class={CardPanel { size: CardSize::Sm, surface: CardSurface::Raised }}></section>
+        }
+        .to_html();
         assert_eq!(panel, r#"<section class="card__panel card__sm"></section>"#);
+        let muted = corten::html! {
+            <section class={CardPanel { size: CardSize::Sm, surface: CardSurface::Muted }}></section>
+        }
+        .to_html();
+        assert_eq!(muted, r#"<section class="card__panel card__sm card__muted"></section>"#);
+        let outline = corten::html! {
+            <section class={Card { size: CardSize::Md, surface: CardSurface::Outline }}></section>
+        }
+        .to_html();
+        assert_eq!(outline, r#"<section class="card__card card__outline"></section>"#);
     }
 
     /// `StackStart` is the stack itself with the class that keeps its children their own width, so it

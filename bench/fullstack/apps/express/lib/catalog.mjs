@@ -1,5 +1,6 @@
 // Strings-only catalog records, independent of the marketplace view model.
 import { readFileSync } from "node:fs";
+import { readNativeRecord } from "./native-record.mjs";
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -22,9 +23,11 @@ const fixture = process.env.CATALOG_SOURCE === "fixture"
     .map(([id, value]) => [id, parseCatalogRecord(value)]))
   : null;
 
-export async function fetchCatalogRecord(id, { signal } = {}) {
+export async function fetchCatalogRecord(id, { signal, nativeJson = false } = {}) {
   if (fixture) return fixture.get(id) ?? null;
-  const response = await fetch(`${base}/catalog/records/${encodeURIComponent(id)}`, { redirect: "manual", signal });
+  const url = `${base}/catalog/records/${encodeURIComponent(id)}`;
+  if (nativeJson) return readNativeRecord(url, { signal, parse: parseCatalogRecord });
+  const response = await fetch(url, { redirect: "manual", signal });
   if (!response.ok) {
     await response.body?.cancel();
     if (response.status === 404) return null;

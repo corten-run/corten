@@ -6,13 +6,13 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { hostname, platform, release } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterPhase, cpuSettings, imageBuildTimeoutMs, imageProvenance, inventory, parseArgs, passPlan, phaseEnd, phases, readLoadSummary, readOutcome, resultSchema, sources, stageAggregate, statsPhaseErrors, timedProfiles, upstreamErrors } from "./run-contract.mjs";
+import { afterPhase, browserRowsSchema, cpuSettings, imageBuildTimeoutMs, imageProvenance, inventory, parseArgs, passPlan, phaseEnd, phases, profileEncoding, rawPassName, readLoadSummary, readOutcome, recordRuntimeObservations, resultSchema, sources, stageAggregate, statsPhaseErrors, timedProfilesFor, upstreamErrors } from "./run-contract.mjs";
 import { locales, workload } from "./contract.mjs";
 import { admitted, boundedFeatureProfile, boundedQualificationSettings, validateActiveQualification } from "./feature-contract.mjs";
 import { validateMarketplace } from "./records.mjs";
 import { commandRunner } from "../catalog/output.mjs";
 import { sampleStats } from "../catalog/stats.mjs";
-import { containerReceipt, evidenceVersion, imageReceipt, nodeImage, sourceTree } from "./raw-contract.mjs";
+import { browserAcceptEncoding, containerReceipt, encodingSampleWindowMs, evidenceVersion, imageReceipt, loadCommand, nodeImage, readLoadWithCoding, runtimeObservationsFile, sourceTree, validateEncodingSamples } from "./raw-contract.mjs";
 import { retainLoadEvidence } from "./load-evidence.mjs";
 import { describeK6, k6Image } from "../load-tool.mjs";
 
@@ -20,6 +20,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "../..");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const options = parseArgs(process.argv.slice(2), inventory);
+const schema = options.browserRows ? browserRowsSchema : resultSchema;
+const timedProfiles = timedProfilesFor(schema);
 const cpus = cpuSettings(process.env);
 const runId = `marketplace-${options.round}-${randomBytes(5).toString("hex")}`;
 const network = `${runId}-net`;
@@ -29,9 +31,10 @@ const folder = options.part ? join(here, "results", options.round, `d${options.p
 mkdirSync(dirname(folder), { recursive: true });
 // Atomic reservation: another invocation or an old failed run cannot be overwritten.
 mkdirSync(folder);
-const summary = { schema: resultSchema, evidenceVersion, workload, round: options.round, runId, options, startedAt: new Date().toISOString(), complete: false, checksPassed: false, failures: [], cleanupFailures: [], apps: {}, host: { hostname: hostname(), platform: platform(), release: release() },
+const summary = { schema, evidenceVersion, workload, round: options.round, runId, options, startedAt: new Date().toISOString(), complete: false, checksPassed: false, failures: [], cleanupFailures: [], apps: {}, host: { hostname: hostname(), platform: platform(), release: release() },
   scope: "marketplace-v2 rich localized rendering/JSON load only; fullstack bytes, build-cost, instructions and browser-timing measurements are not ported",
-  measurement: { profiles: timedProfiles, cpus, appMemoryBytes: 2 ** 30, upstreamMemoryBytes: 512 * 2 ** 20, encoding: "identity", fixedRate: options.rate,
+  measurement: { profiles: timedProfiles, cpus, appMemoryBytes: 2 ** 30, upstreamMemoryBytes: 512 * 2 ** 20, encoding: options.browserRows ? "identity+browser" : "identity",
+    ...(options.browserRows ? { browserAcceptEncoding } : {}), fixedRate: options.rate,
     upstream: "single Node process, even with a two-CPU quota; high upstream CPU can limit API-mode throughput; closed-loop VUs alone do not prove app saturation",
     cpuWindow: "cgroup v2 usage_usec before/after docker start -a of k6; includes small Docker command/idle windows, not only HTTP handler CPU", coldClock: "Docker-host container StartedAt to first complete 200, not process exec" } };
 const save = () => { writeFileSync(join(folder, "summary.json.tmp"), JSON.stringify(summary, null, 2)); renameSync(join(folder, "summary.json.tmp"), join(folder, "summary.json")); };
@@ -129,6 +132,32 @@ async function ready(base) {
   }
   throw new Error(`not ready in ${options.startupTimeout}s: ${last}`);
 }
+async function encodingSample(app, source, checkedApp) {
+  const binding = async () => {
+    let i;
+    try { i = JSON.parse(await docker(["inspect", checkedApp.id], { timeout: 5000 }))[0]; }
+    catch { throw new Error("encoding sample app inspection failed"); }
+    const port = i?.NetworkSettings?.Ports?.["8080/tcp"]?.[0];
+    assert.ok(i?.Id === checkedApp.id && i.Image === checkedApp.imageId && i.Config?.Labels?.[label] === runId &&
+      i.Config.Env?.includes(`MARKETPLACE_SOURCE=${source}`) && i.State?.Running && !i.State.OOMKilled &&
+      i.State.StartedAt === checkedApp.state.StartedAt && !i.State.Restarting &&
+      port?.HostIp === "127.0.0.1" && /^\d{1,5}$/.test(port.HostPort), "encoding sample app identity or private port differs");
+    return { id: i.Id, startedAt: i.State.StartedAt, base: `http://127.0.0.1:${port.HostPort}` };
+  };
+  const { base } = await binding();
+  const { sampleBrowserEncoding } = await import("./qualify.mjs");
+  const startedAt = new Date().toISOString();
+  const samples = await sampleBrowserEncoding({ base });
+  const finishedAt = new Date().toISOString();
+  assert.ok(Date.parse(finishedAt) >= Date.parse(startedAt) && Date.parse(finishedAt) - Date.parse(startedAt) <= encodingSampleWindowMs,
+    "encoding sample window exceeded its bound");
+  const after = await binding();
+  assert.ok(after.base === base, "encoding sample private port changed");
+  const checkedAfter = { appId: after.id, startedAt: after.startedAt, observedAt: new Date().toISOString() };
+  assert.ok(checkedAfter.observedAt >= finishedAt, "encoding sample recheck clock moved backwards");
+  validateEncodingSamples(samples);
+  return { identity: { app, source, appId: checkedApp.id, imageId: checkedApp.imageId }, startedAt, finishedAt, checkedAfter, samples };
+}
 async function coldStart(name, source, target, image, raw) {
   await owned(["create", ...appArgs(name, source, image)], name);
   const probe = `${name}-probe`;
@@ -161,7 +190,8 @@ async function cpu(containers) {
   const usage = JSON.parse(await docker(["exec", cpuName, "node", "/bench/catalog/cgroup.mjs", ...ids.map(([, id]) => id)], { timeout: 15000 }));
   return Object.fromEntries(ids.map(([name, id]) => { assert.ok(Number.isSafeInteger(usage[id]), "missing CPU counter"); return [name, usage[id]]; }));
 }
-async function load(name, target, phase, seconds, raw, pass) {
+async function load(name, profile, phase, seconds, raw, pass) {
+  const { source, locale, target } = profile;
   const container = `${runId}-k6`;
   const env = [...(target === "page" ? ["-e", `LOCALE=${summary.currentLocale}`] : []), "-e", `BASE=http://${name}:8080`, "-e", `TARGET=${target}`, "-e", `DURATION=${seconds}s`, "-e", `MODE=${phase === "fixed" ? "fixed" : "closed"}`,
     "-e", `RATE=${options.rate}`, "-e", `VUS=${phase === "sat256" ? 256 : phase === "warmup" ? 32 : 64}`];
@@ -178,7 +208,7 @@ async function load(name, target, phase, seconds, raw, pass) {
   let step = "k6";
   try {
     await owned(["create", "--network", network, ...cpus.load.args, "--memory", "2g", "--sysctl", "net.ipv4.ip_local_port_range=1024 65535", "--sysctl", "net.ipv4.tcp_tw_reuse=1", ...mount, ...env,
-      k6Image, "run", "--quiet", "--summary-export", "/tmp/marketplace-summary.json", "/bench/marketplace/load.js"], container);
+      k6Image, ...loadCommand(profile)], container);
     step = "cpu";
     before = samples.length ? await cpu(samples) : {};
     // Starting the sampler is not a stats read: a failure here is never explained by a stop.
@@ -209,13 +239,15 @@ async function load(name, target, phase, seconds, raw, pass) {
     writeFileSync(join(raw, `${phase}-cpu.json`), JSON.stringify(counters, null, 2));
     const upstreamReads = reads ? { before: reads, after: await upstreamCounters() } : null;
     retain(join(raw, `${phase}-receipt.json`), { evidenceVersion,
-      identity: { app: name.slice(runId.length + 1), source: summary.currentSource, locale: summary.currentLocale, target, pass, phase },
+      identity: { app: name.slice(runId.length + 1), source, locale, target, pass, phase, ...(options.browserRows ? { encoding: profileEncoding(profile) } : {}) },
       app: appReceipt, load: await receipt(container), cpu: await receipt(cpuName), upstream: reads ? await receipt(upstreamName) : null,
       before, after, upstreamReads, finishedAt: new Date().toISOString(),
       seen: { ...seen, summary: undefined, errors: seen.errors.map((e) => ({ ...e, error: String(e.error?.message ?? e.error) })) } });
     // Throws for a harness or parity failure, including one the app's stop does not explain (#1128).
     const stop = phaseEnd(seen);
-    readLoadSummary(seen.summary);
+    let coding;
+    if (options.browserRows) ({ coding } = readLoadWithCoding(seen.summary, profile.encoding === "browser"));
+    else readLoadSummary(seen.summary);
     if (stop) {
       // An upstream error answer may be what stopped the app: that stays the harness's failure.
       if (reads) {
@@ -225,6 +257,7 @@ async function load(name, target, phase, seconds, raw, pass) {
       throw new AppStopped(stop);
     }
     const metrics = readOutcome(seen.summary);
+    if (coding) Object.assign(metrics, coding);
     if (reads) {
       const errors = upstreamErrors(upstreamReads.before, upstreamReads.after);
       assert.equal(errors, 0, `the upstream answered ${errors} record reads with an error during ${phase}: a harness failure, not the app's outcome`);
@@ -335,7 +368,8 @@ try {
         await owned(["run", "-d", ...appArgs(name, source, entry.imageId)], name);
         const base = await portOf(name);
         await ready(base);
-        retain(join(out, "app-container.json"), await receipt(name));
+        const checkedApp = await receipt(name);
+        retain(join(out, "app-container.json"), checkedApp);
         if (options.group) {
           const qualificationContainer = `${name}-qualification`;
           try {
@@ -369,6 +403,12 @@ try {
         assert.ok(checked.profiles.every((p) => p.passed));
         if (source === "api") assert.deepEqual(checked.upstream, { readsPerRequest: 1, uncachedPage: true, uncachedJson: true, jsonReserialized: true, errors: true });
         assert.equal(checked.profiles.length, 12, "incomplete browser profiles");
+        if (options.browserRows) {
+          assert.ok(checkedApp.imageId === entry.imageId, "encoding sample app image differs from the selected image");
+          const sample = await encodingSample(app, source, checkedApp);
+          retain(join(out, "encoding-samples.json"), sample);
+          (entry.encodingSamples ??= {})[source] = sample.samples;
+        }
       } catch (e) { fail(app, source, "checks", e); }
       finally {
         if (active.has(checkContainer)) await remove(checkContainer);
@@ -395,13 +435,14 @@ try {
     startedAt[cpuName] = (await inspect(cpuName)).State.StartedAt;
     retain(join(folder, "cpu-container.json"), await receipt(cpuName));
     // A profile in which the app's container stopped runs no later pass (#1128).
-    for (const { pass, profile: { key, source, locale, target }, app, skip } of passPlan(options.passes, measuredApps, timedProfiles, (a, k) => summary.apps[a].runs[k] ?? [])) {
+    for (const { pass, profile, app, skip } of passPlan(options.passes, measuredApps, timedProfiles, (a, k) => summary.apps[a].runs[k] ?? [])) {
+      const { key, source, locale, target } = profile;
       const entry = summary.apps[app];
       if (skip) { log(`skipping ${app} ${source} ${target} pass ${pass}: its container stopped in pass ${skip.pass} during ${skip.phase}`); continue; }
       const name = `${runId}-${app}`;
-      const raw = join(folder, source, app, `p${pass}-${locale ?? "neutral"}-${target}`);
+      const raw = join(folder, source, app, rawPassName(schema, profile, pass));
       mkdirSync(raw);
-      const run = { pass, locale, startedAt: new Date().toISOString(), complete: false, phases: {} };
+      const run = { pass, locale, ...(options.browserRows ? { encoding: profileEncoding(profile) } : {}), startedAt: new Date().toISOString(), complete: false, phases: {} };
       (entry.runs[key] ??= []).push(run);
       summary.currentSource = source;
       summary.currentLocale = locale;
@@ -409,10 +450,10 @@ try {
         log(`cold ${app} ${source} ${target} pass ${pass}`);
         run.cold = await coldStart(name, source, target, entry.imageId, raw);
         log(`warmup ${app} ${source} ${target} pass ${pass}`);
-        run.warmup = await load(name, target, "warmup", options.warmup, raw, pass);
+        run.warmup = await load(name, profile, "warmup", options.warmup, raw, pass);
         for (const phase of phases) {
           log(`${app} ${source} ${target} ${phase} pass ${pass}`);
-          run.phases[phase] = await load(name, target, phase, options.duration, raw, pass);
+          run.phases[phase] = await load(name, profile, phase, options.duration, raw, pass);
           save();
         }
         run.complete = true;
@@ -429,10 +470,17 @@ try {
       for (const phase of phases) (entry.phases[key] ??= {})[phase] = stageAggregate(entry.runs[key], phase, options.passes);
       save();
     }
+    if (recordRuntimeObservations && summary.failures.length === 0 && !interrupted) {
+      const { captureRuntimeObservations } = await import("./runtime-observation-run.mjs");
+      const observations = await captureRuntimeObservations(summary, docker);
+      retain(join(folder, runtimeObservationsFile), observations);
+      for (const [app, { observation }] of Object.entries(observations.apps)) summary.apps[app].runtimeObservation = observation;
+    }
   }
   summary.finishedCommit = await command("git", ["rev-parse", "HEAD"]);
   summary.finishedDirty = (await command("git", ["status", "--porcelain"])).length > 0;
-  retain(join(folder, "source.json"), { evidenceVersion, commit: summary.commit, tree, dirty: summary.dirty, finishedCommit: summary.finishedCommit, finishedDirty: summary.finishedDirty });
+  retain(join(folder, "source.json"), { evidenceVersion, commit: summary.commit, tree, dirty: summary.dirty, finishedCommit: summary.finishedCommit, finishedDirty: summary.finishedDirty,
+    ...(options.browserRows ? { browserRows: true } : {}) });
   if (!options.checkOnly) {
     assert.equal(summary.finishedCommit, summary.commit, "checkout moved during measurement");
     assert.equal(summary.finishedDirty, false, "checkout changed during measurement");

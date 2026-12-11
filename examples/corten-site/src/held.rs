@@ -59,7 +59,6 @@ const HELD: [(&str, &str, &str, &str); 20] = [
         "round browser-2 measured 29.5 ms for Corten, and three reruns of that step on one CPU model gave 4.9, 20.7 and 6.3 ms",
     ),
     (CERT, "corten-run 0.3", MANIFEST, "version = \"0.3."),
-    (SURFACE, "16.5 KB gzipped", README, "A 16.5 KB (gzip) runtime."),
     (
         AFTER,
         "Firefox 147 and later, Safari 26.2 and later",
@@ -76,6 +75,12 @@ const HELD: [(&str, &str, &str, &str); 20] = [
     (AFTER, "Corten is 0.3: usable and tested", README, "Corten is 0.3: usable and tested, on Rust 1.89 or later"),
     (
         AFTER,
+        "When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",
+        README,
+        "When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",
+    ),
+    (
+        AFTER,
         "the deadline timer that cost 640 ns per request was reworked rather than kept for convenience, and a nicer API that slows every page loses",
         README,
         "the deadline timer that cost 640 ns per request was reworked rather than kept for convenience, and a nicer API that slows every page loses",
@@ -87,8 +92,30 @@ fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn runtime_size_agrees(readme: &str, site: &str) -> bool {
+    readme.match_indices(" KB (gzip) runtime").any(|(i, _)| {
+        let Some((lead, kb)) = readme[..i].rsplit_once(' ') else { return false };
+        let Some((whole, tenth)) = kb.split_once('.') else { return false };
+        let Some(before) = lead.strip_suffix("An").or_else(|| lead.strip_suffix('A')) else { return false };
+        !before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && !whole.is_empty()
+            && whole.bytes().all(|b| b.is_ascii_digit())
+            && tenth.len() == 1
+            && tenth.as_bytes()[0].is_ascii_digit()
+            && site.contains(&format!("Corten's runtime, {kb} KB gzipped"))
+    })
+}
+
+#[test]
+fn the_runtime_claim_is_not_a_historical_size_or_part_of_another_word() {
+    let readme = "An old build had a 9.9 KB (gzip) runtime. DATA 9.9 KB (gzip) runtime. An 11.0 KB (gzip) runtime;";
+    assert!(runtime_size_agrees(readme, "Corten's runtime, described below. Corten's runtime, 11.0 KB gzipped"));
+    assert!(!runtime_size_agrees(readme, "Corten's runtime, 9.9 KB gzipped"));
+}
+
 #[test]
 fn what_the_page_says_is_what_the_documents_say() {
+    assert!(runtime_size_agrees(README, SURFACE), "site runtime size differs from README");
     for (file, said, document, source) in HELD {
         assert!(flat(file).contains(said), "the page no longer says: {said}");
         assert!(flat(document).contains(source), "no document says: {source}");

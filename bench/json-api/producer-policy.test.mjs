@@ -3,15 +3,21 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
-import { scheduledProducerMarker, scheduledProducerSchema } from "./contract.mjs";
+import { scheduledProducerMarker, scheduledProducerSchema, sha256 } from "./contract.mjs";
 import { gateFunctionalFixture, productionFixture } from "./production-fixtures.mjs";
-import { legacyProducerSchema, producerProvenance } from "./production.mjs";
+import { legacyProducerSchema, producerProvenance, verifyProducer } from "./production.mjs";
 import { inspectJson, producerPolicyAtCommit, verifyProducerAtCommit } from "./report.mjs";
 import { settleJsonRun } from "./run.mjs";
 import { result } from "./test-fixtures.mjs";
 import { timedSummarySchema } from "./timed-outcomes.mjs";
+
+const repo = fileURLToPath(new URL("../../", import.meta.url));
+const preSocketPolicyCommit = "75e3f87042f86971302f5db8dab6b75d6d0218f0";
+const predecessorSource = (name) => execFileSync("git", ["-C", repo, "cat-file", "blob", `${preSocketPolicyCommit}:bench/json-api/${name}`],
+  { env: fixtureGitEnv(), timeout: 5000, stdio: ["ignore", "pipe", "pipe"] });
 
 test("terminal receipt ENOSPC cannot skip owned cleanup or disposal", async () => {
   const events = [], failures = [];
@@ -92,12 +98,31 @@ test("strict JSON replay reads the producer policy and blobs from the exact comm
 
   const producer = producerProvenance(scheduledProducerSchema);
   assert.ok(producer.sources["process.mjs"], "the command clock and output bounds belong to the producer");
+  assert.ok(producer.sources["contract.mjs"], "the app socket policy belongs to the producer");
   writeSources(producer);
   git("commit", "-qm", "exact producer sources");
   const measured = git("rev-parse", "HEAD");
   verifyProducerAtCommit(producer, measured, root);
+  const noContract = structuredClone(producer);
+  delete noContract.sources["contract.mjs"];
+  assert.throws(() => verifyProducerAtCommit(noContract, measured, root), /JSON producer inventory differs/);
+  writeFileSync(join(dirname(path), "contract.mjs"), "different app socket contract\n");
+  git("add", "--", "bench/json-api/contract.mjs");
+  git("commit", "-qm", "substituted app socket contract");
+  const changedContract = git("rev-parse", "HEAD");
+  assert.throws(() => verifyProducerAtCommit(producer, changedContract, root), /differs from measured commit: contract\.mjs/);
+  writeFileSync(join(dirname(path), "contract.mjs"), readFileSync(new URL("./contract.mjs", import.meta.url)));
+  const unmarked = structuredClone(producer);
+  delete unmarked.appUpstreamSockets;
+  delete unmarked.sources["contract.mjs"];
+  unmarked.sources["run.mjs"] = sha256(predecessorSource("run.mjs"));
+  assert.throws(() => verifyProducer(unmarked), /timed producer source\/I\/O\/caps differ from verifier/);
+  unmarked.sources["load-resource-proof.mjs"] = sha256(predecessorSource("load-resource-proof.mjs"));
+  unmarked.sources["load-resource-capture.mjs"] = sha256(predecessorSource("load-resource-capture.mjs"));
+  verifyProducer(unmarked); // Valid predecessor, but never interchangeable with its successor.
+  assert.throws(() => verifyProducerAtCommit(unmarked, measured, root), /differs from measured commit: run\.mjs/);
   writeFileSync(join(dirname(path), "process.mjs"), "different command process source\n");
-  git("add", "--", "bench/json-api/process.mjs");
+  git("add", "--", "bench/json-api/contract.mjs", "bench/json-api/process.mjs");
   git("commit", "-qm", "different producer bytes under same policy");
   const other = git("rev-parse", "HEAD");
   assert.equal(producerPolicyAtCommit(other, root), scheduledProducerSchema);
@@ -113,4 +138,50 @@ test("strict JSON replay reads the producer policy and blobs from the exact comm
     assert.equal(strict.attemptComplete, false);
     assert.doesNotMatch(inspectJson(summary, { load: f.load }).warnings.join("\n"), /producer provenance:/);
   } finally { useRepo.mock.restore(); }
+});
+
+test("strict scheduled replay accepts the measured predecessor and refuses its runner on a changed app contract", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "json-producer-app-contract-"));
+  t.after(() => {
+    assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep));
+    rmSync(root, { recursive: true });
+  });
+  const dir = join(root, "bench/json-api"), noHooks = join(root, "empty-hooks");
+  mkdirSync(dir, { recursive: true }); mkdirSync(noHooks);
+  const git = (where, ...args) => execFileSync("git", ["-C", where, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "-c", "commit.gpgsign=false", "-c", `core.hooksPath=${noHooks}`, ...args], { env: fixtureGitEnv(), timeout: 5000, stdio: ["ignore", "pipe", "pipe"] });
+  const historic = structuredClone(producerProvenance(scheduledProducerSchema));
+  delete historic.appUpstreamSockets; delete historic.sources["contract.mjs"];
+  for (const name of [...Object.keys(historic.sources), "contract.mjs", "production.mjs"]) {
+    const bytes = predecessorSource(name);
+    writeFileSync(join(dir, name), bytes);
+    if (Object.hasOwn(historic.sources, name)) historic.sources[name] = sha256(bytes);
+  }
+  const replacedClock = structuredClone(historic);
+  replacedClock.sources["load-resource-proof.mjs"] = "a".repeat(64);
+  assert.throws(() => verifyProducer(replacedClock), /timed producer source\/I\/O\/caps differ from verifier/);
+  git(root, "init", "-q");
+  const commit = (message) => {
+    git(root, "add", "--", "bench/json-api");
+    git(root, "commit", "-qm", message);
+    return git(root, "rev-parse", "HEAD").toString().trim();
+  };
+  const predecessor = commit("exact predecessor");
+  writeFileSync(join(dir, "contract.mjs"), readFileSync(new URL("./contract.mjs", import.meta.url)));
+  const mixed = commit("substitute only the socket policy contract");
+  const fixture = async (commit) => {
+    const f = gateFunctionalFixture(await productionFixture(root, { cells: [], commit }));
+    f.summary.producer = historic;
+    return f;
+  };
+  const f = await fixture(predecessor), forged = await fixture(mixed);
+  const cwd = t.mock.method(process, "cwd", () => root);
+  try {
+    const accepted = inspectJson(f.summary, { load: f.load, commit: predecessor });
+    assert.deepEqual(accepted.warnings, []);
+    assert.equal(accepted.attemptComplete, true);
+    const report = inspectJson(forged.summary, { load: forged.load, commit: mixed });
+    assert.equal(report.attemptComplete, false);
+    assert.match(report.warnings.join("\n"), /JSON producer differs from measured commit: contract\.mjs/);
+  } finally { cwd.mock.restore(); }
 });

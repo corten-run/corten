@@ -274,7 +274,10 @@ mod tests {
         let out = Shared::default();
         let sink = out.clone();
         let write = Box::new(move |l: &[u8]| sink.0.lock().unwrap().extend_from_slice(l));
-        tracing::subscriber::with_default(Stdout { color, write }, f);
+        {
+            let _logging = crate::tests::log_with(Stdout { color, write });
+            f();
+        }
         out.lines()
     }
 
@@ -283,7 +286,10 @@ mod tests {
         let writer = out.clone();
         let subscriber =
             tracing_subscriber::fmt().with_target(false).with_ansi(color).with_writer(move || writer.clone()).finish();
-        tracing::subscriber::with_default(subscriber, f);
+        {
+            let _logging = crate::tests::log_with(subscriber);
+            f();
+        }
         out.lines()
     }
 
@@ -634,7 +640,7 @@ mod tests {
         }
     }
 
-    /// Hyper's HTTP/1 server sends no final informational status but `101`: in place of a `100`
+    /// Corten's connection sends no final informational status but `101`: in place of a `100`
     /// or a `103` it writes an empty `500` and closes the connection, even one kept alive. The
     /// line says what the client got, over a real socket through `corten::serve`'s loop.
     #[test]
@@ -731,13 +737,14 @@ mod tests {
     fn access_log_reaches_a_subscriber_that_filters_on_its_fields() {
         let subscriber = WithStatus::default();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        tracing::subscriber::with_default(subscriber.clone(), || {
+        {
+            let _logging = crate::tests::log_with(subscriber.clone());
             tracing::info!(target: "corten::access", status = 200u16, "an event with a status");
             assert_eq!(subscriber.taken(), 1, "the subscriber takes a corten::access event with a status");
             runtime.block_on(async {
                 access_call(access_app().router(), "GET", "/items/7", &[]).await;
             });
-        });
+        }
         assert_eq!(subscriber.taken(), 2, "the request's line reaches it too");
     }
 
@@ -748,14 +755,12 @@ mod tests {
         let mut answer = String::new();
         let lines = access_lines(async {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let routes = crate::router::Table::new().route(
-                "/",
-                crate::router::any(|| async {
+            let app = crate::App::new(crate::Routes::new())
+                .connect(|_| async {
                     let chunks = [Ok::<_, std::io::Error>(crate::http::Bytes::from_static(b"not content"))];
                     crate::http::Body::from_stream(futures_util::stream::iter(chunks))
-                }),
-            );
-            let app = crate::App::new(crate::Routes::from(routes)).access_log(true);
+                })
+                .access_log(true);
             let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
             let addr = listeners[0].local_addr().unwrap();
             let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -763,7 +768,7 @@ mod tests {
                 let _ = stopped.await;
             }));
             let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-            stream.write_all(b"CONNECT / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+            stream.write_all(b"CONNECT relay.example:443 HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
             // Everything sent until the connection closes or stays quiet.
             let mut read = Vec::new();
             let mut buf = [0u8; 256];
@@ -811,7 +816,8 @@ mod tests {
             .with_max_level(tracing::Level::INFO)
             .with_writer(move || sink.clone())
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        {
+            let _logging = crate::tests::log_with(subscriber);
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(async {
                 let rewrite = tower::util::MapRequestLayer::new(|mut req: crate::http::Request| {
@@ -820,7 +826,7 @@ mod tests {
                 });
                 access_call(access_app().layer(rewrite).router(), "GET", "/old?token=secret", &[]).await;
             });
-        });
+        }
         let lines = out.lines();
         let line = lines.iter().find(|line| line.contains("corten: request ")).unwrap();
         assert!(line.contains("INFO corten::access:") && line.contains("path=\"/old\""), "{line}");

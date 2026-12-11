@@ -293,6 +293,9 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
     /// The typed route's answer is a patch in action mode.
     const ACTION_PATCHES: bool = false;
 
+    /// Calling this handler with no request extensions cannot expose the request to app code.
+    const DISCARDS_BARE_REQUEST: bool = false;
+
     /// The staged route can rely on its normal submit-key marks through all its extractors.
     const PRESERVES_IDENTITY: bool;
 
@@ -321,6 +324,7 @@ where
     S: Send + Sync + 'static,
     Res: IntoResponse,
 {
+    const DISCARDS_BARE_REQUEST: bool = true;
     const PRESERVES_IDENTITY: bool = true;
 
     // Not an `async fn`: it would hold the request and the state in the future for nothing.

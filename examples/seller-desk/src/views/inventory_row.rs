@@ -22,6 +22,7 @@ pub fn InventoryRow<'a>(
     qty: u32,
     sold_out: bool,
     price_cents: u32,
+    refused: Option<&'a PriceCell<'a>>,
     selected: bool,
     hidden: bool,
     select: Ref<el::HTMLInputElement>,
@@ -48,7 +49,14 @@ pub fn InventoryRow<'a>(
             <td>{set}</td>
             <td>{condition}</td>
             <td>{qty}</td>
-            <td><PriceCell id={id} cents={Some(price_cents)} typed="" errors={&Errors::new()} /></td>
+            <td>
+                <PriceCell
+                    id={id}
+                    cents={if refused.is_some() { None } else { Some(price_cents) }}
+                    typed={refused.map_or("", |cell| cell.typed)}
+                    errors={refused.map_or(&Errors::new(), |cell| cell.errors)}
+                />
+            </td>
         </tr>
     }
 }

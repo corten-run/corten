@@ -84,6 +84,10 @@ These are functional checks, not throughput measurements.
 The built-server suite (`npm run test:production`) includes the public-origin
 controls for both form POST paths, including session readback.
 
+The Marketplace header's Home link opens `/?marketplace-cleanup=1`, a scriptless
+HTML shelf with ordinary item links. This isolates the cleanup observation from
+new App Router prefetches. Ordinary `/` still loads the usual App Router Home.
+
 `node --test --test-name-pattern="enhanced alert POST" production.test.mjs`
 starts the built app and a synthetic HTTP upstream to check source failures,
 JSON error responses and unchanged session readback.

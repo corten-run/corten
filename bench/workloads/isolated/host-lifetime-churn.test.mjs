@@ -4,10 +4,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import childProcess, { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { storageLimits } from "./host-durable-writer.mjs";
 import { beginLifetime, captureBrowserParticipant, inspectBrowserParticipants, processIdentity } from "./host-lifetime.mjs";
@@ -408,7 +409,7 @@ for (const [mode, outcome] of [["prepare", "anchored"], ["prepare", "unanchored"
 
 for (const outcome of ["unchanged", "admitted", "parent", "unanchored", "wrong-prior-image", "wrong-next-image",
   "gone", "pid-changed", "start-changed", "cgroup-changed", "no-budget", "overslept", "late", "hash-overrun", "next-image-unreadable",
-  "parent-gone", "reparented", "mixed-open", "same-bytes", "old-mutated", "also-renamed"]) {
+  "parent-gone", "parent-deadline", "reparented", "retry-unavailable", "mixed-open", "same-bytes", "old-mutated", "also-renamed"]) {
   test(`JSON timing inline executable successor: ${outcome}`, async (t) => {
     let faults = 0, attempts = 0, switched = false;
     const f = await fixture(t, [], false, () => faults++, 0, false, "timing");
@@ -421,13 +422,13 @@ for (const outcome of ["unchanged", "admitted", "parent", "unanchored", "wrong-p
       });
       syncBuiltinESMExports();
     }
-    const leader = 4242, forked = ["parent", "parent-gone", "reparented", "unanchored"].includes(outcome);
+    const leader = 4242, forked = ["parent", "parent-gone", "parent-deadline", "reparented", "unanchored"].includes(outcome);
     const pid = forked ? 5000 : leader, at = `/proc/${pid}`, scope = `/sys/fs/cgroup${f.scope}`;
     if (forked) f.members.push(pid);
     if (outcome === "cgroup-changed") f.children = ["moving"];
     if (outcome === "wrong-prior-image") f.thirdExecutable = true;
     if (outcome === "same-bytes") f.mutateImage("new", "original executable");
-    if (outcome === "overslept") f.retryOversleep = 1000;
+    if (["overslept", "parent-deadline"].includes(outcome)) f.retryOversleep = 1000;
     f.clock += 100;
     f.override = (path, op) => {
       if (path === `${scope}/cpu.stat` && ++attempts === 2) {
@@ -443,22 +444,24 @@ for (const outcome of ["unchanged", "admitted", "parent", "unanchored", "wrong-p
       if (path === `${at}/stat`) {
         if (forked) return stat(pid, "node", pid * 10, outcome === "unanchored" || (attempts === 2 && outcome === "reparented") ? 1 : leader);
         if (attempts === 2 && outcome === "start-changed") return stat(pid, "node", 99999);
-        if (switched && outcome === "also-renamed") return stat(pid, "different-name");
+        if (switched && outcome === "also-renamed") return stat(pid, "PRIVATE_RENAMED_PROCESS");
       }
       if (path === `${at}/exe` && op === "open" && attempts === 2 && outcome === "next-image-unreadable") throw missing();
       if (path === `${at}/exe` && op === "stat" && outcome === "mixed-open" && !switched) {
         switched = true; f.nextPid = pid; // A hash from the opened file must not be paired with this stat.
       }
+      if (path === `${at}/cmdline` && attempts === 2 && outcome === "retry-unavailable") f.thirdExecutable = true;
       if (path === `${at}/cmdline` && !switched && outcome !== "unchanged") {
         switched = true; f.thirdExecutable = false; f.nextPid = pid;
         if (outcome === "no-budget") f.clock += 1000;
         if (outcome === "old-mutated") f.mutateImage("old", "mutated and longer");
+        return Buffer.from("/PRIVATE_EXECUTABLE_PATH\0PRIVATE_ARGUMENT\0");
       }
     };
     await f.tick();
     const accepted = ["unchanged", "admitted", "parent"].includes(outcome);
     assert.equal(faults, accepted ? 0 : 1);
-    assert.equal(attempts, ["unchanged", "unanchored", "wrong-prior-image", "no-budget", "overslept", "mixed-open",
+    assert.equal(attempts, ["unchanged", "unanchored", "wrong-prior-image", "no-budget", "overslept", "parent-deadline", "mixed-open",
       "same-bytes", "old-mutated", "also-renamed"].includes(outcome) ? 1 : 2);
     if (outcome === "late") assert.equal(retryReads, 0, "do not start hashing after the retry deadline");
     if (outcome === "hash-overrun") assert.equal(retryReads, 1, "do not start another read after one overruns");
@@ -467,10 +470,36 @@ for (const outcome of ["unchanged", "admitted", "parent", "unanchored", "wrong-p
       f.override = () => {}; f.members = [leader]; await f.tick();
       assert.equal(f.samples().length, 3, "a failed split lookup must not poison a later coherent read");
     }
-    const replay = await f.finish();
+    const faultAt = f.clock, replay = await f.finish();
     assert.equal(replay.status, accepted ? "verified" : "blocked");
     assert.equal(f.terminal.empty, true);
     assert.equal(f.terminal.observerFailures.count, accepted ? 0 : 1);
+    if (accepted) assert.deepEqual(f.terminal.observerFailures, { count: 0, first: null, last: null });
+    const diagnostic = {
+      unanchored: ["no-anchor", null, 0], "wrong-prior-image": ["no-anchor", null, 0],
+      "same-bytes": ["same-bytes", null, 0], "also-renamed": ["name-changed", null, 0],
+      "no-budget": ["retry-deadline", "process", 1000], overslept: ["retry-deadline", "process", 1001],
+      late: ["retry-deadline", "process", 1001], "hash-overrun": ["retry-deadline", "process", 1001],
+      "parent-deadline": ["retry-deadline", "parent", 1001], "retry-unavailable": ["retry-unavailable", null, 1],
+    }[outcome];
+    if (diagnostic) {
+      const [refusal, anchor, censusMs] = diagnostic;
+      const previous = replay.samples[1], row = previous.processes.find((p) => processIdentity(p.stat).pid === pid);
+      const digest = (value) => createHash("sha256").update(value).digest("hex");
+      const identity = row ? processIdentity(row.stat) : { pid, startTicks: String(pid * 10) };
+      const processKey = digest(JSON.stringify([identity.pid, identity.startTicks, row?.cgroup ?? `0::${f.scope}\n`]));
+      const oldDigest = outcome === "wrong-prior-image" ? digest("third executable")
+        : outcome === "retry-unavailable" ? digest("next executable") : previous.processes[0].executableSha256;
+      const newDigest = digest(outcome === "retry-unavailable" ? "third executable"
+        : outcome === "same-bytes" ? "original executable" : "next executable");
+      const entry = { phase: "interval", operation: "executable-recheck", code: "ERR_ASSERTION",
+        executableRecheckReason: "device-or-inode", at: faultAt, samples: 2, lastSampleAt: previous.at,
+        jsonExecutableRecheck: { refusal, anchor, processKey,
+          openingSha256: oldDigest, closingSha256: newDigest, attempts, censusMs } };
+      assert.deepEqual(f.terminal.observerFailures, { count: 1, first: entry, last: entry });
+      assert.equal(replay.checks.observer, false);
+      assert.doesNotMatch(JSON.stringify(f.terminal.observerFailures), /PRIVATE_|\/proc\/|corten-bench-groups/);
+    } else if (!accepted) assert.equal(f.terminal.observerFailures.first.jsonExecutableRecheck, undefined);
     const last = replay.samples.at(-2).processes.find((p) => processIdentity(p.stat).pid === pid);
     if (accepted || outcome === "mixed-open") {
       assert.equal(last.executableSha256, createHash("sha256").update(outcome === "unchanged" ? "original executable" : "next executable").digest("hex"));
@@ -640,9 +669,138 @@ test("an earlier sampling fault does not hide a later executable proof failure",
   assert.throws(f.proof, { code: "ENOENT" });
 });
 
+test("Browser final hash handles a connected watchdog fault before publishing proof", { skip: process.platform !== "linux", timeout: 10000 }, async (t) => {
+  const revoke = new AbortController(), f = await fixture(t, [], true, undefined, 0, false, null, undefined, revoke.signal);
+  const exec = childProcess.execFileSync, launch = childProcess.spawn;
+  let watchdogClosed, hashClosed, heldAtRevocation = 0, settled = 0, observerKill = false, fallbackKill = false;
+  function watchdog() {
+    assert.equal(watchdogClosed, undefined);
+    const child = launch(process.execPath, ["-e", "process.stdout.write('F')"], { stdio: ["ignore", "pipe", "ignore"] });
+    watchdogClosed = once(child, "close");
+    child.stdout.once("data", (bytes) => {
+      assert.equal(String(bytes), "F"); heldAtRevocation = f.held.size;
+      revoke.abort();
+    });
+  }
+  t.mock.method(childProcess, "execFileSync", (file, args, options) => {
+    if (args[1] === "--hash-open-executables") watchdog();
+    return exec(file, args, options);
+  });
+  t.mock.method(childProcess, "spawn", (file, args, options) => {
+    assert.equal(args[1], "--hash-open-executables");
+    // A real, still-running hash stand-in with the same inherited descriptor.
+    const child = launch(file, ["-e", "require('node:fs').fstatSync(3); process.stdin.resume(); process.stdout.write('ready'); setInterval(() => {}, 1000)"],
+      options);
+    const kill = child.kill.bind(child);
+    child.kill = (signal) => {
+      observerKill = signal === "SIGKILL" && revoke.signal.aborted;
+      return kill(signal);
+    };
+    // Reap a broken stand-in without letting the fallback make the test pass.
+    const fallback = setTimeout(() => { fallbackKill = true; kill("SIGKILL"); }, 5000);
+    child.once("close", () => clearTimeout(fallback));
+    hashClosed = once(child, "close");
+    child.stdout.once("data", () => watchdog());
+    return child;
+  });
+  syncBuiltinESMExports();
+  const outcome = await f.finish(false, () => { settled++; }).catch((error) => error);
+  const watchdogExit = await watchdogClosed;
+  assert.match(outcome?.message ?? outcome?.status, /cancelled during storage drain/);
+  assert.deepEqual(watchdogExit, [0, null]);
+  assert.deepEqual(await hashClosed, [null, "SIGKILL"]);
+  assert.equal(observerKill, true); assert.equal(fallbackKill, false);
+  assert.equal(heldAtRevocation, 1);
+  assert.equal(f.held.size, 0); assert.equal(settled, 0);
+  assert.throws(f.proof, { code: "ENOENT" });
+  assert.equal(f.hasTerminal(), false); assert.notEqual(f.removed, true);
+});
+
+for (const browser of [true, false]) test(`final executable helper budget: ${browser ? "Browser" : "Catalog"}`, async (t) => {
+  const f = await fixture(t, [], browser, undefined, 0, !browser);
+  const timeouts = [];
+  if (browser) {
+    const set = globalThis.setTimeout, launch = childProcess.spawn;
+    let hashing = false;
+    t.mock.method(childProcess, "spawn", (file, args, options) => {
+      assert.equal(args[1], "--hash-open-executables"); hashing = true;
+      return launch(file, args, options);
+    });
+    syncBuiltinESMExports();
+    t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
+      if (hashing) timeouts.push(ms);
+      return set(callback, ms, ...args);
+    });
+    assert.equal((await f.finish()).status, "verified");
+    assert.equal(f.proof().executables[0].sha256, createHash("sha256").update("original executable").digest("hex"));
+  } else {
+    const exec = childProcess.execFileSync;
+    t.mock.method(childProcess, "execFileSync", (file, args, options) => {
+      if (args[1] === "--hash-open-executables") { timeouts.push(options.timeout); throw missing("ETIMEDOUT"); }
+      return exec(file, args, options);
+    });
+    syncBuiltinESMExports();
+    await assert.rejects(f.finish, { message: "host-executable-proof-incomplete: executable-hash-helper: ETIMEDOUT" });
+    assert.throws(f.proof, { code: "ENOENT" });
+  }
+  assert.deepEqual(timeouts, [browser ? 300_000 : 30_000]);
+  assert.equal(f.held.size, 0);
+});
+
+for (const mode of ["timeout then close", "late success", "no close", "late close"]) test(`Browser final hash cutoff: ${mode}`, { timeout: 3000 }, async (t) => {
+  const f = await fixture(t, [], true);
+  const timers = new Map(), set = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
+    if (ms === 300_000 || ms === 5_000) { timers.set(ms, callback); return; }
+    return set(callback, ms, ...args);
+  });
+  const started = Promise.withResolvers(), child = new EventEmitter();
+  const { stdin, stdout } = Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), pid: 1, unref() {} });
+  stdin.unref = stdout.unref = () => {};
+  const kills = []; child.kill = (signal) => kills.push(signal);
+  let input = "", finished = false, settled = 0;
+  stdin.on("data", (bytes) => { input += bytes; });
+  t.mock.method(childProcess, "spawn", (_file, args, options) => {
+    assert.equal(args[1], "--hash-open-executables");
+    assert.ok(f.held.has(options.stdio[3]));
+    started.resolve(); return child;
+  });
+  syncBuiltinESMExports();
+  const completion = f.finish(false, () => { settled++; }).finally(() => { finished = true; });
+  const unsettled = mode === "no close" || mode === "late close";
+  const failure = assert.rejects(completion, { message: unsettled ? "Browser executable hash helper did not close"
+    : "host-executable-proof-incomplete: executable-hash-helper: ETIMEDOUT" });
+  await started.promise;
+  f.clock += 300_000;
+  if (mode === "late success") {
+    stdout.write(JSON.stringify(JSON.parse(input).map((row) => ({ ...row, sha256: createHash("sha256").update("original executable").digest("hex") }))));
+    child.emit("close", 0, null);
+  } else {
+    timers.get(300_000)();
+    await Promise.resolve();
+    assert.deepEqual(kills, ["SIGKILL"]); assert.equal(finished, false); assert.equal(f.held.size, 1);
+    assert.equal(f.hasTerminal(), false);
+    if (mode === "no close") { f.clock += 5_000; timers.get(5_000)(); }
+    else if (mode === "late close") { f.clock += 5_001; child.emit("close", null, "SIGKILL"); }
+    else child.emit("close", null, "SIGKILL");
+  }
+  await failure;
+  assert.equal(f.held.size, 0); assert.throws(f.proof, { code: "ENOENT" });
+  if (mode === "no close") child.emit("close", null, "SIGKILL");
+  assert.equal(f.hasTerminal(), !unsettled); assert.equal(settled, unsettled ? 0 : 1);
+});
+
 for (const [fault, operation, code] of [["failHash", "executable-hash-helper", "EIO"],
   ["failProofWrite", "executable-proof-publish", "ENOSPC"]]) test(`failed lifetime finish retains ${operation} and closes its descriptors`, async (t) => {
-  const f = await fixture(t, [], true); assert.equal(f.held.size, 1); f[fault] = true;
+  const f = await fixture(t, [], true); assert.equal(f.held.size, 1);
+  if (fault === "failHash") {
+    t.mock.method(childProcess, "spawn", () => {
+      const child = new EventEmitter(); child.unref = () => {};
+      queueMicrotask(() => { child.emit("error", missing("EIO")); child.emit("close", -1, null); });
+      return child;
+    });
+    syncBuiltinESMExports();
+  } else f[fault] = true;
   await assert.rejects(f.finish, { message: `host-executable-proof-incomplete: ${operation}: ${code}` });
   assert.equal(f.held.size, 0); assert.throws(f.proof, { code: "ENOENT" });
   assert.equal(f.terminal.observerError, "host-executable-proof-incomplete");
@@ -730,6 +888,63 @@ test("non-process ENOENT is not retried as process churn", async (t) => {
   };
   await f.tick(); assert.equal(reads, 1); assert.equal((await f.finish()).status, "blocked");
 });
+
+test("an inconsistent memory pair rereads only peak in the same census", async (t) => {
+  const f = await fixture(t), prefix = `/sys/fs/cgroup${f.scope}/`;
+  const trace = () => f.reads.filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length));
+  f.reads.length = 0; f.clock += 100; await f.tick();
+  const normal = trace();
+  assert.deepEqual(normal, ["cgroup.procs", "cgroup.events", "cpu.stat", "cpu.max", "cpuset.cpus.effective",
+    "memory.current", "memory.peak", "memory.max", "memory.events", "cgroup.procs"]);
+  let peaks = 0;
+  f.override = (path) => { if (path === prefix + "memory.peak") return ++peaks === 1 ? "9\n" : "20\n"; };
+  f.reads.length = 0; f.clock += 100; await f.tick();
+  const files = f.samples().at(-1).groups[0].files;
+  assert.equal(peaks, 2);
+  assert.deepEqual(trace(), [...normal.slice(0, -1), "memory.peak", normal.at(-1)]);
+  assert.equal(files["memory.current"], "10\n");
+  assert.equal(files["memory.peak"], "20\n");
+  assert.equal((await f.finish()).status, "verified");
+});
+
+for (const failure of ["still low", "missing", "malformed", "replaced before", "replaced during", "vanished", "expired before", "expired during"]) {
+  test(`a memory peak reread refuses when ${failure}`, async (t) => {
+    const f = await fixture(t), group = `/sys/fs/cgroup${f.scope}`, samples = f.samples().length;
+    let peaks = 0, inode = 1;
+    f.cgroupStat = (path, options, actual) => {
+      if (path !== group) return;
+      if (inode === 0) {
+        if (options?.throwIfNoEntry === false) return null;
+        throw Object.assign(missing(), { path: actual });
+      }
+      return { isSymbolicLink: () => false, isDirectory: () => true, dev: 1, ino: inode };
+    };
+    f.override = (path) => {
+      if (path !== group + "/memory.peak") return;
+      if (++peaks === 1) {
+        if (failure === "replaced before") inode++;
+        if (failure === "expired before") f.clock += 1000;
+        return "9\n";
+      }
+      if (failure === "missing") throw missing();
+      if (failure === "replaced during") inode++;
+      if (failure === "vanished") inode = 0;
+      if (failure === "expired during") {
+        // Advance only the monotonic clock so wall-clock continuity cannot mask a missing post-read check.
+        f.clock += 1000; f.wallOffset -= 1000;
+      }
+      return failure === "malformed" ? "not a count\n" : failure === "still low" ? "8\n" : "20\n";
+    };
+    await f.tick();
+    assert.equal(f.samples().length, samples);
+    assert.equal(peaks, ["replaced before", "expired before"].includes(failure) ? 1 : 2);
+    inode = 1;
+    assert.equal((await f.finish()).status, "blocked");
+    assert.equal(f.terminal.observerFailures.count, 1);
+    assert.equal(f.terminal.observerFailures.first.operation, "cgroup-read");
+    if (failure === "vanished") assert.equal(f.terminal.observerFailures.first.code, "ERR_ASSERTION");
+  });
+}
 
 test("backward wall-clock movement cannot renew a retry deadline", async (t) => {
   const f = await fixture(t); let reads = 0;

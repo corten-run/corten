@@ -1,12 +1,13 @@
 // Checks one app against the reference before it joins a round: starts both with the fixture
 // (items in memory, so the home page is Corten's cards, which a round's item-API source never
 // shows), compares the app's pages' visible text and outline (parity.mjs) and how they look
-// (look.mjs), the JSON route's body with the reference's, and the 404s. It replaces the running
-// fsw-<reference> and fsw-<app> containers (from their cb-* images, so build cb-corten from this
-// tree first) and removes those it started when it ends, failed or not, unless given keep. An app
+// (look.mjs), the JSON route's body with the reference's, and the 404s. The two fsw-* names
+// must be free. Build cb-corten from this tree first. The check removes its own containers
+// when it ends, failed or not, unless given keep. An app
 // that serves only the JSON (`pages: false`) is checked on the JSON of every fixture item instead.
 // Usage: node check-app.mjs <app> [reference=corten] [keep]
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,24 +17,53 @@ const here = dirname(fileURLToPath(import.meta.url));
 const [name, reference = "corten", keep] = process.argv.slice(2);
 const app = apps[name];
 if (!app) throw new Error(`unknown app ${name}`);
-const docker = (...args) => spawnSync("docker", args, { encoding: "utf8" });
+const docker = (...args) => spawnSync("docker", args, { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 if (!apps[reference]) throw new Error(`unknown reference ${reference}`);
 if (keep !== undefined && keep !== "keep") throw new Error(`the third argument is keep, not ${keep}`);
 docker("network", "create", network);
-/** The containers this run started; only these are removed. */
-const started = [];
+const key = "run.corten.fullstack.review", owner = randomUUID();
+const label = `${key}=${owner}`;
+const created = new Map();
+// The guide asks reviewers to post the output; do not copy arbitrary daemon messages into it.
+function problem(r) {
+  if (r.error?.code === "ENOENT") return "Docker executable not found";
+  if (r.error?.code === "ETIMEDOUT") return "Docker command timed out";
+  if (/port is already allocated|address already in use/i.test(r.stderr ?? "")) return "host port already in use";
+  if (/container name .*already in use/i.test(r.stderr ?? "")) return "container name already in use";
+  return r.status === 0 ? "unexpected Docker output" : Number.isInteger(r.status) ? `Docker exit ${r.status}` : "Docker command failed";
+}
+function owned(id) {
+  const inspect = docker("container", "inspect", "--format", `{{.Id}} {{index .Config.Labels "${key}"}}`, id);
+  return inspect.status === 0 && inspect.stdout.trim() === `${id} ${owner}`;
+}
 // Synchronous, so it runs on every way out: the last check, a thrown error, an app that never
 // answers, or Ctrl+C (made an exit below, since a signal ends Node without one).
-process.on("exit", () => { if (!keep) for (const n of started) docker("rm", "-f", `fsw-${n}`); });
+process.on("exit", () => {
+  if (keep) {
+    if (created.size) console.error(`keep: inspect containers with label ${label}`);
+    return;
+  }
+  for (const [n, id] of created) {
+    if (owned(id) && docker("rm", "-f", "-v", id).status === 0) continue;
+    console.error(`fsw-${n}: removal not confirmed for ${id}; inspect containers with label ${label}`);
+    if (!process.exitCode) process.exitCode = 1;
+  }
+});
 // (A signal waits while parity.mjs or look.mjs runs, which blocks; Ctrl+C reaches them too.)
 process.on("SIGINT", () => process.exit(130));
 process.on("SIGTERM", () => process.exit(143));
-for (const n of [reference, name]) {
-  docker("rm", "-f", `fsw-${n}`);
-  const run = docker(...runArgs(n, apps[n], "fixture", join(here, "fixtures")));
-  if (run.status !== 0) throw new Error(run.stderr);
-  started.push(n);
+for (const n of new Set([reference, name])) {
+  const [command, mode, ...args] = runArgs(n, apps[n], "fixture", join(here, "fixtures"));
+  if (command !== "run" || mode !== "-d") throw new Error("expected detached app run arguments");
+  const result = docker("create", "--label", label, ...args);
+  const id = result.stdout?.trim();
+  if (result.status !== 0 || !id || !/^[0-9a-f]{64}$/.test(id))
+    throw new Error(`fsw-${n}: create not acknowledged (${problem(result)}); inspect containers with label ${label}`);
+  created.set(n, id);
+  if (!owned(id)) throw new Error(`fsw-${n}: container ownership not confirmed; start refused`);
+  const start = docker("start", id);
+  if (start.status !== 0) throw new Error(`fsw-${n}: start not confirmed for ${id} (${problem(start)})`);
 }
 const base = `http://localhost:${app.port}`;
 for (const n of [reference, name]) {
@@ -44,8 +74,9 @@ for (const n of [reference, name]) {
     if (!ready) await sleep(250);
   }
   if (!ready) {
-    console.log(docker("logs", "--tail", "40", `fsw-${n}`).stderr);
-    throw new Error(`${n} did not answer in 120 s`);
+    const id = created.get(n);
+    const hint = keep && owned(id) ? `; inspect privately with docker logs ${id}` : "";
+    throw new Error(`${n} did not answer in 120 s${hint}`);
   }
   console.log(`${n} ready after ${Date.now() - started} ms`);
 }
@@ -110,5 +141,5 @@ if (!pages) {
   check("home page links item_5", (await (await fetchAgain(`${base}/`)).text()).includes('href="/items/item_5"'));
 }
 const again = secondTries ? ` (${secondTries} ${secondTries === 1 ? "request" : "requests"} needed a second try)` : "";
-console.log(`${failures.length ? `${failures.length} failed` : "all passed"}${again}`);
+console.log(`${failures.length ? `${failures.length} failed` : "parity checks passed"}${again}`);
 process.exit(failures.length ? 1 : 0);

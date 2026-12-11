@@ -9,10 +9,16 @@ import { fleetCatalogCommand, reservation, selection, tags } from "./cloud-contr
 import { digest } from "./cloud-local.mjs";
 import { descriptor } from "../json-api/contract.mjs";
 import { bootstrapMarker, bootstrapReadScript } from "./cloud-remote.mjs";
+import { leaseMsFor } from "./cloud-control-runtime.mjs";
 import { selectedApps } from "./registry.mjs";
 import { registration as streamRegistration } from "./test-fixtures/control-stream-fixture.mjs";
 
 export const commit = "a".repeat(40), campaign = "r21-0123456789abcdef", subject = "d".repeat(64);
+export function expireMonitorClose(path) {
+  const close = JSON.parse(readFileSync(path)), shift = Math.max(0, close.recoverAfterMs - Date.now() + 1);
+  close.closedAtMs -= shift; close.recoverAfterMs -= shift;
+  writeFileSync(path, JSON.stringify(close));
+}
 export const userId = "synthetic-user-0001", accountId = `user:${userId}`, context = "synthetic-cloud-control";
 export function syntheticPlacement(c8Regions = ["sfo2", "sfo3"]) {
   return { sizes: [{ slug: "c-8", available: true, regions: [...c8Regions] },
@@ -56,11 +62,12 @@ export function syntheticInspection(status = "blocked") {
 }
 export function archive(entries = []) {
   const pieces = [];
-  for (const { name, body = "", type = name.endsWith("/") ? "5" : "0", target = "" } of entries) {
+  for (const { name, prefix = "", body = "", type = name.endsWith("/") ? "5" : "0", target = "" } of entries) {
     const bytes = Buffer.from(body), h = Buffer.alloc(512);
     h.write(name, 0, 100, "ascii"); h.write("0000600\0", 100); h.write("0000000\0", 108); h.write("0000000\0", 116);
     h.write(`${bytes.length.toString(8).padStart(11, "0")}\0`, 124); h.write("00000000000\0", 136);
     h.fill(32, 148, 156); h.write(type, 156); h.write(target, 157, 100, "ascii"); h.write("ustar\0", 257); h.write("00", 263);
+    h.write(prefix, 345, 155, "ascii");
     const sum = h.reduce((a, b) => a + b, 0); h.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148);
     pieces.push(h, bytes, Buffer.alloc((512 - bytes.length % 512) % 512));
   }
@@ -74,7 +81,7 @@ export function harness(t, flags = {}) {
   const base = flags.stateRoot ?? (flags.fleetGroup === undefined ? slot : join(slot, flags.fleetGroup));
   const round = flags.round ?? "r21", local = join(base, `groups-${round}`), statePath = join(local, "state.json");
   mkdirSync(repo);
-  if (!flags.stateRoot) mkdirSync(slot);
+  if (!flags.stateRoot) mkdirSync(slot, { recursive: true });
   const hostId = flags.hostId ?? "123";
   let s = { ...reservation({ round, commit, token: flags.token ?? "0123456789abcdef" }), createIntentAt: new Date().toISOString(),
     status: "running", id: hostId, ip: "192.0.2.10", provider: { accountId, context }, fullGroupQualified: false };
@@ -135,7 +142,7 @@ export function harness(t, flags = {}) {
         writeFileSync(join(local, "monitor-journal.jsonl"), JSON.stringify({ kind: "progress", id: apparatus.id, payload: { state: "active" } }) + "\n");
         const done = new Promise((resolve) => {
           flags.completeMonitor = (terminal = true) => {
-            const closedAtMs = Date.now(), recoverAfterMs = closedAtMs + 30000;
+            const closedAtMs = Date.now(), recoverAfterMs = closedAtMs + 2 * leaseMsFor(apparatus.binding.helperSha256);
             if (terminal) supervisedTerminal = { registrationSha256: digest(JSON.stringify(apparatus)), sealSha256: digest("synthetic native seal") };
             const identity = { id: apparatus.id, binding: apparatus.binding };
             const value = terminal

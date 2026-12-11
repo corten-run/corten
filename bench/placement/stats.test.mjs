@@ -5,11 +5,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { gauss, rng } from "./model.mjs";
+import { boundedScanNormal, boundedScanSmoothed, failRateNormal, failRateSmoothed, gauss, rng } from "./model.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
 import { shuffled } from "./schedule.mjs";
 import { readPilot } from "./size.mjs";
-import { across, margin, MARGIN, median, ord, pct, placement, resolution, upperRank, win } from "./stats.mjs";
+import { across, block, margin, MARGIN, median, ord, pct, phaseEffect, placement, resolution, upperRank, win } from "./stats.mjs";
 import { blobs } from "./tags.mjs";
 
 const near = (got, want, what) => assert.ok(Math.abs(got - want) < 1e-12, `${what ?? ""} ${got} is not ${want}`);
@@ -42,6 +42,34 @@ test("a placement's statistic is the median of its pairs' changes, B / A - 1", (
   near(p.max, 0.04);
   assert.equal(median([3, 1, 2]), 2);
   assert.equal(median([4, 1, 2, 3]), 2.5);
+});
+
+test("a block averages each side's four costs by repetition before either ratio and then takes the medians", () => {
+  const costs = [
+    [[100, 200, 400], [200, 100, 800]],
+    [[300, 300, 300], [300, 300, 300]],
+    [[100, 100, 100], [100, 100, 100]],
+    [[500, 400, 200], [500, 400, 200]],
+  ];
+  const b = block(costs);
+  assert.deepEqual([b.a, b.b], [250, 275]);
+  near(b.median, 0.1); near(b.swapped, 1000 / 1100 - 1);
+  near(b.min, -0.1); near(b.max, 0.4);
+  assert.throws(() => block(costs.slice(0, 3)), /four placements/);
+  costs[3][1].pop();
+  assert.throws(() => block(costs), /all their pairs/);
+});
+
+test("the phase diagnostic predicts held-out placements and rejects sparse or uninformative cells", () => {
+  const phases = [0, 16, 32, 48];
+  const sample = (delta) => phases.flatMap((a) => phases.flatMap((b) => [-0.001, 0, 0.001].map((e) => ({ a, b, median: delta(a, b, e) }))));
+  const follows = phaseEffect(sample((a, b, e) => (b - a) / 800 + e));
+  assert.equal(follows.followsPhase, true);
+  assert.ok(follows.explained > 0.99);
+  assert.deepEqual(follows.counts, Array(16).fill(3));
+  assert.equal(phaseEffect(sample((a, b, e) => e)).followsPhase, false);
+  assert.equal(phaseEffect(sample(() => 0.013)).explained, null);
+  assert.equal(phaseEffect(sample((a, b, e) => (b - a) / 800 + e).slice(1)).explained, null);
 });
 
 test("across placements: the median of the medians, the j-th smallest and the (K + 1 - j)-th", () => {
@@ -119,6 +147,35 @@ test("eligibility: complete, no drift over the run's order, zero inside the inte
   assert.deepEqual(eligibility({ complete: true, medians: bell.map((x) => Math.exp(400 * x) / 100) }).models, ["smoothed"]);
 });
 
+test("reused placement draws preserve the two bounded model counts for every tested width", () => {
+  const draws = 1000, seed = 7103, limit = 50;
+  const pilot = Array.from({ length: 30 }, (_, i) => [(i - 14.5) / 1300, (i - 14.5) / -1500]);
+  for (const [scan, reference] of [
+    [boundedScanNormal(0.008, draws, seed, limit), (K) => failRateNormal(K, 0.008, draws, seed, limit)],
+    [boundedScanSmoothed(pilot, draws, seed, limit), (K) => {
+      const { bandwidth, ...reading } = failRateSmoothed(pilot, K, draws, seed, limit);
+      return reading;
+    }],
+  ]) {
+    const rates = [];
+    for (const K of [5, 12, 50, 21, 254, 12]) {
+      const actual = scan(K);
+      assert.deepEqual(actual, reference(K));
+      rates.push(actual.rate);
+    }
+    assert.ok(rates.includes((limit + 1) / draws));
+    assert.ok(rates.some((rate) => rate <= limit / draws));
+  }
+});
+
+test("a bounded scan that exhausts its cache still reads the rest at the original seed", () => {
+  const draws = 17000, seed = 149, limit = 850;
+  const scan = boundedScanNormal(0.002, draws, seed, limit);
+  // 17,000 * 254 > 4 MiB; this small spread does not stop the failing-count scan early.
+  assert.deepEqual(scan(254), failRateNormal(254, 0.002, draws, seed, limit));
+  assert.deepEqual(scan(5), failRateNormal(5, 0.002, draws, seed, limit));
+});
+
 // The fourth run's A/A (tag evidence/placement-sizing-1999, results/aa-old, 100 placements of 8
 // pairs), read by the sizing kit's own readPilot from the files as the tag keeps them.
 test("the sizing check gives the counts the Choice quotes from the fourth run's A/A", () => {
@@ -147,6 +204,11 @@ test("the sizing check gives the counts the Choice quotes from the fourth run's 
   // (the 55th), and the smoothed resample in 9,996 at 69 and 12,134 at 70."
   assert.deepEqual(failing(pilot, ["normal"], 91), [{ model: "normal", failing: 9037, rank: 54 }]);
   assert.deepEqual(failing(pilot, ["normal"], 92), [{ model: "normal", failing: 10823, rank: 55 }]);
+  // Admission stops a model when the count cannot pass, but keeps the exact count on a pass.
+  for (const [model, k, count] of [["normal", 91, 9037], ["normal", 92, LIMIT + 1], ["smoothed", 69, 9996], ["smoothed", 70, LIMIT + 1]]) {
+    const [bounded] = failing(pilot, [model], k, LIMIT);
+    assert.deepEqual(bounded, { model, failing: count, rank: upperRank(k) });
+  }
   // The rule over those two K's: 69 passes; a larger K, 70, does not.
   const s = sizeByRule(pilot, e.models, { from: 69, to: 70 });
   assert.equal(s.K, 69);
@@ -154,6 +216,14 @@ test("the sizing check gives the counts the Choice quotes from the fourth run's 
   const none = sizeByRule(pilot, e.models, { from: 70, to: 70 });
   assert.equal(none.K, null);
   assert.deepEqual(none.tried, [{ K: 70, counts: [{ model: "smoothed", failing: 12134, rank: 43 }] }]);
+  // Use the admission path across enough draws to exceed its cache and still accept the
+  // first passing width, with its exact historical failure count.
+  const bounded = sizeByRule(pilot, e.models, { from: 68, to: 70, stopAfter: LIMIT });
+  assert.equal(bounded.K, 69);
+  assert.deepEqual(bounded.tried, [
+    { K: 68, counts: [{ model: "smoothed", failing: LIMIT + 1, rank: upperRank(68) }] },
+    { K: 69, counts: [{ model: "smoothed", failing: 9996, rank: 42 }] },
+  ]);
   // Under each model kept: at 69 the smoothed resample passes and the normal model does not, so
   // were both kept 69 would not be a K. Each K tried is handed on as the scan goes.
   const seen = [], both = sizeByRule(pilot, ["normal", "smoothed"], { from: 69, to: 69, each: (t) => seen.push(t.K) });

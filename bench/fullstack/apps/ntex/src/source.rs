@@ -1,9 +1,17 @@
+use http_body_util::{BodyExt, Empty};
+use hyper::{Request, StatusCode, body::Bytes, client::conn::http1, header};
+use hyper_util::rt::TokioIo;
+use ntex::util::{Either, select};
 use serde::de::DeserializeOwned;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, error::Error, pin::pin, sync::Arc, time::Duration};
+use tokio::net::TcpStream;
+use url::Position;
+
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub enum Source<T> {
     Fixture(HashMap<String, Arc<T>>),
-    Api(reqwest::Client, reqwest::Url, &'static str),
+    Api(reqwest::Url, &'static str),
 }
 
 impl<T: DeserializeOwned> Source<T> {
@@ -13,31 +21,211 @@ impl<T: DeserializeOwned> Source<T> {
             let path = std::env::var(format!("{key}_FIXTURE_PATH")).unwrap_or_else(|_| format!("/fixtures/{name}.json"));
             return Self::Fixture(serde_json::from_slice(&std::fs::read(path).expect("fixture file")).expect("typed fixture"));
         }
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
-            .pool_idle_timeout(Duration::from_secs(4))
-            .build()
-            .expect("HTTP client");
-        let base = std::env::var("API_BASE").unwrap_or_else(|_| "http://localhost:8080".into()).parse().expect("upstream URL");
-        Self::Api(client, base, name)
+        Self::api(&std::env::var("API_BASE").unwrap_or_else(|_| "http://localhost:8080".into()), name)
+    }
+
+    fn api(base: &str, name: &'static str) -> Self {
+        Self::Api(base.parse().expect("upstream URL"), name)
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<Arc<T>>, Box<dyn std::error::Error>> {
         match self {
             Self::Fixture(records) => Ok(records.get(id).cloned()),
-            Self::Api(client, base, name) => {
+            Self::Api(base, name) => {
                 let mut url = base.clone();
                 url.path_segments_mut().expect("hierarchical upstream URL").pop_if_empty().extend([*name, "records", id]);
-                let reply = client.get(url).send().await?;
-                if reply.status() == reqwest::StatusCode::NOT_FOUND {
+                let (status, bytes) = tokio::time::timeout(UPSTREAM_TIMEOUT, exchange(&url)).await??;
+                if status == StatusCode::NOT_FOUND {
                     return Ok(None);
                 }
-                if !reply.status().is_success() {
-                    return Err(format!("upstream returned {}", reply.status()).into());
+                if !status.is_success() {
+                    return Err(format!("upstream returned {status}").into());
                 }
-                Ok(Some(Arc::new(reply.json::<T>().await?)))
+                Ok(Some(Arc::new(serde_json::from_slice(&bytes)?)))
             }
         }
+    }
+}
+
+async fn exchange(url: &reqwest::Url) -> Result<(StatusCode, Bytes), Box<dyn Error>> {
+    if url.scheme() != "http" || !url.username().is_empty() || url.password().is_some() {
+        return Err("native record source requires direct HTTP without credentials".into());
+    }
+    let host = url.host_str().ok_or("native record source requires a host")?;
+    let request = Request::get(&url[Position::BeforePath..Position::AfterQuery])
+        .header(header::ACCEPT, "*/*")
+        .header(header::HOST, &url[Position::BeforeHost..Position::AfterPort])
+        .body(Empty::<Bytes>::new())?;
+    let socket = TcpStream::connect((host.trim_matches(['[', ']']), url.port().unwrap_or(80))).await?;
+    socket.set_nodelay(true)?;
+    let (mut sender, connection) = http1::handshake(TokioIo::new(socket)).await?;
+    let mut read = pin!(async {
+        let reply = sender.send_request(request).await?;
+        let status = reply.status();
+        let mut body = reply.into_body();
+        if status.is_success() {
+            Ok((status, body.collect().await?.to_bytes()))
+        } else {
+            while let Some(frame) = body.frame().await {
+                frame?;
+            }
+            Ok((status, Bytes::new()))
+        }
+    });
+    // Keep the HTTP driver in this future, so returning or being dropped also drops the socket.
+    match select(read.as_mut(), connection).await {
+        Either::Left(response) => response,
+        Either::Right(result) => {
+            result?;
+            read.await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, ErrorKind, Read, Write},
+        net::TcpListener,
+        time::Instant,
+    };
+
+    async fn check_timeout_closes_socket(prefix: &'static [u8]) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let authority = listener.local_addr().unwrap();
+        let source = Source::<serde_json::Value>::api(&format!("http://{authority}/root/?key=value"), "marketplace");
+        let (returned, wait) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let accept_until = std::time::Instant::now() + Duration::from_secs(12);
+            let socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < accept_until => {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(err) => panic!("upstream did not accept the GET: {err}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert_ne!(socket.read_line(&mut head).unwrap(), 0);
+            }
+            assert_eq!(head.lines().next().unwrap(), "GET /root/marketplace/records/probe?key=value HTTP/1.1");
+            let headers: Vec<_> = head.lines().skip(1).filter(|line| !line.is_empty()).map(str::to_ascii_lowercase).collect();
+            assert_eq!(headers.len(), 2, "{headers:?}");
+            assert!(headers.contains(&format!("host: {authority}")));
+            assert!(headers.contains(&"accept: */*".to_owned()));
+            socket.get_mut().write_all(prefix).unwrap();
+            wait.recv_timeout(Duration::from_secs(13)).unwrap();
+            socket.read(&mut [0])
+        });
+        let error = source.get("probe").await.unwrap_err();
+        let _ = returned.send(());
+        // Do not yield to an HTTP driver task after the source future returns.
+        let observed = server.join().unwrap();
+        assert!(error.is::<tokio::time::error::Elapsed>());
+        assert!(matches!(observed, Ok(0)), "upstream socket still open when the deadline returned: {observed:?}");
+    }
+
+    #[ntex::test]
+    async fn native_timeout_closes_socket_before_headers() {
+        check_timeout_closes_socket(b"").await;
+    }
+
+    #[ntex::test]
+    async fn native_timeout_closes_socket_mid_body() {
+        check_timeout_closes_socket(b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{").await;
+    }
+
+    #[ntex::test]
+    async fn native_not_found_requires_a_complete_upstream_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let source = Source::<serde_json::Value>::api(&format!("http://{}", listener.local_addr().unwrap()), "catalog");
+        let server = std::thread::spawn(move || {
+            for (id, length) in [("complete", 2), ("truncated", 64)] {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "no GET arrived");
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(error) => panic!("accept failed: {error}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut request = BufReader::new(&mut socket);
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert_ne!(request.read_line(&mut head).unwrap(), 0);
+                }
+                assert!(head.starts_with(&format!("GET /catalog/records/{id} HTTP/1.1\r\n")));
+                write!(socket, "HTTP/1.1 404 Not Found\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{{}}").unwrap();
+            }
+        });
+        let complete = source.get("complete").await;
+        let truncated = source.get("truncated").await;
+        server.join().unwrap();
+        assert!(complete.unwrap().is_none());
+        assert!(truncated.is_err(), "truncated upstream 404 must not establish a missing record");
+    }
+
+    #[ntex::test]
+    async fn native_json_does_not_reuse_upstream_connections() {
+        #[derive(serde::Deserialize)]
+        struct Record {
+            title: String,
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let source = Source::<Record>::api(&format!("http://{}", listener.local_addr().unwrap()), "catalog");
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for connection in 0..2 {
+                let (socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                socket.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+                let mut socket = BufReader::new(socket);
+                while requests.len() < 2 {
+                    let mut request = String::new();
+                    if socket.read_line(&mut request).unwrap() == 0 {
+                        break;
+                    }
+                    assert!(request.ends_with("\r\n"));
+                    let mut header = String::new();
+                    loop {
+                        header.clear();
+                        assert_ne!(socket.read_line(&mut header).unwrap(), 0);
+                        if header == "\r\n" {
+                            break;
+                        }
+                    }
+                    let body = format!(r#"{{"title":"Fresh {}"}}"#, requests.len());
+                    requests.push((connection, request));
+                    write!(
+                        socket.get_mut(),
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+                if requests.len() == 2 {
+                    break;
+                }
+            }
+            requests
+        });
+        for i in 0..2 {
+            assert_eq!(source.get("record_1").await.unwrap().unwrap().title, format!("Fresh {i}"));
+        }
+        let line = "GET /catalog/records/record_1 HTTP/1.1\r\n";
+        assert_eq!(server.join().unwrap(), [(0, line.to_string()), (1, line.to_string())]);
     }
 }

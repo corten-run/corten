@@ -27,6 +27,7 @@ import { patchUploads, uploads } from "./smoke/uploads.mjs";
 import { prefetch, navAlso, navAmp, navFar, navNul } from "./smoke/prefetch.mjs";
 import { pageRefresh } from "./smoke/page-refresh.mjs";
 import { dataClients } from "./smoke/data-clients.mjs";
+import { svgNavigation } from "./smoke/svg-nav.mjs";
 import { withoutJs } from "./smoke/without-js.mjs";
 
 // Areas run in order and share their pages, routes, and listeners.
@@ -52,8 +53,8 @@ await runSmoke(async (browser) => {
   const { zero } = await submitKeys(page, holdWatch, failWatch, errors, browser, bug, cut);
   await submitQueue(holdWatch, page, abandoned, errors, zero);
   await queuedPage(browser);
-  const { redirectName } = await busyForms(page);
-  const { sectors, styleLinks, noteBorder } = await sectionNavigation(feedSources, page, redirectName, openFeeds, holdWatch, abandoned, openStreams, swaps);
+  const busyRedirect = await busyForms(page, feedSources);
+  const { sectors, styleLinks, noteBorder } = await sectionNavigation(feedSources, page, busyRedirect, openFeeds, holdWatch, abandoned, openStreams, swaps);
   await scroll(swaps, page, errors, browser, noSwaps);
   await appendPatches(browser, swaps, noSwaps);
   await redirects(browser, bug, page, live, sectors, swaps, styleLinks, noteBorder, noSwaps);
@@ -75,6 +76,7 @@ await runSmoke(async (browser) => {
   await navAmp(browser, swaps);
   await navFar(browser, swaps);
   await navNul(browser, swaps);
+  await svgNavigation(browser);
   await pageRefresh(page, swaps, noSwaps, errors, signsIn);
   await uploads(page, live, errors, signsIn);
   await dataClients(page, browser);

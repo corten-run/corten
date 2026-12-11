@@ -4,10 +4,13 @@ import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { constants, closeSync, existsSync, fsyncSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join, resolve, relative } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { durable, digest, fileHash, physical, regular, syncDirectory } from "./cloud-local.mjs";
+import { leaseMsFor } from "./cloud-control-runtime.mjs";
 import { streamLimits, verifyApparatus } from "./isolated/control-stream.mjs";
 import { auditDelivery, replayAuditDelivery } from "./cloud-audit.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
+import { jsonPreparationRound } from "./registry.mjs";
 
 function monitorRegistration(local, state) {
   const value = JSON.parse(regular(join(local, "monitor-registration.json"))), monitor = state.control.monitor;
@@ -125,7 +128,8 @@ export function livePeerLease(local, state) {
     if (["progress", "audit-begin", "audit-end", "delivery-sealed"].includes(frame.kind)) continue;
     if (frame.kind !== "peer-lease" || !Number.isSafeInteger(frame.atMs)) return false;
     const age = Date.now() - frame.atMs;
-    return age >= 0 && age < streamLimits.leaseMs && monitorRegistration(local, state).host.hostname === state.name && !ended();
+    return age >= 0 && age < leaseMsFor(state.control.helperSha256)
+      && monitorRegistration(local, state).host.hostname === state.name && !ended();
   }
   return false;
 }
@@ -140,22 +144,26 @@ export function streamRecoveryReady(local, monitor) {
   assert.equal(closed.id, monitor.id); assert.equal(closed.remoteDrained, false);
   assert.deepEqual(closed.binding, registration.binding); assert.deepEqual(status.binding, registration.binding);
   assert.ok(Number.isSafeInteger(closed.closedAtMs) && closed.closedAtMs > 0);
-  assert.equal(closed.recoverAfterMs, closed.closedAtMs + 2 * streamLimits.leaseMs);
+  assert.equal(closed.recoverAfterMs, closed.closedAtMs + 2 * leaseMsFor(registration.binding.helperSha256), "monitor recovery delay differs");
   return Date.now() >= closed.recoverAfterMs;
 }
 
-function requireAcknowledgedStart(state) {
-  assert.ok(state.control.sealed.includes("bootstrap") && state.control.ledger.every(r => r.localTerminal));
+function requireAcknowledgedStart(state, ledger = state.control.ledger) {
+  assert.ok(state.control.sealed.includes("bootstrap") && ledger.every(r => r.localTerminal), "acknowledged control prefix required");
   const start = digest(`set -euo pipefail\nsystemctl start ${state.unit}\n`);
-  assert.ok(state.control.ledger.some(r => r.request.epoch === "bootstrap" && r.code === 0
+  assert.ok(ledger.some(r => r.request.epoch === "bootstrap" && r.code === 0
     && r.request.invocation.channel === "ssh" && r.request.invocation.requestSha256 === start), "acknowledged unit start required");
 }
 
 export function settledMonitor(local, state) {
+  return settledMonitorWithLedger(local, state, state.control.ledger);
+}
+
+function settledMonitorWithLedger(local, state, ledger) {
   const m = state.control.monitor, terminal = localStreamStatus(local);
   assert.ok(m.phase === "closed" && terminal.kind === "terminal" || m.phase === "invalid" && terminal.kind === "invalid",
     "saved monitor is not settled");
-  requireAcknowledgedStart(state);
+  requireAcknowledgedStart(state, ledger);
   assert.ok(streamRecoveryReady(local, m), "closed monitor lease required");
   return { registration: monitorRegistration(local, state), terminal };
 }
@@ -164,7 +172,7 @@ export function settledMonitor(local, state) {
 // This is local custody only. It does not say what happened on the guest.
 export function requireOrphanedAuditMonitor(local, state) {
   requireAcknowledgedStart(state);
-  const { id, host } = monitorRegistration(local, state), { group, round } = state;
+  const { id, host, binding } = monitorRegistration(local, state), { group, round } = state;
   assert.ok(group === "json-api" || group === "mixed-production", "unsupported native audit group");
   assert.ok(host.hostname === state.name, "monitor hostname differs");
   const requireJournal = (value) => assert.ok(value, "monitor journal requires reconciliation");
@@ -195,7 +203,7 @@ export function requireOrphanedAuditMonitor(local, state) {
     }
   }
   requireJournal(registered && !leaseNeedsEarlierActive && audit.length === 3);
-  assert.ok(lastLease && now - lastLease >= 2 * streamLimits.leaseMs, "expired peer lease required");
+  assert.ok(lastLease && now - lastLease >= 2 * leaseMsFor(binding.helperSha256), "expired peer lease required");
   const [delivery, end, begin] = audit, { campaign, subjectSha256 } = begin;
   requireJournal(typeof campaign === "string" && campaign.startsWith(round + "-") && /^[a-f0-9]{16}$/.test(campaign.slice(round.length + 1))
     && delivery.campaign === campaign && [end, delivery].every((p) => p.subjectSha256 === subjectSha256));
@@ -219,13 +227,183 @@ export function requireUnfinishedJournal(path, monitorId) {
   assert.ok(registered, "monitor journal requires reconciliation");
 }
 
+export function requirePreplanJournal(local, registration) {
+  const { code, signal } = JSON.parse(regular(join(local, "monitor-local-closed.json"), 8192));
+  const required = (ok) => assert.ok(ok, "monitor journal requires reconciliation");
+  required(Number.isInteger(code) && code >= 0 && code <= 255 && signal === null
+    || code === null && typeof signal === "string" && /^SIG[A-Z0-9]+$/.test(signal));
+  const expected = [
+    { kind: "local-closed", code, signal, remoteTerminal: false },
+    { schema: "benchmark-control-frame/v1", id: registration.id, sequence: 1, kind: "registered", payload: registration },
+  ];
+  let rows = 0;
+  // The journal reader walks backward from closure to registration.
+  for (const frame of journalFrames(join(local, "monitor-journal.jsonl"), true))
+    required(rows < expected.length && isDeepStrictEqual(frame, expected[rows++]));
+  required(rows === expected.length);
+}
+
+// A complete export is not a delivery. Match only the stopped JSON audit wait,
+// not an arbitrary prefix of a stream that may have accepted an audit.
+export function requireStoppedJsonAuditWait(local, state) {
+  const required = (ok) => assert.ok(ok, "stopped JSON audit wait journal differs");
+  const registration = monitorRegistration(local, state), { id } = registration;
+  required(registration.host.hostname === state.name && streamRecoveryReady(local, state.control.monitor));
+  const invalid = localStreamStatus(local);
+  required(invalid.kind === "invalid" && invalid.publicationRevoked === true && invalid.remoteTerminal === false);
+  const closed = JSON.parse(regular(join(local, "monitor-local-closed.json"), 8192));
+  required(Number.isInteger(closed.code) && closed.code >= 0 && closed.code <= 255 && closed.signal === null
+    || closed.code === null && typeof closed.signal === "string" && /^SIG[A-Z0-9]+$/.test(closed.signal));
+  const ready = JSON.parse(regular(join(local, "monitor-audit-json-api-ready.json"), 8192));
+  required(ready?.group === "json-api" && typeof ready.campaign === "string"
+    && new RegExp(`^${state.round}-[a-f0-9]{16}$`).test(ready.campaign)
+    && typeof ready.subjectSha256 === "string" && /^[a-f0-9]{64}$/.test(ready.subjectSha256));
+  const { campaign, group, subjectSha256 } = ready;
+  required(isDeepStrictEqual(ready, { campaign, group, subjectSha256 }));
+  physical(join(local, "monitor-audit-json-api"));
+  let subject;
+  try { subject = auditSubject(local, ready, state.commit); }
+  catch { throw new Error("stopped JSON audit wait subject differs"); }
+  const { campaignSha256 } = subject;
+  assert.ok(subject.round === jsonPreparationRound(state.round) && typeof campaignSha256 === "string"
+    && /^[a-f0-9]{64}$/.test(campaignSha256), "stopped JSON audit wait subject differs");
+  let step = 0, sequence = Infinity, leaseAt = closed.closedAtMs, sawLease = false;
+  for (const frame of journalFrames(join(local, "monitor-journal.jsonl"), true, streamLimits.frameBytes)) {
+    if (step === 0) {
+      required(isDeepStrictEqual(frame, { kind: "local-closed", code: closed.code, signal: closed.signal, remoteTerminal: false }));
+      step++;
+      continue;
+    }
+    required(step <= 4 && frame?.id === id);
+    if (frame.kind === "peer-lease") {
+      required(step <= 3 && Object.keys(frame).length === 3
+        && Number.isSafeInteger(frame.atMs) && frame.atMs > 0 && frame.atMs <= leaseAt);
+      leaseAt = frame.atMs; sawLease = true;
+      continue;
+    }
+    const { kind, payload } = frame;
+    required(Object.keys(frame).length === 5 && frame.schema === "benchmark-control-frame/v1"
+      && Number.isSafeInteger(frame.sequence) && frame.sequence > 0 && frame.sequence <= 1000000
+      && frame.sequence < sequence && payload && typeof payload === "object" && !Array.isArray(payload));
+    sequence = frame.sequence;
+    if (step === 1) {
+      required(kind === "audit-end");
+      required(isDeepStrictEqual(payload, { group, subjectSha256 }));
+    } else if (step === 2) {
+      required(kind === "audit-begin");
+      required(isDeepStrictEqual(payload, ready));
+    } else if (step === 3) required(kind === "progress" && payload.state === "active"
+      && payload.round === state.round && payload.campaign === campaign && payload.campaignSha256 === campaignSha256);
+    else required(kind === "registered" && sequence === 1 && digest(JSON.stringify(payload)) === state.control.monitor.registrationSha256);
+    step++;
+  }
+  required(step === 5 && sawLease);
+  return closed.recoverAfterMs;
+}
+
 export function sealedMonitor(local, state) {
+  return sealedMonitorWithLedger(local, state, state.control.ledger);
+}
+
+function sealedMonitorWithLedger(local, state, ledger) {
   assert.equal(state.control.monitor.phase, "closed");
-  const { registration, terminal } = settledMonitor(local, state);
+  const { registration, terminal } = settledMonitorWithLedger(local, state, ledger);
+  requireSealedLocalClose(local, terminal);
+  return { registration, terminal };
+}
+
+export function withoutPinnedArchiveRead(ledger, sequence, requestSha256) {
+  const row = ledger[sequence], request = row?.request, invocation = request?.invocation;
+  assert.ok(row?.localTerminal === false && !Object.hasOwn(row, "code") && request?.sequence === sequence
+    && request.epoch === "collection" && !Object.hasOwn(request, "seal") && invocation?.channel === "ssh"
+    && invocation.purpose === "collection" && invocation.deadlineMs === 900000
+    && digest(JSON.stringify(request)) === requestSha256
+    && ledger.every((r, i) => i === sequence || r.localTerminal === true), "pinned archive read or acknowledged ledger differs");
+  return ledger.filter((_, i) => i !== sequence);
+}
+
+// Only the original r173 final archive hash (not a pack, upload, download or
+// acknowledgement) may be set aside in the explicit measured recovery paths.
+export function sealedMonitorForCollection(local, state, archiveReadDigest) {
+  if (state.round !== "r173" || state.group !== "mixed-production"
+    || state.commit !== "c610af4f6090bad7ba3b38aa206f15ff0ef9bd57"
+    || state.archiveSha256 !== "c387f0a6c4712a7a3dc61249f2ab761b7d7b1f1bc514e513815bbf1cb3ee0049"
+    || state.control.ledger.every(row => row.localTerminal === true)) return sealedMonitor(local, state);
+  const pendingArchiveReadSha256 = "9acf686d56288bf5b2e66dfa0b699464249424f0fdc9214623fdc7e9bb0bfc3a";
+  const ledger = withoutPinnedArchiveRead(state.control.ledger, 36, pendingArchiveReadSha256);
+  assert.ok(state.status === "collected" && state.collectedAt && state.validation?.status === "verified" && state.exitCode === 0
+    && state.evidenceOutcome === "validated" && state.launchHostKeySha256 && state.fleet?.single?.group === state.group
+    && !state.fleet.single.offlineHandoff, "verified pinned archive required");
+  const result = sealedMonitorWithLedger(local, state, ledger);
+  assert.equal(result.registration.host.hostname, state.name, "monitor hostname differs");
+  assert.equal(state.control.ledger[36].request.invocation.requestSha256, archiveReadDigest(result.registration.host.bootId),
+    "pinned archive read payload differs");
+  return { ...result, pendingArchiveReadSha256 };
+}
+
+function requireSealedLocalClose(local, terminal) {
   const closed = JSON.parse(regular(join(local, "monitor-local-closed.json")));
   assert.ok(closed.code === 0 && closed.signal === null);
   assert.ok(terminal.kind === "terminal" && terminal.nativeTerminal === true && terminal.localClosed === true && terminal.remoteDrained === false);
   assert.match(terminal.sealSha256, /^[a-f0-9]{64}$/);
+  return closed;
+}
+
+function requireRetainedTerminalJournal(local, state, terminal, closedAtMs) {
+  const { id, registrationSha256 } = state.control.monitor, { campaign, sealSha256 } = terminal;
+  const prefix = state.round + "-";
+  assert.ok(typeof campaign === "string" && campaign.startsWith(prefix) && /^[a-f0-9]{16}$/.test(campaign.slice(prefix.length)),
+    "invalid terminal campaign");
+  const required = (ok) => assert.ok(ok, "retained download monitor journal differs");
+  let registered = false, sequence = Infinity, leaseAt = closedAtMs;
+  // Read newest first. Challenge and transfer frames are not journaled, so
+  // wire sequence numbers need not be contiguous.
+  for (const frame of journalFrames(join(local, "monitor-journal.jsonl"), true, streamLimits.frameBytes)) {
+    required(!registered && frame?.id === id);
+    const { kind, payload } = frame;
+    if (kind === "peer-lease") {
+      required(sequence !== Infinity && Object.keys(frame).length === 3
+        && Number.isSafeInteger(frame.atMs) && frame.atMs > 0 && frame.atMs <= leaseAt);
+      leaseAt = frame.atMs;
+      continue;
+    }
+    required(Object.keys(frame).length === 5 && frame.schema === "benchmark-control-frame/v1"
+      && Number.isSafeInteger(frame.sequence) && frame.sequence > 0 && frame.sequence < sequence && frame.sequence <= 1000000
+      && payload && typeof payload === "object" && !Array.isArray(payload));
+    if (sequence === Infinity) {
+      assert.ok(kind === "terminal" && Object.keys(payload).length === 4 && payload.id === id
+        && payload.nativeTerminal === true && payload.campaign === campaign && payload.sealSha256 === sealSha256,
+      "monitor journal has no matching terminal frame");
+    } else if (kind === "registered") {
+      required(frame.sequence === 1 && digest(JSON.stringify(payload)) === registrationSha256);
+      registered = true;
+    } else {
+      required(kind === "progress" && typeof payload.state === "string" && payload.state.length > 0
+        && (payload.round === undefined || payload.round === state.round)
+        && (payload.campaign === undefined || payload.campaign === campaign));
+    }
+    sequence = frame.sequence;
+  }
+  required(registered);
+}
+
+// Local classification only. A pending read is not a settled download, proof
+// of process-tree closure, an archive hash, or authorization to retry.
+export function retainedTerminalDownload(local, state) {
+  const { monitor, ledger } = state.control;
+  assert.equal(monitor.phase, "closed");
+  const last = ledger.at(-1), request = last?.request, destination = join(local, "results.tgz.download");
+  assert.ok(last && !last.localTerminal && request?.epoch === "collection" && request.invocation?.channel === "sftp",
+    "one unacknowledged collection download required");
+  requireAcknowledgedStart(state, ledger.slice(0, -1));
+  assert.equal(request.invocation.requestSha256, digest(JSON.stringify([`root@${state.ip}:/bench/results.tgz`, destination])),
+    "not the original archive download");
+  regular(destination, 0);
+  const registration = monitorRegistration(local, state), terminal = localStreamStatus(local);
+  assert.equal(registration.host.hostname, state.name, "monitor hostname differs");
+  assert.ok(streamRecoveryReady(local, monitor), "closed monitor lease required");
+  const { closedAtMs } = requireSealedLocalClose(local, terminal);
+  requireRetainedTerminalJournal(local, state, terminal, closedAtMs);
   return { registration, terminal };
 }
 
@@ -268,6 +446,7 @@ export function queueStreamAudit(local, state, options, approvedDeliverySha256) 
 }
 
 export function openControlStream({ repo, argv, env, expected, local, launch = spawn, interrupted = () => false, peerLease = false }) {
+  const leaseMs = leaseMsFor(expected.binding.helperSha256);
   physical(local); assert.ok(!existsSync(join(local, "monitor-journal.jsonl")), "monitor cannot restart/adopt a stream");
   const fd = openSync(join(local, "monitor-journal.jsonl"), "wx", 0o600);
   let bytes = 0, sequence = 0, buffer = Buffer.alloc(0), registration, terminal, child, timer, file, audit, auditBytes = 0;
@@ -292,16 +471,22 @@ export function openControlStream({ repo, argv, env, expected, local, launch = s
   };
   function revoke() {
     if (!existsSync(join(local, "monitor-invalid.json"))) durable(join(local, "monitor-invalid.json"), JSON.stringify({
-      id: expected.id, binding: expected.binding, at: new Date().toISOString(), recoverAfterMs: Date.now() + 2 * streamLimits.leaseMs,
+      id: expected.id, binding: expected.binding, at: new Date().toISOString(), recoverAfterMs: Date.now() + 2 * leaseMs,
       publicationRevoked: true, remoteTerminal: false }));
+  }
+  function rejectUnclosed() {
+    if (settled) return;
+    revoke(); closeSync(fd); settled = true; child?.stdin.destroy(); doneReject(uncertain());
   }
   function fail() {
     if (settled || closing) return;
     if (file) { closeSync(file.fd); file = undefined; }
-    closing = true; revoke(); clearInterval(timer); child?.stdin.destroy();
+    closing = true; revoke(); child?.stdin.destroy();
     // Closing input requests cooperative EOF only. No guessed remote/local kill.
     readyReject(uncertain());
-    timer = setTimeout(() => { if (!settled) { closeSync(fd); settled = true; doneReject(uncertain()); } }, streamLimits.leaseMs);
+    if (!terminal) {
+      clearInterval(timer); timer = setTimeout(rejectUnclosed, streamLimits.legacyLeaseMs);
+    }
   }
   const replaceProgress = (frame) => {
     // Progress is append-only in the journal; a separate exclusive latest frame
@@ -403,7 +588,9 @@ export function openControlStream({ repo, argv, env, expected, local, launch = s
       else if (kind === "terminal") {
         assert.equal(audit, undefined, "terminal with incomplete audit export");
         assert.equal(payload.id, expected.id); assert.equal(payload.nativeTerminal, true); assert.match(payload.sealSha256, /^[a-f0-9]{64}$/);
-        terminal = payload; append(frame); send("close", {}); child.stdin.end();
+        terminal = payload;
+        clearInterval(timer); timer = setTimeout(rejectUnclosed, Math.min(streamLimits.legacyLeaseMs, deadline - Date.now()));
+        append(frame); send("close", {}); child.stdin.end();
       } else assert.fail("unknown control stream frame");
     }
   }
@@ -431,10 +618,10 @@ export function openControlStream({ repo, argv, env, expected, local, launch = s
         const reported = Array.from(stderr.toString("latin1").matchAll(/^CORTEN_MONITOR_FAULT ([0-9a-f]{32}) ([1-9][0-9]{0,4})\n/gm));
         const helperLine = code !== 0 && registration && reported.length === 1 && reported[0][1] === expected.id ? Number(reported[0][2]) : null;
         durable(join(local, "monitor-local-closed.json"), JSON.stringify({ id: expected.id, binding: expected.binding,
-          code, signal, remoteDrained: false, closedAtMs, recoverAfterMs: closedAtMs + 2 * streamLimits.leaseMs,
+          code, signal, remoteDrained: false, closedAtMs, recoverAfterMs: closedAtMs + 2 * leaseMs,
           ...(helperLine !== null ? { helperLine } : {}) }));
         if (late) return; // Uncertain result and closed journal stand; only add the actual local observation.
-        if (!terminal || closing || code !== 0 || signal !== null || buffer.length) {
+        if (!terminal || closing || interrupted() || closedAtMs >= deadline || code !== 0 || signal !== null || buffer.length) {
           revoke(); append({ kind: "local-closed", code, signal, remoteTerminal: false });
           readyReject(uncertain()); doneResolve({ terminal: false, remoteDrained: false, publicationRevoked: true });
         } else {
@@ -446,7 +633,8 @@ export function openControlStream({ repo, argv, env, expected, local, launch = s
     let delivered = new Set(), delivery;
     timer = setInterval(() => {
       try {
-        assert.ok(!interrupted() && Date.now() < deadline && Date.now() - last < streamLimits.leaseMs, "monitor lease lost");
+        assert.ok(!interrupted() && Date.now() < deadline
+          && Date.now() - last < (registration ? leaseMs : streamLimits.legacyLeaseMs), "monitor lease lost");
         if (terminal || closing || child.stdin.writableLength > 65536) return;
         if (!delivery) for (const group of ["json-api", "mixed-production"]) {
           const path = join(local, `monitor-delivery-${group}.json`);

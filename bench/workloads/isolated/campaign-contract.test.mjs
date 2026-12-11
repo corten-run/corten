@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { bindExecution, clientComparisonRecipe } from "./contract.mjs";
+import { bindExecution, clientComparisonRecipe, liveRuntimeRecipe } from "./contract.mjs";
 import { catalogFleetPlacement, jsonFleetPlacement, providerCreateHost } from "../cloud-contract.mjs";
 import { c16Env, placementCpus } from "../../json-api/placement.mjs";
 import { bindCampaign, campaignRounds, jsonPhase, mixedPhase, productionRecipes, validateCampaign } from "./campaign-contract.mjs";
@@ -88,6 +88,24 @@ test("captured pre-create worker uses the real committed placements including bo
     ["live-delivery", "dedicated-lon1", []],
     ["hardening", "dedicated", []],
   ]) assert.deepEqual(await check(group, mode), blockers);
+});
+test("a monitored Live receipt opts in under the same placed roles and measured-source preflight", async () => {
+  const request = { round: "r25", commit, group: "live-delivery" }, mode = "dedicated-sfo2";
+  const ordinary = campaigns.bindGroupCampaign(request, mode);
+  const bound = campaigns.bindGroupCampaign({ ...request, runtimeObservations: true }, mode);
+  validateCampaign(bound);
+  const [a] = ordinary.bindings, [b] = bound.bindings;
+  assert.equal(ordinary.runtimeObservations, undefined);
+  assert.equal(bound.runtimeObservations, true);
+  assert.equal(bound.recipes[request.group], liveRuntimeRecipe);
+  assert.deepEqual(b.execution.invocation.argv, [...a.execution.invocation.argv, "--runtime-observations"]);
+  assert.deepEqual(nativeControlPartition(a), nativeControlPartition(b));
+  const { campaignSha256, runtimeObservations, ...body } = bound;
+  assert.throws(() => validateCampaign({ ...body, campaignSha256: deploymentSha256(body) }), /fixed native bindings/);
+  const inspect = (group, marker) => inspectCampaign({ action: "actor-role-preflight", ...request, mode, group, runtimeObservations: marker });
+  assert.deepEqual(await inspect(request.group, true), []);
+  await assert.rejects(inspect("hardening", true), /validation unavailable/);
+  await assert.rejects(inspect(request.group, false), /validation unavailable/);
 });
 test("the opted-in JSON API c-16 layout widens only k6 and binds only the json-api group", () => {
   const request = { round: "r25", commit, group: "json-api" };
@@ -213,6 +231,8 @@ test("full campaign binds real committed procedures, all groups, exact native de
   const prep = jsonPhase(plan, "prepare"), timing = jsonPhase(plan, "timing", "/bench/campaign/owned/json-native-audits.json");
   assert.equal(prep.request.round, "j34"); assert.equal(prep.execution.effectiveOptions.build, true); assert.equal(prep.execution.effectiveOptions.checkOnly, true);
   assert.equal(timing.request.round, "j35"); assert.equal(timing.execution.effectiveOptions.build, false); assert.equal(timing.execution.effectiveOptions.checkOnly, false);
+  assert.ok(!Object.hasOwn(prep.execution.effectiveOptions, "paceApiWarmup"));
+  assert.equal(timing.execution.effectiveOptions.paceApiWarmup, true);
   assert.equal(timing.execution.effectiveOptions.receipts, "/bench/campaign/owned/json-native-audits.json");
   for (const key of ["passes", "duration", "warmup", "rate", "startupTimeout"]) assert.equal(prep.execution.effectiveOptions[key], timing.execution.effectiveOptions[key]);
   const bad = structuredClone(plan); bad.bindings[0].execution.invocation.argv.push("--apps", "corten");

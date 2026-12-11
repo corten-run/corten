@@ -4,7 +4,39 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { records } from "./fixtures.mjs";
-import { aggregate, articleHtml, cpuSettings, expectedArticle, filterPrefixes, parseArgs, readLoad, representativeIds, validateCatalog, validateRecord } from "./contract.mjs";
+import { catalogPeers } from "../fullstack/inventory.mjs";
+import { aggregate, articleHtml, cpuSettings, expectedArticle, filterPrefixes, parseArgs, readLoad, recordedLeanApps, representativeIds, validateCatalog, validateRecord } from "./contract.mjs";
+import { groupDescriptor, originalCatalogApps } from "./group.mjs";
+
+test("runtime observations are an explicit check-only standalone option", () => {
+  const apps = { corten: {} };
+  assert.equal(Object.hasOwn(parseArgs(["c1", "--check-only"], apps), "runtimeVersions"), false);
+  assert.equal(parseArgs(["c1", "--check-only", "--runtime-versions"], apps).runtimeVersions, true);
+  assert.throws(() => parseArgs(["c1", "--runtime-versions"], apps), /requires standalone --check-only/);
+  assert.throws(() => parseArgs(["c1", "--check-only", "--runtime-versions", "--group", "catalog-page"], apps), /requires standalone --check-only/);
+});
+
+test("a Catalog peer needs either the exact group or explicit standalone check-only selection", () => {
+  const apps = Object.fromEntries(originalCatalogApps.map((app) => [app, {}]));
+  const group = groupDescriptor("catalog-page");
+  const parse = (...args) => parseArgs(["c1", ...args], apps, catalogPeers);
+  assert.deepEqual(parse().apps, originalCatalogApps);
+  assert.deepEqual(parse("--check-only").apps, originalCatalogApps);
+  assert.throws(() => parse("--apps", "proa"), /distinct page apps/);
+  assert.throws(() => parse("--check-only", "--apps", "proa,unknown"), /distinct page apps/);
+  assert.throws(() => parse("--group", group.group, "--apps", "proa", "--check-only"), /cannot be combined/);
+  assert.throws(() => parseArgs(["c1", "--group", group.group], apps), /every registry app/);
+  assert.deepEqual(parse("--group", group.group).apps, group.apps);
+  for (const flags of [["--check-only", "--apps", "proa"], ["--apps", "proa", "--build", "--check-only"]]) {
+    const options = parse(...flags);
+    assert.deepEqual(options.apps, ["proa"]);
+    assert.deepEqual(recordedLeanApps({ options }), [...originalCatalogApps, "proa"]);
+  }
+  assert.deepEqual(parse("--apps", "gin,proa", "--check-only").apps, ["gin", "proa"]);
+  assert.deepEqual(recordedLeanApps({ options: { apps: ["corten"], checkOnly: true } }), originalCatalogApps);
+  assert.deepEqual(recordedLeanApps({ options: { apps: ["proa"], checkOnly: false } }), originalCatalogApps);
+  assert.deepEqual(recordedLeanApps({ group }), group.apps);
+});
 import { memoryMiB, summarizeSamples } from "./stats.mjs";
 import { admission } from "./preflight.mjs";
 

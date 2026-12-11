@@ -931,10 +931,12 @@ fn weak_tag(body: &[u8], headers: &HeaderMap) -> [u8; 20] {
 /// page's request (`bench/request-cost`, `page-browser`) counted more than with it in line.
 #[inline(always)]
 fn untagged(headers: &HeaderMap) -> bool {
-    headers.contains_key(header::ETAG)
-        || headers.contains_key(header::CONTENT_ENCODING)
-        || headers.contains_key(header::CONTENT_RANGE)
-        || headers.get_all(header::CACHE_CONTROL).iter().any(|line| {
+    // Keep this lookup separate from the many owned-name lookups in switch validation. Sharing
+    // their out-of-line get_all cost the compressed page even when it offered no switch.
+    static CACHE_CONTROL: header::HeaderName = header::CACHE_CONTROL;
+    static UNTAGGED: [header::HeaderName; 3] = [header::ETAG, header::CONTENT_ENCODING, header::CONTENT_RANGE];
+    UNTAGGED.iter().any(|name| headers.contains_key(name))
+        || headers.get_all(&CACHE_CONTROL).iter().any(|line| {
             // The default says neither, and most answers have it: it is compared, not searched.
             // An immutable answer is never asked about again.
             *line != PRIVATE
@@ -1003,28 +1005,46 @@ fn tagged(mut hasher: std::hash::DefaultHasher, headers: &HeaderMap, ready: bool
 /// Whether an `If-None-Match` line names `opaque` (a tag with its quotes, `W/` aside), compared
 /// weakly (RFC 9110 8.8.3.2), or is `*`. A line that does not parse names nothing.
 pub(crate) fn names(line: &[u8], opaque: &[u8]) -> bool {
-    if line.trim_ascii() == b"*" {
-        return true;
-    }
+    line.trim_ascii() == b"*" || names_list::<false>(line, opaque).unwrap_or(false)
+}
+
+/// A list in `If-Match` names this representation only by a strong tag. A malformed list is
+/// distinct from a well-formed one naming another representation: another field line cannot
+/// rescue it. The caller handles `*`, which must be the whole field.
+pub(crate) fn names_strong(line: &[u8], etag: &[u8]) -> Option<bool> {
+    names_list::<true>(line, etag)
+}
+
+fn names_list<const STRONG: bool>(line: &[u8], etag: &[u8]) -> Option<bool> {
     let mut rest = line;
+    let mut matched = false;
     loop {
         rest = rest.trim_ascii_start();
         while let [b',', tail @ ..] = rest {
             rest = tail.trim_ascii_start();
         }
         if rest.is_empty() {
-            return false;
+            return Some(matched);
         }
-        rest = rest.strip_prefix(b"W/").unwrap_or(rest);
-        let [b'"', inner @ ..] = rest else { return false };
-        let Some(end) = inner.iter().position(|&b| b == b'"') else { return false };
+        let weak = rest.starts_with(b"W/");
+        if weak {
+            rest = &rest[2..];
+        }
+        let [b'"', inner @ ..] = rest else { return None };
+        let end = inner.iter().position(|&b| b == b'"')?;
         let (tag, after) = (&rest[..end + 2], inner[end + 1..].trim_ascii_start());
         // A tag ends at a comma or the end of the line.
         if !(after.is_empty() || after[0] == b',') {
-            return false;
+            return None;
         }
-        if tag == opaque {
-            return true;
+        if STRONG && inner[..end].iter().any(|b| *b == b' ' || b.is_ascii_control()) {
+            return None;
+        }
+        if tag == etag {
+            if !STRONG {
+                return Some(true);
+            }
+            matched |= !weak;
         }
         rest = after;
     }

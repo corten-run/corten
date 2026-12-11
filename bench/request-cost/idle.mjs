@@ -5,7 +5,9 @@
 //          [--addresses 1] [--cpu 0] [--port 8080] [--json] [--allocator]
 //
 // `--json` prints the run as a line of JSON in place of the sentence, for compare.mjs to read,
-// once the probe has been stopped: a run that fails there has printed no reading.
+// once the probe has been stopped: a run that fails there has printed no reading. A case with
+// `App::own_http1` on, given a probe built without that switch, is not run: the line says so
+// (with `--json`, its `unsupported` holds the probe's word), and the run exits 0.
 // Starts the probe (not under callgrind), opens the connections one after another, sends one
 // request of the case on each (or `--requests` of them, each after the answer before it) and
 // reads its answer (`--silent`: sends nothing), waits a second with nothing sent, and divides
@@ -24,8 +26,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
 import { held, resident } from "./figures.mjs";
-import { Connection, send, start } from "./probe.mjs";
-import { cases, named } from "./requests.mjs";
+import { Connection, WithoutOwnHttp1, connect, send, start } from "./probe.mjs";
+import { cases, selectConnection, named } from "./requests.mjs";
+
+const nativeConnection = process.env.REQUEST_COST_NATIVE === "1";
+selectConnection(nativeConnection);
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -54,7 +59,8 @@ const addresses = whole("addresses", values.addresses);
 const port = whole("port", values.port);
 if (addresses > 254) throw new Error("--addresses takes at most 254");
 const [name] = /** @type {[string]} */ (named(values.case));
-const { configuration, hosts } = /** @type {typeof cases[string]} */ (cases[name]);
+const { configuration, hosts, own, accessLog, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
+if (turnover) throw new Error(`${name} closes after one request; it cannot measure an idle connection`);
 
 // Resident memory moves a page at a time, so a difference of one page is the least a reading shows.
 const pageSize = spawnSync("getconf", ["PAGESIZE"], { encoding: "utf8" });
@@ -62,7 +68,16 @@ const pageText = pageSize.stdout?.trim() ?? "";
 const page = Number(pageText);
 if (pageSize.status !== 0 || !/^[1-9]\d*$/.test(pageText) || !Number.isSafeInteger(page)) throw new Error("getconf PAGESIZE did not give the page size");
 
-const probe = await start(binary, configuration, { cpu: values.cpu, port, hosts, idleMemory: values.allocator });
+let probe;
+try {
+  probe = await start(binary, configuration, { cpu: values.cpu, port, hosts, own, accessLog, idleMemory: values.allocator });
+} catch (error) {
+  if (!(error instanceof WithoutOwnHttp1)) throw error;
+  // A case with the switch on and a probe built without it: no reading, and no failure of the run.
+  const of = { kind: values.allocator ? "idle-allocator" : "idle", case: name, requests: values.silent ? 0 : requests, connections, addresses, connection: nativeConnection ? "native" : "historical" };
+  console.log(values.json ? JSON.stringify({ ...of, unsupported: error.message }) : `not run: ${error.message}`);
+  process.exit(0);
+}
 const memory = () => resident(readFileSync(`/proc/${probe.pid}/status`, "utf8"));
 const files = () => readdirSync(`/proc/${probe.pid}/fd`).length;
 /** The run as JSON, printed after the probe has stopped. @type {string | undefined} */
@@ -72,7 +87,7 @@ try {
   if (values.allocator) await probe.memory();
   // Warm: the first connections and requests allocate what the probe keeps for all of them.
   for (let warm = 0; warm < 50; warm += 1) {
-    const connection = await Connection.open(port);
+    const connection = await connect(name, port);
     await send(connection, name, 1);
     await connection.close();
   }
@@ -84,7 +99,8 @@ try {
   const began = performance.now();
   for (let at = 0; at < connections; at += 1) {
     // An address is bound only to spread the connections: a bound client opens them more slowly.
-    const connection = await Connection.open(port, addresses > 1 ? `127.0.0.${1 + (at % addresses)}` : undefined);
+    const from = addresses > 1 ? `127.0.0.${1 + (at % addresses)}` : undefined;
+    const connection = values.silent ? await Connection.open(port, from) : await connect(name, port, from);
     if (!values.silent) await send(connection, name, requests);
     all.push(connection);
   }
@@ -123,7 +139,7 @@ try {
   const what = values.silent ? `sent nothing to the probe for ${name}` : `answered ${requests} ${name}`;
   // In JSON a connection that was sent nothing answered 0 requests. The growth and the page size
   // describe resident memory; only allocator live growth decides the gate.
-  const measured = { kind: diagnostic ? "idle-allocator" : "idle", case: name, requests: values.silent ? 0 : requests, connections, addresses, bytes, before, after, grown: after - before, page, seconds, ...diagnostic };
+  const measured = { kind: diagnostic ? "idle-allocator" : "idle", case: name, requests: values.silent ? 0 : requests, connections, addresses, connection: nativeConnection ? "native" : "historical", bytes, before, after, grown: after - before, page, seconds, ...diagnostic };
   if (values.json) json = JSON.stringify(measured);
   else {
     const rss = `${bytes} bytes a connection (${connections} that ${what}, opened in ${took}; ${before} before, ${after} after, ${after - before} grown, in ${page}-byte pages)`;

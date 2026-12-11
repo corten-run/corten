@@ -137,6 +137,29 @@ async fn on_the_wire<M: crate::Middleware>(
     (addr, stop, server)
 }
 
+#[tokio::test]
+async fn a_host_refusal_does_not_advertise_the_routes_methods() {
+    for own in [false, true] {
+        let app = App::new(wire_url::router()).policy(crate::security::Policy::new().host("shop.example")).test_connection(own);
+        let (addr, stop, server) = on_the_wire(app).await;
+        for path in ["/spec", "/lane/spec"] {
+            for (host, expected_status, expected_allow) in [("shop.example", 405, Some("GET,HEAD")), ("other.example", 421, None)]
+            {
+                let request = format!("OPTIONS {path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+                let (status, head, _) = Wire::to(addr).await.ask(request.as_bytes()).await;
+                let allow = head.lines().filter_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("allow").then(|| value.trim())
+                });
+                assert_eq!(status, expected_status, "{own} {host} {path}");
+                assert!(allow.eq(expected_allow), "unexpected Allow header: {own} {host} {path}");
+            }
+        }
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
+}
+
 /// What RFC 9112 3.2 has a server answer `400`, sent over a connection byte for byte: an
 /// HTTP/1.1 request with no `Host` line, any with more than one, or with one that is not a host
 /// and maybe a port. Each is refused before anything of the app runs, at a route through the
@@ -145,13 +168,22 @@ async fn on_the_wire<M: crate::Middleware>(
 /// arrived, the connection ends after the answer. A request-target that names its own host is
 /// held to the same, by Corten's choice: its host and port are read where `Host` would be, and
 /// one with a user, a port that is no number or an address in brackets that is not IPv6 is
-/// refused. The rest of a request-target is let through as it was: one with a byte outside
-/// ASCII, and `*` with a method that is not `OPTIONS`, are answered by the routes.
+/// refused. Of the rest of a request-target, one with a byte outside ASCII and `*` with a method
+/// that is not `OPTIONS` are refused the same way (3.2, 3.2.4); `OPTIONS *` is answered for the
+/// server (`204`, with the methods it has), and a `CONNECT` to a host and port with a `501` once
+/// its `Host` is one. Each on hyper's connection and on Corten's own.
 #[tokio::test]
 async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
+    for own in [false, true] {
+        http_does_not_allow(own).await;
+    }
+}
+
+async fn http_does_not_allow(own: bool) {
     use std::sync::atomic::Ordering::Relaxed;
     const GOOD: &[u8] = b"GET /spec HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n";
-    let app = App::new(wire_url::router()).error_page(test_error_page, ());
+    WIRE_RUNS.store(0, Relaxed);
+    let app = App::new(wire_url::router()).error_page(test_error_page, ()).test_connection(own);
     let (addr, stop, server) = on_the_wire(app).await;
     let refused: &[&[u8]] = &[
         // No `Host` line; two that differ; two the same.
@@ -198,18 +230,47 @@ async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
         b"GET /lane/spec HTTP/1.1\r\nAccept: */*\r\n\r\n",
         // A body the server has read is left behind with its request.
         b"GET /spec HTTP/1.1\r\nHost: a, b\r\nContent-Length: 5\r\n\r\nhello",
+        // A target with a byte outside ASCII, in a path or a query, at a route through the
+        // stages and outside them, where no URI holds one.
+        b"GET /caf\xC3\xA9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+        b"GET /lane/caf\xC3\xA9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+        b"GET /spec?q=caf\xC3\xA9 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"GET /lane/spec?q=caf\xC3\xA9 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        // The same in a target that names its host, as sent.
+        b"GET http://localhost/caf\xC3\xA9 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"GET http://127.0.0.1:8080/lane/spec?q=caf\xC3\xA9 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        // `*` with a method that is not `OPTIONS`.
+        b"GET * HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+        b"DELETE * HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        // A tunnel is held to the same before it is refused as one: no `Host`, one that is no
+        // host, two, and a target that is no host and port.
+        b"CONNECT localhost:443 HTTP/1.1\r\n\r\n",
+        b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost/path\r\n\r\n",
+        b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nHost: example.com:443\r\n\r\n",
+        b"CONNECT localhost:abc HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        // And to a port, which a tunnel's target must have, of no more than 65535.
+        b"CONNECT localhost: HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"CONNECT localhost HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"CONNECT localhost:65536 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"CONNECT [::1] HTTP/1.1\r\nHost: localhost\r\n\r\n",
     ];
     let mut wire = Wire::to(addr).await;
     for request in refused {
-        let asked = String::from_utf8_lossy(request);
+        let asked = format!("{} (own {own})", String::from_utf8_lossy(request));
         let (status, head, body) = wire.ask(request).await;
         assert_eq!((status, body.as_str()), (400, "Bad request."), "{asked:?}: {head}");
         assert!(head.contains("\r\ncontent-type: text/plain; charset=utf-8\r\n"), "{asked:?}: {head}");
         assert!(head.contains("\r\nx-content-type-options: nosniff\r\n"), "{asked:?}: {head}");
         assert!(head.contains("\r\ncache-control: private, no-cache\r\n"), "{asked:?}: {head}");
-        assert!(!head.contains("\r\nconnection:"), "{asked:?}: {head}");
         assert_eq!(WIRE_RUNS.load(Relaxed), 0, "{asked:?} reached a handler");
-        // The connection is open: the next request on it is answered, by its handler.
+        if request.starts_with(b"CONNECT ") {
+            assert!(head.contains("\r\nconnection: close\r\n"), "{asked:?}: {head}");
+            assert!(!wire.more().await, "open after a refused CONNECT: {asked:?}");
+            wire = Wire::to(addr).await;
+        } else {
+            assert!(!head.contains("\r\nconnection:"), "{asked:?}: {head}");
+        }
+        // Only a CONNECT refusal requires a new connection for the next request.
         let (status, _, body) = wire.ask(GOOD).await;
         assert_eq!((status, body.as_str()), (200, "word spec"), "after {asked:?}");
         assert_eq!(WIRE_RUNS.swap(0, Relaxed), 1);
@@ -224,8 +285,8 @@ async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
         assert_eq!((status, body.as_str()), (400, "Bad request."), "{head}");
     }
     assert_eq!(WIRE_RUNS.load(Relaxed), 0);
-    // A target that is not UTF-8 does not reach the app: hyper cannot parse the line, answers a
-    // `400` of its own and closes the connection, as before.
+    // A target that is not UTF-8 fails in the wire parser: an empty `400` and a closed
+    // connection, without reaching the app.
     let mut unparsed = Wire::to(addr).await;
     let (status, head, body) = unparsed.ask(b"GET /caf\xE9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n").await;
     assert_eq!((status, body.as_str()), (400, ""), "{head}");
@@ -264,22 +325,27 @@ async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
         (b"GET /spec HTTP/1.1\r\nHost: rebound.attacker.example:8080\r\n\r\n", 421, "Misdirected request."),
         (b"GET /lane/spec HTTP/1.1\r\nHost: rebound.attacker.example\r\n\r\n", 421, "Misdirected request."),
         (b"GET /spec HTTP/1.1\r\nHost: a.example,b.example\r\n\r\n", 421, "Misdirected request."),
-        // A path percent-encoded, as a browser sends one.
+        // A path percent-encoded, as a browser sends one, and a query.
         (b"GET /caf%C3%A9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 200, "word caf\u{e9}"),
-        // And with its bytes as they are, in a path or a query: let through to the routes, as
-        // before, though no URI holds them.
-        (b"GET /caf\xC3\xA9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 200, "word caf\u{e9}"),
-        (b"GET /lane/caf\xC3\xA9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 200, "lane caf\u{e9}"),
-        (b"GET /spec?q=caf\xC3\xA9 HTTP/1.1\r\nHost: localhost\r\n\r\n", 200, "word spec"),
-        // `*` with any method, and `CONNECT`, are answered as they were: no route is at either.
-        (b"GET * HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 404, ""),
-        (b"DELETE * HTTP/1.1\r\nHost: localhost\r\n\r\n", 404, ""),
-        (b"OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 404, ""),
-        (b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n", 421, "Misdirected request."),
+        (b"GET /lane/caf%C3%A9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 200, "lane caf\u{e9}"),
+        (b"GET /spec?q=caf%C3%A9 HTTP/1.1\r\nHost: localhost\r\n\r\n", 200, "word spec"),
+        // A fragment is taken off by `http` before the check reads the target, a byte outside
+        // ASCII in it included: the path is what is answered.
+        (b"GET /spec#caf\xC3\xA9 HTTP/1.1\r\nHost: localhost\r\n\r\n", 200, "word spec"),
+        (b"GET /lane/spec?q=1#caf\xC3\xA9 HTTP/1.1\r\nHost: localhost\r\n\r\n", 200, "lane spec"),
+        // `OPTIONS *` asks what the server supports: no handler runs.
+        (b"OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 204, ""),
+        // A tunnel is not made, whatever host it names, nor is its `Host` held to the app's names.
+        (b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n", 501, "Not implemented."),
+        (b"CONNECT 127.0.0.1:8080 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 501, "Not implemented."),
+        (b"CONNECT [::1]:65535 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, "Not implemented."),
+        (b"CONNECT localhost:0 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, "Not implemented."),
+        // A wire CONNECT must name an authority even when its path would have matched a route.
+        (b"CONNECT /spec HTTP/1.1\r\nHost: localhost\r\n\r\n", 400, "Bad request."),
     ];
     let mut runs = 0;
     for (request, status, body) in answered {
-        let asked = String::from_utf8_lossy(request);
+        let asked = format!("{} (own {own})", String::from_utf8_lossy(request));
         let (answered, head, text) = wire.ask(request).await;
         assert_eq!(answered, *status, "{asked:?}: {head}{text}");
         if !body.is_empty() {
@@ -287,12 +353,27 @@ async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
         }
         runs += usize::from(*status == 200);
         assert_eq!(WIRE_RUNS.load(Relaxed), runs, "{asked:?}");
+        if request.starts_with(b"CONNECT ") {
+            assert!(!wire.more().await, "open after a refused CONNECT: {asked:?}");
+            wire = Wire::to(addr).await;
+        }
     }
-    // HTTP/1.0 has no `Host` to send, and is answered as before, at both routes.
-    for (request, body) in [(&b"GET /spec HTTP/1.0\r\n\r\n"[..], "word spec"), (b"GET /lane/spec HTTP/1.0\r\n\r\n", "lane spec")]
-    {
-        let (status, head, text) = Wire::to(addr).await.ask(request).await;
-        assert_eq!((status, text.as_str()), (200, body), "{head}");
+    // `OPTIONS *` says the methods the app's routes have, and every app has `GET`, `HEAD` and
+    // `OPTIONS`; `*` with no `Host` is refused as any request with none is.
+    let (status, head, _) = wire.ask(b"OPTIONS * HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+    assert_eq!(status, 204, "own {own}: {head}");
+    assert!(head.contains("\r\nallow: GET,HEAD,OPTIONS\r\n"), "own {own}: {head}");
+    let (status, head, _) = wire.ask(b"OPTIONS * HTTP/1.1\r\n\r\n").await;
+    assert_eq!(status, 400, "own {own}: {head}");
+    // HTTP/1.0 has no `Host` to send, and is answered as before, at both routes; a tunnel with
+    // none is refused as one.
+    for (request, status, body) in [
+        (&b"GET /spec HTTP/1.0\r\n\r\n"[..], 200, "word spec"),
+        (b"GET /lane/spec HTTP/1.0\r\n\r\n", 200, "lane spec"),
+        (b"CONNECT localhost:443 HTTP/1.0\r\n\r\n", 501, "Not implemented."),
+    ] {
+        let (answered, head, text) = Wire::to(addr).await.ask(request).await;
+        assert_eq!((answered, text.as_str()), (status, body), "own {own}: {head}");
     }
     // A refused request whose body has not arrived: the server cannot tell where the next
     // request starts, so after the `400` the connection ends, at both routes.
@@ -313,7 +394,7 @@ async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
 
     // An app that answers to any host reads the same rules: what it gives up is the names.
     WIRE_RUNS.store(0, Relaxed);
-    let any = App::new(wire_url::router()).policy(crate::security::Policy::new().any_host());
+    let any = App::new(wire_url::router()).policy(crate::security::Policy::new().any_host()).test_connection(own);
     let (addr, stop, server) = on_the_wire(any).await;
     let mut wire = Wire::to(addr).await;
     for request in [
@@ -324,6 +405,8 @@ async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
         b"GET /lane/spec HTTP/1.1\r\nAccept: */*\r\nHost: shop.example/x\r\n\r\n",
         b"GET http://shop.example:abc/spec HTTP/1.1\r\nHost: shop.example\r\n\r\n",
         b"GET http://[v1.x]/lane/spec HTTP/1.1\r\nHost: shop.example\r\n\r\n",
+        b"GET /lane/caf\xC3\xA9 HTTP/1.1\r\nHost: shop.example\r\n\r\n",
+        b"PUT * HTTP/1.1\r\nHost: shop.example\r\n\r\n",
     ] {
         let (status, head, body) = wire.ask(request).await;
         assert_eq!((status, body.as_str()), (400, "Bad request."), "{head}");
@@ -333,7 +416,7 @@ async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
         (&b"GET /spec HTTP/1.1\r\nHost: shop.example:8443\r\n\r\n"[..], "word spec"),
         (b"GET /lane/spec HTTP/1.1\r\nHost: rebound.attacker.example\r\n\r\n", "lane spec"),
         (b"GET /lane/spec HTTP/1.1\r\nAccept: */*\r\nHost: other.example\r\n\r\n", "lane spec"),
-        (b"GET /lane/caf\xC3\xA9 HTTP/1.1\r\nHost: shop.example\r\n\r\n", "lane caf\u{e9}"),
+        (b"GET /lane/caf%C3%A9 HTTP/1.1\r\nHost: shop.example\r\n\r\n", "lane caf\u{e9}"),
     ] {
         let (status, head, text) = wire.ask(request).await;
         assert_eq!((status, text.as_str()), (200, body), "{head}");
@@ -346,10 +429,12 @@ async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
     // own takes nothing from this: the server marked the request it read, and the mark goes
     // where the request goes.
     WIRE_RUNS.store(0, Relaxed);
-    let layered = App::new(wire_url::router()).layer(OuterFn(|req: crate::http::Request, next: crate::Router| async move {
-        let req = req.map(|body| Body::new(http_body_util::Limited::new(body, 1 << 20)));
-        tokio::spawn(next.oneshot(req)).await.unwrap().unwrap()
-    }));
+    let layered = App::new(wire_url::router())
+        .layer(OuterFn(|req: crate::http::Request, next: crate::Router| async move {
+            let req = req.map(|body| Body::new(http_body_util::Limited::new(body, 1 << 20)));
+            tokio::spawn(next.oneshot(req)).await.unwrap().unwrap()
+        }))
+        .test_connection(own);
     let (addr, stop, server) = on_the_wire(layered).await;
     let mut wire = Wire::to(addr).await;
     for request in [&b"GET /spec HTTP/1.1\r\n\r\n"[..], b"GET /lane/spec HTTP/1.1\r\nAccept: */*\r\n\r\n"] {
@@ -364,6 +449,49 @@ async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
     drop(wire);
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
+}
+
+/// Turns away a request that says `x-flood`, as a rate limit does.
+struct Flood;
+
+impl crate::Middleware for Flood {
+    async fn call(&self, req: crate::http::Request, next: impl crate::middleware::Next) -> crate::http::Response {
+        if req.headers().contains_key("x-flood") {
+            return crate::http::IntoResponse::into_response(crate::Refused::too_many(Duration::from_secs(30)));
+        }
+        next.run(req).await
+    }
+}
+
+/// The methods the app has are the `Allow` of its `204` to `OPTIONS *` alone, those of every
+/// route (a `POST` and a `PUT` here, beside the `GET`, `HEAD` and `OPTIONS` every app has): a
+/// refusal of the same request, the host check's `421` or `400` or a middleware's `429`, carries
+/// none. On hyper's connection and on Corten's own.
+#[tokio::test]
+async fn only_the_answer_to_options_star_says_what_the_server_allows() {
+    for own in [false, true] {
+        let routes = Table::new()
+            .route("/", get(|| async { "home" }))
+            .route("/save", crate::router::post(|| async { "saved" }))
+            .route("/swap", crate::router::put(|| async { "swapped" }));
+        let app = App::new(Routes::from(routes)).middleware(Flood).test_connection(own);
+        let (addr, stop, server) = on_the_wire(app).await;
+        let mut wire = Wire::to(addr).await;
+        for (request, status) in [
+            (&b"OPTIONS * HTTP/1.1\r\nHost: localhost\r\n\r\n"[..], 204),
+            (b"OPTIONS * HTTP/1.1\r\nHost: other.example\r\n\r\n", 421),
+            (b"OPTIONS * HTTP/1.1\r\n\r\n", 400),
+            (b"OPTIONS * HTTP/1.1\r\nHost: localhost\r\nx-flood: 1\r\n\r\n", 429),
+        ] {
+            let (answered, head, _) = wire.ask(request).await;
+            assert_eq!(answered, status, "own {own}: {head}");
+            let allow = head.contains("\r\nallow: GET,HEAD,POST,PUT,OPTIONS\r\n");
+            assert_eq!((allow, head.contains("\r\nallow:")), (status == 204, status == 204), "own {own}: {head}");
+        }
+        drop(wire);
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
 }
 
 /// A layout with an inline script of its own, which takes the request's nonce.
@@ -2140,7 +2268,7 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
             ("an API in the area", &*walled, false),
         ];
         for (scope, csp, page) in scopes {
-            let lines = applied.lines(csp, page);
+            let lines = crate::security::Lines::from(&applied.lines(csp, page));
             // One case of one answer: whether it was given the lines.
             let mut ready = |kind: &str, taken: bool, swap: bool, seen: Seen| {
                 let slot = page.then(|| NonceSlot::new(7, false));
@@ -2342,6 +2470,40 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_sent_as_one_each_line_
     assert!(marked * 2 > compared && compared > 20_000, "{marked} of {compared} answers had the one more line");
 }
 
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn buffered_coding_preserves_vary_with_or_without_scope_defaults() {
+    let app = lines_app(crate::security::Policy::default(), false).router();
+    let values = |sent: &LinesSent, name: &str| {
+        sent.1.iter().filter(|(key, _)| key == name).map(|(_, value)| value.clone()).collect::<Vec<_>>()
+    };
+    let coded = [("accept-encoding", "zstd")];
+    let small = lines_sent(&app, "GET", "/closed/text", &coded).await;
+    assert!(values(&small, "content-encoding").is_empty());
+    assert_eq!(values(&small, "vary"), [b"accept-encoding"]);
+    assert_eq!(small.2, b"ok");
+
+    let identity = lines_sent(&app, "GET", "/open/long", &[("origin", "https://partner.example")]).await;
+    let compressed = lines_sent(&app, "GET", "/open/long", &coded).await;
+    for sent in [&identity, &compressed] {
+        assert_eq!(values(sent, "vary"), [b"origin".as_slice(), b"accept-encoding"]);
+    }
+    assert!(values(&identity, "content-encoding").is_empty());
+    assert_eq!(values(&compressed, "content-encoding"), [b"zstd"]);
+    assert_eq!(identity.2, b"long ".repeat(400));
+    assert_eq!(zstd::bulk::decompress(&compressed.2, identity.2.len()).unwrap(), identity.2);
+
+    for kind in ["png", "empty-text", "relayed-bare", "no-transform", "ranged", "encoded"] {
+        let answer = lines_sent(&app, "GET", &format!("/closed/{kind}"), &coded).await;
+        assert!(values(&answer, "vary").is_empty(), "{kind}");
+        if kind == "encoded" {
+            assert_eq!(values(&answer, "content-encoding"), [b"gzip"]);
+        } else {
+            assert!(values(&answer, "content-encoding").is_empty(), "{kind}");
+        }
+    }
+}
+
 /// What [`crate::cache::tag`] makes of an answer: its status, its lines in the order they are
 /// sent and its body. `given` is what its scope's lines say of a tag when it was given them in
 /// one pass, so `None` has every line of it searched.
@@ -2387,6 +2549,7 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_tagged_as_one_whose_li
             // one's answers are tagged without the search. A line that changes that sends them to
             // the search (the test below), which this then says, where only a count would.
             let beside = crate::cache::BesideATag::of(&lines);
+            let lines = crate::security::Lines::from(&lines);
             assert!(beside.holds(), "{name}, {scope}");
             for kind in LINES_KINDS {
                 for caller in [false, true] {
@@ -2462,7 +2625,8 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
     // The answer of `kind` as the pass leaves it with `lines`.
     let one = |kind: &str, lines: &http::HeaderMap| {
         let mut res = lines_answer(kind);
-        assert!(applied.ready(&mut res, lines, Some(&slot), csp, false), "{kind}: given its lines in one pass");
+        let lines = crate::security::Lines::from(lines);
+        assert!(applied.ready(&mut res, &lines, Some(&slot), csp, false), "{kind}: given its lines in one pass");
         res
     };
     // The scope's lines themselves: all an answer that brought none has.
@@ -2502,5 +2666,8 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
     let mut more = fixed.clone();
     more.append("x-served-by", http::HeaderValue::from_static("a"));
     more.append("cache-control", http::HeaderValue::from_static("no-transform"));
+    more.append("x-served-by", http::HeaderValue::from_static("a"));
     assert!(BesideATag::of(&more).holds());
+    let sent = one("nothing", &more);
+    assert_eq!(sent.headers().iter().collect::<Vec<_>>(), more.iter().collect::<Vec<_>>());
 }

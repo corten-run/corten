@@ -318,9 +318,7 @@ async fn a_shared_live_stream_that_draws_a_submit_key_is_logged_under_corten_dev
             }),
         );
     let lines = Lines(Arc::default());
-    let writer = lines.clone();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let _logging = log_to(&lines);
     let router = App::new(Routes::from(routes)).middleware(Caching).dev(true).router();
     let warned = |text: &str, uri: &str| text.contains(&format!("corten: {uri} ")) && text.contains("submit key");
     let logged = |uri: &'static str, cookie: bool| {

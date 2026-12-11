@@ -10,8 +10,76 @@ import { records } from "../marketplace/fixtures.mjs";
 import { createBrowserPlan } from "../workloads/browser.mjs";
 import { candidates, emptyCells, parseOptions, settings, retainedFamilies } from "./contract.mjs";
 import { EvidenceStore, openEvidence, sha256 } from "./native-evidence.mjs";
+import { writeJSON } from "./json-records.mjs";
 import { recordSchema, retainCell, saveSummary, cellReader } from "./cell-records.mjs";
 import { exportBrowserCaptures } from "./capture.mjs";
+
+function boundary(stamp) {
+  const nodes = Array.from({ length: 1970 }, (_, i) => ({
+    nodeId: i + 1, backendNodeId: i + 2, nodeType: 1, kind: "ordinary", childNodeCount: 0,
+    children: [], templateContent: null, shadowRoots: [], stamp,
+  }));
+  return { observer: stamp, boundaryObservation: { commands: [{ method: "DOM.getDocument", root: 1, nodes }] } };
+}
+
+function bundleCell(app, profile, bodies) {
+  const context = `${app}/${profile.key}`;
+  return { case: profile.key, outcome: "failed", qualificationPassed: false, evidence: {
+    steps: Array.from({ length: 10 }, (_, i) => ({ action: { id: i },
+      lifecycle: { events: Array.from({ length: i % 3 === 0 ? 1450 : 20 }, (_, j) => ({
+        event: "Network.requestWillBeSent", request: j, seq: j, timestamp: i * 2000 + j, path: "/marketplace/en-US/item_1",
+        sha256: sha256(`${context}/${i}/${j}`),
+      })) }, responseEvidence: bodies[i % bodies.length], outcome: "unknown" })),
+    failures: ["Synthetic storage control, not a browser observation"],
+  } };
+}
+
+test("the synthetic 240-cell evidence store fits the physical caps with unchanged timed pages", {
+  skip: process.env.BROWSER_BUNDLE_MATRIX_CONTROL !== "1", timeout: 900000,
+}, (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "browser-full-bundle-matrix-")); t.after(() => rmSync(folder, { recursive: true }));
+  const plan = createBrowserPlan({ records: records() }), store = new EvidenceStore(folder);
+  const summary = { schema: recordSchema, cells: emptyCells(plan), native: { manifest: null } }, expected = [], timedPages = new Map();
+  for (const app of candidates) for (const [i, profile] of plan.cases.entries()) {
+    const timed = Array.from({ length: 4 }, (_, j) => boundary(`${app}/${profile.key}/${j}`));
+    const bodies = timed.map((observation) => {
+      const raw = writeJSON(observation, (bytes) => {
+        const hash = sha256(bytes), ref = { path: `native-evidence/blobs/${hash}`, bytes: bytes.length, sha256: hash };
+        timedPages.set(hash, ref); return ref;
+      }, new Set(), false);
+      const actual = store.json(observation);
+      assert.deepEqual(actual, raw); return actual;
+    });
+    const cell = bundleCell(app, profile, bodies);
+    summary.cells[app][i] = retainCell(store, app, i, cell);
+    expected.push({ app, i, cell: sha256(JSON.stringify(cell)), timed: timed.map((v) => sha256(JSON.stringify(v))), bodies });
+  }
+  assert.equal(expected.length, 240);
+  const manifest = summary.native.manifest = store.seal(); saveSummary(folder, summary);
+  const saved = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
+  const reader = openEvidence(folder), readCell = cellReader(saved, reader);
+  assert.deepEqual(reader.manifest, saved.native.manifest);
+  // openEvidence hashes all physical files; those exact uncompressed pages
+  // must be present and retain their v3 codec even inside a v5 namespace.
+  const physical = new Map(reader.manifest.files.map((ref) => [ref.sha256, ref]));
+  const structured = new Set(reader.manifest.structured), packed = new Set(reader.manifest.packed);
+  for (const [hash, ref] of timedPages) {
+    assert.deepEqual(physical.get(hash), ref); assert.ok(structured.has(hash) && !packed.has(hash));
+  }
+  for (const { app, i, cell, timed, bodies } of expected) {
+    assert.equal(sha256(JSON.stringify(readCell(saved.cells[app][i], app))), cell);
+    for (const [j, ref] of bodies.entries()) assert.equal(sha256(JSON.stringify(reader.json(ref))), timed[j]);
+  }
+  reader.finish();
+  const virtual = manifest.bundles.reduce((n, [, pages]) => n + pages.length, 0);
+  assert.equal(manifest.bundles.length, 240);
+  assert.ok(manifest.files.length - manifest.bundles.length + virtual > 50_000, "Control did not reach the old file ceiling");
+  // This control excludes build logs, fixtures, and the finished runner's exports.
+  const storageBytes = store.total + statSync(join(folder, "summary.json")).size + statSync(join(folder, "native-evidence/manifest.json")).size;
+  assert.ok(manifest.files.length <= 50_000 && manifest.files.length + 5 <= 50_100 && storageBytes < 1024 ** 3);
+  t.diagnostic(JSON.stringify({ cells: expected.length, timedRoots: expected.length * 4, timedPages: timedPages.size,
+    physicalBlobs: manifest.files.length, virtualPages: virtual, storageBytes }));
+});
 
 function observation(app, profile, index, upstream) {
   const context = `${app}/${profile.key}`, events = Array.from({ length: 1024 }, (_, i) => ({

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
-import { contractSha256, definition, groupNames, groups, retainedFamilies, selectedApps, validateInventory } from "./registry.mjs";
+import { contractSha256, definition, groupNames, groups, retainedFamilies, selectedApps, standaloneDiagnostics, validateInventory } from "./registry.mjs";
 import { coverage } from "./evidence.mjs";
 import { resultSchema, timedProfilesFor, v5Schema } from "../marketplace/run-contract.mjs";
 import { groupApps, scheduledGroup } from "../marketplace/groups.mjs";
@@ -82,15 +82,56 @@ test("failures, unsupported and unimplemented cells remain selected, never becom
 });
 
 test("every auxiliary family remains backed by its original entry point", () => {
+  const cortenOnly = [
+    "cost-under-load",
+    "default-cost",
+    "distributed-failover",
+    "distributed-reliability",
+    "render-allocation-and-json-cost",
+    "tcp-nodelay",
+    "watchlist-save-to-reload",
+  ];
+  const expected = {
+    "browser-readiness-actions": "bench/fullstack/browser.mjs",
+    "clean-incremental-dev-build": "bench/fullstack/build.mjs",
+    "client-runtime": "bench/browser/README.md",
+    "cold-efficiency-latency": "bench/marketplace/run.mjs",
+    "cost-under-load": "bench/fullstack/cost-under-load.mjs",
+    "default-cost": "bench/fullstack/cost-by-default.mjs",
+    "distributed-failover": "examples/listings-feed/bench/failover.mjs",
+    "distributed-reliability": "examples/listings-feed/bench/run.mjs",
+    "docker-rebuild": "bench/fullstack/docker-rebuild.mjs",
+    "editor-diagnostics": "bench/fullstack/rust-analyzer.mjs",
+    "hardware-instructions": "bench/fullstack/count.mjs",
+    "html-css-js-wasm-bytes": "bench/fullstack/bytes.mjs",
+    "render-allocation-and-json-cost": "examples/card-market/src/app.rs",
+    "save-to-reload": undefined,
+    "tcp-nodelay": "bench/nodelay/README.md",
+    "test-build-disk-core-scaling": "bench/fullstack/build.mjs",
+    "watchlist-save-to-reload": "bench/fullstack/watchlist-reload.mjs",
+  };
+  assert.deepEqual(retainedFamilies.map((f) => f.id).sort(), Object.keys(expected).sort());
+  assert.deepEqual(retainedFamilies.filter((f) => f.scope === "corten-only").map((f) => f.id).sort(), cortenOnly);
   for (const family of retainedFamilies) {
-    if (family.status === "not-implemented") { assert.ok(family.reason); assert.equal(family.entry, undefined); }
-    else assert.ok(existsSync(new URL(`../../${family.entry}`, import.meta.url)), family.id);
+    assert.equal(family.entry, expected[family.id], family.id);
+    if (family.entry === undefined) {
+      assert.equal(family.status, "not-implemented", family.id);
+      assert.ok(family.reason, family.id);
+    } else {
+      assert.notEqual(family.status, "not-implemented", family.id);
+      assert.ok(existsSync(new URL(`../../${family.entry}`, import.meta.url)), family.id);
+    }
   }
-  assert.equal(retainedFamilies.find((f) => f.id === "test-build-disk-core-scaling").entry, "bench/fullstack/build.mjs");
-  assert.equal(retainedFamilies.find((f) => f.id === "editor-diagnostics").entry, "bench/fullstack/rust-analyzer.mjs");
-  assert.equal(retainedFamilies.find((f) => f.id === "save-to-reload").status, "not-implemented");
-  assert.equal(retainedFamilies.find((f) => f.id === "distributed-failover").scope, "corten-only");
-  assert.equal(retainedFamilies.find((f) => f.id === "distributed-reliability").scope, "corten-only");
+  const rust = retainedFamilies.find((f) => f.id === "render-allocation-and-json-cost");
+  assert.equal(rust.kind, "ignored-rust-tests");
+  assert.deepEqual(rust.tests, ["render_cost", "read_cost"]);
+  assert.equal(retainedFamilies.find((f) => f.id === "save-to-reload").reason,
+    "No matched cross-framework save-to-reload harness exists; see the separate Watchlist diagnostic.",
+    "preserve the serialized group receipt; standalone coverage is separate");
+  const [paired] = standaloneDiagnostics;
+  assert.equal(paired.id, "paired-save-to-reload");
+  assert.deepEqual(paired.apps, ["corten", "nextjs"]);
+  assert.ok(existsSync(new URL(`../../${paired.entry}`, import.meta.url)));
 });
 
 test("explicit marketplace integration preserves old reservations and propagates exact approved selection", () => {

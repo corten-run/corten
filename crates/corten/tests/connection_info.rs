@@ -108,6 +108,7 @@ async fn a_handshakes_value_reaches_every_request_and_identify_on_its_own_connec
     let addr = listener.local_addr().unwrap();
     let handshakes = Arc::new(AtomicUsize::new(0));
     let counted = handshakes.clone();
+    let app = App::new(url::router()).middleware(PublicHeader).layer(tower::layer::layer_fn(Spawn)).max_connections(2);
     let server = tokio::spawn(corten::serve_wrapped_with(
         vec![listener],
         move |mut tcp| {
@@ -119,7 +120,7 @@ async fn a_handshakes_value_reaches_every_request_and_identify_on_its_own_connec
                 Ok::<_, std::io::Error>((tcp, Certificate(Arc::from(char::from(cert[0]).to_string()))))
             }
         },
-        App::new(url::router()).middleware(PublicHeader).layer(tower::layer::layer_fn(Spawn)).max_connections(2),
+        app,
     ));
     let mut alice = tokio::net::TcpStream::connect(addr).await.unwrap();
     let mut bob = tokio::net::TcpStream::connect(addr).await.unwrap();

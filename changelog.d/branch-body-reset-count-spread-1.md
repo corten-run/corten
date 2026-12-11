@@ -1,0 +1,1 @@
+- Request Cost marks an upload-reset instruction comparison inconclusive when either build varies beyond the existing counted budget. It keeps the observed windows without attributing the spread to the change. [#3045 Request Cost's body-reset-own case varies between windows of one build by more than its budget](https://github.com/corten-run/corten/issues/3045)

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { groupNames } from "../registry.mjs";
 import { checkMarketplaceContract, inspectEvidence, readRegular, tree } from "./evidence.mjs";
 import { admitted } from "../../marketplace/feature-contract.mjs";
-import { apparatusSources, workerAware } from "../../catalog/apparatus.mjs";
+import { roundApparatusSources, workerAware } from "../../catalog/apparatus.mjs";
 
 // Fixed code imports only. Saved evidence cannot select a module or a validator.
 const adapters = Object.freeze({
@@ -35,6 +35,7 @@ function catalogSource(binding, summary, folder) {
   const text = readRegular(join(folder, "apparatus-source.json"));
   assert.equal(createHash("sha256").update(text).digest("hex"), summary.savedEvidence.apparatusSourceSha256);
   const proof = JSON.parse(text);
+  const apparatusSources = roundApparatusSources(summary);
   assert.equal(proof.schema, "catalog-apparatus-source/v1");
   assert.equal(proof.commit, binding.request.commit);
   assert.equal(binding.sources.commit, binding.request.commit);

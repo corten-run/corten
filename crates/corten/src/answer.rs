@@ -1616,7 +1616,7 @@ impl Media {
         use http::HeaderValue;
         let mut res = Response::new(crate::body::Body::from(bytes.into()));
         // Room for the headers `App` adds too, so the map is allocated once.
-        res.headers_mut().reserve(crate::response::APP_HEADERS);
+        *res.headers_mut() = http::HeaderMap::with_capacity(crate::response::APP_HEADERS);
         res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(media_type));
         Media(res)
     }
@@ -1724,7 +1724,7 @@ impl Media {
         });
         let mut res = Response::new(crate::body::Body::from_stream(checked));
         // Room for the headers `App` adds too, as `Media::new` leaves.
-        res.headers_mut().reserve(crate::response::APP_HEADERS);
+        *res.headers_mut() = http::HeaderMap::with_capacity(crate::response::APP_HEADERS);
         res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(media_type));
         res.extensions_mut().insert(Streamed);
         Media(res)
@@ -2879,6 +2879,7 @@ where
     T: 'static,
 {
     const ACTION_PATCHES: bool = <O::Kind as AnswerKind>::PATCHES;
+    const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
     const PRESERVES_IDENTITY: bool = H::PRESERVES_IDENTITY;
 
     fn keeps(&self) -> Option<crate::kept::Shape> {

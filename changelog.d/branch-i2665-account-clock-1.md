@@ -1,0 +1,1 @@
+- The benchmark account retry test no longer depends on runner timing to exercise clock rollback. See [#2665 The cloud account settlement workload's retry-timer-rollback test fails now and then](https://github.com/corten-run/corten/issues/2665).

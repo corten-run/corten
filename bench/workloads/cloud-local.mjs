@@ -16,6 +16,7 @@ export const { compressed: archiveLimit, content: expandedLimit, tar: tarLimit, 
 const depthLimit = 64, pathLimit = 4096, smallLimit = 16 * 1024 ** 2;
 export const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const same = (a, b) => ["dev", "ino", "size", "mtimeNs", "ctimeNs", "nlink"].every((key) => a[key] === b[key]);
+const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
 const identity = (stat) => [stat.dev, stat.ino, stat.size, stat.mode, stat.nlink, stat.birthtimeNs, stat.mtimeNs, stat.ctimeNs].join(":");
 export function evidenceFileIdentity(path) {
   physical(dirname(path));
@@ -47,10 +48,11 @@ export function physical(path) {
   assert.ok(stat.isDirectory() && !stat.isSymbolicLink(), "physical directory required");
   assert.equal(realpathSync(path), path, "directory alias changed");
 }
-function opened(path, limit) {
+function opened(path, limit, links = 1n) {
   physical(dirname(path));
   const before = lstatSync(path, { bigint: true });
-  assert.ok(before.isFile() && !before.isSymbolicLink() && before.nlink === 1n && before.size <= BigInt(limit), "bounded regular unlinked file required");
+  assert.ok(before.isFile() && !before.isSymbolicLink() && before.nlink === links && before.size <= BigInt(limit),
+    links === 1n ? "bounded regular unlinked file required" : "interrupted publication links differ");
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try { assert.ok(same(before, fstatSync(fd, { bigint: true })), "file replaced before read"); }
   catch (error) { closeSync(fd); throw error; }
@@ -85,6 +87,30 @@ export function regular(path, limit = smallLimit) {
   try { const bytes = Buffer.alloc(file.size); readAt(file.fd, bytes, 0); file.unchanged(); return bytes; }
   finally { closeSync(file.fd); }
 }
+// Visit complete newline-delimited records using the same physical-file checks
+// as regular(), without holding the entire journal in memory.
+export function scanEvidenceLines(path, visit, limit = smallLimit) {
+  bounded(limit, archiveLimit);
+  const file = opened(path, limit);
+  try {
+    let consumed = 0, pendingBytes = 0, parts = [];
+    chunks(file, (chunk) => {
+      for (let start = 0; start < chunk.length;) {
+        const end = chunk.indexOf(10, start), part = chunk.subarray(start, end === -1 ? chunk.length : end);
+        const bytes = pendingBytes + part.length;
+        assert.ok(bytes <= smallLimit, "evidence record bound");
+        consumed += part.length;
+        if (end === -1) {
+          parts.push(Buffer.from(part)); pendingBytes = bytes;
+          break;
+        }
+        visit(parts.length ? Buffer.concat([...parts, part], bytes) : part, file.size, ++consumed === file.size);
+        parts = []; pendingBytes = 0; start = end + 1;
+      }
+    });
+    assert.equal(pendingBytes, 0, "incomplete evidence record");
+  } finally { closeSync(file.fd); }
+}
 export function fileHash(path, limit = archiveLimit) {
   bounded(limit, archiveLimit);
   const file = opened(path, limit);
@@ -111,6 +137,22 @@ export function durable(path, bytes) {
   try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
   syncDirectory(dirname(path));
 }
+export async function withReservedDownload(path, action) {
+  physical(dirname(path));
+  const fd = openSync(path, "wx", 0o600);
+  try {
+    fsyncSync(fd); syncDirectory(dirname(path));
+    const reserved = fstatSync(fd, { bigint: true });
+    // Keep the original descriptor open during SFTP: the size and times can change,
+    // but a replaced name cannot recycle the original file identity.
+    return await action((empty = false) => {
+      physical(dirname(path));
+      const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      assert.ok(current?.isFile() && current.nlink === 1n && sameFile(current, reserved)
+        && (!empty || same(current, reserved)), "archive download destination changed; preserve host");
+    });
+  } finally { closeSync(fd); }
+}
 // A file published whole or not at all: written and synced under its own stage name in
 // the same directory, then hard-linked to its final name, which fails rather than
 // replacing an existing file. A stage is never trusted; a stage left by an interrupted
@@ -124,6 +166,22 @@ export function durable(path, bytes) {
 // found. If `beforePublish` throws, nothing is published and the stage is removed only if
 // it is still the one this call wrote; a replaced stage is kept and the error says so.
 export const publicationStage = (path) => `${path}.stage`;
+// The caller holds custody and supplies the expected digest from outside the pair.
+export function finishLinkedPublication(path, sha256, limit, fence) {
+  const stage = publicationStage(path);
+  if (!lstatSync(stage, { throwIfNoEntry: false })) return;
+  bounded(limit, smallLimit);
+  const file = opened(path, limit, 2n);
+  try {
+    assert.ok(openedHash(file) === sha256, "interrupted publication digest differs");
+    fence();
+    file.unchanged();
+    const linked = lstatSync(stage, { bigint: true });
+    const held = fstatSync(file.fd, { bigint: true });
+    assert.ok(linked.isFile() && sameFile(held, linked) && same(held, linked), "interrupted publication links differ");
+    unlinkSync(stage); syncDirectory(dirname(path));
+  } finally { closeSync(file.fd); }
+}
 export function discardPublicationStage(path) {
   const stage = publicationStage(path);
   if (!lstatSync(stage, { throwIfNoEntry: false })) return;
@@ -167,13 +225,28 @@ export function durableNew(path, bytes, beforePublish = () => {}) {
     unlinkSync(stage); syncDirectory(dirname(path));
   } finally { closeSync(fd); }
 }
-export function durableCopy(source, destination, expected) {
+export function durableCopy(source, destination, expected, publication) {
   const file = opened(source, archiveLimit), hash = createHash("sha256");
   let fd;
   try {
     physical(dirname(destination)); fd = openSync(destination, "wx", 0o600);
     chunks(file, (bytes) => { hash.update(bytes); writeAll(fd, bytes); });
     assert.equal(hash.digest("hex"), expected, "download hash differs"); fsyncSync(fd);
+    if (publication) {
+      const { archive, check } = publication;
+      assert.equal(destination, `${archive}.synced`);
+      const written = fstatSync(fd, { bigint: true });
+      check?.();
+      assert.ok(same(written, lstatSync(destination, { bigint: true })), "archive copy stage changed; preserve host");
+      linkSync(destination, archive); // Publish without replacing an unexplained file.
+      const linked = (name) => {
+        const current = lstatSync(name, { bigint: true });
+        return current.isFile() && sameFile(current, written) && current.nlink === 2n
+          && current.size === written.size && current.mtimeNs === written.mtimeNs;
+      };
+      assert.ok(linked(archive) && linked(destination), "archive copy publication changed; preserve host");
+      unlinkSync(destination);
+    }
   } finally { if (fd !== undefined) closeSync(fd); closeSync(file.fd); }
   syncDirectory(dirname(destination));
 }

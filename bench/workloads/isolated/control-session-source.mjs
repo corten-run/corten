@@ -1,6 +1,6 @@
 import streamSource from "./control-stream-source.mjs";
 
-export default String.raw`"""Fixed SSH/SFTP guardian and outside-session observer. No provider or kill API."""
+export default function controlSessionSource(paceAudit, monitoredListener, leaseMs) { return String.raw`"""Fixed SSH/SFTP guardian and outside-session observer. No provider or kill API."""
 import contextlib
 import errno
 import hashlib
@@ -481,13 +481,21 @@ def inspect_epoch(root, epoch):
         receipts.append(receipt)
         watchers.append(terminal)
     rows = inventory()
-    apparatus = stream_apparatus(root)
+${monitoredListener ? `    apparatus, registration = stream_apparatus(root, with_registration=True)
+    stream_listener = registration['listener'] if registration else None
+    # A drained receipt can name an earlier listener in this same cgroup.
+    def own_listener(row):
+        return stream_listener is not None and all(row[k] == stream_listener[k]
+            for k in ('pid', 'startTicks', 'cgroup', 'executable'))
+    old_listeners = {key(r['listener']) for r in receipts if not own_listener(r['listener'])}
+    allow_monitor_listener = (any(own_listener(r['listener']) for r in receipts)
+                              and not any(key(p) in old_listeners for p in rows.values()))` : "    apparatus = stream_apparatus(root)"}
     blocked = False
     for receipt in receipts:
         listener = receipt["listener"]
         blocked |= any(key(p) != key(listener) and (p["cgroup"] == listener["cgroup"]
                        or p["cgroup"].startswith(listener["cgroup"].rstrip("\n") + "/") or parent(p) == listener["pid"])
-                       for p in rows.values() if p['pid'] not in apparatus)
+                       for p in rows.values() if p['pid'] not in apparatus${monitoredListener ? " and not (allow_monitor_listener and own_listener(p))" : ""})
     blocked |= any(p["cgroup"].startswith("0::/user.slice/") or re.search(r"/session-[^/\n]+\.scope(?:/|\n)", p["cgroup"])
                    for p in rows.values() if p['pid'] not in apparatus)
     if blocked:
@@ -498,7 +506,7 @@ def inspect_epoch(root, epoch):
     assert not list(root.glob("intrusion-*.json")), "control intrusion retained"
     return {"schema": "benchmark-control-admission/v1", "seal": seal, "invocations": ledger, "receipts": receipts, "watchers": watchers,
             "host": host(), "closedMonoNs": str(time.monotonic_ns()), "qualification": "pending-first-host-native-proof",
-            **({'apparatus': load(root, 'stream-registration.json'), 'apparatusSample': stream_sample(load(root, 'stream-registration.json'))} if apparatus else {})}
+            **(${monitoredListener ? "{'apparatus': registration, 'apparatusSample': stream_sample(registration)} if registration" : "{'apparatus': load(root, 'stream-registration.json'), 'apparatusSample': stream_sample(load(root, 'stream-registration.json'))} if apparatus"} else {})}
 
 
 def setup_query(root, expected):
@@ -638,7 +646,7 @@ def custody(root):
             write(target, data, limit=64 * 1024 * 1024 if path.name == 'stream-observations.jsonl' else LIMIT)
 
 
-${streamSource}
+${streamSource(paceAudit, monitoredListener, leaseMs)}
 
 
 def main(args):
@@ -701,4 +709,4 @@ if __name__ == "__main__":
     except Exception:
         print("control session unresolved; preserve state/evidence/host", file=sys.stderr)
         sys.exit(254)
-`;
+`; }

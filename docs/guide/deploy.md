@@ -20,6 +20,22 @@ header-timeout guarantee. The idle h2 case and a connection-level body-stall det
 untried. [Choice 25](../design.md#choice-axum-router) and the
 [partial weighing](../../bench/http2/README.md) record the evidence and reopening tests.
 
+## Connection budget
+
+`corten::serve` and the starter from `corten new` leave `App::max_connections` unset. For a
+directly exposed app, set it before serving public traffic. Size it for the memory your app
+has under representative peak load, including in-flight request bodies and responses. A
+send timeout limits how long a write can make no progress, not the total time to deliver
+the response, and the head timeout does not cover body reads. A file-descriptor limit is a
+separate constraint: leave descriptors for listeners, files and outbound connections. Behind a
+proxy, coordinate its upstream connection limit with the app's budget.
+
+Each listener reserves a slot while waiting to accept a connection. Set the cap at least as
+high as the number of listeners; a smaller cap can leave a listener waiting even when no
+connections are open. Within the same budget, count long-lived WebSockets, tunnels and live
+streams, and leave capacity for ordinary requests and health probes. See
+[the app guide's sizing notes](app.md#connection-budget).
+
 ## Client certificates
 
 An app that ends TLS itself can pass a verified client certificate from the handshake to
@@ -114,6 +130,19 @@ in 25 seconds when the header was ignored. With the header honored, both deliver
 the app wrote them. A CDN must not cache a stream either; Corten sends it `no-cache`. A `Relay`
 passes the upstream's headers on, so a stream without the header can be buffered. Set
 `proxy_buffering off` in its `location` to turn buffering off there.
+
+### Corten's own connection
+
+A proxy tells the app that a browser left by closing its connection to the app (nginx does unless
+[`proxy_ignore_client_abort`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_ignore_client_abort)
+is on). Corten sees that clean close as a client that closed only its
+sending side and still reads, so the request is not cancelled by it: a handler or stream that has
+written nothing since is dropped after `App::send_timeout` (60 seconds, also when it is `None`),
+and a live stream or feed finds the departed viewer by its next keep-alive writes, 15 to 30
+seconds later. When the read for the next request's head finds a TCP reset, the server offers
+already-complete answers once and does not wait for the peer. Unread input can hide a reset.
+A failed write alone does not trigger the offer. Keep `App::deadline` set so handlers end sooner
+([Corten's own connection](app.md#cortens-own-connection), item 8).
 
 ## nginx
 
@@ -933,82 +962,3 @@ logs](app.md#access-logs) has the numbers). See
 [Access logs](app.md#access-logs). Keep the proxy's logs for requests it answers without calling
 the app; when they are enough, leave the switch off. An app's own middleware is not an access
 logger: it cannot see the host check, a later error page or a `304`.
-
-## Benchmark Hosts
-
-In the [full-stack browser group](../../bench/fullstack-browser/LIFECYCLE.md#script-disabled-full-document-journeys),
-ordinary no-JS document navigation can prove that the old realm was destroyed. This is a
-functional evidence path, not a timing comparison. Parser assets and blocked script preloads
-remain in the report, and the dead realm's unavailable resource counts are not reported as zero.
-
-Before allocating a benchmark host, use the **Benchmark Evidence** workflow on
-the merged source. If its replay checks passed but the push skipped native Linux,
-run the workflow on `main` with `native_only=true`. Otherwise a manual run
-with the default inputs runs the whole evidence suite. Verify the run's commit
-and the successful jobs before counting them. Neither mode starts a droplet or
-produces framework timings.
-
-Before reserving a new grouped fleet, its [placement preflight](../../bench/workloads/CLOUD.md#dedicated-group-hosts)
-checks the provider's size and region listings for all required hosts. The
-reservation fixes those locations; create never tries a different region.
-
-New guest reservations use the [pinned upstream Git verifier](../../bench/workloads/CLOUD.md#public-source-permissions)
-before checkout, without relying on Launchpad. A failed verification or Git
-capability check is a setup failure, not benchmark evidence.
-
-For a partial round, the [independent group procedure](../../bench/workloads/CLOUD.md#independent-group-continuation)
-replays completed results from their original evidence and reserves only the
-named missing group. Different groups in the same continuation can measure on
-separate droplets once each earlier host is supervised. Allocation is serialized;
-terminal collection is independent. Each group keeps its own measured commit,
-date and hardware.
-
-The grouped benchmark's [disposable-host preparation](../../bench/workloads/CLOUD.md#evidence-and-cleanup)
-holds firmware-update services outside the measurement boundary before baseline.
-On a fresh dedicated group host it also limits incoming SSH to the controller's
-authenticated provisioning IPv4 source. Keep that egress for collection and
-cleanup; do not make a separate login during measurement.
-Its cleanup check retains all process observations and exempts only kernel threads
-proved by saved Linux stat flags and matching PID/start identity. An authenticated monitored
-or offline-handoff campaign can
-[take one additional cleanup observation](../../bench/workloads/isolated/CAMPAIGN.md#post-command-udev-settle)
-after official timing or untimed JSON preparation, once the last native command's sealed
-lifetime verifies termination and an empty accounting scope, and every new user-space identity
-is a proved udev worker, including where the daemon and workers share the distribution's
-`/usr/bin/udevadm` executable. Timing requires worker birth strictly after the sealed terminal cutoff;
-untimed JSON preparation uses its pre-phase census cutoff instead. The bounded wait, worker exit
-and ordinary whole-host boundary checks must all pass. Replay uses the measured checkout: this
-cannot qualify old evidence that lacks the proof or discount activity during measurement.
-This is benchmark-host preparation, not app deployment advice.
-
-A new benchmark allocation launched from a commit that includes
-[pinned unused-host recovery](../../bench/workloads/CLOUD.md#failed-allocation-retirement)
-can use it after interrupted pre-start file uploads only from the same measured checkout,
-once the original local process tree and all registered remote sessions and watchers have
-drained. The result is retirement evidence, not a benchmark result.
-
-When collecting a completed group, allow up to 15 minutes for each local replay of
-the saved evidence. A timed-out or cancelled replay does not qualify the results.
-After a timeout, a completed monitored child with a saved archive can use the
-[sealed archive retry](../../bench/workloads/CLOUD.md#api) at the
-original measured commit, allowing up to 45 minutes per replay without rerunning
-the group.
-The replay time is not part of any framework's timing.
-
-To build the Git-capable browser test image manually, run `npm ci` from the repository
-root and pass the image that matches the installed Playwright version, as CI does:
-
-```sh
-version=$(node -p 'require("@playwright/test/package.json").version') &&
-  docker build --build-arg PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v${version}-noble" \
-    -f bench/workloads/test-tools.Dockerfile -t corten-evidence-tools .
-```
-
-The Dockerfile has no default base image. CI builds Git 2.56.1 from its
-[upstream release on kernel.org](https://www.kernel.org/pub/software/scm/git/), not from
-the Launchpad PPA or the runner's installation. It verifies the pinned archive SHA-256
-and the detached signature on the uncompressed tar from Junio Hamano's pinned release key.
-When updating Git, verify both, and update the source pin and final image version check
-together. The compiler and source stay in the build stage. The final image checks that
-a missing blob in a local partial clone cannot be fetched with `--no-lazy-fetch`, but
-can be fetched without it. This check needs neither a network nor a Docker socket.

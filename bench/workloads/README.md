@@ -19,6 +19,46 @@ or remove Corten's features to manufacture parity.
 | Resilience and hardening (`hardening`) | ASP.NET Core, Spring Boot, Next.js (Pages Router), Django, Express | Gin + templ, Drogon, Topcoat | equal-legitimate-traffic, declared-deployment-budget, bounded-client-deadline, bounded-request-limit, dependency-recovery, useful-service, recovery |
 <!-- groups:end -->
 
+### Reading the challenger lists
+
+The table is a selection for each workload, not a census of frameworks or a list of the
+fastest ones. The [original roster](https://github.com/corten-run/corten/commit/8f36cae06986443efe6c133f4ec74e58f11bd2ec)
+records the initial selection. The [registry](registry.mjs) at a round's measured commit
+lists its intended cohort; the saved result says which apps actually ran and qualified.
+The performance-oriented labels for TanStack Start, Gin + templ and Remix are retained
+roster assignments, not rankings or the output of a documented scoring formula.
+For example, TanStack Start is a Full-stack Browser challenger; that tells you neither its
+share of users nor how it would perform on the marketplace workload. We do not reselect
+challengers before each campaign from a score of downloads, year-over-year growth, stars
+and survey responses. Downloads count installations, stars count interest, and a survey
+counts its respondents. They have no common denominator across package registries. A
+proposal can cite dated adoption data, but it must also identify the workload question
+the new app answers and the native implementation that will run the same work.
+
+| Comparison | What the current selection leaves out, and why |
+|---|---|
+| Catalog and JSON | axum + Maud compares a composed Rust stack on a page and an API. Extending it to richer groups would measure the additional stack we chose for forms, navigation or live recovery, not axum alone. Actix Web and another Node or Bun server would each need a separately maintained, qualified app; these groups already include Rust and Node servers. Gin + templ's selection is a reason to measure it, not evidence that it wins. |
+| Full-stack Browser | Phoenix LiveView or a server-interactive Blazor app would answer a useful question about interactive server sessions, but an existing live-delivery result or an ASP.NET page is not that browser journey. A comparison would have to name the rendering mode and account for server-side session work. The [Gin item-page alert form](../fullstack/apps/gin/views.templ) already submits with htmx; that is not a standalone htmx or Datastar comparison. Nor do we infer results for Dioxus or Loco from a different Rust app. Adding any of these needs a native journey and its own parity checks. |
+| Client-heavy | React and Vue are the popular challengers in this group, not a claim that Angular is less used. Remix is among the other selected implementations of the same loaded-screen updates, not a claim that it is faster. Angular stays out of this roster rather than adding another app to every repeated operation without a qualified implementation. |
+
+Revisit membership when a proposal identifies a missing comparison worth its implementation
+and repeat-run cost. Change the registry through review; keep older rounds labeled with the
+apps they actually ran. An omitted app has no result, not a failing score.
+
+**Record sources.** Where a group compares listing or item sources, the fixture
+serves records from memory and the API serves them over HTTP. These rows compare
+application work with and without an upstream request. An adapter may still use
+a database during that work: in Mixed Production, Django writes alerts to SQLite
+through its ORM and reads them back. The result includes that work but does not
+isolate its cost. Do not use these rows to rank ORMs or predict the latency of a
+database-backed search.
+
+A database comparison belongs in a separate study with a named query or write to
+compare. It would need equivalent data, schema and indexes, a declared driver and
+connection pool for each app, a known cache state, and database resource costs
+reported alongside the app's. The Corten-only listings-feed failover test includes
+Postgres; it is not a cross-framework database comparison.
+
 Proa is selected only for its compiled catalog page, and ntex only for its native
 JSON API. Neither selection implies a measured advantage or admits a tuned deployment.
 Do not add a localized Proa or browser port on the strength of an HTTP throughput
@@ -123,6 +163,11 @@ node bench/workloads/run.mjs fullstack-browser w1 --build --out bench/fullstack-
 ```
 
 The first command only prints the exact native invocation and pending deployment intent.
+The separate read-only group plan (`node bench/workloads/plan.mjs json-api`) lists
+`execution.groupedFleet` for every group and points to the [cloud runbook](CLOUD.md).
+It does not check provider availability, reserve a host, authorize a launch, or validate
+a result. Catalog's fixed grouped placement is shown separately from standalone Catalog;
+for other groups use the exact placement and options saved by the fleet controller.
 Execution delegates to the group's own runner, preserving its defaults, native exit status
 and raw evidence. The browser example requires a new output directory and the native runner's
 explicit development round (`wN`).
@@ -164,9 +209,17 @@ browser captures, independent deployment review or a complete measured matrix.
 ```sh
 node bench/workloads/plan.mjs catalog-page
 node bench/workloads/plan.mjs localized-marketplace
-node bench/workloads/plan.mjs fullstack-browser --evidence cells.json
+node bench/workloads/plan.mjs live-delivery --evidence bench/live/evidence/native-delivery/coverage.json
 node --test bench/workloads/*.test.mjs
 ```
+
+The optional `--evidence` input takes a full versioned `coverage.json` ledger, not a bare
+array of cells. Use the measured checkout: the ledger's group, contract hash, adapter
+roster and cases must match the plan's, and every adapter/case cell must be present.
+The plan displays supplied cells as
+`supplied-ledger-not-replayed`. It keeps only known coverage fields, including artifact
+references; it does not carry forward extra verdict or provenance fields. It does not
+check source, images or raw artifacts; use the native verifier for those checks.
 
 Planning is read-only and never creates cloud work. For an authorized official localized
 round use the [marketplace launch and collection procedure](../marketplace/nightly.md), with
@@ -256,12 +309,58 @@ ASP.NET Core. Unit tests use a deliberately small test server, not a comparative
 
 ## Retained evidence
 
-`retainedFamilies` in the registry keeps existing runner/test entry points for cold start, CPU/memory/
-latency, HTML/CSS/JS/WASM bytes, browser readiness/actions, clean/incremental/development builds,
-editor/test-build/disk/core scaling and supported hardware instruction counts. Save-to-reload
-is retained as explicitly not implemented: no save-to-browser-reload harness exists yet.
-Each needs a workload-specific port or an explicit historical/unsupported/not-run label;
-grouping never removes it or invents new measurements. No new cadence is defined here.
+The [registry](registry.mjs) keeps these references even when no adapter qualifies.
+A registry entry is not evidence of a current result. Keep historical, unsupported and not-run
+results distinct from measured zero, and use the registry at the measured commit for replay.
+
+<!-- retained:start -->
+| Evidence family | Registry entry | Scope |
+|---|---|---|
+| `cold-efficiency-latency` | [run.mjs](../marketplace/run.mjs) | Retained suite |
+| `html-css-js-wasm-bytes` | [bytes.mjs](../fullstack/bytes.mjs) | Retained suite |
+| `browser-readiness-actions` | [browser.mjs](../fullstack/browser.mjs) | Retained suite |
+| `clean-incremental-dev-build` | [build.mjs](../fullstack/build.mjs) | Retained suite |
+| `test-build-disk-core-scaling` | [build.mjs](../fullstack/build.mjs) | Retained suite |
+| `editor-diagnostics` | [rust-analyzer.mjs](../fullstack/rust-analyzer.mjs) | Retained suite |
+| `docker-rebuild` | [docker-rebuild.mjs](../fullstack/docker-rebuild.mjs) | Retained suite |
+| `save-to-reload` | None | Not implemented in grouped runs |
+| `hardware-instructions` | [count.mjs](../fullstack/count.mjs) | Retained suite |
+| `client-runtime` | [README.md](../browser/README.md) | Retained suite |
+| `default-cost` | [cost-by-default.mjs](../fullstack/cost-by-default.mjs) | Corten-only diagnostic |
+| `render-allocation-and-json-cost` | [app.rs](../../examples/card-market/src/app.rs) | Corten-only diagnostic |
+| `cost-under-load` | [cost-under-load.mjs](../fullstack/cost-under-load.mjs) | Corten-only diagnostic |
+| `tcp-nodelay` | [README.md](../nodelay/README.md) | Corten-only diagnostic |
+| `watchlist-save-to-reload` | [watchlist-reload.mjs](../fullstack/watchlist-reload.mjs) | Corten-only diagnostic |
+| `distributed-reliability` | [run.mjs](../../examples/listings-feed/bench/run.mjs) | Corten-only diagnostic |
+| `distributed-failover` | [failover.mjs](../../examples/listings-feed/bench/failover.mjs) | Corten-only diagnostic |
+| `paired-save-to-reload` | [paired-reload.mjs](../fullstack/paired-reload.mjs) | Standalone; not part of grouped runs |
+| `client-heavy-repeat-mount` | [retention.mjs](../client-heavy/retention.mjs) | Standalone; not part of grouped runs |
+<!-- retained:end -->
+
+Use the [Fullstack command guide](../fullstack/README.md#running-it) and its
+[historical results](../fullstack/README.md#results) for the legacy build, browser, bytes and
+hardware-count suites. The [Marketplace command guide](../marketplace/README.md#running) and
+[saved evidence](../marketplace/README.md#saved-raw-evidence) cover cold and request efficiency;
+the [client runtime guide](../browser/README.md) keeps its own commands and results.
+For official groups, use the [group matrix](#workload-specific-benchmark-groups) and the
+per-group commands in [Implementation status](#implementation-status), not these historical tables.
+
+No grouped `save-to-reload` implementation or qualified result is recorded. The
+[standalone paired probe](../fullstack/README.md#paired-save-to-visible-reload) covers one warm
+source edit in Corten Card Market and Next.js. The
+[Client Heavy repeat-mount diagnostic](../client-heavy/README.md#repeated-lifecycle-diagnostic)
+checks resource and DOM retention over repeated mounts in the same document, not load or
+navigation performance. The read-only `plan.mjs` output lists both in
+`standaloneDiagnostics`, not as group coverage or results. Its
+`retainedFamiliesNote` marks the historical wording in both copies of the group inventory,
+which is unchanged for compatible replay. The registry lists the
+[standalone Watchlist diagnostic](../fullstack/README.md#watchlist-save-to-visible-reload)
+separately as `watchlist-save-to-reload`, scoped to Corten. It observes a Rust edit in
+`corten dev` only; it supplies no comparative or grouped result.
+For Listings Feed, use the [documented command and prerequisites](../../examples/listings-feed/README.md#failover-benchmark);
+`failover.mjs` is an internal worker, not a command to run directly. These tests stay separate
+from single-application live recovery and supply no competitor or grouped result.
+No new cadence is defined here.
 
 A group's published result commits its report and provenance, and a summary only if it fits
 and is approved for disclosure. The collected archive and other raw output stay outside the
@@ -270,11 +369,9 @@ For an original that must stay in controlled custody, the
 [grouped results publication exception](../../CONTRIBUTING.md#benchmark-results) instead
 requires independent replay of that original in place, a custody reference, and a separate
 downloadable export with its own digest. Do not record the export as the original or use it to
-qualify a group. `npm run check` fails on a file
-under `bench/` with an archive suffix or over 256 KiB, in any commit of the pull request, unless
-the base's `scripts/bench-size.allow` lists it at that path and blob, or it is a dependency lock
-file at a path `LOCKS` in `scripts/bench-size.mjs` lists, beside its manifest; the
-[contributor guide](../../CONTRIBUTING.md#benchmark-results) has the full rule.
+qualify a group. `npm run check` checks every commit for archives and oversized output.
+Source Markdown has no size cap. See the [benchmark results rules](../../CONTRIBUTING.md#benchmark-results)
+for the distinction between source documentation and saved results.
 
 Corten-only rendering/allocation/default-cost and TCP diagnostics remain separate from
 competitive rankings. The distributed listings-feed run and failover test remain separate,

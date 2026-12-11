@@ -53,7 +53,7 @@ import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { k6Image } from "../load-tool.mjs";
-import { EVERY_EVENT, HALT_EXIT, loadTotals } from "./count-perf.mjs";
+import { EVERY_EVENT, HALT_EXIT, PROBE_SETS, loadTotals, perfProbeArgs, probeVerdict, runBounded } from "./count-perf.mjs";
 import { median, pct, upperRank } from "../placement/stats.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -655,6 +655,7 @@ const differences = (/** @type {Record<string, any>} */ a, /** @type {Record<str
  * @param {{ prefix: string, images: { base: string, head: string }, last: number, targets: string[], results: string,
  *   exec: (cmd: string, args: string[], options?: { log?: string, env?: Record<string, string | undefined>, timeout?: number, output?: boolean }) => { status: number | null, signal?: string | null, stdout?: string },
  *   bounded?: (cmd: string, args: string[], options: { env?: Record<string, string | undefined>, timeout: number }) => Promise<{ status: number | null }>,
+ *   probe?: typeof runBounded,
  *   env?: Record<string, string | undefined>, kit?: string, which?: (name: string) => string | null, stop?: () => boolean,
  *   now?: () => number, log?: (line: string) => void }} o
  */
@@ -671,6 +672,7 @@ export async function runPairs(o) {
   /** @type {(() => void | Promise<void>)[]} */
   const releases = [lock(join(dir, "run.lock"), dir)];
   try {
+    if (existsSync(join(dir, "probe.pending"))) throw new Error("the run's perf preflight was not seen to end; count on a fresh host under a new prefix");
     // A halt the ledger has kept is read first, under run.lock and before any Docker call: a perf it
     // left may still count, so this host is asked nothing more.
     const records = readRecords(join(dir, "invocations.jsonl"));
@@ -751,10 +753,28 @@ async function locked(/** @type {Parameters<typeof runPairs>[0]} */ o, /** @type
   };
   const stopIf = (/** @type {string[]} */ why, /** @type {string} */ where) => { if (why.length) throw new Error(`${why.join("; ")} (${where}); stopped with no report`); };
   // The ledger's halts were refused before any Docker call (runPairs, haltOf).
+  let needsProbe = records.size === 0;
   for (const inv of plan) {
     if (records.has(inv.name)) continue;
     if (o.stop?.()) throw new Error(`stopped before ${inv.name}; run the command again to go on`);
     stopIf(lost(), `before ${inv.name}`);
+    if (needsProbe) {
+      const pending = join(dir, "probe.pending");
+      const cpus = env.BENCH_APP_CPUS ? ["-C", env.BENCH_APP_CPUS] : ["-a"];
+      for (const names of PROBE_SETS) {
+        const args = perfProbeArgs(cpus, names);
+        log(`preflight: perf ${args.join(" ")}`);
+        writeFileSync(pending, args.join(" ") + "\n", { flag: "wx" });
+        const result = await (o.probe ?? runBounded)("perf", args, { env: { ...countEnv, LC_ALL: "C" } });
+        if (result.cleanup !== "confirmed") throw new Error("the run's perf preflight was not seen to end; count on a fresh host under a new prefix");
+        unlinkSync(pending);
+        const { refuse } = probeVerdict(names, result, true);
+        if (refuse) throw new Error(`catalog counter preflight refused before the first invocation: ${refuse}`);
+        if (o.stop?.()) throw new Error(`stopped before ${inv.name}; run the command again to go on`);
+      }
+      needsProbe = false;
+      stopIf(lost(), `after the counter preflight`);
+    }
     const want = ids[/** @type {"base" | "head"} */ (inv.image)];
     const out = join(o.results, inv.name), logFile = join(dir, "inv", `${inv.name}.log`);
     const start = { name: inv.name, want, started: now() };

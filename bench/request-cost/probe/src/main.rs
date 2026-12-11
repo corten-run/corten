@@ -1,6 +1,6 @@
 // The probe bench/request-cost counts.
 //
-// Usage: <bin> <port> <api|pages|public-page|screen>
+// Usage: <bin> <port> <api|short-head|pages|public-page|answers|response-fields|rebuilt|screen|switch>
 //   api, an app with an API and no pages:
 //     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
 //     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
@@ -11,7 +11,7 @@
 //   public-page, with the answer store off: GET /page renders the same document as a Public page.
 //   screen: GET /listing as a document or, with Accept: application/json, its title and data.
 // PROBE_ALLOCATOR=jemalloc (or glibc) makes the probe refuse to start unless /proc/self/maps shows
-// that allocator.
+// that allocator. PROBE_OWN_HTTP1=1 turns `App::own_http1` on (`own_http1`, below).
 use corten::prelude::*;
 
 mod idle_memory;
@@ -142,18 +142,234 @@ fn check_allocator() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+// The switch's code is below the markup and the header above it keeps its two lines on the
+// allocator, so the markup stays on the lines it had: a page's id is made from where its markup
+// is in the source, and moving it changes `page-browser`'s count (README.md, What a count is not).
+
+/// Whether PROBE_OWN_HTTP1 asks for Corten's own HTTP/1.1 connection: `1`, or not set. Without it
+/// the probe explicitly selects hyper. A probe built without the `own-http1` feature, as
+/// build.sh builds it against a Corten that has no `App::own_http1`, refuses PROBE_OWN_HTTP1=1 with
+/// a line that begins `NO own_http1:`, which the kit reads as a case this build cannot run.
+fn own_http1() -> Result<bool, Box<dyn std::error::Error>> {
+    match std::env::var("PROBE_OWN_HTTP1") {
+        Err(std::env::VarError::NotPresent) => Ok(false),
+        Ok(asked) if asked == "1" => Ok(true),
+        _ => Err("PROBE_OWN_HTTP1 is 1 or not set".into()),
+    }
+}
+
+// build-output.mjs matches the guard, signature and call as written; update it if any changes.
+#[cfg(feature = "own-http1")]
+fn switched(app: App, own: bool) -> Result<(App, bool), Box<dyn std::error::Error>> {
+    Ok((app.own_http1(own), own))
+}
+
+#[cfg(feature = "native-http1")]
+fn switched(app: App, _: bool) -> Result<(App, bool), Box<dyn std::error::Error>> {
+    Ok((app, true))
+}
+
+#[cfg(not(any(feature = "own-http1", feature = "native-http1")))]
+fn switched(app: App, own: bool) -> Result<(App, bool), Box<dyn std::error::Error>> {
+    if !own {
+        return Ok((app, false));
+    }
+    let word = "NO own_http1: this probe was built without the own-http1 feature, as against a Corten that has no App::own_http1";
+    eprintln!("{word}");
+    Err(word.into())
+}
+
+/// Count producing the access event, not formatting it or writing it to a terminal.
+struct AccessSink;
+
+impl tracing::Subscriber for AccessSink {
+    fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+        meta.is_event() && meta.target() == "corten::access" && *meta.level() == tracing::Level::INFO
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// With no request to log, leave `serve_on`'s normal subscriber and the app default alone.
+fn access_log(app: App) -> Result<App, Box<dyn std::error::Error>> {
+    match std::env::var("PROBE_ACCESS_LOG") {
+        Err(std::env::VarError::NotPresent) => Ok(app),
+        Ok(asked) if asked == "1" => {
+            tracing::subscriber::set_global_default(AccessSink)?;
+            Ok(app.access_log(true))
+        }
+        _ => Err("PROBE_ACCESS_LOG is 1 or not set".into()),
+    }
+}
+
+#[corten::routes]
+mod mode_check {
+    #[route("/", get = crate::trailed, unstaged)]
+    pub struct Root;
+}
+
+async fn trailed() -> ([(&'static str, &'static str); 2], &'static str) {
+    ([("transfer-encoding", "chunked"), ("trailer", "x-probe-mode")], "ok")
+}
+
+const MODE_HEAD_LIMIT: usize = 300;
+
+/// At the head limit, an unfinished method gets Corten's 501 or hyper's 431. Require
+/// the complete empty, closing response; an absence of bytes or fields proves neither mode.
+fn wire_mode(answer: &str) -> std::io::Result<&'static str> {
+    let invalid = || std::io::Error::other(format!("connection check did not get the expected wire answer: {answer:?}"));
+    let head = answer.strip_suffix("\r\n\r\n").ok_or_else(invalid)?;
+    let mut lines = head.split("\r\n");
+    let mode = match lines.next() {
+        Some("HTTP/1.1 501 Not Implemented") => "native",
+        Some("HTTP/1.1 431 Request Header Fields Too Large") => "without",
+        _ => return Err(invalid()),
+    };
+    let (mut length, mut close, mut date) = (false, false, false);
+    for line in lines {
+        let (name, value) = line.split_once(": ").ok_or_else(invalid)?;
+        match name.to_ascii_lowercase().as_str() {
+            "content-length" if !length && value == "0" => length = true,
+            "connection" if !close && value == "close" => close = true,
+            "date" if !date && value.len() == 29 && value.ends_with(" GMT") => date = true,
+            _ => return Err(invalid()),
+        }
+    }
+    if length && close && date { Ok(mode) } else { Err(invalid()) }
+}
+
+async fn check_mode(address: std::net::SocketAddr) -> std::io::Result<&'static str> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut client = tokio::net::TcpStream::connect(address).await?;
+    client.write_all(&[b'A'; MODE_HEAD_LIMIT]).await?;
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).await?;
+    wire_mode(&answer)
+}
+
+#[test]
+fn wire_mode_requires_the_complete_distinct_refusal() {
+    let response = |status| format!("HTTP/1.1 {status}\r\nconnection: close\r\ncontent-length: 0\r\ndate: Wed, 09 Dec 2026 00:00:00 GMT\r\n\r\n");
+    let native = response("501 Not Implemented");
+    assert_eq!(wire_mode(&native).unwrap(), "native");
+    assert_eq!(wire_mode(&response("431 Request Header Fields Too Large")).unwrap(), "without");
+    for bad in [
+        String::new(),
+        "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n".into(),
+        response("501 Unexpected"),
+        native.replace("connection: close\r\n", ""),
+        native.replace("content-length: 0", "content-length: 1"),
+        native.replace("content-length: 0", "content-length: 0\r\ncontent-length: 0"),
+        format!("{native}extra"),
+    ] {
+        assert!(wire_mode(&bad).is_err(), "accepted {bad:?}");
+    }
+}
+
+#[cfg(any(feature = "own-http1", feature = "native-http1"))]
+mod fin_reply;
+mod stalled_offer;
+#[cfg(feature = "strict-pipelining")]
+mod strict_check;
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|pages|public-page|screen>";
+    let usage = "usage: <port> <api|short-head|pages|public-page|answers|response-fields|rebuilt|screen|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
+    let strict = match args.get(3).map(String::as_str) {
+        None => false,
+        Some("--strict-pipelining") if matches!(args[2].as_str(), "api" | "check-mode") => true,
+        Some(_) => return Err("--strict-pipelining is supported only with the api and check-mode configurations".into()),
+    };
+    if args.get(2).is_some_and(|name| name == "rebuilt") {
+        // Select the connection before the middleware changes the app's type.
+        let (app, own) = switched(App::new(rebuilt::router()), own_http1()?)?;
+        let listener = listen(port, "rebuilt", own, false)?;
+        return Ok(corten::serve_on(vec![listener], app.middleware(Rebuild)).await?);
+    }
     let app = match args.get(2).map(String::as_str) {
-        Some("api") => App::new(Routes::new()).api(url::api),
+        Some("api" | "stalled-offer") => App::new(Routes::new()).api(url::api),
+        Some("short-head") => App::new(Routes::new()).api(url::api).max_request_head(300),
+        Some("quiet") => App::new(quiet_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         Some("pages") => App::new(pages::router()),
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
+        Some("answers") => App::new(answers::router()),
+        Some("response-fields") => App::new(response_fields::router()),
         Some("screen") => App::new(screens::router()),
+        Some("prefills") => App::new(prefills_routes::router()),
+        Some("check-mode" | "detect-mode") => App::new(mode_check::router()).max_request_head(MODE_HEAD_LIMIT),
+        Some("switch") => App::new(socket_switch::router()),
+        Some("unsendable-head") => App::new(unsendable::router()),
+        #[cfg(any(feature = "own-http1", feature = "native-http1"))]
+        Some("fin-reply") => App::new(fin_reply_routes::router()),
+        Some("discard") => App::new(discard_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         _ => return Err(usage.into()),
     };
+    let requested = own_http1()?;
+    let (app, own) = switched(app, requested)?;
+    if strict && !own {
+        return Err("--strict-pipelining requires Corten's own HTTP/1.1 connection".into());
+    }
+    #[cfg(feature = "strict-pipelining")]
+    let app = app.strict_pipelining(strict);
+    #[cfg(not(feature = "strict-pipelining"))]
+    if strict {
+        return Err("the probe was not built with strict pipelining".into());
+    }
+    let app = access_log(app)?;
+    #[cfg(feature = "strict-pipelining")]
+    if strict && args[2] == "check-mode" {
+        strict_check::check(app, switched(App::new(mode_check::router()), true)?.0).await?;
+        eprintln!("connection check passed (strict_pipelining=on; batching rejected by the strict check)");
+        return Ok(());
+    }
+    #[cfg(any(feature = "own-http1", feature = "native-http1"))]
+    if args[2] == "fin-reply" {
+        if !own {
+            return Err("fin-reply requires Corten's own HTTP/1.1 connection".into());
+        }
+        let listener = listen(port, &args[2], own, strict)?;
+        let wrap = |stream| std::future::ready(Ok::<_, std::io::Error>(fin_reply::AfterFin::new(stream)));
+        return Ok(corten::serve_wrapped_with(vec![listener], wrap, app).await?);
+    }
+    if args[2] == "stalled-offer" {
+        if !own {
+            return Err("stalled-offer requires Corten's own HTTP/1.1 connection".into());
+        }
+        let listener = listen(port, &args[2], own, strict)?;
+        let wrap = |stream| std::future::ready(Ok::<_, std::io::Error>(stalled_offer::StalledOffer::new(stream)));
+        return Ok(corten::serve_wrapped(vec![listener], wrap, app).await?);
+    }
+    let listener = listen(port, &args[2], own, strict)?;
+    let address = listener.local_addr()?;
+    let serve = corten::serve_on(vec![listener], app);
+    if matches!(args[2].as_str(), "check-mode" | "detect-mode") {
+        let mode = tokio::select! {
+            result = serve => { result?; return Err("probe stopped during the connection check".into()); }
+            result = tokio::time::timeout(std::time::Duration::from_secs(5), check_mode(address)) => result??,
+        };
+        println!("{mode}");
+    } else {
+        serve.await?;
+    }
+    Ok(())
+}
+
+fn listen(
+    port: u16,
+    configuration: &str,
+    own: bool,
+    strict: bool,
+) -> Result<tokio::net::TcpListener, Box<dyn std::error::Error>> {
     check_allocator()?;
     if std::env::var_os("PROBE_IDLE_MEMORY").is_some() {
         idle_memory::start()?;
@@ -164,7 +380,165 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     socket.set_reuseaddr(true)?;
     socket.bind(([127, 0, 0, 1], port).into())?;
     let listener = socket.listen(4096)?;
-    eprintln!("READY {} on {port}", args[2]);
-    corten::serve_on(vec![listener], app).await?;
-    Ok(())
+    let mode = if own { "on" } else { "off" };
+    let order = if strict { " strict_pipelining=on" } else { "" };
+    eprintln!("READY {configuration} on {port} own_http1={mode}{order}");
+    Ok(listener)
+}
+
+#[corten::routes]
+mod answers {
+    #[route("/media", get = crate::media)]
+    pub struct Buffered;
+    #[route("/media-stream", get = crate::media_stream)]
+    pub struct Streamed;
+    #[route("/json", get = crate::typed_json)]
+    pub struct JsonValue;
+}
+
+async fn media() -> corten::Media {
+    corten::Media::new("application/octet-stream", "ok")
+}
+
+async fn media_stream() -> corten::Media {
+    let chunk = Ok::<_, std::convert::Infallible>(corten::http::Bytes::from_static(b"st"));
+    corten::Media::stream_sized("application/octet-stream", 2, futures_util::stream::iter([chunk]))
+}
+
+async fn typed_json() -> Json<i64> {
+    Json(42)
+}
+
+#[corten::routes]
+mod response_fields {
+    #[route("/cookie-path", get = crate::cookie_path)]
+    pub struct CookiePath;
+
+    #[route("/redirect-target", get = crate::redirect_target)]
+    pub struct RedirectTarget;
+}
+
+async fn cookie_path() -> corten::JsonResponse {
+    Json(1u32).with_cookie(corten::security::cookie::SetCookie::new("a", "1").path("/caf\u{e9}"))
+}
+
+async fn redirect_target(req: Req) -> HtmlResult {
+    let target: corten::http::Uri = "/caf\u{e9}?city=Z\u{fc}rich".parse().expect("valid fixture URI");
+    req.moved(&target)
+}
+
+#[corten::routes]
+mod rebuilt {
+    #[route("/rebuilt-json", get = crate::typed_json)]
+    pub struct JsonValue;
+}
+
+struct Rebuild;
+
+impl Middleware for Rebuild {
+    async fn call(&self, req: corten::http::Request, next: impl corten::Next) -> corten::http::Response {
+        let (parts, body) = req.into_parts();
+        let mut fresh = corten::http::Request::new(body);
+        *fresh.method_mut() = parts.method;
+        *fresh.uri_mut() = parts.uri;
+        *fresh.version_mut() = parts.version;
+        *fresh.headers_mut() = parts.headers;
+
+        let (parts, body) = next.run(fresh).await.into_parts();
+        let mut fresh = corten::http::Response::new(body);
+        *fresh.status_mut() = parts.status;
+        *fresh.version_mut() = parts.version;
+        *fresh.headers_mut() = parts.headers;
+        fresh
+    }
+}
+
+#[corten::routes]
+mod socket_switch {
+    // Not `unstaged`: a handler that takes `Option<Upgrade>` needs the stages.
+    #[route("/socket", get = crate::socket_or_text)]
+    pub struct Socket;
+}
+
+async fn socket_or_text(upgrade: Option<corten::upgrade::Upgrade>) -> corten::Result<corten::upgrade::SwitchOr<&'static str>> {
+    use corten::upgrade::SwitchOr;
+    use tokio::io::AsyncWriteExt;
+
+    match upgrade {
+        Some(upgrade) => Ok(upgrade
+            .websocket(|mut stream, _signal| async move {
+                // One unmasked close frame with no payload, then drop the stream.
+                let _ = stream.write_all(b"\x88\x00").await;
+            })?
+            .into()),
+        None => Ok(SwitchOr::Answer("ok")),
+    }
+}
+
+#[corten::routes]
+mod prefills_routes {
+    #[route("/prefill-f32", get = crate::prefills::binary32)]
+    pub struct Binary32;
+
+    #[route("/prefill-f32-exact", get = crate::prefills::binary32_exact)]
+    pub struct Binary32Exact;
+
+    #[route("/prefill-f64", get = crate::prefills::binary64)]
+    pub struct Binary64;
+}
+
+mod prefills;
+
+#[corten::routes]
+mod unsendable {
+    #[route("/unsendable-head", get = crate::wrong_length, unstaged)]
+    pub struct WrongLength;
+}
+
+async fn wrong_length() -> ([(corten::http::header::HeaderName, &'static str); 1], &'static str) {
+    ([(corten::http::header::CONTENT_LENGTH, "3")], "ok")
+}
+
+#[corten::routes]
+mod quiet_routes {
+    #[route("/wait", get = crate::wait_for_quiet_timeout)]
+    pub struct Wait;
+}
+
+async fn wait_for_quiet_timeout() -> &'static str {
+    std::future::pending().await
+}
+
+#[cfg(any(feature = "own-http1", feature = "native-http1"))]
+#[corten::routes]
+mod fin_reply_routes {
+    #[route("/wait", get = crate::wait_then_reply)]
+    pub struct Wait;
+}
+
+#[cfg(any(feature = "own-http1", feature = "native-http1"))]
+async fn wait_then_reply(ended: corten::ConnectionInfo<std::sync::Arc<tokio::sync::Notify>>) -> &'static str {
+    ended.0.notified().await;
+    // Also stay pending for a poll if the transport already saw EOF before this handler starts.
+    tokio::task::yield_now().await;
+    "waited"
+}
+
+#[corten::routes]
+mod discard_routes {
+    #[route("/discard", post = crate::read_one_then_leave)]
+    pub struct Discard;
+}
+
+async fn read_one_then_leave(request: corten::http::Request) -> &'static str {
+    use futures_util::StreamExt;
+
+    let mut body = request.into_body().into_data_stream();
+    match body.next().await {
+        Some(Ok(first)) if first.as_ref() == b"x" => {}
+        _ => return "wrong first piece",
+    }
+    drop(body);
+    // Corten, not a racing handler timer, must finish this incomplete upload.
+    std::future::pending().await
 }

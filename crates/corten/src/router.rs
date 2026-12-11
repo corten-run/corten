@@ -52,6 +52,10 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
         false
     }
 
+    fn discards_bare_request(&self) -> bool {
+        false
+    }
+
     /// Under `corten dev`, this route with each [`Keeping`] in it the copy that says what a
     /// release build does with its answer ([`Telling`]); `None` for one with none.
     fn telling(&self) -> Option<Route> {
@@ -61,6 +65,24 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
 
 /// The handler the router chose for a request, which the stages call last.
 pub(crate) type Route = Arc<dyn Endpoint>;
+
+/// The authority-form endpoint. Unlike a path handler it can receive the connection.
+pub(crate) struct TunnelHandler<H>(pub H);
+
+impl<H, F, R> Endpoint for TunnelHandler<H>
+where
+    H: Fn(Request) -> F + Send + Sync + 'static,
+    F: Future<Output = R> + Send + 'static,
+    R: IntoResponse,
+{
+    fn call(&self, mut req: Request) -> Answering {
+        if let Err(refusal) = crate::upgrade::admit_tunnel(&mut req) {
+            return Box::pin(std::future::ready(refusal.response()));
+        }
+        let answer = (self.0)(req);
+        Box::pin(async move { answer.await.into_response() })
+    }
+}
 
 /// A handler with the state it takes.
 struct Handled<H, T, S> {
@@ -78,6 +100,10 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
     fn action_patches(&self) -> bool {
         H::ACTION_PATCHES
     }
+
+    fn discards_bare_request(&self) -> bool {
+        H::DISCARDS_BARE_REQUEST
+    }
 }
 
 /// The staged handler can run an app extractor whose request identity is unproven. Give its
@@ -88,6 +114,7 @@ struct Unproven<H>(H);
 
 impl<H: Handler<T, S>, T, S> Handler<T, S> for Unproven<H> {
     const ACTION_PATCHES: bool = H::ACTION_PATCHES;
+    const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
     const PRESERVES_IDENTITY: bool = H::PRESERVES_IDENTITY;
 
     #[inline]
@@ -100,7 +127,7 @@ impl<H: Handler<T, S>, T, S> Handler<T, S> for Unproven<H> {
     }
 }
 
-/// An answer that is a status alone: the router's `404` and `405`. No handler answered it, so it
+/// An answer that is a status alone: the router's `404`. No handler answered it, so it
 /// is marked so as it is made ([`crate::cache::Unshared`]): the error page in its place, and the
 /// answer in any form a middleware turns it into (another status, a redirect, a body of its own),
 /// are never shared. A middleware that answers with a response of its own instead has answered
@@ -110,6 +137,34 @@ struct Status(StatusCode);
 impl Endpoint for Status {
     fn call(&self, _: Request) -> Answering {
         Box::pin(std::future::ready(crate::cache::unshared(self.0.into_response())))
+    }
+}
+
+/// The router's `405` when the method is implemented by the app but not by this route.
+/// Only this endpoint adds the route's `Allow`, not a stage that answers in its place.
+struct WrongMethod(HeaderValue);
+
+impl Endpoint for WrongMethod {
+    #[cold]
+    fn call(&self, _: Request) -> Answering {
+        let mut res = crate::cache::unshared(StatusCode::METHOD_NOT_ALLOWED.into_response());
+        res.headers_mut().insert(header::ALLOW, self.0.clone());
+        Box::pin(std::future::ready(res))
+    }
+}
+
+/// The router's `204` to `OPTIONS *` ([`Dispatch::unrouted`]), with the methods some route has
+/// as its `Allow`. The `Allow` is put on this answer and on no other, so a refusal made before
+/// it (the host check's `421` or `400`, a middleware's `429`) carries none. Marked as no
+/// handler's answer, as [`Status`] marks its own.
+struct ServerWide(HeaderValue);
+
+impl Endpoint for ServerWide {
+    #[cold]
+    fn call(&self, _: Request) -> Answering {
+        let mut res = crate::cache::unshared(StatusCode::NO_CONTENT.into_response());
+        res.headers_mut().insert(header::ALLOW, self.0.clone());
+        Box::pin(std::future::ready(res))
     }
 }
 
@@ -539,13 +594,20 @@ impl Known {
                     known.slots |= 1 << at;
                 }
             }
-            known.every |= entry.fallback.is_some();
+            known.every |= matches!(entry.other, OtherMethods::Any(_));
         }
         known
     }
 
     fn has(self, method: &Method) -> bool {
         self.every || slot_of(method).is_some_and(|at| self.slots & 1 << at != 0)
+    }
+
+    /// The methods as an `Allow` says them, for `OPTIONS *` ([`Dispatch::unrouted`]).
+    fn allow(self) -> HeaderValue {
+        let names: Vec<&str> =
+            NAMES.iter().enumerate().filter(|&(at, _)| self.every || self.slots & 1 << at != 0).map(|(_, name)| *name).collect();
+        HeaderValue::from_str(&names.join(",")).expect("method names are header text")
     }
 }
 
@@ -609,15 +671,6 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
                 }
             }
         }
-        self
-    }
-
-    /// The handler for every method the route has none of its own for, in place of its `405`
-    /// (its answer still says, in `Allow`, the methods the route has).
-    pub(crate) fn fallback<H: Handler<T, S>, T: 'static>(mut self, handler: H) -> Self {
-        assert!(self.fallback.is_none(), "corten: a route has two handlers for any method");
-        self.keeps |= handler.keeps().is_some();
-        self.fallback = Some(Slot::handler(handler, true));
         self
     }
 
@@ -724,7 +777,8 @@ pub(crate) fn unstaged_get<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync 
 /// `Allow`.
 #[inline]
 pub(crate) fn any<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static>(handler: H) -> MethodSet<S> {
-    MethodSet { allow: Allow::Any, ..MethodSet::default() }.fallback(handler)
+    let keeps = handler.keeps().is_some();
+    MethodSet { fallback: Some(Slot::handler(handler, true)), allow: Allow::Any, keeps, ..MethodSet::default() }
 }
 
 /// Routes being gathered for an app (its own, its areas', its APIs', Corten's), each path with its
@@ -895,7 +949,7 @@ struct Dispatch {
     /// The app's stages for an unknown URL's `404`, and for a route given none of its own.
     stages: Option<Arc<dyn Stages>>,
     not_found: Route,
-    not_allowed: Route,
+    connect: Option<(Route, Arc<dyn Stages>)>,
     /// A method no route in the app has a handler for (`PROPFIND` with no `any` route): `501`.
     not_implemented: Route,
     known: Known,
@@ -905,30 +959,41 @@ struct Dispatch {
 struct Entry {
     path: Arc<str>,
     slots: [Option<Route>; 9],
-    fallback: Option<Route>,
-    /// What its `405` (or its `fallback`'s answer) says it allows; nothing for `any`.
-    allow: Option<HeaderValue>,
+    other: OtherMethods,
     written: Option<&'static str>,
     /// The stages its requests go through: the app's, with what the area or API it is in sets,
     /// or its lane in their place.
     stages: Option<Arc<dyn Stages>>,
 }
 
+enum OtherMethods {
+    Any(Route),
+    Refuse(Route),
+}
+
 impl Entry {
-    /// The handler for `method`, and the `Allow` its answer gets when it is not one of the
-    /// route's own methods.
+    /// The handler for `method`, or the endpoint that refuses it.
     #[inline]
-    fn pick<'a>(&'a self, method: &Method, dispatch: &'a Dispatch) -> (&'a Route, Option<&'a HeaderValue>) {
+    fn pick<'a>(&'a self, method: &Method, dispatch: &'a Dispatch) -> &'a Route {
         let own = match *method {
             Method::HEAD => self.slots[HEAD].as_ref().or(self.slots[GET].as_ref()),
             _ => slot_of(method).and_then(|at| self.slots[at].as_ref()),
         };
         match own {
-            Some(route) => (route, None),
-            None => match &self.fallback {
-                Some(fallback) => (fallback, self.allow.as_ref()),
-                None => dispatch.refuse(method, self.allow.as_ref()),
-            },
+            Some(route) => route,
+            None => self.other.pick(method, dispatch),
+        }
+    }
+}
+
+impl OtherMethods {
+    /// An `any` handler, the route's `405` for an app-known method, or the app's `501`.
+    #[cold]
+    fn pick<'a>(&'a self, method: &Method, dispatch: &'a Dispatch) -> &'a Route {
+        match self {
+            Self::Any(route) => route,
+            Self::Refuse(route) if dispatch.known.has(method) => route,
+            Self::Refuse(_) => &dispatch.not_implemented,
         }
     }
 }
@@ -937,16 +1002,24 @@ impl Router {
     /// `table`'s routes, each through the stages `at` gives for its path, or `stages` where it
     /// gives none (and an unknown URL too, a `404`), unless it has a lane of its own. A path the
     /// router cannot hold beside another (`/a/{x}` beside `/a/{y}`) stops the app, naming it.
-    pub(crate) fn new(table: Table, stages: Option<Arc<dyn Stages>>, at: impl Fn(&str) -> Option<Arc<dyn Stages>>) -> Self {
+    pub(crate) fn new(
+        table: Table,
+        connect: Option<(Route, Arc<dyn Stages>)>,
+        stages: Option<Arc<dyn Stages>>,
+        at: impl Fn(&str) -> Option<Arc<dyn Stages>>,
+    ) -> Self {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());
         for Placed { path, methods, written, through } in table.routes {
             if let Err(error) = paths.insert(&*path, routes.len()) {
                 panic!("corten: the route {path:?} cannot be routed beside the app's others: {error}");
             }
-            let allow = match methods.allow {
-                Allow::Any => None,
-                Allow::Methods(names) => Some(HeaderValue::from_str(&names.join(",")).expect("method names are header text")),
+            let other = match methods.allow {
+                Allow::Any => OtherMethods::Any(methods.fallback.expect("any has a fallback handler").route()),
+                Allow::Methods(names) => {
+                    let allow = HeaderValue::from_str(&names.join(",")).expect("method names are header text");
+                    OtherMethods::Refuse(Arc::new(WrongMethod(allow)))
+                }
             };
             let around = match through {
                 Through::App => at(&path).or_else(|| stages.clone()),
@@ -965,13 +1038,15 @@ impl Router {
                     slots = slots.map(|slot| slot.map(|inner| Arc::new(Posts { inner }) as Route));
                 }
             }
-            routes.push(Entry { path, slots, fallback: methods.fallback.map(Slot::route), allow, written, stages: around });
+            routes.push(Entry { path, slots, other, written, stages: around });
         }
         let not_found: Route = Arc::new(Status(StatusCode::NOT_FOUND));
-        let not_allowed: Route = Arc::new(Status(StatusCode::METHOD_NOT_ALLOWED));
         let not_implemented: Route = Arc::new(Unimplemented);
-        let known = Known::of(routes.iter());
-        let dispatch = Dispatch { paths, routes, stages, not_found, not_allowed, not_implemented, known };
+        let mut known = Known::of(routes.iter());
+        if connect.is_some() {
+            known.slots |= 1 << CONNECT;
+        }
+        let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect };
         Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
     }
 
@@ -1035,33 +1110,33 @@ impl Router {
 #[cfg(test)]
 impl From<Table> for Router {
     fn from(table: Table) -> Router {
-        Router::new(table, None, |_| None)
+        Router::new(table, None, None, |_| None)
     }
 }
 
 impl Dispatch {
     #[inline]
     fn answer(&self, mut req: Request, edge: bool) -> RouterFuture {
-        let mut fix = Fix::of(req.method(), edge);
+        let fix = Fix::of(req.method(), edge);
         let path = req.uri().path();
-        let (route, allow, stages, matched) = match self.paths.at(path) {
+        let routed = match self.paths.at(path) {
             Ok(found) => {
                 let entry = &self.routes[*found.value];
                 let matched = MatchedPath::new(&entry.path, req.uri(), &found.params);
                 // A segment without the text the route writes after its parameter is not the
                 // route's, whatever the method; no other route answers it either.
-                let (route, allow) = match entry.written {
-                    Some(written) if !crate::route::routes_path(written, path) => (&self.not_found, None),
+                let route = match entry.written {
+                    Some(written) if !crate::route::routes_path(written, path) => &self.not_found,
                     _ => entry.pick(req.method(), self),
                 };
-                (route, allow, entry.stages.as_ref(), Some(matched))
+                Some((route, entry.stages.as_ref(), matched))
             }
-            Err(_) => (&self.not_found, None, self.stages.as_ref(), None),
+            Err(_) => None,
         };
-        fix.allow = allow.cloned();
-        if let Some(matched) = matched {
-            req.extensions_mut().insert(matched);
-        }
+        let Some((route, stages, matched)) = routed else {
+            return self.unrouted(req, fix);
+        };
+        req.extensions_mut().insert(matched);
         let answering = match stages {
             Some(stages) => stages.clone().run(req, route),
             None => route.call(req),
@@ -1069,42 +1144,63 @@ impl Dispatch {
         RouterFuture { answering, fix: Some(fix) }
     }
 
-    /// The answer to a method the route has no handler for: its `405`, with its `Allow`, when some
-    /// route in the app has one for it, and a `501` with no `Allow` when none has (RFC 9110 9.1
-    /// and 15.6.2: no resource here supports it, so the `Allow` of this one is not the answer).
+    /// The answer to a target no route has: a `404`, but for `OPTIONS *`, which asks what the
+    /// server itself supports (RFC 9110 9.3.7) and is answered `204` with the methods some route
+    /// has a handler for as its `Allow` ([`Known`], [`ServerWide`]). Not a `405`: no method is
+    /// allowed at `*`, so its `Allow` would be empty and say that `OPTIONS` is not allowed either.
+    /// The host check has refused `*` with any other method (`crate::security`). The `204` is made
+    /// here, for the request that asks, so the router holds nothing more for it.
     #[cold]
-    fn refuse<'a>(&'a self, method: &Method, allow: Option<&'a HeaderValue>) -> (&'a Route, Option<&'a HeaderValue>) {
-        if self.known.has(method) {
-            (&self.not_allowed, allow)
-        } else {
-            (&self.not_implemented, None)
+    #[inline(never)]
+    fn unrouted(&self, mut req: Request, fix: Fix) -> RouterFuture {
+        let star;
+        let tunnel = match *req.method() {
+            Method::CONNECT
+                if req.version() == http::Version::HTTP_11 && req.uri().authority().is_some() && req.uri().scheme().is_none() =>
+            {
+                self.connect.as_ref()
+            }
+            _ => None,
+        };
+        if let Some((route, stages)) = tunnel {
+            req.extensions_mut().insert(crate::upgrade::TunnelRoute::Selected);
+            return RouterFuture { answering: stages.clone().run(req, route), fix: Some(fix) };
         }
+        let route = if *req.method() == Method::OPTIONS && req.uri().path() == "*" {
+            star = Arc::new(ServerWide(self.known.allow())) as Route;
+            &star
+        } else {
+            &self.not_found
+        };
+        let answering = match &self.stages {
+            Some(stages) => stages.clone().run(req, route),
+            None => route.call(req),
+        };
+        RouterFuture { answering, fix: Some(fix) }
     }
 }
 
-/// What the router does to every answer on its way out, as HTTP has it: a `405`'s `Allow`; and,
-/// outside every layer, no body for a `HEAD`, which keeps the length its `GET` would say when
+/// Outside every layer, remove the body for a `HEAD`, which keeps the length its `GET` would say when
 /// the body's is known, nor for a `2xx` to `CONNECT`, which loses its `Content-Length` and
 /// `Transfer-Encoding` too.
 ///
 /// The length of any other answer is left to the server, which writes it from the body's exact
-/// size into the head it sends (hyper 1.12's HTTP/1 encoder, `content-length: 0` included where
-/// a status may have one). Setting the header here as well made the value in two allocations
-/// and put it in the map for the encoder to find again, 803 instructions a request on the lean
-/// catalog page (docs/design.md#choice-axum-router). So an answer taken from the router without
-/// Corten's server, by a test or an app's own loop, says its length in its body's `size_hint`,
+/// size into the head it sends (Corten's HTTP/1 encoder, `content-length: 0` included where a
+/// status may have one and nothing else frames the answer, as hyper 1.12's did). Setting the
+/// header here as well made the value in two allocations and put it in the map for the encoder
+/// to find again, 803 instructions a request on the lean catalog page
+/// (docs/design.md#choice-axum-router). So an answer taken from the router without Corten's
+/// server, by a test or an app's own loop, says its length in its body's `size_hint`,
 /// not in a header, unless its handler set the header itself.
 struct Fix {
     method: Asked,
-    allow: Option<HeaderValue>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Asked {
     Head,
     Connect,
-    /// Any other method, and every method inside a layer, which may still change the body: only
-    /// the route's `Allow`.
+    /// Any other method, and every method inside a layer, which may still change the body.
     Other,
 }
 
@@ -1117,30 +1213,24 @@ impl Fix {
             Method::CONNECT => Asked::Connect,
             _ => Asked::Other,
         };
-        Fix { method, allow: None }
+        Fix { method }
     }
 
-    #[inline]
+    // Always, as `RouterFuture::poll`, its one caller in the source, which says why.
+    #[inline(always)]
     fn apply(self, mut res: Response) -> Response {
         use http_body::Body as _;
         if self.method == Asked::Connect && res.status().is_success() {
             // RFC 9110 9.3.6: a `2xx` to `CONNECT` switches the connection to a tunnel, so it has no
             // content, and a server must not send `Content-Length` or `Transfer-Encoding` in it.
-            // hyper refuses to send a head with either (hyper 1.12's HTTP/1 encoder), which would
-            // close the connection with no answer at all (#1915), so both go with the body. Its
-            // other headers are left as they are.
+            // hyper 1.12's HTTP/1 encoder refused to send a head with either and closed the
+            // connection with no answer at all (#1915), so both go with the body, for whatever
+            // server sends it. Its other headers are left as they are.
             let headers = res.headers_mut();
-            let length = headers.remove(header::CONTENT_LENGTH).is_some();
-            let chunked = headers.remove(header::TRANSFER_ENCODING).is_some();
-            if length || chunked || res.body().size_hint().lower() != 0 {
-                res = res.map(|_| Body::empty());
-            }
+            headers.remove(header::CONTENT_LENGTH);
+            headers.remove(header::TRANSFER_ENCODING);
+            *res.body_mut() = Body::empty();
             return res;
-        }
-        if let Some(allow) = self.allow {
-            if !res.headers().contains_key(header::ALLOW) {
-                res.headers_mut().insert(header::ALLOW, allow);
-            }
         }
         if self.method == Asked::Head {
             // The server cannot know the length of a body that is gone. An answer whose `GET` the
@@ -1171,7 +1261,12 @@ pub struct RouterFuture {
 impl Future for RouterFuture {
     type Output = Result<Response, Infallible>;
 
-    #[inline]
+    // Always, not left to the compiler: when it had two callers, the future of hyper's connection
+    // and the one of Corten's own (`crate::h1`), the compiler kept it a function of its own, which
+    // cost a request on hyper's connection 34 instructions it did not cost inlined
+    // (docs/design.md#choice-own-http1).
+    // Test builds still have both callers, through hyper's reference connection.
+    #[inline(always)]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         let res = std::task::ready!(this.answering.as_mut().poll(cx));
@@ -1511,7 +1606,7 @@ mod tests {
         let Inner::Routes(dispatch) = &router.inner else { panic!("expected a router with no outer layer") };
         let matched = dispatch.paths.at("/small/one").unwrap();
         let entry = &dispatch.routes[*matched.value];
-        let (route, _) = entry.pick(&Method::GET, dispatch);
+        let route = entry.pick(&Method::GET, dispatch);
         let request = || http::Request::builder().uri("/small/one").body(Body::empty()).unwrap();
         let stage = entry.stages.as_ref().unwrap().clone().run(request(), route);
         let handler = route.call(request());
@@ -1540,21 +1635,25 @@ mod tests {
         // docs/design.md#choice-fixed-stages) in a byte of room it had, in the word that holds
         // `own`, which the last stage reads for every request before it reaches the tag. So a
         // scope is as large as it was before it kept that, and a request that reads the byte
-        // reads no cache line it did not read.
+        // reads no cache line it did not read. What they say of buffered coding (`beside_coding`,
+        // read by compression for an answer given its scope's lines in one pass) is a byte in the
+        // same word, for the same reason.
         //
-        // Measured on x86_64-unknown-linux-gnu with rustc 1.99.1, in a debug and a release
-        // build: with the `types` feature, 336 bytes, as before the byte was kept, `own` at 328
-        // and the byte at 329; without it (an API's `Mount` keeps no OpenAPI document), 328
-        // bytes, `own` at 320 and the byte at 321.
+        // Measured in release on x86_64-unknown-linux-gnu with rustc 1.100.1: with all features,
+        // 256 bytes, `own` at 248, `beside_a_tag` at 249 and `beside_coding` at 250. With default
+        // features, 248 bytes, `own` at 240 and `beside_a_tag` at 241; without `compress` there
+        // is no `beside_coding`, and without `types` the API's `Mount` keeps no OpenAPI document.
+        // The scope holds no `http::HeaderMap` now (its lines are a boxed slice), so http 1.6's
+        // smaller map no longer changes its size.
         //
         // The layout is the compiler's, so the test can fail in two ways:
-        // - a scope grew, or the byte left `own`'s word, after a change to `Scope`: that makes
+        // - a scope grew, or either byte left `own`'s word, after a change to `Scope`: that makes
         //   the Choice's Revisit when true. Count `text-browser`, `page-browser` and the staged
         //   cases with `bench/request-cost` again and decide there whether a scope still keeps
-        //   the byte; a scope that only shrank needs the measurement lowered and nothing else;
+        //   the bytes; a scope that only shrank needs the measurement lowered and nothing else;
         // - another toolchain moved the layout with no such change. Measure both profiles again
         //   and move the measurement and the version above with it.
-        const MEASURED: usize = if cfg!(feature = "types") { 336 } else { 328 };
+        const MEASURED: usize = if cfg!(feature = "types") { 256 } else { 248 };
         let size = std::mem::size_of::<crate::app::Scope>();
         let (own, beside_a_tag) = crate::app::Scope::OWN_AND_BESIDE_A_TAG;
         eprintln!("scope: {size} bytes; own at {own}; beside_a_tag at {beside_a_tag}");
@@ -1567,5 +1666,15 @@ mod tests {
             beside_a_tag / 8,
             "`beside_a_tag` at {beside_a_tag} is not in the word of `own` at {own}: see this test's comment"
         );
+        #[cfg(feature = "compress")]
+        {
+            let beside_coding = crate::app::Scope::BESIDE_CODING;
+            eprintln!("beside_coding at {beside_coding}");
+            assert_eq!(
+                own / 8,
+                beside_coding / 8,
+                "`beside_coding` at {beside_coding} is not in the word of `own` at {own}: see this test's comment"
+            );
+        }
     }
 }

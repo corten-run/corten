@@ -20,6 +20,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 /// with its `feed` feature, `#[derive(Row)]` (`corten::feed::Row`) writes this impl from the field marked `#[row(id)]`; a
 /// client on this crate alone writes it by hand.
 pub trait Row: Serialize + Clone + Send + Sync + 'static {
+    /// The key of this row, unchanged while the row is stored in a feed.
     fn id(&self) -> &str;
 }
 
@@ -143,6 +144,8 @@ pub enum ApplyError {
         have: u64,
         got: u64,
     },
+    /// A server follower found an upsert whose key disagrees with the row's id.
+    RowIdMismatch,
     Invalid(String),
 }
 
@@ -150,6 +153,7 @@ impl fmt::Display for ApplyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ApplyError::Gap { have, got } => write!(f, "feed gap: have {have}, got {got}"),
+            ApplyError::RowIdMismatch => f.write_str("invalid patch: upsert key does not match the row id"),
             ApplyError::Invalid(e) => write!(f, "invalid patch: {e}"),
         }
     }

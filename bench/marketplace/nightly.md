@@ -128,6 +128,70 @@ are not guaranteed to finish by the morning check.
    old build, bytes, instruction and browser-timing tables explicitly historical until
    equivalent new-workload measurements exist. Never invent or transplant a new row.
 
+## Standalone Browser Rows
+
+The standalone Marketplace runner has a future, explicit v7 opt-in: add the valueless
+`--browser-rows` flag to a deliberate `run.mjs --group localized-marketplace` invocation.
+It requires the whole named group, three passes and load enabled. It does not support
+splits, other groups or check-only. This flag is not wired into the nightly, fleet, worker,
+or droplet job; leave those unmarked. Existing runs use v6 defaults, identity commands and
+evidence paths. Do not add evidence to an old reservation or reinterpret an older result.
+
+V7 has eight timed profiles: rotating localized pages and locale-neutral JSON for each
+source, each under both offers. Identity profile keys are unchanged; browser-offer keys
+end in `-browser`. In v7 only, each pass directory inside `<source>/<app>/` ends in
+`-identity` or `-browser`. The two offers use the same item distribution, rotation,
+checks, phases, CPU/memory settings and configured durations and rates. The browser-offer
+rows add another four warmup/load sequences per app per pass; this doubles scheduled
+warmup/load time, not necessarily wall-clock time. Within each pass the identity profiles
+run first; they do not constitute an order-randomized paired experiment. The browser-offer
+script sends `Accept-Encoding: gzip, deflate, br, zstd`, with no conditional validators
+or redirects. This is not a browser navigation or a conditional-cache hit workload. The
+cold probe still uses identity for both sets of passes. A browser phase's fixed counters
+describe the declared `Content-Encoding` on HTTP 200s, not failed responses. The script
+records coding before the status check. Replay checks the exact k6 command and raw counts:
+every checked 200 needs an observation, and any shortfall must fit both the unchecked
+successes and the bounded unfinished iterations. The summary counts those successes as
+unobserved without assigning a coding. Identity includes an absent header. An unsupported
+declaration is counted separately without naming the server's header value. Each browser-offer
+timing row names the declarations from its own measured passes and flags mixed declarations,
+identity fallback or incomplete coverage. The separate untimed sample does not label that row.
+
+After ordinary source qualification and parity and before timing, one bounded, untimed
+GET per offer is made to each of the four `item_1` routes on the checked app and source.
+Each request has a five-second deadline and a 1 MiB coded entity bound; unsupported coding
+or transfer coding, non-200, wrong type, or incomplete responses fail the observation.
+The compact receipt binds this sample to the checked container/image and source, including a
+same-start check after the sample and before the next gate (or the load CPU sidecar for the
+last gate). The readings retain only the allowlisted declared coding and coded entity byte length.
+No raw headers or bodies from the sampler are saved. These are single observations, not
+averages, HTTP wire bytes (no headers or chunk framing), decoded bytes, timed totals,
+or proof of equal work. Neither the sampler nor timed coding counts verify decodability.
+
+Use `validate.mjs <folder> <round> <commit>` from the measured checkout before reporting
+verified v7 results. The report labels the offers separately and shows the untimed samples
+apart from load. Comparison never mixes v7 with older matrices. Between v7 rounds it
+withholds a browser-offer stage's delta if any pass has incomplete or zero coding coverage,
+or if the passes do not all declare the same single supported non-identity coding. Even
+matching declarations do not prove equal middleware or bytes. The runner and its synthetic
+replay tests do not establish any comparative result.
+
+### Observed runtime versions
+
+A completed timed run records `runtime-observations.json` after the last load pass, before
+final cleanup. Each native part of a split round has its own receipt. The runner probes only
+the final image IDs it recorded for that round's candidates, in short-lived containers with
+no network. It keeps normalized installed versions or fixed unavailable reasons, not raw
+process output. Native binaries without a runtime probe are marked unavailable; an installed
+version is neither a build toolchain version nor a trace of which runtime the application used.
+
+Replay from the measured checkout requires the receipt for producers that declare it, checks
+its app and image bindings and its post-load window, and compares it to the summary. Older
+producers did not record this evidence and still replay without it. Runtime observations do
+not alter the timing profiles or qualify an app that failed the other gates.
+An optional convergence pass is identity-only context for v7, not a like-for-like comparison
+or evidence for any browser-offer cell; its coverage denominator includes the full v7 matrix.
+
 ## State And Collection
 
 Read the operator's nightly state first: done, running, pr-open or failed. Preserve legacy

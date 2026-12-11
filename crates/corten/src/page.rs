@@ -166,7 +166,8 @@ impl Mode {
         matches!(self, Mode::Navigation | Mode::Action)
     }
 
-    /// The mode a request's headers ask for, as [`Req::mode`] reads it: for code that runs before
+    /// The mode a request's headers ask for, without considering its method. [`Req::mode`]
+    /// ignores these headers on CONNECT. Use this header decoder for code that runs before
     /// the handler has its `Req`, an extractor or a [`crate::Middleware`] that starts a read only
     /// a full load needs (see [`crate::Ahead`]). A handler reads `req.mode`.
     pub fn of(headers: &HeaderMap) -> Mode {
@@ -212,6 +213,29 @@ impl Mode {
         });
         let mode = if json { Mode::Data } else { Mode::Document };
         ((mode, false), accept)
+    }
+
+    /// CONNECT is not a browser fetch: a successful navigation instruction would accept a tunnel.
+    /// The selected endpoint stays a tunnel route if middleware changes the method before admission.
+    /// For other requests the stages omit the headers under an API, where they format errors as JSON.
+    fn for_request(
+        method: &http::Method,
+        extensions: &Extensions,
+        headers: Option<&HeaderMap>,
+        check_html: bool,
+    ) -> ((Mode, bool), bool) {
+        const DOCUMENT: ((Mode, bool), bool) = ((Mode::Document, false), false);
+        if *method == http::Method::CONNECT {
+            return DOCUMENT;
+        }
+        // Only the stages of a mounted API omit the headers. The tunnel endpoint is app-scoped.
+        let Some(headers) = headers else { return ((Mode::Data, false), false) };
+        let asked = Self::read(headers, check_html);
+        if asked != DOCUMENT && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
+            DOCUMENT
+        } else {
+            asked
+        }
     }
 
     /// [`Mode::said`] of the request's two headers, and whether a document was asked for by an
@@ -1377,7 +1401,11 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked, failure: Failure) 
     if let Some(here) = parts.extensions.get::<crate::layout::StartHere>().cloned() {
         here.at_error_page(&mut parts, waits);
     }
-    let mut res = (shared.error_page)(failure, parts).await;
+    // The replacement page runs outside the route handler's submit-key watch.
+    let mut render = (shared.error_page)(failure, parts);
+    let mut watch = crate::form::KeyWatch::default();
+    let (mut res, drew_key) =
+        std::future::poll_fn(move |cx| watch.poll(Pin::new(&mut render), cx).map(|res| (res, watch.drew()))).await;
     if res.status().is_success() {
         *res.status_mut() = status;
     } else if !res.status().is_redirection() {
@@ -1390,6 +1418,10 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked, failure: Failure) 
             None => (status, "The page could not be shown.").into_response(),
         };
         res = crate::cache::unshared_in_place_of(res.extensions(), plain);
+    }
+    // Keep the observation even on the plain fallback when the render refused or failed.
+    if drew_key {
+        crate::cache::unrepeatable(&mut res);
     }
     // Search engines skip it, whatever the layout says: the offline page is a 200.
     res.headers_mut().insert(HeaderName::from_static("x-robots-tag"), HeaderValue::from_static("noindex"));
@@ -1407,8 +1439,8 @@ pub(crate) struct Credentials {
 /// What the stages know about the page before dispatch. A handler or its extractors see the
 /// actual, possibly changed request, not this snapshot.
 pub(crate) struct RequestPage {
-    /// The request's mode where it is under no API. Under one it is `(Mode::Data, false)` and
-    /// `accepts_html` is `false` whatever the request said ([`RequestPage::read`]), so a stage
+    /// The request's mode where it is under no API. Under one a non-CONNECT request is
+    /// `(Mode::Data, false)` and `accepts_html` is `false` whatever it said ([`RequestPage::read`]), so a stage
     /// that reads either for a request under an API reads the request's headers instead.
     pub mode: (Mode, bool),
     pub accepts_html: bool,
@@ -1421,9 +1453,9 @@ impl RequestPage {
     /// `is_page`: the request is under no API. Under one, the stages ask nothing of the mode
     /// (every failure there is JSON, no answer a document the runtime swaps in, and a handler's
     /// `Req` reads the request itself), so neither header is looked up and the mode is set to a
-    /// data client's, whatever the request said.
-    pub(crate) fn read(headers: &HeaderMap, is_page: bool) -> Self {
-        let (mode, accepts_html) = if is_page { Mode::read(headers, true) } else { ((Mode::Data, false), false) };
+    /// data client's (except on CONNECT), whatever the headers said.
+    pub(crate) fn read(req: &Request, is_page: bool) -> Self {
+        let (mode, accepts_html) = Mode::for_request(req.method(), req.extensions(), is_page.then_some(req.headers()), true);
         RequestPage {
             mode,
             accepts_html,
@@ -2091,7 +2123,7 @@ impl Req {
         notice: bool,
     ) -> Self {
         // Middleware and earlier extractors may have changed either header since the stages.
-        let (mode, fetched) = Mode::asked(headers);
+        let (mode, fetched) = Mode::for_request(method, extensions, Some(headers), false).0;
         let signal = extensions.get::<crate::Signal>();
         let write = !matches!(*method, http::Method::GET | http::Method::HEAD);
         let whole_action =
@@ -4506,34 +4538,24 @@ fn deadline_failure(
     }
 }
 
-/// Dispatch the ordinary request with only the state its deadline can need.
+/// Dispatch the ordinary request with only the state its deadline can need: its answer, or
+/// [`Late`] once it has waited `deadline`. The timer starts the first time the dispatch is not
+/// ready, so a handler that answers at once (a page rendered from memory) never registers one:
+/// about 600 ns a request measured with `tokio::time::timeout`. It is the connection's where the
+/// connection keeps one ([`crate::deadline`]). With a deadline, each poll starts with no wait for
+/// the body marked, so the mark read when the timer fires is that poll's; without one the dispatch
+/// is polled as it is.
 async fn within_deadline<S: crate::app::Steps>(
     pending: Inbound<'_>,
     next: Next<'_, S>,
     deadline: Option<std::time::Duration>,
 ) -> Result<Response, Late> {
-    let req = pending.take();
-    if let Some(limit) = deadline {
-        within(limit, next.run(req)).await
-    } else {
-        Ok(next.run(req).await)
-    }
-}
-
-/// [`within`] waited its limit, and what the future's last poll waited for of the request body
-/// ([`crate::extract::Arriving`]).
-struct Late(Waited);
-
-/// `fut`'s output, or [`Late`] once it has waited `limit`. The timer starts the first time `fut`
-/// is not ready, so a handler that answers at once (a page rendered from memory) never registers
-/// one: about 600 ns a request measured with `tokio::time::timeout`. It is the connection's where
-/// the connection keeps one ([`crate::deadline`]). Each poll of `fut` starts
-/// with no wait for the body marked, so the mark read when the timer fires is that poll's.
-async fn within<F: Future>(limit: std::time::Duration, fut: F) -> Result<F::Output, Late> {
     use std::{pin::pin, task::Poll};
-    let mut fut = pin!(fut);
+    let mut fut = pin!(next.run(pending.take()));
     let mut timer = pin!(crate::deadline::Timer::Unset);
     std::future::poll_fn(|cx| {
+        let Some(limit) = deadline else { return fut.as_mut().poll(cx).map(Ok) };
+        // The mark at timeout belongs to this poll. A ready answer never registers a timer.
         crate::extract::forget_wait();
         if let Poll::Ready(out) = fut.as_mut().poll(cx) {
             return Poll::Ready(Ok(out));
@@ -4543,7 +4565,11 @@ async fn within<F: Future>(limit: std::time::Duration, fut: F) -> Result<F::Outp
     .await
 }
 
-/// Like `within`, with one more possible stage: filling a page that no typed route has filled.
+/// The deadline expired, and what the future's last poll waited for of the request body
+/// ([`crate::extract::Arriving`]).
+struct Late(Waited);
+
+/// Like `within_deadline`, with one more possible stage: filling a page that no typed route has filled.
 async fn within_late<S: crate::app::Steps>(
     pending: Inbound<'_>,
     next: Next<'_, S>,
@@ -5022,7 +5048,7 @@ pub(crate) fn html_response(status: StatusCode, body: String, kind: Option<Heade
     // and the default error page 12. 13 makes 24 slots, which hold a header of the app's own too.
     // Measured when each held one more, the `Content-Length` the server now writes: fewer
     // instructions than 12 in every case, the ranges apart.
-    headers.reserve(13);
+    *headers = HeaderMap::with_capacity(13);
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     headers.insert(header::VARY, vary);
     if let Some(kind) = kind {
@@ -5133,6 +5159,14 @@ mod carried_tests {
             let read = Mode::read(&headers, check_html);
             assert_eq!(Mode::asked(&headers), read.0);
             assert_eq!(Mode::of(&headers), read.0 .0);
+            let mut extensions = Extensions::new();
+            let plain = ((Mode::Document, false), false);
+            assert_eq!(Mode::for_request(&http::Method::GET, &extensions, Some(&headers), check_html), read);
+            assert_eq!(Mode::for_request(&http::Method::CONNECT, &extensions, Some(&headers), check_html), plain);
+            for route in [crate::upgrade::TunnelRoute::Selected, crate::upgrade::TunnelRoute::Admitted] {
+                extensions.insert(route);
+                assert_eq!(Mode::for_request(&http::Method::GET, &extensions, Some(&headers), check_html), plain);
+            }
             read
         };
         // The mode, whether the runtime sent the request, and whether a document was asked for by

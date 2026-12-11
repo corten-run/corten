@@ -1,6 +1,7 @@
 // Browser smoke test of the production pieces, against the card-market example (API or fixture mode).
 // Usage: node examples/card-market/smoke.mjs [http://localhost:18410]
 import { randomUUID } from "node:crypto";
+import { connect } from "node:net";
 import { chromium, firefox, webkit } from "@playwright/test";
 import { steady } from "../../scripts/steady.mjs";
 import { stall } from "../../scripts/stall.mjs";
@@ -380,6 +381,7 @@ try {
       if (!cached) await new Promise((resolve) => setTimeout(resolve, 100));
     }
     const part = await fetch(src, { headers: { range: "bytes=100-199" } });
+    const refused = await fetch(src, { headers: { "if-match": '"stale-clip"' } });
     return {
       cached,
       length,
@@ -387,12 +389,18 @@ try {
       range: part.headers.get("content-range"),
       size: part.headers.get("content-length"),
       bytes: (await part.arrayBuffer()).byteLength,
+      refused: { status: refused.status, bytes: (await refused.arrayBuffer()).byteLength },
     };
   });
   check(
     "under the service worker, a range of the clip is a 206 of those bytes after the whole file is cached",
     underWorker.cached && underWorker.status === 206 && underWorker.range === `bytes 100-199/${underWorker.length}` &&
       underWorker.size === "100" && underWorker.bytes === 100,
+    JSON.stringify(underWorker),
+  );
+  check(
+    "under the service worker, a stale If-Match on the cached whole clip reaches the server and returns an empty 412",
+    underWorker.cached && underWorker.refused.status === 412 && underWorker.refused.bytes === 0,
     JSON.stringify(underWorker),
   );
 
@@ -431,6 +439,20 @@ try {
     "assets are precompressed once, with their own ETag per coding",
     style.headers.get("content-encoding") === "br" && /-br"$/.test(style.headers.get("etag") ?? ""),
     `${style.headers.get("content-encoding")} ${style.headers.get("etag")}`,
+  );
+  const zstdStyle = await fetch(styleUrl, { headers: { "accept-encoding": "zstd" } });
+  const styleTag = zstdStyle.headers.get("etag") ?? "";
+  const styleAgain = await fetch(styleUrl, { headers: { "accept-encoding": "zstd", "if-none-match": styleTag } });
+  check(
+    "a 304 for a dynamically compressed asset keeps the 200's weak ETag",
+    zstdStyle.status === 200 &&
+      zstdStyle.headers.get("content-encoding") === "zstd" &&
+      styleTag.startsWith('W/"') &&
+      (await zstdStyle.text()) === (await style.text()) &&
+      styleAgain.status === 304 &&
+      styleAgain.headers.get("etag") === styleTag &&
+      (await styleAgain.arrayBuffer()).byteLength === 0,
+    `${zstdStyle.status} ${styleTag}, then ${styleAgain.status} ${styleAgain.headers.get("etag")}`,
   );
   const iconUrl = await page.evaluate(() => /** @type {HTMLLinkElement} */ (document.querySelector('link[rel="icon"]')).href);
   const icon = await fetch(iconUrl);
@@ -925,6 +947,49 @@ try {
   check("a partner's alert from a limited address is counted as the partner's", asPartner.status === 200, String(asPartner.status));
   const stillReads = await fetch(`${base}/items/item_5`, { headers: { "x-forwarded-for": limited } });
   check("reads from a limited address still pass", stillReads.status === 200, String(stillReads.status));
+
+  // Requests a client sends in one write, one with a body among them, are each answered, in
+  // order, with the bytes each gets alone on a connection of its own (all but `Date` and
+  // `Connection`). Corten's connection reads and answers them all, the one with the body too.
+  const { hostname, port, host } = new URL(base);
+  const raw = (/** @type {string} */ text) =>
+    /** @type {Promise<string>} */ (
+      new Promise((resolve, reject) => {
+        const socket = connect(Number(port), hostname);
+        /** @type {Buffer[]} */
+        const got = [];
+        socket.setTimeout(10_000, () => socket.destroy(new Error("the server did not close the connection in 10 s")));
+        socket.on("connect", () => socket.write(text, "latin1"));
+        socket.on("data", (piece) => got.push(piece));
+        socket.on("error", reject);
+        socket.on("close", () => resolve(Buffer.concat(got).toString("latin1")));
+      })
+    );
+  const alert = JSON.stringify({ id: "item_5", email: "ada@example.com", target_price: "1.00" });
+  // A write from an address of its own each time, so each is that address's first.
+  const write = () =>
+    `POST /api/alerts HTTP/1.1\r\nhost: ${host}\r\nauthorization: Bearer guess\r\nx-forwarded-for: 192.0.2.${octet()}\r\ncontent-type: application/json\r\ncontent-length: ${alert.length}\r\n`;
+  const asks = () => [
+    [`GET /api/items/item_5 HTTP/1.1\r\nhost: ${host}\r\n`, ""],
+    [`HEAD /api/items/item_5 HTTP/1.1\r\nhost: ${host}\r\n`, ""],
+    [write(), alert],
+    // An item the fixture does not have: the answer behind the body is a 404, unlike the first.
+    [`GET /api/items/item_6 HTTP/1.1\r\nhost: ${host}\r\n`, ""],
+  ];
+  const closing = "connection: close\r\n";
+  const alone = [];
+  for (const [head, body] of asks()) alone.push(await raw(`${head}${closing}\r\n${body}`));
+  const together = await raw(asks().map(([head, body], at, all) => `${head}${at === all.length - 1 ? closing : ""}\r\n${body}`).join(""));
+  const less = (/** @type {string} */ sent) => sent.replace(/^(date|connection): .*\r\n/gim, "");
+  // The status each gets alone. Together they are read as one string: a body does not end in a
+  // line break, so the answer behind it does not begin a line and cannot be found by one.
+  const lines = alone.map((sent) => /^HTTP\/1\.1 (\d{3}) /.exec(sent)?.[1] ?? "none").join(" ");
+  const same = less(together) === alone.map(less).join("");
+  check(
+    "requests sent in one write, one with a body among them, are each answered in order as each is alone",
+    lines === "200 200 401 404" && same,
+    `${lines} alone; ${together.length} bytes together, ${alone.map((sent) => sent.length).join(" + ")} alone, ${same ? "the same" : "not the same"} but for Date and Connection`,
+  );
 
   // Back and forward restore a page from memory. Playwright turns the back/forward cache off, and
   // its default headless shell never restores a page; the full Chromium in headless mode does.

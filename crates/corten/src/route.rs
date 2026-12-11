@@ -2838,11 +2838,12 @@ pub fn no_prefetch(name: &str, prefetch: bool, out: &mut String) {
 
 /// The URL of any [`Href`] as a header value: `Location` for a redirect.
 pub(crate) fn header_value(to: &(impl Href + ?Sized)) -> Result<http::HeaderValue, http::header::InvalidHeaderValue> {
-    // From text, not from the `String`: one with room to spare would cost `Bytes` an allocation of
-    // its own.
+    // A Uri can hold UTF-8 in its path or query. Keep those bytes as sent before http 1.6,
+    // while still refusing invalid header bytes. Borrow the text: a String with room to spare
+    // would cost Bytes an allocation of its own.
     match to.as_text() {
-        Some(text) => http::HeaderValue::from_str(text),
-        None => http::HeaderValue::from_str(&link(to)),
+        Some(text) => http::HeaderValue::from_bytes(text.as_bytes()),
+        None => http::HeaderValue::from_bytes(link(to).as_bytes()),
     }
 }
 
@@ -5010,7 +5011,7 @@ pub mod __private {
         route.prefetch_by()
     }
 
-    pub use crate::form::de::{sorted_pairs, Pair};
+    pub use crate::form::de::{with_sorted_pairs, Pair};
     use crate::form::FormError;
 
     /// A path parameter followed by text in its segment (`{page}.xml`), read without the text,
@@ -6338,27 +6339,14 @@ mod tests {
     #[cfg(not(debug_assertions))]
     #[test]
     fn a_link_a_release_build_refuses_is_logged_once() {
-        use std::sync::{Arc, Mutex};
-        #[derive(Clone)]
-        struct Lines(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for Lines {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let lines = Lines(Arc::default());
-        let writer = lines.clone();
-        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+        use crate::tests::{log_to, Lines};
         use logged::{one, two};
-        let unheard = tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
-            one::Logged { path: "unheard/..".into() }.href()
-        });
+        let lines = Lines(std::sync::Arc::default());
+        let unheard =
+            tracing::dispatcher::with_default(&tracing::Dispatch::none(), || one::Logged { path: "unheard/..".into() }.href());
         assert_eq!(unheard, "/logged/one/unheard/..%FF");
-        let hrefs = tracing::subscriber::with_default(subscriber, || {
+        let hrefs = {
+            let _logging = log_to(&lines);
             [
                 one::Logged { path: "public/../private/x".into() }.href(),
                 one::Logged { path: "a/..".into() }.href(),
@@ -6366,7 +6354,7 @@ mod tests {
                 two::Logged { path: "..".into() }.href(),
                 Item { id: "a.b" }.href(),
             ]
-        });
+        };
         assert_eq!(
             hrefs,
             [

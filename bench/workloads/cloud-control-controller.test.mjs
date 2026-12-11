@@ -1,14 +1,15 @@
 // Real controller with fake argv transport/provider responses. No host operations.
 import assert from "node:assert/strict";
-import fs, { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import fs, { existsSync, linkSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, join } from "node:path";
 import test from "node:test";
-import { archive, harness, metadata } from "./cloud-fixtures.mjs";
+import { archive, expireMonitorClose, harness, metadata } from "./cloud-fixtures.mjs";
 import { acknowledgedBootstrapSeal, controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
 import { reservation, validateState } from "./cloud-contract.mjs";
 import { digest } from "./cloud-local.mjs";
+import { productionDispatch } from "./cloud-production.mjs";
 
 async function liveMonitor(h) {
   const pending = h.launch().launch();
@@ -126,9 +127,7 @@ for (const failure of ["cancelled", "deadline", "rename"]) {
     assert.equal(bootstrapSealCalls(h), 1); assert.equal(h.deletes, 0);
     const task = h.task({ interrupted: () => false }), calls = h.calls.length, units = h.units;
     assert.equal(await task.collect(), 3); assert.equal(h.calls.length, calls, "lease embargo still applies");
-    const closure = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closure));
-    closed.closedAtMs = Date.now() - 30001; closed.recoverAfterMs = closed.closedAtMs + 30000;
-    writeFileSync(closure, JSON.stringify(closed));
+    expireMonitorClose(join(h.local, "monitor-local-closed.json"));
     assert.equal(await task.collect(), 3); assert.equal(h.units, units + 1, "one guarded unit observation");
     assert.equal(bootstrapSealCalls(h), 1); assert.equal(h.deletes, 0);
   });
@@ -259,8 +258,7 @@ test("Windows bootstrap and revoked replacements can both fail without spending 
   assert.equal(bootstrapSealCalls(h), 1); assert.equal(h.deletes, 0);
   const closure = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closure));
   assert.equal(closed.code, 255); assert.equal(closed.id, invalid.id);
-  closed.closedAtMs = Date.now() - 30001; closed.recoverAfterMs = closed.closedAtMs + 30000;
-  writeFileSync(closure, JSON.stringify(closed));
+  expireMonitorClose(closure);
   await assert.rejects(h.task().collect(), /foreground monitor has not settled/);
   assert.equal(h.calls.length, callsAtDenial, "neither the failure nor collection may dispatch another command");
   assert.equal(h.deletes, 0);
@@ -305,8 +303,7 @@ test("lost monitor retains launch and operation custody; failed-only recovery wa
   assert.equal(h.saved().control.monitor.phase, "invalid");
   assert.ok(existsSync(join(h.local, "operation.lock"))); assert.ok(existsSync(join(h.base, ".groups-launch.lock")));
   const calls = h.calls.length; assert.equal(await h.task().collect(), 3); assert.equal(h.calls.length, calls);
-  const path = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(path)); closed.closedAtMs = Date.now() - 30001; closed.recoverAfterMs = closed.closedAtMs + 30000;
-  writeFileSync(path, JSON.stringify(closed));
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
   assert.equal(await h.task().collect(), 3); assert.equal(h.units, 3); assert.equal(h.deletes, 0);
   assert.ok(existsSync(join(h.local, "operation.lock"))); assert.ok(!existsSync(join(h.local, "stream-recovery.lock")));
 });
@@ -347,13 +344,14 @@ test("supervised audit binds publication bytes after the awaited locked checkpoi
 test("closed monitor cannot delete running work or duplicate a host; terminal evidence permits exactly one cleanup", async (t) => {
   const h = harness(t, { active: true }); await h.launch().launch();
   await assert.rejects(h.launch().launch()); assert.equal(h.creates, 1); assert.equal(h.deletes, 0);
-  const path = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(path));
-  closed.closedAtMs = Date.now() - 30001; closed.recoverAfterMs = closed.closedAtMs + 30000;
-  writeFileSync(path, JSON.stringify(closed));
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
   assert.equal(await h.task().collect(), 3); assert.equal(h.deletes, 0);
+  const expected = join(h.local, "results.tgz.expected.sha256");
+  assert.ok(!existsSync(expected), "an active unit has no terminal archive observation");
   h.flags.active = false;
   assert.equal(await h.task().collect(), 1); assert.equal(h.deletes, 1);
   assert.ok(h.saved().archiveSha256 && h.saved().evidenceSha256 && h.saved().destroyedAt);
+  assert.equal(readFileSync(expected, "utf8"), `${h.saved().archiveSha256}  results.tgz\n`);
   assert.equal(h.saved().fullGroupQualified, false);
   assert.equal(await h.task().collect(), 1); assert.equal(h.deletes, 1);
 });
@@ -363,8 +361,7 @@ test("terminal monitor and archived native campaign must agree before deletion",
     const h = harness(t, { active: true }); await h.launch().launch();
     const path = join(h.local, "monitor-terminal.json"), closedPath = join(h.local, "monitor-local-closed.json");
     writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path)), ...patch }));
-    const closed = JSON.parse(readFileSync(closedPath)); closed.closedAtMs = Date.now() - 31000;
-    closed.recoverAfterMs = closed.closedAtMs + 30000; writeFileSync(closedPath, JSON.stringify(closed));
+    expireMonitorClose(closedPath);
     h.flags.active = false;
     await assert.rejects(h.task().collect()); assert.equal(h.deletes, 0); assert.equal(h.saved().deletionIntentAt, undefined);
     assert.ok(h.saved().archiveSha256 && h.saved().evidenceSha256);
@@ -374,8 +371,7 @@ test("terminal monitor and archived native campaign must agree before deletion",
 test("settled unit-query failure records the exit and permits a fresh collection; missing acknowledgement does not", async t => {
   for (const lost of [false, true]) {
     const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
-    const path = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(path));
-    closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(path, JSON.stringify(closed));
+    expireMonitorClose(join(h.local, "monitor-local-closed.json"));
     await assert.rejects(h.task({ run(...args) {
       if (args[0] !== "ssh") return h.run(...args);
       assert.match(args[1].at(-1), /systemctl show/);
@@ -389,11 +385,318 @@ test("settled unit-query failure records the exit and permits a fresh collection
   }
 });
 
+test("a settled lookup failure before SFTP leaves the original digest retryable", async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
+  const download = join(h.local, "results.tgz.download"), expected = join(h.local, "results.tgz.expected.sha256");
+  let refused = false, transfers = 0;
+  await assert.rejects(h.task({ run(binary, args, ...rest) {
+    if (binary === "doctl" && args[2] === "get" && existsSync(expected)) {
+      refused = true; throw new Error("settled exact host lookup failed");
+    }
+    if (binary === "scp") transfers++;
+    return h.run(binary, args, ...rest);
+  } }).collect(), /settled exact host lookup failed/);
+  assert.ok(refused);
+  const original = readFileSync(expected);
+  assert.equal(transfers, 0); assert.equal(h.deletes, 0);
+  assert.equal(h.saved().archiveSha256, undefined); assert.equal(h.saved().deletionIntentAt, undefined);
+  assert.ok(!existsSync(download)); assert.ok(!existsSync(join(h.local, "operation.lock")));
+  assert.ok(h.saved().control.ledger.every(row => row.request.epoch !== "collection" || row.request.invocation.channel === "ssh" && row.localTerminal));
+  assert.equal(await h.task().collect(), 1); assert.equal(h.deletes, 1);
+  assert.ok(readFileSync(expected).equals(original));
+});
+
+test("an unacknowledged terminal archive download retains custody and refuses a second collection", async t => {
+  const h = harness(t, { round: "r129", active: true }); await h.launch().launch(); h.flags.active = false;
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
+  const download = join(h.local, "results.tgz.download"), lock = join(h.local, "operation.lock");
+  const expected = join(h.local, "results.tgz.expected.sha256");
+  const reads = []; let transfers = 0, observed;
+  await assert.rejects(h.task({ run(binary, args, ...rest) {
+    if (binary === "ssh") {
+      reads.push(args.at(-1));
+      const result = h.run(binary, args, ...rest);
+      if (args.at(-1).includes("sha256sum <&3")) observed = `${result.stdout.slice(0, 64)}  results.tgz\n`;
+      return result;
+    }
+    if (binary !== "scp") return h.run(binary, args, ...rest);
+    assert.equal(args.at(-1), download); transfers++;
+    assert.equal(readFileSync(download).length, 0);
+    assert.equal(readFileSync(expected, "utf8"), observed);
+    throw Object.assign(new Error("archive download acknowledgement lost"), { controlTreeUncertain: true });
+  } }).collect(), /archive download acknowledgement lost/);
+  const s = h.saved(), rows = s.control.ledger.filter(({ request }) => request.epoch === "collection");
+  assert.deepEqual(rows.map(({ request, localTerminal, code }) => [request.invocation.channel, localTerminal, code]),
+    [["ssh", true, 0], ["ssh", true, 0], ["sftp", false, undefined]]);
+  assert.equal(reads.length, 2); assert.match(reads[0], /^systemctl show /); assert.match(reads[1], /sha256sum <&3/);
+  assert.equal(s.control.monitor.phase, "closed"); assert.equal(transfers, 1); assert.equal(h.deletes, 0);
+  assert.equal(s.archiveSha256, undefined); assert.equal(s.deletionIntentAt, undefined);
+  assert.equal(existsSync(join(h.local, "results.tgz")), false);
+  const saved = readFileSync(h.statePath), held = readFileSync(lock), calls = h.calls.length;
+  await assert.rejects(h.task().collect(), { code: "EEXIST" });
+  assert.deepEqual(readFileSync(h.statePath), saved); assert.deepEqual(readFileSync(lock), held);
+  assert.equal(readFileSync(expected, "utf8"), observed);
+  assert.equal(readFileSync(download).length, 0); assert.equal(h.calls.length, calls); assert.equal(h.deletes, 0);
+});
+
+for (const observation of ["same", "different", "rewritten", "removed", "expired unit"]) {
+  test(`a saved terminal archive observation still governs transfer: ${observation}`, async t => {
+    const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+    expireMonitorClose(join(h.local, "monitor-local-closed.json"));
+    const expected = join(h.local, "results.tgz.expected.sha256");
+    const hash = h.run("ssh", [`root@${h.saved().ip}`, "CORTEN_IDLE sha256sum <&3"], 1000).stdout.slice(0, 64);
+    const other = (hash[0] === "0" ? "1" : "0") + hash.slice(1);
+    const line = value => `${value}  results.tgz\n`;
+    const record = line(observation === "same" ? hash : other);
+    writeFileSync(expected, record, { flag: "wx" });
+    if (observation === "expired unit") h.flags.expired = true;
+    const task = h.task({ run(...args) {
+      const result = h.run(...args);
+      if (args[0] === "ssh" && args[1].at(-1).includes("sha256sum <&3")) {
+        if (observation === "rewritten") writeFileSync(expected, line(hash));
+        if (observation === "removed") unlinkSync(expected);
+      }
+      return result;
+    } });
+    if (observation === "same") {
+      assert.equal(await task.collect(), 1); assert.equal(h.deletes, 1);
+    } else {
+      await assert.rejects(task.collect(), /original archive hash observation differs/);
+      assert.ok(!existsSync(join(h.local, "results.tgz.download")));
+      assert.equal(h.saved().archiveSha256, undefined); assert.equal(h.deletes, 0);
+    }
+    if (observation === "removed") assert.ok(!existsSync(expected));
+    else assert.equal(readFileSync(expected, "utf8"), observation === "rewritten" ? line(hash) : record);
+  });
+}
+
+test("losing the operation lock during the archive hash does not publish or download", async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
+  const lock = join(h.local, "operation.lock");
+  let transfers = 0;
+  await assert.rejects(h.task({ run(...args) {
+    if (args[0] === "scp") transfers++;
+    const result = h.run(...args);
+    if (args[0] === "ssh" && args[1].at(-1).includes("sha256sum <&3")) writeFileSync(lock, "replaced lock\n");
+    return result;
+  } }).collect(), /operation\.lock (?:changed|was replaced)/);
+  assert.equal(transfers, 0); assert.equal(h.deletes, 0);
+  assert.equal(readFileSync(lock, "utf8"), "replaced lock\n");
+  for (const name of ["results.tgz.expected.sha256", "results.tgz.download"])
+    assert.ok(!existsSync(join(h.local, name)));
+});
+
+test("an existing terminal archive observation forbids repack or transfer when the archive is missing", async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
+  const expected = join(h.local, "results.tgz.expected.sha256"), observed = `${"a".repeat(64)}  results.tgz\n`;
+  writeFileSync(expected, observed, { flag: "wx" });
+  let queries = 0, transfers = 0;
+  await assert.rejects(h.task({ run(...args) {
+    if (args[0] === "scp") transfers++;
+    if (args[0] === "ssh" && args[1].at(-1).includes("sha256sum <&3")) {
+      queries++; assert.ok(!args[1].at(-1).includes("/bench/pack.sh"));
+      return { status: 1, stdout: "", stderr: "" };
+    }
+    return h.run(...args);
+  } }).collect(), /terminal archive or idle-host proof unavailable/);
+  assert.equal(queries, 1); assert.equal(transfers, 0); assert.equal(h.deletes, 0);
+  assert.equal(readFileSync(expected, "utf8"), observed);
+  assert.ok(!existsSync(join(h.local, "results.tgz.download")));
+});
+
+for (const [target, expired] of [["lock", false], ["download", false], ["download", true]])
+test(`a replaced ${target} at the production SFTP checkpoint does not start transfer${expired ? " with expired unit history" : ""}`, async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  h.flags.expired = expired;
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
+  const lock = join(h.local, "operation.lock"), download = join(h.local, "results.tgz.download");
+  let transfers = 0, replaced = false;
+  const run = productionDispatch({ provider: () => (...args) => h.run("doctl", ...args),
+    processRun(...args) { if (args[0] === "scp") transfers++; return h.run(...args); }, interrupted() {
+      const row = h.saved().control.ledger.at(-1);
+      if (!replaced && row.request.epoch === "collection" && row.request.invocation.channel === "sftp") {
+        replaced = true;
+        if (target === "lock") writeFileSync(lock, "replaced lock\n");
+        else { renameSync(download, `${download}.held`); writeFileSync(download, "replacement bytes\n", { flag: "wx" }); }
+      }
+      return false;
+    } });
+  await assert.rejects(h.task({ run }).collect(), target === "lock" ? /operation\.lock (?:changed|was replaced)/ : /archive download destination changed/);
+  assert.ok(replaced); assert.equal(transfers, 0); assert.equal(h.deletes, 0);
+  if (target === "lock") {
+    assert.equal(readFileSync(lock, "utf8"), "replaced lock\n");
+    assert.equal(readFileSync(download).length, 0);
+  } else {
+    assert.equal(readFileSync(download, "utf8"), "replacement bytes\n");
+    assert.equal(readFileSync(`${download}.held`).length, 0);
+  }
+  assert.equal(h.saved().control.ledger.at(-1).localTerminal, false);
+});
+
+test("two links left by interrupted archive hash publication remain untouched", async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
+  const expected = join(h.local, "results.tgz.expected.sha256"), stage = `${expected}.stage`;
+  const observed = `${"a".repeat(64)}  results.tgz\n`;
+  writeFileSync(stage, observed, { flag: "wx" }); linkSync(stage, expected);
+  let transfers = 0;
+  await assert.rejects(h.task({ run(...args) {
+    if (args[0] === "scp") transfers++;
+    return h.run(...args);
+  } }).collect(), /bounded regular unlinked file required/);
+  assert.equal(transfers, 0); assert.equal(h.deletes, 0);
+  assert.ok(!existsSync(join(h.local, "results.tgz.download")));
+  for (const path of [expected, stage]) assert.equal(readFileSync(path, "utf8"), observed);
+});
+
+test("production SFTP refuses before transfer when its pending row was removed", async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
+  let removed, transfers = 0;
+  const run = productionDispatch({ provider: () => (...args) => h.run("doctl", ...args),
+    processRun(...args) { if (args[0] === "scp") transfers++; return h.run(...args); }, interrupted() {
+      const state = h.saved();
+      if (!removed && state.control.ledger.at(-1).request.invocation.channel === "sftp") {
+        state.control.ledger.pop(); removed = Buffer.from(JSON.stringify(state)); writeFileSync(h.statePath, removed);
+      }
+      return false;
+    } });
+  await assert.rejects(h.task({ run }).collect(), /archive transfer state changed/);
+  assert.ok(removed && readFileSync(h.statePath).equals(removed));
+  assert.equal(transfers, 0); assert.equal(h.deletes, 0);
+  assert.equal(readFileSync(join(h.local, "results.tgz.download")).length, 0);
+});
+
+for (const change of ["stage", "state", "lock"]) test(`SFTP acknowledgement refuses a changed ${change} during receipt publication`, async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
+  const opened = new Map(); let changed = false, pending, expectedState, receiptStage;
+  const open = fs.openSync, sync = fs.fsyncSync, read = fs.readSync;
+  t.mock.method(fs, "openSync", (file, flags, ...rest) => {
+    const fd = open(file, flags, ...rest);
+    if (typeof file === "string" && /^state\.json(?:\..*)?\.tmp$/.test(basename(file))) opened.set(fd, file);
+    else opened.delete(fd);
+    return fd;
+  });
+  t.mock.method(fs, "fsyncSync", fd => {
+    sync(fd); const stage = opened.get(fd); opened.delete(fd);
+    if (!pending || !stage || receiptStage) return;
+    const forged = JSON.parse(readFileSync(stage)), row = forged.control.ledger.at(-1);
+    if (!row.localTerminal || row.request.invocation.channel !== "sftp") return;
+    receiptStage = stage;
+    if (change !== "stage") return;
+    renameSync(stage, `${stage}.original`); row.code = 91;
+    writeFileSync(stage, JSON.stringify(forged), { flag: "wx" }); changed = true;
+  });
+  t.mock.method(fs, "readSync", (fd, ...args) => {
+    const count = read(fd, ...args);
+    if (changed || change === "stage" || !receiptStage || opened.get(fd) !== receiptStage) return count;
+    changed = true;
+    if (change === "lock") writeFileSync(join(h.local, "operation.lock"), "replacement lock\n");
+    else { expectedState = Buffer.concat([pending, Buffer.from(" \n")]); writeFileSync(h.statePath, expectedState); }
+    return count;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { fs.openSync.mock?.restore(); fs.fsyncSync.mock?.restore(); fs.readSync.mock?.restore(); syncBuiltinESMExports(); });
+  const run = productionDispatch({ provider: () => (...args) => h.run("doctl", ...args),
+    processRun(...args) { if (args[0] === "scp") pending = readFileSync(h.statePath); return h.run(...args); },
+    interrupted: () => changed });
+  const error = await h.task({ run }).collect().then(() => null, cause => cause);
+  assert.ok(changed && pending);
+  assert.ok(readFileSync(h.statePath).equals(expectedState ?? pending), "saved an acknowledgement after receipt custody changed");
+  assert.match(error?.message ?? "", change === "stage" ? /archive transfer receipt stage changed/
+    : change === "state" ? /archive transfer state changed/ : /operation\.lock (?:changed|was replaced)/);
+  assert.ok(existsSync(join(h.local, "operation.lock")));
+  if (change === "lock") assert.equal(readFileSync(join(h.local, "operation.lock"), "utf8"), "replacement lock\n");
+  assert.ok(!existsSync(join(h.local, "results.tgz"))); assert.equal(h.deletes, 0);
+});
+
+for (const [target, expired] of [["lock", false], ["download", false], ["archive", false], ["lock", true], ["download", true]])
+test(`archive publication refuses a changed ${target} after the production SFTP transfer${expired ? " with expired unit history" : ""}`, async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  h.flags.expired = expired;
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
+  const lock = join(h.local, "operation.lock"), download = join(h.local, "results.tgz.download"), final = join(h.local, "results.tgz");
+  let transfers = 0;
+  const run = productionDispatch({ provider: () => (...args) => h.run("doctl", ...args),
+    processRun(...args) {
+      const result = h.run(...args);
+      if (args[0] === "scp") {
+        transfers++;
+        if (target === "lock") writeFileSync(lock, "replaced lock\n");
+        if (target === "download") {
+          renameSync(download, `${download}.held`);
+          writeFileSync(download, readFileSync(`${download}.held`), { flag: "wx" });
+        }
+        if (target === "archive") writeFileSync(final, "unexplained archive\n", { flag: "wx" });
+      }
+      return result;
+    }, interrupted: () => false });
+  const error = await h.task({ run }).collect().then(() => null, cause => cause);
+  assert.equal(transfers, 1); assert.equal(h.deletes, 0);
+  assert.equal(h.saved().archiveSha256, undefined); assert.equal(h.saved().deletionIntentAt, undefined);
+  if (target === "archive") {
+    assert.equal(error?.code, "EEXIST");
+    assert.equal(readFileSync(final, "utf8"), "unexplained archive\n");
+  } else {
+    assert.match(error?.message ?? "", target === "lock" ? /operation\.lock (?:changed|was replaced)/ : /archive download destination changed/);
+    assert.ok(!existsSync(final));
+  }
+  if (target === "download") assert.deepEqual(readFileSync(download), readFileSync(`${download}.held`));
+  if (target === "lock") assert.equal(readFileSync(lock, "utf8"), "replaced lock\n");
+});
+
+for (const replaceLock of [true, false]) test(`SFTP acknowledgement preserves replaced state ${replaceLock ? "with a lost lock" : "with the original lock"}`, async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
+  const lock = join(h.local, "operation.lock"), state = join(h.local, "state.json");
+  let other;
+  const run = productionDispatch({ provider: () => (...args) => h.run("doctl", ...args),
+    processRun(...args) {
+      const result = h.run(...args);
+      if (args[0] === "scp") {
+        if (replaceLock) writeFileSync(lock, "replaced lock\n");
+        other = Buffer.concat([readFileSync(state), Buffer.from(" \n")]);
+        writeFileSync(state, other);
+      }
+      return result;
+    }, interrupted: () => false });
+  const error = await h.task({ run }).collect().then(() => null, cause => cause);
+  assert.ok(other);
+  assert.ok(readFileSync(state).equals(other), "SFTP acknowledgement overwrote the replacement state");
+  assert.match(error?.message ?? "", replaceLock ? /operation\.lock (?:changed|was replaced)/ : /archive transfer state changed/);
+  assert.equal(h.deletes, 0);
+  assert.ok(!existsSync(join(h.local, "results.tgz")));
+  if (replaceLock) assert.equal(readFileSync(lock, "utf8"), "replaced lock\n");
+});
+
+test("a published terminal archive does not authorize DELETE after a production checkpoint loses the lock", async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
+  const lock = join(h.local, "operation.lock");
+  let replaced = false;
+  const run = productionDispatch({ provider: () => (...args) => h.run("doctl", ...args), processRun: h.run, interrupted() {
+    if (!replaced && h.saved().deletionIntentAt) {
+      replaced = true;
+      writeFileSync(lock, "replaced lock\n");
+    }
+    return false;
+  } });
+  await assert.rejects(h.task({ run }).collect(), /operation\.lock (?:changed|was replaced)/);
+  assert.ok(replaced);
+  assert.ok(h.saved().archiveSha256 && h.saved().deletionIntentAt && !h.saved().destroyedAt);
+  assert.equal(h.deletes, 0);
+  assert.equal(readFileSync(lock, "utf8"), "replaced lock\n");
+  assert.ok(!existsSync(join(h.local, "results.tgz.synced")));
+});
+
 test("ordinary collection can reconstruct an absent archive only with retained exit history", async t => {
   for (const expired of [false, true]) {
     const h = harness(t, { active: true }); await h.launch().launch();
-    const path = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(path));
-    closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(path, JSON.stringify(closed));
+    expireMonitorClose(join(h.local, "monitor-local-closed.json"));
     Object.assign(h.flags, { active: false, expired });
     let missing = true, packed = 0;
     const task = h.task({ run(...args) {
@@ -411,8 +714,7 @@ test("ordinary collection can reconstruct an absent archive only with retained e
 
 test("expired systemd history collects the sealed exit archive once, even after a lost DELETE acknowledgement", async (t) => {
   const h = harness(t, { active: true, reportStatus: "verified" }); await h.launch().launch();
-  const path = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(path));
-  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(path, JSON.stringify(closed));
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
   Object.assign(h.flags, { active: false, expired: true, deleteLost: true, packError: true });
   h.setArchive(archive([...metadata().filter(e => e.name !== "exit-code"), { name: "exit-code", body: "0\n" }, { name: "campaign/" }]));
   const report = h.report(), target = report.groups.find(g => g.group === "catalog-page").appOutcomes.find(a => a.app === "fastapi");
@@ -442,8 +744,7 @@ test("expired systemd history collects the sealed exit archive once, even after 
 
 test("expired history without a sealed start, or with a PID, pending job, foreign unit or host work cannot delete", async (t) => {
   const h = harness(t, { active: true }); await h.launch().launch();
-  const path = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(path));
-  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(path, JSON.stringify(closed));
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
   Object.assign(h.flags, { active: false, expired: true });
   for (const flags of [{ livePid: true }, { controlPid: 17 }, { job: "42" }, { wrongUnit: true }, { busyHost: true }]) {
     Object.assign(h.flags, flags);
@@ -477,8 +778,7 @@ for (const change of ["edit", "replace"]) test("local archive " + change + " dur
 
 test("slow archive hash and account reads precede the short fence; only an unsent DELETE is retryable", async t => {
   const h = harness(t, { active: true }); await h.launch().launch();
-  const path = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(path));
-  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(path, JSON.stringify(closed));
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
   Object.assign(h.flags, { active: false, expired: true });
   let clock = Date.now(), hashes = 0, attempts = 0, delayFence = true;
   t.mock.method(Date, "now", () => clock);
@@ -505,8 +805,7 @@ test("slow archive hash and account reads precede the short fence; only an unsen
 
 test("a torn withdrawal of an unsent DELETE's intent leaves its own stage and keeps the intent, so recovery is absence only", async t => {
   const h = harness(t, { active: true }); await h.launch().launch();
-  const path = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(path));
-  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(path, JSON.stringify(closed));
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
   Object.assign(h.flags, { active: false, expired: true });
   // The DELETE is positively unsent; the next exclusive state stage, the withdrawal's, is torn.
   let attempts = 0, tearNext = false, torn = false;
@@ -552,9 +851,7 @@ test("a torn withdrawal of an unsent DELETE's intent leaves its own stage and ke
 
 test("a closed supervised reservation refuses legacy or differently registered inspections", async (t) => {
   const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
-  const path = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(path));
-  closed.closedAtMs = Date.now() - 31000; closed.recoverAfterMs = closed.closedAtMs + 30000;
-  writeFileSync(path, JSON.stringify(closed));
+  expireMonitorClose(join(h.local, "monitor-local-closed.json"));
   for (const legacy of [true, false]) {
     await assert.rejects(h.task({ inspect: async () => {
       const s = structuredClone(h.report());
@@ -570,12 +867,15 @@ test("controller persists earliest SSH and every SFTP intent before spawn, then 
   const h = harness(t, { active: true }), controls = [], probes = []; let now = 0;
   const state = await h.launch({ now: () => now, sleep: async (ms) => { now += ms; }, run(binary, args, timeout, allowFail, expiry, registration) {
     if (binary === "ssh" && !registration) {
+      assert.ok(args.includes("ServerAliveInterval=15") && args.includes("ServerAliveCountMax=2"));
       assert.equal(args.at(-1), "true"); assert.deepEqual(h.saved().control.ledger, []);
       assert.equal(timeout, 20000); assert.equal(allowFail, true);
       probes.push(now);
       if (now < 15000) return { status: 255, stdout: "", stderr: "" };
     }
     if (registration?.stream) {
+      assert.ok(args.includes("ServerAliveInterval=15") && args.includes("ServerAliveCountMax=8"));
+      assert.ok(!args.includes("ServerAliveCountMax=2"));
       assert.equal(h.saved().control.monitor.phase, "pending"); assert.deepEqual(h.saved().control.sealed, []);
       assert.equal(registration.expected.id, h.saved().control.monitor.id);
     } else if (registration) {
@@ -600,6 +900,8 @@ test("controller persists earliest SSH and every SFTP intent before spawn, then 
   assert.equal(final.request.seal.at(-1).id, final.request.invocation.id);
   assert.equal(state.bootstrapReady, undefined, "legacy-shaped all-group state cannot borrow fleet-only admission metadata");
   assert.ok(!existsSync(join(h.local, "operation.lock")));
+  const close = JSON.parse(readFileSync(join(h.local, "monitor-local-closed.json")));
+  assert.equal(close.recoverAfterMs - close.closedAtMs, 240000);
 });
 
 test("ambiguous earliest SSH preserves its pre-spawn intent, both locks and the host without retry", async (t) => {

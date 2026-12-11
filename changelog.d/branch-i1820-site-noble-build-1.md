@@ -1,0 +1,1 @@
+- The Corten site's deploy job runs on an Ubuntu 26.04 runner and builds in a pinned Ubuntu 24.04 container, the release its machine runs. [#1820 CI and the release build run on Ubuntu 24.04 runners while Ubuntu 26.04 LTS runners are generally available](https://github.com/corten-run/corten/issues/1820)

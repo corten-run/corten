@@ -1,9 +1,9 @@
 // Synthetic retained OS records test replay only, never real host qualification.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { closeSync, copyFileSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { closeSync, copyFileSync, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, posix, resolve, sep } from "node:path";
 import { test } from "node:test";
@@ -11,7 +11,7 @@ import { deploymentSha256 } from "../deployments.mjs";
 import { campaignRounds, definition, groupNames, nativeArtifactRoot, runnerFor, selectedApps } from "../registry.mjs";
 import { browserCpus } from "../../fullstack-browser/contract.mjs";
 import { participantSnapshot, replayExecution } from "../../fullstack-browser/native-execution.mjs";
-import { composeHostProof, inspectLifetime, processIdentity, processRole, inspectBrowserParticipants, inspectLiveActors, resolveParticipantExecutables } from "./host-lifetime.mjs";
+import { browserExecutableOrigins, composeHostProof, inspectLifetime, processIdentity, processRole, inspectBrowserParticipants, inspectLiveActors, resolveParticipantExecutables } from "./host-lifetime.mjs";
 import { executableIdentity, executableReference, hashExecutableDescriptor, participantExecutables } from "./participant-executables.mjs";
 import { jsonPhase, mixedPhase, productionRecipes } from "./campaign-contract.mjs";
 import { clientComparisonRecipe, nativeExecution } from "./contract.mjs";
@@ -137,6 +137,143 @@ test("standalone compiler target is removed when the build throws", async (t) =>
     throw new Error("test build failed");
   }), { message: "test build failed" });
   assert.equal(existsSync(target), false);
+});
+
+test("Browser retirement selects only exclusively owned original-image observations from an absent inventory", () => {
+  const own = "browser-01234567-abc", owned = "owned", retained = "retained", foreign = "foreign", image = "original";
+  const docker = (...rows) => ({ gaps: [], inventory: rows.map(([id]) => id), participants: rows.map(([id, imageId, task, ...refs]) => ({
+    container: { id, imageId, task }, kernel: { processes: refs.map((executableRef) => ({ executableRef })) },
+  })) });
+  const scopes = () => {
+    const tracker = browserExecutableOrigins();
+    tracker.observe([{ executableRef: "common" }], docker(
+      [owned, image, own, "only", "mixed-image", "mixed-task", "mixed-created", "common"],
+      [retained, "retained-image", own, "retained", "mixed-image"],
+      ["unknown-create", image, own, "unknown-create", "mixed-created"],
+      [foreign, image, "different-task", "foreign", "mixed-task"],
+      ["changed-owner", image, own, "changed-owner"]), ({ task }) => task);
+    tracker.observe([], docker(["changed-owner", image, "different-task"]), ({ task }) => task);
+    return tracker;
+  };
+  assert.throws(() => scopes().select(own, [image], [owned, retained]), /checkpoint unconfirmed/);
+  const tracker = scopes();
+  tracker.observe([], docker());
+  assert.deepEqual(tracker.select(own, [image], [owned, retained, "changed-owner"]), ["only"]);
+  assert.equal(tracker.observe([], docker(["new-id", image, own, "new-ref"]), ({ task }) => task), true);
+  tracker.observe([], docker());
+  assert.throws(() => tracker.recheck(), /checkpoint unconfirmed/, "a later empty census cannot erase recurrence");
+});
+
+for (const mode of ["before", "on-return", "after", "recurrence", "unsealed-unlink", "still-linked", "unchanged-unlink"]) test(`Browser retirement verifies the live descriptor: ${mode}`, {
+  skip: process.platform !== "linux", timeout: 15000,
+}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "browser-inode-")), path = join(dir, "executable"), pending = participantExecutables();
+  const stamp = 1700000000;
+  function mutate() {
+    const bytes = readFileSync(path); bytes[bytes.length - 1] ^= 1;
+    writeFileSync(path, bytes); utimesSync(path, stamp, stamp);
+  }
+  try {
+    copyFileSync("/bin/cat", path); utimesSync(path, stamp, stamp);
+    const child = spawn(path, [], { timeout: 5000 }), terminal = once(child, "close");
+    let record;
+    try {
+      await once(child, "spawn"); record = pending.capture(child.pid);
+      child.stdin.end(); assert.deepEqual(await terminal, [0, null]);
+    } finally { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await terminal; }
+    if (mode === "before") mutate();
+    const retire = () => pending.retire([record.executableRef], AbortSignal.timeout(5000), () => { if (mode === "on-return") mutate(); });
+    if (["before", "on-return"].includes(mode)) {
+      await assert.rejects(retire(), { operation: mode === "before" ? "executable-hash-before" : "executable-hash-recheck", code: "identity-ctime" });
+      return;
+    }
+    const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
+    if (mode === "unsealed-unlink") {
+      unlinkSync(path);
+      assert.throws(() => pending.finish(), { operation: "executable-hash-before", code: "identity-ctime", executableRef: record.executableRef });
+      return;
+    }
+    await retire();
+    if (mode === "recurrence") {
+      // A different ref on the same inode must not bypass the retired inode fence.
+      utimesSync(path, stamp, stamp);
+      const repeated = spawn(path, [], { timeout: 5000 }), terminal = once(repeated, "close");
+      try { await once(repeated, "spawn"); assert.throws(() => pending.capture(repeated.pid), /retired executable inode recurred/); }
+      finally { repeated.stdin.end(); await terminal; }
+      return;
+    }
+    if (mode === "still-linked") {
+      utimesSync(path, stamp, stamp);
+      assert.throws(() => pending.finish(), { operation: "executable-hash-before", code: "identity-ctime", executableRef: record.executableRef });
+      return;
+    }
+    if (mode === "after") mutate();
+    unlinkSync(path);
+    if (mode === "after") assert.throws(() => pending.finish(), { operation: "executable-hash-recheck", executableRef: record.executableRef });
+    else assert.deepEqual(pending.finish().executables, [{ ref: record.executableRef, identity: record.executableIdentity, sha256: digest }]);
+  } finally { pending.close(); rmSync(dir, { recursive: true }); }
+});
+
+test("Browser strictly seals a stopped container's executable before removing its local image", {
+  skip: (process.platform !== "linux" || process.env.CORTEN_BROWSER_SEAL_DOCKER_TEST !== "1") && "requires opt-in native Linux Docker with host PID access",
+  timeout: 45000,
+}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "browser-docker-inode-")), task = `browser-seal-${randomBytes(8).toString("hex")}`;
+  const exec = (file, args) => execFileSync(file, args, { encoding: "utf8", timeout: 5000, killSignal: "SIGKILL",
+    env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: dir, LANG: "C.UTF-8" } }).trim();
+  const docker = (...args) => exec("docker", ["--host", "unix:///var/run/docker.sock", ...args]);
+  const inspect = (kind, id) => {
+    const [info] = JSON.parse(docker(kind, "inspect", id));
+    assert.equal(info.Id, id);
+    assert.equal(info.Config.Labels["agent.owner"], "codex");
+    assert.equal(info.Config.Labels["agent.task"], task);
+    return info;
+  };
+  const control = participantExecutables(), treatment = participantExecutables();
+  let image, id, fd;
+  try {
+    assert.ok(statSync("/var/run/docker.sock").isSocket(), "requires the fixed local Docker socket");
+    assert.equal(docker("info", "--format", "{{.Driver}}"), "overlay2");
+    const source = join(dir, "probe.c");
+    writeFileSync(source, "#include <unistd.h>\nint main(void) { for (;;) pause(); }\n");
+    exec("cc", ["-static", "-Os", source, "-o", join(dir, "probe")]);
+    const tar = join(dir, "probe.tar");
+    exec("tar", ["-cf", tar, "-C", dir, "probe"]);
+    image = docker("import", "--change", `LABEL agent.owner=codex agent.task=${task}`, tar, `${task}:local`);
+    assert.match(image, /^sha256:[a-f0-9]{64}$/);
+    inspect("image", image);
+    id = docker("create", "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL",
+      "--security-opt", "no-new-privileges", "--label", "agent.owner=codex", "--label", `agent.task=${task}`, image, "/probe");
+    assert.match(id, /^[a-f0-9]{64}$/);
+    inspect("container", id);
+    assert.equal(docker("start", id), id);
+    const info = inspect("container", id), pid = info.State.Pid;
+    assert.equal(info.Image, image);
+    assert.equal(info.State.Running, true);
+    assert.ok(Number.isSafeInteger(pid) && pid > 1);
+    const cgroup = readFileSync(`/proc/${pid}/cgroup`, "utf8"), path = /^0::(\/[^\n]+)\n$/.exec(cgroup)?.[1];
+    assert.ok(path && posix.normalize(path) === path && [id, `docker-${id}.scope`].includes(posix.basename(path)));
+    assert.ok(readFileSync(`/sys/fs/cgroup${path}/cgroup.procs`, "utf8").split("\n").includes(String(pid)));
+    fd = openSync(`/proc/${pid}/exe`, "r");
+    const observed = control.capture(pid);
+    assert.deepEqual(treatment.capture(pid), observed);
+    const digest = hashExecutableDescriptor(fd, observed.executableIdentity);
+    inspect("container", id); docker("rm", "-f", "-v", id); id = undefined;
+    assert.equal(fstatSync(fd, { bigint: true }).nlink, 1n);
+    assert.deepEqual(executableIdentity(fd), observed.executableIdentity);
+    await treatment.retire([observed.executableRef], AbortSignal.timeout(5000), () => {});
+    inspect("image", image); docker("image", "rm", image); image = undefined;
+    assert.equal(fstatSync(fd, { bigint: true }).nlink, 0n);
+    assert.notEqual(executableIdentity(fd).ctimeNs, observed.executableIdentity.ctimeNs);
+    assert.throws(() => control.finish(), { operation: "executable-hash-before", code: "identity-ctime", executableRef: observed.executableRef });
+    assert.deepEqual(treatment.finish().executables, [{ ref: observed.executableRef, identity: observed.executableIdentity, sha256: digest }]);
+  } finally {
+    try { if (id) { inspect("container", id); docker("rm", "-f", "-v", id); } }
+    finally {
+      try { if (image) { inspect("image", image); docker("image", "rm", image); } }
+      finally { control.close(); treatment.close(); if (fd !== undefined) closeSync(fd); rmSync(dir, { recursive: true }); }
+    }
+  }
 });
 
 test("sealed deferred executable records replay without rewriting sample timestamps", (t) => {
@@ -406,6 +543,50 @@ function setStoppedRows(f, status, finishedAt, from = 3700) {
   }
 }
 
+for (const [mode, kept, passed] of [
+  ["stopped", "exited", true],
+  ["stopped", "removing", false],
+  ["stopped", null, false],
+  ["forced", null, true],
+])
+test(`Browser removal replay: ${mode} needs the matching observation (last: ${kept})`, (t) => {
+  const f = lifecycleBoundaryFixture(t, { exited: true });
+  const subject = f.native.hostSubject;
+  subject.schema = "native-browser-host-subject/v3";
+  subject.participants[0].removal = { mode, at: 3890 };
+  if (kept !== "exited") {
+    const sample = f.observation.samples.find((s) => s.at === 3800);
+    if (kept === "removing") sample.docker.participants[0].container.state.Status = "removing";
+    else f.observation.samples = f.observation.samples.filter((s) => s !== sample);
+    f.observation.samples = f.observation.samples.filter((s) => s.at !== 3700);
+  }
+  assert.equal(inspectBrowserParticipants(subject, replayBrowser(f)), passed);
+});
+
+for (const [Status, Dead] of [["exited", false], ["removing", false], ["removing", true]])
+test(`Browser replay refuses ${Status} with Dead=${Dead} after its exact ID was absent`, (t) => {
+  const f = lifecycleBoundaryFixture(t, { exited: true });
+  const samples = f.observation.samples, absent = samples[39];
+  const sample = structuredClone(samples[38]);
+  sample.at = 3875;
+  const [record] = sample.docker.participants;
+  Object.assign(record, { startedAt: 3876, endedAt: 3878 });
+  Object.assign(record.container.state, { Status, Dead });
+  samples.splice(39, 0, sample);
+  const legacy = structuredClone(f.native.hostSubject), subject = f.native.hostSubject;
+  subject.schema = "native-browser-host-subject/v3";
+  subject.participants[0].removal = { mode: "stopped", at: 3890 };
+  const proof = (value = subject) => inspectBrowserParticipants(value, replayBrowser(f));
+  assert.equal(proof(), true, "same stopped ID can be observed throughout a slow removal");
+  if (Dead) assert.throws(() => proof(legacy), { code: "ERR_ASSERTION" }, "v2 still refuses Dead");
+  else assert.equal(proof(legacy), true);
+  sample.at = 3950;
+  Object.assign(record, { startedAt: 3951, endedAt: 3953 });
+  [samples[39], samples[40]] = [absent, sample];
+  assert.throws(() => proof(), { code: "ERR_ASSERTION" }, "confirmed absence cannot be followed by another stopped observation");
+  if (!Dead) assert.equal(proof(legacy), true, "v2 did not add this reappearance check");
+});
+
 for (const workload of ["fullstack-browser", "live-delivery"]) {
   const proof = (f) => {
     const observation = replayBrowser(f), { participants, toolIdentities: { node, browser } } = f.native.hostSubject;
@@ -444,6 +625,17 @@ for (const workload of ["fullstack-browser", "live-delivery"]) {
       if (status === "removing") removing = r.container.state;
     }
     assert.equal(proof(f), true, "exited then removing with the same outcome is valid");
+    if (workload === "fullstack-browser") {
+      removing.Dead = true;
+      assert.throws(() => proof(f), "v2 still refuses Dead");
+      f.native.hostSubject.schema = "native-browser-host-subject/v3";
+      f.native.hostSubject.participants[0].removal = { mode: "stopped", at: 3890 };
+      assert.equal(proof(f), true, "v3 permits Docker marking the same stopped instance dead while removing it");
+    } else {
+      removing.Dead = true;
+      assert.throws(() => proof(f), "Live's stopped-state policy does not change");
+      removing.Dead = false;
+    }
     removing[field] = different;
     assert.throws(() => proof(f), { code: "ERR_ASSERTION", message: "stopped Docker observations disagree" });
   });
@@ -624,8 +816,13 @@ test("a never-started artifact has no running OS claim, but cannot conceal actua
   const d = f.observation.samples[1].docker;
   d.participants[0].kernel = null; d.participants[0].container.state = structuredClone(p.terminal.state);
   assert.equal(inspectBrowserParticipants(f.native.hostSubject, f.observation), true);
+  const stoppedSubject = structuredClone(f.native.hostSubject);
+  stoppedSubject.schema = "native-browser-host-subject/v3";
+  stoppedSubject.participants[0].removal = { mode: "stopped", at: stoppedSubject.executionWindow.endedAt };
+  assert.equal(inspectBrowserParticipants(stoppedSubject, f.observation), true);
   d.participants = []; d.inventory = [];
   assert.equal(inspectBrowserParticipants(f.native.hostSubject, f.observation), true);
+  assert.equal(inspectBrowserParticipants(stoppedSubject, f.observation), false, "a new ordinary removal needs a created sample");
   for (const [key, value] of [["StartedAt", "2026-11-14T00:00:00Z"], ["FinishedAt", "2026-11-14T00:00:01Z"],
     ["Status", "exited"], ["Pid", 300], ["Running", true], ["Paused", true], ["Restarting", true], ["OOMKilled", true]]) {
     const before = p.terminal.state[key]; p.terminal.state[key] = value;
@@ -634,6 +831,63 @@ test("a never-started artifact has no running OS claim, but cannot conceal actua
   p.terminal.restartCount = 1; assert.throws(() => inspectBrowserParticipants(f.native.hostSubject, f.observation));
   p.terminal.restartCount = 0; f.observation.context.dockerBaseline.push(p.id);
   assert.throws(() => inspectBrowserParticipants(f.native.hostSubject, f.observation), "baseline resources cannot be adopted");
+});
+
+test("a never-started artifact must have a created sample before it can be seen removing", (t) => {
+  const f = browserFixture(t), p = f.native.hostSubject.participants[0], samples = f.observation.samples;
+  const zero = "0001-01-01T00:00:00Z";
+  p.role = "artifact"; p.window = null;
+  Object.assign(p.terminal.state, { Status: "created", Running: false, Pid: 0, StartedAt: zero, FinishedAt: zero });
+  const original = samples[1].docker.participants[0];
+  const setState = (index, Status) => {
+    const sample = samples[index], record = structuredClone(original);
+    Object.assign(record, { kernel: null, startedAt: sample.at, endedAt: sample.at });
+    record.container.state = { ...p.terminal.state, Status };
+    sample.docker = { inventory: [p.id], participants: [record], gaps: [] };
+  };
+  setState(0, "created");
+  setState(1, "removing");
+  samples[1].docker.participants[0].container.state.Dead = true;
+  const legacy = f.native.hostSubject, subject = structuredClone(legacy);
+  subject.schema = "native-browser-host-subject/v3";
+  subject.participants[0].removal = { mode: "stopped", at: subject.executionWindow.endedAt };
+  const proof = (value = subject) => inspectBrowserParticipants(value, f.observation);
+  assert.throws(() => proof(legacy), { code: "ERR_ASSERTION" }, "v2 never admitted a removing artifact");
+  assert.equal(proof(), true);
+  samples[0].docker = { inventory: [], participants: [], gaps: [] };
+  assert.equal(proof(), false, "no prior stopped observation");
+  setState(0, "created");
+  setState(2, "created");
+  const absent = { inventory: [], participants: [], gaps: [] };
+  samples.push({ at: 110, docker: absent });
+  assert.equal(proof(), false, "removing cannot return to created");
+  samples[1].docker = absent;
+  assert.equal(proof(legacy), true, "v2 admitted a created observation after an absence");
+  assert.throws(() => proof(), /reappeared after removal/);
+});
+
+test("Browser removal replay allows an in-flight inspect, not presence in a later inspect or final inventory", (t) => {
+  const f = browserFixture(t), subject = f.native.hostSubject, [p] = subject.participants, samples = f.observation.samples;
+  subject.schema = "native-browser-host-subject/v3";
+  p.removal = { mode: "stopped", at: 90 };
+  p.role = "artifact"; p.window = null;
+  const zero = "0001-01-01T00:00:00Z";
+  Object.assign(p.terminal.state, { Status: "created", Running: false, Pid: 0, StartedAt: zero, FinishedAt: zero });
+  const [seen] = samples[1].docker.participants;
+  seen.kernel = null; seen.container.state = structuredClone(p.terminal.state);
+  const inFlight = structuredClone(samples[1]);
+  inFlight.at = 89;
+  const [late] = inFlight.docker.participants;
+  late.startedAt = 89; late.endedAt = 93;
+  samples.splice(2, 0, inFlight);
+  assert.equal(inspectBrowserParticipants(subject, f.observation), true);
+  late.startedAt = 91;
+  assert.equal(inspectBrowserParticipants(subject, f.observation), false, "the next inspect cannot still see the removed ID");
+  late.startedAt = 89;
+  samples.at(-1).at = 93;
+  samples.at(-1).docker = inFlight.docker;
+  samples.splice(2, 1);
+  assert.equal(inspectBrowserParticipants(subject, f.observation), false, "the closing census must show absence");
 });
 
 for (const [name, change, invalid] of [

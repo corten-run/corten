@@ -11,6 +11,8 @@ use bytes::Bytes;
 use futures_util::{Stream, TryStream};
 use http_body::{Frame, SizeHint};
 
+use crate::assets::PendingMatch;
+
 /// Why a body could not be read or sent: the connection broke, or the stream it came from failed.
 pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -25,8 +27,8 @@ pub struct Body(Option<Pin<Box<dyn Piece>>>);
 
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
 trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
-    /// The rest of the body, when it is held whole.
-    fn whole(self: Pin<&mut Self>) -> Option<Bytes> {
+    /// The rest of the body in its box. Only request reads include complete incoming frames.
+    fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         None
     }
 
@@ -34,12 +36,16 @@ trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
     fn held(&self) -> Option<&Bytes> {
         None
     }
+
+    fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
+        None
+    }
 }
 
 /// The whole body, sent as one piece.
-struct Whole(Bytes);
+struct Whole<const RECEIVED: bool, M = ()>(Bytes, M);
 
-impl http_body::Body for Whole {
+impl<const RECEIVED: bool, M: Unpin> http_body::Body for Whole<RECEIVED, M> {
     type Data = Bytes;
     type Error = BoxError;
 
@@ -60,13 +66,27 @@ impl http_body::Body for Whole {
     }
 }
 
-impl Piece for Whole {
-    fn whole(self: Pin<&mut Self>) -> Option<Bytes> {
-        Some(std::mem::take(&mut self.get_mut().0))
+impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
+    fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
+        (!RECEIVED || include_received).then_some(&mut self.get_mut().0)
+    }
+
+    fn held(&self) -> Option<&Bytes> {
+        (!RECEIVED).then_some(&self.0)
+    }
+}
+
+impl Piece for Whole<false, Option<Box<PendingMatch>>> {
+    fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
+        Some(&mut self.get_mut().0)
     }
 
     fn held(&self) -> Option<&Bytes> {
         Some(&self.0)
+    }
+
+    fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
+        self.get_mut().1.take()
     }
 }
 
@@ -85,6 +105,30 @@ impl Body {
         Body(Some(Box::pin(Boxing { body: body.expect("taken once") })))
     }
 
+    /// A complete incoming frame. If the app returns it as its answer, it is still a received
+    /// stream, not an app-created whole answer for `held` or `held_mut`.
+    pub(crate) fn received(bytes: Bytes) -> Self {
+        Body(Some(Box::pin(Whole::<true>(bytes, ()))))
+    }
+
+    /// Take bytes already in memory, including a complete incoming frame. A streamed body is left untouched.
+    pub(crate) fn take_request_bytes(&mut self) -> Option<Bytes> {
+        match &mut self.0 {
+            None => Some(Bytes::new()),
+            Some(body) => body.as_mut().whole_mut(true).map(std::mem::take),
+        }
+    }
+
+    /// An asset still awaiting its conditional check. The route wrapper takes the check
+    /// before returning the original bytes to middleware.
+    pub(crate) fn conditional_asset(bytes: Bytes, pending: Box<PendingMatch>) -> Self {
+        Body(Some(Box::pin(Whole::<false, _>(bytes, Some(pending)))))
+    }
+
+    pub(crate) fn take_asset_match(&mut self) -> Option<Box<PendingMatch>> {
+        self.0.as_mut()?.as_mut().take_asset_match()
+    }
+
     /// A body with nothing in it.
     pub const fn empty() -> Self {
         Body(None)
@@ -99,11 +143,61 @@ impl Body {
         }
     }
 
+    /// The bytes in an existing whole-body box, without polling.
+    #[cfg(feature = "compress")]
+    pub(crate) fn held_mut(&mut self) -> Option<&mut Bytes> {
+        self.0.as_mut()?.as_mut().whole_mut(false)
+    }
+
     /// The size in bytes of what its box holds, none for an empty body. A box of a value with no
     /// size is not allocated, so a body whose size here is zero cost no allocation.
     #[cfg(test)]
     pub(crate) fn boxed_size(&self) -> usize {
         self.0.as_ref().map_or(0, |body| std::mem::size_of_val(&**body))
+    }
+
+    /// Count frame polls on a nonempty fixture without changing which bytes it holds whole.
+    #[cfg(test)]
+    pub(crate) fn count_frame_polls(self) -> (Self, impl Fn() -> usize) {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering::Relaxed},
+            Arc,
+        };
+
+        struct Counted(Pin<Box<dyn Piece>>, Arc<AtomicUsize>);
+
+        impl http_body::Body for Counted {
+            type Data = Bytes;
+            type Error = BoxError;
+
+            fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+                let this = self.get_mut();
+                this.1.fetch_add(1, Relaxed);
+                this.0.as_mut().poll_frame(cx)
+            }
+
+            fn is_end_stream(&self) -> bool {
+                self.0.is_end_stream()
+            }
+
+            fn size_hint(&self) -> SizeHint {
+                self.0.size_hint()
+            }
+        }
+
+        impl Piece for Counted {
+            fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
+                self.get_mut().0.as_mut().whole_mut(include_received)
+            }
+
+            fn held(&self) -> Option<&Bytes> {
+                self.0.held()
+            }
+        }
+
+        let polls = Arc::new(AtomicUsize::new(0));
+        let body = Self(Some(Box::pin(Counted(self.0.expect("a boxed body fixture"), Arc::clone(&polls)))));
+        (body, move || polls.load(Relaxed))
     }
 
     /// A body sent as `stream` gives each piece; an error ends it, and the connection with it.
@@ -148,7 +242,7 @@ macro_rules! whole {
         impl From<$ty> for Body {
             fn from(bytes: $ty) -> Self {
                 let bytes = Bytes::from(bytes);
-                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole(bytes)))) }
+                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false>(bytes, ())))) }
             }
         }
     )*};
@@ -179,6 +273,12 @@ impl From<Cow<'static, [u8]>> for Body {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    // An empty Body has no inner fixture to wrap. The cost probe only polls boxed bodies.
+    pub(crate) static EMPTY_FRAME_POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl http_body::Body for Body {
     type Data = Bytes;
     type Error = BoxError;
@@ -186,7 +286,11 @@ impl http_body::Body for Body {
     #[inline]
     fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         match &mut self.get_mut().0 {
-            None => Poll::Ready(None),
+            None => {
+                #[cfg(test)]
+                EMPTY_FRAME_POLLS.set(EMPTY_FRAME_POLLS.get() + 1);
+                Poll::Ready(None)
+            }
             Some(body) => body.as_mut().poll_frame(cx),
         }
     }
@@ -305,7 +409,8 @@ impl Stream for BodyDataStream {
 pub(crate) async fn to_bytes(body: Body, max: usize) -> Result<Bytes, BoxError> {
     use futures_util::StreamExt;
     let Some(mut inner) = body.0 else { return Ok(Bytes::new()) };
-    if let Some(bytes) = inner.as_mut().whole() {
+    if let Some(bytes) = inner.as_mut().whole_mut(false) {
+        let bytes = std::mem::take(bytes);
         return if bytes.len() > max { Err("length limit exceeded".into()) } else { Ok(bytes) };
     }
     let mut pieces = Body(Some(inner)).into_data_stream();
