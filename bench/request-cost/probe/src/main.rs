@@ -21,7 +21,7 @@ mod url {
     #[route("/")]
     pub struct Root;
 
-    #[route("/baseline11", get = crate::baseline_read, post = crate::baseline)]
+    #[route("/baseline11", get = crate::baseline, post = crate::baseline)]
     pub struct Baseline {
         pub a: Option<i64>,
         pub b: Option<i64>,
@@ -331,6 +331,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let app = match args.get(2).map(String::as_str) {
         Some("api" | "stalled-offer") => App::new(Routes::new()).api(url::api),
+        Some("planned-text") => App::new(Routes::new())
+            .api::<url::Root>(|api| api.route::<PlannedBaseline>(corten::route::get(planned_baseline))),
         Some("short-head") => App::new(Routes::new()).api(url::api).max_request_head(300),
         Some("quiet") => App::new(quiet_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         Some("pages") => App::new(pages::router()),
@@ -577,7 +579,14 @@ async fn read_one_then_leave(request: corten::http::Request) -> &'static str {
     std::future::pending().await
 }
 
-/// The GET has no body reader; keep the POST fixture unchanged.
-async fn baseline_read(Params(at): Params<url::Baseline>) -> String {
+#[derive(corten::Route)]
+#[route("/baseline11")]
+struct PlannedBaseline {
+    a: Option<i64>,
+    b: Option<i64>,
+}
+
+/// The same query as the historical GET, but with no body reader.
+async fn planned_baseline(Params(at): Params<PlannedBaseline>) -> String {
     (at.a.unwrap_or(0) + at.b.unwrap_or(0)).to_string()
 }

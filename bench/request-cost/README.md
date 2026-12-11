@@ -55,7 +55,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 
 | Case | Configuration | Request | Answer |
 | --- | --- | --- | --- |
-| `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in (no body reader), a short `String` out | `3` |
+| `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a body reader, a short `String` out | `3` |
+| `text-planned` | `planned-text` | The same GET with only `Host`, but to an API whose handler reads only the typed query | `3` |
 | `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
 | `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |
@@ -124,7 +125,7 @@ for review; it does not measure native submission or browser work.
 **Choosing the connection.** When either build is native-only, ordinary comparisons run
 both builds on Corten's connection in every slot. The unsuffixed cases use the native twin's
 answer and I/O checks where a twin exists. Both names remain in the plan so every slot has a
-reading: 77 slots, 55 distinct configurations. The other unsuffixed cases run their unchanged
+reading: 78 slots, 56 distinct configurations. The other unsuffixed cases run their unchanged
 requests natively. A probe without native support cannot be paired this way. For a manual
 native comparison, set `REQUEST_COST_NATIVE=1` on both builds' `count.mjs` (including
 `--answers`) and `idle.mjs` commands and on `compare.mjs`, and keep the verified capability
@@ -236,9 +237,12 @@ The extra case adds one answer capture, three depth-one instruction windows and 
 window per build. It adds no depth-16 or idle runs. A kit-only change builds the same framework
 inputs on both sides with the new probe; that is not a measurement of a framework change.
 
-`get` and `unstaged` differ by more than the stages. The staged handler, which also answers
-`post`, takes the request's body; a handler of a route that says `unstaged` cannot (the compiler
-refuses it), so that one reads none. The chunked pair uses the same handler: it collects the
+`get` and `unstaged` differ by more than the stages. The historical staged handler, which also
+answers `post`, takes the request's body; a handler of a route that says `unstaged` cannot (the
+compiler refuses it). `text-planned` reads only `Params`, so it qualifies for the built-in text
+read plan ([design Choice 28](../../docs/design.md#choice-fixed-stages)). It adds a capture,
+three instruction windows and one allocation window per build, without changing `get` or its
+controls. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any
 chunk or reordering chunks so the byte sequence changes gives a different answer. This reads
 per-chunk handling, 18 size lines and their line ends, not bulk body bytes; use a
@@ -622,7 +626,39 @@ The body reset uses the ordinary route that reads a full text body. After exactl
 `100 Continue`, the client sends one byte, waits for it to be read, then resets the TCP
 connection instead of sending FIN. The count requires the serving thread to read that
 byte and then get Linux `ECONNRESET` on the same accepted socket while the declared body
-is still incomplete. Corten reports a read failure to the pending body reader. The
+is still incomplete. In counted windows (`parked-upload-reset/v4`), each successful accept
+is followed by epoll registration, TCP socket setup and one would-block accept on the same
+listener before the accepted socket's first read. The client holds the head until that socket reads would-block and the reactor
+finishes its first ready turn and waits again. It holds the body byte through the same two
+waits after the interim write. After the byte is read, the next blocking poll releases the reset.
+Each intervening poll must return one ready event. Between connections, the trace must
+show a close, a blocking poll and its one-event result before the next accept, without
+an extra poll. The kit records byte offsets immediately before and after **both** dump
+requests. Each cut must fall between whole trace lines. Only inside each dump may the
+pending wait return `EINTR` once. The replacement wait must be outstanding in the guest
+trace at the end of that dump: an async `epoll_wait` entry with no logged completion at
+the cut. This does not prove the thread is asleep in the kernel.
+After warmup, that same pending poll must return one event before the next accept.
+After the last close, no ready result is allowed through the counted dump's end.
+
+The witness reads Valgrind's `--trace-syscalls=yes` log with no syscall-name filter.
+From the first accept entry through the counted dump it checks every serving-thread
+entry **and** result against the Linux x86-64 sequence in [body-reset.mjs](body-reset.mjs).
+That includes the monotonic clock reads around each turn, the 8-byte wake write before
+the interim send, the failed write-side shutdown after reset, epoll removal and close.
+One coarse-clock read can occur between the listener's would-block and the first socket
+read. Only the decoded `epoll_wait` form with a nonzero wait is supported; another
+reactor call, an unknown trace form, or an unmatched completion refuses the count.
+In the [hosted Request Cost run](https://github.com/corten-run/corten/actions/runs/48806237123/job/150092267278),
+Valgrind printed the `setsockopt` descriptor `10` as 133143986186 because it printed the full
+register. The witness compares only the low 32 bits of 32-bit syscall arguments, as the kernel
+does. It checks descriptor identity after that conversion and does not truncate pointers or
+`size_t` lengths.
+This is guest syscall evidence, not a trace of arbitrary userspace work, other threads,
+startup before the first accept, or shutdown after the final cut. Earlier receipts
+require their original kit.
+The count includes these turns: do not compare it to a pre-change count as a server cost.
+Corten reports a read failure to the pending body reader. The
 trace must end with that socket closed. An answer-only capture holds just the interim
 reply; it does not prove what error the server read. The count includes connection
 turnover, not just error handling, and has no switch-off counterpart.

@@ -102,7 +102,7 @@ function serve() {
     process.exit(Number(process.env.STAND_IN_EXIT ?? "1"));
   }
   /** @type {Record<string, Record<string, string>>} */
-  const bodies = { api: { "GET /baseline11?a=1&b=2": "3", "POST /baseline11?a=1&b=2": "23", "GET /unstaged11?a=1&b=2": "3", "GET /pipeline": "ok" }, pages: { "GET /text": "ok" } };
+  const bodies = { api: { "GET /baseline11?a=1&b=2": "3", "POST /baseline11?a=1&b=2": "23", "GET /unstaged11?a=1&b=2": "3", "GET /pipeline": "ok" }, "planned-text": { "GET /baseline11?a=1&b=2": "3" }, pages: { "GET /text": "ok" } };
   const notFoundFrom = Number(process.env.STAND_IN_NOT_FOUND_FROM ?? Infinity);
 
   const fresh = () => ({ requests: 0, opened: 0, closed: 0, mostInARead: 0 });

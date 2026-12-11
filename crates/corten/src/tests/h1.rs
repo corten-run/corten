@@ -83,13 +83,16 @@ async fn read(client: &mut TcpStream, wait: Duration) -> (String, bool) {
 
 /// Freeze only Date, not the order or spelling of any other wire field, or the raw body.
 #[tokio::test]
-async fn planned_text_and_bytes_match_staged_wire_answers() {
+async fn planned_text_matches_staged_wire_answers() {
     use crate::h1::head::PLANNED_WRITES;
     use crate::security::{Policy, Referrer};
     paths! {
         PlannedArea = "/planned",
         PlannedApi = "/planned/api",
-        PlannedBytes = "/planned/api/bytes",
+        ExplicitHead = "/planned/api/explicit-head",
+        WithState = "/planned/api/with-state",
+        Fallible = "/planned/api/fallible",
+        Unstored = "/planned/api/no-store",
         PlannedEmpty = "/planned/api/empty",
         PlannedWithBody = "/planned/api/with-body",
     }
@@ -115,7 +118,8 @@ async fn planned_text_and_bytes_match_staged_wire_answers() {
         (policy().hsts().report_only().allow_popups(), true),
     ] {
         let app = || {
-            let app = App::new(Routes::new()).dev(false).policy(policy.clone());
+            let routes = Table::new().route("/outside", crate::route::get(|| async { "outside" }).0);
+            let app = App::new(Routes::from(routes)).dev(false).policy(policy.clone());
             let app = if inherit {
                 app.area::<PlannedArea>(|area| {
                     area.policy(|sources| sources.referrer(Referrer::NoReferrer).frame_ancestors("https://example.test"))
@@ -128,12 +132,14 @@ async fn planned_text_and_bytes_match_staged_wire_answers() {
                     .deadline(Duration::ZERO)
                     .body_limit(0)
                     .route::<TypedText>(crate::route::get(typed_text))
-                    .route::<PlannedBytes>(
-                        crate::route::get(|| async { Bytes::from_static(b"\x00\xff") })
-                            .__merge(crate::route::head(|| async { "separate head" })),
+                    .route::<ExplicitHead>(
+                        crate::route::get(|| async { "the GET" }).__merge(crate::route::head(|| async { "separate head" })),
                     )
                     .route::<PlannedEmpty>(crate::route::get(|| async { "" }))
-                    .route::<PlannedWithBody>(crate::route::get(|_: String| async { "body reader" }));
+                    .route::<PlannedWithBody>(crate::route::get(|_: String| async { "body reader" }))
+                    .route::<WithState>(crate::route::get(|_: crate::State<()>| async { "app state" }))
+                    .route::<Fallible>(crate::route::get(|| async { Ok::<String, crate::Error>(String::from("fallible")) }))
+                    .route::<Unstored>(crate::route::get(|| async { crate::NoStore::new(String::from("no store")) }));
                 #[cfg(feature = "json")]
                 let api = if inherit { api.errors(|status, _| status.as_u16().to_string()) } else { api };
                 api
@@ -148,8 +154,8 @@ async fn planned_text_and_bytes_match_staged_wire_answers() {
         for (method, suffix, host, extra, status, count, expected_body) in [
             ("GET", "text/7", "localhost", "", 200, 1, Some(&b"7"[..])),
             ("HEAD", "text/7", "localhost", "", 200, 1, Some(&b""[..])),
-            ("GET", "bytes", "localhost", "", 200, 1, Some(&b"\x00\xff"[..])),
-            ("HEAD", "bytes", "localhost", "", 200, 1, Some(&b""[..])),
+            ("GET", "explicit-head", "localhost", "", 200, 1, Some(&b"the GET"[..])),
+            ("HEAD", "explicit-head", "localhost", "", 200, 1, Some(&b""[..])),
             ("GET", "empty", "localhost", "", 200, 1, Some(&b""[..])),
             ("HEAD", "empty", "localhost", "", 200, 1, Some(&b""[..])),
             ("GET", "text/0", "localhost", "", 503, 0, None),
@@ -160,8 +166,13 @@ async fn planned_text_and_bytes_match_staged_wire_answers() {
             ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\n", 200, 0, Some(&b"7"[..])),
             ("GET", "text/7", "localhost", "Cookie: a=b\r\n", 200, 0, Some(&b"7"[..])),
             ("GET", "with-body", "localhost", "", 200, 0, Some(&b"body reader"[..])),
+            ("GET", "with-state", "localhost", "", 200, 0, Some(&b"app state"[..])),
+            ("GET", "fallible", "localhost", "", 200, 0, Some(&b"fallible"[..])),
+            ("GET", "no-store", "localhost", "", 200, 0, Some(&b"no store"[..])),
+            ("GET", "/outside", "localhost", "", 200, 0, Some(&b"outside"[..])),
         ] {
-            let request = format!("{method} /planned/api/{suffix} HTTP/1.1\r\nHost: {host}\r\n{extra}\r\n");
+            let path = if suffix.starts_with('/') { suffix.to_owned() } else { format!("/planned/api/{suffix}") };
+            let request = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}\r\n");
             let mut replies = Vec::new();
             for (server, expected_writes) in [(&native, count), (&eager, 0)] {
                 let before = PLANNED_WRITES.get();

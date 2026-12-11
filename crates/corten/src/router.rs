@@ -48,8 +48,9 @@ pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
 pub(crate) trait Endpoint: Send + Sync + 'static {
     fn call(&self, req: Request) -> Answering;
 
-    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, route: &Route) -> Answering {
-        stages.clone().run(req, route)
+    /// Use the compiled writer, or name the original handler for the ordinary stages.
+    fn planned<'a>(&'a self, _: &mut Option<Request>) -> Result<Answering, Option<&'a Route>> {
+        Err(None)
     }
 
     /// Bind the concrete handler future to this scope's stages before type erasure.
@@ -960,31 +961,17 @@ struct Entry {
     stages: Option<Arc<dyn Stages>>,
 }
 
-/// Only entries with a planned method get a different stage slot. The normal method
-/// selection still decides between explicit HEAD, GET, another method, or a refusal.
-struct Reads(Arc<dyn Stages>);
-
-impl Reads {
-    fn bind(slots: &mut [Option<Route>; 9], stages: Arc<dyn Stages>, plans: &crate::app::ReadPlans) -> Arc<dyn Stages> {
-        let mut any = false;
-        for route in slots[..=HEAD].iter_mut().flatten() {
-            if let Some(planned) = route.clone().bind_read(plans) {
-                *route = planned;
-                any = true;
-            }
-        }
-        if any {
-            Arc::new(Self(stages))
-        } else {
-            stages
+/// Only entries with a planned method select the stage slot that checks admission. The
+/// normal method selection still decides between explicit HEAD, GET, another method, or a refusal.
+fn bind_reads(slots: &mut [Option<Route>; 9], plans: &crate::app::ReadPlans) -> bool {
+    let mut any = false;
+    for route in slots[..=HEAD].iter_mut().flatten() {
+        if let Some(planned) = route.clone().bind_read(plans) {
+            *route = planned;
+            any = true;
         }
     }
-}
-
-impl Stages for Reads {
-    fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering {
-        route.planned_or(req, &self.0, route)
-    }
+    any
 }
 
 struct ReadMethod<F> {
@@ -1001,11 +988,11 @@ impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMetho
     // Keep request eligibility and construction of the planned future out of ordinary dispatch.
     // This method may be hot on an API, so it is not marked cold.
     #[inline(never)]
-    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, _: &Route) -> Answering {
-        if self.plan.accepts(&req) {
-            (self.planned)(req)
+    fn planned<'a>(&'a self, held: &mut Option<Request>) -> Result<Answering, Option<&'a Route>> {
+        if self.plan.accepts(held.as_ref().expect("the stages have the request")) {
+            Ok((self.planned)(held.take().expect("the stages have the request")))
         } else {
-            stages.clone().run(req, &self.ordinary)
+            Err(Some(&self.ordinary))
         }
     }
 }
@@ -1083,7 +1070,7 @@ impl Router {
                 }
             }
             let stages = match (around, plan) {
-                (Some(stages), Some(plan)) => Some(Reads::bind(&mut slots, stages, &plan)),
+                (Some(_), Some(plan)) if bind_reads(&mut slots, &plan) => Some(plan.stages),
                 (stages, _) => stages,
             };
             routes.push(Entry { path, slots, other, written, stages });

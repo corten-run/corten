@@ -286,7 +286,7 @@ pub(crate) fn typed(body: Body, content_type: &'static str) -> Response {
 pub(crate) const APP_HEADERS: usize = 12;
 
 pub(crate) const TEXT: &str = "text/plain; charset=utf-8";
-pub(crate) const OCTETS: &str = "application/octet-stream";
+const OCTETS: &str = "application/octet-stream";
 
 macro_rules! bodies {
     ($content_type:expr => $($ty:ty $(=> $planned:ident)?),*) => {$(
@@ -310,7 +310,7 @@ macro_rules! bodies {
     )*};
 }
 bodies!(TEXT => &'static str => planned, String => planned, Box<str>, Cow<'static, str>);
-bodies!(OCTETS => Bytes => planned, Vec<u8>, &'static [u8], Box<[u8]>, Cow<'static, [u8]>);
+bodies!(OCTETS => Bytes, Vec<u8>, &'static [u8], Box<[u8]>, Cow<'static, [u8]>);
 
 impl IntoResponse for BytesMut {
     #[inline]

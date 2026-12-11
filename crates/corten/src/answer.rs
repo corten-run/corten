@@ -79,7 +79,7 @@ pub enum Format {
 /// What a handler named in `#[corten::routes]` returns: the type says how the route's failures are
 /// answered ([`Answer::FORMAT`]) and what the handler may read ([`Answer::Inputs`]). Implemented
 /// for [`HtmlResult`], [`JsonResult<T>`], `Result<JsonResponse, JsonError>`, [`Public`], [`NoStore`], text, a bare `StatusCode`,
-/// [`LiveResponse`], feeds, [`bytes::Bytes`], [`Media`], a [`Relay`], [`PageOr`] and [`crate::seo::File`]; a crate may add
+/// [`LiveResponse`], feeds, [`Media`], a [`Relay`], [`PageOr`] and [`crate::seo::File`]; a crate may add
 /// its own.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an answer a route can name",
@@ -761,7 +761,6 @@ pub(crate) mod sealed {
         #[cfg(feature = "json")]
         Json,
         Text,
-        Bytes,
     }
 
     /// What `IntoResponse::may_share` says. Only Corten can name it, so only Corten's own types
@@ -1488,15 +1487,6 @@ impl Answer for &'static str {
 
 impl Answer for String {
     const READ: sealed::Read = sealed::Read::Text;
-    const FORMAT: Format = Format::Html;
-    const WHOLE: sealed::Whole = sealed::Whole(true);
-    type Inputs = AnyInputs;
-    type Rows = NotAFeed;
-    type Kind = AnyAnswer;
-}
-
-impl Answer for bytes::Bytes {
-    const READ: sealed::Read = sealed::Read::Bytes;
     const FORMAT: Format = Format::Html;
     const WHOLE: sealed::Whole = sealed::Whole(true);
     type Inputs = AnyInputs;

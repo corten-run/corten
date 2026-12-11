@@ -3176,7 +3176,7 @@ impl NotPages {
 
 /// The app's stages for the routes of one scope, given to each of their entries; with none, for
 /// a request that finds its scope by its path ([`Scopes::at`]).
-struct At<S> {
+struct At<S, const PLANNED: bool> {
     layer: Arc<Layer<S>>,
     scope: Option<Arc<Scope>>,
 }
@@ -3263,7 +3263,7 @@ pub(crate) struct ReadPlans {
     #[cfg(feature = "json")]
     json: Arc<PlannedRead>,
     text: Arc<PlannedRead>,
-    bytes: Arc<PlannedRead>,
+    pub(crate) stages: Arc<dyn crate::router::Stages>,
 }
 
 impl ReadPlans {
@@ -3277,7 +3277,7 @@ impl ReadPlans {
             #[cfg(feature = "json")]
             json: plan(crate::api::JSON)?,
             text: plan(crate::response::TEXT)?,
-            bytes: plan(crate::response::OCTETS)?,
+            stages: Arc::new(At::<S, true> { layer: layer.clone(), scope: Some(scope.clone()) }),
         })
     }
 
@@ -3288,7 +3288,6 @@ impl ReadPlans {
             #[cfg(feature = "json")]
             Read::Json => Some(&self.json),
             Read::Text => Some(&self.text),
-            Read::Bytes => Some(&self.bytes),
         }
     }
 }
@@ -3314,7 +3313,7 @@ impl PlannedRead {
                     layer.policy.headers(&mut res, None, &scope.csp, false);
                     cache::settle_refused(&mut res);
                     #[cfg(feature = "compress")]
-                    let res = crate::compress::finish(res, crate::compress::negotiate(&http::HeaderMap::new()), None, None).await;
+                    let res = crate::compress::finish(res, crate::compress::negotiate(&http::HeaderMap::new()), None, None);
                     res
                 }) as crate::router::Answering
             })
@@ -3353,6 +3352,7 @@ impl PlannedRead {
         if res.status() != http::StatusCode::OK {
             return (self.failure)(res).await;
         }
+        debug_assert!(matches!(res.body().framing(), crate::body::Framing::Planned(_)));
         res
     }
 }
@@ -3392,11 +3392,20 @@ const _: fn() = || {
 /// The stages around each staged route, as the router runs them: one boxed future per request,
 /// beside the handler's own. Not axum's `from_fn`, which boxes the rest of the stack again for
 /// every request (`Next`) on top of the future.
-impl<S: Steps> crate::router::Stages for At<S> {
+impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED> {
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
-        let route = route.clone();
         // Capture the slot directly instead of moving a captured request into it.
         let mut held = Some(req);
+        let route = if PLANNED {
+            match route.planned(&mut held) {
+                Ok(answer) => return answer,
+                // Use this same stage Arc on a declined read, not a second Arc around it.
+                Err(ordinary) => ordinary.unwrap_or(route),
+            }
+        } else {
+            route
+        }
+        .clone();
         Box::pin(async move {
             let mut pending = Inbound(&mut held);
             #[cfg(feature = "compress")]
@@ -3412,7 +3421,7 @@ impl<S: Steps> crate::router::Stages for At<S> {
                 given,
             } = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref()).await;
             #[cfg(feature = "compress")]
-            let res = crate::compress::finish(res, coding, asset, given).await;
+            let res = crate::compress::finish(res, coding, asset, given);
             #[cfg(not(feature = "compress"))]
             let res = {
                 let mut res = res;
@@ -3431,7 +3440,7 @@ impl<S: Steps> crate::router::Stages for At<S> {
 fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direct: bool) -> Router {
     let layer = Arc::new(layer);
     let at = |scope: Option<&Arc<Scope>>| -> Arc<dyn crate::router::Stages> {
-        Arc::new(At { layer: layer.clone(), scope: scope.cloned() })
+        Arc::new(At::<S, false> { layer: layer.clone(), scope: scope.cloned() })
     };
     // One for each scope, which all its routes share.
     let scopes = &layer.scopes;
