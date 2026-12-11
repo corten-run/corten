@@ -9,7 +9,7 @@ import { boundedScanNormal, boundedScanSmoothed, failRateNormal, failRateSmoothe
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
 import { shuffled } from "./schedule.mjs";
 import { readPilot } from "./size.mjs";
-import { across, block, margin, MARGIN, median, ord, pct, phaseEffect, placement, resolution, upperRank, win } from "./stats.mjs";
+import { across, block, margin, MARGIN, median, ord, pct, phaseEffect, placement, resolution, shadowCurtailment, upperRank, win } from "./stats.mjs";
 import { blobs } from "./tags.mjs";
 
 const near = (got, want, what) => assert.ok(Math.abs(got - want) < 1e-12, `${what ?? ""} ${got} is not ${want}`);
@@ -120,6 +120,99 @@ test("a win needs the change's bound at or below minus the reduction and the A/A
   assert.equal(win({ bound: -0.03 }, aa(0.012, -0.004), aa(0.004, -0.003), 0.02), "not resolved: no win");
   assert.equal(win({ bound: -0.03 }, aa(null, null), aa(0.004, -0.003), 0.02), "the A/A has no bound: no win");
   assert.equal(win({ bound: null }, aa(0.003, -0.004), aa(0.004, -0.003), 0.02), "no bound: no win");
+});
+
+test("shadow curtailment reproduces archived gates' stopping points and verdicts", () => {
+  // Sign-only fixtures in paired execution order from these retained campaign reports:
+  // - scope-lines-slice / json, be189f59-786c-4275-befa-4dcbd2289c52:
+  //   [#3006 Keep each scope's compiled response lines in wire order](https://github.com/corten-run/corten/pull/3006).
+  // - idle-answer-buffer / large, 8bb9b0c4-7d3c-44fd-8f49-35079f417706:
+  //   [#3007 Share the initial answer buffer while connections are idle](https://github.com/corten-run/corten/pull/3007).
+  // - choice78-get / get, f4eccd25-8088-4692-bdcf-b0472e744d46:
+  //   [#2959 Serve every HTTP/1 connection with Corten's own connection and drop hyper as a runtime dependency](https://github.com/corten-run/corten/pull/2959),
+  //   with the [deferred gate's placement evidence](https://github.com/corten-run/corten/issues/2846#issuecomment-7523893731).
+  // All three reduction tests hold at every placement in the last gate; the representative
+  // medians below preserve those signs too.
+  for (const [K, rank, reduction, signs, turns, settledAt, wantMargin, wantWin] of [
+    [35, 23, null, ["11101110010110111111101110011111111", "11111101111111101111111111110111100", "11111111111111110111111111111111111"],
+      [31, 25, 24], 31, "meets +1%", null],
+    [28, 19, null, ["0111001110001010111111001011", "1111111101110101011011111110", "1110111110100111111111110111"],
+      [24, 24, 23], 24, "not resolved: does not pass", null],
+    [42, 27, 0.03, ["111111111111111110111010101110011111110101", "101111000100010011111111111111101011111111", "1".repeat(42)],
+      [33, 38, 27, 27, 27, 27], 38, "meets +1%", "reduction established"],
+  ]) {
+    assert.ok(signs.every((s) => s.length === K));
+    const values = Array.from({ length: K }, (_, i) => signs.map((s, side) => s[i] === "1" ? side === 2 && reduction ? -0.08 : 0 : 0.02));
+    const [a, b, c] = signs.map((_, side) => across(values.map((p) => p[side])));
+    assert.equal(c.rank, rank);
+    const shadow = shadowCurtailment(values, { rank, lowerRank: c.lowerRank, readsMargin: true, reduction });
+    assert.equal(shadow.settledAt, settledAt);
+    assert.deepEqual(Object.values(shadow.checks).map((x) => x.turn), turns);
+    assert.deepEqual(Object.values(shadow.checks).map((x) => x.holds), reduction ? [true, true, true, true, true, true] : [K !== 28, true, true]);
+    assert.equal(margin(c, resolution(a, b)), wantMargin);
+    if (reduction) assert.equal(win(c, a, b, reduction), wantWin);
+  }
+});
+
+test("shadow curtailment handles equality and preserves which condition blocked a win", () => {
+  const settings = { rank: 7, lowerRank: 2, readsMargin: false, reduction: 0.005 };
+  const r = settings.reduction;
+  const winning = Array.from({ length: 8 }, () => [0, 0, -r]);
+  const won = shadowCurtailment(winning, settings);
+  assert.deepEqual(won.outcomes, { resolution: 7, reduction: 7 });
+  assert.equal(won.checks.changeMargin, undefined);
+  assert.equal(won.checks.changeReduction.holds, true, "a change at the reduction meets it");
+
+  const lowerMiss = winning.map((p, i) => [i < 2 ? -r : p[0], p[1], i === 0 || i === 7 ? 0 : p[2]]);
+  const miss = shadowCurtailment(lowerMiss, settings);
+  assert.deepEqual(miss.outcomes, { resolution: 7, reduction: 7 });
+  assert.deepEqual(miss.checks.aaRecordedReduction, { rank: 2, operator: ">", threshold: -r, turn: 2, holds: false, verdictSettled: false });
+  assert.equal(miss.checks.changeReduction.turn, 8, "the change test is not needed once the lower bound fails");
+
+  const unresolved = winning.map((p, i) => [i < 2 ? MARGIN : p[0], p[1], p[2]]);
+  const blocked = shadowCurtailment(unresolved, settings);
+  assert.deepEqual(blocked.outcomes, { resolution: 2, reduction: 2 });
+  assert.deepEqual(blocked.checks.aaRecordedMargin, { rank: 7, operator: "<", threshold: MARGIN, turn: 2, holds: false, verdictSettled: true });
+  assert.equal(blocked.checks.aaSwappedMargin.turn, 7);
+  assert.equal(shadowCurtailment([[Infinity, 0, 0], ...winning.slice(1)], settings), null);
+});
+
+test("an unresolved swapped A/A fixes the shadow margin even if the last change can flip its check", () => {
+  const settings = { rank: 7, lowerRank: 2, readsMargin: true, reduction: null };
+  for (const last of [0, MARGIN]) {
+    const values = Array.from({ length: 8 }, (_, i) => [0, i < 2 ? MARGIN : 0, i === 0 ? MARGIN : i === 7 ? last : 0]);
+    const shadow = shadowCurtailment(values, settings);
+    assert.deepEqual(shadow.outcomes, { resolution: 2, margin: 2 });
+    assert.equal(shadow.settledAt, 2);
+    assert.deepEqual(shadow.checks.aaSwappedMargin, { rank: 7, operator: "<", threshold: MARGIN, turn: 2, holds: false, verdictSettled: true });
+    assert.equal(shadow.checks.aaRecordedMargin.holds, true);
+    assert.deepEqual(shadow.checks.changeMargin, { rank: 7, operator: "<", threshold: MARGIN, turn: 8, holds: last === 0, verdictSettled: true });
+  }
+});
+
+test("the last placement can flip either A/A lower-bound test or the change's reduction test", () => {
+  const reduction = 0.005, settings = { rank: 7, lowerRank: 2, readsMargin: false, reduction };
+  const names = ["aaRecordedReduction", "aaSwappedReduction", "changeReduction"];
+  for (const [side, name] of names.entries()) {
+    const aa = side < 2, passing = aa ? 0 : -reduction, failing = aa ? -reduction : 0;
+    for (const holds of [false, true]) {
+      const values = Array.from({ length: 8 }, (_, i) => {
+        const p = [0, 0, -reduction];
+        p[side] = i === 0 || (i === 7 && !holds) ? failing : passing;
+        return p;
+      });
+      const shadow = shadowCurtailment(values, settings);
+      assert.deepEqual(shadow.outcomes, { resolution: 7, reduction: 8 }, name);
+      assert.equal(shadow.settledAt, 8, name);
+      assert.deepEqual(shadow.checks[name], { rank: aa ? 2 : 7, operator: aa ? ">" : "<=", threshold: -reduction, turn: 8, holds, verdictSettled: true }, name);
+      for (const other of names.filter((n) => n !== name)) {
+        assert.deepEqual([shadow.checks[other].turn, shadow.checks[other].holds], [7, true], other);
+      }
+      const [a, b, c] = values[0].map((_, i) => across(values.map((p) => p[i])));
+      assert.equal(win(c, a, b, reduction), holds ? "reduction established"
+        : aa ? "the A/A's lower bound is not above minus the reduction: no win" : "reduction not established", name);
+    }
+  }
 });
 
 test("eligibility: complete, no drift over the run's order, zero inside the interval", () => {

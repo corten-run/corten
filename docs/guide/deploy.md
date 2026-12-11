@@ -729,7 +729,9 @@ JSON API's, whose cycles were 13% lower.
 
 The starter enables `compress`: zstd, Brotli and gzip for responses compressed per request;
 Brotli and gzip for assets and held JSON compressed once; and zstd or gzip, never Brotli,
-for event streams ([Choice 32](../design.md#choice-stream-coding)).
+for event streams ([Choice 32](../design.md#choice-stream-coding)). For a body compressed per request
+with Brotli, the worker can reuse bounded scratch space up to a body size of 16 KiB and finish
+the whole body in one call. The scratch does not cache a response or share a compression dictionary.
 
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for
