@@ -564,7 +564,7 @@ pub use answer::{
 #[cfg(feature = "json")]
 pub use answer::{JsonError, JsonResponse, JsonResult};
 pub use api::Api;
-pub use app::{listeners, serve, serve_on, serve_wrapped, serve_wrapped_with, App, Area};
+pub use app::{listeners, serve, serve_on, serve_wrapped, serve_wrapped_with, App, Area, Server};
 pub use caller::{Caller, Challenge, Identify, Refused};
 pub use client::{ClientIp, ClientZone, ConnectionInfo, PeerAddr};
 /// Form field names as constants: `#[derive(Fields)] struct AlertInput { email: String }`
@@ -1110,6 +1110,7 @@ pub struct LiveSince(pub Option<String>);
 /// A feed's cursor ([`feed::Since`]), read by [`feed::Since::read`].
 #[cfg(feature = "feed")]
 impl<S: Send + Sync> crate::extract::FromRequestParts<S> for corten_feed::Since {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> std::result::Result<Self, Self::Rejection> {
@@ -1118,6 +1119,7 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for corten_feed::Since 
 }
 
 impl<S: Send + Sync> crate::extract::FromRequestParts<S> for LiveSince {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> std::result::Result<Self, Self::Rejection> {

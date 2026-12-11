@@ -52,7 +52,7 @@ test("renderer witness stops issuing commands when an in-flight command outlives
 });
 
 test("renderer witness rejects PID reuse during the rewritten-title executable read", async (t) => {
-  const { processIdentity, processRole } = await import("../workloads/isolated/host-lifetime.mjs");
+  const { processIdentity, processRole } = await import("../workloads/native-host.mjs");
   const pid = 123, at = `/proc/${pid}`, exe = "/chromium/chrome";
   let start = 100, current;
   t.mock.method(fs, "openSync", (path) => {
@@ -135,7 +135,7 @@ export async function verifyLiveRenderer(launched, diagnostic, milliseconds) {
   let stage = "visible page", report;
   try {
     report = await within(async (checkDeadline) => {
-      const { processIdentity, processRole } = await import("../workloads/isolated/host-lifetime.mjs");
+      const { processIdentity, processRole } = await import("../workloads/native-host.mjs");
       checkDeadline();
       const context = await launched.browser.newContext({ viewport: { width: 1100, height: 800 }, serviceWorkers: "block" });
       checkDeadline();

@@ -48,7 +48,7 @@ export function allocatorCalls(profile, from) {
   return { ...allocatorTotals(calls), calls };
 }
 
-/** A turnover window with a non-multiple in either call map is not a count.
+/** A window requiring whole per-request calls has no figure with a non-multiple in either map.
  * @param {Record<string, number>} serving @param {Record<string, number>} all @param {number} requests */
 export function nonRequestCalls(serving, all, requests) {
   for (const [scope, calls] of /** @type {const} */ ([["serving thread", serving], ["all threads", all]])) {

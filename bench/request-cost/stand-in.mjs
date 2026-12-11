@@ -56,6 +56,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import net from "node:net";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { answer } from "./test-answer.mjs";
 
 const state = process.env.STAND_IN;
 if (!state) throw new Error("STAND_IN names no directory");
@@ -232,6 +233,10 @@ function serve() {
         const first = /** @type {string} */ (head.split("\r\n")[0]);
         const http10 = first.endsWith(" HTTP/1.0");
         const line = first.replace(/ HTTP\/1\.[01]$/, "");
+        if (configuration === "static" && line === "GET /assets/000000000000/track.vtt") {
+          socket.write(answer("static-range"));
+          continue;
+        }
         if (line.startsWith("CONNECT ") && connectAnswer) {
           const old = connectAnswer === "old";
           const status = old ? "404 Not Found" : "501 Not Implemented";
@@ -279,7 +284,8 @@ function serve() {
           if (line === "GET /cookie-path") {
             body = "1";
             type = "content-type: application/json\r\n";
-            fields = Buffer.from("set-cookie: a=1; Path=/caf\u00e9; SameSite=Lax; HttpOnly; Secure\r\n").toString("latin1");
+            const path = process.env.STAND_IN_COOKIE_PATH === "raw" ? "/caf\xc3\xa9" : "/caf%C3%A9";
+            fields = "set-cookie: a=1; Path=" + path + "; SameSite=Lax; HttpOnly; Secure\r\n";
           }
           if (line === "GET /redirect-target") {
             body = "";

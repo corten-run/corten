@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { posix } from "node:path";
 import { observeLoadLimits, verifyLoadLimits } from "../../catalog/cgroup.mjs";
-import { processStat } from "../isolated/host-observation.mjs";
-import { cpuRanges } from "../isolated/native-roles.mjs";
+import { processStat } from "../native-process.mjs";
+import { cpuRanges } from "../native-cpus.mjs";
 
 const idPattern = /^[a-f0-9]{64}$/;
 const imagePattern = /^sha256:[a-f0-9]{64}$/;

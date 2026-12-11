@@ -9,8 +9,8 @@
 //   node bench/json-api/headroom.mjs TIMING_TREE [--json]
 //
 // TIMING_TREE is a native timing folder holding APP/CASE/pN/PHASE.json. Windows match
-// production.mjs: generator samples inside the native k6 container's lifetime, app and
-// upstream samples inside the command clock, counted CPU over k6's measured duration.
+// production.mjs: samples inside the native k6 container's lifetime, counted CPU over
+// k6's measured duration. Delayed upstream rows can veto headroom, not change the peak.
 // Bounds use the CPU quota each phase recorded it ran with; production.mjs asserts that
 // quota equals the checkout's matrix, so this reads the phase rather than the matrix.
 // Only the generator and the API upstream have bounds; the app has none, and its
@@ -27,22 +27,20 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { summarizeSamples } from "../catalog/stats.mjs";
-import { descriptor, phases } from "./contract.mjs";
+import { delayedUpstreamAtBound, descriptor, phases, upstreamCpuBoundPct } from "./contract.mjs";
+import { timestampNs } from "./fixed-stream.mjs";
 
 // The bounds production.mjs applies; headroom.test.mjs fails if they drift apart.
-export const headroomBounds = Object.freeze({ loadPctOfQuotaCore: 80, upstreamPctOfOneCore: 80 });
+export const headroomBounds = Object.freeze({ loadPctOfQuotaCore: 80, upstreamPctOfOneCore: upstreamCpuBoundPct });
 const phaseNames = Object.freeze(["warmup", ...phases]);
 const finite = (n) => typeof n === "number" && Number.isFinite(n);
 const positive = (n) => finite(n) && n > 0;
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
-// An RFC3339 timestamp string with a real calendar date, as a millisecond clock; else null.
-const rfc3339 = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/;
-function timestampMs(value) {
-  const match = typeof value === "string" ? rfc3339.exec(value) : null;
-  const calendar = match ? Date.parse(`${match[1]}Z`) : NaN;
-  if (!finite(calendar) || new Date(calendar).toISOString().slice(0, 19) !== match[1]) return null;
-  const ms = Date.parse(value);
-  return finite(ms) ? ms : null;
+function timestampMs(value, ceil = false) {
+  try {
+    const ns = timestampNs(value);
+    return ns < 0n ? null : Number((ns + (ceil ? 999_999n : 0n)) / 1_000_000n);
+  } catch { return null; }
 }
 const round = (n, d = 1) => finite(n) ? Number(n.toFixed(d)) : null;
 const within = (samples, from, to) => (Array.isArray(samples) ? samples : []).filter((s) => finite(s?.t) && s.t >= from && s.t <= to);
@@ -77,7 +75,7 @@ function measured(raw, identity) {
   const durationMs = raw.clock?.k6DurationMs, requests = raw.k6?.metrics?.http_reqs?.count, metrics = raw.k6?.metrics;
   const seconds = positive(durationMs) ? durationMs / 1000 : null;
   const start = raw.command?.clock?.startedAt, end = raw.command?.clock?.finishedAt, life = raw.after?.liveness?.load;
-  const born = timestampMs(life?.startedAt), exited = timestampMs(life?.finishedAt);
+  const born = timestampMs(life?.startedAt, true), exited = timestampMs(life?.finishedAt);
   const loadQuota = raw.identity.cpus?.load?.quota, appQuota = raw.identity.cpus?.app?.quota;
   if (seconds === null || !count(requests) || !finite(start) || !finite(end) || !positive(loadQuota) || !positive(appQuota))
     return { identity, unavailable: "phase has no measured k6 clock, request count, command clock or CPU budget" };
@@ -91,13 +89,14 @@ function measured(raw, identity) {
   };
   const appUs = counted("app"), upUs = identity.source === "api" ? counted("upstream") : null;
   const load = stats(within(raw.samples?.load, born, exited));
-  const upstream = stats(within(raw.samples?.upstream, start, end)), app = stats(within(raw.samples?.app, start, end));
+  const upstream = stats(within(raw.samples?.upstream, born, exited)), app = stats(within(raw.samples?.app, born, exited));
   const loadBoundPct = loadQuota * headroomBounds.loadPctOfQuotaCore, upBound = headroomBounds.upstreamPctOfOneCore;
   const appPct = appUs === null ? null : appUs / (seconds * 1e4), upPct = upUs === null ? null : upUs / (seconds * 1e4);
   const api = identity.source === "api";
+  const lateUpstreamAtBound = api && delayedUpstreamAtBound(raw.samples?.upstream, exited, raw.after?.at);
   const atBound = {
     load: load ? load.cpuMaxPct >= loadBoundPct : null,
-    upstreamSampled: api ? (upstream ? upstream.cpuMaxPct >= upBound : null) : false,
+    upstreamSampled: api ? lateUpstreamAtBound || (upstream ? upstream.cpuMaxPct >= upBound : null) : false,
     upstreamCounted: api ? (upPct === null ? null : upPct >= upBound) : false,
   };
   const scale = (pct, bound) => (pct > 0 ? rps * bound / pct : null);
@@ -151,6 +150,7 @@ export function renderHeadroom(result) {
   const lines = ["# JSON API Headroom", "",
     `Bounds as production.mjs applies them: generator peak below ${result.bounds.loadPctOfQuotaCore}% of each quota core; API upstream sampled peak and counted average below ${result.bounds.upstreamPctOfOneCore}% of one core.`,
     "Bounds use the CPU quota the phase recorded it ran with. The app has no bound; its counted CPU and capacity are context.",
+    "A delayed upstream sample can reach the bound without changing the displayed in-window peak or estimates.",
     "At bound lists each participant at or past its bound; unknown means a measure was missing. Rates past the observation are linear estimates from one phase, not measurements. Nothing here qualifies or rejects a phase.", "",
     "| App | Case | Pass | Phase | req/s | Generator max/avg % (bound) | Upstream max/counted % | App counted % | At bound | Rate at generator bound | Rate at upstream bound | App capacity | Generator cores for app capacity |",
     "|---|---|---:|---|---:|---|---|---:|---|---:|---:|---:|---:|"];

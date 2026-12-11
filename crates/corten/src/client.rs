@@ -60,17 +60,18 @@ impl<T: Send + Sync + 'static> ConnectionInfo<T> {
         let info = parts.extensions.get::<Self>()?;
         match parts.extensions.get::<crate::layout::Asking>() {
             Some(asking) => asking.mark(),
-            None => {
-                if let Some(signal) = parts.extensions.get::<Signal>() {
-                    signal.mark_personal();
-                }
-            }
+            None => match parts.extensions.get::<Signal>() {
+                Some(signal) => signal.mark_personal(),
+                // An extractor of the app's own took it away: still private (#2205).
+                None => crate::signal::saw_personal(),
+            },
         }
         Some(info)
     }
 }
 
 impl<S: Send + Sync, T: Clone + Send + Sync + 'static> FromRequestParts<S> for ConnectionInfo<T> {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
@@ -87,6 +88,7 @@ impl<S: Send + Sync, T: Clone + Send + Sync + 'static> FromRequestParts<S> for C
 }
 
 impl<S: Send + Sync, T: Clone + Send + Sync + 'static> OptionalFromRequestParts<S> for ConnectionInfo<T> {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Option<Self>, Self::Rejection> {
@@ -169,16 +171,18 @@ impl ClientIp {
         });
         let found = client(peer, forwarded, proxies).map(ClientIp);
         // The answer is for this address: private, and keyed by it like a caller.
-        if let (Some(ClientIp(ip)), Some(signal)) = (found, signal) {
-            match extensions.get::<crate::layout::Asking>() {
+        if let Some(ClientIp(ip)) = found {
+            match (extensions.get::<crate::layout::Asking>(), signal) {
                 // A layout read's: private when its value is drawn, not part of the key.
-                Some(asking) => asking.mark(),
-                None => {
+                (Some(asking), _) => asking.mark(),
+                (None, Some(signal)) => {
                     let mut hasher = std::hash::DefaultHasher::new();
                     "corten::ClientIp".hash(&mut hasher);
                     ip.hash(&mut hasher);
                     signal.mark_caller(hasher.finish());
                 }
+                // An extractor of the app's own took the signal away: still private (#2205).
+                (None, None) => crate::signal::saw_personal(),
             }
         }
         (found, true)
@@ -197,6 +201,7 @@ pub struct PeerAddr(pub SocketAddr);
 struct Found(Option<ClientIp>);
 
 impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
@@ -212,6 +217,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
 }
 
 impl<S: Send + Sync> OptionalFromRequestParts<S> for ClientIp {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Option<Self>, Self::Rejection> {
@@ -303,6 +309,7 @@ impl ZoneName {
 }
 
 impl<S: Send + Sync> OptionalFromRequestParts<S> for ClientZone {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Option<Self>, Response> {
@@ -319,8 +326,10 @@ impl<S: Send + Sync> OptionalFromRequestParts<S> for ClientZone {
         // The answer is for this zone: private. Not part of the page's key, as a caller is: the
         // layout does not change with it, and the cookie arrives after the first page, so keying
         // by it would load the next page in full, and the error page after a handler read it.
-        if let Some(signal) = signal {
-            signal.mark_personal();
+        match signal {
+            Some(signal) => signal.mark_personal(),
+            // An extractor of the app's own took it away: still private (#2205).
+            None => crate::signal::saw_personal(),
         }
         Ok(zone.map(ClientZone))
     }
@@ -345,13 +354,16 @@ std::thread_local! {
     static BOUND: std::cell::Cell<Option<Arc<Bound>>> = const { std::cell::Cell::new(None) };
 }
 
-/// A request's future with its connection's peer at hand while it is polled, and the place to
-/// tell the connection the request's deadline ([`answering`]) where it keeps one. What the
-/// request moves to another task (a layer that spawns its call) does not have them there.
-pub(crate) struct WithPeer<F> {
-    peer: Peer,
-    bound: Option<Arc<Bound>>,
-    inner: F,
+pin_project_lite::pin_project! {
+    /// A request's future with its connection's peer at hand while it is polled, and the place to
+    /// tell the connection the request's deadline ([`answering`]) where it keeps one. What the
+    /// request moves to another task (a layer that spawns its call) does not have them there.
+    pub(crate) struct WithPeer<F> {
+        peer: Peer,
+        bound: Option<Arc<Bound>>,
+        #[pin]
+        inner: F,
+    }
 }
 
 impl<F> WithPeer<F> {
@@ -360,10 +372,10 @@ impl<F> WithPeer<F> {
     }
 }
 
-impl<F: std::future::Future + Unpin> std::future::Future for WithPeer<F> {
+impl<F: std::future::Future> std::future::Future for WithPeer<F> {
     type Output = F::Output;
 
-    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
         /// Puts back what the thread had, also when the poll panics.
         struct Restore(Peer);
         impl Drop for Restore {
@@ -378,13 +390,13 @@ impl<F: std::future::Future + Unpin> std::future::Future for WithPeer<F> {
                 *self.0 = BOUND.replace(self.1.take());
             }
         }
-        let this = &mut *self;
-        let _restore = Restore(PEER.replace(this.peer));
+        let this = self.project();
+        let _restore = Restore(PEER.replace(*this.peer));
         let _lent = match this.bound.take() {
             None => None,
-            bound => Some(Lent(&mut this.bound, BOUND.replace(bound))),
+            bound => Some(Lent(this.bound, BOUND.replace(bound))),
         };
-        std::pin::Pin::new(&mut this.inner).poll(cx)
+        this.inner.poll(cx)
     }
 }
 

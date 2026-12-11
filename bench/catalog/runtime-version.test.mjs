@@ -23,8 +23,8 @@ for (const [app, command, output, observed] of [
   ["aspnet", ["dotnet", "--list-runtimes"], "Microsoft.AspNetCore.App 11.0.0 [/private/first]\r\nMicrosoft.NETCore.App 11.0.1 [/private/second]",
     { engine: "dotnet", netCoreInstalled: "11.0.1", aspNetCoreInstalled: "11.0.0" }],
   ["phoenix", ["/app/bin/item_page", "eval"], "warning canary\r\ncorten-runtime: 1.20.5 29 17.1.1", { engine: "elixir", version: "1.20.5", otpMajor: "29", erts: "17.1.1" }],
-  ["phoenix", ["/app/bin/item_page", "eval"], "corten-runtime: 1.20.5 29 17.1.1 29.1.3",
-    { engine: "elixir", version: "1.20.5", otpMajor: "29", erts: "17.1.1", otpBuild: "29.1.3" }],
+  ["phoenix", ["/app/bin/item_page", "eval"], "corten-runtime: 1.20.5 29 17.1.3 29.2",
+    { engine: "elixir", version: "1.20.5", otpMajor: "29", erts: "17.1.3", otpBuild: "29.2" }],
 ]) {
   test("observes normalized " + app + " version on the measured image", async () => {
     let calls = 0;

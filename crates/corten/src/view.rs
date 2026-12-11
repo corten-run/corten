@@ -1901,6 +1901,8 @@ impl Render for Rendered {
         }
         if self.drew_key {
             crate::form::DREW_KEY.set(true);
+            // Rendered elsewhere (another task or thread), placed in this answer here (#2205).
+            crate::signal::saw_key();
         }
         #[cfg(debug_assertions)]
         for hint in &self.hints {

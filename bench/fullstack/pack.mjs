@@ -3,7 +3,7 @@
 // it outside the tree, and the round's raw.txt records where it can be fetched and its SHA-256
 // (CONTRIBUTING.md, Benchmark results). Run from the command line, this prints that SHA-256; it does
 // not publish the archive or write raw.txt. The archives of rounds committed before stay in the tree.
-// Usage: node bench/fullstack/pack.mjs <round> (droplet.mjs packs a finished round once it is
+// Usage: node bench/fullstack/pack.mjs <round> (the former launcher packs a finished round once it is
 // here; run this then to print the archive's SHA-256)
 //
 // Kept as files: the summaries and the round's log (KEPT below). Packed: everything else in the

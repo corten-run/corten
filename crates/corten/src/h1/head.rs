@@ -549,10 +549,18 @@ pub(crate) struct Unsendable;
 
 impl Unsendable {
     #[cold]
-    fn warn(reason: &'static str) -> Self {
-        tracing::warn!(target: "corten::h1", "cannot send response head; closing connection: {reason}");
+    fn warn(message: std::fmt::Arguments<'_>) -> Self {
+        tracing::warn!(target: "corten::h1", message = message);
         Self
     }
+}
+
+// Assemble the fixed text at compile time, keeping one tracing callsite and a formatted
+// message field so both Corten's logger and an app's subscriber see the same event.
+macro_rules! unsendable {
+    ($reason:literal) => {
+        Unsendable::warn(format_args!(concat!("cannot send response head; closing connection: ", $reason)))
+    };
 }
 
 /// Adjusts the headers of an HTTP/1.0 reply and returns whether they permit reuse.
@@ -592,7 +600,7 @@ fn http10_headers(
     for value in headers.get_all(header::CONTENT_LENGTH) {
         let value = value.as_bytes();
         if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
-            return Err(Unsendable::warn("invalid Content-Length"));
+            return Err(unsendable!("invalid Content-Length"));
         }
     }
     if status == StatusCode::NO_CONTENT {
@@ -607,10 +615,10 @@ fn http10_headers(
     let mut lengths = headers.get_all(header::CONTENT_LENGTH).iter();
     let Some(first) = lengths.next().filter(|_| body != Known::Nothing || asked.head) else { return Ok(keep_alive) };
     if lengths.any(|other| significant(other.as_bytes()) != significant(first.as_bytes())) {
-        return Err(Unsendable::warn("conflicting Content-Length values"));
+        return Err(unsendable!("conflicting Content-Length values"));
     }
     if headers.contains_key(header::TRANSFER_ENCODING) {
-        return Err(Unsendable::warn("conflicting response framing fields"));
+        return Err(unsendable!("conflicting response framing fields"));
     }
     Ok(keep_alive)
 }
@@ -619,6 +627,72 @@ fn http10_headers(
 fn significant(value: &[u8]) -> &[u8] {
     let zeros = value.iter().take_while(|digit| **digit == b'0').count();
     &value[zeros..]
+}
+
+/// The writer receives exactly one of these from the connection. An ordinary body's writer is
+/// unchanged; the private JSON body knows its type, lines and length before it ever gets here.
+pub(crate) struct Output<'a> {
+    pub out: &'a mut Vec<u8>,
+    pub parts: &'a mut http::response::Parts,
+    pub asked: Asked,
+}
+
+pub(crate) type Written = Result<(Coding, bool), Unsendable>;
+
+#[cfg(all(test, feature = "json"))]
+std::thread_local! {
+    pub(crate) static PLANNED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Output<'_> {
+    #[inline(never)]
+    pub(crate) fn json(self, fields: &crate::app::JsonFields, length: u64) -> Written {
+        if !self.asked.http11 || self.parts.version != Version::HTTP_11 || self.parts.status != StatusCode::OK {
+            return self.ordinary(fields, length);
+        }
+        let headers = &mut self.parts.headers;
+        let head_length = if self.asked.head {
+            match headers.get(header::CONTENT_LENGTH) {
+                Some(value) if headers.len() == 1 && digits(value.as_bytes()).is_some() => Some(value),
+                _ => return self.ordinary(fields, length),
+            }
+        } else if headers.is_empty() {
+            None
+        } else {
+            return self.ordinary(fields, length);
+        };
+        let out = self.out;
+        #[cfg(all(test, feature = "json"))]
+        PLANNED_WRITES.set(PLANNED_WRITES.get() + 1);
+        out.reserve(fields.bytes().len() + 100);
+        out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
+        out.extend_from_slice(fields.bytes());
+        if let Some(value) = head_length {
+            out.extend_from_slice(b"content-length: ");
+            out.extend_from_slice(value.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        if !self.asked.keep_alive {
+            out.extend_from_slice(b"connection: close\r\n");
+        }
+        if !self.asked.head {
+            out.extend_from_slice(b"content-length: ");
+            number(out, length);
+            out.extend_from_slice(b"\r\n");
+        }
+        headers.clear();
+        out.extend_from_slice(b"date: ");
+        date(out);
+        out.extend_from_slice(b"\r\n\r\n");
+        Ok((Coding::Length(if self.asked.head { 0 } else { length }), !self.asked.keep_alive))
+    }
+
+    #[cold]
+    fn ordinary(self, fields: &crate::app::JsonFields, length: u64) -> Written {
+        fields.materialize(&mut self.parts.headers);
+        let known = if length == 0 { Known::Nothing } else { Known::Exactly(length) };
+        write(self.out, self.parts.status, self.parts.version, &mut self.parts.headers, known, self.asked)
+    }
 }
 
 /// Writes the head of an answer to `out`, emptying `headers`, and returns how its body is
@@ -700,11 +774,11 @@ pub(crate) fn write(
                 if wrote_len && joined.is_none() {
                     headers.clear();
                     out.truncate(start);
-                    return Err(Unsendable::warn(if matches!(coding, Coding::Chunked) {
-                        "conflicting response framing fields"
+                    return Err(if matches!(coding, Coding::Chunked) {
+                        unsendable!("conflicting response framing fields")
                     } else {
-                        "more than one Content-Length"
-                    }));
+                        unsendable!("more than one Content-Length")
+                    });
                 }
                 match body {
                     Known::Exactly(known) => {
@@ -716,11 +790,11 @@ pub(crate) fn write(
                             if length != Some(known) {
                                 headers.clear();
                                 out.truncate(start);
-                                return Err(Unsendable::warn(if length.is_some() {
-                                    "Content-Length does not match the response body size"
+                                return Err(if length.is_some() {
+                                    unsendable!("Content-Length does not match the response body size")
                                 } else {
-                                    "invalid Content-Length"
-                                }));
+                                    unsendable!("invalid Content-Length")
+                                });
                             }
                         }
                         if joined.is_none() {
@@ -736,13 +810,13 @@ pub(crate) fn write(
                         let Some(length) = digits(value.as_bytes()) else {
                             headers.clear();
                             out.truncate(start);
-                            return Err(Unsendable::warn("invalid Content-Length"));
+                            return Err(unsendable!("invalid Content-Length"));
                         };
                         match first_length {
                             Some(first) if first != length => {
                                 headers.clear();
                                 out.truncate(start);
-                                return Err(Unsendable::warn("conflicting Content-Length values"));
+                                return Err(unsendable!("conflicting Content-Length values"));
                             }
                             Some(_) => {}
                             None => {
@@ -767,7 +841,7 @@ pub(crate) fn write(
                 if wrote_len && joined.is_none() {
                     headers.clear();
                     out.truncate(start);
-                    return Err(Unsendable::warn("conflicting response framing fields"));
+                    return Err(unsendable!("conflicting response framing fields"));
                 }
                 if !chunks {
                     continue;
@@ -903,6 +977,7 @@ fn digits(value: &[u8]) -> Option<u64> {
 }
 
 /// `number` in decimal.
+#[inline(always)]
 fn number(out: &mut Vec<u8>, mut number: u64) {
     let mut text = [0u8; 20];
     let mut at = text.len();
@@ -989,6 +1064,29 @@ fn date(out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parsed_field_count_preserves_wire_multiplicity_except_for_equal_lengths() {
+        for (fields, skipped) in [
+            (vec!["Host: localhost"], 0),
+            (vec!["Host: localhost", "Host: localhost"], 0),
+            (vec!["Host: localhost", "Connection: keep-alive", "Upgrade: example", "Expect: 100-continue"], 0),
+            (vec!["Host: localhost", "X-Name: a", "X-Name: b", "Transfer-Encoding: chunked"], 0),
+            (vec!["Host: localhost", "Content-Length: 0", "Content-Length: 0"], 1),
+        ] {
+            let bytes = Bytes::from(format!("GET / HTTP/1.1\r\n{}\r\n\r\n", fields.join("\r\n")));
+            let mut indices = Vec::new();
+            let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
+            assert_eq!(indices.len(), fields.len());
+            let head = build(&bytes, scanned, &indices, &mut None, &mut None).unwrap();
+            assert_eq!(head.parts.headers.len(), fields.len() - skipped);
+            let ordinary: Vec<_> = fields.iter().filter_map(|line| line.strip_prefix("X-Name: ")).collect();
+            assert!(head.parts.headers.get_all("x-name").iter().map(|v| v.as_bytes()).eq(ordinary.iter().map(|v| v.as_bytes())));
+            if skipped != 0 {
+                assert!(head.parts.headers.contains_key(header::CONTENT_LENGTH));
+            }
+        }
+    }
 
     #[test]
     fn built_targets_agree_with_the_general_uri_parser() {
