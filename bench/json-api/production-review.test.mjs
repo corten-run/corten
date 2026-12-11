@@ -144,6 +144,23 @@ test("one cell at the k6 headroom bound disqualifies the full roster", async (t)
   assert.deepEqual(mismatched.comparisonEligibleApps, []);
 });
 
+test("a client timeout does not localize a k6 headroom fault in the same cell", async (t) => {
+  const app = "fastapi", key = "marketplace-v2-api-neutral-json";
+  const f = await productionFixture(scratch(t, "json-v2-mixed-fault-"), {
+    failure: { app, key, pass: 1, phase: "sat256", responses: ["ok", "ok", "timeout"] },
+    loadCpu: (stage, cell) => stage === "sat256" && cell.app === app && cell.profile.key === key ? 320 : 10,
+  });
+  const report = inspectJson(f.summary, { load: f.load });
+  assert.deepEqual(report.warnings, [`${app} ${key} attribution: ` + [
+    "load-generator-with-added-stock-output-lacks-observed-headroom",
+    "failed-API-request-without-observed-upstream-completion",
+    "client-timeout-lacks-application-request-completion-tail-observation",
+  ].join("; ")]);
+  assert.equal(report.apps[app][key].projection.byPhase.sat256.countRanges.timeout.max, 1);
+  assert.equal(report.status, "INCOMPLETE: not a baseline");
+  assert.deepEqual(report.comparisonEligibleApps, []);
+});
+
 test("a saved pass metric mismatch excludes its app without discarding the proved execution window", async (t) => {
   const f = await productionFixture(scratch(t, "json-v2-saved-metric-"));
   const { summary } = f, app = "fastapi", profile = summary.group.cases[0], key = profile.key;
@@ -151,10 +168,12 @@ test("a saved pass metric mismatch excludes its app without discarding the prove
   saved.metrics.rps += 100;
   const report = inspectJson(summary, { load: f.load });
   assert.equal(summary.attemptComplete, true); assert.equal(summary.complete, true);
-  assert.equal(report.attemptComplete, true, report.warnings.join("\n"));
+  assert.equal(report.attemptComplete, false, report.warnings.join("\n"));
   assert.equal(report.baseline, false);
   assert.deepEqual(report.comparisonEligibleApps, summary.group.apps.filter((id) => id !== app));
   assert.match(report.warnings[0], new RegExp(`^${app} ${key} timing pass 1: sat64 saved metrics differ`));
+  assert.ok(report.warnings.every((warning) => !warning.startsWith("suite outcome:")));
+  assert.equal(report.apps[app][key].attemptComplete, false);
   assert.equal(report.apps[app][key].passes, 0);
   assert.equal(report.apps[app][key].rps.median, originalRps);
   assert.equal(report.apps[app][key].rps.unverifiedPartial, true);

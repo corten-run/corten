@@ -306,7 +306,7 @@ function inspectReport(summary, { load, commit, verifySource }) {
     assert.deepEqual(summary.failures, [], "recorded runner failures"); assert.deepEqual(summary.cleanupFailures, [], "recorded cleanup failures");
     assert.notEqual(summary.options.checkOnly, true, "check-only evidence is not a timed baseline");
   }, { preparation: false });
-  const attemptComplete = sharedChecksPassed && (!timed || replayedAttempt);
+  const attemptComplete = sharedChecksPassed && Object.values(apps).every((rows) => Object.values(rows).every((r) => r.attemptComplete));
   const functionalAttemptComplete = preparationGates.every(Boolean);
   const outcomes = summary.group.apps.map((app) => ({ app, outcome: timed && (!sharedChecksPassed || appProblems.has(app)) ? "incomplete"
     : Object.values(apps[app]).some((r) => r.functionalComplete && !r.functional || r.timedOutcome === "failed") ? "failed"
