@@ -8825,10 +8825,14 @@ rules something out.
     Corten never fills, is not keyed
     ([#1803 A hand-written impl of a doc-hidden route trait can read a header under `Params`](https://github.com/corten-run/corten/issues/1803)).
     For `State<T>`, the type alone cannot decide: `Anonymous::KEYED` does not see the router's state.
-    When a staged route is built, Corten also checks which extractor implementation that state selects.
-    Corten's implementation through `FromRef` can enable the store; an app's implementation for the
-    same `State<T>` cannot, even when it returns a constant. This covers the store admission case in
-    [#2031 An app can fill `State<T>` with an extractor of its own and read a header under a kept page](https://github.com/corten-run/corten/issues/2031).
+    So a handler is also asked which implementation fills each of its arguments
+    (`Handler::FILLED_BY_CORTEN`, from each extractor's `handler::Filled`, which an app cannot name),
+    a constant of the route the router's state type chooses when the route is built. Corten's own
+    implementation through `FromRef` can let the store keep the page; an app's own for the same
+    `State<T>` cannot, even one that returns a constant
+    ([#2031 An app can fill `State<T>` with an extractor of its own and read a header under a kept page](https://github.com/corten-run/corten/issues/2031)).
+    This decides only whether the store may answer in the handler's place; what reaches a shared
+    cache is decided as for any route (below).
     A page whose handler takes another is made for every request. What those inputs read of the whole document's `GET` is the key:
     the `Host`, the path and the query, and the `Accept-Language` when the page's `Vary` names
     it (`App::messages`, or a locale negotiated from it, named in `Vary` once the handler's answer is finished and before it is kept, however late the read). The header is compared as it was
@@ -9058,7 +9062,8 @@ rules something out.
     reads', and one made with `req.rendered`, wherever that one is placed) also marks the
     request's signal (a bit beside the notice's, in
     the byte that held it); a key drawn any other way (a field's `to_html`) is seen only by a
-    watch around its handler, and one a live stream's fragment draws by neither (below). The
+    watch around its handler or, on a staged route, at the end of the stages' chain (below), and
+    one a live stream's fragment draws by neither (below). The
     stages read the signal
     before they settle the answer, so a middleware of the
     app's that makes a new response of the one it was given, with its body and headers and none
@@ -9096,42 +9101,54 @@ rules something out.
     `next`. That holds for an answer that comes back through the `next` of the request the
     stages gave: a middleware that asks another router for an answer on its own and makes a new
     response of that one without its extensions takes the mark away, and the guide says to keep
-    them. An app's extractor, which receives mutable parts or the whole request
-    ([Choice 21](#choice-own-extractors)), can replace the extensions or read from other parts.
-    Comparing the signal before and after it runs says nothing about an extraction that happened
-    inside it. Corten therefore marks the answer of a staged handler with any unproven extractor
-    before middleware sees it, including plain text and JSON. Only the actual implementations
-    of Corten's own extractors vouch for preserving the request as they extract; `Option` and
-    `Result` inherit that decision. The router chooses the wrapper at construction, and the kept
-    store cannot answer in place of such an extractor. The existing no-reuse policy handles the
-    mark, without changing the signal an extractor reads or the cancellation it carries. App code
-    that renders on a separately constructed request outside extraction is still responsible for
-    that render. Unstaged routes keep their existing policy. A JSON route whose read is planned at
-    startup takes only URL-only arguments, which no app extractor can claim, so a planned read never
-    runs one.
+    them.
 
-    What conservatively treating a harmless extractor this way costs, measured on the merge of
-    `main` at `9c117adaa` against that commit: in a Linux release build, in-process requests
-    (request construction, the router and reading the body, every allocation and reallocation
-    counted) for plain text, `Public` text with the store off, and text through Corten's own
-    extractor with middleware adding shared-cache headers and an `ETag` took 20, 24 and 21
-    allocation calls on both builds (22, 26 and 21 with a browser's `Accept-Encoding`, which has
-    the answer tagged). With a custom extractor returning a constant and the same middleware,
-    text went from 21 to 22 calls and JSON from 23 to 24, each 172 more bytes requested, with
-    either `Accept-Encoding`. Three runs of three batches of 200 requests after ten warmups gave
-    identical counts. These are origin costs only.
+    A route's own extractors and handler can do the same to the request they are given. An
+    extractor of the app's own receives its parts or the whole of it
+    ([Choice 21](#choice-own-extractors)) and can put another signal in its extensions or take the
+    stages' out, and a handler that takes the whole request can make a `Req` of it with another; a
+    render through such a `Req` into text or `Json<T>` then marks a signal nobody reads, and so do
+    a caller read and a locale negotiated through it
+    ([#2205 An extractor that replaces the request's submit-key signal after dispatch reads it lets a keyed text or Json answer stay shareable](https://github.com/corten-run/corten/issues/2205)).
+    No place in the request's extensions is out of an extractor's reach, so the stages' signal is
+    not only carried there: the end of the chain (`middleware::Keyed`), which holds it by
+    reference, keeps custody of each poll of the route's work (`signal::Custody`). Every mark that
+    decides how an answer is cached also notes a mark of the thread's: a form's new submit key
+    drawn (`SubmitField`'s render, with any request's signal or none, so a field's `to_html` in
+    text too), a caller read (`Signal::mark_personal`, `Signal::mark_caller`) and a locale
+    negotiated from `Accept-Language` (`Signal::ask_language`). `Keyed` clears that mark before it
+    polls the route and gives the stages' signal what it finds after. A poll runs on one thread
+    from start to end, so it does not matter which signal a mark went to, nor which thread a
+    middleware polled `next` on: the mark is read on the thread the route's work ran on and given
+    to the signal there, unlike the earlier head below, which read a flag of the thread the stages
+    ran on. The route's extractors and its handler run inside these polls. A mark made outside them
+    through a `Req` with a replaced signal, by a task the handler spawned or on a thread of its
+    own, is not seen, as the handler's watch does not see a key drawn there (above); a `Req` that
+    keeps the request's signal marks it wherever it is used. The thread's mark is left set where it
+    was before or the poll made it, also when the poll unwinds, so a route polled inside another
+    (a handler that answers a request of another app in process) marks the outer one too: an answer
+    made private that could have been shared, never the other way round. Only `Keyed` reads the
+    mark, and clears it first, so one that an app's middleware, an error page or another request
+    left on the thread counts for no route. An unstaged route has no stages and keeps its watch
+    alone (above).
 
-    Losing a cache hit is a separate cost. A loopback HTTP/1.1 client asked for the same
-    1,792-byte `Public` text three times: first GET, unconditional repeat, then `If-None-Match`
-    with the tag the repeat carried, sending a browser's `Accept-Encoding` to a build without
-    compression. With Corten's `State`, both builds sent 200/200/304, 2,534/2,542/697 response
-    bytes (headers included), and ran the handler once. A downstream `State` extractor returning
-    a constant did the same before; afterward it sent 200/200/200, 2,490 bytes each time, ran the
-    handler three times and gave no validator. Against `6f659f673`, and not repeated since,
-    a fresh Chromium context fetching twice normally and once with `cache: "no-cache"` made two
-    origin requests (200/304) when it could serve the fresh repeat itself. With the custom extractor
-    after the change it made three (all 200); it had no validator. No remote CDN or WAN latency was
-    measured. An origin's new headers cannot evict an existing fresh copy elsewhere.
+    The first fix for #2205 (`9049646e4`, not merged) instead made private, with no tag, every
+    answer of a staged route whose handler took an extractor of the app's own, drew or not, since
+    nothing could prove which request a nested extraction used. That left a handler's own `Req`
+    of the whole request uncovered, and cost every such route shared caching and `304`s, with one
+    allocation and 172 bytes more a request: a `Public` text through an app's own `State` that
+    returned a constant went 200/200/304 to 200/200/200 over a GET, a repeat and a revalidation,
+    and ran its handler three times where it ran once. The custody covers both paths and leaves
+    a route that draws nothing as it was. It does not make the kept store safe for an extractor of
+    the app's own (#2031): what one reads is not in a kept page's key, so that stays decided by
+    which implementation fills each argument (above).
+
+    MEASURED_COSTS
+
+    A keyed answer also loses a date it was given (`Last-Modified`), as it loses a tag: Corten
+    answers no `If-Modified-Since` itself, but a `304` the app or a middleware gave to one would
+    keep a body whose key the browser may already have sent
+    (`tests::cache::marks_made_through_a_replaced_signal_reach_the_stages` fails on main for it).
 
     An earlier head (`cf2ea1a01`) set a flag of the thread's there instead, which each
     poll of the stages' chain read and reset: a middleware that polled `next` on a scoped thread
@@ -9521,9 +9538,7 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-12-11 for extractor store admission with
-    `only_framework_state_extraction_can_enable_the_kept_store`, the allocation and HTTP/1.1 counts
-    above at `9c117adaa` with Rust 1.100.1 (Chromium 159.0.8154.6 on 2026-11-28); 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    Last checked: 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
     `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
     before counting, then two opposite-order rounds of 1,000 requests per case and build. A
     rebuilt request to a handler with no arguments saved five allocations and about 958

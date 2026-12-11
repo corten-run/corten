@@ -1522,6 +1522,8 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
     let minute = Duration::from_secs(60);
     let field = || crate::SubmitKey::field(KeyedWrite::FIELDS.submit);
     let routes = Table::new()
+        // The request's own signal: keyed before #2205 too, which then kept its `Last-Modified`.
+        .route("/rendered", typed(move |req: Req| async move { req.rendered(field()).into_string() }).0)
         .route("/swapped", typed(move |_: SwapsSignal, req: Req| async move { req.rendered(field()).into_string() }).0)
         .route("/dropped", typed(move |_: DropsSignal, req: Req| async move { req.rendered(field()).into_string() }).0)
         .route(
@@ -1550,9 +1552,9 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
     #[cfg(feature = "json")]
     let routes = routes.route("/swapped-json", typed(move |_: SwapsSignal, req: Req| async move { Json(req.rendered(field()).into_string()) }).0);
     let keyed: &[&str] = if cfg!(feature = "json") {
-        &["/swapped", "/dropped", "/handler-body", "/to-html", "/swapped-json"]
+        &["/rendered", "/swapped", "/dropped", "/handler-body", "/to-html", "/swapped-json"]
     } else {
-        &["/swapped", "/dropped", "/handler-body", "/to-html"]
+        &["/rendered", "/swapped", "/dropped", "/handler-body", "/to-html"]
     };
     let router = App::new(Routes::from(routes)).middleware(steps()).router();
     let asks = [("if-none-match", "\"other\""), ("accept-language", "fr")];

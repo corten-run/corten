@@ -1995,7 +1995,6 @@ but an unstaged one):
 | a request with a `Cookie` or `Authorization`, or one whose handler or middleware read a caller | `private, no-cache` |
 | a client navigation, a form answer or a data client's JSON from a page route | `private`, same lifetime: only the document is shared |
 | a response that sets a cookie, HTML with the request's nonce, a page that draws a form's new submit key (`SubmitKey::field`), or a `Public` answer (or an answer type of the app's own) whose handler drew one, however it rendered it | `private, no-cache`, logged under `corten dev` |
-| a staged route with an extractor of the app's own | `private, no-cache` (or `private, no-store` when it says `no-store`), with no `ETag` |
 
 An answer Corten knows is personal goes out without the caching headers a CDN or proxy reads
 before `Cache-Control` that a middleware wrote, whatever its own `Cache-Control` says (none, a
@@ -2024,7 +2023,9 @@ exactly, are the whole list (a `Public` answer cannot set one either); any other
 ones a middleware wrote. An answer that draws a submit key loses a tag (`ETag`) too, not only
 the one Corten would make: one the app (`Public::header`), a middleware or a relayed upstream
 gave it names a body whose key the browser may already have sent, and a `304` to it would keep
-that body.
+that body. It loses its date (`Last-Modified`) for the same reason: Corten answers no
+`If-Modified-Since` itself, but a `304` the app or a middleware gives to one would keep the body
+too.
 
 Keeping a personal answer out of a shared cache by any other means is the deployment's: a name
 its CDN is configured to read (RFC 9213 allows any), a layer around the app (`App::layer`, which
@@ -2057,23 +2058,17 @@ a task it spawned, a blocking task or a thread of its own is not seen, nor is on
 body is sent after the handler returned (`Media::stream`, a relay's body, a live stream's
 fragments), nor one already in bytes the app relays or in a feed's rows. A render that marks the
 answer itself (a page's, a patch's, one made with `req.rendered`) does not rely on the watch and is
-seen on whatever thread it runs. So a `Public` handler
+seen on whatever thread it runs. On a staged route, whatever the answer's type, a key drawn while
+the route's extractors and handler run is also seen however it was drawn (a bare `to_html()` in
+text or `Json<T>` included), and so are a caller read and a locale negotiated from
+`Accept-Language`, even through a `Req` whose signal an extractor of the app's own replaced or
+took away, or one a handler made itself from the whole request: Corten notes each on the thread
+the route's work runs on and gives it to the request's own signal. Through such a `Req`, one
+drawn in a task the handler spawned or on a thread of its own is not seen; the `Req` Corten gives
+marks the request's own signal wherever it is used. So a `Public` handler
 draws its forms itself, an answer whose body may draw a key later is not `Public`, says
 `Cache-Control: private` itself and carries none of those headers ([live data](live-data.md)),
 and a per-visitor key never goes in a feed's rows, snapshot or replay.
-
-On a staged route that takes an extractor of the app's own, Corten cannot prove that nested
-extraction used the same request. It treats the answer as if it might hold a new submit key
-even when it saw no draw: it does not keep it, removes the CDN headers named above and its
-`ETag`, and sends `private, no-cache` (or `private, no-store` when it says `no-store`).
-That holds for text and `Json<T>` too, and for a custom extractor inside `Option` or `Result`.
-`Anonymous` still lets an extractor be used with a `Public` return type, but cannot prove
-request identity. Use Corten's own extractors on staged routes that need shared caching.
-Extractor signatures, request cancellation, and caching on routes that say `unstaged` do not change.
-
-On upgrade, purge existing entries for affected URLs (including variants) from shared caches you
-operate after all origins serve the new policy. New response headers do not recall a still-fresh
-copy at a CDN or in a browser that has not contacted the origin.
 
 A `Public` answer cannot set a cookie the way a private one does: the page inside
 `Public<HtmlResult>` is made for everyone (`HtmlResponse<ForAll>`), and `with_cookie` on it does
@@ -2086,10 +2081,10 @@ which `Public::new` refuses: "is not an answer made for everyone, so it cannot b
 wraps a page in `Public` takes `corten::Result<HtmlResponse<ForAll>>`. A `Set-Cookie` header
 written by hand is still caught when the answer is sent (the row above).
 
-A `Cache-Control` written by hand (by a middleware, or on an `HtmlResponse`) is kept as written
-unless the answer must be made private as above. An extractor of the app's own is not `Anonymous` until the app says
-so, so a public answer cannot read a credential through one by accident. An `App::api` route has one form only, so its otherwise shareable
-responses stay public for clients without credentials. A cache in front of the app must key on `Vary`
+A `Cache-Control` written by hand (by a middleware, or on an `HtmlResponse`) is kept as written,
+except that the last row applies to it, and a caller read makes it private. An extractor of the app's own is not `Anonymous` until the app says
+so, so a public answer cannot read a credential through one by accident. An `App::api` route has one form only, so its public responses
+stay public for clients without credentials. A cache in front of the app must key on `Vary`
 (`corten`, `accept`, `accept-encoding`, `cookie` on an answer to a request without one, and
 `accept-language` with `App::messages`, unless the handler took the page's locale from its URL, and on any other answer whose handler, error page or middleware read messages in the language the header asks for (`req.t()`) before the answer left the app: a page, built before or after the read, a screen's JSON, an `App::api` answer, a redirect, the error page of a refused cross-site write). Messages read while a streamed body is written come after its headers: negotiate before answering, or keep that answer out of shared caches. A middleware may change the request's `Accept-Language` only before any extractor that reads the request runs: a `Req` keeps the header as it was when extracted, with `App::messages` the locale first chosen holds for the whole request, and a kept page is keyed on the header the handler sees, so once any `Req` has been extracted, leave the header alone. An answer that depends on another header the middleware read needs that header in `Vary` from the middleware, or a private policy. The [deploy guide](deploy.md#caching) names the setting for nginx, Cloudflare and CloudFront.
 A `Public` page in an app with several locales is one copy per `Accept-Language` string in a cache that keys on it, and one language for everyone in one that ignores `Vary`: put its locale in its URL ([Views](views.md#a-locale-in-the-url)), so the cache keys on the URL alone.
@@ -4110,9 +4105,9 @@ goes out bare unless the page is personal.
 
 If Corten observes the error page draw a new submit key in one of its polls, the response follows
 the same [cache policy as other answers that draw a key](#caching): `private, no-cache` (or
-`private, no-store`), with no CDN caching headers or `ETag`. This applies even if the error page
+`private, no-store`), with no CDN caching headers, `ETag` or `Last-Modified`. This applies even if the error page
 discards the key or refuses and Corten sends plain text instead. When a refused write's
-error page draws a key on another thread with `req.rendered`, it also loses its `ETag`,
+error page draws a key on another thread with `req.rendered`, it also loses its `ETag` and `Last-Modified`,
 even if the page discards the rendered text.
 
 Subject to those cache rules, the page for a handler's own failure (its 404, its `Error`) keeps

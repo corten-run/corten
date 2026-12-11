@@ -2586,6 +2586,9 @@ pub trait Anonymous {
     ///
     /// Corten's own inputs are keyed only as Corten fills them: a `Form` of a type its extractor
     /// cannot read, which only an extractor of the app's own could fill, is not one at all.
+    /// `State<T>` is keyed for any `T`, as this cannot see the router's state; a page whose
+    /// `State<T>` an extractor of the app's own fills for that state is not kept all the same,
+    /// since the router asks which implementation fills each argument when the route is built.
     ///
     /// ```
     /// fn input<T: corten::answer::Anonymous>() {}
