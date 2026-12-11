@@ -24,7 +24,7 @@ examples/seller-desk/ A seller's inventory desk: a client-heavy screen built wit
 examples/listings-feed/ A seller's listings kept live by a feed on corten-cluster, served by several instances, and the failover benchmark; smoke.mjs tests the page
 examples/ui-gallery/ corten-ui and every UI kit component; smoke.mjs tests them in a browser
 examples/corten-site/ Corten's own site, a page that demonstrates itself, with the files that deploy it; smoke.mjs tests it
-docs/              Guides (docs/guide), design decisions and limits, surfaces (architecture.md), designs not yet built (docs/proposals)
+docs/              Guides (docs/guide), design decisions and limits, surfaces (architecture.md)
 skills/corten/     The agent skill for building apps on Corten
 bench/fullstack/     Historical marketplace implementations and diagnostic scripts; localization work differs
 bench/marketplace/   Equivalent-localization marketplace v2, the nightly workload from official r17
@@ -1516,7 +1516,10 @@ conflict, the order in the README decides. What to look for:
    Choice's evidence again and leaves its "Last checked" date, or moves the date without doing so;
    a new or rewritten Choice without the three, or with a premise its evidence does not meet
    (measured with no number, or with no word on how often it was taken; an untested assumption
-   called reasoned) ([design, Choices](docs/design.md#choices)).
+   called reasoned) ([design, Choices](docs/design.md#choices)). The "Revisit when" of
+   [docs/router-layers.md](docs/router-layers.md), a design kept ahead of its code, binds a
+   change as a Choice's does; the page is removed when its last step lands or the design is
+   abandoned.
 - The other values: a dependency or concept a smaller change would avoid, a page that stops
    working without JavaScript, a default that is not production-ready, a guide or changelog
    that no longer matches.
