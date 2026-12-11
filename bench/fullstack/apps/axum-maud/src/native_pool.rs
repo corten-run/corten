@@ -76,10 +76,10 @@ impl Pool {
         let answer = {
             let mut read = pin!(read(&mut conn.sender, request));
             let done = poll_fn(|cx| {
-                if let Poll::Ready(result) = read.as_mut().poll(cx) {
-                    return Poll::Ready(result.map(Some));
+                if let Poll::Ready(result) = conn.driver.as_mut().poll(cx) {
+                    return Poll::Ready(result.map(|()| None).map_err(Error::from));
                 }
-                conn.driver.as_mut().poll(cx).map(|result| result.map(|()| None).map_err(Error::from))
+                read.as_mut().poll(cx).map(|result| result.map(Some))
             })
             .await?;
             match done {
