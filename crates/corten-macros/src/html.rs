@@ -3405,6 +3405,76 @@ fn preceding_cfg(mut before: &[TokenTree]) -> Vec<TokenStream> {
     cfg
 }
 
+fn arm_cfg(head: &TokenStream) -> Vec<TokenStream> {
+    let tokens: Vec<_> = head.clone().into_iter().collect();
+    let attrs = tokens
+        .chunks_exact(2)
+        .take_while(|pair| {
+            is_punct(pair.first(), '#') && matches!(&pair[1], TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket)
+        })
+        .count();
+    preceding_cfg(&tokens[..2 * attrs])
+}
+
+// A match arm with a block expression can omit its comma. In particular an `if` arm
+// includes the complete `else if`/`else` chain, not just its first brace group.
+fn arm_block_end(tokens: &[TokenTree]) -> Option<usize> {
+    let mut input = Cursor::new(stream(tokens.iter().cloned()));
+    let brace =
+        |input: &mut Cursor| matches!(input.next(), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace).then_some(());
+    let control_body = |input: &mut Cursor, mut pattern| {
+        loop {
+            let (head, _) = input.until_brace("a Rust match arm body", pattern).ok()?;
+            pattern = false;
+            // A condition can itself contain a block operand, e.g. `if ready && { check() } { ... }`.
+            if matches!(input.peek(), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace) {
+                return brace(input);
+            }
+            if head.is_empty()
+                || matches!(head.into_iter().last(), Some(TokenTree::Punct(p)) if matches!(p.as_char(), '=' | '|' | '&' | '!' | '+' | '-' | '*' | '/' | '%' | '^' | '<' | ','))
+            {
+                continue;
+            }
+            return Some(());
+        }
+    };
+    if is_punct(input.peek(), '\'') && rust_name(input.peek2()).is_some() && is_punct(input.tokens.get(2), ':') {
+        input.i += 3;
+    }
+    match rust_name(input.peek()).as_deref() {
+        Some("if") => loop {
+            input.next();
+            control_body(&mut input, false)?;
+            if !is_ident(input.peek(), "else") {
+                break;
+            }
+            input.next();
+            if !is_ident(input.peek(), "if") {
+                brace(&mut input)?;
+                break;
+            }
+        },
+        Some("match" | "while" | "for") => {
+            let pattern = is_ident(input.peek(), "for");
+            input.next();
+            control_body(&mut input, pattern)?;
+        }
+        Some("loop" | "unsafe" | "const" | "async") => {
+            let allows_move = is_ident(input.peek(), "async");
+            input.next();
+            if allows_move && is_ident(input.peek(), "move") {
+                input.next();
+            }
+            brace(&mut input)?;
+        }
+        _ => brace(&mut input)?,
+    }
+    let postfix = (is_punct(input.peek(), '.') && !is_punct(input.peek2(), '.'))
+        || is_punct(input.peek(), '?')
+        || is_ident(input.peek(), "as");
+    (!postfix).then_some(input.i)
+}
+
 #[derive(Default)]
 struct RustScopeCfg {
     gates: Vec<TokenStream>,
@@ -3424,8 +3494,7 @@ impl RustScopeCfg {
                 self.gates = gates;
                 self.arm = false;
             } else {
-                // Attributes on a Rust match arm govern both its guard and its result. A plain
-                // braced result can omit the comma, so its gate ends when that group ends.
+                // Attributes on a Rust match arm govern both its guard and its result.
                 let arrow = tokens[i..]
                     .windows(2)
                     .take_while(|w| !matches!(&w[0], TokenTree::Punct(p) if matches!(p.as_char(), ';' | ',')))
@@ -3434,8 +3503,7 @@ impl RustScopeCfg {
                     self.gates = gates;
                     self.arm = true;
                     let result = i + arrow + 2;
-                    self.block_end = matches!(tokens.get(result), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace)
-                        .then_some(result + 1);
+                    self.block_end = arm_block_end(&tokens[result..]).map(|len| result + len);
                 }
             }
         }
@@ -3542,7 +3610,7 @@ fn scope_in_markup(nodes: &[Node], names: &ScopeNames, gates: &[TokenStream], ne
                 for attr in attrs {
                     if let Attr::On(event, _, value) = attr {
                         if event.contains(['.', '-', ':']) {
-                            scope_in_handler(value.clone(), names, gates, false, needs);
+                            scope_in_handler(value.clone(), names, gates, HandlerRoot::Part, needs);
                         }
                     }
                 }
@@ -3551,9 +3619,16 @@ fn scope_in_markup(nodes: &[Node], names: &ScopeNames, gates: &[TokenStream], ne
             Node::Component { children: Some(children), .. } => {
                 scope_in_markup(children, names, gates, needs);
             }
-            Node::Block { bodies, .. } => {
-                for body in bodies {
-                    scope_in_markup(body, names, gates, needs);
+            Node::Block { head, bodies, arms } => {
+                for (i, body) in bodies.iter().enumerate() {
+                    if *arms {
+                        // A match has one scrutinee head followed by one head per arm.
+                        let mut here = gates.to_vec();
+                        here.extend(arm_cfg(&head[i + 1]));
+                        scope_in_markup(body, names, &here, needs);
+                    } else {
+                        scope_in_markup(body, names, gates, needs);
+                    }
                 }
             }
             _ => {}
@@ -3571,6 +3646,7 @@ fn rust_name(token: Option<&TokenTree>) -> Option<String> {
 struct ScopeNames {
     owner_modules: Vec<String>,
     owner_handlers: Vec<String>,
+    owner_glob: bool,
     quotes_html: bool,
 }
 
@@ -3593,17 +3669,22 @@ impl ScopeNames {
                 [rest @ .., vis] if is_ident(Some(vis), "pub") => rest,
                 before => before,
             };
-            // A conditional item cannot unconditionally hide the script owner.
-            if conditional_attr_before(before).is_some() {
-                continue;
-            }
+            let conditional = conditional_attr_before(before).is_some();
             if is_use {
                 let tail = &tokens[i + 1..];
                 if let Some(len) = tail.iter().position(|t| is_punct(Some(t), ';')) {
-                    import_leaves(&tail[..len], &[], &mut imports);
+                    let mut leaves = Vec::new();
+                    import_leaves(&tail[..len], &[], &mut leaves);
+                    imports.extend(leaves.into_iter().filter(|(_, name)| {
+                        // A conditional import cannot unconditionally hide the script owner.
+                        // A glob can still introduce a possible owner handler when it is enabled.
+                        !conditional || name.is_none()
+                    }));
                 }
-            } else if let Some(name) = rust_name(tokens.get(i + 1)) {
-                names.owner_modules.retain(|n| n != &name);
+            } else if !conditional {
+                if let Some(name) = rust_name(tokens.get(i + 1)) {
+                    names.owner_modules.retain(|n| n != &name);
+                }
             }
         }
         let base = names.clone();
@@ -3612,6 +3693,7 @@ impl ScopeNames {
         for _ in 0..imports.len() {
             let before = names.clone();
             for (path, local) in &imports {
+                let Some(local) = local else { continue };
                 let source = |name: &String| if name == local { &base } else { &before };
                 let module = matches!(path.as_slice(), [name] if source(name).owner_modules.contains(name));
                 let handler = match path.as_slice() {
@@ -3630,13 +3712,24 @@ impl ScopeNames {
                 }
             }
         }
+        names.owner_glob |= imports.iter().any(|(path, local)| {
+            local.is_none() && matches!(path.as_slice(), [module] if names.owner_modules.contains(module))
+        });
         names
     }
 }
 
-fn import_leaves(tree: &[TokenTree], prefix: &[String], out: &mut Vec<(Vec<String>, String)>) {
+fn import_leaves(tree: &[TokenTree], prefix: &[String], out: &mut Vec<(Vec<String>, Option<String>)>) {
     if tree.is_empty() {
         return;
+    }
+    if let [path @ .., star] = tree {
+        if is_punct(Some(star), '*') {
+            if let Some(path) = add_path(prefix, path) {
+                out.push((path, None));
+            }
+            return;
+        }
     }
     fn add_path(prefix: &[String], tokens: &[TokenTree]) -> Option<Vec<String>> {
         let mut path = prefix.to_vec();
@@ -3682,27 +3775,35 @@ fn import_leaves(tree: &[TokenTree], prefix: &[String], out: &mut Vec<(Vec<Strin
         return;
     };
     if let Some(name) = alias.or_else(|| path.last().cloned()) {
-        out.push((path, name));
+        out.push((path, Some(name)));
     }
 }
 
-fn owner_callee_len(tokens: &[TokenTree], names: &ScopeNames) -> Option<usize> {
+#[derive(Clone, Copy)]
+enum HandlerRoot {
+    Part,
+    Owner,
+    Either,
+}
+
+fn owner_callee(tokens: &[TokenTree], names: &ScopeNames) -> Option<(usize, HandlerRoot)> {
     if let Some(TokenTree::Group(group)) = tokens.first() {
         if group.delimiter() != Delimiter::Parenthesis {
             return None;
         }
         let inner: Vec<_> = group.stream().into_iter().collect();
-        return (owner_callee_len(&inner, names)? == inner.len()).then_some(1);
+        let (len, root) = owner_callee(&inner, names)?;
+        return (len == inner.len()).then_some((1, root));
     }
     let name = rust_name(tokens.first())?;
-    let mut i = if names.owner_modules.contains(&name)
-        && is_punct(tokens.get(1), ':')
-        && is_punct(tokens.get(2), ':')
-        && rust_name(tokens.get(3)).is_some()
-    {
-        4
+    let path = is_punct(tokens.get(1), ':') && is_punct(tokens.get(2), ':');
+    let (mut i, root) = if names.owner_modules.contains(&name) && path && rust_name(tokens.get(3)).is_some() {
+        (4, HandlerRoot::Owner)
     } else if names.owner_handlers.contains(&name) {
-        1
+        (1, HandlerRoot::Owner)
+    } else if names.owner_glob && (!path || is_punct(tokens.get(3), '<')) {
+        // The macro cannot resolve an unqualified name against the glob and local bindings.
+        (1, HandlerRoot::Either)
     } else {
         return None;
     };
@@ -3719,13 +3820,13 @@ fn owner_callee_len(tokens: &[TokenTree], names: &ScopeNames) -> Option<usize> {
             i += 1;
         }
     }
-    Some(i)
+    Some((i, root))
 }
 
-fn owner_call_args<'a>(tokens: &'a [TokenTree], names: &ScopeNames) -> Option<(usize, &'a Group)> {
-    let i = owner_callee_len(tokens, names)?;
+fn owner_call_args<'a>(tokens: &'a [TokenTree], names: &ScopeNames) -> Option<(usize, &'a Group, HandlerRoot)> {
+    let (i, root) = owner_callee(tokens, names)?;
     match tokens.get(i) {
-        Some(TokenTree::Group(args)) if args.delimiter() == Delimiter::Parenthesis => Some((i + 1, args)),
+        Some(TokenTree::Group(args)) if args.delimiter() == Delimiter::Parenthesis => Some((i + 1, args, root)),
         _ => None,
     }
 }
@@ -3736,7 +3837,7 @@ fn scope_in_handler(
     value: TokenStream,
     outer_names: &ScopeNames,
     gates: &[TokenStream],
-    owner: bool,
+    root: HandlerRoot,
     needs: &mut [HandlerScope; 2],
 ) {
     let tokens: Vec<_> = value.into_iter().collect();
@@ -3748,18 +3849,23 @@ fn scope_in_handler(
         here.extend(cfg.at(&tokens, i).iter().cloned());
         let unqualified = i == 0 || (!is_punct(tokens.get(i - 1), ':') && !is_punct(tokens.get(i - 1), '.'));
         if unqualified {
-            if let Some((len, args)) = owner_call_args(&tokens[i..], &names) {
-                scope_in_handler(args.stream(), &names, &here, true, needs);
+            if let Some((len, args, callee_root)) = owner_call_args(&tokens[i..], &names) {
+                scope_in_handler(args.stream(), &names, &here, callee_root, needs);
                 i += len;
                 continue;
             }
         }
         match &tokens[i] {
             TokenTree::Ident(id) if id.to_string() == "scope" && is_keyword_at(&tokens, i) => {
-                needs[usize::from(owner)].found(&here)
+                if !matches!(root, HandlerRoot::Owner) {
+                    needs[0].found(&here);
+                }
+                if !matches!(root, HandlerRoot::Part) {
+                    needs[1].found(&here);
+                }
             }
             TokenTree::Group(group) if i == 0 || !is_punct(tokens.get(i - 1), '#') => {
-                scope_in_handler(group.stream(), &names, &here, owner, needs);
+                scope_in_handler(group.stream(), &names, &here, root, needs);
             }
             _ => {}
         }

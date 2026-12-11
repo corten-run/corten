@@ -169,6 +169,24 @@ fn conditional_markup_needs_a_scope_only_when_compiled() {
 }
 
 #[component]
+fn ScopeAfterDisabledIfArm() -> impl Render {
+    let button = match false {
+        #[cfg(any())]
+        true => if true { Html::empty() } else { Html::empty() }
+        _ => html! { <button on:document:keydown={shared::run(scope)}></button> },
+    };
+    html! { <div>{button}</div> }
+}
+
+#[test]
+fn a_comma_less_if_arm_does_not_gate_the_next_arm() {
+    assert_eq!(
+        ScopeAfterDisabledIfArm {}.to_html(),
+        r#"<div data-scope="scope-after-disabled-if-arm"><button data-on='document.keydown:shared.run($c)'></button></div>"#,
+    );
+}
+
+#[component]
 fn BoundHandlerMarkup() -> impl Render {
     let button = html! { <button on:sl-change={shared::run(scope)}></button> };
     html! { <div>if true { {button} }</div> }
