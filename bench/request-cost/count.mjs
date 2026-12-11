@@ -112,13 +112,10 @@ async function count() {
   const row = (/** @type {(string | number)[]} */ [name, middle, least, most, seconds, others, ...counts]) =>
     String(name).padEnd(width) + [middle, least, most].map((n) => String(n).padStart(10)).join("") + String(seconds).padStart(9) + String(others).padStart(15) + "  " + counts.join(" ");
   if (!values.json) console.log(row(["case", "median", "least", "most", "seconds", "other threads", "counts"]));
+  // One validated index for every case in this invocation, not one readelf per row.
+  const executable = values.reach ? image(binary, { normalize: false }) : undefined;
   await forCases(names, "instruction counts", async (name) => {
     const windows = [];
-    let executable;
-    if (values.reach) {
-      try { executable = image(binary); }
-      catch (error) { console.error(`Reach unavailable: ${error instanceof Error ? error.message : String(error)}`); }
-    }
     const reach = executable && ((/** @type {string[]} */ profiles, /** @type {number} */ instructions, /** @type {string[]} */ maps) => {
       try { return windowReach(executable, profiles, instructions, maps); }
       catch (error) {
@@ -134,8 +131,8 @@ async function count() {
       return;
     }
     const turnover = cases[name]?.turnover;
-    const readings = windows.map(({ serving, seconds, others, threads, reach, watchFrees, watchProfiles, postReads, refusalClose, finReply, discardReads, drainReads, resetReads, offerReads }) => ({
-      instructions: turnover ? serving + others : serving, seconds, others, threads, ...(reach !== undefined && { reach }), ...(turnover && { serving, watchFrees, watchProfiles }),
+    const readings = windows.map(({ serving, seconds, others, threads, reach, startupReach, startupInstructions, watchFrees, watchProfiles, postReads, refusalClose, finReply, discardReads, drainReads, resetReads, offerReads }) => ({
+      instructions: turnover ? serving + others : serving, seconds, others, threads, ...(reach !== undefined && { reach, startupReach, startupInstructions }), ...(turnover && { serving, watchFrees, watchProfiles }),
       ...(postReads && { postReads }), ...(refusalClose && { refusalClose }),
       ...(finReply && { finReply }), ...(discardReads && { discardReads }), ...(drainReads && { drainReads }),
       ...(resetReads && { resetReads }), ...(offerReads && { offerReads }),
@@ -144,12 +141,12 @@ async function count() {
     // The longest window, and the most the other threads ran in one, with how many they were.
     const seconds = Math.max(...windows.map((window) => window.seconds)).toFixed(1);
     const most = windows.reduce((a, b) => (b.others > a.others ? b : a));
-    const measured = { ...of("instructions", name), counts, median: median(counts), windows: readings, ...(executable && { probeSha256: executable.sha256 }) };
+    const measured = { ...of("instructions", name), counts, median: median(counts), windows: readings, ...(executable && { probeSha256: executable.sha256, extentSha256: executable.extentSha256 }) };
     const split = turnover ? ` (serving + others per window; warm/count watch frees: ${windows.map(({ serving, others, watchFrees }) => `${serving} + ${others}; ${watchFrees?.warm}/${watchFrees?.counted}`).join(", ")})` : "";
     const human = row([label(name), median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split;
     if (values.reach) console.error(human);
     console.log(values.json ? JSON.stringify(measured) : human);
-  });
+  }, values.reach);
 }
 
 /** What a line of `--json` opens with: the run it is of. @param {string} kind @param {string} name */

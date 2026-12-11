@@ -1,7 +1,7 @@
 // Starts the probe held to one CPU, under callgrind or not, and talks HTTP/1.1 to it.
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, on, once } from "node:events";
-import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { checkDiscardReads, discardPlan, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains, closingDrainPlan } from "./closing-drain.mjs";
@@ -577,7 +577,11 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
   const observed = reach?.(turnover ? [profile, ...rest] : [profile], window.serving + (turnover ? window.others : 0), maps);
-  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, reach: observed, watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
+  const before = reach ? written(1).map(read) : [];
+  const startupInstructions = before.reduce((sum, part) => sum + instructions(part), 0);
+  const startupReach = reach?.(before, startupInstructions, maps);
+  if (reach) rmSync(directory, { recursive: true });
+  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, reach: observed, startupReach, startupInstructions, watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */

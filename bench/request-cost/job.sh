@@ -410,11 +410,6 @@ read|read-release|diagnose)
       if [ "$releasing" = yes ]; then stdout=$output/release-reading.tmp; fi
       extra_args=()
       if [ "$script" = count.mjs ]; then extra_args=("${historical_args[@]}"); fi
-      # The identical-binary path and release comparisons need no reach proof.
-      if [ "${4:-}" = --reuse-identical ] && [ "${digests[base]}" != unbuilt ] &&
-         [ "${digests[head]}" != unbuilt ] && [ "${digests[base]}" != "${digests[head]}" ]; then
-        case "$file" in count-*.json) extra_args+=(--reach) ;; esac
-      fi
       for attempt in 1 2; do
         echo "$(date +%T) $side $file, attempt $attempt"
         if [ "$releasing" = yes ]; then binary=$(release_probe "$side"); fi
@@ -427,8 +422,7 @@ read|read-release|diagnose)
             printf '%s %s %s %s\n' "$release_id" "$side" "$file" "${digest%% *}" >> "$output/release-readings"
             mv -- "$stdout" "$out"
           fi
-          # Keep the reach lists in the sealed receipt, not in the job log.
-          if [ "${extra_args[0]:-}" = --reach ]; then cat "$out.said"; else cat "$out"; fi
+          cat "$out"
           rm "$out.said"
           break
         fi

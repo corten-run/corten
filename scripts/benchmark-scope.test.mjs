@@ -2722,9 +2722,9 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   const requestCost = parse(source);
   assert.deepEqual(requestCost.on, { pull_request: null });
   assert.deepEqual(requestCost.permissions, { contents: "read" });
-  assert.deepEqual(Object.keys(requestCost.jobs), ["prepare", "read", "request-cost"]);
-  const { prepare, read, "request-cost": verdict } = requestCost.jobs;
-  for (const job of [prepare, read, verdict]) {
+  assert.deepEqual(Object.keys(requestCost.jobs), ["prepare", "read", "request-cost", "reach"]);
+  const { prepare, read, "request-cost": verdict, reach } = requestCost.jobs;
+  for (const job of [prepare, read, verdict, reach]) {
     assert.equal(job.permissions, undefined);
     const checkout = job.steps.find(step => step.uses?.startsWith("actions/checkout@"));
     assert.deepEqual(checkout.with, { "fetch-depth": 0, "persist-credentials": false });
@@ -2760,16 +2760,19 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
     PREPARE_RESULT: "${{ needs.prepare.result }}", PLAN_RUN: "${{ needs.prepare.outputs.run }}", READ_RESULT: "${{ needs.read.result }}",
   });
   assert.equal(verdict.steps[0].id, "prerequisites");
-  const compareAt = verdict.steps.findIndex(step => step.id === "compare");
-  assert.ok(compareAt > 1 && verdict.steps.slice(1, compareAt + 1).every(step => step.if === "${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}"));
-  const [reach, reachArtifact, reachLink] = verdict.steps.slice(compareAt + 1, -2);
-  assert.equal(verdict.steps.length, compareAt + 6);
-  assert.deepEqual([reach.id, reach.if, reach["continue-on-error"]], ["reach", "${{ !cancelled() && (steps.compare.outcome == 'success' || steps.compare.outcome == 'failure') }}", true]);
-  assert.match(reach.run, /^node bench\/request-cost\/reach-report\.mjs .*request-cost-joined" >/m);
-  assert.deepEqual([reachArtifact.id, reachArtifact.if, reachArtifact["continue-on-error"]], ["reach-artifact", "${{ !cancelled() && steps.reach.outcome == 'success' }}", true]);
-  assert.equal(reachLink.if, "${{ !cancelled() && steps.reach-artifact.outcome == 'success' }}");
+  assert.ok(verdict.steps.slice(1, -2).every(step => step.if === "${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}"));
+  assert.deepEqual(reach.needs, ["prepare", "read"]);
+  assert.equal(reach["continue-on-error"], true);
+  assert.doesNotMatch(collect, /reach/);
+  const replay = reach.steps.find(step => step.id === "replay");
+  assert.equal(replay["timeout-minutes"], 20);
+  assert.equal(replay["continue-on-error"], true);
+  assert.match(replay.run, /reach-replay\.mjs/);
+  const reachReport = reach.steps.find(step => step.id === "reach");
+  assert.equal(reachReport["timeout-minutes"], 2);
+  assert.match(reachReport.run, /sha256sum/);
   const attempt = "${{ github.run_id }}-${{ github.run_attempt }}";
-  assert.equal(reachArtifact.with.name, `request-cost-reach-${attempt}`);
+  assert.equal(reach.steps.find(step => step.id === "reach-artifact").with.name, `request-cost-reach-${attempt}`);
   const upload = job => job.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
   const download = job => job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
   const build = `request-cost-build-${attempt}`;
@@ -2781,7 +2784,7 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   assert.ok([...download(read), ...download(verdict)].every(step =>
     step.uses === "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
     && !("run-id" in step.with) && !("merge-multiple" in step.with)));
-  const compare = verdict.steps[compareAt];
+  const compare = verdict.steps.at(-3);
   const report = compare.run;
   assert.equal(compare.id, "compare");
   assert.deepEqual(compare.env, { BUILD_RUSTC: "${{ needs.prepare.outputs.rustc }}" });

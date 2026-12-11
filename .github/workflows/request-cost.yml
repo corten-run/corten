@@ -88,8 +88,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
-      - name: Valgrind, binutils, jemalloc and probe runtime libraries
-        run: sudo apt-get update && sudo apt-get install -y iproute2 valgrind binutils libjemalloc2 libzstd1
+      - name: Valgrind, jemalloc and probe runtime libraries
+        run: sudo apt-get update && sudo apt-get install -y iproute2 valgrind libjemalloc2 libzstd1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: request-cost-build-${{ github.run_id }}-${{ github.run_attempt }}
@@ -192,35 +192,6 @@ jobs:
           digest=$(sha256sum < "$GITHUB_STEP_SUMMARY")
           echo "Request Cost SHA-256: ${digest%% *}"
           exit "$status"
-      - name: The counted-window reach map
-        id: reach
-        if: ${{ !cancelled() && (steps.compare.outcome == 'success' || steps.compare.outcome == 'failure') }}
-        continue-on-error: true
-        shell: bash
-        run: |
-          node bench/request-cost/reach-report.mjs "$RUNNER_TEMP/request-cost" "$RUNNER_TEMP/request-cost-joined" > "$RUNNER_TEMP/request-cost-reach.json" 2> "$RUNNER_TEMP/request-cost-reach.txt" || {
-            cat "$RUNNER_TEMP/request-cost-reach.txt" >&2
-            echo 'Reach map unavailable; the verdict is unchanged.' >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          }
-          {
-            printf '\n## Counted-window reach\n\n'
-            cat "$RUNNER_TEMP/request-cost-reach.txt"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        id: reach-artifact
-        if: ${{ !cancelled() && steps.reach.outcome == 'success' }}
-        continue-on-error: true
-        with:
-          name: request-cost-reach-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/request-cost-reach.json
-          retention-days: 2
-          if-no-files-found: error
-      - name: Link the reach map
-        if: ${{ !cancelled() && steps.reach-artifact.outcome == 'success' }}
-        env:
-          REACH_URL: ${{ steps.reach-artifact.outputs.artifact-url }}
-        run: printf '\n[Download the reach map](%s).\n' "$REACH_URL" >> "$GITHUB_STEP_SUMMARY"
       - name: Require a completed verdict
         if: ${{ always() }}
         shell: bash
@@ -239,3 +210,76 @@ jobs:
         run: |
           echo "::error::Request Cost verdict refused because the run was cancelled"
           exit 1
+
+  reach:
+    # Diagnostic replays have separate capacity and cannot change the required verdict.
+    needs: [prepare, read]
+    if: needs.prepare.outputs.run == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 26
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: request-cost-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/request-cost
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: request-cost-evidence-${{ github.run_id }}-${{ github.run_attempt }}-kept
+          path: ${{ runner.temp }}/request-cost-kept
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: request-cost-evidence-${{ github.run_id }}-${{ github.run_attempt }}-turnover
+          path: ${{ runner.temp }}/request-cost-turnover
+      - name: Valgrind, binutils, jemalloc and probe runtime libraries
+        run: sudo apt-get update && sudo apt-get install -y iproute2 valgrind binutils libjemalloc2 libzstd1
+      - name: Replay reach after the counted readings
+        id: replay
+        continue-on-error: true
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          builds=$RUNNER_TEMP/request-cost
+          joined=$RUNNER_TEMP/request-cost-joined
+          replay=$RUNNER_TEMP/request-cost-replay
+          node bench/request-cost/shards.mjs restore "$builds"
+          node bench/request-cost/shards.mjs assemble "$builds" "$RUNNER_TEMP/request-cost-kept" "$RUNNER_TEMP/request-cost-turnover" "$joined"
+          echo 'Ordinary shard timings without instruction-address collection:'
+          jq -c '.[] | {part, timing}' "$joined/runners.json"
+          cpu=$(($(nproc) - 1))
+          node bench/request-cost/reach-replay.mjs "$builds" "$joined" "$replay" "$cpu" "$((cpu > 0 ? cpu - 1 : 0))"
+      - name: Report the advisory reach map
+        id: reach
+        if: ${{ !cancelled() && (steps.replay.outcome == 'success' || steps.replay.outcome == 'failure') }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          node bench/request-cost/reach-report.mjs "$RUNNER_TEMP/request-cost" "$RUNNER_TEMP/request-cost-joined" "$RUNNER_TEMP/request-cost-replay" > "$RUNNER_TEMP/reach.json" 2> "$RUNNER_TEMP/reach.md" || {
+            cat "$RUNNER_TEMP/reach.md" >&2
+            exit 1
+          }
+          cat "$RUNNER_TEMP/reach.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          digest=$(sha256sum < "$RUNNER_TEMP/reach.json")
+          echo "Request Cost reach SHA-256: ${digest%% *}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: reach-artifact
+        if: ${{ !cancelled() && steps.reach.outcome == 'success' }}
+        with:
+          name: request-cost-reach-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reach.json
+          retention-days: 2
+          if-no-files-found: error
+      - name: Link the reach map
+        if: ${{ !cancelled() && steps.reach-artifact.outcome == 'success' }}
+        env:
+          REACH_URL: ${{ steps.reach-artifact.outputs.artifact-url }}
+        run: printf '
+[Download the reach map](%s).
+' "$REACH_URL" >> "$GITHUB_STEP_SUMMARY"

@@ -5,14 +5,9 @@ import { figure, readings } from "./compare.mjs";
 import { differences, image } from "./reach.mjs";
 
 const sides = /** @type {const} */ (["base", "head"]);
-/** @typedef {typeof sides[number]} Side */
-/** @typedef {import('./reach.mjs').Reach} Reach */
-/** @typedef {{ file: string, sequence: number[] }} Hit */
-/** @typedef {{ counts: number[], median: number, windows: (Omit<Reach, 'functions'> | null)[] }} Observation */
-/** @typedef {{ file: string, name: string, depth: number, base: Observation | null, head: Observation | null, baseSpan: number | null, movement: number | null, changedExtents: number, status: string }} Row */
 const nat = (/** @type {number} */ n) => Number.isSafeInteger(n) && n >= 0;
 
-/** @param {any} reach @param {number} instructions @param {number} size @returns {Reach | null} */
+/** @param {any} reach @param {number} instructions @param {number} size @returns {import('./reach.mjs').Reach | null} */
 export function validatedReach(reach, instructions, size) {
   if (!reach || !nat(reach.outside) || !nat(reach.unknown) || !nat(reach.mapped) || !reach.mapped ||
       reach.mapped + reach.outside + reach.unknown !== instructions || !Array.isArray(reach.functions) ||
@@ -20,101 +15,142 @@ export function validatedReach(reach, instructions, size) {
   return reach;
 }
 
-/** @param {string} directory @param {string} file */
-function read(directory, file) {
+export function readEvidence(directory, file) {
   try { return readFileSync(join(directory, file), "utf8"); }
-  catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT") throw error; return ""; }
+  catch (error) { if (error.code !== "ENOENT") throw error; return ""; }
 }
 
-/** @param {string} builds @param {string} joined */
-export function report(builds, joined) {
-  const began = performance.now();
-  const collection = read(joined, "collection").trimEnd();
+export function pairFor(builds, joined, load = image) {
+  const collection = readEvidence(joined, "collection").trimEnd();
+  if (!collection) return { unavailable: "No verified collection record; reach is unavailable." };
   const pair = /^pair ([a-f0-9]{64}) ([a-f0-9]{64})$/.exec(collection);
   if (!pair) return { unavailable: collection.startsWith("single ") ? "One verified binary was counted; no two-build reach map." : "No distinct built pair." };
-  const commits = sides.map((side) => read(joined, `${side}/commit`).trimEnd());
+  const commits = sides.map(side => {
+    const commit = readEvidence(joined, `${side}/commit`);
+    if (!/^[a-f0-9]{40}\n$/.test(commit) || readEvidence(builds, `${side}/commit`) !== commit) throw new Error("reach source commit does not match the build record");
+    return commit.trimEnd();
+  });
   const images = commits.map((commit, i) => {
-    if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("reach needs full source commits");
-    const probe = image(join(builds, "bin", commit));
-    if (probe.sha256 !== pair[i + 1]) throw new Error("reach probe does not match its build checksum");
+    const probe = load(join(builds, "bin", commit));
+    if (probe.sha256 !== pair[i + 1] || readEvidence(builds, `${sides[i]}/sha256`) !== `${probe.sha256}\n`) throw new Error("reach probe does not match its build checksum");
     return probe;
   });
-  const native = sides.some((side) => read(joined, `${side}/own-http1`) === "native\n");
-  const mapped = mapCases(images, native, (side, file) => read(joined, `${side}/${file}`));
+  const native = sides.some(side => readEvidence(joined, `${side}/own-http1`) === "native\n");
+  return { commits, images, native };
+}
+
+export function report(builds, joined, replay) {
+  const began = performance.now();
+  const { unavailable, commits, images, native } = pairFor(builds, joined);
+  const run = process.env.GITHUB_RUN_ID ?? null, attempt = process.env.GITHUB_RUN_ATTEMPT ?? null;
+  if (unavailable) return { run, attempt, unavailable };
+  const mapped = mapCases(images, native, (side, file) => readEvidence(replay, `${side}/${file}`), (side, file) => readEvidence(joined, `${side}/${file}`));
   return {
-    probes: Object.fromEntries(sides.map((side, i) => [side, { commit: commits[i], sha256: images[i].sha256 }])),
+    run, attempt, probes: Object.fromEntries(sides.map((side, i) => [side, { commit: commits[i], sha256: images[i].sha256, extentSha256: images[i].extentSha256 }])),
     connection: native ? "native" : "historical", ...mapped, seconds: (performance.now() - began) / 1000,
   };
 }
 
-/** @param {import('./reach.mjs').Image[]} images @param {boolean} native @param {(side: Side, file: string) => string} receipt */
-export function mapCases(images, native, receipt) {
-  const changed = differences(images[0].code, images[1].code);
-  const changedIds = sides.map((side) => {
-    /** @type {Map<number, number>} */
-    const ids = new Map();
-    for (const [index, change] of changed.entries()) {
-      const id = change[side];
-      if (id !== undefined) ids.set(id, index);
-    }
-    return ids;
+function dataChanges(images) {
+  const entries = images.map(({ data = [] }) => new Map(data.map(entry => [entry.name, entry])));
+  return [...new Set(entries.flatMap(table => [...table.keys()]))].flatMap(name => {
+    const base = entries[0].get(name), head = entries[1].get(name);
+    if (base && head && base.digest === head.digest && base.normalized === head.normalized) return [];
+    return [{ name, base, head, status: base && head && base.normalized === head.normalized ? "layout only" : "unattributable data difference" }];
   });
-  const reaches = images.map(() => /** @type {Map<number, Hit[]>} */ (new Map()));
-  /** @type {Row[]} */
+}
+
+const identity = entry => JSON.stringify([entry.kind, entry.names]);
+const into = (table, key, value) => {
+  if (!table.has(key)) table.set(key, []);
+  table.get(key).push(value);
+};
+
+/** Independent replays never replace the original count. Missing evidence blocks a clear row. */
+export function mapCases(images, native, receipt, original = receipt) {
+  const changed = differences(images[0].code, images[1].code);
+  const data = dataChanges(images);
+  const changedIds = sides.map(side => new Map(changed.flatMap((change, i) => change[side] === undefined ? [] : [[change[side], i]])));
+  const reaches = images.map(() => new Map()), startup = images.map(() => new Map());
   const cases = [];
   for (const { file, expect } of readings({ native })) {
     if (expect.kind !== "instructions") continue;
-    const changedHere = new Set();
+    const countedChanges = new Set(), startupChanges = new Set();
     const [base, head] = sides.map((side, i) => {
+      const accepted = figure(original(side, file), expect);
+      if (!accepted) return null;
       const found = figure(receipt(side, file), expect);
-      if (!found) return null;
-      const map = new Map();
-      const windows = found.windows.map((/** @type {{ instructions: number, reach?: unknown }} */ window, /** @type {number} */ index) => {
-        const observed = found.probeSha256 === images[i].sha256 ? validatedReach(window.reach, window.instructions, images[i].code.length) : null;
-        if (!observed) return null;
-        const { functions, ...costs } = observed;
-        for (const id of functions) {
-          if (!map.has(id)) map.set(id, []);
-          map.get(id).push(index + 1);
-        }
-        return costs;
-      });
-      for (const [id, sequence] of map) {
-        const change = changedIds[i].get(id);
-        if (change === undefined) continue;
-        changedHere.add(change);
-        if (!reaches[i].has(id)) reaches[i].set(id, []);
-        reaches[i].get(id)?.push({ file, sequence });
-      }
-      return { counts: found.counts, median: found.median, windows };
+      const bound = found?.probeSha256 === images[i].sha256 && found?.extentSha256 === images[i].extentSha256;
+      const windows = bound ? found.windows.map((window, index) => {
+        const observe = (value, total, changes, sightings) => {
+          const observed = validatedReach(value, total, images[i].code.length);
+          if (!observed) return null;
+          for (const id of observed.functions) {
+            const change = changedIds[i].get(id);
+            if (change === undefined) continue;
+            changes.add(change);
+            into(sightings, id, { file, window: index + 1 });
+          }
+          const { functions, ...costs } = observed;
+          return { ...costs, identities: [...new Set(functions.map(id => identity(images[i].code[id])))].sort() };
+        };
+        return {
+          count: observe(window.reach, window.instructions, countedChanges, reaches[i]),
+          before: observe(window.startupReach, window.startupInstructions, startupChanges, startup[i]),
+        };
+      }) : [];
+      return { counts: accepted.counts, median: accepted.median, replayCounts: bound ? found.counts : null, windows };
     });
     const baseSpan = base ? Math.max(...base.counts) - Math.min(...base.counts) : null;
     const movement = base && head ? head.median - base.median : null;
-    const status = !base || !head ? "missing figure" : [...base.windows, ...head.windows].some((w) => w === null) ? "missing reach" :
-      changedHere.size ? "different code ran" : [...base.windows, ...head.windows].some((w) => w?.unknown) ? "unattributed instructions" : "no different code observed";
-    cases.push({ file, name: String(expect.case), depth: Number(expect.depth), base, head, baseSpan, movement, changedExtents: changedHere.size, status });
+    const blockers = [];
+    const affected = set => [...set].filter(i => changed[i].status !== "layout only");
+    if (!base || !head) blockers.push("missing figure");
+    else if ([base, head].some(s => s.windows.length !== 3 || s.windows.some(w => !w.count || !w.before))) blockers.push("missing reach");
+    else {
+      if ([base, head].some(s => s.windows.some(w => w.count.unknown || w.before.unknown))) blockers.push("unattributed instructions");
+      const sets = phase => [base, head].map(s => JSON.stringify([...new Set(s.windows.flatMap(w => w[phase].identities))].sort()));
+      if (["count", "before"].some(phase => { const [a, b] = sets(phase); return a !== b; })) blockers.push("reached identities differ");
+    }
+    if (affected(countedChanges).length) blockers.push("different code ran");
+    if (affected(startupChanges).length) blockers.push("different code ran before the window");
+    if (data.some(section => section.status !== "layout only")) blockers.push("unattributable data difference");
+    for (const side of [base, head]) for (const window of side?.windows ?? []) {
+      if (window.count) delete window.count.identities;
+      if (window.before) delete window.before.identities;
+    }
+    const used = new Set([...countedChanges, ...startupChanges]);
+    cases.push({ file, name: String(expect.case), depth: Number(expect.depth), base, head, baseSpan, movement,
+      changedExtents: affected(countedChanges).length, beforeExtents: affected(startupChanges).length,
+      layoutExtents: [...used].filter(i => changed[i].status === "layout only").length,
+      unmatchedExtents: [...used].filter(i => changed[i].status === "unmatched").length,
+      unmatchedOnly: affected(used).length > 0 && affected(used).every(i => changed[i].status === "unmatched") && blockers.every(b => ["different code ran", "different code ran before the window", "reached identities differ"].includes(b)),
+      status: blockers[0] ?? "no different code observed in replay", blockers });
   }
-  const code = changed.map((change) => ({ status: change.status, ...Object.fromEntries(sides.flatMap((side, i) => {
+  const code = changed.map(change => ({ status: change.status, ...Object.fromEntries(sides.flatMap((side, i) => {
     const id = change[side];
-    return id === undefined ? [] : [[side, { ...images[i].code[id], reached: reaches[i].get(id) ?? [] }]];
+    return id === undefined ? [] : [[side, { ...images[i].code[id], reached: reaches[i].get(id) ?? [], ranBeforeWindow: startup[i].get(id) ?? [] }]];
   })) }));
-  return { cases, code };
+  return { cases, code, data };
 }
 
-/** @param {ReturnType<typeof report>} value */
 export function summary(value) {
   if (value.unavailable) return value.unavailable;
-  const changed = value.code ?? [], cases = value.cases ?? [];
-  const statuses = ["changed", "added", "removed", "unmatched"].map((status) => `${changed.filter((entry) => entry.status === status).length} ${status}`).join(", ");
-  const seen = cases.filter((row) => row.changedExtents > 0).length;
-  const incomplete = cases.filter(({ base, head }) => !base || !head || [...base.windows, ...head.windows].some((w) => !w || w.unknown)).length;
-  return `${statuses} extents in the probe ELFs. Different bytes were observed in ${seen} of ${cases.length} instruction rows; ${incomplete} rows have missing or unattributed evidence. The map does not waive a miss.`;
+  const { code, cases, data } = value;
+  const statuses = ["changed", "added", "removed", "unmatched", "layout only"].map(status => `${code.filter(entry => entry.status === status).length} ${status}`).join(", ");
+  return [
+    `${statuses} probe ELF code extents; ${data.filter(d => d.status !== "layout only").length} unresolved initialized-data section differences.`,
+    `${cases.filter(r => !r.blockers.length && r.layoutExtents).length} clear only after ignoring proven layout changes; ${cases.filter(r => r.unmatchedOnly).length} rows blocked only by unmatched extents.`,
+    "", "This advisory replay compares self instruction reach before and inside its own count windows, plus initialized data in the probe ELF. It does not compare loaded libraries, runtime data or arbitrary requests. Original counted medians are shown separately. A clear replay is not proof about the original windows and cannot waive a miss.",
+    "", "| Instruction row | Replay status | Base span | Median movement |", "| --- | --- | ---: | ---: |",
+    ...cases.map(({ file, status, blockers, baseSpan, movement }) => `| \`${file}\` | ${blockers.join("; ") || status} | ${baseSpan ?? "none"} | ${movement ?? "none"} |`),
+  ].join("\n");
 }
 
 if (import.meta.main) {
-  const [builds, joined, ...rest] = process.argv.slice(2);
-  if (!builds || !joined || rest.length) throw new Error("usage: reach-report.mjs <build directory> <joined readings>");
-  const result = report(builds, joined);
+  const [builds, joined, replay, ...rest] = process.argv.slice(2);
+  if (!builds || !joined || !replay || rest.length) throw new Error("usage: reach-report.mjs <builds> <verified counted readings> <reach replay>");
+  const result = report(builds, joined, replay);
   console.error(summary(result));
-  console.log(JSON.stringify(result, null, 2));
+  console.log(JSON.stringify(result));
 }

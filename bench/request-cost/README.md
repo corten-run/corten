@@ -571,43 +571,38 @@ planned reading must be valid. A deadline, missing reading or unexplained
 difference does not establish readiness. As with
 ordinary readings, retry a refused reading, not a figure you did not like.
 
-## Counted-window reach
+## Advisory reach replay
 
-For two distinct built probes, the hosted job's **Download the reach map** link gives the changed
-machine-code extents and the counted windows that reached them. For a local comparison collected
-with `job.sh read <build-directory> <cpu> --reuse-identical`, use the same directory for both
-arguments below. In the hosted job the second argument is the assembled, verified readings.
+For two distinct probes, the optional `reach` job replays instruction rows after the two ordinary
+readers finish. It has its own time limit and cannot refuse a figure or hold the required verdict.
+Its artifact, named for the workflow run and attempt, has a SHA-256 in the job log and summary.
+The summary lists each row's status, original base span and original median movement. Replay
+counts are separate: equal totals do not prove that the original windows reached the same code.
+
+To reproduce this diagnostic on Linux with GNU binutils (`readelf` and `objdump`), use the
+verified ordinary readings from `job.sh read ... --reuse-identical` (or both assembled shards):
 
 ```sh
-node bench/request-cost/reach-report.mjs <build-directory> <readings-directory> > reach.json
+node bench/request-cost/reach-replay.mjs <build-directory> <readings-directory> <new-replay-directory> <kept-cpu> <turnover-cpu>
+node bench/request-cost/reach-report.mjs <build-directory> <readings-directory> <replay-directory> > reach.json
 ```
 
-Reach collection requires GNU `readelf` (`binutils`) and the probes' full ELF symbol tables.
-`count.mjs --json --reach` reads instruction addresses from the very same three Callgrind dumps
-as the counts: only the serving thread for kept rows, all counted threads for turnover. Warm-up,
-answer captures, allocation runs and callees' inclusive costs are not used. The receipt names
-its probe by SHA-256; the report checks that digest and the window's instruction total. An
-unavailable reach map does not turn a valid count into a refusal or change the gate's verdict.
+The collector checks each probe's SHA-256 and seals its extent-table identity into the replay
+receipt. Within a replay, dump 1 covers startup and warm-up on every probe thread. Dump 2 is the
+same one the replay counts: serving thread for kept rows, every thread for turnover. Only self
+instructions count. A missing phase, an unattributed instruction, different reached identities,
+a reached changed or unmatched function in either phase, or an unresolved initialized-data
+difference prevents a clear replay result.
 
-`code` lists changed, added, removed and unmatched extents, even when no recorded window
-reached them. Names are the exact ELF symbols (aliases of the same extent stay together); an
-identity must be unique on both sides to compare its raw bytes, with no address or relocation
-normalization. A repeated identity or a symbol with no byte extent is unmatched. An executable
-section with no function symbols, such as a PLT, is compared as a whole. Instructions outside
-known probe extents or in an unknown object are unattributed. Named external objects, and
-unnamed addresses in an unchanged file-backed external executable mapping at both dump
-boundaries, are tallied separately, not byte-matched. The map does not compare data, external libraries,
-source reach or any request not made by the fixture.
-
-`cases` lists both sets of counts and medians, the absolute width of base's three-window span
-(`baseSpan`) and the signed median movement (`movement`). Each extent's per-side `reached` list
-identifies the row by its receipt filename and the one-based window numbers. An empty list
-means no validated window reached the extent, not that a missing window would not reach it.
-Missing or unattributed reach cannot show that a row was unaffected. Check the ordinary verdict
-for answers, allocations and idle memory. The map cannot waive any miss or substitute for an
-independent review of which workloads cover the affected path. Each row still repeats one
-request fixture (or one fixed sequence); a second independent request variant per case is
-not collected yet.
+The map lists raw code differences (including changes no row reached), and where changed
+extents ran before or inside each replay window. It uses exact ELF identities and recognizes
+certain x86-64 PC-relative branches, RIP-relative references and data relocations to unique
+symbols as layout-only when the remaining bytes and identities match. It does not guess at
+unnamed targets. Read-only and initialized data (including initialization arrays) are inspected
+for differences; a difference not shown to be layout-only blocks every row. Libraries, runtime
+state and inputs outside the fixture are not compared. Replays cannot authorize an exception
+or replace a missing figure, missing answer, allocation miss or idle-memory miss. Each case
+still repeats one request fixture or one fixed sequence, not two independent variants.
 
 ## How a number is read
 

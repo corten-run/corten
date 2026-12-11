@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { relativeOperand } from "./reach-layout.mjs";
 import { differences, executableCode, windowReach } from "./reach.mjs";
-import { mapCases, validatedReach } from "./reach-report.mjs";
+import { mapCases, pairFor, validatedReach } from "./reach-report.mjs";
 
 function fixture(head = false) {
   // Reorder the unchanged symbol; change bytes in one reached and one unreached function.
@@ -28,7 +32,7 @@ function fixture(head = false) {
   const code = executableCode(elf, bytes);
   let end = 0;
   const ends = code.map(({ start, size }) => (end = Math.max(end, start + size)));
-  return { binary: "/probe", sha256: head ? "head" : "base", code, ends };
+  return { binary: "/probe", sha256: head ? "head" : "base", extentSha256: "index", code, ends };
 }
 
 const profile = (/** @type {string[]} */ lines, /** @type {number} */ sum) => [
@@ -78,9 +82,10 @@ test("the report binds each sighting and span to the corresponding probe and win
     const counts = isBase ? [4, 6, 5] : [6, 7, 6];
     return JSON.stringify({
       kind: "instructions", case: file.slice(6, -5), depth: 1, requests: 1000, connection: "historical",
-      probeSha256: file === "count-get.json" ? side : "wrong binary", counts, median: isBase ? 5 : 6,
+      probeSha256: file === "count-get.json" ? side : "wrong binary", counts, median: isBase ? 5 : 6, extentSha256: "index",
       windows: counts.map((n, at) => ({
         instructions: n * 1000, seconds: 1, others: 0, threads: 0,
+        startupInstructions: 1000, startupReach: { functions: [isBase ? 0 : 1], mapped: 1000, outside: 0, unknown: 0 },
         reach: { functions: at === (isBase ? 0 : 2) ? [0, 1] : [isBase ? 0 : 1], mapped: n * 1000, outside: 0, unknown: 0 },
       })),
     });
@@ -91,8 +96,8 @@ test("the report binds each sighting and span to the corresponding probe and win
     assert.equal(result.cases.find((row) => row.file === `count-${name}.json`)?.status, status);
   }
   const reached = (name, side) => result.code.find((entry) => entry[side]?.names.includes(name))?.[side]?.reached;
-  assert.deepEqual(reached("hot", "base"), [{ file: "count-get.json", sequence: [1] }]);
-  assert.deepEqual(reached("hot", "head"), [{ file: "count-get.json", sequence: [3] }]);
+  assert.deepEqual(reached("hot", "base"), [{ file: "count-get.json", window: 1 }]);
+  assert.deepEqual(reached("hot", "head"), [{ file: "count-get.json", window: 3 }]);
   assert.deepEqual(reached("cold", "base"), []);
   assert.deepEqual(reached("cold", "head"), []);
 });
@@ -103,4 +108,55 @@ test("an unnamed address is external only with the same file mapping at both bou
   const before = "00000400-00000500 r-xp 0 fc:00 234 /probe\n00000600-00000700 r-xp 0 fc:00 235 /lib.so\n00000800-00000900 r-xp 0 fc:00 234 /other-probe-name\n";
   assert.deepEqual(windowReach(base, samples, 13, [before, before]), { functions: [0], mapped: 1, outside: 5, unknown: 7 });
   assert.deepEqual(windowReach(base, samples, 13, [before, before.replace("235", "236")]), { functions: [0], mapped: 1, outside: 0, unknown: 12 });
+});
+
+test("clear reach fails closed for changed data, startup, different identities, unattributed or unmatched code", () => {
+  const classify = (mode) => {
+    const probes = [fixture(), fixture(true)];
+    if (mode === "data") probes[1].data = [{ name: ".rodata", digest: "new", normalized: "new" }];
+    if (mode === "layout data") {
+      probes[0].data = [{ name: ".data.rel.ro", digest: "a", normalized: "same" }];
+      probes[1].data = [{ name: ".data.rel.ro", digest: "b", normalized: "same" }];
+    }
+    return mapCases(probes, false, (side, file) => {
+      if (file !== "count-get.json") return "";
+      const base = side === "base";
+      const same = base ? 0 : 1, hot = base ? 1 : 0;
+      const reach = (functions, unknown = 0) => ({ functions, mapped: 1000 - unknown, outside: 0, unknown });
+      return JSON.stringify({ kind: "instructions", case: "get", depth: 1, requests: 1000, connection: "historical",
+        probeSha256: side, extentSha256: mode === "table" && !base ? "wrong" : "index", counts: [1, 1, 1], median: 1,
+        windows: Array.from({ length: 3 }, () => ({ instructions: 1000, seconds: 1, others: 0, threads: 0, startupInstructions: 1000,
+          startupReach: reach(mode === "startup" ? [hot] : [same]),
+          reach: reach(mode === "identities" && !base ? [probes[1].code.length - 1] : mode === "unmatched" ? [3] : [same], mode === "unknown" ? 1 : 0),
+        })),
+      });
+    }).cases.find(row => row.file === "count-get.json");
+  };
+  assert.equal(classify("clear").status, "no different code observed in replay");
+  assert.equal(classify("layout data").status, "no different code observed in replay");
+  assert.deepEqual(classify("data").blockers, ["unattributable data difference"]);
+  assert.deepEqual(classify("startup").blockers, ["different code ran before the window"]);
+  assert.deepEqual(classify("identities").blockers, ["reached identities differ"]);
+  assert.deepEqual(classify("unknown").blockers, ["unattributed instructions"]);
+  assert.equal(classify("unmatched").unmatchedOnly, true);
+  assert.deepEqual(classify("table").blockers, ["missing reach"]);
+});
+
+test("the collector refuses missing collection, moved commits and incorrect binary digests", t => {
+  const dir = mkdtempSync(join(tmpdir(), "request-cost-reach-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const builds = join(dir, "builds"), joined = join(dir, "joined");
+  const load = () => ({ sha256: "invalid" });
+  for (const root of [builds, joined]) for (const side of ["base", "head"]) mkdirSync(join(root, side), { recursive: true });
+  assert.match(pairFor(builds, joined, load).unavailable, /No verified collection/);
+  writeFileSync(join(joined, "collection"), `pair ${"1".repeat(64)} ${"2".repeat(64)}\n`);
+  assert.throws(() => pairFor(builds, joined, load), /commit/);
+  for (const root of [builds, joined]) for (const side of ["base", "head"]) writeFileSync(join(root, side, "commit"), `${"a".repeat(40)}\n`);
+  assert.throws(() => pairFor(builds, joined, load), /checksum/);
+});
+
+test("normalize only the recognized x86 displacement, preserving other bytes", () => {
+  assert.deepEqual(relativeOperand(0x1000, Buffer.from("e8fb0f0000", "hex"), "call 2000"), { from: 1, width: 4, target: 0x2000 });
+  assert.deepEqual(relativeOperand(0x1000, Buffer.from("488b05f90f0000", "hex"), "mov 0xff9(%rip),%rax # 2000"), { from: 3, width: 4, target: 0x2000 });
+  assert.equal(relativeOperand(0x1000, Buffer.from("488b05f90f0000", "hex"), "mov 0xff9(%rip),%rax # 2001"), null);
 });

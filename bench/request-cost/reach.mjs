@@ -2,14 +2,15 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
+import { normalizedCode, normalizedData } from "./reach-layout.mjs";
 
 const sha256 = (/** @type {Buffer} */ bytes) => createHash("sha256").update(bytes).digest("hex");
-/** @typedef {{ kind: 'function' | 'section', names: string[], start: number, size: number, digest: string | null }} Code */
-/** @typedef {{ binary: string, sha256: string, code: Code[], ends: number[] }} Image */
+/** @typedef {{ kind: 'function' | 'section', names: string[], start: number, size: number, digest: string | null, normalized?: string }} Code */
+/** @typedef {{ binary: string, sha256: string, extentSha256?: string, code: Code[], ends: number[], data?: { name: string, digest: string, normalized: string }[] }} Image */
 /** @typedef {{ functions: number[], mapped: number, outside: number, unknown: number }} Reach */
 
 /** Read the actual bytes using GNU readelf's ELF section offsets and symbol extents. @param {string} binary */
-export function image(binary) {
+export function image(binary, { normalize = true } = {}) {
   const path = realpathSync(binary);
   const bytes = readFileSync(path);
   const elf = execFileSync("readelf", ["-WSs", "--sym-base=10", "--", path], {
@@ -18,7 +19,11 @@ export function image(binary) {
   const code = executableCode(elf, bytes);
   let end = 0;
   const ends = code.map(({ start, size }) => (end = Math.max(end, start + size)));
-  return { binary: path, sha256: sha256(bytes), code, ends };
+  const extentSha256 = sha256(Buffer.from(JSON.stringify(code)));
+  const index = { binary: path, sha256: sha256(bytes), extentSha256, code, ends };
+  if (!normalize) return index;
+  const { targets, data } = normalizedData(path, elf, bytes, code);
+  return { ...index, code: normalizedCode(path, bytes, code, targets), data };
 }
 
 /** @param {string} elf @param {Buffer} bytes @returns {Code[]} */
@@ -158,7 +163,7 @@ export function windowReach(image, profiles, expected, maps = []) {
  * without bytes is unmatched, never an unchanged function. A missing unique identity is an
  * addition/removal, not a guess based on similarly demangled names or where the code landed.
  * @param {Code[]} base @param {Code[]} head
- * @returns {{ status: 'changed' | 'added' | 'removed' | 'unmatched', base?: number, head?: number }[]}
+ * @returns {{ status: 'changed' | 'added' | 'removed' | 'unmatched' | 'layout only', base?: number, head?: number }[]}
  */
 export function differences(base, head) {
   const group = (/** @type {Code[]} */ code) => {
@@ -180,7 +185,10 @@ export function differences(base, head) {
       for (const i of b) result.push({ status: "unmatched", head: i });
     } else if (!a.length) result.push({ status: "added", head: b[0] });
     else if (!b.length) result.push({ status: "removed", base: a[0] });
-    else if (base[a[0]].digest !== head[b[0]].digest) result.push({ status: "changed", base: a[0], head: b[0] });
+    else if (base[a[0]].digest !== head[b[0]].digest || base[a[0]].normalized !== head[b[0]].normalized) {
+      const same = base[a[0]].normalized && base[a[0]].normalized === head[b[0]].normalized;
+      result.push({ status: same ? "layout only" : "changed", base: a[0], head: b[0] });
+    }
   }
   return result;
 }
