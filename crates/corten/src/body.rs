@@ -28,7 +28,11 @@ pub struct Body(Option<Pin<Box<dyn Piece>>>);
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
 pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
     fn for_head(self: Pin<Box<Self>>) -> Body {
-        if self.size_hint().exact().is_some() { Body::piece(Head::<true, false>) } else { Body::piece(Head::<false, false>) }
+        if self.size_hint().exact().is_some() {
+            Body::piece(Head::<true, false>)
+        } else {
+            Body::piece(Head::<false, false>)
+        }
     }
 
     fn needs_follow(&self) -> bool {
@@ -93,7 +97,11 @@ impl<const EXACT: bool, const RELAYED: bool> http_body::Body for Head<EXACT, REL
     }
 
     fn size_hint(&self) -> SizeHint {
-        if EXACT { SizeHint::with_exact(0) } else { SizeHint::default() }
+        if EXACT {
+            SizeHint::with_exact(0)
+        } else {
+            SizeHint::default()
+        }
     }
 }
 
@@ -107,7 +115,11 @@ impl<const EXACT: bool, const RELAYED: bool> Piece for Head<EXACT, RELAYED> {
     }
 
     fn framing(&self) -> Framing<'_> {
-        if RELAYED { Framing::RelayedHead } else { Framing::Ordinary(crate::h1::head::Known::Nothing) }
+        if RELAYED {
+            Framing::RelayedHead
+        } else {
+            Framing::Ordinary(crate::h1::head::Known::Nothing)
+        }
     }
 }
 
@@ -137,7 +149,11 @@ impl<const RECEIVED: bool, M: Unpin> http_body::Body for Whole<RECEIVED, M> {
 
 impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
     fn for_head(self: Pin<Box<Self>>) -> Body {
-        if RECEIVED { Body::piece(Head::<true, false>) } else { Body::empty() }
+        if RECEIVED {
+            Body::piece(Head::<true, false>)
+        } else {
+            Body::empty()
+        }
     }
 
     fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
