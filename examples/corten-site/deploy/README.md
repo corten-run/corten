@@ -43,7 +43,12 @@ way is handed `provision.sh`, `nginx.conf` and the service file as it starts (cl
 runs them itself: the first one once the site's name reaches it, and one that replaces another
 with that one's certificate and release, before the address moves to it.
 
-The workflow pins one OpenTofu version for both checks and apply. The pull request check
+The workflow pins one OpenTofu version for both checks and apply, and the SHA-256 of that version's
+Linux amd64 archive beside it (`TOFU_VERSION` and `TOFU_SHA256`). Both jobs download the archive and
+install it only if it has that digest (`infra/install-tofu.sh`): a release with no checksum file
+cannot be installed unchecked. Change the digest in the same commit as any change of `TOFU_VERSION`,
+taking it from the release's `SHA256SUMS` and confirming it against the archive you download; a bump
+without it fails both jobs. The pull request check
 initializes with the backend disabled and the provider lock read-only; merging a workflow pin
 change into `main` still triggers the normal apply.
 
