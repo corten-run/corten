@@ -1333,7 +1333,7 @@ fn default_error_document(req: &Req, failure: Failure) -> impl crate::view::Docu
 
 /// An error page with its arguments and state erased: the page's answer for a failed request,
 /// from the failure and the request as [`Asked`] kept it ([`error_page`] finishes it).
-pub(crate) type ErrorPage = dyn Fn(Failure, Asked) -> Pin<Box<dyn Future<Output = Response> + Send>> + Send + Sync;
+pub(crate) type ErrorPage = dyn Fn(Failure, Parts, crate::Signal) -> Pin<Box<dyn Future<Output = Response> + Send>> + Send + Sync;
 
 /// The app's error page, as [`crate::App::error_page`] takes it: an async function of the
 /// [`Failure`] and then extractors, as a handler's arguments are (`Req`, the caller who is
@@ -1417,12 +1417,10 @@ where
     H: ErrorPageFn<T, S>,
     S: Clone + Send + Sync + 'static,
 {
-    Box::new(move |failure, asked| {
+    Box::new(move |failure, parts, stages| {
         // Its extractors and handler run in custody of the request's signal, as a route's do, so
         // a key drawn or a caller read through a signal one of them replaced or took away still
         // reaches the answer's caching (#3106).
-        let stages = asked.signal.clone();
-        let parts = asked.parts(failure.request_at_fault());
         Box::pin(crate::signal::InCustody::new(page.clone().answer(failure, parts, state.clone()), stages))
     })
 }
@@ -1430,11 +1428,13 @@ where
 /// The app's error page for `failure`, sent with its status.
 pub(crate) async fn error_page(shared: &Shared, asked: Asked, failure: Failure) -> Response {
     let status = failure.status();
+    let stages = asked.signal.clone();
+    let parts = asked.parts(failure.request_at_fault());
     // In a debug build, what the failure says is kept for the plain text below: an unlisted
     // component in the layout fails the page and its error page alike.
     let detail = if cfg!(debug_assertions) { failure.detail().map(str::to_owned) } else { None };
     // The replacement page runs outside the route handler's submit-key watch.
-    let mut render = (shared.error_page)(failure, asked);
+    let mut render = (shared.error_page)(failure, parts, stages);
     let mut watch = crate::form::KeyWatch::default();
     let (mut res, drew_key) =
         std::future::poll_fn(move |cx| watch.poll(Pin::new(&mut render), cx).map(|res| (res, watch.drew()))).await;
