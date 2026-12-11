@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 import { instructions, watchProfile, watchSweep } from "./allocations.mjs";
 import { COUNTED, TURNOVER_ALLOCATION_PACE, WARM, alone } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
-import { abandonedUpload, Answers, cases, masked, OFFER_REPLIES, postReadBounds, recorded, resetUpload, unexpected } from "./requests.mjs";
+import { abandonedUpload, Answers, cases, fileControl, masked, OFFER_REPLIES, postReadBounds, recorded, resetUpload, unexpected, unexpectedFileControl } from "./requests.mjs";
 
 /**
  * The allocator every reading runs with: jemalloc preloaded with the thread cache the image
@@ -308,6 +308,15 @@ export async function connect(name, port, from, deadline) {
   }
 }
 
+/** Prove the whole representation before a revalidation capture, outside the counted window.
+ * @param {Connection} connection @param {string} name @param {number} port */
+export async function checkFileRepresentation(connection, name, port) {
+  const zstd = name.startsWith("static-304-zstd");
+  connection.write(fileControl(port, zstd));
+  const wrong = unexpectedFileControl(await connection.answer(), zstd);
+  if (wrong) throw new Error(`${name} whole-file control: ${wrong}`);
+}
+
 /**
  * `count` requests of a case on a connection, `depth` written at a time, each batch after the
  * answers to the one before it; a `count` that `depth` does not divide sends whole batches only
@@ -553,7 +562,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
+  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */

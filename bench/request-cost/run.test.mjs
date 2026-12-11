@@ -553,6 +553,24 @@ test("the batch pause is absent from turnover warm-up and instructions and from 
   }
 });
 
+test("a produced static allocation reading requires whole multiples on the serving and all threads", { skip }, async () => {
+  const args = ["--cases", "static-range", "--json", "--allocations"];
+  const whole = await running("count.mjs", args, { STAND_IN_OTHER_MALLOCS: "1000" });
+  assert.equal(whole.status, 0, whole.stderr);
+  const reading = JSON.parse(whole.stdout);
+  assert.deepEqual(reading.calls, { malloc: 17_000 });
+  assert.deepEqual(reading.serving.calls, { malloc: 16_000 });
+  for (const [env, refusal] of [
+    [{ STAND_IN_OTHER_MALLOCS: "1" }, /all threads malloc: 16001 calls in 1000 requests/],
+    [{ STAND_IN_GROWS: "probe" }, /serving thread realloc: 1 calls in 1000 requests/],
+  ]) {
+    const uneven = await running("count.mjs", args, env);
+    assert.equal(uneven.status, 1, uneven.stderr || uneven.stdout);
+    assert.equal(uneven.stdout, "");
+    assert.match(uneven.stderr, refusal);
+  }
+});
+
 test("a produced turnover allocation reading requires whole multiples on all threads", { skip }, async () => {
   const args = ["--cases", "close", "--json", "--allocations"];
   const options = { imports: [paceClock] };
@@ -614,9 +632,9 @@ function seedReadings(at) {
       case: expect.case, port, end: scenario.request(port).length, close: REFUSAL_CLOSE_SEQUENCE, drained: WARM + expect.requests,
     } } : {};
     const witnesses = { ...post, ...refusal, ...fin, ...discard, ...drain, ...reset, ...offer };
-    const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...(turnover && {
-      serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees }, ...sweep, pace: { batch: 160, pauseMs: 1250 },
-    }), ...witnesses } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
+    const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...((turnover || expect.case.startsWith("static-")) && {
+      serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees },
+    }), ...(turnover && { ...sweep, pace: { batch: 160, pauseMs: 1250 } }), ...witnesses } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
       instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }), ...witnesses,
     }) } : { page: 4096, before: 4096, after: 8192, grown: 4096, bytes: 1, allocator: { live: 4096, threadNet: 0, active: 4096 }, sweepNanos: [1, 2] };
     writeFileSync(join(at, file), JSON.stringify({ ...expect, ...receipt }));

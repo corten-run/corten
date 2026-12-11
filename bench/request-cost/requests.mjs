@@ -46,8 +46,12 @@ const BROWSER = [
 ];
 
 // The strong identity tag for the probe's fixed bytes, not a process-keyed page tag.
-const FILE_TAG = '"74a77aabd34359d5"';
-const FILE_BODY = Array.from({ length: 3520 }, (_, i) => String.fromCharCode(33 + i % 89)).join("");
+export const FILE_TAG = '"0f7aa279888e1555"';
+// Match the probe's numbered ASCII blocks: the range must identify one offset in the file.
+const FILE_BODY = Array.from({ length: 3520 }, (_, i) => {
+  const at = i % 89;
+  return String.fromCharCode(at === 0 ? 126 : at === 1 ? 33 + Math.floor(i / 89) : 33 + at);
+}).join("");
 const FILE_URL = "/assets/000000000000/track.vtt";
 const FILE_RANGE = "Range: bytes=157-1180";
 const FILE_PART = FILE_BODY.slice(157, 1181);
@@ -410,8 +414,8 @@ const hasFraming = (head) => fieldValues(head, "content-length:").length > 0 || 
 /** @param {string} head */
 const hasValidFields = (head) => head.split("\r\n").slice(1).every((line) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+:/.test(line));
 
-/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "allow" | "setCookie" | "location"> & { status?: number }} expected @param {Buffer} answer */
-function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, allow, setCookie, location }, answer, kept = false) {
+/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "allow" | "setCookie" | "location"> & { status?: number, fileTag?: string }} expected @param {Buffer} answer */
+function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, allow, setCookie, location, fileTag }, answer, kept = false) {
   if (turnover === "no-answer") return answer.length === 0 ? null : "expected no answer bytes";
   const end = answer.indexOf("\r\n\r\n");
   if (end === -1) return "not a whole answer head";
@@ -421,14 +425,15 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
   const file = name.startsWith("static-");
   kept ||= file || turnover === "reset" || setCookie !== undefined || location !== undefined;
   if ((kept || replyAfterFin || closingDrain || (status !== 200 && status !== 101)) && !hasValidFields(head)) return "invalid response header field name";
-  if ((replyAfterFin || closingDrain || discardUpload) && head.split("\r\n").some((line) => /[\x00-\x08\x0a-\x1f\x7f]/.test(line))) return "invalid response header byte";
+  if ((file || replyAfterFin || closingDrain || discardUpload) && head.split("\r\n").some((line) => /[\x00-\x08\x0a-\x1f\x7f]/.test(line))) return "invalid response header byte";
   const one = (/** @type {string} */ field, /** @type {string} */ value, insensitive = false) => {
     const values = fieldValues(head, field);
     return values.length === 1 && (insensitive ? values[0]?.toLowerCase() : values[0]) === value;
   };
   if (file) {
-    const tag = name.startsWith("static-304-zstd") ? "W/" + FILE_TAG : FILE_TAG;
+    const tag = fileTag ?? (name.startsWith("static-304-zstd") ? "W/" + FILE_TAG : FILE_TAG);
     if (status === 416 ? fieldValues(head, "etag:").length : !one("etag:", tag)) return "wrong file tag";
+    if (fieldValues(head, "accept-ranges:").length) return "unexpected Accept-Ranges on a static file";
     const range = status === 416 ? "bytes */3520" : status === 206 ? "bytes 157-1180/3520" : undefined;
     if (range ? !one("content-range:", range) : fieldValues(head, "content-range:").length) return "wrong Content-Range";
     const cache = status === 412 ? "private, no-store" : status === 416 ? "private, no-cache" : "no-cache";
@@ -436,6 +441,8 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     if (status === 304 && (!one("vary:", "accept-encoding", true) || hasFraming(head) || answer.length !== end + 4))
       return "not the file's bodyless revalidation";
   }
+  const closes = () => fieldValues(head, "connection:").some((value) =>
+    value.split(",").some((token) => token.trim().toLowerCase() === "close"));
   if (setCookie !== undefined && !one("set-cookie:", Buffer.from(setCookie).toString("latin1"))) return "wrong or duplicate Set-Cookie";
   if (location !== undefined && !one("location:", Buffer.from(location).toString("latin1"))) return "wrong or duplicate Location";
   if (turnover === "switch") {
@@ -449,7 +456,9 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     if (hasFraming(head) || answer.length !== end + 4) return "a 204 cannot frame or carry HTTP content";
     const methods = fieldValues(head, "allow:");
     if (methods.length !== 1 || methods[0]?.split(",").map((method) => method.trim()).join(",") !== allow) return `expected a single Allow with ${allow}`;
-  } else if (status !== 304 && (kept || keep10 || turnover === "close" || status >= 400)) {
+  } else if (status === 304) {
+    if (kept && closes()) return "unexpected Connection: close on a kept connection";
+  } else if (kept || keep10 || turnover === "close" || status >= 400) {
     if (quiet === "1.0") {
       if (fieldValues(head, "connection:").length) return "unexpected Connection field on an HTTP/1.0 quiet timeout";
     } else if (replyAfterFin) {
@@ -457,7 +466,7 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     } else if (keep10 || turnover === "close") {
       const connection = keep10 ? "keep-alive" : "close";
       if (!one("connection:", connection, true)) return `expected a single Connection: ${connection}`;
-    } else if (fieldValues(head, "connection:").some((value) => value.split(",").some((token) => token.trim().toLowerCase() === "close"))) {
+    } else if (closes()) {
       return "unexpected Connection: close on a kept connection";
     }
     if (!one("content-length:", String(answer.length - end - 4)) || fieldValues(head, "transfer-encoding:").length) return "not one whole Content-Length answer and no more";

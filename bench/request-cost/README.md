@@ -541,7 +541,11 @@ tag without that change uses the same historical expectation as the tag. The sav
 pair binds those selections. If expectations match, the collector checks the answers
 and counts the case on both sides. The CONNECT refusal cases use a fresh connection
 for each request, including when both builds keep the historical answer. A failed
-answer check never selects a different expectation.
+answer check never selects a different expectation. The v0.3.1/v0.3.2 static-file
+answers differ when If-Match starts to refuse stale ranges, when matching ranges
+and the 416 are finalized later, and when dynamic-zstd 304s retain the selected
+weak tag. The release plan captures both answers for those cases and reports them
+as not compared; the ordinary PR oracle does not take this path.
 
 The collector also binds the connection mode for each side. A candidate that loses
 the tag's native support refuses the comparison. For a hyper-only tag and a
@@ -968,12 +972,19 @@ has more bytes than that (65,536-byte pages), four pages are more than four byte
 (52), and `idleRise` refuses the reading; `compare.mjs` refuses six runs not all of one page size before
 asking `idleRise`. Either way the reading is not decided and cannot be counted. Allocation
 rows compare the allocator's exact calls over the same requests: 16,004 against 16,000 in
-1,000 requests is a rise even though both print as 16.00. Turnover allocation rows require
-the paced window described under [Allocations](#how-a-number-is-read). Both kinds of turnover
+1,000 requests is a rise even though both print as 16.00. Turnover and static-file allocation
+rows have no figure unless each allocator function's calls are a whole multiple of the
+requests counted, both on the serving thread and across all threads. Turnover allocation rows
+also require the paced window described under [Allocations](#how-a-number-is-read). Both kinds of turnover
 reading must carry the sweep proof.
 
 An ordinary answer capture contains one whole answer by its `Content-Length`, with nothing
-after it, and must match the case. The post-body pair instead has two length-framed answers in
+after it, and must match the case. Static 304 captures are header-only: the probe requires
+no `Content-Length`, although [RFC 9110 §8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6)
+permits it when it equals the size of the corresponding 200 content.
+Static ETags are retained; only other cases' ETags and the Date are masked. Static
+answers must not advertise `Accept-Ranges` ([Choice 37](../../docs/design.md#choice-asset-ranges)).
+The post-body pair instead has two length-framed answers in
 order, each checked against its request. An abandoned-upload capture keeps the exact interim
 100 before its length-framed 503; neither frame may be missing. A switch capture contains the 101 head and exactly
 the expected WebSocket close frame. There is no `Content-Length` or `Transfer-Encoding` on

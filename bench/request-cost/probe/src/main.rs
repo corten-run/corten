@@ -289,7 +289,12 @@ impl corten::assets::Embed for Static {
         let mut bytes = [0; 3520];
         let mut i = 0;
         while i < bytes.len() {
-            bytes[i] = 33 + (i % 89) as u8;
+            // Number each block, so no other 1,024-byte window can equal the range.
+            bytes[i] = match i % 89 {
+                0 => b'~',
+                1 => 33 + (i / 89) as u8,
+                at => 33 + at as u8,
+            };
             i += 1;
         }
         bytes

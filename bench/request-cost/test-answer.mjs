@@ -27,9 +27,10 @@ export function answer(name, native = false) {
   const document = input ? `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title></head><body><main><label>Amount${input}</label></main></body></html>` : page;
   const sent = typeof body === "string" ? Buffer.from(body) : encoding ? zlib.zstdCompressSync(document) : Buffer.from(document);
   const policy = name === "page-public" ? "cache-control: public, max-age=60\r\n" : turnover === "close" ? `${type ? `content-type: ${type}\r\n` : ""}connection: close\r\n` : type ? `content-type: ${type}\r\n` : keep10 ? "connection: keep-alive\r\n" : "";
-  if (status === 304) return Buffer.from(`HTTP/1.1 304 Not Modified\r\netag: ${name.includes("zstd") ? "W/" : ""}"74a77aabd34359d5"\r\nvary: accept-encoding\r\ncache-control: no-cache\r\ndate: -\r\n\r\n`);
-  if (status === 416) return Buffer.from("HTTP/1.1 416 Range Not Satisfiable\r\ncontent-length: 0\r\ncontent-range: bytes */3520\r\ncache-control: private, no-cache\r\ndate: -\r\n\r\n");
-  const asset = name.startsWith("static-") ? `etag: "74a77aabd34359d5"\r\ncache-control: ${status === 412 ? "private, no-store" : "no-cache"}\r\n${status === 206 ? "content-range: bytes 157-1180/3520\r\n" : ""}` : "";
+  const opener = "cross-origin-opener-policy: same-origin\r\n";
+  if (status === 304) return Buffer.from(`HTTP/1.1 304 Not Modified\r\netag: ${name.includes("zstd") ? "W/" : ""}"0f7aa279888e1555"\r\nvary: accept-encoding\r\ncache-control: no-cache\r\n${opener}date: -\r\n\r\n`);
+  if (status === 416) return Buffer.from("HTTP/1.1 416 Range Not Satisfiable\r\ncontent-length: 0\r\ncontent-range: bytes */3520\r\nvary: accept-encoding\r\ncache-control: private, no-cache\r\ndate: -\r\n\r\n");
+  const asset = name.startsWith("static-") ? `etag: "0f7aa279888e1555"\r\ncache-control: ${status === 412 ? "private, no-store" : "no-cache"}\r\n${status === 206 ? "content-range: bytes 157-1180/3520\r\n" : ""}${opener}` : "";
   const fields = asset + (setCookie === undefined ? "" : `set-cookie: ${setCookie}\r\n`) +
     (location === undefined ? "" : `location: ${location}\r\n`);
   const reason = status === 206 ? "206 Partial Content" : status === 412 ? "412 Precondition Failed" : status === 301 ? "301 Moved Permanently" : status === 400 ? "400 Bad Request" : status === 431 ? "431 Request Header Fields Too Large"
