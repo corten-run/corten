@@ -1204,11 +1204,8 @@ mod tests {
                     res = res.header(header::TRANSFER_ENCODING, transfer);
                 }
                 let coded = transfer.is_some_and(|transfer| transfer != "chunked");
-                let bytes = if coded {
-                    Bytes::from(encode(Coding::Gzip, b"sample", Level::Fast))
-                } else {
-                    Bytes::from_static(b"sample")
-                };
+                let bytes =
+                    if coded { Bytes::from(encode(Coding::Gzip, b"sample", Level::Fast)) } else { Bytes::from_static(b"sample") };
                 let chunk = bytes.clone();
                 let body = Body::from_stream(futures_util::stream::once(async move { Ok::<_, std::io::Error>(chunk) }));
                 let res = finish(res.body(body).unwrap(), negotiate(&accept("gzip")), None, None);

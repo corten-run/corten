@@ -993,7 +993,10 @@ async fn compression_ownership_keeps_app_transfer_coding_decodable_on_http1() {
         let end = wire.windows(4).position(|part| part == b"\r\n\r\n").expect("complete response head");
         let head = std::str::from_utf8(&wire[..end]).unwrap().to_ascii_lowercase();
         let case = format!("{path}, {accept}");
-        assert!(head.starts_with("http/1.1 200 ") && head.contains(&format!("transfer-encoding: {transfer}\r\n")), "{case}: {head}");
+        assert!(
+            head.starts_with("http/1.1 200 ") && head.contains(&format!("transfer-encoding: {transfer}\r\n")),
+            "{case}: {head}"
+        );
         match content {
             Some(coding) => assert!(head.contains(&format!("content-encoding: {coding}")), "{case}: {head}"),
             None => assert!(!head.contains("content-encoding:"), "{case}: {head}"),
