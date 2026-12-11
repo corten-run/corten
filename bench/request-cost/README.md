@@ -125,8 +125,8 @@ for review; it does not measure native submission or browser work.
 **Choosing the connection.** When either build is native-only, ordinary comparisons run
 both builds on Corten's connection in every slot. The unsuffixed cases use the native twin's
 answer and I/O checks where a twin exists. Both names remain in the plan so every slot has a
-reading: 78 slots, 56 distinct configurations. The other unsuffixed cases run their unchanged
-requests natively. A probe without native support cannot be paired this way. For a manual
+reading, and the verdict reports the slot and distinct-configuration totals. The other
+unsuffixed cases run their unchanged requests natively. A probe without native support cannot be paired this way. For a manual
 native comparison, set `REQUEST_COST_NATIVE=1` on both builds' `count.mjs` (including
 `--answers`) and `idle.mjs` commands and on `compare.mjs`, and keep the verified capability
 files with the readings. Every JSON receipt must name the collection mode: `connection: "native"`

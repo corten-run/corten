@@ -160,7 +160,6 @@ export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START
 const off = {
   // A staged route in an API: typed query parameters in, a short String out.
   get: { configuration: "api", request: get("/baseline11?a=1&b=2"), body: "3" },
-  "text-planned": { configuration: "planned-text", request: get("/baseline11?a=1&b=2"), body: "3" },
   post: { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20"), body: "23" },
   "post-absolute": { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20", true), body: "23" },
   // The same GET from a route that says `unstaged`, and the shortest unstaged answer.
@@ -337,6 +336,7 @@ const historicalCases = {
     configuration: "stalled-offer", own: true, turnover: "close", stalledOffer: true,
     request: offerRequests, body: "", type: "text/plain; charset=utf-8",
   },
+  "text-planned": { configuration: "planned-text", request: get("/baseline11?a=1&b=2"), body: "3" },
 };
 
 /** Keep every reading slot, with the native request oracle and trace controls for each row. */
