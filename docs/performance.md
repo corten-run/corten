@@ -5,8 +5,9 @@
 Speed at the user's end is Corten's first value, so every claim about it has a measured number.
 This page gathers the comparisons; how each number is taken is in the benchmark READMEs it links.
 
-The [benchmark results](../bench/results/README.md) list fresh runs by workload, measured
-commit and date. The historical tables below measure different runs.
+The [benchmark results](../bench/results/README.md) list published runs by workload, measured
+commit and date, with host sizes and pass/fail coverage in each report. Compare adapters within
+a run, not against the historical tables below.
 
 ## Reading the comparisons
 

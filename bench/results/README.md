@@ -25,11 +25,10 @@ The native tools calculate those table values at import; to apply a new calculat
 republish from the downloaded run. Other groups keep just the counts, status and measurements
 used by the publication script.
 
-Mixed Production reports functional findings alongside timing. A recorded steady window can
-have a rate without passing the timing checks, so the table shows recorded and accepted
-counts separately. For the 2026-12-11 Mixed run, the launcher stopped and the run metadata
-was recorded manually; the native summary identifies the measured commit and supplies the
-functional and timing outcomes.
+[Mixed Production](mixed-production/report.md) reports functional findings alongside
+load-paced operation rates, not successful throughput. A steady window can record a rate
+without passing its timing checks, so the table shows recorded and accepted counts separately.
+A successful launcher exit does not mean the functional gate passed.
 
 Regenerate any checked-in report without the download:
 
