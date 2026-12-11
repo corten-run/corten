@@ -797,9 +797,10 @@ establish a general ranking.
          The historical waivers ([Choice 78](docs/design.md#choice-own-http1)) do not change
          which later changes are measured or how they are read.
       6. A count over budget, a rise in allocations or idle memory, or a case the kit cannot
-         count (below). Keep the counted result. A counted miss is decided by a new head within
-         budget or the maintainer's recorded decision, not by a placement pass or a green hosted
-         job under `measured`. The only prospective exception is an instruction
+         count (below). Keep the counted result and investigate it in the measured way. A counted
+         miss is decided by a new head within budget or the maintainer's recorded decision, not
+         by a placement pass or a green hosted job under `measured`. The only prospective
+         exception is an instruction
          movement within base's three-window span on a case the change cannot reach. To use it,
          the kit must print a reach map from both builds' counted windows, matching function
          machine bytes, and show that no function with changed, added, removed or unmatched bytes
@@ -848,9 +849,11 @@ establish a general ranking.
       decided miss. A change that really allocates unevenly takes the measured way.
       For `body-reset-own`, if either build's instruction windows span more than the
       same +0.5% budget against the base median, the row is inconclusive: it cannot pass as
-      counted even when the medians are close. Keep the figures and take the measured way
-      under kind 6. Do not treat the span alone as proof of an unaffected control or
-      collect it again to find a favorable spread.
+      counted even when the medians are close. Keep the figures and take the measured way,
+      not another collection to find a favorable spread. Until the reach map or
+      [#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097)
+      lands, the measured cycles decide this inconclusive row as before; this is not a waiver
+      for a decided counted miss.
       Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
       never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:
@@ -875,8 +878,8 @@ establish a general ranking.
       it may be taken again, and the description gives the refusal and the kit's reason for
       it; a case that still cannot be counted sends the change to measured. A cost inside the
       budget is weighed in review against what the change is for. A saving is claimed in
-      instructions, not as a CPU-cost win. This is all point 2.1 asks of a counted change: no
-      cycles and no plan. Points 2.2 to 2.4 ask of it what they ask of any change.
+      instructions, not as a CPU-cost win. A change that stays counted under point 2.1 needs no
+      cycle reading or plan. Points 2.2 to 2.4 still apply.
 
       **Measured.** Give the counted figures alongside user and kernel cycles per request under
       equivalent load on a quiet Linux bench host. Name the affected workloads, including any
@@ -902,8 +905,11 @@ establish a general ranking.
       cycles as a fraction of base's user cycles, assuming unchanged kernel cycles; it is not
       a second threshold. A CPU-cost win still requires the predeclared worthwhile reduction,
       the change's bound at or below its negative, and both same-run A/A lower bounds above
-      that negative. Retain all figures. A short run is not promised to resolve, and neither
-      a counted pass nor another run chosen after its result can clear an unresolved reading.
+      that negative. Retain all figures. An unresolved reading needs the maintainer's recorded
+      decision, or, when the A/A is what made it unresolved, one larger plan predeclared before
+      any reading. A counted pass does not decide it. For that predeclared retry,
+      use the same class with `retry: true` (1.5 times its K, rounded up), keep both reports and
+      never repeat a decided miss. Review checks that the conditions for the retry were met.
       The [correctness-cost policy](#accepting-a-correctness-cost) is unchanged.
 
       For a new plan, the placement comparison reads the affected path directly; a single-build
@@ -948,13 +954,13 @@ establish a general ranking.
       as described in [Urgent patches](RELEASING.md#urgent-patches).
 
       **Trend.** The maintainers own the weekly run; the coordinator runs it and handles
-      investigation with them. Read `main` across placements against the last release weekly and
-      before a release ([the standing plan and command](bench/placement/README.md#the-trend),
+      investigation with them. Read `main` across placements against the last release weekly
+      ([the standing plan and command](bench/placement/README.md#the-trend),
       [saved rows](bench/placement/trend/README.md)). A workload is flagged when its lower bound
       is at or above +2%. A pass says no such rise was shown; it does not establish that the cost
-      is under +2%. An unread workload is not a pass. The row gates no PR, but a release from
-      `main` needs a resolved, unflagged row for its exact candidate and last release
-      ([Release readiness](RELEASING.md#readiness-checkpoints)). No row reads an untested commit
+      is under +2%. An unread workload is not a pass. The row gates no PR; only a release
+      candidate from `main` needs release evidence, under
+      [Release readiness](RELEASING.md#readiness-checkpoints). No row reads an untested commit
       or a workload outside its plan.
 
       The current release-relative run can miss a step after earlier savings and cannot separate
@@ -969,7 +975,9 @@ establish a general ranking.
       smallest narrowed interval with a direct comparison, and do not classify an unresolved
       midpoint. For smaller or diffuse drift, triage counted deltas and affected paths across
       the period instead of attributing the sum to one merge. The additional comparison and
-      automated bisect are not in the standing runner yet.
+      automated bisect are not in the standing runner yet. If the previous-head comparison
+      is not running by the fourth weekly row after this policy merges, return new measured
+      plans to a +1% margin until it is running. Do not change a plan already declared.
 
       A reading published under the rule as it stood before this paragraph was on `main` stays
       published, is never withdrawn and is read by the rule it was made under. One that was not

@@ -4,7 +4,8 @@
 //       of the bound, the pad lists and their phases, the seed
 //   node plan.mjs <plan.json> <pilot|gated> <workload> <work dir> [--sized-from <results dir>]
 //       also writes <work dir>/plan/ for build.sh, verify.sh, run.sh and report.mjs
-// README.md lists the plan's fields; one it does not list is refused. A workload's K is "pilot",
+// README.md lists the plan's fields; one it does not list is refused. A new PR workload's K names
+// a fixed class. A legacy or standing workload's K can instead be "pilot",
 // the smallest K at which the sizing check passes from that workload's pilot under this same plan
 // file and the same files it names by path, whose results --sized-from names
 // (docs/design.md#choice-placement-runs, "How many placements"); or a number, with the plan's
@@ -53,7 +54,7 @@ const FIELDS = {
   plan: ["plan", "name", "base", "head", "probe", "host", "load", "R", "placementSeconds", "pilot", "workloads"],
   probe: ["dir", "tree", "toolchain", "env", "build", "binary", "start"],
   host: ["split", "cpuModel", "cpus"], "host.cpus": ["server", "load", "driver"], load: ["threads", "connections", "seconds"], pilot: ["K", "why"],
-  workload: ["name", "declared", "request", "status", "mask", "K", "sizedFrom", "seed", "reads", "reduction", "recordsSpread", "balancedPhase", "phaseFrom", "start", "expect"],
+  workload: ["name", "declared", "request", "status", "mask", "K", "retry", "sizedFrom", "seed", "reads", "reduction", "recordsSpread", "balancedPhase", "phaseFrom", "start", "expect"],
   request: ["path", "headers", "method", "body", "chunked", "batch", "script", "countStatus"],
 };
 const unknown = (o, kind, at) => (o !== null && typeof o === "object" && !Array.isArray(o) ? Object.keys(o).filter((k) => !FIELDS[kind].includes(k)).map((k) => `${at}: "${k}" is not a field of a plan`) : []);
@@ -108,6 +109,7 @@ export function problems(plan, { historical = false } = {}) {
     const fixed = fixedClass(w.K);
     if (!fixed && w.K !== "pilot" && !(int(w.K, K_MIN) && w.K <= K_MAX)) bad(`${at}: K, from ${K_MIN} to ${K_MAX} or "pilot", or a fixed PR class (${Object.keys(PR_PLACEMENTS).join(", ")})`);
     if (fixed && (plan.R !== 4 || l.seconds !== 3 || l.threads !== 2 || l.connections !== 64 || plan.pilot !== undefined || w.balancedPhase || w.recordsSpread)) bad(`${at}: a fixed PR class needs R = 4 and 3 s turns of wrk -t2 -c64, with no pilot, balanced blocks or standing spread`);
+    if (w.retry !== undefined && (!fixed || w.retry !== true)) bad(`${at}: retry: true or absent, and only with a fixed PR class`);
     if (fixed && plan.host?.split !== true && cpuModel !== null) bad(`${at}: a fixed PR class on one host records the CPU model after assignment; use host.cpuModel: null`);
     if (fixed && (!Array.isArray(w.reads) || !w.reads.includes("margin"))) bad(`${at}: a fixed PR class reads the margin`);
     if (w.K === "pilot" && plan.pilot === undefined) bad(`${at}: K is "pilot" and the plan has no pilot`);
@@ -129,7 +131,8 @@ export function problems(plan, { historical = false } = {}) {
 
 /**
  * What one part of a plan runs for one workload. K is the part's: the pilot's, the workload's
- * number, or the K given for a workload whose K is "pilot". dry: { K, R, seconds } or null.
+ * number or fixed class, or the K given for a workload whose K is "pilot".
+ * A fixed-class retry uses 1.5 times its class K, rounded up. dry: { K, R, seconds } or null.
  * lists: the pad lists for a K, pads.mjs's unless a test gives its own.
  */
 export function resolve(plan, part, workload, { K: given, dry = null, lists } = {}) {
@@ -138,7 +141,7 @@ export function resolve(plan, part, workload, { K: given, dry = null, lists } = 
   if (part === "pilot" && plan.pilot === undefined) throw new Error("the plan has no pilot");
   const declared = part === "pilot" ? plan.pilot.K : w.K;
   const fixed = fixedClass(declared);
-  const K = dry ? dry.K : fixed ? PR_PLACEMENTS[declared] : declared === "pilot" ? given : declared;
+  const K = dry ? dry.K : fixed ? Math.ceil(PR_PLACEMENTS[declared] * (w.retry ? 1.5 : 1)) : declared === "pilot" ? given : declared;
   if (!int(K, K_MIN) || K > K_MAX) throw new Error(`${workload}: K is ${K}: ${declared === "pilot" ? "a workload sized from its pilot needs that pilot's results (--sized-from)" : `not from ${K_MIN} to ${K_MAX}`}`);
   const { balancedPhase, phaseFrom } = w;
   if (balancedPhase && !dry && !phaseFrom) throw new Error(`${workload}: balancedPhase requires phaseFrom, the ordinary pilot record's SHA-256`);
@@ -148,7 +151,7 @@ export function resolve(plan, part, workload, { K: given, dry = null, lists } = 
   return {
     name: plan.name, part, workload, dry, K, declaredK: declared, sizedFrom: w.sizedFrom ?? null, R, seconds, seed: w.seed, rank, lowerRank: K + 1 - rank, P, Q, coverage: coverage(P, Q),
     ...(balancedPhase ? { balancedPhase, ...(phaseFrom ? { phaseFrom } : {}) } : {}),
-    ...(fixed && { fixedK: declared, margin: PR_MARGIN }),
+    ...(fixed && { fixedK: declared, margin: PR_MARGIN, ...(w.retry && { retry: true }) }),
     sides: part === "pilot" ? ["base"] : ["base", "head"], comparisons: comparisons(part, workload), schedule: schedule(part, workload, K, w.seed, balancedPhase),
     base: plan.base, head: plan.head, reduction: w.reduction, reads: w.reads, recordsSpread: w.recordsSpread, declared: w.declared,
   };
@@ -165,7 +168,7 @@ export function thresholds(r) {
 export function declaration(r) {
   const c = r.coverage, unit = r.balancedPhase ? "block" : "placement";
   return [
-    `${r.part} ${r.workload}${r.dry ? " (DRY RUN: a test of the scripts, read for nothing)" : ""}: K = ${r.K} ${r.balancedPhase ? `balanced-phase blocks (${r.P.length} placements per comparison)` : "placements"}${r.dry || r.part === "pilot" ? "" : r.fixedK ? ` (fixed PR class: ${r.fixedK})` : r.declaredK === "pilot" ? " (from the pilot, by the sizing rule)" : ` (the plan's number, which it says was sized from: ${r.sizedFrom})`}, R = ${r.R} recorded pairs each${r.balancedPhase ? " placement" : ""} after one that is not, ${r.seconds} s turns; comparisons ${r.comparisons.join(" and ")}`,
+    `${r.part} ${r.workload}${r.dry ? " (DRY RUN: a test of the scripts, read for nothing)" : ""}: K = ${r.K} ${r.balancedPhase ? `balanced-phase blocks (${r.P.length} placements per comparison)` : "placements"}${r.dry || r.part === "pilot" ? "" : r.fixedK ? ` (fixed PR class: ${r.fixedK}${r.retry ? ", predeclared retry" : ""})` : r.declaredK === "pilot" ? " (from the pilot, by the sizing rule)" : ` (the plan's number, which it says was sized from: ${r.sizedFrom})`}, R = ${r.R} recorded pairs each${r.balancedPhase ? " placement" : ""} after one that is not, ${r.seconds} s turns; comparisons ${r.comparisons.join(" and ")}`,
     ...(r.part === "pilot" ? [`a pilot: an A/A of the base read only for the spread of its ${unit} medians, to size K; it reads no threshold`] : [`thresholds: ${thresholds(r).join("; ")}`, `the A/A ${r.recordsSpread ? "records a placement spread for the workload, if it is complete and resolves" : "records no placement spread"}`]),
     `the bound is the ${ord(r.rank)} smallest of the ${r.K} ${unit} medians, the lower bound the ${ord(r.lowerRank)}; the order is drawn from seed ${r.seed}`,
     `pads p (${r.balancedPhase ? "the first side of both comparisons" : "base and head in the change, the A/A's first side"}): ${r.P.join(" ")}`,
@@ -338,7 +341,7 @@ async function main(argv) {
   writeFileSync(join(out, "resolved.sh"), Object.entries(vars).map(([k, v]) => `${k}=${quote(v)}\n`).join(""));
   console.log(declaration(r).join("\n"));
   console.log(inputsLine(list));
-  if (part === "gated" && !dry && !sized) console.log(`K = ${r.K} is not checked by the kit: no --sized-from names results of this kit to check it from, and the report says so in every reading`);
+  if (part === "gated" && !dry && !sized && !r.fixedK) console.log(`K = ${r.K} is not checked by the kit: no --sized-from names results of this kit to check it from, and the report says so in every reading`);
   console.log(`written: ${out}`);
 }
 

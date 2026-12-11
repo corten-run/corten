@@ -7526,8 +7526,8 @@ rules something out.
     that each stay under the budget add up to this line does not see, and nothing reopens this
     Choice for it: [design Choice 76](#choice-counted-or-measured) leans for that on
     the trend, [`bench/placement/trend`](../bench/placement/trend/README.md), which reads
-    `main`'s cycles, not its instructions, against the last release and gates nothing, and on
-    the kit's counts a release takes of its candidate against the last release
+    `main`'s cycles, not its instructions, against the last release and informs release readiness,
+    and on the kit's counts for a patch prepared from a release tag
     ([RELEASING.md](../RELEASING.md#readiness-checkpoints)); the kit counts with jemalloc
     preloaded, which is what a rise read with glibc's allocator was to be counted again with
     before it was believed, since in `tests::server::what_a_request_over_tcp_costs` a count on
@@ -10011,13 +10011,20 @@ rules something out.
     is an in-sample sizing estimate, not a held-out failure rate. Ineligible pilots contribute
     no size. The turns estimate uses twice the observed mean seconds per pilot placement for
     the change and its same-run A/A, excluding builds and verification. The new gate retains
-    the matched change and A/A, all checks, and the same one-sided nominal 95% rank. Both A/A
-    bounds must be strictly below +2% at the chosen K; an A/A that does not resolve stays not
-    passed. No new pilot, rerun or downgrade to counted clears it. A CPU win still needs the
+    the matched change and A/A, the checks on their turns and answers, and the same one-sided
+    nominal 95% rank. Both A/A bounds must be strictly below +2% at the chosen K; an A/A that
+    does not resolve stays not passed. Only one retry is allowed, on a larger plan predeclared
+    before any reading. No new pilot or downgrade to counted clears it. A CPU win still needs the
     separately declared reduction bound as well as the two A/A lower bounds. A short run's
     confidence interval cannot reliably distinguish each individual +1% regression.
 
-    **Runtime and resolution.** In a retrospective replay of 24 complete ordinary gates,
+    What is given up is sizing on the current setup and the pilot's binding independence and
+    zero-centering screen. Ten of the 46 archived pilots were ineligible, nine on their lag-1
+    or run-order tests. The fixed-class report runs the same eligibility diagnostics on the
+    same-run A/A, but they neither size K nor veto a comparison by themselves. Dependence can
+    make the nominal rank less reliable; record the diagnostics for review.
+
+    **Runtime and resolution.** In a retrospective replay of 24 complete archived gates,
     take prefixes in execution order, after both comparisons at each index. Estimate elapsed
     time by apportioning the recorded total turn time evenly across the index pairs. For each
     prefix, recalculate the nominal 95% rank and take the larger of the two A/A upper bounds,
@@ -10086,13 +10093,14 @@ rules something out.
     is not measured by this gate: the unpadded comparisons were diagnostics only. This Choice
     adds no release-against-release rule of its own. That comparison includes every change
     since the previous release and cannot attribute cost to one pull request. The
-    [release policy](../RELEASING.md#readiness-checkpoints) requires its own exact-candidate trend
-    row; that row is not a pull-request placement verdict.
+    [release policy](../RELEASING.md#readiness-checkpoints) requires its own candidate trend row,
+    with a preparation-only allowance and maintainer decisions for exceptional patches. That row
+    is not a pull-request placement verdict.
 
     **Workloads on separate hosts.** The placements are sampled within a workload, not across a
-    pull request's list of workloads. A work directory holds one workload's part. Its K comes
-    from a pilot or an earlier eligible A/A on the same setup, and its change is read against its
-    own A/A. So [Pull requests, item 2](../CONTRIBUTING.md#workloads-on-separate-hosts) allows a
+    pull request's list of workloads. A work directory holds one workload's part. A new PR plan's
+    K comes from its fixed class. A previously declared plan can instead use a pilot or an earlier
+    eligible A/A on the same setup. Each change is read against its own same-run A/A. So [Pull requests, item 2](../CONTRIBUTING.md#workloads-on-separate-hosts) allows a
     new plan to assign workloads to separate hosts of one CPU model before its first turn,
     each comparison still paired within one system. A reading then says what the change does
     to a workload on its named host. It does not attribute a difference between workloads to
@@ -10200,10 +10208,9 @@ rules something out.
     read, not what it compares); value
     (Fast, and proven fast; Verified, not assumed, README Values).
 
-    Revisit when: more than one in twenty of the first twenty complete, fixed-class A/As in
-    any class do not resolve, or a workload changes its result when read on another otherwise
-    eligible host with a resolved A/A. The fixed sizes traded away current-setup sizing; use
-    actual run outcomes to check that trade. Also revisit when a balanced-phase pilot shows
+    Revisit when: more than two of any twenty consecutive complete, first-attempt A/As in the
+    same fixed class do not resolve. The fixed sizes traded away current-setup sizing; use those
+    run outcomes to check that trade. Also revisit when a balanced-phase pilot shows
     dependence, drift or no eligible size, a gated
     A/A at a sized K fails to resolve, or a same-phase cost at or above +1% recurs in independent
     declared runs whose block verdict passes, reopening whether the equal-weight average
@@ -10712,31 +10719,39 @@ rules something out.
     between builds. Source reachability is not enough: inlining, thin LTO and layout can change
     the executable comparison. The reach map must use the counted windows of both binaries,
     show all changed or unmatched functions and what cases hit them, and survive independent
-    review. Until the kit can print it, the exception is unavailable. The +0.5% instruction,
-    allocation and idle rules stay. New measured plans use [Choice 72](#choice-placement-runs)'s
+    review. Until the kit can print it, the exception is unavailable. The reach-map follow-up
+    also adds request variants to check work outside the repeated fixtures. The +0.5% instruction,
+    allocation and idle rules stay. A separate follow-up will count syscalls by name and allocated
+    bytes, and require a multi-worker measured case for changes to locks or shared atomics.
+    New measured plans use [Choice 72](#choice-placement-runs)'s
     fixed classes and +2% of total cycles; [Choice 71](#choice-layout-floor) applies only where
     the legacy rule did. A reading already declared finishes under its original rules. A future
-    simulated cost estimate is report-only and cannot fail a pull request. Pin its geometry,
-    measure placement sensitivity and score independent archived pairs against measured user
-    cycles before reconsidering it as a decision metric.
+    simulated cost estimate is report-only and cannot fail a pull request. It runs in its own
+    process and job on kept connections only, without changing the authoritative counted
+    readings. Pin its geometry, measure placement sensitivity and score independent archived
+    pairs against measured user cycles and instructions alone before reconsidering it as a
+    decision metric.
 
     The [standing trend](../bench/placement/README.md#the-trend), owned by maintainers, compares
     `main` with the last release on its standing workloads across placements. No pull request
-    waits for it. [Releases from main](../RELEASING.md#readiness-checkpoints) require a resolved
-    row on the exact candidate, with no workload flagged against the release at +2% on the
-    lower bound. A row that resolves shows only the two trees and workloads it names; earlier
+    waits for it. [Releases from main](../RELEASING.md#readiness-checkpoints) take a row against
+    the last release, flagging any workload whose lower bound is at or above +2%. Normally the
+    row must resolve and remain unflagged; the release rule covers preparation-only changes,
+    urgent patches and accepted correctness costs. A row shows only the trees and workloads it names; earlier
     savings can hide a new cost. The 2026-12-10 row's measured medians were -7.43% and -8.38%;
     it could not reveal an isolated +2% step concealed by those savings. A release tag need
     not be an ancestor of `main`, as the 2026-12-03 row shows.
 
     The planned next comparison is against the prior row's head, not a subtraction of rows.
     It adds workload coverage and flags a resolved lower bound above +0.5%. That veto is
-    prospective until the runner implements it. Maintainers bisect a step with a lower bound
+    prospective until the runner implements it. The underlying coverage gap is tracked in
+    [#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113). Maintainers bisect a step with a lower bound
     of at least +1% across first-parent merges with the same workload and resolved A/As, then
     check attribution with a direct narrow comparison. Unresolved readings must not become
     bisect verdicts. A weaker or diffuse drift has no single culprit established by a bisect;
     the prospective per-merge counted series helps trace the counted part and does not measure
-    cycles. Another prospective check audits one randomly selected counted PR per week across
+    cycles. A comparison against the last release in a PR's Request Cost comment is context only,
+    not a gate or a second measured run. Another prospective check audits one randomly selected counted PR per week across
     placements; neither new workload coverage nor this audit is in the standing run today.
 
     The performance verdict and the decision to ship a necessary fix answer different
@@ -11276,7 +11291,7 @@ rules something out.
     twice the four pages, so the floor still sees a field a connection keeps, which is
     arithmetic no run has read, resident memory moving by the allocator's size classes and
     not by a field's bytes; and a count attributes a cost to one pull request where a reading of `main` against
-    a release cannot, so the count gates and the trend reports); reasoned, historical (a server
+    a release cannot, so the count informs the PR decision and the trend informs the release); reasoned, historical (a server
     never ran the code behind `App::own_http1` unless the app opted in, while the switch was off
     by default: the premise of the exception for that code, which no longer holds and no longer
     decides a change now that the switch is the default); bet (untested, and what the maintainer's decision of 2026-11-29 leaves unmeasured: a pull
@@ -11288,19 +11303,19 @@ rules something out.
 
     Revisit when: the prospective simulator gets the sign wrong where measured user cycles
     move by more than 1%, or does not improve over instructions alone on held-out readings;
-    leave it report-only. Revisit the margin when the prospective row-over-row lower bound is
+    leave it report-only. If the previous-head comparison is not running by the fourth weekly
+    row after this policy merges, return new measured plans to +1% until it is running; keep
+    declarations already made. Revisit the margin when the prospective row-over-row lower bound is
     above +0.5% two weeks running, a bisect cannot isolate a flagged step, or more than one in
     eight of the randomly audited counted pull requests shows a regression of at least +1%.
     If more than about 10% of counted pull requests need the future reach-map exception, fix
     the noisy case instead of relying on it. These signals require the named follow-ups before
     they can be observed. Also revisit when a fix accepted with a performance cost is later shown to regress paths not
     identified in its review or to cost materially more than the decision allowed for;
-    the kit's counts of a release's candidate against the last release's tag,
-    which [RELEASING.md](../RELEASING.md#readiness-checkpoints) has a release take, are over 2%
-    more in a case (four budgets, a proposal as the budget is) at a release after the first to
-    record them, whose count is the baseline, the changes before it not having been counted,
-    or cannot be taken because the
-    probe does not build against that tag, so nothing bounds what counted costs add up to;
+    the kit's counts for a patch from a release tag, taken under
+    [RELEASING.md](../RELEASING.md#readiness-checkpoints), are more than 2% over the last release
+    in a case (four instruction budgets, a proposal as the budget is), or the probe does not
+    build against that tag and the counts cannot be taken;
     further hosted same-binary readings across runner and allocator versions establish a
     tighter floor for live bytes; do not use the historical resident-span model to set it;
     a change shown to hold memory a connection keeps passes the idle rule under the four
@@ -11311,17 +11326,11 @@ rules something out.
     a change that merged counted is later read, by the trend or by any reading
     across placements, to cost a request more than +1% of its cycles, so the list misses a kind
     or the budget is too wide; the trend moves past its threshold with every change since the
-    last release counted inside the budget; the trend's table holds four weekly rows, when its
-    threshold, settled at +2% on the lower bound by the maintainer on 2026-11-27, is read
-    again against what those runs resolved and read, including which workloads they left
-    unread (this entry first named the trend's first run with every workload read, which the
-    run of 2026-11-26 met, showing what a run of the plan resolves and not what rise a release
-    can carry, and then the maintainer settling the threshold, which the ruling of 2026-11-27
-    met: The trend's first run and The threshold settled, above); another row leaves the same
+    last release counted inside the budget; another row leaves the same
     workload unread, or one row leaves all workloads unread, so check what accumulated costs
     the trend has not been able to read (the first unread workload was `plain` on 2026-12-03);
-    a release from `main` is made without a resolved, unflagged standing row for exactly its
-    head and previous release, so the release guard is missing; a future
+    a release from `main` ships without a candidate trend record that meets the release policy,
+    so the release guard is missing; a future
     no test sizes is found to have grown under a counted change; repeats of one binary differ
     by more than a quarter of the budget in a kept-connection case, or the medians of three
     windows do in a turnover case (single turnover windows already do, under Stands on), so a

@@ -27,16 +27,24 @@ keeping or changing the cadence. No schedule is in effect until approved.
    for the candidate and link the recovery issue in the release-preparation pull request, or
    keep the record private under [Urgent patches](#urgent-patches). This does not waive review,
    required checks, candidate-versus-tag evidence below, publication approval or any applicable
-   P0/P1 defect. For a release from `main`, the
-   [standing trend](bench/placement/trend/README.md) must read the exact candidate against
-   the last release's tag, with every standing workload complete, its A/A resolved and no
-   flagged regression. A row that is unread, flagged or for another commit or tag does not
-   qualify. The current threshold is a lower bound at or above +2% against the release.
-   Only after the runner adds a matched comparison with the previous row's head does a
-   row-over-row lower bound above +0.5% also block release; do not infer one from old rows.
-   Keep the exact candidate's row and its receipts with the release record before tagging;
-   do not advance the candidate by merging its results into `main` first. Publish the row
-   to the trend page separately. Request Cost's counts do not replace a required trend row.
+   P0/P1 defect. For a release from `main`, take the
+   [standing trend](bench/placement/trend/README.md) row for the candidate against the last
+   release's tag. Normally every standing workload must be read, its A/A must resolve, and no
+   workload may be flagged. The current threshold is a lower bound at or above +2% against the
+   release. When the runner adds a matched comparison with the previous row's head, a
+   row-over-row lower bound above +0.5% also flags the row; do not infer one from old rows.
+   A row for another commit or tag does not qualify, except for the preparation-only allowance
+   below. Keep the row and its receipts with the release record before tagging; do not advance
+   the candidate by merging its results into `main` first. Publish the row to the trend page
+   separately. Request Cost's counts do not replace the row.
+
+   For an urgent patch or a fix with an accepted correctness cost, still take and record the row.
+   An unread or flagged row goes to the maintainer for a recorded decision rather than blocking
+   release. If the patch cannot wait for the turns to finish, record the row as unread at the
+   decision and attach its result when it finishes. Record why shipping without a pass is
+   necessary, with the evidence and follow-up as above. An unread row may be taken again on
+   a later date only if no workload was flagged. For an embargoed fix keep the row, receipts
+   and decision in the private record.
 
    For a patch from a release tag, use
    [Request Cost's release comparison](bench/request-cost/README.md#compare-a-release-with-its-candidate)
@@ -116,9 +124,12 @@ publication.
 4. Record the resulting commit SHA on `main`. Confirm the release gates against that exact
    commit, including green CI, a passing
    [long HTTP/1.1 differential gate](docs/design.md#choice-own-http1) on that `main` tip,
-   the workspace publish dry run in the checks, the resolved and unflagged trend row from
-   [Readiness checkpoints](#readiness-checkpoints) for that SHA, and
-   `node scripts/changelog.mjs --check-release` from a clean checkout of that SHA. The command
+   the workspace publish dry run in the checks, the trend evidence from
+   [Readiness checkpoints](#readiness-checkpoints), and `node scripts/changelog.mjs --check-release`
+   from a clean checkout of that SHA. For the trend only, a row on the preparation merge's
+   first parent may stand for the candidate if the preparation PR changed no request-path
+   code or other input that could change the standing workloads' measurements. Record both
+   SHAs and why the row still applies. The command
    fails if any fragments or inline Unreleased entries remain. The pending-notes link may stay.
    If a fragment or an inline entry lands after collection, rerun preparation from the updated
    base. If preparation already merged, restore its consumed fragments and prior inline
@@ -126,7 +137,7 @@ publication.
    alone), and rerun step 3 in a follow-up preparation PR, keeping any notes that arrived since
    the original cut. A check on the pull
    request head or a later tip is not a check on this candidate. If the candidate changes,
-   repeat validation on the new SHA before tagging it.
+   repeat validation on the new SHA before tagging it, except for the trend allowance above.
 
 ### Patch from a release tag
 

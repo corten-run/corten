@@ -46,6 +46,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].status` | The status every compared answer must have. For a timed 4xx or 5xx, also set `request.countStatus` to the same integer. The load client then checks each response's status, not just its total number of HTTP errors. A different status, incomplete accounting or transport error still refuses the turn. This adds work on the load client, not the measured server. Compare builds within the same workload; do not infer identical load throughput to the default GET. |
 | `workloads[].mask` | The header values masked when two answers are compared: `{ "header": name }`, with `"range": [low, high]` for one the workload's cost depends on. `[]` when none. Every masked header must differ between two starts of the base, and one with a range (`low` under `high`) must also be within it in every answer; a single stated value could not do both, so the kit takes a range alone. A header with a range that the two starts send alike stops the run at `verify.sh`: see [what it does not do](#what-it-does-not-do), item 12. |
 | `workloads[].K` | One of the [fixed PR classes](#fixed-pr-classes). For a previously declared plan or standing trend, `"pilot"` (the smallest K the sizing check passes from this plan's pilot) or a number from 5 to 254. |
+| `workloads[].retry` | Optional, `true` only with a fixed PR class. The predeclared fallback uses 1.5 times the class K, rounded up. See [Fixed PR classes](#fixed-pr-classes). |
 | `workloads[].sizedFrom` | With a number for K, and only then: which eligible A/A the number was sized from, in words a reader can follow to it (where it is kept, its run, its comparison). The declaration and the report print it. |
 | `workloads[].seed` | The seed of the order its placements run in. |
 | `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. In a pull request's comparison, one a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. The former requirement for making `App::own_http1` the default asked for the margin on every workload, with the reduction too on one read for a CPU-cost win; no single build would decide it. The maintainer waived that reading, not the kit's checks ([design Choice 78](../../docs/design.md#choice-own-http1)). |
@@ -128,10 +129,14 @@ when claiming a CPU-cost win. Set `recordsSpread` to `false` and omit `pilot`, `
 `balancedPhase`. Run the `gated` part without `--sized-from` or `--phase-from`; there is no
 separate pilot. The kit resolves the class's K, runs the change and its own two-direction A/A,
 and holds all three upper bounds strictly below +2% in total cycles. It reports the equivalent
-user-cycle percentage assuming kernel cycles are fixed. A missing or unresolved bound stays
-not passed. Declaring a class does not prove the workload belongs to it; review checks the
-actual work before accepting the comparison. Previously declared plans and the standing trend
-keep their sizing and +1% A/A rules.
+user-cycle percentage assuming kernel cycles are fixed. It prints the pilot's eligibility
+statistics on the same-run A/A as diagnostics, not as a separate gate. A missing or unresolved
+bound stays not passed. To retain a fallback, publish a second plan with `retry: true` and the
+same workload and class before the first turn. Run it at most once, only when the first plan's
+A/A did not give a usable reading, not to replace a decided miss. Retain both reports. The kit
+checks the larger K; review checks predeclaration and why the retry was taken. Declaring a class
+does not prove the workload belongs to it; review checks the actual work. Previously declared
+plans and the standing trend keep their sizing and +1% A/A rules.
 
 ## Balanced-phase blocks
 
@@ -320,8 +325,9 @@ where it really is (a link is followed), not there yet, in a directory that is. 
 alone until the command ends. The row is then in `trend/README.md`, to be committed as it is,
 and `<run dir>` is what its figures are read from, to be kept as any run's results are.
 For [release evidence](../../RELEASING.md#readiness-checkpoints), verify the row's head and tag
-against the exact release candidate and last release. Keep `row.md` and its receipts with the
-release record before committing the page update, which would otherwise advance `main`.
+against the last release and candidate (or its preparation-only parent as the release policy
+allows). Keep `row.md` and its receipts with the release record before committing the page
+update, which would otherwise advance `main`.
 
 The trend's plan is a plan as [the plan file](#the-plan-file) above, less what only a run can
 give, with the rules that give it. A field that is not in this table is refused.

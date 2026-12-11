@@ -8,8 +8,9 @@ placements, so that costs that each passed do not add up unseen
 command, `node bench/placement/trend.mjs <run dir>`, which adds the row. A table with no row
 means no run's row has been published here, not that nobody has made a run.
 
-A row gates no pull request. A release from `main` needs a resolved, unflagged row for its exact
-candidate and the last release ([Release readiness](../../../RELEASING.md#readiness-checkpoints)).
+A row gates no pull request. A release from `main` takes a row against the last release;
+[Release readiness](../../../RELEASING.md#readiness-checkpoints) says which candidate it reads
+and when an unread or flagged row goes to the maintainer for a decision.
 For a workload it reads, the row compares the two trees it names, every difference between them
 together, and attributes a cost to none of them. `v0.3.1` (made on `patch/0.3.1`) is not an ancestor of the
 2026-12-03 row's head, so that row's difference need not be only what `main` merged after the

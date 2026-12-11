@@ -140,7 +140,7 @@ export function read(dir) {
   if (existsSync(join(dir, "DRYRUN")) !== Boolean(dry)) refused.push("the results and their plan do not agree on whether this is a dry run");
   let r;
   try { r = resolve(plan, saved.part, saved.workload, { K: saved.declaredK === "pilot" ? saved.sized?.K : undefined, dry }); } catch (e) { return { refused: [...refused, `plan.mjs gives no run for the results' plan: ${e.message}`] }; }
-  for (const k of ["K", "R", "seconds", "seed", "P", "Q", "schedule", "balancedPhase", "phaseFrom", "fixedK", "margin"]) if (!same(r[k], saved[k])) refused.push(`resolved.json's ${k} is not what plan.mjs gives for the plan`);
+  for (const k of ["K", "R", "seconds", "seed", "P", "Q", "schedule", "balancedPhase", "phaseFrom", "fixedK", "margin", "retry"]) if (!same(r[k], saved[k])) refused.push(`resolved.json's ${k} is not what plan.mjs gives for the plan`);
   if (r.fixedK && saved.sized != null) refused.push("a fixed PR class does not have a pilot sizing record");
   if (text("schedule.txt") !== scheduleLines(r.schedule)) refused.push(`schedule.txt is not the seeded order of ${r.part} ${r.workload}, K = ${r.K}, seed ${r.seed}`);
   const { part, workload: W, K, R, P, Q, balancedPhase } = r, count = P.length;
@@ -299,8 +299,7 @@ export function sizing(dir, K, { balancedPhase } = {}) {
   say(`sizing from ${c} of run ${run.runId} (plan ${run.planSha}): ${r.observations.length} of ${run.K} ${unit}s read, R = ${run.R}`);
   if (run.dry) { say("a dry run sizes nothing"); return out; }
   const el = pilotEligibility(r);
-  say(`eligible: ${el.eligible ? "yes" : "no"} (every ${unit} read with all its pairs: ${r.complete ? "yes" : "no"}; lag-1 autocorrelation r1 ${p3(el.lag1.r1)}, p ${p3(el.lag1.p)}; Spearman's correlation with run order rho ${p3(el.spearman.rho)}, p ${p3(el.spearman.p)}; zero inside ${fmt(el.zero.low)} to ${fmt(el.zero.high)}, the ${ord(el.zero.ranks?.[0])} to the ${ord(el.zero.ranks?.[1])} sorted median: ${el.zero.inside ? "yes" : "no"})`);
-  say(`${unit} medians: standard deviation ${width(el.sd)}; Shapiro-Wilk p ${p3(el.shapiroWilk.p)}, Anderson-Darling p ${p3(el.andersonDarling.p)}; models kept: ${el.models.join(" and ")}`);
+  for (const line of eligibilityLines(el, r.complete, unit)) say(line);
   out.models = el.models;
   if (!el.eligible) { say("an A/A that is not eligible sizes nothing"); return out; }
   // In the order of the placements' indices, as size.mjs's readPilot gives them: the smoothed
@@ -320,6 +319,10 @@ export function sizing(dir, K, { balancedPhase } = {}) {
 }
 
 const pilotEligibility = (r) => eligibility({ complete: r.complete, medians: [...r.observations].sort((a, b) => a.seq - b.seq).map((p) => p.stats[GATE].median) });
+const eligibilityLines = (el, complete, unit) => [
+  `eligible: ${el.eligible ? "yes" : "no"} (every ${unit} read with all its pairs: ${complete ? "yes" : "no"}; lag-1 autocorrelation r1 ${p3(el.lag1.r1)}, p ${p3(el.lag1.p)}; Spearman's correlation with run order rho ${p3(el.spearman.rho)}, p ${p3(el.spearman.p)}; zero inside ${fmt(el.zero.low)} to ${fmt(el.zero.high)}, the ${ord(el.zero.ranks?.[0])} to the ${ord(el.zero.ranks?.[1])} sorted median: ${el.zero.inside ? "yes" : "no"})`,
+  `${unit} medians: standard deviation ${width(el.sd)}; Shapiro-Wilk p ${p3(el.shapiroWilk.p)}, Anderson-Darling p ${p3(el.andersonDarling.p)}; models kept: ${el.models.join(" and ")}`,
+];
 const pilotMedians = (r) => r.observations.map((p) => [p.stats[GATE].median, p.stats[GATE].swapped]); // index order
 
 function ordinaryPilot(dir) {
@@ -435,7 +438,14 @@ export function report(dir, { phaseFrom = null } = {}) {
       const base = results[`change-${W}`];
       const costs = (measure) => median(base.observations.map((p) => p.stats[measure].a));
       const equivalent = base.complete ? threshold * costs(GATE) / costs("cycles, user") : null;
+      const aaResult = results[`aa-${W}`], el = pilotEligibility(aaResult);
       json.gated.fixedK = run.fixedK;
+      if (run.retry) {
+        json.gated.retry = true;
+        out.push("- Predeclared fixed-class retry: verify the first A/A did not resolve and keep both reports.");
+      }
+      json.gated.aaDiagnostics = el;
+      out.push("- Same-run A/A pilot diagnostics (not a second gate):", ...eligibilityLines(el, aaResult.complete, unit).map((line) => `  - ${line}`));
       json.gated.threshold = threshold;
       json.gated.userEquivalent = equivalent;
       out.push(equivalent === null ? "- User-cycle equivalent: unavailable without a complete change comparison."

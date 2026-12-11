@@ -302,10 +302,17 @@ test("fixed PR classes pin K, the measured load and the +2% margin without pilot
     assert.deepEqual([gated.K, gated.fixedK, gated.margin, gated.schedule.length], [K, kind, 0.02, 2 * K]);
     assert.match(declaration(gated).join("\n"), /the margin \(\+2%, no floor\)/);
     assert.throws(() => resolve(p, "pilot", "plain"), /no pilot/);
+    p.workloads[0].retry = true;
+    assert.deepEqual(problems(p), []);
+    const retry = resolve(p, "gated", "plain");
+    assert.deepEqual([retry.K, retry.retry, retry.margin], [Math.ceil(1.5 * K), true, 0.02]);
+    assert.match(declaration(retry).join("\n"), /predeclared retry/);
   }
   for (const K of ["other", "constructor", ["ordinary"]]) has(problems(plan(fixed(K))), "a fixed PR class");
   const refuse = (edit, reason) => has(problems(plan((p) => { fixed()(p); edit(p); })), reason);
   refuse((p) => { p.R = 3; }, "needs R = 4");
+  refuse((p) => { p.workloads[0].retry = false; }, "retry: true or absent");
+  has(problems(plan((p) => { p.workloads[0].retry = true; })), "only with a fixed PR class");
   refuse((p) => { p.load.seconds = 2; }, "3 s turns");
   refuse((p) => { p.host.cpuModel = "Xeon"; }, "host.cpuModel: null");
   refuse((p) => { p.pilot = { K: 100 }; }, "no pilot");
@@ -321,6 +328,13 @@ test("fixed K reports the user equivalent, enforces both upper bounds, and fails
   const pass = read(() => 0.015);
   assert.deepEqual([pass.json.K, pass.json.sized, pass.json.gated.fixedK, pass.json.gated.reading], [23, null, "ordinary", "pass"]);
   near(pass.json.gated.userEquivalent, 0.02 / 0.75);
+  assert.equal(pass.json.gated.aaDiagnostics.K, 23);
+  assert.match(pass.md, /Same-run A\/A pilot diagnostics \(not a second gate\)/);
+  for (const text of ["lag-1 autocorrelation", "Spearman's correlation", "zero inside", "Shapiro-Wilk", "Anderson-Darling"]) has([pass.md], text);
+  // A persistent A/A shift below the margin can fail the eligibility screen without vetoing a pass.
+  const screened = read((c) => c === "aa-plain" ? 0.01 : 0);
+  assert.equal(screened.json.gated.aaDiagnostics.eligible, false);
+  assert.equal(screened.json.gated.reading, "pass");
   assert.match(pass.md, /of total cycles is \+2\.67% of base's user cycles if kernel cycles stay fixed/);
   assert.equal(pass.json.gated.shadowCurtailment.checks.aaSwappedMargin.threshold, 0.02);
   assert.equal(read((c) => c === "aa-plain" ? 0 : 0.021).json.gated.margin, "misses +2%");
@@ -331,6 +345,17 @@ test("fixed K reports the user equivalent, enforces both upper bounds, and fails
   const tampered = read(() => 0, (dir, put, r) => put(join("plan", "resolved.json"), JSON.stringify({ ...r, margin: 0.01 })));
   assert.equal(tampered.exit, 2);
   has(tampered.json.refused, "resolved.json's margin is not what plan.mjs gives");
+});
+
+test("a fixed class cannot pass with an incomplete A/A even when the change is complete", () => {
+  const r = report(results({ edit: fixed(), change: () => 0, touch: (dir) => {
+    rmSync(join(dir, "aa-plain", "p001", "placement.txt"));
+  } }));
+  assert.equal(r.exit, 1);
+  assert.deepEqual(r.json.complete, { "aa-plain": false, "change-plain": true });
+  assert.deepEqual([r.json.gated.aaBound, r.json.gated.aaBoundSwapped], [null, null]);
+  assert.equal(r.json.gated.aaDiagnostics.eligible, false);
+  assert.equal(r.json.gated.margin, "the A/A has no bound: does not pass");
 });
 
 test("shadow curtailment waits for the late placement that can flip the margin", () => {
