@@ -569,8 +569,9 @@ fn gathered(data: &mut [u8], mut kept: usize, count: &mut u32) -> (usize, usize)
         if at == 2 || !data[read + at..].starts_with(b"\r\n") || size > GATHER as u64 {
             break;
         }
+        let size = size as usize;
         let start = read + at + 2;
-        let end = start + size as usize;
+        let end = start + size;
         if end > GATHER.min(data.len()) {
             break;
         }
