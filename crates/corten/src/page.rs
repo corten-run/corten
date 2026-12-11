@@ -691,9 +691,8 @@ impl<'a> NavTo<'a> {
 pub struct NavLinks<T> {
     /// The URLs one after another, not escaped.
     urls: String,
-    /// Where each entry's URL ends, whether it is a section, how deep it is when it holds the
-    /// page, its item, and whether the runtime may prefetch it.
-    entries: Vec<(usize, bool, Option<usize>, T, bool)>,
+    /// Where each URL ends, whether it is a section, its item, and whether it may be prefetched.
+    entries: Vec<(usize, bool, T, bool)>,
     /// The index of the winner, if any.
     winner: Option<usize>,
     /// The group the runtime ranks these links in (`data-nav-group`): 32 bits of a hash of the
@@ -771,7 +770,7 @@ impl<T> NavLinks<T> {
         let mut start = 0;
         let plain = std::str::from_utf8(&self.group).expect("hex digits");
         let also = self.also.as_deref();
-        self.entries.iter().enumerate().map(move |(index, (end, section, _, item, prefetch))| {
+        self.entries.iter().enumerate().map(move |(index, (end, section, item, prefetch))| {
             let url = &self.urls[start..*end];
             start = *end;
             let group = match also {
@@ -823,11 +822,10 @@ impl crate::view::Attrs for NavLink<'_> {
     fn render_attrs(&self, out: &mut String) {
         out.push_str(r#" href=""#);
         crate::view::escape_into(self.url, out);
-        out.push('"');
         out.push_str(if self.order_and_flags & 1 != 0 {
-            r#" data-nav="section" data-nav-group=""#
+            r#"" data-nav="section" data-nav-group=""#
         } else {
-            r#" data-nav data-nav-group=""#
+            r#"" data-nav data-nav-group=""#
         });
         out.push_str(self.group);
         out.push_str(r#"" data-nav-order=""#);
@@ -860,7 +858,15 @@ fn write_nav_order(order: usize, out: &mut String) {
 /// How deep an entry is, by its path without the query, fragment or trailing `/`, when it holds
 /// `path`; the runtime's rule for the links of one `data-nav-group` (`markCurrent` in `corten.js`).
 fn holds(path: &str, url: &str, section: bool) -> Option<usize> {
-    is_current(path, url, section).then(|| url.split(['?', '#']).next().unwrap_or(url).trim_end_matches('/').len())
+    if !section {
+        // An exact page can only match at the end of its path, before any query or fragment.
+        let suffix = url.strip_prefix(path)?;
+        return (matches!(suffix.as_bytes().first(), None | Some(b'?' | b'#')) && is_path(path))
+            .then(|| path.trim_end_matches('/').len());
+    }
+    let end = url.bytes().position(|b| matches!(b, b'?' | b'#')).unwrap_or(url.len());
+    let href = &url[..end];
+    holds_path(path, href, true).filter(|_| is_path(href))
 }
 
 /// [`holds`] for `href`, a path without a query or fragment, such as a comparison key, which it
@@ -988,17 +994,16 @@ fn key(path: &str) -> std::borrow::Cow<'_, str> {
 /// path's ([`key`]) with each entry's own URL's and each of its other addresses' ([`pathname`]), as
 /// the runtime does in a group named with a trailing `+`, so the server and the runtime mark the
 /// same entry whether an engine asks for and shows a `|` or an escape's hex digits in one case or
-/// another. An entry whose URL is its own key ([`own_key`]) on a page whose path is its own keeps
-/// the depth it was ranked with as written, which is the same; one whose URL is not a path on this
+/// another. An entry whose URL is its own key ([`own_key`]) compares its path as written;
+/// one whose URL is not a path on this
 /// site ([`is_path`]) holds no page and has no other addresses. An entry's own URL is keyed as the
 /// runtime reads it from the `href` the server wrote, where the HTML parser has made each NUL
 /// U+FFFD, so the link goes to `/a%EF%BF%BD` rather than `/a%00`. Out of line, so a nav without
 /// them is ranked by the request path as written.
 #[cold]
 #[inline(never)]
-fn rank_by_keys<T>(path: &str, urls: &str, entries: &[(usize, bool, Option<usize>, T, bool)], also: &Also) -> Option<usize> {
+fn rank_by_keys<T>(path: &str, urls: &str, entries: &[(usize, bool, T, bool)], also: &Also) -> Option<usize> {
     let page = key(path);
-    let as_written = matches!(page, std::borrow::Cow::Borrowed(_));
     let (mut start, mut from, mut own) = (0, 0, String::new());
     let mut ends = also.ends.iter();
     let mut next = ends.next();
@@ -1008,7 +1013,6 @@ fn rank_by_keys<T>(path: &str, urls: &str, entries: &[(usize, bool, Option<usize
         start = entry.0;
         let depth = match own_key(url) {
             _ if !is_path(url) => None,
-            Some(_) if as_written => entry.2,
             Some(end) => holds_path(&page, &url[..end], entry.1),
             None => {
                 own.clear();
@@ -1050,7 +1054,7 @@ pub(crate) fn nav_links<'a, T>(path: &str, entries: impl IntoIterator<Item = (Na
             if let Some(others) = entry.also.as_deref().filter(|_| is_path(&urls[start..])) {
                 other_addresses(others, urls.len(), &mut also);
             }
-            (urls.len(), entry.section, holds(path, &urls[start..], entry.section), item, entry.to.prefetch())
+            (urls.len(), entry.section, item, entry.to.prefetch())
         })
         .collect();
     // The URLs, which are sections and any other addresses name the group; its 32 low bits, as
@@ -1063,9 +1067,12 @@ pub(crate) fn nav_links<'a, T>(path: &str, entries: impl IntoIterator<Item = (Na
     let hash = match &also {
         None => {
             let mut best = None;
+            let mut start = 0;
             entries.iter().enumerate().fold(text, |hash, (index, entry)| {
-                if entry.2 > best {
-                    best = entry.2;
+                let depth = holds(path, &urls[start..entry.0], entry.1);
+                start = entry.0;
+                if depth > best {
+                    best = depth;
                     winner = Some(index);
                 }
                 crate::fnv::extend(hash, &[entry.1 as u8, (entry.0 >> 8) as u8, entry.0 as u8])
