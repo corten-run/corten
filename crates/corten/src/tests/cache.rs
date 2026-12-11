@@ -8660,7 +8660,10 @@ async fn an_if_none_match_star_does_not_read_an_unheld_body() {
         .route("/pending", get(answer(4096, true)))
         .route("/pending/over", get(answer(crate::cache::READ_FOR_A_TAG + 1, true)))
         .route("/ready", get(answer(4096, false)))
-        .route("/held", get(|| async { Response::builder().header(header::CONTENT_TYPE, "text/plain").body(Body::from("held")).unwrap() }));
+        .route(
+            "/held",
+            get(|| async { Response::builder().header(header::CONTENT_TYPE, "text/plain").body(Body::from("held")).unwrap() }),
+        );
     let router = App::new(Routes::from(routes)).router();
     let ask = |method: &'static str, uri: &'static str, star: bool| {
         let mut req = Request::builder().method(method).uri(uri).header(header::ACCEPT_ENCODING, "gzip");
