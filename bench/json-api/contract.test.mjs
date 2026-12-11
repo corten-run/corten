@@ -99,6 +99,7 @@ test("the previously readable unmarked scheduled runner keeps its stock receipt 
   delete producer.sources["contract.mjs"];
   const previous = "51666369108b3e4db5c1d8e155ed0444334c25b9ecc297ffbfea194e6de7aca8";
   producer.sources["run.mjs"] = previous;
+  producer.sources["phase.mjs"] = "3cb7f04e8aede863040db6940c5f94df98149aaa673d2a1b113fc0644cd9ef78";
   producer.sources["load-resource-capture.mjs"] = "fd8a50fc8665b0d234c43d86607d0c403cd0fe156c007aaeb05c90c4f7dd0f30";
   producer.sources["load-resource-proof.mjs"] = "3f82c686d5343d8dab64148eed57155dd4388489d8cc4ce10625f5600db1fa70";
   verifyProducer(producer);
