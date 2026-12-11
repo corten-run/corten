@@ -1157,8 +1157,13 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
 }
 
 fn finish_range(res: &mut Response, value: &[u8]) -> bool {
-    // Leave a wrapped or already encoded body alone rather than unpacking it to cut bytes.
-    if res.headers().contains_key(header::CONTENT_ENCODING) || res.headers().contains_key(header::CONTENT_RANGE) {
+    // Range describes representation bytes, not bytes already transfer-coded by middleware.
+    // Leave a transformed or wrapped body whole rather than unpacking it to cut bytes.
+    let headers = res.headers();
+    if headers.contains_key(header::CONTENT_ENCODING)
+        || headers.contains_key(header::CONTENT_RANGE)
+        || headers.contains_key(header::TRANSFER_ENCODING)
+    {
         return false;
     }
     let Some(bytes) = res.body().held() else { return false };

@@ -519,6 +519,98 @@ async fn static_conditions_respect_the_assets_actual_coding_after_middleware() {
 
 #[cfg(feature = "compress")]
 #[tokio::test]
+async fn deferred_asset_range_leaves_an_app_transfer_coding_whole_on_http1() {
+    use std::io::{Read as _, Write as _};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct TransferGzip;
+    impl crate::Middleware for TransferGzip {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            let gzip = req.headers().get(header::TE).is_some_and(|value| value == "gzip");
+            let mut res = next.run(req).await;
+            if gzip && res.status() == StatusCode::OK {
+                let body = std::mem::take(res.body_mut()).collect().await.unwrap().to_bytes();
+                // Keep the transfer-coded body large enough that the base tries content coding.
+                let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+                encoder.write_all(&body).unwrap();
+                *res.body_mut() = Body::from(encoder.finish().unwrap());
+                res.headers_mut().insert(header::TRANSFER_ENCODING, "gzip, chunked".parse().unwrap());
+            }
+            res
+        }
+    }
+
+    let identity = App::new(Routes::new())
+        .assets(Captions)
+        .router()
+        .oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let tag = identity.headers()[header::ETAG].to_str().unwrap().to_owned();
+    let plain = identity.into_body().collect().await.unwrap().to_bytes();
+
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let app = App::new(Routes::new()).assets(Captions).middleware(TransferGzip);
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    for (accept, transfer) in [("identity", ""), ("zstd", "TE: gzip\r\n")] {
+        let request = format!(
+            "GET {CAPTIONS_URL} HTTP/1.1\r\nHost: {addr}\r\nConnection: close, TE\r\n{transfer}\
+             Accept-Encoding: {accept}\r\nIf-Match: {tag}\r\nRange: bytes=2-10\r\n\r\n"
+        );
+        let wire = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+            socket.write_all(request.as_bytes()).await.unwrap();
+            let mut wire = Vec::new();
+            socket.read_to_end(&mut wire).await.unwrap();
+            wire
+        })
+        .await
+        .expect("asset reply did not finish");
+        let mut fields = [httparse::EMPTY_HEADER; 32];
+        let mut head = httparse::Response::new(&mut fields);
+        let httparse::Status::Complete(end) = head.parse(&wire).unwrap() else { panic!("incomplete response head") };
+        let value = |name| head.headers.iter().find(|field| field.name.eq_ignore_ascii_case(name)).map(|field| field.value);
+        let mut body = &wire[end..];
+        if transfer.is_empty() {
+            assert_eq!(head.code, Some(206), "{head:?}");
+            assert_eq!(value("content-range"), Some(format!("bytes 2-10/{}", plain.len()).as_bytes()));
+            assert_eq!(value("transfer-encoding"), None);
+            assert_eq!(body, &plain[2..=10]);
+        } else {
+            assert_eq!(head.code, Some(200), "{head:?}");
+            assert_eq!(value("content-range"), None);
+            assert_eq!(value("content-length"), None);
+            assert_eq!(value("transfer-encoding"), Some(&b"gzip, chunked"[..]));
+            let mut coded = Vec::new();
+            loop {
+                let end = body.windows(2).position(|part| part == b"\r\n").unwrap();
+                let size = usize::from_str_radix(std::str::from_utf8(&body[..end]).unwrap(), 16).unwrap();
+                body = &body[end + 2..];
+                coded.extend_from_slice(&body[..size]);
+                assert_eq!(&body[size..size + 2], b"\r\n");
+                body = &body[size + 2..];
+                if size == 0 {
+                    break;
+                }
+            }
+            assert!(body.is_empty());
+            let mut decoded = Vec::new();
+            flate2::read::GzDecoder::new(coded.as_slice()).read_to_end(&mut decoded).unwrap();
+            assert_eq!(decoded, plain);
+        }
+        assert_eq!(value("etag"), Some(tag.as_bytes()));
+        assert_eq!(value("content-encoding"), None);
+    }
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
 async fn weak_static_revalidation_accepts_the_same_tag_after_middleware() {
     struct Weaken {
         same: bool,

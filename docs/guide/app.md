@@ -1911,8 +1911,10 @@ ranges, a player that sends no strong validator may join ranges of a clip whose 
 old tag in `If-Range` asks for the whole new file; in `If-Match`, it instead refuses the changed
 file with a `412`. A file sent compressed is sent whole, since the
 compressed bytes' offsets are not the file's, and so is the favicon, whose URL outlives every
-deploy. No answer sends `Accept-Ranges`: browsers ask for a range without it
-([design Choice 37](../design.md#choice-asset-ranges)). The PWA's service worker leaves a range,
+deploy. If middleware supplies its own transfer coding before Corten settles a deferred range,
+Corten also sends the whole file once its preconditions pass: a range names representation bytes,
+not the wire bytes made by that transfer coding. No answer sends `Accept-Ranges`: browsers ask
+for a range without it ([design Choice 37](../design.md#choice-asset-ranges)). The PWA's service worker leaves a range,
 an `If-Match` request, and the video or audio a player loads to the network. The worker caches
 whole files (including captions and posters), not ranges, and a player does not read a video
 back from it, so a video does not play offline. A video is

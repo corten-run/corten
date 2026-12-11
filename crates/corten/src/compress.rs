@@ -1064,14 +1064,12 @@ mod tests {
         headers
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn compression_ownership_does_not_collect_a_custom_body_of_known_size() {
+    async fn exact_custom_answer(pending: bool, accept: &str) -> Response {
         use http_body::{Frame, SizeHint};
         use std::{
             convert::Infallible,
             pin::Pin,
             task::{Context, Poll},
-            time::Duration,
         };
 
         struct Exact {
@@ -1105,31 +1103,43 @@ mod tests {
             }
         }
 
-        for pending in [true, false] {
-            let router = apply(Table::new().route(
-                "/",
-                get(move || async move {
-                    Response::builder()
-                        .header(HTML.0, HTML.1)
-                        .body(Body::new(Exact { data: Some(Bytes::from(vec![b'x'; 2048])), trailers: true, pending }))
-                        .unwrap()
-                }),
-            ));
-            for accept in ["identity", "gzip"] {
-                let req = Request::get("/").header(header::ACCEPT_ENCODING, accept).body(Body::empty()).unwrap();
-                let res = tokio::time::timeout(Duration::from_millis(1), router.clone().oneshot(req))
-                    .await
-                    .expect("the response does not wait for body data")
-                    .unwrap();
-                assert_eq!(res.status(), StatusCode::OK);
-                assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
-                if !pending {
-                    let mut body = res.into_body();
-                    assert_eq!(body.frame().await.unwrap().unwrap().into_data().unwrap(), &b"x".repeat(2048)[..]);
-                    assert_eq!(body.frame().await.unwrap().unwrap().into_trailers().unwrap()["x-result"], "complete");
-                    assert!(body.frame().await.is_none());
-                }
-            }
+        let router = apply(Table::new().route(
+            "/",
+            get(move || async move {
+                Response::builder()
+                    .header(HTML.0, HTML.1)
+                    .body(Body::new(Exact { data: Some(Bytes::from_static(&[b'x'; 2048])), trailers: true, pending }))
+                    .unwrap()
+            }),
+        ));
+        let req = Request::get("/").header(header::ACCEPT_ENCODING, accept).body(Body::empty()).unwrap();
+        router.oneshot(req).await.unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn compression_ownership_does_not_collect_a_pending_body_of_known_size() {
+        for accept in ["identity", "gzip"] {
+            let res = tokio::time::timeout(std::time::Duration::from_millis(1), exact_custom_answer(true, accept))
+                .await
+                .expect("the response does not wait for body data");
+            assert_eq!(res.status(), StatusCode::OK);
+            assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+        }
+    }
+
+    #[tokio::test]
+    async fn compression_ownership_keeps_trailers_on_a_ready_body_of_known_size() {
+        for accept in ["identity", "gzip"] {
+            let res = exact_custom_answer(false, accept).await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let coding = res.headers().get(header::CONTENT_ENCODING).cloned();
+            let mut body = res.into_body();
+            let data = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            let trailers = body.frame().await.expect("the body retains its trailers").unwrap().into_trailers().unwrap();
+            assert_eq!(trailers["x-result"], "complete");
+            assert_eq!(data, &b"x".repeat(2048)[..]);
+            assert!(coding.is_none());
+            assert!(body.frame().await.is_none());
         }
     }
 
