@@ -3047,15 +3047,27 @@ pub mod cookie {
         /// cookie to the request's directory instead).
         #[track_caller]
         pub fn path(mut self, path: &str) -> Self {
-            let encode = |b: u8| !b.is_ascii() || matches!(b, b' ' | b'"' | b'#' | b'<' | b'>' | b'?' | b'^' | b'`' | b'{' | b'}');
-            let (mut refused, mut encoded) = (false, 0);
-            for b in path.bytes() {
-                refused |= b == b';' || b == b'\\' || b.is_ascii_control();
-                encoded += usize::from(encode(b));
-            }
-            let dotted = path.split('/').any(|s| s == "." || s == "..");
+            // Each byte's class, ORed over the path: one load a byte, as `route`'s encoder does.
+            const ENCODE: u8 = 1;
+            const REFUSE: u8 = 2;
+            const CLASS: [u8; 256] = {
+                let mut table = [0; 256];
+                let mut b = 0;
+                while b < 256 {
+                    table[b] = match b as u8 {
+                        b';' | b'\\' | 0..=0x1f | 0x7f => REFUSE,
+                        b' ' | b'"' | b'#' | b'<' | b'>' | b'?' | b'^' | b'`' | b'{' | b'}' | 0x80.. => ENCODE,
+                        _ => 0,
+                    };
+                    b += 1;
+                }
+                table
+            };
+            let class = path.bytes().fold(0, |all, b| all | CLASS[usize::from(b)]);
+            let encoded = if class & ENCODE == 0 { 0 } else { path.bytes().filter(|&b| CLASS[usize::from(b)] == ENCODE).count() };
+            let dotted = path.contains("/.") && path.split('/').any(|s| s == "." || s == "..");
             assert!(
-                path.starts_with('/') && !refused && !dotted && path.len() + 2 * encoded <= 1024,
+                path.starts_with('/') && class & REFUSE == 0 && !dotted && path.len() + 2 * encoded <= 1024,
                 "invalid cookie path"
             );
             if encoded == 0 {
@@ -3064,7 +3076,7 @@ pub mod cookie {
             }
             let mut out = String::with_capacity(path.len() + 2 * encoded);
             for b in path.bytes() {
-                if encode(b) {
+                if CLASS[usize::from(b)] == ENCODE {
                     out.push('%');
                     out.push(char::from(b"0123456789ABCDEF"[usize::from(b >> 4)]));
                     out.push(char::from(b"0123456789ABCDEF"[usize::from(b & 15)]));
