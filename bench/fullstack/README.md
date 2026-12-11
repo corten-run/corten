@@ -2466,7 +2466,10 @@ A change the catalog's item page or item JSON exercises is counted on one build 
 runs `count.mjs <round> 1 corten <target>` once an invocation, the side's image tagged
 `cb-corten` first by the image ID pinned when the run started, and runs beside the change's
 pairs an A/A of its own: the same two side names, `base` and `head`, with the base's image under
-both, in the same run.
+both, in the same run. At the count's start and end, record the UTC time and the output of
+`sh bench/placement/run.sh --host-id` on the count's host. Keep both records with the results.
+A count whose host receipt does not match is not read and goes back to the maintainer; see the
+[assignment and receipt rules](../../CONTRIBUTING.md#workloads-on-separate-hosts).
 
 ```sh
 BENCH_APP_CPUS=1 BENCH_LOAD_CPUS=4-7 node bench/fullstack/count-pairs.mjs <prefix> cb-corten-base cb-corten-head [pairs=100] [page,json]
