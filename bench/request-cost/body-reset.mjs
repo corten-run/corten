@@ -73,6 +73,9 @@ async function* resetSteps(lines, { head, first, connections }) {
       listener = accepted[0];
       const socket = String(await result());
       if (!fd.test(socket) || socket === listener) refuse("new accepted socket", socket);
+      // Valgrind 3.26's epoll decoder names operations off by one: DEL for registration,
+      // MOD for removal. If an update corrects the labels, diagnose the refusal rather
+      // than loosening the verifier.
       [registry] = await call("epoll_ctl", [registry ?? fd, "EPOLL_CTL_DEL", socket, ptr], 0);
       await call("setsockopt", [socket, "6", "1", ptr, "4"], 0);
       await call("accept4", [listener, ptr, ptr, "526336"], -11);

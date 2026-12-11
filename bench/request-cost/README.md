@@ -631,7 +631,9 @@ Each intervening poll must return one ready event. Between connections, the trac
 show a close, a blocking poll and its one-event result before the next accept, without
 an extra poll. The kit records byte offsets immediately before and after **both** dump
 requests. Each cut must fall between whole trace lines. Only inside each dump may the
-blocked wait return `EINTR` once; it must be blocked again by the end of that dump.
+pending wait return `EINTR` once. The replacement wait must be outstanding in the guest
+trace at the end of that dump: an async `epoll_wait` entry with no logged completion at
+the cut. This does not prove the thread is asleep in the kernel.
 After warmup, that same pending poll must return one event before the next accept.
 After the last close, no ready result is allowed through the counted dump's end.
 
