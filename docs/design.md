@@ -9846,18 +9846,15 @@ rules something out.
     pull-request placement verdict.
 
     **Workloads on separate hosts.** The placements are sampled within a workload, not across a
-    pull request's list of workloads. Each workload is already read alone: a work directory
-    holds one workload's part and builds both sides for it, its K comes from its own pilot or
-    eligible A/A on its setup, and its change is read against its own A/A from the same
-    placements. So a plan may run its workloads at the same time on hosts qualified one by one,
-    as [Pull requests, item 2](../CONTRIBUTING.md#pull-requests) says, each comparison still
-    paired within one system. A reading then says what the change does to a workload on its
-    named host. It does not attribute a difference between workloads to their hosts, and the
-    hosts together are not one representative machine. The assignment is declared before the
-    first turn and never changed for a reading, so where a workload ran is not chosen by what it
-    read. Not chosen: dividing one workload's placements or pairs among hosts, which would read
-    its change across systems whose difference its A/A does not measure, and pooling workloads'
-    bounds or spreads across hosts.
+    pull request's list of workloads. A work directory holds one workload's part. Its K comes
+    from a pilot or an earlier eligible A/A on the same setup, and its change is read against its
+    own A/A. So [Pull requests, item 2](../CONTRIBUTING.md#workloads-on-separate-hosts) allows a
+    new plan to assign workloads to separate hosts of one CPU model before its first turn,
+    each comparison still paired within one system. A reading then says what the change does
+    to a workload on its named host. It does not attribute a difference between workloads to
+    their hosts, and the hosts together are not one representative machine. Not chosen:
+    dividing one workload's placements or pairs among hosts, which would read its change
+    across systems whose difference its A/A does not measure, or pooling bounds or spreads.
 
     **Recorded spreads.** The default band is -2.98% to +3.33% (both ends from `kept`).
     The first run's historical A/A was on main, not the change's base; its spreads remain
@@ -9935,20 +9932,34 @@ rules something out.
     a recorded spread still applies after a kernel or toolchain change on an otherwise
     matching setup, an assumption not verified by those runs; the default band and sizing
     models are useful across applicable runs; matched probes
-    and resolved catalog A/As stand in for what the image's change can resolve); measured (the
-    kept reports of 14 plans' runs from 2026-12-07 to 2026-12-10: 46 full pilots, each sizing
-    only its own workload, of which the 10 ineligible left only their own workload without a
-    gated part, and 24 gated parts, each read against its own A/A. In
+    and resolved catalog A/As stand in for what the image's change can resolve; on independently
+    qualified hosts of one setup, the host does not interact with the change enough to alter a
+    workload's verdict); measured (two K = 100 `api` pilots on the same recorded setup, base
+    `2e96b6493` against itself for
+    [#2860 Serve CONNECT tunnels an app opts into on both HTTP/1.1 connections](https://github.com/corten-run/corten/pull/2860),
+    rejected independence at lag-1 p = 0.016 and 0.010, respectively. The second used a new
+    order seed and also rejected the run-order test at p = 0.002. Neither pilot sized a gate.
+    The recurrence does not establish its cause or support another sizing rule); measured (one
+    run for
+    [#2002 Compare the header lines most requests carry before searching or parsing them](https://github.com/corten-run/corten/pull/2002),
+    [archived under `evidence/stage-header-checks-2002`](https://github.com/corten-run/corten/tree/evidence/stage-header-checks-2002/stage-header-checks-2002):
+    three workloads each ran on its own Xeon Platinum 8280, and all three A/As resolved at
+    K = 60. The run did not repeat any workload on a second host or compare the elapsed time
+    with a one-host run, and used no pilot-sized gates); measured (on one host for
     [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049),
-    the `planned` pilot was ineligible and the other five sized their gates. Run in turn on one
-    host, its six pilots took 6.67 hours of turns and three of its gates 4.32 hours; the `page`
-    and `control` gates, at the other gates' 80 seconds a placement, are estimated at 1.91
-    hours, 12.90 hours in all. On three hosts the longest share, `pipeline`'s pilot and gate
-    with `planned`'s pilot, is estimated at 4.87 hours by the same figures, with the same 12.90
-    hours of turns in all. Builds, host preparation and provisioning are not in these figures,
-    and no plan has yet run on several hosts); reasoned (each workload's
-    comparison and A/A are paired within one host and read alone, so running workloads on
-    different hosts changes when they are read and not what any reading compares); value
+    six pilots took 6.67 hours of turns, from the start and last placement in each
+    `results/progress.log` in the retained `phase2-pilot-control-evidence.tgz` archive. The
+    `planned` pilot was ineligible. The five posted gates took 6.23 hours, including
+    [`page`'s 56 minutes 5 seconds](https://github.com/corten-run/corten/pull/3049#issuecomment-7607553694)
+    and [`control`'s 58 minutes 50 seconds](https://github.com/corten-run/corten/pull/3049#issuecomment-7608879463),
+    for 12.90 hours of turns in all); reasoned (replaying those times two workloads to each
+    of three hosts gives an estimated 4.87 hours on the busiest host if `pipeline` shares with
+    `planned`, the best pairing in hindsight. An assignment fixed before the pilots that paired
+    `pipeline` with any other workload would instead have taken 5.65 to 5.85 hours in the
+    replay. Total turns are unchanged; no builds, host preparation or provisioning are in
+    those figures, and no split of that plan was run); reasoned (each workload's measurements
+    stay paired within one host, so splitting the schedule changes when a comparison is
+    read, not what it compares); value
     (Fast, and proven fast; Verified, not assumed, README Values).
 
     Revisit when: a balanced-phase pilot shows dependence, drift or no eligible size, a gated
@@ -10029,10 +10040,10 @@ rules something out.
     [design Choice 76](#choice-counted-or-measured) is reopened in a way that changes what this
     gate reads (the trend's first unread workload changed no pull request's reading); another
     ordinary pilot on the same workload and otherwise matching setup fails a run-order test,
-    so look for dependence that recurs before changing how a pilot sizes K; workloads run on
-    separate hosts of one setup show a change reading apart on matched hosts by more than their
-    A/As resolve, again in an independent run, so the host matters to the change and not only
-    to its noise, or one host's figures are found accepted under another host's record; or the
+    so look for dependence that recurs before changing how a pilot sizes K; a separately declared
+    diagnostic repeats the same change, workload and placement schedule on matched hosts and
+    finds conflicting verdicts with both A/As resolved, or a split plan's audit finds that a
+    reading was accepted with a machine or boot ID that does not match its assignment; or the
     release binary's own placement is asked to be checked.
 
     Last checked: 2026-11-22 for the source pads of each side of
@@ -10149,10 +10160,16 @@ rules something out.
     `plain` pilot's report and refusal to size K, the two run-order tests in `pilot.mjs` at
     `380ead3e1`, and the `unstaged` gated report's K and A/A bounds. The rules for sizing and
     reading are unchanged;
-    2026-12-10, for workloads on separate hosts, the kept pilot and gated reports of the 14
-    plans above, with eligibility from `pilot.mjs` at `8f7ed48be`, and the reports posted on
-    [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049)
-    through its `staged` gate. No run on several hosts was made.
+    2026-12-10, reopened for repeated run-order failures after checking the two CONNECT `api`
+    pilots' host records for base `2e96b6493`, the posted
+    [fresh plan](https://github.com/corten-run/corten/pull/2860#issuecomment-7494834463)
+    and [the decision to leave `api` unread](https://github.com/corten-run/corten/pull/2860#issuecomment-7504762589).
+    The eligibility and sizing rules stand; 2026-12-10, the three-host run's declared plan,
+    start logs and gated reports under
+    `evidence/stage-header-checks-2002` (`2fb31fbaa`), and the retained pilot logs and posted
+    gate times through `control` on
+    [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049).
+    The three-host timing for the latter is a replay, not a new run.
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at
@@ -10449,11 +10466,9 @@ rules something out.
 
     So [Pull requests](../CONTRIBUTING.md#pull-requests) (item 2) names three ways a change is
     decided and which one a change takes, counted, measured and the trend. They are not said
-    again here; these are the reasons. Running a measured pull request's workloads on separate
-    hosts ([design Choice 72](#choice-placement-runs)) changes when they are read, not which way
-    a change takes, the coverage it owes, the evidence a gate needs or how a reading that was not
-    decided is taken; the trend's standing plan is unchanged by it. The counted way decides what
-    a count can judge. The measured way is the reading in cycles that
+    again here; these are the reasons. See also
+    [Workloads on separate hosts](../CONTRIBUTING.md#workloads-on-separate-hosts).
+    The counted way decides what a count can judge. The measured way is the reading in cycles that
     [design Choice 71](#choice-layout-floor) and
     [design Choice 72](#choice-placement-runs) give, unchanged in how it is made, and its list
     names the kinds of change that can cost cycles on the same instructions, with a count over

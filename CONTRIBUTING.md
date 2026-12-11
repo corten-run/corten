@@ -1391,23 +1391,41 @@ establish a general ranking.
       smoothed resample, where the normal model, which they reject, gives 91); K = 30 is not to be
       used by default; and the run's own A/A still decides.
 
-      **Workloads on separate hosts.** A plan may run its workloads at the same time on separate
-      quiet hosts ([design Choice 72](docs/design.md#choice-placement-runs)). Before its first
-      turn it names the host each workload runs on, the setup every host is prepared with, and
-      what is done when a host fails its checks or is lost. A workload's pilot, when the plan
-      runs one, and its gated part, the change and the A/A read in both directions, run on the
-      host it was given, one part at a time on a host. No workload's placements or pairs are
-      divided among hosts, and no workload's A/A stands for another's. No workload is moved
-      after any reading is seen, but to replace, as the plan declared, a host that failed its
-      checks or was lost before that workload's first turn. Each host is held to all that item 2
-      asks of a single host: the plan's CPU model and setup, builds, answers, counters, seeds,
-      sizing and thresholds. A workload's K, bounds and spread are its own host's, never pooled
-      with another's, and the description names each workload's host beside what its
-      `results/host.txt` and `host-id.txt` record. A part that fails, is lost with its host or
-      does not resolve is what it would be on one host, and is not run again elsewhere. This
-      changes when workloads run, not whether a change is counted or measured, what it owes or
-      how a reading is read: a plan already declared is read as declared, the catalog counts a
-      plan declares are taken as above, and the trend's standing plan is unchanged.
+      <a id="workloads-on-separate-hosts"></a>**Workloads on separate hosts.** A new measured
+      plan may run its across-placement workloads at the same time on separate quiet, dedicated
+      Linux hosts ([design Choice 72](docs/design.md#choice-placement-runs)). This does not split
+      single-build comparisons or their [Choice 71](docs/design.md#choice-layout-floor) layout
+      controls. In the posted plan, before the first turn anywhere under it (including a dry-run
+      turn), name each workload's host by a label tied to its machine and boot record, and
+      declare the common setup, including one exact CPU model for all hosts. Declare any
+      differences in kernel or microcode by host and report the observed versions alongside
+      the results. The differences do not relax the setup matching required for sizing.
+
+      A workload's pilot, if this plan runs one, and its gated part (change and two-direction
+      A/A) stay on its assigned machine and boot. No part, placement or pair is split, and no
+      bounds or spreads are pooled. K can still come from an earlier eligible A/A on the same
+      setup, workload and R, as above; the gate needs its own A/A. Run only one part at a time on
+      a host and leave it alone while it runs. Before and after each part record that the host
+      was reserved for it, with no other job or load on the pinned CPUs. Check the host record,
+      CPU pinning, builds, answers and counters as item 2 requires; the kit does not check quiet.
+      Report each part's host label and run ID with its `host.txt` and `host-id.txt` receipts.
+
+      A host may be replaced only before the plan's first turn, if it is lost or fails those
+      checks. Keep the refusal or loss record, qualify the replacement and post the amended
+      assignment before any host turns. After that first turn the assignments are fixed, even
+      for a workload that has not started. If a host is lost, reboots or fails its checks, keep
+      what it left: unstarted parts are not read and failed or incomplete comparisons have no
+      bound. An unresolved A/A does not pass. None is rerun on another host under that plan.
+      Where the ineligible-pilot rule above permits a new plan, it may name a different host
+      if that change addresses the cause of ineligibility; keep the original refusal and declare
+      the new setup before any of its turns.
+
+      For a catalog count not already taken, declare its host before the same first turn. Run
+      the count and its image A/A alone on that host under the catalog rule above. It must use
+      the plan's CPU model and pass the applicable host checks, but need not use the host of the
+      probe workload named for that target. An earlier count that binds is not taken again.
+      Plans already declared before this rule is on `main` are read as declared. The choice of
+      counted or measured, the coverage owed and the trend's standing plan do not change.
    2. Memory (allocation, buffer sizes, copies, data layout): the count and times, because a
       count does not see cache misses or memory stalls, and the same count can take longer.
       For the item page, `render_cost` in `examples/card-market` prints the times of building,

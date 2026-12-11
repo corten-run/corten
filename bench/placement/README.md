@@ -222,7 +222,8 @@ A plan in two parts, a pilot and then a gated run whose K the pilot gives:
 2. `node plan.mjs <plan.json> gated <workload> <work dir> --sized-from <pilot work dir>/results`
    takes that K, and refuses when the pilot ran under another plan file or on other files than
    the plan now names by path, is not eligible or sizes no K. Then `build.sh` and `run.sh` on the
-   new work directory, on a host of the pilot's CPU model: `run.sh` refuses another.
+   new work directory. In a split plan this is the same machine and boot as the pilot's, not
+   just the same CPU model. `run.sh` still refuses a CPU model other than the pilot's.
 
 With a number for K the plan's `sizedFrom` says which A/A it was sized from. When that A/A is
 results of this kit, `--sized-from <results dir>` checks the number: the A/A must be eligible, K
@@ -517,7 +518,7 @@ while it ran.
 | The second pad | `build.sh`, `map.mjs data` | With aligned code, the smallest of 16, 32, 48 and 64 bytes that puts `.data` where the rule says, with a line a placement. |
 | The map check | `map.mjs check` | With aligned code, the placement's map against the unpadded link's by LLD's layout rule, in place of "moved by the pad". |
 | Distinct SHA-256s | `build.sh` | No two placements of one build are one binary. |
-| The host and the counters | `run.sh` | The plan's CPU model and CPUs, the CPU model of the A/A a K was checked from, and every counter above zero and at 100% for an attached process, before any turn. |
+| The host and the counters | `run.sh` | The plan's CPU model and CPUs, the CPU model of the A/A a K was checked from, a machine and boot record in `results/host-id.txt`, and every counter above zero and at 100% for an attached process, before any turn. |
 | The mask | `verify.sh`, `answers.mjs`, `mask.mjs` | Every masked value differs between two starts of the base's unpadded binary; one with a stated range is also within it in every compared answer (the two starts are checked for presence and difference only). Both read each answer's final response's header block, never an interim `1xx` one's header lines or a trailer `curl` writes after it, and the comparison masks a header in that block alone, comparing the others with nothing masked. Only answers of the plan's status are evidence: one of another status stops the run. A masked header the two starts send alike stops the run, with a range or without. |
 | Answers | `plan.mjs`, `verify.sh`, `turns.sh`, `answers.mjs` | Each placement answers as its unpadded binary, and a placement's two binaries alike or exactly as the plan's expected difference says, before its turns. The default GET is captured by curl; the declarative check compares every reply to the generated request batch, in order. Every fact about a reply is taken from the captured bytes, the headers' difference by the system `diff`. The kit writes `diff.txt`, `bodies.txt` and a handoff that seals the outcome and both files' SHA-256s. Anything already at a file it writes, a wrong status, a cut-short reply or a capture past 10 s fails the placement. `verify.sh` records a placement only after checking the handoff written for it. |
 | Turns | `turns.sh`, `turn-tools.mjs`, `answers.mjs` | Every turn on a fresh start on the server's CPU, its `perf` and `wrk` output written to files created new for that turn and kept byte for byte. Each tool must exit within the turn's seconds plus five, measured from its own start. Failure or interruption while the tools are supervised stops the direct tools and publishes no row. A failed request, output that is not exactly one complete `RESULT` line of decimal counts and each counter once in a row that ends with a newline, or a counter that is zero or whose percentage is not `100.00` (or `100`) as written, fails the placement, and nothing is run again. |
@@ -566,11 +567,17 @@ side's aligned sections, its list and the second pads' lines.
 10. It does not know whether a part of a plan has been run before. It refuses a work directory
     that already holds results; a second run in another work directory or on another host, or
     results thrown away, it cannot see. Running each part once and keeping what it left is the
-    author's. So is running a workload's parts on the host its plan gave it, when a plan runs
-    its workloads on separate hosts (Pull requests, item 2): a work directory holds one
-    workload's part, so the kit needs nothing more, but a gated part checks only that its host
-    has the pilot's CPU model, and `results/host-id.txt` records the model, microcode, kernel
-    and system, not which host it was.
+    author's. For [workloads on separate hosts](../../CONTRIBUTING.md#workloads-on-separate-hosts),
+    declare the assignments in the posted plan, not in `plan.json`. The kit checks the CPU model
+    but does not enforce those assignments. `results/host-id.txt` records model, microcode,
+    kernel and OS, plus `machine-id` (the SHA-256 of `corten-placement/v1`, a newline, the Linux
+    machine ID, and a final newline) and `boot-id` (the Linux boot UUID). Keep those IDs in the
+    qualification record for the declared host label. For each part a reviewer can match them
+    to that record and, when there is a pilot in the same plan, to its IDs. Match each
+    `placement.txt` to its part's run ID and check its UTC `started` and `ended` lines for
+    overlap between parts assigned to one host. A host record is not an attestation of quiet
+    or physical hardware. Older receipts lack the two IDs; their model and timestamps alone
+    cannot show that two parts ran on the same machine.
 11. It compares an A/A's setup with a plan's only so far. For a K from the plan's own pilot: the
     workload, the plan file and the files it names by path, which is everything a plan says, and
     the CPU model.

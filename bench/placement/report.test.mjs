@@ -452,6 +452,47 @@ function sameHandoff(put, dir, proof, digest = "1".repeat(16), verification, pla
   return `turns: plain: handoff sha256 ${sha(seal)}\n`;
 }
 
+test("the runner records distinct machines and boots without exposing raw machine IDs", (t) => {
+  const probe = spawnSync("sh", ["-c", "command -v sha256sum"], { timeout: 5000 });
+  if (process.platform !== "linux" && probe.status !== 0) return t.skip("requires sh and sha256sum");
+  assert.equal(probe.status, 0, String(probe.error ?? probe.stderr));
+  const source = readFileSync(join(here, "run.sh"), "utf8").replaceAll("\r\n", "\n");
+  const record = source.match(/^record_host_id\(\) \{\n[\s\S]*?^\}/m)?.[0];
+  assert.ok(record, "run.sh must write a host identity");
+  assert.match(source, /^record_host_id >"\$RES\/host-id\.txt" \|\| finish 1 /m);
+  const firstMachine = "a".repeat(32), secondMachine = "b".repeat(32);
+  const firstBoot = "12345678-9abc-def0-1234-56789abcdef0", secondBoot = "12345678-9abc-def0-1234-56789abcdef1";
+  const fixtures = [
+    [firstMachine, firstBoot], [firstMachine, secondBoot], [secondMachine, firstBoot],
+    ["missing", firstBoot], [firstMachine, "missing"], ["invalid", firstBoot], [firstMachine, "invalid"],
+  ];
+  const got = spawnSync("sh", ["-u", "-c", `
+cat() {
+    case "$1" in
+        /etc/machine-id) [ "$fixture_machine" != missing ] && printf '%s\\n' "$fixture_machine" ;;
+        /proc/sys/kernel/random/boot_id) [ "$fixture_boot" != missing ] && printf '%s\\n' "$fixture_boot" ;;
+        *) return 1 ;;
+    esac
+}
+awk() { printf '%s\\n' 0x1; }
+uname() { printf '%s\\n' fixture-kernel; }
+model='Same CPU model'
+${record}
+while [ "$#" -gt 0 ]; do
+    fixture_machine=$1 fixture_boot=$2
+    record_host_id
+    printf 'exit %s\\n' "$?"
+    shift 2
+done
+`, "sh", ...fixtures.flat()], { encoding: "utf8", timeout: 60000 });
+  assert.equal(got.status, 0, String(got.error ?? got.stderr));
+  const receipts = fixtures.slice(0, 3).map(([machine, boot]) => {
+    const id = createHash("sha256").update(`corten-placement/v1\n${machine}\n`).digest("hex");
+    return `model Same CPU model\nmicrocode 0x1\nkernel fixture-kernel\nmachine-id ${id}\nboot-id ${boot}\nexit 0\n`;
+  });
+  assert.equal(got.stdout.replaceAll("\r\n", "\n").replace(/^os .*\n/gm, ""), receipts.join("") + "exit 1\n".repeat(4));
+});
+
 test("the placement writer does not finish a receipt for changed binary bytes", (t) => {
   const probe = spawnSync("sh", ["-c", "command -v sha256sum"], { timeout: 5000 });
   if (process.platform !== "linux" && probe.status !== 0) return t.skip("requires sh and sha256sum");
