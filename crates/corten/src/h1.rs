@@ -1285,6 +1285,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     Step::Piece(piece) => {
                         // A piece of gathered chunks is a poll's worth of them: it fills the count.
                         self.given += if gathered == 0 { 1 } else { PIECES };
+                        reading.gathered = gathered > 0;
                         let whole = reading.decoder.given();
                         reading.cut = reading.decoder.partway() && self.inbox.filled;
                         let filled = self.given >= PIECES && !reading.decoder.ends_next(self.inbox.data());
@@ -1398,7 +1399,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// this can find the end, and keep the connection, where hyper's had not read that far and
     /// closes. It never reads more for it than the pieces and [`PASSED`] bytes above. An app that
     /// reads to a set number of pieces or of bytes has been given at least what it would have
-    /// had on hyper's connection, so where hyper's keeps the connection this one does too.
+    /// had on hyper's connection, so where hyper's keeps the connection this one does too. And
+    /// where the last piece the app was given gathered chunks ([`body::Reading::gathered`]), the
+    /// chunk hyper would have read ahead of the app is in it, so no piece read here is that one:
+    /// a body found wrong or cut short is answered, and an end found is not one hyper knew.
     ///
     /// A body found wrong, or cut short by its client's end, in the piece hyper would have read
     /// ahead of the app (the first of two) ends the connection without a word in the answer:
@@ -1418,7 +1422,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let Some(feed) = self.feed.take() else { return Ok(false) };
         let mut reading = feed.reading();
         let mut pieces = if ready || took || reading.expects { 1 } else { 2 };
-        let (ahead, within) = (pieces == 2, reading.within);
+        // A last piece of gathered chunks holds the one hyper would have read ahead.
+        let (ahead, within) = (pieces == 2 && !reading.gathered, reading.within);
         let (mut rest, mut passed, mut quiet) = (reading.cut, 0, false);
         #[cfg(test)]
         PASSES.set((PASSES.get().0 + 1, PASSES.get().1 + usize::from(rest)));
@@ -1467,7 +1472,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // Nothing was taken past the piece hyper read ahead: none of it was given (two pieces
         // to read), or the end is in what followed a piece this connection's read cut, the
         // given one's or the first read here (`rest`), of a request hyper's first read holds.
-        Ok(pieces == 2 || (pieces == 1 && rest && within))
+        Ok((ahead && pieces == 2) || (pieces == 1 && rest && within))
     }
 
     /// For an answer with nothing behind its head, keep the same look after a dropped request

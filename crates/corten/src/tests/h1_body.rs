@@ -122,6 +122,18 @@ fn app(log: &Log) -> App {
                 format!("{} {second:?}", read.split(' ').next().unwrap_or(""))
             }),
         )
+        // Two frames, then the body dropped, and the answer a moment later.
+        .route(
+            "/second-wait",
+            any(move |req: Request<Body>| async move {
+                let mut body = req.into_body();
+                let read = first(&mut body).await;
+                let second = body.frame().await.map(|frame| frame.is_ok());
+                drop(body);
+                moment().await;
+                format!("{} {second:?}", read.split(' ').next().unwrap_or(""))
+            }),
+        )
         // Frames of the body until it has three bytes, then the body dropped with the answer.
         .route(
             "/three-bytes",
@@ -578,6 +590,30 @@ async fn a_body_dropped_behind_gathered_chunks_is_kept_wherever_hypers_is() {
             wrong.unless(answered == hyper_answered && (kept || !hyper_kept), what);
             let differs = chunks >= if path == "/second" { 3 } else { 4 };
             wrong.unless((kept == hyper_kept) != differs, what);
+        }
+    }
+    wrong.none();
+}
+
+/// A body found wrong, or cut short by its client's end, behind two frames a handler took before
+/// it dropped the body and answered a moment later. Behind two one-byte chunks, the fault is in
+/// the piece hyper read ahead of the handler, so neither connection answers. Behind three, own
+/// gave the second and third chunks gathered into the second frame, which holds the chunk hyper
+/// read ahead; the fault is in hyper's second piece, which it read only when it found the body
+/// dropped, so both answer, and close.
+#[tokio::test(start_paused = true)]
+async fn a_body_found_wrong_behind_gathered_chunks_is_answered_as_hyper_answers_it() {
+    let pair = pair();
+    let mut wrong = Wrong::default();
+    for chunks in 2..=4_u8 {
+        let body: String = (0..chunks).map(|chunk| format!("1\r\n{}\r\n", char::from(b'a' + chunk))).collect();
+        for (fault, tail, closes) in [("wrong", "zz\r\n", false), ("cut short", "", true)] {
+            let sent = format!("POST /second-wait HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n{body}{tail}");
+            let (theirs, ours) = pair.send(&[&sent], closes).await;
+            let what = || format!("{fault} behind {chunks} chunks: hyper's {}, own {}", brief(&theirs), brief(&ours));
+            wrong.unless(did(&ours) == did(&theirs), what);
+            let answered = !answers(&theirs.before.0).is_empty();
+            wrong.unless(answered == (chunks > 2) && !did(&theirs).1, what);
         }
     }
     wrong.none();

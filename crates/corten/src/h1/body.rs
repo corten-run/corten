@@ -692,6 +692,10 @@ pub(crate) struct Reading {
     /// The body has a known length, and its head and it are no longer than hyper's first read
     /// (`READ`): hyper, which reads that much at once, may have had all of it with the head.
     pub(crate) within: bool,
+    /// The last piece the app was given gathered chunks ([`Decoder::gather`]): it holds the
+    /// chunk hyper, which gives one a piece, would have read ahead of the app
+    /// (`super::Conn::pass`).
+    pub(crate) gathered: bool,
 }
 
 /// A body's two ends, in one allocation: what they share, and the connection's own. Two locks, so
@@ -810,7 +814,9 @@ impl Feed {
             reader: None,
             conn: None,
         });
-        Feed { shared: Arc::new(Ends { app, conn: Mutex::new(Reading { decoder, expects, cut: false, within }) }) }
+        Feed {
+            shared: Arc::new(Ends { app, conn: Mutex::new(Reading { decoder, expects, cut: false, within, gathered: false }) }),
+        }
     }
 
     /// The app's end of the body, and whether its client waits to be told to send it. Asked
