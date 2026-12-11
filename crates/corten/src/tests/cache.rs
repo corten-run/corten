@@ -8611,7 +8611,8 @@ async fn an_unheld_exact_body_past_the_bound_is_not_read_for_a_tag() {
     for condition in [OTHER, "*"] {
         for method in ["GET", "HEAD"] {
             let case = format!("{method}, If-None-Match {condition}");
-            let res = ask(method, "/over/pending", condition).await.unwrap_or_else(|| panic!("{case}: the head waited for the body"));
+            let res =
+                ask(method, "/over/pending", condition).await.unwrap_or_else(|| panic!("{case}: the head waited for the body"));
             assert_eq!(res.status(), StatusCode::OK, "{case}");
             for name in [header::ETAG, header::CONTENT_ENCODING] {
                 assert!(!res.headers().contains_key(&name), "{case}: {:?}", res.headers());
