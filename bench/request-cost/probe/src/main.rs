@@ -257,9 +257,7 @@ async fn check_mode(address: std::net::SocketAddr) -> std::io::Result<&'static s
 
 #[test]
 fn wire_mode_requires_the_complete_distinct_refusal() {
-    let response = |status| {
-        format!("HTTP/1.1 {status}\r\nconnection: close\r\ncontent-length: 0\r\ndate: Wed, 09 Dec 2026 00:00:00 GMT\r\n\r\n")
-    };
+    let response = |status| format!("HTTP/1.1 {status}\r\nconnection: close\r\ncontent-length: 0\r\ndate: Wed, 09 Dec 2026 00:00:00 GMT\r\n\r\n");
     let native = response("501 Not Implemented");
     assert_eq!(wire_mode(&native).unwrap(), "native");
     assert_eq!(wire_mode(&response("431 Request Header Fields Too Large")).unwrap(), "without");

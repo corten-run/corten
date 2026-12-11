@@ -223,7 +223,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     let host = "Host: localhost\r\n";
     let get = "GET /api/slow HTTP/1.1";
     let curl = "User-Agent: curl/8.23.0\r\nAccept: */*\r\n";
-    let read = "User-Agent: Firefox\r\nAccept: application/json\r\nAccept-Language: en-US\r\nAccept-Encoding: identity\r\nReferer: http://localhost/\r\nConnection: keep-alive\r\nSec-Fetch-Dest: empty\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: u=4\r\n";
+    let runtime_read = "User-Agent: Firefox\r\nAccept: application/json\r\nAccept-Language: en-US\r\nAccept-Encoding: identity\r\nReferer: http://localhost/\r\nConnection: keep-alive\r\nSec-Fetch-Dest: empty\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: u=4\r\n";
     let admitted = [
         "User-Agent: curl/8.23.0\r\n",
         "Accept: */*\r\n",
@@ -243,7 +243,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         "Sec-CH-UA-Mobile: ?0\r\n",
         "Sec-CH-UA-Platform: \"Windows\"\r\n",
         curl,
-        read,
+        runtime_read,
     ];
     let staged = [
         "Cookie: session=test\r\n",
@@ -290,7 +290,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     let cases = usual.into_iter().map(|(label, line, fields, body, planned)| (label, line, fields.to_owned(), body, planned));
     let admitted = admitted.into_iter().map(|field| (field, get, format!("{host}{field}"), "", 1));
     let staged = staged.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", 0));
-    let head = ("HEAD with read fields", "HEAD /api/slow HTTP/1.1", format!("{read}{host}"), "", 1);
+    let head = ("HEAD with read fields", "HEAD /api/slow HTTP/1.1", format!("{runtime_read}{host}"), "", 1);
     for (label, line, fields, body, planned) in cases.chain(admitted).chain(staged).chain([head]) {
         let request = format!("{line}\r\n{fields}\r\n{body}");
         let mut replies = Vec::new();
