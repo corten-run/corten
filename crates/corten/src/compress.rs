@@ -654,6 +654,8 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.remove(header::ACCEPT_RANGES);
     weaken_etag(&mut parts.headers);
+    #[cfg(feature = "feed")]
+    let live_feed = body.is_live_feed();
     let chunks = futures_util::stream::unfold(Some((body.into_data_stream(), coder)), |state| async move {
         let (mut data, mut coder) = state?;
         loop {
@@ -672,7 +674,11 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
             }
         }
     });
-    Response::from_parts(parts, Body::from_stream(chunks))
+    #[cfg(feature = "feed")]
+    let body = Body::from_encoded_stream(chunks, live_feed);
+    #[cfg(not(feature = "feed"))]
+    let body = Body::from_stream(chunks);
+    Response::from_parts(parts, body)
 }
 
 /// One stream's coder (an event stream's, or a streamed `Media`'s): everything written so far is

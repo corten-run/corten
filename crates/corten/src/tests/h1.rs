@@ -4748,18 +4748,34 @@ async fn an_idle_feed_releases_its_subscriber_on_fin() {
         }
     };
     let served = Served::start(App::new(Routes::from(Table::new().route("/", get(handler)))), true).await;
-    let result = async {
+    for gzip in [false, cfg!(feature = "compress")] {
         let mut client = TcpStream::connect(served.addr).await.unwrap();
-        client.write_all(GET.as_bytes()).await.unwrap();
-        let open = until(&mut client, "retry: 1000\n\n\r\n").await;
-        assert_eq!(statuses(&open), [200]);
+        let request = if gzip { format!("GET / HTTP/1.1\r\n{HOST}Accept-Encoding: gzip\r\n\r\n") } else { GET.to_owned() };
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        // Read exactly the head, then one complete chunk without interpreting compressed bytes.
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(tokio::time::timeout(SOON, client.read_u8()).await.unwrap().unwrap());
+        }
+        let head = std::str::from_utf8(&head).unwrap();
+        assert_eq!(statuses(head), [200]);
+        assert_eq!(head.contains("content-encoding: gzip\r\n"), gzip);
+        let mut chunk = Vec::new();
+        while !chunk.ends_with(b"\r\n") {
+            chunk.push(tokio::time::timeout(SOON, client.read_u8()).await.unwrap().unwrap());
+        }
+        let chunk = usize::from_str_radix(std::str::from_utf8(&chunk).unwrap().trim(), 16).unwrap();
+        let mut first = vec![0; chunk + 2];
+        tokio::time::timeout(SOON, client.read_exact(&mut first)).await.unwrap().unwrap();
+        if !gzip {
+            assert_eq!(first, b"retry: 1000\n\n\r\n");
+        }
         assert_eq!(feed.subscribers(), 1);
         client.shutdown().await.unwrap();
-        tokio::time::timeout(SOON, client.read(&mut [0; 1])).await
+        let result = tokio::time::timeout(SOON, client.read(&mut [0; 1])).await;
+        assert_eq!(result.expect("idle feed closed before its keep-alive").unwrap(), 0);
+        assert_eq!(feed.subscribers(), 0);
     }
-    .await;
-    assert_eq!(result.expect("idle feed closed before its keep-alive").unwrap(), 0);
-    assert_eq!(feed.subscribers(), 0);
     served.stop().await;
 }
 
@@ -4860,7 +4876,7 @@ async fn a_slow_reader_gets_the_produced_feed_bytes_after_fin() {
                                     Ok(bytes)
                                 }))
                                 .chain(stream::poll_fn(move |_| {
-                                    let _held = (&held, &feed);
+                                    let _feed = &feed;
                                     if ends {
                                         Poll::Ready(None)
                                     } else {
@@ -4868,7 +4884,11 @@ async fn a_slow_reader_gets_the_produced_feed_bytes_after_fin() {
                                     }
                                 }))
                         })
-                        .flatten(),
+                        .flatten()
+                        .map(move |part| {
+                            let _held = &held;
+                            part
+                        }),
                     )
                 })
             })

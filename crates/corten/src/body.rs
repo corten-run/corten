@@ -26,7 +26,7 @@ pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub struct Body(Option<Pin<Box<dyn Piece>>>);
 
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
-trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
+pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
     /// The rest of the body in its box. Only request reads include complete incoming frames.
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         None
@@ -133,6 +133,10 @@ impl Body {
         self.0.as_ref().is_some_and(|body| body.is_live_feed())
     }
 
+    pub(crate) fn piece(piece: impl Piece) -> Self {
+        Body(Some(Box::pin(piece)))
+    }
+
     /// A complete incoming frame. If the app returns it as its answer, it is still a received
     /// stream, not an app-created whole answer for `held` or `held_mut`.
     pub(crate) fn received(bytes: Bytes) -> Self {
@@ -235,7 +239,19 @@ impl Body {
         S::Ok: Into<Bytes>,
         S::Error: Into<BoxError>,
     {
-        Body(Some(Box::pin(Streamed { stream })))
+        Self::piece(Streamed { stream, _kind: () })
+    }
+
+    #[cfg(all(feature = "feed", feature = "compress"))]
+    pub(crate) fn from_encoded_stream<S>(stream: S, live_feed: bool) -> Self
+    where
+        S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static,
+    {
+        if live_feed {
+            Self::piece(Streamed { stream, _kind: LiveFeed })
+        } else {
+            Self::from_stream(stream)
+        }
     }
 
     /// The body's pieces as a stream (its trailers, if any, are skipped).
@@ -388,13 +404,14 @@ where
 
 pin_project_lite::pin_project! {
     /// A body made of a stream's pieces.
-    struct Streamed<S> {
+    struct Streamed<S, Kind> {
         #[pin]
         stream: S,
+        _kind: Kind,
     }
 }
 
-impl<S> http_body::Body for Streamed<S>
+impl<S, Kind> http_body::Body for Streamed<S, Kind>
 where
     S: TryStream,
     S::Ok: Into<Bytes>,
@@ -411,12 +428,22 @@ where
     }
 }
 
-impl<S> Piece for Streamed<S>
+impl<S> Piece for Streamed<S, ()>
 where
     S: TryStream + Send + 'static,
     S::Ok: Into<Bytes>,
     S::Error: Into<BoxError>,
 {
+}
+
+#[cfg(all(feature = "feed", feature = "compress"))]
+impl<S> Piece for Streamed<S, LiveFeed>
+where
+    S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static,
+{
+    fn is_live_feed(&self) -> bool {
+        true
+    }
 }
 
 /// A [`Body`]'s pieces as a stream: [`Body::into_data_stream`].
