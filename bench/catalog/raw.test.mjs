@@ -989,7 +989,10 @@ test("the catalog saved API distinguishes positive, failed and incomplete attemp
       for (const [path, bytes] of f.files) { mkdirSync(dirname(join(folder, path)), { recursive: true }); writeFileSync(join(folder, path), bytes); }
       const inspect = () => validateSaved({ folder, round: f.summary.round, commit: f.commit });
       const report = inspect(), failed = !!f.summary.timingDisposition;
-      assert.equal(report.status, failed ? "failed" : "verified"); assert.equal(report.complete, true);
+      assert.equal(report.status, "verified"); assert.equal(report.complete, true);
+      assert.equal(report.report.baseline, !failed);
+      assert.equal(report.report.attemptComplete, true);
+      if (failed) assert.deepEqual(report.report.comparisonEligibleApps, []);
       if (failed) {
         rmSync(join(folder, "api/gin/checker.json"));
         assert.equal(inspect().status, "blocked", "missing raw proof is not a complete target failure");
