@@ -1600,14 +1600,16 @@ async fn marks_an_error_page_made_through_a_replaced_signal_reach_the_answer() {
 
     let keyed = ["/busy-key-swapped", "/busy-key-dropped"];
     let callers = ["/busy-caller-swapped", "/busy-caller-dropped"];
-    let mut routes = Table::new().route("/busy-quiet", get(|| async { StatusCode::TOO_MANY_REQUESTS }));
-    for path in keyed.into_iter().chain(callers).chain(["/busy-moved-swapped"]) {
+    // Shared, as it reads nothing; the moved one varies on the language its task negotiated.
+    let quiet = ["/busy-quiet", "/busy-moved-swapped"];
+    let mut routes = Table::new();
+    for path in keyed.into_iter().chain(callers).chain(quiet) {
         routes = routes.route(path, get(|| async { StatusCode::TOO_MANY_REQUESTS }));
     }
     let router = App::new(Routes::from(routes)).error_page(shared_error_page, ()).router();
     let asks = [("accept", "text/html"), ("cookie", "viewer=ann"), ("if-none-match", "\"other\"")];
     let mut wrong = Vec::new();
-    for path in keyed.into_iter().chain(callers).chain(["/busy-quiet"]) {
+    for path in keyed.into_iter().chain(callers).chain(quiet) {
         let (status, headers, body) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{path}");
         let cdn: Vec<_> = CDN_OVERRIDES.into_iter().filter(|name| headers.contains_key(*name)).collect();
