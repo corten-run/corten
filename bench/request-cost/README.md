@@ -974,8 +974,11 @@ stay together on one runner; all turnover readings use the other.
 4. The verdict verifies the two parts against the checkout, run and attempt, build records,
    and exact disjoint file inventories before assembling the original comparison input. A
    missing, wrong or failed part cannot pass as a scope skip. Cancellation or a skipped
-   comparison on a counted run cannot count as a completed verdict. To retry an infrastructure
-   failure, rerun all jobs: the verdict does not combine artifacts across attempts. It runs
+   comparison on a counted run cannot count as a completed verdict. To retry an inconclusive
+   verdict, rerun the full workflow with `gh run rerun <id>`, not `--failed` or `--job`.
+   A partial rerun can leave the build or readings in a previous attempt, and the verdict
+   does not combine artifacts across attempts. A full rerun rebuilds both probes and takes
+   both readings again. The verdict runs
    `compare.mjs` on the joined directories with the pull request's description, and
    writes what it prints to the job's summary: for each case base, head, the difference and
    the percent, every count of every run with its longest window and the most that other

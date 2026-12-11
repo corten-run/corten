@@ -2827,9 +2827,12 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
     ]) {
       const run = spawnSync("bash", ["-eu", "-c", complete.run], {
         encoding: "utf8", timeout: 5_000,
-        env: { ...process.env, PREREQUISITES_RESULT: prep, PLAN_RUN: plan, COMPARE_RESULT: compare },
+        env: { ...process.env, PREREQUISITES_RESULT: prep, PLAN_RUN: plan, COMPARE_RESULT: compare,
+          GITHUB_RUN_ID: "12345" },
       });
       assert.equal(run.status, status, `${prep}:${plan}:${compare}`);
+      assert.equal(run.stdout.includes("gh run rerun 12345 (not --failed or --job)"),
+        prep === "success" && plan === "true" && compare === "skipped");
     }
     assert.equal(spawnSync("bash", ["-eu", "-c", cancelled.run], { encoding: "utf8", timeout: 5_000 }).status, 1);
   }
