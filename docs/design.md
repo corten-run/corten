@@ -10682,8 +10682,10 @@ rules something out.
     tighten the spread in four paired observations. This does not establish the hosted cause or
     a tolerance for all turnover cases. When either side of this row spans more than the same
     budget, report both sets of windows and leave the comparison inconclusive, not a pass or
-    a cost attributed to the change. The measured way still applies; revisit this refusal when
-    the probe can show it counts repeatable work through the reset.
+    a cost attributed to the change. The local v4 check below shows repeatable counted work
+    through the reset on one build. Keep the within-build refusal: that check does not bound
+    spread on hosted runners or on either build in a future comparison. The budget and the
+    measured way are unchanged.
     The budget is not well over
     what two builds can differ by. The kit's page
     records builds of one commit 32 to 37 instructions apart on seven cases, from the name of
@@ -11290,7 +11292,18 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-10, the upload-reset check above using probe `4986f1b30` and Valgrind
+    Last checked: 2026-12-11, the local Linux `parked-upload-reset/v4` check at `65d78f74`.
+    Three instruction windows measured 44,648.692 / 44,665.910 / 44,649.012 instructions per
+    counted connection. One allocation window measured 37,000 allocations and 35,000 frees
+    per 1,000 counted connections. All four windows verified all 240 warm and 1,000 counted
+    connections. The [hosted check at `5c18f043e`](https://github.com/corten-run/corten/actions/runs/48806237123/job/150092267278)
+    refused both readings: Valgrind printed 133143986186 for `setsockopt` descriptor `10`.
+    Its low 32 bits are `10`. The kernel does not use the upper bits for an `int` argument.
+    The witness now compares the 32-bit slots at their ABI width, without truncating pointers
+    or `size_t` lengths. The local figures are a same-build check, not a
+    paired cost comparison. It does not replace the within-build inconclusive rule above or
+    change the +0.5% budget;
+    2026-12-10, the earlier upload-reset check using probe `4986f1b30` and Valgrind
     3.26.0. Three local windows on one build spanned 568 total instructions a request. In a
     separate four-pair comparison, the ordinary windows spanned about 20 and those waiting
     for server-side close about 74. That does not resolve what varied on the hosted runner;
