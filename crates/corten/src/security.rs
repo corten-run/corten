@@ -3034,28 +3034,36 @@ pub mod cookie {
             self
         }
 
-        /// The path is sent as a browser asks for it: a byte the URL Standard's path
+        /// The app's own path, as its links write it: a typed route's `href()`, or a literal. A
+        /// browser matches a cookie's path against the request's byte for byte (RFC 6265 5.1.4),
+        /// and asks for the path its link wrote, encoded. So a byte the URL Standard's path
         /// percent-encode set holds (non-ASCII, a space, `"`, `#`, `<`, `>`, `?`, `^`, `` ` ``,
-        /// `{`, `}`) is percent-encoded, so `path("/café")` is `Path=/caf%C3%A9`. A browser
-        /// matches a cookie's path against the request's byte for byte (RFC 6265 5.1.4), and the
-        /// request's is encoded. A `%` is kept, so a path already encoded is sent as given; write
-        /// its hex digits in uppercase, as a browser and Corten's links do.
+        /// `{`, `}`) is percent-encoded here, as a browser would: `path("/café")` is
+        /// `Path=/caf%C3%A9`. Every other byte is sent as given, `%` included, so a path already
+        /// encoded matches links that write the same escapes. A route's `href()` escapes more
+        /// than that (`'`, `(`, `@` and the like, in a parameter), so pass the href, not the text
+        /// it was made from.
         ///
         /// Panics on a path no request path can equal: one that does not start with `/`, has a
-        /// `;`, an ASCII control byte, a `\` or a `.` or `..` segment, or is longer than the
-        /// 1,024 bytes a browser keeps once encoded (it drops a longer `Path` and scopes the
-        /// cookie to the request's directory instead).
+        /// `;`, an ASCII control byte, a `\`, a `.` or `..` segment, an escaped letter, digit or
+        /// `-._~` (`%2e`, `%61`: a browser may ask for those as the plain character), or is
+        /// longer than the 1,024 bytes a browser keeps once encoded (it drops a longer `Path` and
+        /// scopes the cookie to the request's directory instead). Like [`SetCookie::new`] it is
+        /// for the app's own values: it panics rather than answer, so give it no text a request
+        /// sent.
         #[track_caller]
         pub fn path(mut self, path: &str) -> Self {
             // Each byte's class, ORed over the path: one load a byte, as `route`'s encoder does.
             const ENCODE: u8 = 1;
             const REFUSE: u8 = 2;
+            const PERCENT: u8 = 4;
             const CLASS: [u8; 256] = {
                 let mut table = [0; 256];
                 let mut b = 0;
                 while b < 256 {
                     table[b] = match b as u8 {
                         b';' | b'\\' | 0..=0x1f | 0x7f => REFUSE,
+                        b'%' => PERCENT,
                         b' ' | b'"' | b'#' | b'<' | b'>' | b'?' | b'^' | b'`' | b'{' | b'}' | 0x80.. => ENCODE,
                         _ => 0,
                     };
@@ -3066,8 +3074,10 @@ pub mod cookie {
             let class = path.bytes().fold(0, |all, b| all | CLASS[usize::from(b)]);
             let encoded = if class & ENCODE == 0 { 0 } else { path.bytes().filter(|&b| CLASS[usize::from(b)] == ENCODE).count() };
             let dotted = path.contains("/.") && path.split('/').any(|s| s == "." || s == "..");
+            // An escaped `.` is unreserved, so this refuses an escaped dot segment (`%2e`) too.
+            let escaped = class & PERCENT != 0 && crate::route::escapes_unreserved(path);
             assert!(
-                path.starts_with('/') && class & REFUSE == 0 && !dotted && path.len() + 2 * encoded <= 1024,
+                path.starts_with('/') && class & REFUSE == 0 && !dotted && !escaped && path.len() + 2 * encoded <= 1024,
                 "invalid cookie path"
             );
             if encoded == 0 {
@@ -4410,20 +4420,26 @@ mod tests {
 
     #[test]
     fn a_path_no_request_can_match_panics_where_it_is_set_not_when_sent() {
-        // No request path equals these: a browser drops a `\` for `/`, removes dot segments, and
-        // drops a `Path` longer than 1,024 bytes once encoded.
+        // No request path equals these: a browser drops a `\` for `/`, removes dot segments
+        // (escaped ones too), may ask for an escaped unreserved character as itself, and drops a
+        // `Path` longer than 1,024 bytes once encoded.
         let long = format!("/{}", "\u{e9}".repeat(171));
-        for path in
-            ["/a\nb", "/a\rb", "/a\tb", "/a\x01", "/a\x7f", "/a;b", "a", "/e\\f", "/a/../b", "/a/./b", "/..", "/a/.", &long]
-        {
+        let over = format!("/{}", "a".repeat(1024));
+        for path in [
+            "/a\nb", "/a\rb", "/a\tb", "/a\x01", "/a\x7f", "/a;b", "a", "/e\\f", "/a/../b", "/a/./b", "/..", "/a/.", "/a/%2e%2e/b",
+            "/a/%2E/b", "/a/.%2e", "/a/%2e.", "/%61", "/a%7E", "/a%2Db", &long, &over,
+        ] {
             let set = std::panic::catch_unwind(|| cookie::SetCookie::new("s", "v").path(path));
             assert!(set.is_err(), "{path:?}");
         }
+        // Up to 1,024 bytes once encoded is kept: 1,021 with escapes, 1,024 without.
         let longest = format!("/{}", "\u{e9}".repeat(170));
         assert_eq!(
             cookie::SetCookie::new("s", "v").path(&longest).header().len(),
             "s=v; Path=; SameSite=Lax; HttpOnly; Secure".len() + 1021
         );
+        let at = format!("/{}", "a".repeat(1023));
+        assert_eq!(cookie::SetCookie::new("s", "v").path(&at).header(), format!("s=v; Path={at}; SameSite=Lax; HttpOnly; Secure"));
         assert_eq!(
             cookie::SetCookie::new("s", "v").path("/account").header(),
             "s=v; Path=/account; SameSite=Lax; HttpOnly; Secure"
@@ -4440,6 +4456,7 @@ mod tests {
             ("/a b\"#<>?^`{}", "/a%20b%22%23%3C%3E%3F%5E%60%7B%7D"),
             ("/caf%C3%A9", "/caf%C3%A9"),
             ("/100%", "/100%"),
+            ("/a%27s/%2F%40", "/a%27s/%2F%40"),
             ("/a..b/.c/", "/a..b/.c/"),
             ("/a!$&'()*+,=@[]|~:-._", "/a!$&'()*+,=@[]|~:-._"),
             ("/z\u{fc}rich/caf\u{e9}", "/z%C3%BCrich/caf%C3%A9"),

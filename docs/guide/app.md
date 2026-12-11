@@ -3567,12 +3567,16 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    `HttpOnly; Secure; SameSite=Lax; Path=/` the default, and an answer that sets a cookie is never
    stored by a shared cache. A JSON sign-in sets it the same way, `Json(session).with_cookie(..)`.
    Never append a `Set-Cookie` header by hand.
-   `SetCookie::path` sends the path as a browser asks for it: `path("/café")` is
-   `Path=/caf%C3%A9`, since a browser matches the cookie's path against the encoded request path
-   byte for byte. A path you encoded already is sent as you gave it; use uppercase hex, as
-   Corten's links do. It panics where you set it on a path no request can match: no leading `/`,
-   a semicolon, an ASCII control byte, a backslash, a `.` or `..` segment, or more than 1,024
-   bytes once encoded.
+   `SetCookie::path` takes the path as your links write it, such as a typed route's `href()`: a
+   browser matches the cookie's path against the request path byte for byte, and asks for the
+   path its link wrote. Bytes a browser encodes in a path (non-ASCII, a space and a few
+   punctuation marks) are encoded the same way, so `path("/café")` is `Path=/caf%C3%A9`; the
+   rest, `%` included, are sent as given. A route's `href()` escapes more than a browser does
+   (`'`, `@` in a parameter), so pass the href, not the text it was made from. Like `new`,
+   `path` is for the app's own values: it panics where you set it on a path no request can match
+   (no leading `/`, a semicolon, an ASCII control byte, a backslash, a `.` or `..` segment, an
+   escaped letter, digit or `-._~`, or more than 1,024 bytes once encoded), so give it no text a
+   request sent.
    A return address the sign-in page was given (`?next=/account/cart`) is text from outside:
    `corten::Local::parse(&next)` keeps it only when it is a path on this site (not `//host`,
    `/\host`, a `..` segment or a full URL, so the redirect cannot lead elsewhere; nor a
