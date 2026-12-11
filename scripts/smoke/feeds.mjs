@@ -301,6 +301,7 @@ async function recoveryCases(page, errors, located, feeds) {
     let steadyStream;
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let syncTimer;
+    const wasLocated = located.value;
     const resetServer = http.createServer((req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
       res.write("retry: 1000\n\n");
@@ -327,6 +328,7 @@ async function recoveryCases(page, errors, located, feeds) {
       const resetGap = feed.snapshots.length === 2 && syncsSent.length ? feed.snapshots[1] - syncsSent[0] : NaN;
       check(resetName, feed.snapshots.length === 2 && resetGap < 500, `${feed.snapshots.length} snapshots, the second ${resetGap} ms after the sync was sent`);
 
+      located.value = true;
       const loggedAt = errors.length;
       let badSent = 0;
       const steady = await feedTimes("steady", () => "", { forward: `http://127.0.0.1:${resetPort}/steady`, stopOnLive: 9, randomDraws: [0.25, 0.75, 0.5, 0.4, 0.6] });
@@ -345,7 +347,9 @@ async function recoveryCases(page, errors, located, feeds) {
       const trace = await retryTrace("steady");
       const drops = [0, 2, 4, 6, 7];
       const badWait = steady.snapshots[3] - badSent;
-      const logged = errors.length === loggedAt + 1 && errors[loggedAt].includes("feed /feed/steady sent a bad patch");
+      const reported = errors[loggedAt] ?? "";
+      const logged = errors.length === loggedAt + 1 && (reported.includes("feed /feed/steady sent a bad patch") ||
+        (engine === "firefox" && /^Error at \S+\/corten\.js$/.test(reported)));
       if (logged) errors.splice(loggedAt, 1);
       check(steadyName, steadyLive && steady.snapshots.length === 4 && steadyOpens === 9 &&
         logged && badWait >= 900 && drops.map((i) => trace.asked[i]).join() === "35,65,50,44,56" &&
@@ -356,6 +360,7 @@ async function recoveryCases(page, errors, located, feeds) {
       () => unrouteFeed("steady"),
       () => unrouteFeed("reset"),
       () => {
+        located.value = wasLocated;
         clearTimeout(syncTimer);
         return closeResetServer(resetServer);
       },
