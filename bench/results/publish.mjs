@@ -42,9 +42,12 @@ const table = (columns, rows) => [
   ...rows.map((row) => "| " + row.join(" | ") + " |"),
 ].join("\n");
 const code = (value) => "`" + value + "`";
-const header = ({ group, commit, size, region, startedAt, exitCode }) =>
+const header = ({ group, commit, size, region, startedAt, exitCode, metadataSource }) =>
   "# " + group + "\n\nMeasured commit: " + code(commit) + "\n\nHost: " + code(size) + " (" + region
-  + ")\n\nStarted (UTC): " + startedAt + "\n\nRunner exit: " + exitCode + "\n\n";
+  + ")\n\nStarted (UTC): " + startedAt
+  + (metadataSource === "manual"
+    ? "\n\nReported runner exit: " + exitCode + "\n\nHost, start time and exit come from the manually reconstructed `remote.json`, not a launcher receipt.\n\n"
+    : "\n\nRunner exit: " + exitCode + "\n\n");
 const finish = (text) => text.split(/\r?\n/).map((line) => line.trimEnd()).join("\n").trimEnd() + "\n";
 // These labels are public explanations, not arbitrary exception text from the capture.
 const browserReasons = {
@@ -180,6 +183,7 @@ const mixedCalibration = {
   failed: "; calibration failed",
   "not-run": "; no calibration recorded",
 };
+const mixedRateRecorded = (outcome) => outcome === "measured" || outcome === "calibration-or-window-rejected";
 
 function mixed(s) {
   requireThat(s.schema === "mixed-native-run/v1" && s.group === "mixed-production", "expected a Mixed Production summary");
@@ -194,10 +198,10 @@ function mixed(s) {
         .map(({ index }) => index)])),
       timing: ["fixture", "api"].map((source) => {
         const cell = s.timing?.cells[app]?.[source];
-        const recorded = (cell?.passes ?? []).filter((p) => p.outcome === "measured" || p.outcome === "calibration-or-window-rejected");
-        const rates = recorded.map((p) => p.metrics?.achievedPrimaryOperationsPerSecond);
-        requireThat(rates.every(Number.isFinite), "Mixed steady window is missing its rate");
-        return { rates, accepted: count(recorded, (p) => p.outcome === "measured"),
+        const windows = (cell?.passes ?? []).map(({ outcome, metrics }) => ({
+          outcome, rate: metrics?.achievedPrimaryOperationsPerSecond ?? null,
+        }));
+        return { windows,
           calibration: cell?.calibration?.outcome ?? "not-run" };
       }),
     })) };
@@ -207,11 +211,17 @@ function showMixed(s, _group, { commit }) {
   const natural = (n) => Number.isSafeInteger(n) && n >= 0;
   requireThat(typeof s.functionalPassed === "boolean", "invalid Mixed functional gate");
   requireThat(natural(s.planned) && s.planned > 0, "invalid Mixed pass count");
-  const fullyRecorded = count(s.rows, ({ timing }) => timing.every(({ rates }) => rates.length === s.planned));
-  const showTiming = ({ rates, accepted, calibration }) => {
-    requireThat(Array.isArray(rates) && rates.length <= s.planned && rates.every((rate) => Number.isFinite(rate) && rate >= 0)
-      && natural(accepted) && accepted <= rates.length && typeof calibration === "string"
+  const fullyRecorded = count(s.rows, ({ timing }) => timing.every(({ windows }) =>
+    count(windows, ({ outcome }) => mixedRateRecorded(outcome)) === s.planned));
+  const showTiming = ({ windows, calibration }) => {
+    requireThat(Array.isArray(windows) && windows.length <= s.planned && typeof calibration === "string"
       && Object.hasOwn(mixedCalibration, calibration), "invalid Mixed timing");
+    for (const { outcome, rate } of windows) {
+      requireThat(typeof outcome === "string" && Object.hasOwn(mixedCalibration, outcome), "invalid Mixed steady outcome");
+      requireThat(mixedRateRecorded(outcome) ? Number.isFinite(rate) && rate >= 0 : rate === null, "invalid Mixed steady rate");
+    }
+    const rates = windows.filter(({ outcome }) => mixedRateRecorded(outcome)).map(({ rate }) => rate);
+    const accepted = count(windows, ({ outcome }) => outcome === "measured");
     return range(rates, 3) + " (" + rates.length + "/" + s.planned + " recorded; " + accepted + " accepted)"
       + mixedCalibration[calibration];
   };
@@ -415,11 +425,12 @@ async function publish(group, input, reporterRoot) {
   const dir = resolve(input), output = join(here, group);
   const fromRemote = existsSync(join(dir, "remote.json"));
   requireThat(fromRemote || dir === output, "use the downloaded run directory (containing remote.json) or the published group directory");
-  const { group: recordedGroup, commit, size, region, startedAt, exitCode, summary } = read(dir, fromRemote ? "remote.json" : "run.json");
+  const { group: recordedGroup, commit, size, region, startedAt, exitCode, summary, note, metadataSource } = read(dir, fromRemote ? "remote.json" : "run.json");
   requireThat(recordedGroup === group && /^[a-f0-9]{40}$/.test(commit) && id(size) && id(region)
     && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(startedAt)
     && Number.isInteger(exitCode), "invalid or incomplete run metadata");
-  const meta = { group, commit, size, region, startedAt, exitCode };
+  const manualMetadata = fromRemote ? note === "launcher died; collected manually" : metadataSource === "manual";
+  const meta = { group, commit, size, region, startedAt, exitCode, ...(manualMetadata ? { metadataSource: "manual" } : {}) };
   const results = join(dir, "results");
   const path = fromRemote ? resolve(dir, summary ?? ("results/" + (group === "client-heavy" ? "result.json"
     : group === "live-delivery" || group === "recoverable-live" ? "coverage.json" : "summary.json"))) : dir;

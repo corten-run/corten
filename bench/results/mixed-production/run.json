@@ -4,5 +4,6 @@
   "size": "c-8",
   "region": "sfo2",
   "startedAt": "2026-12-11T05:36:09Z",
-  "exitCode": 0
+  "exitCode": 0,
+  "metadataSource": "manual"
 }

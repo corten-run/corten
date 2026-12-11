@@ -6,7 +6,9 @@ Host: `c-8` (sfo2)
 
 Started (UTC): 2026-12-11T05:36:09Z
 
-Runner exit: 0
+Reported runner exit: 0
+
+Host, start time and exit come from the manually reconstructed `remote.json`, not a launcher receipt.
 
 The run did not pass the functional gate. 9/9 adapters recorded every steady window for both sources. The run was not eligible for a throughput comparison. Not all CPU roles were explicitly pinned.
 
