@@ -231,8 +231,9 @@ std::thread_local! {
     /// [`SAW_LANGUAGE`]) made on this thread, of whatever signal. A signal travels in the
     /// request's extensions, which an extractor of the app's own, or a handler that takes the
     /// whole request and makes a `Req` of it, can replace (#2205); which thread a mark was made
-    /// on it cannot change. Read only by [`Custody`], which clears it first, so a mark left by
-    /// anything else (an app's middleware, an error page) is never counted for a route.
+    /// on it cannot change. Read only by [`Custody`] (for a route's poll, or the error page's,
+    /// [`InCustody`]), which clears it first, so a mark left by anything else (an app's
+    /// middleware, another request) is never counted for a route.
     static SEEN: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// The address of the stages' signal while [`Custody`] holds a poll of their route on this
     /// thread, else 0: what a `Req` made in the poll compares its signal with ([`taken`]). An
@@ -258,11 +259,17 @@ pub(crate) fn saw_key() {
 
 /// Something read who is asking with no signal to mark ([`crate::Caller`], [`crate::ClientIp`],
 /// [`crate::ClientZone`], [`crate::ConnectionInfo`] after an extractor of the app's own took the
-/// request's away): noted on this thread ([`SEEN`]), so the answer is still private.
+/// request's away): noted on this thread ([`SEEN`]), so the answer is still private. A request a
+/// middleware rebuilt without one still carries the signal made for its `Req`s ([`Detached`]),
+/// which the end of the chain reads as the answer comes back, so that one is marked too, and the
+/// read reaches the answer from a task the handler moved the request to (#3106).
 #[cold]
 #[inline(never)]
-pub(crate) fn saw_personal() {
-    saw(SAW_PERSONAL);
+pub(crate) fn saw_personal(extensions: &http::Extensions) {
+    match extensions.get::<Detached>() {
+        Some(Detached(signal)) => signal.mark_personal(),
+        None => saw(SAW_PERSONAL),
+    }
 }
 
 /// A `Req` was made of a request whose signal is `signal`. In a poll in custody ([`Custody`]), one
@@ -295,10 +302,11 @@ fn take(stages: usize, signal: &Signal) {
 /// hold, by reference, whatever thread the poll ran on, as this is dropped. So a key drawn, a
 /// caller read or a locale negotiated through a `Req` whose signal an extractor or the handler
 /// replaced still reaches the stages, and the answer goes out as if it had been marked on theirs.
-/// A route's extractors and handler run inside these polls. A `Req` made in one with another
-/// signal is tied to the stages' ([`taken`]), so a mark made on it outside the polls (by a task
-/// the handler moved it to) reaches them too; any other mark made outside them (with no `Req`,
-/// or through one made outside the polls) is not seen, as the handler's watch does not see a key
+/// A route's extractors and handler run inside these polls, and the app's error page inside
+/// polls of its own ([`InCustody`]). A `Req` made in one with another signal, and a signal made
+/// in one ([`Signal::default`]), is tied to the stages' ([`taken`]), so a mark made on it outside
+/// the polls (by a task the handler moved it to) reaches them too; any other mark made outside
+/// them (with no `Req`, or through a signal made outside the polls) is not seen, as the handler's watch does not see a key
 /// drawn there (`form::KeyWatch`). Before the poll the thread's marks are cleared, and after it
 /// (also when it unwinds) they are left set where they were before or the poll made them, so a
 /// route polled inside another's (a handler that answers a request of another app in process)
@@ -826,12 +834,30 @@ impl Signal {
         let Some(Tied(tied)) = cell.get() else { return };
         let tied = tied.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for signal in tied.iter() {
-            let seen = if signal.key_drawn() { SAW_KEY } else { 0 }
-                | if signal.is_personal() { SAW_PERSONAL } else { 0 }
-                | if signal.asked_language() { SAW_LANGUAGE } else { 0 };
+            let seen = signal.marks();
             if seen != 0 {
                 self.in_custody(seen);
             }
+        }
+    }
+
+    /// The marks that decide how an answer is cached ([`SAW_KEY`], [`SAW_PERSONAL`],
+    /// [`SAW_LANGUAGE`]) this signal holds.
+    fn marks(&self) -> u8 {
+        (if self.key_drawn() { SAW_KEY } else { 0 })
+            | if self.is_personal() { SAW_PERSONAL } else { 0 }
+            | if self.asked_language() { SAW_LANGUAGE } else { 0 }
+    }
+
+    /// Notes this signal's marks on the thread ([`SEEN`]): for a request a middleware rebuilt,
+    /// whose signal (its own, or the one made for it) the route's work marked wherever it ran, read
+    /// in a poll in custody (`middleware::handle`), which gives them to the stages' signal (#3106).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn carry(&self) {
+        let seen = self.marks();
+        if seen != 0 {
+            saw(seen);
         }
     }
 
@@ -1161,6 +1187,7 @@ mod tests {
         let own = Signal::untied();
         taken(&made);
         taken(&made);
+        assert_eq!(TAKEN.with_borrow(Vec::len), 1, "taken once however many `Req`s are made of it");
         drop(custody);
         assert!(TAKEN.with_borrow(Vec::is_empty), "every signal made in the poll was tied");
         let cell = stages.found::<Tied>();

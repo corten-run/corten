@@ -310,6 +310,10 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
                 if theirs.key_drawn() {
                     crate::cache::unrepeatable(&mut res);
                 }
+                // Its caller and locale marks too, which work the handler moved the request to (a
+                // task it spawned and awaited) made off the poll: noted on this poll's thread,
+                // which `Keyed` gives the stages' signal (#3106).
+                theirs.carry();
                 res
             }) as std::pin::Pin<Box<dyn Future<Output = Response> + Send>>),
         };

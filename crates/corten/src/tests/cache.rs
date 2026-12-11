@@ -1506,6 +1506,8 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignalAtPeer {
 async fn marks_made_through_a_replaced_signal_reach_the_stages() {
     let mut wrong = Vec::new();
     wrong.extend(replaced_signal_answers("rebuilt answer", || (WritesShared, RebuiltAnswer)).await);
+    let label = "rebuilt request with a signal of its own";
+    wrong.extend(replaced_signal_answers(label, || (WritesShared, RebuiltAnswer, Rebuilds::Replaced)).await);
     for hop in [Hop::Called, Hop::Polled] {
         let label = format!("{hop:?}, rebuilt request");
         wrong.extend(replaced_signal_answers(&label, || (WritesShared, RebuiltAnswer, Rebuilds::Fresh, OnAThread(hop))).await);
@@ -1540,6 +1542,7 @@ async fn marks_an_error_page_made_through_a_replaced_signal_reach_the_answer() {
     /// Replaces or takes the error page's signal and reads who is asking, as its path says.
     struct Reads {
         key: bool,
+        moved: bool,
     }
 
     impl<S: Send + Sync> FromRequestParts<S> for Reads {
@@ -1556,11 +1559,23 @@ async fn marks_an_error_page_made_through_a_replaced_signal_reach_the_answer() {
             if path.contains("-caller-") {
                 let _ = <Caller<Viewer> as FromRequestParts<S>>::from_request_parts(parts, state).await;
             }
-            Ok(Reads { key: path.contains("-key-") })
+            Ok(Reads { key: path.contains("-key-"), moved: path.contains("-moved-") })
         }
     }
 
     async fn shared_error_page(_: Failure, reads: Reads, req: Req) -> HtmlResult {
+        // Its `Req`, made with the replaced signal, moved to a task that negotiates the locale.
+        let req = if reads.moved {
+            tokio::spawn(async move {
+                let t: WordsMsg = req.t();
+                let _ = t.item_listings().to_string();
+                req
+            })
+            .await
+            .unwrap()
+        } else {
+            req
+        };
         let drawn = if reads.key {
             req.rendered(crate::SubmitKey::field(KeyedWrite::FIELDS.submit)).into_string()
         } else {
@@ -1580,7 +1595,7 @@ async fn marks_an_error_page_made_through_a_replaced_signal_reach_the_answer() {
     let keyed = ["/busy-key-swapped", "/busy-key-dropped"];
     let callers = ["/busy-caller-swapped", "/busy-caller-dropped"];
     let mut routes = Table::new().route("/busy-quiet", get(|| async { StatusCode::TOO_MANY_REQUESTS }));
-    for path in keyed.into_iter().chain(callers) {
+    for path in keyed.into_iter().chain(callers).chain(["/busy-moved-swapped"]) {
         routes = routes.route(path, get(|| async { StatusCode::TOO_MANY_REQUESTS }));
     }
     let router = App::new(Routes::from(routes)).error_page(shared_error_page, ()).router();
@@ -1605,6 +1620,22 @@ async fn marks_an_error_page_made_through_a_replaced_signal_reach_the_answer() {
         } else if control != "public, max-age=60" || cdn.len() != CDN_OVERRIDES.len() || validators.len() != 2 {
             wrong.push(format!("{path}: made private with nothing read: {headers:?}"));
         }
+        let language = vary_names(&headers).iter().any(|name| name == "accept-language");
+        if language != (path == "/busy-moved-swapped") {
+            wrong.push(format!("{path}: Vary {:?}", vary_names(&headers)));
+        }
+    }
+    // The same error page for a write refused as cross-site, before any route: the app reads its
+    // marks as it settles the refusal, so the error page's custody gathers what is tied to it.
+    let refused = Request::post("/cross-moved-swapped")
+        .header("sec-fetch-site", "cross-site")
+        .header(header::ACCEPT, "text/html")
+        .body(Body::empty())
+        .unwrap();
+    let res = router.clone().oneshot(refused).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    if !vary_names(res.headers()).iter().any(|name| name == "accept-language") {
+        wrong.push(format!("cross-site refusal: Vary {:?}", vary_names(res.headers())));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -1701,15 +1732,44 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             })
             .0,
         )
-        // #3106: a fragment rendered in a task, with no request, and placed in the answer here,
-        // as the guide says to rather than place a field's `to_html()` text made there.
+        // #3106: a fragment rendered in a task with a `Req` moved there and placed in the answer
+        // here, as the guide says to rather than place a field's `to_html()` text made there.
         .route(
-            "/spawned-fragment",
-            typed(move || async move {
-                let rendered = tokio::spawn(async move { crate::Rendered::new(field()) }).await.unwrap();
+            "/spawned-rendered",
+            typed(move |req: Req| async move {
+                let rendered = tokio::spawn(async move { req.rendered(field()) }).await.unwrap();
                 let mut out = String::new();
                 crate::Render::render(&rendered, &mut out);
                 out
+            })
+            .0,
+        )
+        // #3106: the request as the handler was given it, moved to a task where who is asking is
+        // read, or a `Req` is made and negotiates the locale. Behind a middleware that rebuilt the
+        // request, its signal is the middleware's, or the one made for it.
+        .route(
+            "/moved-caller",
+            typed(|req: Request| async move {
+                let (mut parts, _) = req.into_parts();
+                tokio::spawn(async move {
+                    let found = <Caller<Viewer> as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
+                    found.map_or("nobody", |Caller(Viewer(name))| name)
+                })
+                .await
+                .unwrap()
+            })
+            .0,
+        )
+        .route(
+            "/moved-language",
+            typed(move |req: Request| async move {
+                let (mut parts, _) = req.into_parts();
+                tokio::spawn(async move {
+                    let Ok(req) = <Req as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
+                    words(req)
+                })
+                .await
+                .unwrap()
             })
             .0,
         )
@@ -1781,7 +1841,7 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
         "/blocking-dropped",
         "/spawn-request",
         "/blocking-request-swapped",
-        "/spawned-fragment",
+        "/spawned-rendered",
     ];
     if cfg!(feature = "json") {
         keyed.push("/swapped-json");
@@ -1806,9 +1866,15 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             wrong.push(format!("{label}: {path}: kept {kept:?}"));
         }
     }
-    for path in
-        ["/caller-dropped", "/ip-dropped", "/connection-dropped", "/zone-dropped", "/caller-spawned", "/caller-blocking-swapped"]
-    {
+    for path in [
+        "/caller-dropped",
+        "/ip-dropped",
+        "/connection-dropped",
+        "/zone-dropped",
+        "/caller-spawned",
+        "/caller-blocking-swapped",
+        "/moved-caller",
+    ] {
         let (status, headers, _) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::OK, "{label}: {path}");
         if !headers[header::CACHE_CONTROL].to_str().unwrap_or_default().starts_with("private") {
@@ -1819,8 +1885,17 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             wrong.push(format!("{label}: {path}: kept {kept:?}"));
         }
     }
-    let languages = ["/language", "/language-dropped", "/language-spawned"];
-    for path in ["/swapped-quiet", "/device", "/optional", "/any", "/language", "/language-dropped", "/language-spawned"] {
+    let languages = ["/language", "/language-dropped", "/language-spawned", "/moved-language"];
+    for path in [
+        "/swapped-quiet",
+        "/device",
+        "/optional",
+        "/any",
+        "/language",
+        "/language-dropped",
+        "/language-spawned",
+        "/moved-language",
+    ] {
         let (status, headers, _) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::OK, "{label}: {path}");
         let validators = headers.contains_key(header::ETAG) && headers.contains_key(header::LAST_MODIFIED);

@@ -9159,13 +9159,23 @@ rules something out.
     ([#3106 Marks made in a task from a request or parts the handler moved there with another signal stay out of the answer's caching](https://github.com/corten-run/corten/issues/3106)).
     Corten's own signals (a write's `finish`, an upgraded connection's work, the one made for a
     rebuilt request, a task's) are made untied (`Signal::untied`), and the usual request makes
-    none in its polls, so it pays nothing for this. What stays unseen has no link to the route,
-    and is described here rather than refused: a bare render (`to_html()`) in a moved task, whose
+    none in its polls, so it pays nothing for this; the `Signal` extractor's own, for a request
+    whose signal was taken away, is made with `Default` and tied. A signal made in a poll for work
+    that answers no request is tied as well, and its marks, if that work makes any before the
+    answer is settled, make the answer private: never the other way round. A request a middleware
+    rebuilt carries a signal the stages do not hold (the middleware's, or the one made for it,
+    `signal::Detached`), which the end of the chain already read for a key; it now also gives the
+    stages that signal's caller and locale marks as the route's answer comes back, in the poll in
+    custody (`Signal::carry`), and a caller, address, zone or connection value read with no
+    signal marks the made one if the request has it. So the request as the handler was given it,
+    moved to a task, marks the answer from there however a middleware rebuilt it. What stays
+    unseen has no link to the route, and is described here rather than refused: a bare render (`to_html()`) in a moved task, whose
     text is placed, as the handler's watch does not see it either (above), since the text is a
     `String`, which carries no mark, and the task's thread is not the route's poll (a `Rendered`
     made there and placed, or `req.rendered` through a moved `Req`, carries it); and a `Req` made,
     or a caller, address, zone or connection value read, in a moved task from a request or parts
-    with no signal, or with one made in that task, outside any poll. Seeing those would take a link
+    with no signal, or with one made outside the route's polls (in that task, or before them).
+    Seeing those would take a link
     Corten does not have: a second copy of the stages' signal in the request's extensions, under a
     type of Corten's own an app cannot name (one allocation more on every staged request, and
     still gone where the app rebuilds the extensions), or a count of such marks shared across
@@ -9173,8 +9183,8 @@ rules something out.
     Neither can it be refused: a draw or a read in a task cannot tell whether what it makes will be
     placed in a route's answer, and both are fine in work that answers no request. Each needs a
     handler that moves the request itself and gives it no signal, or one made in the task; the guide
-    says to make the `Req` and read the caller in the handler and move those, or to place a
-    `Rendered`. Marks made after the answer was settled (a task not
+    says to make the `Req` and read the caller in the handler and move those, and to render with
+    a moved `Req` (`req.rendered`) and place what it gives. Marks made after the answer was settled (a task not
     awaited, a body sent later) are not seen by any watch, here or on main. The thread's mark is left set where it
     was before or the poll made it, also when the poll unwinds, so a route polled inside another
     (a handler that answers a request of another app in process) marks the outer one too: an answer
