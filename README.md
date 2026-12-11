@@ -211,7 +211,7 @@ versus Topcoat at 5,132 total requests/s and a reported 0.00% failed. The runner
 does not mean every timed request passed.
 
 In [Mixed Production](bench/results/mixed-production/report.md), Corten passed 50 of 53
-functional checks; its three cancellation failures left upstream work unaccounted for.
+functional checks; its three cancellation failures found upstream work leaked or unaccounted for.
 ASP.NET and Express passed all 53. Corten recorded a median of 7.865 attempted operations/s
 with fixture data and 1.331 with an HTTP upstream, but none of its steady windows was
 accepted. All nine adapters recorded timing; the run did not qualify for a throughput ranking.

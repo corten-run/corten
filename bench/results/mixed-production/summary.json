@@ -34,7 +34,7 @@
               7.815934431113323
             ],
             "accepted": 0,
-            "calibrationFailed": false
+            "calibration": "calibration-or-window-rejected"
           },
           {
             "rates": [
@@ -43,7 +43,7 @@
               1.3314106970606832
             ],
             "accepted": 0,
-            "calibrationFailed": false
+            "calibration": "calibration-or-window-rejected"
           }
         ]
       },
@@ -63,7 +63,7 @@
               7.846768839056856
             ],
             "accepted": 0,
-            "calibrationFailed": false
+            "calibration": "calibration-or-window-rejected"
           },
           {
             "rates": [
@@ -72,7 +72,7 @@
               1.3562737794902517
             ],
             "accepted": 3,
-            "calibrationFailed": false
+            "calibration": "measured"
           }
         ]
       },
@@ -100,7 +100,7 @@
               7.478581810060827
             ],
             "accepted": 3,
-            "calibrationFailed": false
+            "calibration": "measured"
           },
           {
             "rates": [
@@ -109,7 +109,7 @@
               0.3688248532884757
             ],
             "accepted": 0,
-            "calibrationFailed": false
+            "calibration": "calibration-or-window-rejected"
           }
         ]
       },
@@ -133,7 +133,7 @@
               7.311285486014005
             ],
             "accepted": 3,
-            "calibrationFailed": false
+            "calibration": "measured"
           },
           {
             "rates": [
@@ -142,7 +142,7 @@
               0.9583023888385528
             ],
             "accepted": 0,
-            "calibrationFailed": false
+            "calibration": "calibration-or-window-rejected"
           }
         ]
       },
@@ -162,7 +162,7 @@
               7.950177684892309
             ],
             "accepted": 0,
-            "calibrationFailed": false
+            "calibration": "calibration-or-window-rejected"
           },
           {
             "rates": [
@@ -171,7 +171,7 @@
               1.3564475125935982
             ],
             "accepted": 3,
-            "calibrationFailed": false
+            "calibration": "measured"
           }
         ]
       },
@@ -191,7 +191,7 @@
               7.537686570948265
             ],
             "accepted": 3,
-            "calibrationFailed": false
+            "calibration": "measured"
           },
           {
             "rates": [
@@ -200,7 +200,7 @@
               1.3463261122255095
             ],
             "accepted": 3,
-            "calibrationFailed": false
+            "calibration": "measured"
           }
         ]
       },
@@ -224,7 +224,7 @@
               7.894401025973555
             ],
             "accepted": 0,
-            "calibrationFailed": false
+            "calibration": "measured"
           },
           {
             "rates": [
@@ -233,7 +233,7 @@
               0.37264663190050895
             ],
             "accepted": 0,
-            "calibrationFailed": true
+            "calibration": "failed"
           }
         ]
       },
@@ -253,7 +253,7 @@
               7.973118864789635
             ],
             "accepted": 0,
-            "calibrationFailed": false
+            "calibration": "measured"
           },
           {
             "rates": [
@@ -262,7 +262,7 @@
               1.3601594961805858
             ],
             "accepted": 3,
-            "calibrationFailed": false
+            "calibration": "measured"
           }
         ]
       },
@@ -282,7 +282,7 @@
               7.914962141664041
             ],
             "accepted": 0,
-            "calibrationFailed": false
+            "calibration": "calibration-or-window-rejected"
           },
           {
             "rates": [
@@ -291,7 +291,7 @@
               1.3590776529376647
             ],
             "accepted": 3,
-            "calibrationFailed": false
+            "calibration": "measured"
           }
         ]
       }

@@ -174,9 +174,16 @@ const mixedFindings = {
   cancel: ["mixed contract: upstream work leaked or unaccounted", "Cancellation: upstream work leaked or was unaccounted for"],
   deadline: ["expected deadline, got completed", "Expected a deadline response, got completion"],
 };
+const mixedCalibration = {
+  measured: "",
+  "calibration-or-window-rejected": "; calibration rejected",
+  failed: "; calibration failed",
+  "not-run": "; no calibration recorded",
+};
 
 function mixed(s) {
   requireThat(s.schema === "mixed-native-run/v1" && s.group === "mixed-production", "expected a Mixed Production summary");
+  requireThat(typeof s.functionalPassed === "boolean", "invalid Mixed functional gate");
   requireThat(Number.isSafeInteger(s.options?.passes) && s.options.passes > 0, "missing Mixed planned pass count");
   return { functionalPassed: s.functionalPassed, planned: s.options.passes, comparisonEligible: s.timing?.comparisonEligible === true,
     unpinned: Object.values(s.timing?.cpus ?? {}).some(({ cpuset }) => cpuset === null),
@@ -187,29 +194,31 @@ function mixed(s) {
         .map(({ index }) => index)])),
       timing: ["fixture", "api"].map((source) => {
         const cell = s.timing?.cells[app]?.[source];
-        const recorded = (cell?.passes ?? []).filter((p) =>
-          (p.outcome === "measured" || p.outcome === "calibration-or-window-rejected")
-          && Number.isFinite(p.metrics?.achievedPrimaryOperationsPerSecond));
-        return { rates: recorded.map((p) => p.metrics.achievedPrimaryOperationsPerSecond),
-          accepted: count(recorded, (p) => p.outcome === "measured"), calibrationFailed: cell?.calibration?.outcome === "failed" };
+        const recorded = (cell?.passes ?? []).filter((p) => p.outcome === "measured" || p.outcome === "calibration-or-window-rejected");
+        const rates = recorded.map((p) => p.metrics?.achievedPrimaryOperationsPerSecond);
+        requireThat(rates.every(Number.isFinite), "Mixed steady window is missing its rate");
+        return { rates, accepted: count(recorded, (p) => p.outcome === "measured"),
+          calibration: cell?.calibration?.outcome ?? "not-run" };
       }),
     })) };
 }
 
 function showMixed(s, _group, { commit }) {
   const natural = (n) => Number.isSafeInteger(n) && n >= 0;
+  requireThat(typeof s.functionalPassed === "boolean", "invalid Mixed functional gate");
   requireThat(natural(s.planned) && s.planned > 0, "invalid Mixed pass count");
   const fullyRecorded = count(s.rows, ({ timing }) => timing.every(({ rates }) => rates.length === s.planned));
-  const showTiming = ({ rates, accepted, calibrationFailed }) => {
+  const showTiming = ({ rates, accepted, calibration }) => {
     requireThat(Array.isArray(rates) && rates.length <= s.planned && rates.every((rate) => Number.isFinite(rate) && rate >= 0)
-      && natural(accepted) && accepted <= rates.length && typeof calibrationFailed === "boolean", "invalid Mixed timing");
+      && natural(accepted) && accepted <= rates.length && typeof calibration === "string"
+      && Object.hasOwn(mixedCalibration, calibration), "invalid Mixed timing");
     return range(rates, 3) + " (" + rates.length + "/" + s.planned + " recorded; " + accepted + " accepted)"
-      + (calibrationFailed ? "; calibration failed" : "");
+      + mixedCalibration[calibration];
   };
   return (s.functionalPassed ? "The run passed the functional gate." : "The run did not pass the functional gate.")
     + " " + fullyRecorded + "/" + s.rows.length + " adapters recorded every steady window for both sources."
     + (s.comparisonEligible ? "" : " The run was not eligible for a throughput comparison.")
-    + (s.unpinned ? " CPU quotas were used without explicit CPU pinning." : "")
+    + (s.unpinned ? " Not all CPU roles were explicitly pinned." : "")
     + "\n\nRates are attempted primary operations per second over elapsed time including drain, shown as median [min–max]"
     + " across all recorded steady windows, including rejected windows. Only windows marked measured by the runner count as accepted."
     + " Rates are diagnostic, not successful throughput or capacity. A dash means no rate was recorded.\n\n"
@@ -226,7 +235,7 @@ function showMixed(s, _group, { commit }) {
         return [app, (passed === total && total ? "Pass: " : "Fail/incomplete: ") + passed + "/" + total,
           shown.join("; ") || "—", ...timing.map(showTiming)];
       }))
-    + (commit === "bff389aac85b7802a32d9fd033828418a448715d"
+    + (commit === "bff389aac85b7802a32d9fd033828418a448715d" && s.rows.some((r) => r.app === "corten" && r.findings.cancel.length)
       ? "\n\nCorten's cancellation finding: [#3085 Corten keeps a cancelled request's upstream call running after the client's FIN, where ASP.NET and Express cancel it](https://github.com/corten-run/corten/issues/3085)."
       : "");
 }
