@@ -2587,8 +2587,12 @@ rules something out.
     for writes, and nothing reads the request's cache directives or client hints here. The
     native parser has already decided persistence and framing. Credentials, `Origin`,
     validators, ranges, framing fields, upgrades, all other encoding offers, and unknown
-    fields go through the ordinary stages. The JSON body carries the scope's compiled type,
-    security, cache and compression `Vary` fields to the writer, leaving the request's emptied
+    fields go through the ordinary stages. With compression enabled, a multi-field candidate
+    reads the ordinary encoding offer before the single pass over the other admission rules.
+    A supported coding goes straight to the ordinary stages with the result of that read, not
+    through a second lookup. An offer with no supported coding is still held to the exact
+    `identity` rule in the pass. The JSON body carries the scope's compiled type, security,
+    cache and compression `Vary` fields to the writer, leaving the request's emptied
     header map for the next request. An explicit HEAD handler is classified separately. No
     second path match or author option. The public service, an outer layer, an access log, page
     tags, and error responses never receive deferred fields.
@@ -3100,18 +3104,21 @@ rules something out.
     two fresh processes per cell, 96 warm and 480 counted requests per process, with complete
     replies equal except for `Date`. These are gains for the planned handler, not a claim about other routes);
     measured ([Request Cost](../bench/request-cost/README.md#the-cases), Callgrind, release,
-    `00dfdc81f6` against `9775f49abe`, three windows of 1,000 requests per build and head,
+    `9564eb69cf` against `9775f49abe`, three windows of 1,000 requests per build and head,
     one kept native HTTP/1.1 connection at depth one, medians below. The probe serves `/read/7`,
     `Params` in and `Json<u32>` out. The six replies matched after masking `Date` and `ETag`.
-    Curl 8.23.0 with `Host`, `User-Agent` and `Accept: */*` took 11,157 instead of 16,077
+    Curl 8.23.0 with `Host`, `User-Agent` and `Accept: */*` took 11,233 instead of 16,077
     instructions. The Firefox `read()` head with its encoding offer replaced by `identity`
-    took 17,498 instead of 22,183. Both took 7 allocations instead of 12. The `Host`-only
-    control, planned in both builds, took 9,700 instead of 9,683 and 7 allocations in both.
+    took 17,639 instead of 22,183. Both took 7 allocations instead of 12. The `Host`-only
+    control, planned in both builds, took 9,686 instead of 9,684 and 7 allocations in both.
     Node 24.22.1 `fetch`, Firefox 159 `fetch` and Corten's `read()` in that browser sent coding
-    offers and stayed staged, taking 19,240 instead of 19,103, 22,131 instead of 22,025, and
-    22,126 instead of 22,020, respectively, with 12 allocations in both builds. The Node head
-    exceeds the +0.5% counted budget. These are instruction counts on those heads, not a
-    latency or throughput claim);
+    offers and stayed staged, taking 19,147 instead of 19,103, 22,069 instead of 22,025, and
+    22,064 instead of 22,021, respectively, with 12 allocations in both builds. A separate
+    field scan before ordinary negotiation previously added 135 instructions on the Node
+    head in the paired repeat at `39d537ae72`, over the +0.5% budget. Giving the staged path
+    the already read offer brought that to 44 instructions (+0.23%). The probe's ordinary
+    stage box and the one given that offer each allocate 2,472 bytes, the same as base.
+    These are instruction counts on those heads, not a latency or throughput claim);
     measured (callgrind, release, five runs each, on a bench binary that is not in the
     repository, against main `9200aae4`: a request in an area with a pass-through middleware,
     one boxed future, 21,374 to 21,511 instructions against 20,497 to 20,646 with none; a request
@@ -3462,9 +3469,10 @@ rules something out.
     the full stages now keep the same mark and the parity test compares it, not just the
     headers. The separate early refusal test checks the error page's caller read, including
     controls without a read and without an HTML page;
-    2026-12-11, the six client-head Request Cost rows at `00dfdc81f6` against `9775f49abe`
-    and the native wire tests for admission and failures with the new fields (only `Date`
-    masked);
+    2026-12-11, the six client-head Request Cost rows at `9564eb69cf` against `9775f49abe`,
+    the native wire tests for admission and failures with the new fields (only `Date` masked),
+    and, at `2ed9208659`, the staged compressed response's headers and body bytes with
+    repeated offers in both orders;
     2026-12-10, historical Request Cost counts at `a4c3ff385c` against
     `257184eca7` (no instruction row over budget). At `1660a54193`, the parameter rejection,
     timeout and panic replies matched the ordinary stages on the wire, including field order,
