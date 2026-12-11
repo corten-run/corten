@@ -9115,16 +9115,34 @@ rules something out.
     reference, keeps custody of each poll of the route's work (`signal::Custody`). Every mark that
     decides how an answer is cached also notes a mark of the thread's: a form's new submit key
     drawn (`SubmitField`'s render, with any request's signal or none, so a field's `to_html` in
-    text too), a caller read (`Signal::mark_personal`, `Signal::mark_caller`) and a locale
-    negotiated from `Accept-Language` (`Signal::ask_language`). `Keyed` clears that mark before it
+    text too, and a `Rendered` that holds one as it is placed, wherever it was rendered), a caller
+    read (`Signal::mark_personal`, `Signal::mark_caller`, and a read of `Caller`, `ClientIp`,
+    `ClientZone` or `ConnectionInfo` that finds no signal to mark at all) and a locale negotiated
+    from `Accept-Language` (`Signal::ask_language`). `Keyed` clears that mark before it
     polls the route and gives the stages' signal what it finds after. A poll runs on one thread
     from start to end, so it does not matter which signal a mark went to, nor which thread a
     middleware polled `next` on: the mark is read on the thread the route's work ran on and given
     to the signal there, unlike the earlier head below, which read a flag of the thread the stages
-    ran on. The route's extractors and its handler run inside these polls. A mark made outside them
-    through a `Req` with a replaced signal, by a task the handler spawned or on a thread of its
-    own, is not seen, as the handler's watch does not see a key drawn there (above); a `Req` that
-    keeps the request's signal marks it wherever it is used. The thread's mark is left set where it
+    ran on. The route's extractors and its handler run inside these polls.
+
+    Work the handler moves elsewhere (a task it spawns and awaits, `spawn_blocking`, a thread of
+    its own) marks off the poll, where the thread's mark is not read. A `Req` that keeps the
+    request's signal marks it wherever it is used. One made in a poll with another signal (by an
+    extractor of the app's own that replaced or took the request's, or by a handler of the whole
+    request) is tied to the stages' signal: `Req`'s extractor compares its signal with the stages'
+    address, which `Custody` leaves on the thread for the poll (an address, never read through),
+    and one that differs is kept on the thread until the poll ends, when it is kept on the stages'
+    signal (in its `found` list, with a bit of `drawn` saying so, so the signal is no larger). The
+    app reads the tied signals' marks onto the stages' (`Signal::gather`) once the route has
+    answered, before it reads the stages' marks, so a mark the moved work made before the handler
+    returned reaches the answer, as one through the request's own signal does. What stays unseen
+    is a mark made off the poll through no such `Req`: a bare render (`to_html()`) in a moved task,
+    whose text is placed, as the handler's watch does not see it either (above); a `Req` made off
+    the poll from a request or parts the handler moved there with another signal; and a caller,
+    address, zone or connection value read off the poll from such parts. Each needs a handler that
+    moves the request itself and reads it again elsewhere; a `Req` or extractor taken by the handler
+    and moved, as the guide shows, is covered. Marks made after the answer was settled (a task not
+    awaited, a body sent later) are not seen by any watch, here or on main. The thread's mark is left set where it
     was before or the poll made it, also when the poll unwinds, so a route polled inside another
     (a handler that answers a request of another app in process) marks the outer one too: an answer
     made private that could have been shared, never the other way round. Only `Keyed` reads the
@@ -9158,7 +9176,9 @@ rules something out.
     on every staged request are the thread's mark cleared and read around each poll of the route;
     the 39 on a keyed answer add the mark where the key is drawn and giving it to the stages'
     signal, an answer that goes out private either way. No future is larger: the custody is a
-    local of `Keyed`'s poll. These are instruction counts, not cycles.
+    local of `Keyed`'s poll. These are instruction counts, not cycles. Tying a `Req`'s signal made
+    in a poll to the stages' (above) was added after these counts, and is measured with the
+    change's own counts in its pull request.
 
     A keyed answer also loses a date it was given (`Last-Modified`), as it loses a tag: Corten
     answers no `If-Modified-Since` itself, but a `304` the app or a middleware gave to one would

@@ -2063,9 +2063,14 @@ the route's extractors and handler run is also seen however it was drawn (a bare
 text or `Json<T>` included), and so are a caller read and a locale negotiated from
 `Accept-Language`, even through a `Req` whose signal an extractor of the app's own replaced or
 took away, or one a handler made itself from the whole request: Corten notes each on the thread
-the route's work runs on and gives it to the request's own signal. Through such a `Req`, one
-drawn in a task the handler spawned or on a thread of its own is not seen; the `Req` Corten gives
-marks the request's own signal wherever it is used. So a `Public` handler
+the route's work runs on and gives it to the request's own signal. A fragment rendered elsewhere
+(`Rendered`) that holds a key is seen where it is placed, and a caller, `ClientIp`, `ClientZone`
+or `ConnectionInfo` read after an extractor took the signal away still makes the answer private.
+A `Req` the handler takes, or makes itself while it runs, can be moved to a task it spawns and
+awaits, a blocking task or a thread of its own: what it marks there is seen too, whatever its
+signal. Not seen: a bare `to_html()` in such a task, a `Req` made inside one from a request or
+parts the handler moved there with another signal, and a caller read there from those parts;
+make the `Req` and read the caller in the handler and move those instead. So a `Public` handler
 draws its forms itself, an answer whose body may draw a key later is not `Public`, says
 `Cache-Control: private` itself and carries none of those headers ([live data](live-data.md)),
 and a per-visitor key never goes in a feed's rows, snapshot or replay.

@@ -3684,6 +3684,9 @@ impl<S: Steps> Layer<S> {
         // The signal ends when this future is dropped, then when the response is dropped.
         let res = page::render_errors(&self.shared, pending, next, deadline, &watch.0, mount, &mut page).await;
         drop(ends);
+        // What a `Req` the route made with another signal was marked with, by work its handler
+        // moved it to, reaches the stages' signal before it is read below.
+        watch.0.gather();
         let asset = asset.into_inner();
         let caller = watch.0.is_personal();
         let asked = watch.0.asked_language();

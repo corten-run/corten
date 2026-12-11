@@ -4766,7 +4766,7 @@ impl<F: std::future::Future<Output = crate::response::Response>> std::future::Fu
 fn drew_key(res: &mut crate::response::Response) {
     let headers = res.headers_mut();
     unshared(headers, false);
-    headers.remove(http::header::ETAG);
+    crate::cache::drop_keyed_reuse(headers);
     crate::cache::unrepeatable(res);
 }
 

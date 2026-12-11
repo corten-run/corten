@@ -480,6 +480,11 @@ pub(crate) struct SignIn(pub HeaderValue);
 /// the request's extensions, when they can be written.
 async fn find<S: Sync, T: Identify<S>>(parts: &Parts, state: &S) -> Result<T, Why> {
     let Some(signal) = parts.extensions.get::<Signal>() else {
+        // An extractor of the app's own may have taken the signal away (#2205): the answer is
+        // still the caller's, noted where the route's work runs, though no key is marked.
+        if parts.extensions.get::<crate::layout::Asking>().is_none() {
+            crate::signal::saw_personal();
+        }
         if let Some(Found(found)) = parts.extensions.get::<Found<T>>() {
             return found.clone();
         }

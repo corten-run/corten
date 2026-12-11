@@ -60,11 +60,11 @@ impl<T: Send + Sync + 'static> ConnectionInfo<T> {
         let info = parts.extensions.get::<Self>()?;
         match parts.extensions.get::<crate::layout::Asking>() {
             Some(asking) => asking.mark(),
-            None => {
-                if let Some(signal) = parts.extensions.get::<Signal>() {
-                    signal.mark_personal();
-                }
-            }
+            None => match parts.extensions.get::<Signal>() {
+                Some(signal) => signal.mark_personal(),
+                // An extractor of the app's own took it away: still private (#2205).
+                None => crate::signal::saw_personal(),
+            },
         }
         Some(info)
     }
@@ -171,16 +171,18 @@ impl ClientIp {
         });
         let found = client(peer, forwarded, proxies).map(ClientIp);
         // The answer is for this address: private, and keyed by it like a caller.
-        if let (Some(ClientIp(ip)), Some(signal)) = (found, signal) {
-            match extensions.get::<crate::layout::Asking>() {
+        if let Some(ClientIp(ip)) = found {
+            match (extensions.get::<crate::layout::Asking>(), signal) {
                 // A layout read's: private when its value is drawn, not part of the key.
-                Some(asking) => asking.mark(),
-                None => {
+                (Some(asking), _) => asking.mark(),
+                (None, Some(signal)) => {
                     let mut hasher = std::hash::DefaultHasher::new();
                     "corten::ClientIp".hash(&mut hasher);
                     ip.hash(&mut hasher);
                     signal.mark_caller(hasher.finish());
                 }
+                // An extractor of the app's own took the signal away: still private (#2205).
+                (None, None) => crate::signal::saw_personal(),
             }
         }
         (found, true)
@@ -324,8 +326,10 @@ impl<S: Send + Sync> OptionalFromRequestParts<S> for ClientZone {
         // The answer is for this zone: private. Not part of the page's key, as a caller is: the
         // layout does not change with it, and the cookie arrives after the first page, so keying
         // by it would load the next page in full, and the error page after a handler read it.
-        if let Some(signal) = signal {
-            signal.mark_personal();
+        match signal {
+            Some(signal) => signal.mark_personal(),
+            // An extractor of the app's own took it away: still private (#2205).
+            None => crate::signal::saw_personal(),
         }
         Ok(zone.map(ClientZone))
     }

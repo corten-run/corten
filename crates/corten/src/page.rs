@@ -2092,6 +2092,9 @@ impl<St: Send + Sync> FromRequestParts<St> for Req {
         // page's GET.
         let mut req =
             Req::new(&parts.headers, &parts.extensions, &parts.uri, shared, &parts.method, parts.method != http::Method::HEAD);
+        // In a staged route's poll, one with another signal than the stages' is tied to theirs, so
+        // work the handler moves it to still marks the answer (#2205).
+        crate::signal::taken(&req.signal);
         // Middleware or a raw route can draw a page from the head it took, including after a
         // typed route answered a forwarded request. The typed endpoint handles its own head.
         if req.fills && req.write && req.signal.accepts_early_heads() && !crate::layout::LateWrite::reached(&parts.extensions) {

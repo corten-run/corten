@@ -1473,15 +1473,36 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignal {
     }
 }
 
+/// [`DropsSignal`], for a request that, as one an app's own connection loop serves, carries the
+/// client's address and a connection's value: a read of either after it has no signal to mark.
+struct DropsSignalAtPeer;
+
+impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignalAtPeer {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
+        parts.extensions.remove::<crate::Signal>();
+        parts.extensions.remove::<crate::signal::Detached>();
+        parts.extensions.insert(crate::PeerAddr(std::net::SocketAddr::from(([192, 0, 2, 7], 4000))));
+        parts.extensions.insert(crate::ConnectionInfo("cert".to_string()));
+        Ok(DropsSignalAtPeer)
+    }
+}
+
 /// #2205: a key drawn through a `Req` whose signal an extractor of the app's own replaced or took
 /// away, or that a handler made itself from the whole request with another signal, into text or
 /// `Json<T>`, which no watch is around, still keeps the answer from shared caches: the end of the
 /// chain gives the stages what each poll of the route marked on its thread, of whatever signal
-/// (`signal::Custody`). So does a key a field drew with no request at all (`to_html`). A route
+/// (`signal::Custody`). So does a key a field drew with no request at all (`to_html`), and a
+/// fragment rendered elsewhere that holds one, placed in the answer. A caller, an address, a
+/// connection's value or a time zone read with the signal taken away makes the answer private.
+/// A `Req` taken in a poll with another signal is tied to the stages', so marks made on it after
+/// the poll, by work it was moved to (a spawned task, a blocking thread), reach them too. A route
 /// with an extractor of the app's own that draws nothing keeps the lifetime, CDN headers and tag
 /// a middleware wrote, as before #2205's first fix made every such route private. A locale
 /// negotiated through a replaced signal still puts `Accept-Language` in the answer's `Vary`.
-#[tokio::test]
+/// On a runtime with workers, so a spawned task runs on another thread than the route's poll.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn marks_made_through_a_replaced_signal_reach_the_stages() {
     let mut wrong = Vec::new();
     wrong.extend(replaced_signal_answers("rebuilt answer", || (WritesShared, RebuiltAnswer)).await);
@@ -1521,6 +1542,10 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
 
     let minute = Duration::from_secs(60);
     let field = || crate::SubmitKey::field(KeyedWrite::FIELDS.submit);
+    let words = |req: Req| {
+        let t: WordsMsg = req.t();
+        t.item_listings().to_string()
+    };
     let routes = Table::new()
         // The request's own signal: keyed before #2205 too, which then kept its `Last-Modified`.
         .route("/rendered", typed(move |req: Req| async move { req.rendered(field()).into_string() }).0)
@@ -1537,6 +1562,37 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             .0,
         )
         .route("/to-html", typed(move |_: Device| async move { field().to_html() }).0)
+        // Rendered on a thread of its own, with no request, and placed in the answer here.
+        .route(
+            "/fragment",
+            typed(move || async move {
+                let rendered = std::thread::spawn(move || crate::Rendered::new(field())).join().unwrap();
+                let mut out = String::new();
+                crate::Render::render(&rendered, &mut out);
+                out
+            })
+            .0,
+        )
+        // Work the handler moves its `Req` to, after an extractor replaced or took its signal.
+        .route(
+            "/spawn-swapped",
+            typed(move |_: SwapsSignal, req: Req| async move {
+                tokio::spawn(async move { req.rendered(field()).into_string() }).await.unwrap()
+            })
+            .0,
+        )
+        .route(
+            "/blocking-dropped",
+            typed(move |_: DropsSignal, req: Req| async move {
+                tokio::task::spawn_blocking(move || req.rendered(field()).into_string()).await.unwrap()
+            })
+            .0,
+        )
+        // Who is asking, read with no signal to mark.
+        .route("/caller-dropped", typed(|_: DropsSignal, _: Caller<Viewer>| async { "caller" }).0)
+        .route("/ip-dropped", typed(|_: DropsSignalAtPeer, _: crate::ClientIp| async { "address" }).0)
+        .route("/connection-dropped", typed(|_: DropsSignalAtPeer, _: crate::ConnectionInfo<String>| async { "cert" }).0)
+        .route("/zone-dropped", typed(|_: DropsSignal, _: Option<crate::ClientZone>| async { "zone" }).0)
         .route("/swapped-quiet", typed(|_: SwapsSignal, _: Req| async { "quiet" }).0)
         .route("/device", typed(move |_: Device| async move { Public::new(minute, "device") }).0)
         .route("/optional", typed(|_: Option<MaybeInput>| async { "optional" }).0)
@@ -1548,21 +1604,34 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
                 t.item_listings().to_string()
             })
             .0,
+        )
+        .route("/language-dropped", typed(move |_: DropsSignal, req: Req| async move { words(req) }).0)
+        .route(
+            "/language-spawned",
+            typed(move |_: SwapsSignal, req: Req| async move { tokio::spawn(async move { words(req) }).await.unwrap() }).0,
         );
     #[cfg(feature = "json")]
     let routes = routes.route(
         "/swapped-json",
         typed(move |_: SwapsSignal, req: Req| async move { Json(req.rendered(field()).into_string()) }).0,
     );
-    let keyed: &[&str] = if cfg!(feature = "json") {
-        &["/rendered", "/swapped", "/dropped", "/handler-body", "/to-html", "/swapped-json"]
-    } else {
-        &["/rendered", "/swapped", "/dropped", "/handler-body", "/to-html"]
-    };
+    let mut keyed = vec![
+        "/rendered",
+        "/swapped",
+        "/dropped",
+        "/handler-body",
+        "/to-html",
+        "/fragment",
+        "/spawn-swapped",
+        "/blocking-dropped",
+    ];
+    if cfg!(feature = "json") {
+        keyed.push("/swapped-json");
+    }
     let router = App::new(Routes::from(routes)).middleware(steps()).router();
-    let asks = [("if-none-match", "\"other\""), ("accept-language", "fr")];
+    let asks = [("if-none-match", "\"other\""), ("accept-language", "fr"), ("viewer", "ann")];
     let mut wrong = Vec::new();
-    for path in keyed {
+    for path in &keyed {
         let (status, headers, body) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::OK, "{label}: {path}");
         assert!(String::from_utf8_lossy(&body).contains("data-submit value="), "{label}: {path}");
@@ -1579,7 +1648,19 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             wrong.push(format!("{label}: {path}: kept {kept:?}"));
         }
     }
-    for path in ["/swapped-quiet", "/device", "/optional", "/any", "/language"] {
+    for path in ["/caller-dropped", "/ip-dropped", "/connection-dropped", "/zone-dropped"] {
+        let (status, headers, _) = fetch(&router, "GET", path, &asks).await;
+        assert_eq!(status, StatusCode::OK, "{label}: {path}");
+        if !headers[header::CACHE_CONTROL].to_str().unwrap_or_default().starts_with("private") {
+            wrong.push(format!("{label}: {path}: Cache-Control {:?}", headers[header::CACHE_CONTROL]));
+        }
+        let kept: Vec<_> = CDN_OVERRIDES.into_iter().filter(|name| headers.contains_key(*name)).collect();
+        if !kept.is_empty() {
+            wrong.push(format!("{label}: {path}: kept {kept:?}"));
+        }
+    }
+    let languages = ["/language", "/language-dropped", "/language-spawned"];
+    for path in ["/swapped-quiet", "/device", "/optional", "/any", "/language", "/language-dropped", "/language-spawned"] {
         let (status, headers, _) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::OK, "{label}: {path}");
         let validators = headers.contains_key(header::ETAG) && headers.contains_key(header::LAST_MODIFIED);
@@ -1590,7 +1671,7 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             wrong.push(format!("{label}: {path}: lost the CDN headers with nothing drawn"));
         }
         let language = vary_names(&headers).iter().any(|name| name == "accept-language");
-        if language != (path == "/language") {
+        if language != languages.contains(&path) {
             wrong.push(format!("{label}: {path}: Vary {:?}", vary_names(&headers)));
         }
     }
