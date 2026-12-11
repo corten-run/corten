@@ -1437,14 +1437,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// While an answer's body waits, check for a read error before writing more, as hyper
     /// reads before it writes. If [`Conn::poll_body`] already looked on this poll (`waited`),
     /// do not look twice. Flush the answer so far and bound any quiet wait.
-    fn poll_meanwhile(&mut self, cx: &mut Context<'_>, body: &Body, coding: &Coding) -> io::Result<()> {
+    fn poll_meanwhile(&mut self, cx: &mut Context<'_>, body: &Body, coding: &Coding) -> io::Result<bool> {
         if !self.waited {
             self.poll_left(cx)?;
         }
         // Everything written so far goes out: the answers before this one, the pieces of a
         // stream.
         let flushed = self.flush_while_waiting(cx)?;
-        self.bound_body_wait(cx, flushed, body, coding)
+        self.bound_body_wait(cx, flushed, body, coding)?;
+        Ok(flushed)
     }
 
     fn bound_body_wait(&mut self, cx: &mut Context<'_>, flushed: bool, _body: &Body, _coding: &Coding) -> io::Result<()> {
@@ -1834,7 +1835,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         let mut turns = 0;
         loop {
-            self.poll_meanwhile(cx, &body.body, coding)?;
+            let flushed = self.poll_meanwhile(cx, &body.body, coding)?;
             if self.feed.is_none() {
                 return Poll::Pending;
             }
@@ -1848,7 +1849,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             if self.feed.is_none() {
                 self.poll_left(cx)?;
                 if fed != Fed::Again {
-                    self.bound_body_wait(cx, !self.stalled, &body.body, coding)?;
+                    self.bound_body_wait(cx, flushed, &body.body, coding)?;
                 }
             }
             if fed != Fed::Again {

@@ -1175,6 +1175,7 @@ mod tests {
             feed.write(|tx| tx.get_mut("i1").unwrap().n = n * 100);
         }
         let res = feed.live(cursor(&feed, 1)).into_http();
+        assert!(res.body().is_subscription());
         assert_eq!(res.headers()["x-accel-buffering"], "no", "a proxy passes each frame on");
         let mut body = res.into_body();
         feed.write(|tx| tx.get_mut("i2").unwrap().n = 7);
@@ -1191,7 +1192,9 @@ mod tests {
         let feed = feed();
         feed.write(|tx| tx.get_mut("i1").unwrap().n = 1);
         for since in [Since(None), Since(Some(Cursor::new("other", 1))), cursor(&feed, 2 + AHEAD)] {
-            let text = body_text(feed.live(since)).await;
+            let response = feed.live(since);
+            assert!(!response.0.body().is_subscription(), "a finite sync is not a subscription");
+            let text = body_text(response).await;
             assert_eq!(text, "event: sync\ndata: {\"reason\":\"cursor-expired\"}\n\n", "stream ends after sync");
         }
         for n in 0..REPLAY as i32 + 1 {

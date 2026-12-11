@@ -4786,44 +4786,64 @@ async fn an_idle_feed_releases_its_subscriber_on_fin() {
 async fn an_idle_feed_sees_fin_exposed_when_its_upload_ends() {
     use futures_util::{stream, Stream};
 
-    let feed = subscription_feed();
-    let (io, mut client) = PipelineIo::with_capacity(1024, usize::MAX);
-    client.write_all(format!("POST / HTTP/1.1\r\n{HOST}Content-Length: 1\r\n\r\n").as_bytes()).await.unwrap();
-    let release = Arc::new(AtomicBool::new(false));
-    let service = Does({
-        let (feed, release) = (feed.clone(), release.clone());
-        move |request: Request<Body>| {
-            let release = release.clone();
-            let mut upload = Some(request.into_body());
-            feed.live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0)))).into_http().map(|feed| {
-                Body::wrap_feed(feed, |feed| {
-                    let mut data = Body::new(feed).into_data_stream();
-                    Body::from_stream(stream::poll_fn(move |cx| {
-                        if release.load(SeqCst) {
-                            drop(upload.take());
-                        }
-                        std::pin::Pin::new(&mut data).poll_next(cx)
-                    }))
+    for block_flush in [false, true] {
+        let feed = subscription_feed();
+        let (io, mut client) = PipelineIo::with_capacity(1024, usize::MAX);
+        let writes = io.writes.clone();
+        let queued = b"data: queued\n\n";
+        client.write_all(format!("POST / HTTP/1.1\r\n{HOST}Content-Length: 1\r\n\r\n").as_bytes()).await.unwrap();
+        let release = Arc::new(AtomicBool::new(false));
+        let service = Does({
+            let (feed, release) = (feed.clone(), release.clone());
+            move |request: Request<Body>| {
+                let release = release.clone();
+                let mut upload = Some(request.into_body());
+                let mut queued = Some(Bytes::from_static(queued));
+                feed.live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0)))).into_http().map(|feed| {
+                    Body::wrap_feed(feed, |feed| {
+                        let mut data = Body::new(feed).into_data_stream();
+                        Body::from_stream(stream::poll_fn(move |cx| {
+                            if release.load(SeqCst) {
+                                if let Some(bytes) = queued.take() {
+                                    return std::task::Poll::Ready(Some(Ok(bytes)));
+                                }
+                                drop(upload.take());
+                            }
+                            std::pin::Pin::new(&mut data).poll_next(cx)
+                        }))
+                    })
                 })
-            })
-        }
-    });
-    let ending = AtomicBool::new(false);
-    let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
-    assert!(poll_once(serving.as_mut()).await.is_pending());
-    let mut first = [0; 1024];
-    let read = client.read(&mut first).await.unwrap();
-    assert!(find(&first[..read], b"retry: 1000\n\n").is_some());
-    assert_eq!(feed.subscribers(), 1);
+            }
+        });
+        let ending = AtomicBool::new(false);
+        let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        let mut first = [0; 1024];
+        let read = client.read(&mut first).await.unwrap();
+        assert!(find(&first[..read], b"retry: 1000\n\n").is_some());
+        assert_eq!(feed.subscribers(), 1);
 
-    client.write_all(b"x").await.unwrap();
-    client.shutdown().await.unwrap();
-    release.store(true, SeqCst);
-    assert!(
-        matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)),
-        "FIN exposed by the upload ends the idle feed in this poll"
-    );
-    assert_eq!(feed.subscribers(), 0);
+        client.write_all(b"x").await.unwrap();
+        client.shutdown().await.unwrap();
+        if block_flush {
+            writes.lock().unwrap().flush_credit = 0;
+        }
+        release.store(true, SeqCst);
+        if block_flush {
+            assert!(poll_once(serving.as_mut()).await.is_pending(), "pending flush keeps the idle feed");
+            assert_eq!(feed.subscribers(), 1);
+            let state = writes.lock().unwrap();
+            assert!(state.flushed_bytes() < state.writes.iter().sum::<usize>());
+            drop(state);
+            writes.lock().unwrap().resume();
+        }
+        assert!(
+            matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)),
+            "FIN exposed by the upload ends the idle feed in this poll"
+        );
+        assert_eq!(feed.subscribers(), 0);
+        assert_eq!(remaining_wire(&mut client).await, "E\r\ndata: queued\n\n\r\n");
+    }
 }
 
 /// A generic stream keeps the ordinary half-close rule even when it uses SSE framing.
@@ -4832,13 +4852,22 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
     use futures_util::{stream, StreamExt};
     use tokio::sync::oneshot;
 
+    enum Source {
+        Ordinary,
+        #[cfg(feature = "feed")]
+        ReplacesFeed,
+        #[cfg(feature = "feed")]
+        MarkedFeed,
+    }
     for http11 in [true, false] {
-        for (content_type, content_length, _replaces_feed) in [
-            ("text/event-stream", None, false),
-            ("text/plain", None, false),
-            ("text/event-stream", Some("25"), false),
+        for (content_type, content_length, _kind) in [
+            ("text/event-stream", None, Source::Ordinary),
+            ("text/plain", None, Source::Ordinary),
+            ("text/event-stream", Some("25"), Source::Ordinary),
             #[cfg(feature = "feed")]
-            ("text/event-stream", None, true),
+            ("text/event-stream", None, Source::ReplacesFeed),
+            #[cfg(feature = "feed")]
+            ("text/event-stream", Some("25"), Source::MarkedFeed),
         ] {
             let (io, mut client) = PipelineIo::with_capacity(8 * 1024, usize::MAX);
             let request = format!("GET / HTTP/1.{}\r\n{HOST}\r\n", u8::from(http11));
@@ -4856,12 +4885,23 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
                     ));
                 let mut response = Response::new(body);
                 #[cfg(feature = "feed")]
-                if _replaces_feed {
-                    use crate::response::IntoResponse;
-                    let mut feed =
-                        subscription_feed().live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0)))).into_response();
-                    *feed.body_mut() = response.into_body();
-                    response = feed;
+                if !matches!(_kind, Source::Ordinary) {
+                    let feed = subscription_feed().live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0))));
+                    response = if matches!(_kind, Source::ReplacesFeed) {
+                        let mut feed = feed.into_response();
+                        *feed.body_mut() = response.into_body();
+                        feed
+                    } else {
+                        feed.into_http().map(|feed| {
+                            Body::wrap_feed(feed, |feed| {
+                                Body::from_stream(response.into_body().into_data_stream().map(move |piece| {
+                                    let _feed = &feed;
+                                    piece
+                                }))
+                            })
+                        })
+                    };
+                    assert_eq!(response.body().is_live_feed(), matches!(_kind, Source::MarkedFeed));
                 }
                 response.headers_mut().insert("content-type", content_type.parse().unwrap());
                 if let Some(content_length) = content_length {
