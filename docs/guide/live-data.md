@@ -523,8 +523,10 @@ in 3.5 s with the runtime before the backoff and 3 with it in Chromium (Firefox 
 221 and 3; measured with the check in `scripts/smoke.mjs`, which holds the 3).
 
 `subscribe()` closes a failed `EventSource` and opens a new one from its cursor, whether the
-connection drops or the server returns an HTTP error. A live stream gets one prompt retry
-after a randomly chosen 20 to 80 ms to spread the requested delays of clients dropped together. If
+connection drops or the server returns an HTTP error. A relative feed URL is resolved when the
+subscription starts and does not change when the page's address changes. A live stream gets one
+prompt retry after a randomly chosen 20 to 80 ms to spread the requested delays of clients dropped
+together. If
 that retry fails, or a stream fails before it ever opens, the waits are 1, 1, 1, 2, 2, 4, 4 s and
 on up to 30 s. A stream that applies a new patch or stays open for at least 1 s earns another
 prompt retry; repeatedly opening and immediately dropping an empty stream does not. A failed
