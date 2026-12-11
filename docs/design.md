@@ -12633,8 +12633,11 @@ rules something out.
     requests, limits throughput with this setting. Revisit the batch and handshake bounds if
     an arrival ramp backs up at the listener or steady requests still stall during a burst.
 
-    Last checked: 2026-12-10, a standalone boxed service and wrapped connection metadata
-    on Linux workers at `33d05f398`; 2026-12-06, the shared and separate app modes on the same prototype
+    Last checked: 2026-12-11, the Linux regression test at `18e320676b` held 64 wrapping
+    steps pending on one worker, checked a reply on an already established connection, then
+    completed one handshake and saw exactly one new start. This checks the bound, not latency
+    under load. 2026-12-10, a standalone boxed service and wrapped connection metadata on Linux
+    workers at `33d05f398`; 2026-12-06, the shared and separate app modes on the same prototype
     binary at `abfc550a31`, the staged handlers on `79cb210472` and `4e3d0d8d00`, and the
     real entry on `79cb210472` and `2836c2a678` (three interleaved runs per mode including
     ntex, every response body checked). Each stack comparison sampled the 16 serving workers
