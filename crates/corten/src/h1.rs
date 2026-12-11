@@ -131,16 +131,16 @@ pub(crate) mod head;
 
 use std::{
     convert::Infallible,
-    future::{Future, poll_fn},
+    future::{poll_fn, Future},
     io,
-    pin::{Pin, pin},
+    pin::{pin, Pin},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
-    task::{Context, Poll, ready},
+    task::{ready, Context, Poll},
     time::Duration,
 };
 
 use bytes::{Buf, Bytes, BytesMut};
-use http::{HeaderMap, Method, StatusCode, Version, header};
+use http::{header, HeaderMap, Method, StatusCode, Version};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use body::{Asks, Broken, Feed, Step};
@@ -1659,12 +1659,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing);
         #[cfg(feature = "feed")]
         let written = written.map(|(mut coding, last)| {
-            if known == Known::Unknown
-                && parts.status == StatusCode::OK
-                && let Coding::Chunked(on_eof) | Coding::Close(on_eof) = &mut coding
-                && parts.extensions.get::<corten_feed::LiveSubscription>().is_some()
-            {
-                *on_eof = OnEof::CutIdle;
+            match &mut coding {
+                Coding::Chunked(on_eof) | Coding::Close(on_eof)
+                    if known == Known::Unknown
+                        && parts.status == StatusCode::OK
+                        && parts.extensions.get::<corten_feed::LiveSubscription>().is_some() =>
+                {
+                    *on_eof = OnEof::CutIdle;
+                }
+                _ => {}
             }
             (coding, last)
         });
@@ -2434,7 +2437,11 @@ mod tests {
             let before = conn.discard_left;
             conn.poll_left(cx).unwrap();
             assert!(before - conn.discard_left <= TURN as usize, "only a batch may be read on one poll");
-            if conn.eof { Poll::Ready(conn.discard_left) } else { Poll::Pending }
+            if conn.eof {
+                Poll::Ready(conn.discard_left)
+            } else {
+                Poll::Pending
+            }
         }));
         let left = tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap();
         assert_eq!(left, PASSED - (TURN as usize * 2 + 1));

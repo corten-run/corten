@@ -57,7 +57,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version, header};
+use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version};
 
 /// The most headers a request may have, as hyper's (`DEFAULT_MAX_HEADERS`).
 const MAX_HEADERS: usize = 100;
