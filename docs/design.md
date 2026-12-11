@@ -8835,8 +8835,15 @@ rules something out.
     handler's last argument, the one place Corten reads it; and an `Option` of one, which
     Corten never fills, is not keyed
     ([#1803 A hand-written impl of a doc-hidden route trait can read a header under `Params`](https://github.com/corten-run/corten/issues/1803)).
-    `State` is not yet bound that way, since the rule does not see the router's state type
+    For `State<T>`, the type alone cannot decide: `Anonymous::KEYED` does not see the router's state.
+    So a handler is also asked which implementation fills each of its arguments
+    (`Handler::FILLED_BY_CORTEN`, from each extractor's `handler::Filled`, which an app cannot name),
+    a constant of the route the router's state type chooses when the route is built. Corten's own
+    implementation through `FromRef` can let the store keep the page; an app's own for the same
+    `State<T>` cannot, even one that returns a constant
     ([#2031 An app can fill `State<T>` with an extractor of its own and read a header under a kept page](https://github.com/corten-run/corten/issues/2031)).
+    This decides only whether the store may answer in the handler's place; what reaches a shared
+    cache is decided as for any route (below).
     A page whose handler takes another is made for every request. What those inputs read of the whole document's `GET` is the key:
     the `Host`, the path and the query, and the `Accept-Language` when the page's `Vary` names
     it (`App::messages`, or a locale negotiated from it, named in `Vary` once the handler's answer is finished and before it is kept, however late the read). The header is compared as it was
@@ -9066,7 +9073,8 @@ rules something out.
     reads', and one made with `req.rendered`, wherever that one is placed) also marks the
     request's signal (a bit beside the notice's, in
     the byte that held it); a key drawn any other way (a field's `to_html`) is seen only by a
-    watch around its handler, and one a live stream's fragment draws by neither (below). The
+    watch around its handler or, on a staged route, at the end of the stages' chain (below), and
+    one a live stream's fragment draws by neither (below). The
     stages read the signal
     before they settle the answer, so a middleware of the
     app's that makes a new response of the one it was given, with its body and headers and none
@@ -9104,7 +9112,109 @@ rules something out.
     `next`. That holds for an answer that comes back through the `next` of the request the
     stages gave: a middleware that asks another router for an answer on its own and makes a new
     response of that one without its extensions takes the mark away, and the guide says to keep
-    them. An earlier head (`cf2ea1a01`) set a flag of the thread's there instead, which each
+    them.
+
+    A route's own extractors and handler can do the same to the request they are given. An
+    extractor of the app's own receives its parts or the whole of it
+    ([Choice 21](#choice-own-extractors)) and can put another signal in its extensions or take the
+    stages' out, and a handler that takes the whole request can make a `Req` of it with another; a
+    render through such a `Req` into text or `Json<T>` then marks a signal nobody reads, and so do
+    a caller read and a locale negotiated through it
+    ([#2205 An extractor that replaces the request's submit-key signal after dispatch reads it lets a keyed text or Json answer stay shareable](https://github.com/corten-run/corten/issues/2205)).
+    No place in the request's extensions is out of an extractor's reach, so the stages' signal is
+    not only carried there: the end of the chain (`middleware::Keyed`), which holds it by
+    reference, keeps custody of each poll of the route's work (`signal::Custody`). Every mark that
+    decides how an answer is cached also notes a mark of the thread's: a form's new submit key
+    drawn (`SubmitField`'s render, with any request's signal or none, so a field's `to_html` in
+    text too, and a `Rendered` that holds one as it is placed, wherever it was rendered), a caller
+    read (`Signal::mark_personal`, `Signal::mark_caller`, and a read of `Caller`, `ClientIp`,
+    `ClientZone` or `ConnectionInfo` that finds no signal to mark at all) and a locale negotiated
+    from `Accept-Language` (`Signal::ask_language`). `Keyed` clears that mark before it
+    polls the route and gives the stages' signal what it finds after. A poll runs on one thread
+    from start to end, so it does not matter which signal a mark went to, nor which thread a
+    middleware polled `next` on: the mark is read on the thread the route's work ran on and given
+    to the signal there, unlike the earlier head below, which read a flag of the thread the stages
+    ran on. The route's extractors and its handler run inside these polls.
+
+    Work the handler moves elsewhere (a task it spawns and awaits, `spawn_blocking`, a thread of
+    its own) marks off the poll, where the thread's mark is not read. A `Req` that keeps the
+    request's signal marks it wherever it is used. One made in a poll with another signal (by an
+    extractor of the app's own that replaced or took the request's, or by a handler of the whole
+    request) is tied to the stages' signal: `Req`'s extractor compares its signal with the stages'
+    address, which `Custody` leaves on the thread for the poll (an address, never read through),
+    and one that differs is kept on the thread until the poll ends, when it is kept on the stages'
+    signal (in its `found` list, with a bit of `drawn` saying so, so the signal is no larger). The
+    app reads the tied signals' marks onto the stages' (`Signal::gather`) once the route has
+    answered, before it reads the stages' marks, so a mark the moved work made before the handler
+    returned reaches the answer, as one through the request's own signal does. What stays unseen
+    is a mark made off the poll through no such `Req`: a bare render (`to_html()`) in a moved task,
+    whose text is placed, as the handler's watch does not see it either (above); a `Req` made off
+    the poll from a request or parts the handler moved there with another signal; and a caller,
+    address, zone or connection value read off the poll from such parts. Each needs a handler that
+    moves the request itself and reads it again elsewhere; a `Req` or extractor taken by the handler
+    and moved, as the guide shows, is covered. Marks made after the answer was settled (a task not
+    awaited, a body sent later) are not seen by any watch, here or on main. The thread's mark is left set where it
+    was before or the poll made it, also when the poll unwinds, so a route polled inside another
+    (a handler that answers a request of another app in process) marks the outer one too: an answer
+    made private that could have been shared, never the other way round. Only `Keyed` reads the
+    mark, and clears it first, so one that an app's middleware, an error page or another request
+    left on the thread counts for no route. An unstaged route has no stages and keeps its watch
+    alone (above).
+
+    The first fix for that issue (`9049646e4`, not merged) instead made private, with no tag, every
+    answer of a staged route whose handler took an extractor of the app's own, drew or not, since
+    nothing could prove which request a nested extraction used. That left a handler's own `Req`
+    of the whole request uncovered, and cost every such route shared caching and `304`s, with one
+    allocation and 172 bytes more a request: a `Public` text through an app's own `State` that
+    returned a constant went 200/200/304 to 200/200/200 over a GET, a repeat and a revalidation,
+    and ran its handler three times where it ran once. The custody covers both paths and leaves
+    a route that draws nothing as it was. It does not make the kept store safe for an extractor of
+    the app's own (the #2031 case above): what one reads is not in a kept page's key, so that
+    stays decided by which implementation fills each argument (above).
+
+    Measured on 2026-12-11 under callgrind and DHAT (Valgrind 3.26.0, Rust 1.100.1, an Ubuntu
+    26.04 container), as the difference between 1,200 and 200 requests through the router in
+    process, one at a time, behind a middleware that marks every answer `public, max-age=60` with
+    a tag (a scratch loop, not committed), at main (`f0cbf9be6`), the first fix (`9049646e4`) and
+    this change (`29513b88f`), instructions a request: a handler taking a `Req` that answers text
+    15,120, 15,120 and 15,129 (+0.06%); one whose text holds a new submit key (`req.rendered`)
+    18,775, 18,775 and 18,814 (+0.21%); a handler that also takes an extractor of the app's own
+    and draws nothing 15,244, 16,550 (+8.6%, made private with no tag) and 15,254 (+0.07%, still
+    shared with its tag); and that one drawing a key 18,896, 19,133 (+1.25%) and 18,935 (+0.21%).
+    Each count is the same within 1.1 in a second round in the opposite order. Allocations a
+    request are the same at all three, but for the first fix's route that draws nothing, 19
+    blocks and 5,886 bytes where main and this change take 17 and 5,706. The 9 instructions more
+    on every staged request are the thread's mark cleared and read around each poll of the route;
+    the 39 on a keyed answer add the mark where the key is drawn and giving it to the stages'
+    signal, an answer that goes out private either way. No future is larger: the custody is a
+    local of `Keyed`'s poll. These are instruction counts, not cycles.
+
+    Tying a `Req`'s signal to the stages' and noting a read that finds no signal (above) came
+    after those counts, and were counted the same way with another scratch loop (so compare
+    within each set), on 2026-12-11 at main (`14397b31e`), the custody alone (`98713f30c`) and with
+    them (`116063087`), instructions a request: a handler taking a `Req` that answers text
+    12,703, 12,712 and 12,738 (+0.28% on main); its text holding a new submit key 16,007, 16,047
+    and 16,102 (+0.6%); a handler that also takes an extractor of the app's own and draws nothing
+    12,684, 12,693 and 12,719 (+0.28%), and drawing a key 16,091, 16,131 and 16,187 (+0.6%); and
+    one whose extractor of the app's own puts another signal in the request and draws nothing
+    13,327, 13,336 and 14,149 (+6.2%). Each is the same within 1.1 in a second round in the
+    opposite order. Allocations a request are the same at all three (16 blocks for the text),
+    but for the route whose extractor puts another signal in, which takes 23 blocks and 5,651
+    bytes where main takes 19 and 5,427: its `Req`'s signal is kept on the stages' signal (an
+    entry in its list and the list itself) for as long as that signal lives, until the response body
+    ends or longer while the app holds a clone of it. The 26 instructions more
+    on every staged request than the custody alone are the stages' address left on the thread
+    for each poll and compared by each `Req`, and the look for tied signals before the answer is
+    settled. A request a middleware rebuilt without the stages' signal, to a handler that takes
+    a `Req`, ties the signal made for it (`signal::Detached`) the same way; that case was not
+    counted.
+
+    A keyed answer also loses a date it was given (`Last-Modified`), as it loses a tag: Corten
+    answers no `If-Modified-Since` itself, but a `304` the app or a middleware gave to one would
+    keep a body whose key the browser may already have sent
+    (`tests::cache::marks_made_through_a_replaced_signal_reach_the_stages` fails on main for it).
+
+    An earlier head (`cf2ea1a01`) set a flag of the thread's there instead, which each
     poll of the stages' chain read and reset: a middleware that polled `next` on a scoped thread
     and rebuilt both sides sent a keyed `Public` answer as `public, max-age=60`
     (`tests::cache::an_answer_a_middleware_rebuilt_on_a_thread_of_its_own_keeps_its_submit_key_from_shared_caches`
@@ -9492,7 +9602,15 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    Last checked: 2026-12-11 for the route custody: the counts above, and
+    `tests::cache::marks_made_through_a_replaced_signal_reach_the_stages`, which fails at main
+    `142d89462` for every keyed path (`/rendered`, whose key marks the request's own signal, only
+    by the `Last-Modified` it keeps) and for the locale's `Vary`, keeping every quiet path shared,
+    and passes at `29513b88f`; 2026-12-11 for the tie and the reads with no signal: the second set
+    of counts above, and the same test's rows for a key in a placed fragment, a `Req` moved to a
+    spawned or blocking task, reads of a caller, `ClientIp`, `ClientZone` and `ConnectionInfo`
+    with the signal taken away, and a locale negotiated in a spawned task, which fail at
+    `98713f30c` and pass at `116063087`; 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
     `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
     before counting, then two opposite-order rounds of 1,000 requests per case and build. A
     rebuilt request to a handler with no arguments saved five allocations and about 958
