@@ -206,10 +206,15 @@ const TURN: u32 = 16;
 /// ([`body::Decoder::ends_next`]) and the poll goes on,
 /// so a body does not cost a poll for its end. Each request answered in one poll (as many as
 /// [`TURN`]) begins its own count, as the piece handed over with it stands for the one hyper
-/// reads ahead of its app, which a dropped body's rule counts on ([`Conn::pass`]). A piece can
-/// be one byte, a chunk of a body of one-byte chunks, and each is a turn of the app's code: so
-/// this counts pieces, not bytes. hyper gives its app one piece a poll.
-/// `docs/design.md#choice-own-http1`.
+/// reads ahead of its app, which a dropped body's rule counts on ([`Conn::pass`]). A piece the
+/// app asks for takes in the small chunks behind its own that have arrived whole, up to
+/// [`body::GATHER`] bytes with their framing ([`body::Decoder::gather`]), and such a piece
+/// fills the count by itself: the work it costs is bounded by those bytes, and a poll gives the
+/// app no more than one of them behind the piece it takes first. So a body of small chunks that
+/// has arrived costs a poll for each [`body::GATHER`] bytes of it, not for each two chunks. A
+/// piece can still be one byte (a chunk that arrived alone, or one that is not gathered), and
+/// each is a turn of the app's code: so this counts pieces. hyper gives its app one piece a poll,
+/// of one chunk at the most. `docs/design.md#choice-own-http1`.
 const PIECES: u8 = 2;
 
 #[cfg(test)]
@@ -321,6 +326,13 @@ impl Inbox {
 
     fn data(&self) -> &[u8] {
         &self.buf
+    }
+
+    /// What is unread, to change in place: the chunks a piece gathers are moved down over their
+    /// framing here ([`body::Decoder::gather`]). The buffer holds these bytes alone, as what the
+    /// app holds of it was split off.
+    pub(crate) fn data_mut(&mut self) -> &mut [u8] {
+        &mut self.buf
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -683,9 +695,10 @@ enum Fed {
     /// The feed ended or was given up while no app reader was waiting to be polled here.
     Released,
     /// As [`Fed::Again`], with the piece that fills the request's count for this poll
-    /// ([`PIECES`]): the caller wakes the task. A handler, or an answer that waits, is polled
-    /// again only after other tasks have run, and then takes the piece first; after the look at
-    /// the top of [`Conn::poll_body`] the answer is polled on and takes it in this poll.
+    /// ([`PIECES`]; a piece of gathered chunks fills it by itself): the caller wakes the task. A
+    /// handler, or an answer that waits, is polled again only after other tasks have run, and
+    /// then takes the piece first; after the look at the top of [`Conn::poll_body`] the answer
+    /// is polled on and takes it in this poll.
     Filled,
     /// The app asked for a piece past the request's count for this poll: nothing was read, and
     /// the caller wakes the task and lets other tasks run. This is for a count filled where the
@@ -1249,8 +1262,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// connection ends with this request's answer, since where the next request begins is not
     /// known. A transport error also fails the read before this connection ends. [`Fed::Again`]
     /// when the one that waited is this task, [`Fed::Filled`] when that piece is the
-    /// [`PIECES`]th of this poll and more than the body's end may follow. Past that, nothing is
-    /// read or given ([`Fed::Spent`]) unless all that can come next is the body's end.
+    /// [`PIECES`]th of this poll, or gathered chunks, and more than the body's end may follow.
+    /// Past that, nothing is read or given ([`Fed::Spent`]) unless all that can come next is the
+    /// body's end.
     fn feed(&mut self, mut cx: Option<&mut Context<'_>>) -> Fed {
         loop {
             let Some(feed) = &self.feed else { return Fed::Nothing };
@@ -1259,9 +1273,19 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 if self.given >= PIECES && !reading.decoder.ends_next(self.inbox.data()) {
                     return Fed::Spent;
                 }
-                match reading.decoder.step(&mut self.inbox) {
+                // The piece handed over with the request (no `cx`) is of one chunk, as the one
+                // hyper reads ahead that it stands for; a piece the app asks for gathers.
+                let mut gathered = 0;
+                let step = if cx.is_some() {
+                    reading.decoder.gather(&mut self.inbox, &mut gathered)
+                } else {
+                    reading.decoder.step(&mut self.inbox)
+                };
+                match step {
                     Step::Piece(piece) => {
-                        self.given += 1;
+                        // A piece of gathered chunks is a poll's worth of them: it fills the count.
+                        self.given += if gathered == 0 { 1 } else { PIECES };
+                        reading.gathered = reading.gathered.saturating_add(gathered);
                         let whole = reading.decoder.given();
                         reading.cut = reading.decoder.partway() && self.inbox.filled;
                         let filled = self.given >= PIECES && !reading.decoder.ends_next(self.inbox.data());
@@ -1369,7 +1393,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// chunk (or the body) is the same piece, as hyper's longer reads could have had it in one;
     /// the piece goes on while reads are cut, and one that is not ends it. hyper's pieces end
     /// where its own reads do too, which this does not follow: the bound in bytes is in their
-    /// place.
+    /// place. Each chunk the app was given behind the first of a piece it gathered
+    /// ([`body::Reading::gathered`]) is one of hyper's pieces, which hyper would have given the
+    /// app and read past by now: they take that many from the pieces read here, and where none
+    /// is left, the body's end is past what hyper reads and the connection ends with the answer.
     ///
     /// A body found wrong, or cut short by its client's end, in the piece hyper would have read
     /// ahead of the app (the first of two) ends the connection without a word in the answer:
@@ -1388,11 +1415,20 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn pass(&mut self, cx: &mut Context<'_>, ready: bool, took: bool) -> io::Result<bool> {
         let Some(feed) = self.feed.take() else { return Ok(false) };
         let mut reading = feed.reading();
-        let mut pieces = if ready || took || reading.expects { 1 } else { 2 };
+        // Each chunk the app was given behind the first of a piece is one of the pieces hyper
+        // would have given it and read past by now: where they are as many as hyper reads here,
+        // the end, if it comes next, is past what hyper reads.
+        let mut pieces = (if ready || took || reading.expects { 1_u32 } else { 2 }).saturating_sub(reading.gathered);
         let (ahead, within) = (pieces == 2, reading.within);
         let (mut rest, mut passed, mut quiet) = (reading.cut, 0, false);
         #[cfg(test)]
         PASSES.set((PASSES.get().0 + 1, PASSES.get().1 + usize::from(rest)));
+        if pieces == 0 {
+            drop(reading);
+            self.ends = true;
+            self.unkept = true;
+            return Ok(false);
+        }
         let ended = loop {
             let had = self.inbox.len();
             let step = reading.decoder.step(&mut self.inbox);

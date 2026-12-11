@@ -111,6 +111,17 @@ fn app(log: &Log) -> App {
         .route("/framing", any(framing))
         .route("/hints", any(hints))
         .route("/first", any(|req: Request<Body>| async move { first(&mut req.into_body()).await }))
+        // Two frames of the body, then the body dropped with the answer. What the two frames
+        // held is not said: Corten's own gathers chunks that have arrived into one, hyper does not.
+        .route(
+            "/second",
+            any(|req: Request<Body>| async move {
+                let mut body = req.into_body();
+                let read = first(&mut body).await;
+                let second = body.frame().await.map(|frame| frame.is_ok());
+                format!("{} {second:?}", read.split(' ').next().unwrap_or(""))
+            }),
+        )
         // The first piece, then a moment with the body held, and then the answer.
         .route(
             "/first-held",
@@ -527,6 +538,29 @@ async fn framing_checks_hold_for_switches_and_kept_http_1_0() {
     assert!(find(&theirs.before.0, b"body=5").is_some(), "hyper's: {}", brief(&theirs));
     assert_eq!(did(&ours), (vec![(200, true), (400, false)], false), "behind kept HTTP/1.0: {}", brief(&ours));
     assert!(find(&ours.before.0, b"HTTP/1.0 400 Bad Request\r\ncontent-length: 0\r\n").is_some(), "{}", brief(&ours));
+}
+
+/// A handler that takes two frames of a body of one-byte chunks that has all arrived and drops
+/// the rest: Corten's own gathers the chunks behind the second frame's first into it, so it has
+/// read past where hyper had when the body was dropped, and each chunk it gathered counts as a
+/// piece hyper read. The connection is kept, or closed, as hyper keeps or closes it, whatever
+/// the number of chunks: the body's end right behind what hyper has read keeps it.
+#[tokio::test(start_paused = true)]
+async fn a_body_dropped_behind_gathered_chunks_keeps_the_connection_as_hyper_does() {
+    let pair = pair();
+    let mut wrong = Wrong::default();
+    for chunks in 1..=6_u8 {
+        let body: String = (0..chunks).map(|chunk| format!("1\r\n{}\r\n", char::from(b'a' + chunk))).collect();
+        let sent = format!("POST /second HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n{body}0\r\n\r\n");
+        let (theirs, ours) = pair.send(&[&sent], false).await;
+        wrong.unless(did(&ours) == did(&theirs), || format!("{chunks} chunks: hyper's {}, own {}", brief(&theirs), brief(&ours)));
+        // Behind three, hyper has read past the third and closes; own, which gathered the second
+        // and third into one frame, would find the end next and keep it without the count.
+        if chunks == 3 {
+            wrong.unless(theirs.closed, || format!("hyper's kept the connection behind three: {}", brief(&theirs)));
+        }
+    }
+    wrong.none();
 }
 
 /// An HTTP/1.0 request with a body is read as any other, and its connection ends with it.

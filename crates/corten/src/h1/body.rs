@@ -53,7 +53,9 @@
 //!
 //! **Nothing is read ahead of the app.** The connection reads the socket for a body only when the
 //! app has asked the body for a piece and there is none ([`Coming`]'s `poll_frame`), and gives it
-//! one piece: the bytes the read brought, up to where the body or its chunk ends. So what the
+//! one piece: the bytes the read brought, up to where the body or its chunk ends, and for a piece
+//! the app asked for, the small chunks behind that one that the read holds whole, gathered into
+//! it up to [`GATHER`] bytes ([`Decoder::gather`]). So what the
 //! server holds of a body its handler is not reading is one read ([`super::Inbox`]) and one piece
 //! given and not taken, which is a part of a read. hyper reads one piece further: it keeps a
 //! piece ready beyond what the app has taken. A body the app drops unfinished is the one case in
@@ -86,6 +88,12 @@ pub(crate) const EXTENSIONS: u32 = 16 * 1024;
 /// hyper that limit for both: they are kept until the body's end, so that is what a body's
 /// trailers can make the connection hold.
 const TRAILER_LINES: u8 = 100;
+/// How many bytes of a read a piece that gathers chunks may take in all, their framing counted
+/// ([`Decoder::gather`]): a chunk is gathered only whole and only within this, counted from the
+/// first byte of the piece's first chunk. So the work and the copying a piece costs are bounded
+/// by bytes, whatever its chunks' sizes: 43 chunks of one byte at the most (each behind the
+/// first is six bytes with its framing). `docs/design.md#choice-own-http1`.
+pub(crate) const GATHER: usize = 256;
 
 #[cfg(test)]
 std::thread_local! {
@@ -353,8 +361,23 @@ impl Decoder {
         matches!(line, [b'0', next, ..] if !next.is_ascii_hexdigit())
     }
 
-    /// The next of the body in what `inbox` holds: at most one piece.
+    /// The next of the body in what `inbox` holds: at most one piece, of one chunk at the most.
     pub(crate) fn step(&mut self, inbox: &mut Inbox) -> Step {
+        self.next(inbox, None)
+    }
+
+    /// As [`Decoder::step`], but a piece that ends where its chunk does takes in the chunks
+    /// behind it that `inbox` already holds whole, within [`GATHER`] bytes ([`gathered`]), and
+    /// `gathered` is raised by how many it took in. Their bytes are moved down over the framing
+    /// between them in the read's own buffer, so the piece still shares that buffer and nothing is
+    /// allocated. Behind the last chunk gathered the decoder is where it is behind any chunk, so
+    /// whatever follows is found right or wrong by the next step, as it would have been.
+    pub(crate) fn gather(&mut self, inbox: &mut Inbox, gathered: &mut u32) -> Step {
+        self.next(inbox, Some(gathered))
+    }
+
+    #[inline(always)]
+    fn next(&mut self, inbox: &mut Inbox, gathered: Option<&mut u32>) -> Step {
         match self {
             Decoder::Length(0) => Step::End(None),
             Decoder::Length(left) => {
@@ -413,6 +436,14 @@ impl Decoder {
                         *size -= count as u64;
                         if *size == 0 {
                             *state = State::DataCr;
+                            if let Some(gathered) = gathered {
+                                let (kept, read) = self::gathered(inbox.data_mut(), count, gathered);
+                                if read > count {
+                                    let piece = inbox.take(kept);
+                                    inbox.skip(read - kept);
+                                    return Step::Piece(piece);
+                                }
+                            }
                         }
                         return Step::Piece(inbox.take(count));
                     }
@@ -507,6 +538,48 @@ impl Decoder {
             }
         }
     }
+}
+
+/// Gathers behind a chunk's last byte the chunks that `data` holds whole ([`Decoder::gather`]):
+/// `data` begins with that chunk's `kept` bytes. A chunk is gathered where it is the CRLF that
+/// ends the chunk before it, a size line of one to fifteen hexadecimal digits, the first of them
+/// not `0`, and its CRLF, and all its bytes, ending no more than [`GATHER`] bytes into `data`;
+/// its bytes are moved down behind those kept, and `count` is raised by one. The first that is
+/// not, or that the bytes do not hold whole, ends the gathering where it begins. So only the
+/// framing the decoder reads the same way (no extension, no zero before a size, which counts
+/// with the extensions, no size of 16 digits, which could be refused, and not the last chunk's
+/// line) is passed over here: the rest is the decoder's. The piece's length and how many bytes
+/// of `data` it took.
+#[cold]
+#[inline(never)]
+fn gathered(data: &mut [u8], mut kept: usize, count: &mut u32) -> (usize, usize) {
+    let mut read = kept;
+    while let Some(&[b'\r', b'\n', first]) = data.get(read..read + 3) {
+        if first == b'0' {
+            break;
+        }
+        let (mut size, mut at) = (0_u64, 2);
+        while let Some(digit) = data.get(read + at).and_then(|&byte| (byte as char).to_digit(16)) {
+            if at == 2 + 15 {
+                return (kept, read);
+            }
+            size = (size << 4) | u64::from(digit);
+            at += 1;
+        }
+        if at == 2 || !data[read + at..].starts_with(b"\r\n") || size > GATHER as u64 {
+            break;
+        }
+        let start = read + at + 2;
+        let end = start + size as usize;
+        if end > GATHER.min(data.len()) {
+            break;
+        }
+        data.copy_within(start..end, kept);
+        kept += size;
+        read = end;
+        *count += 1;
+    }
+    (kept, read)
 }
 
 /// Keeps a byte of the trailers: `false` when they are at their limit with it, as hyper counts
@@ -612,6 +685,9 @@ pub(crate) struct Reading {
     /// The body has a known length, and its head and it are no longer than hyper's first read
     /// (`READ`): hyper, which reads that much at once, may have had all of it with the head.
     pub(crate) within: bool,
+    /// How many chunks the app has been given behind the first of a piece ([`Decoder::gather`]),
+    /// in all: hyper would have given each as a piece of its own (`super::Conn::pass`).
+    pub(crate) gathered: u32,
 }
 
 /// A body's two ends, in one allocation: what they share, and the connection's own. Two locks, so
@@ -730,7 +806,7 @@ impl Feed {
             reader: None,
             conn: None,
         });
-        Feed { shared: Arc::new(Ends { app, conn: Mutex::new(Reading { decoder, expects, cut: false, within }) }) }
+        Feed { shared: Arc::new(Ends { app, conn: Mutex::new(Reading { decoder, expects, cut: false, within, gathered: 0 }) }) }
     }
 
     /// The app's end of the body, and whether its client waits to be told to send it. Asked
@@ -1256,5 +1332,88 @@ mod tests {
         assert!(matches!(decoder.step(&mut inbox), Step::Piece(piece) if piece == "abc"));
         assert!(decoder.given() && inbox.len() == 1);
         assert!(matches!(decoder.step(&mut inbox), Step::End(None)));
+    }
+
+    /// What one decoder makes of `sent` in the reads `cuts` makes of it, by [`Decoder::step`] or
+    /// by [`Decoder::gather`]: the body's bytes, how it ended, how many bytes were left behind
+    /// where it did, the size of each piece and how many chunks were gathered.
+    fn decoded(sent: &[u8], cuts: &[usize], gathering: bool) -> (Vec<u8>, String, usize, Vec<usize>, u32) {
+        let (mut decoder, mut body, mut sizes, mut gathered, mut from) = (Decoder::chunked(LIMIT), Vec::new(), Vec::new(), 0, 0);
+        for &to in cuts.iter().chain([&sent.len()]) {
+            let mut inbox = Inbox::holding(&sent[from..to]);
+            from = to;
+            loop {
+                let step = if gathering { decoder.gather(&mut inbox, &mut gathered) } else { decoder.step(&mut inbox) };
+                let ended = match step {
+                    Step::Piece(piece) => {
+                        sizes.push(piece.len());
+                        body.extend_from_slice(&piece);
+                        continue;
+                    }
+                    Step::More => break,
+                    Step::End(trailers) => format!("ended {trailers:?}"),
+                    Step::Wrong => "refused".to_owned(),
+                };
+                return (body, ended, inbox.len() + sent.len() - to, sizes, gathered);
+            }
+        }
+        (body, "not ended".to_owned(), 0, sizes, gathered)
+    }
+
+    /// Gathering changes only where a body's pieces end: wherever a read ends, the body's bytes,
+    /// its end, its refusal and what is left behind it are what a decoder that does not gather
+    /// finds, each chunk gathered is one piece fewer, and a piece that gathered is no longer than
+    /// [`GATHER`]. The bodies have chunks that are gathered and every kind that is not: an
+    /// extension, zeros before a size, a size of sixteen digits, a chunk past the bound, the last
+    /// chunk's line, and framing that is wrong behind chunks that were gathered.
+    #[test]
+    fn gathering_changes_only_where_pieces_end() {
+        let ones = format!("{}0\r\n\r\n", "1\r\na\r\n".repeat(50));
+        let large = format!("FA\r\n{}\r\n1\r\nc\r\n1\r\nd\r\n0\r\n\r\n", "b".repeat(250));
+        let bodies = [
+            ones.as_str(),
+            large.as_str(),
+            "1\r\na\r\n2\r\nbc\r\nA\r\n0123456789\r\n1;e\r\nx\r\n01\r\ny\r\n1\r\nz\r\n0\r\nx-t: 1\r\n\r\nTAIL",
+            "1\r\na\r\nFFFFFFFFFFFFFFFF\r\nb",
+            "1\r\na\r\nFFFFFFFFFFFFFFF\r\nb",
+            "1\r\na\r\n10000000000000000\r\nb",
+            "1\r\na\r\n1\r\nb\r\n1\r\nc\r\nzz\r\n",
+            "1\r\na\r\n1\r\nbX\r\n0\r\n\r\n",
+            "1\r\na\r\n1\nb\r\n0\r\n\r\n",
+            "1\r\na\r\n1 \r\nb\r\n0\r\n\r\n",
+            "1\r\na\r\n1\r\nb\r\n0\r\na: b\n\r\n",
+        ];
+        for sent in bodies {
+            let sent = sent.as_bytes();
+            let every: Vec<usize> = (1..sent.len()).collect();
+            let cuts = (0..sent.len()).map(|cut| if cut == 0 { vec![] } else { vec![cut] }).chain([every]);
+            for cuts in cuts {
+                let (body, ended, left, sizes, none) = decoded(sent, &cuts, false);
+                let (gathered_body, gathered_end, gathered_left, gathered_sizes, gathered) = decoded(sent, &cuts, true);
+                let what = || format!("{:?} cut at {cuts:?}", String::from_utf8_lossy(sent));
+                assert_eq!(none, 0);
+                assert_eq!((&gathered_body, &gathered_end, gathered_left), (&body, &ended, left), "{}", what());
+                assert_eq!(gathered_sizes.len() + gathered as usize, sizes.len(), "{}", what());
+                assert!(gathered_sizes.iter().all(|&size| size <= GATHER || sizes.contains(&size)), "{}", what());
+            }
+        }
+    }
+
+    /// A piece gathers the one-byte chunks a read holds up to the bound in bytes, six bytes a
+    /// chunk behind its own; a chunk is never split to fill it, and one past it is not gathered.
+    #[test]
+    fn a_gathered_piece_is_bounded_by_bytes() {
+        let most = 1 + (GATHER - 1) / 6;
+        let ones = format!("{}0\r\n\r\n", "1\r\na\r\n".repeat(100));
+        let (body, _, _, sizes, gathered) = decoded(ones.as_bytes(), &[], true);
+        assert_eq!((body.len(), sizes, gathered), (100, vec![most, most, 100 - 2 * most], 100 - 3));
+        // A chunk that leaves room for one more of a byte, with its framing, and no more.
+        let sent = |first: usize| format!("{first:x}\r\n{}\r\n1\r\nc\r\n1\r\nd\r\n0\r\n\r\n", "b".repeat(first));
+        assert_eq!(decoded(sent(GATHER - 6).as_bytes(), &[], true).3, [GATHER - 5, 1]);
+        // One a byte longer takes in none; the two behind it are gathered into the next piece.
+        assert_eq!(decoded(sent(GATHER - 5).as_bytes(), &[], true).3, [GATHER - 5, 2]);
+        // A chunk behind that would cross the bound is left whole for the next piece.
+        let crossing = format!("1\r\na\r\nFA\r\n{}\r\n0\r\n\r\n", "b".repeat(250));
+        assert_eq!(decoded(crossing.as_bytes(), &[], true).3, [1, 250]);
     }
 }
