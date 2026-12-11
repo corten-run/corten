@@ -9204,9 +9204,9 @@ rules something out.
     (`tests::cache::marks_an_error_page_made_through_a_replaced_signal_reach_the_answer` fails at
     `49712a33d` for a caller read through a replaced or removed signal, which went out
     `public, max-age=60` with the CDN headers, and shows a page that reads nothing kept shared
-    there and here; its rows for a key pass at both, and so does one for a locale negotiated in a
-    task through a signal made there, behind a route; the same row behind a write refused as
-    cross-site, whose refusal reads the marks itself, fails at `49712a33d`). Its work is polled in
+    there and here; its rows for a key pass at both; it also fails there for a locale negotiated
+    in a task through a signal made in the error page's poll, behind a route and behind a write
+    refused as cross-site, whose refusal reads the marks itself). Its work is polled in
     custody of the request's signal too, in the poll the error page's submit-key watch already
     makes (`page::error_page`), and gathers the signals tied to it as it ends, before the app
     reads the marks it settles the error page by. The request's signal is cloned for it, on error
