@@ -63,7 +63,7 @@ impl<T: Send + Sync + 'static> ConnectionInfo<T> {
             None => match parts.extensions.get::<Signal>() {
                 Some(signal) => signal.mark_personal(),
                 // An extractor of the app's own took it away: still private (#2205).
-                None => crate::signal::saw_personal(),
+                None => crate::signal::saw_personal(&parts.extensions),
             },
         }
         Some(info)
@@ -359,13 +359,16 @@ std::thread_local! {
     static BOUND: std::cell::Cell<Option<Arc<Bound>>> = const { std::cell::Cell::new(None) };
 }
 
-/// A request's future with its connection's peer at hand while it is polled, and the place to
-/// tell the connection the request's deadline ([`answering`]) where it keeps one. What the
-/// request moves to another task (a layer that spawns its call) does not have them there.
-pub(crate) struct WithPeer<F> {
-    peer: Peer,
-    bound: Option<Arc<Bound>>,
-    inner: F,
+pin_project_lite::pin_project! {
+    /// A request's future with its connection's peer at hand while it is polled, and the place to
+    /// tell the connection the request's deadline ([`answering`]) where it keeps one. What the
+    /// request moves to another task (a layer that spawns its call) does not have them there.
+    pub(crate) struct WithPeer<F> {
+        peer: Peer,
+        bound: Option<Arc<Bound>>,
+        #[pin]
+        inner: F,
+    }
 }
 
 impl<F> WithPeer<F> {
@@ -374,10 +377,10 @@ impl<F> WithPeer<F> {
     }
 }
 
-impl<F: std::future::Future + Unpin> std::future::Future for WithPeer<F> {
+impl<F: std::future::Future> std::future::Future for WithPeer<F> {
     type Output = F::Output;
 
-    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
         /// Puts back what the thread had, also when the poll panics.
         struct Restore(Peer);
         impl Drop for Restore {
@@ -392,13 +395,13 @@ impl<F: std::future::Future + Unpin> std::future::Future for WithPeer<F> {
                 *self.0 = BOUND.replace(self.1.take());
             }
         }
-        let this = &mut *self;
-        let _restore = Restore(PEER.replace(this.peer));
+        let this = self.project();
+        let _restore = Restore(PEER.replace(*this.peer));
         let _lent = match this.bound.take() {
             None => None,
-            bound => Some(Lent(&mut this.bound, BOUND.replace(bound))),
+            bound => Some(Lent(this.bound, BOUND.replace(bound))),
         };
-        std::pin::Pin::new(&mut this.inner).poll(cx)
+        this.inner.poll(cx)
     }
 }
 

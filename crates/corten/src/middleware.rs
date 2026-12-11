@@ -265,18 +265,25 @@ impl Next for Handle<'_> {
 /// own `404` is (`crate::cache::Unshared`). The answer is read for a form's new submit key as it
 /// comes back ([`Keyed`]), before any middleware sees it.
 #[inline]
-fn handle<'a>(ends: &'a Ends<'a>, req: Request) -> impl Future<Output = Response> + Send + 'a {
+fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Response> + Send + 'a {
     // A whole document in an app with layout reads: the route's page is filled before the app's
     // middleware sees it. Looked for only in such an app, the one the stages start reads in
     // (`page::render_errors`): in any other app, the look it saves pays for the signal's below.
-    let here = if ends.signal.shared().is_some_and(|shared| !shared.layout_reads.is_empty()) {
-        req.extensions().get::<crate::layout::StartHere>().cloned()
-    } else {
-        None
+    let has_layout_reads = ends.signal.shared().is_some_and(|shared| !shared.layout_reads.is_empty());
+    let here = if has_layout_reads { req.extensions().get::<crate::layout::StartHere>().cloned() } else { None };
+    // The usual signal is already read by Keyed. A replacement can receive marks, or, with no
+    // signal, a private mark from a moved caller or connection read goes on a separate carrier.
+    let theirs = match req.extensions().get::<crate::Signal>() {
+        Some(signal) if signal.is(ends.signal) => None,
+        Some(signal) => Some(signal.clone()),
+        None if !has_layout_reads
+            && req.extensions().is_empty()
+            && ends.route.as_ref().is_some_and(|route| route.discards_bare_request()) =>
+        {
+            None
+        }
+        None => Some(rebuilt(&mut req)),
     };
-    // A replacement signal may get a render's mark. The usual signal is already read by Keyed.
-    // A request without any signal cannot take `Req`; Keyed still watches what its handler draws.
-    let theirs = req.extensions().get::<crate::Signal>().filter(|signal| !signal.is(ends.signal)).cloned();
     let answer = match &ends.route {
         Some(route) => Either::Left(route.call(req)),
         // Made as it is polled, so the future holds no response while it waits: with one held
@@ -302,10 +309,23 @@ fn handle<'a>(ends: &'a Ends<'a>, req: Request) -> impl Future<Output = Response
                 if theirs.key_drawn() {
                     crate::cache::unrepeatable(&mut res);
                 }
+                // Its caller and locale marks too, which work the handler moved the request to (a
+                // task it spawned and awaited) made off the poll: noted on this poll's thread,
+                // which `Keyed` gives the stages' signal (#3106).
+                theirs.carry();
                 res
             }) as std::pin::Pin<Box<dyn Future<Output = Response> + Send>>),
         };
     Keyed { answer, ends }
+}
+
+/// Give a rebuilt request a carrier for privacy marks, not a signal an extractor can take.
+#[cold]
+#[inline(never)]
+fn rebuilt(req: &mut Request) -> crate::Signal {
+    let made = crate::Signal::untied();
+    req.extensions_mut().insert(crate::signal::Detached(made.clone()));
+    made
 }
 
 pin_project_lite::pin_project! {

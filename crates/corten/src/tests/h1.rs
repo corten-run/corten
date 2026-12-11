@@ -4830,6 +4830,16 @@ fn half_closing_app(handled: Arc<AtomicUsize>) -> App {
             }
         }
     };
+    // A body larger than `FLUSH_AT` is not copied into the buffer of answers on any transport: it
+    // goes out from where it is, behind what is in the buffer.
+    let large = {
+        let handled = handled.clone();
+        move || {
+            static LARGE: [u8; 2 * crate::h1::FLUSH_AT] = [b'l'; 2 * crate::h1::FLUSH_AT];
+            counted(&handled);
+            async { Body::from(Bytes::from_static(&LARGE)) }
+        }
+    };
     let stream = move || {
         counted(&handled);
         async {
@@ -4847,6 +4857,7 @@ fn half_closing_app(handled: Arc<AtomicUsize>) -> App {
         .route("/wait", get(wait))
         .route("/read", crate::router::post(read))
         .route("/stream", get(stream))
+        .route("/large", get(large))
         .route("/empty", get(|| async {}));
     App::new(Routes::from(table))
 }
@@ -4857,9 +4868,14 @@ fn half_closing_app(handled: Arc<AtomicUsize>) -> App {
 /// (`docs/design.md#choice-own-http1`, A client that closes its side). Each answer here waits
 /// until the client's end has come: a request without a body, with a body of a length, with a
 /// chunked one, with one sent behind `Expect: 100-continue` without waiting to be told, three
-/// pipelined behind one that waits, and an answer that streams with a wait between its pieces.
+/// pipelined behind one that waits, an answer that streams with a wait between its pieces, and
+/// one that waits behind that or behind an answer too large to copy.
 /// Each is answered whole and in order, with the bytes hyper's connection and this one send a
-/// client that sends the same and stays. Before the change each was left unanswered or cut
+/// client that sends the same and stays. On Linux, where the handler waits behind the known end
+/// with its whole request read and none of its answer written (the first two), a `100 Continue`
+/// comes ahead of that answer: the probe a client that closed altogether resets
+/// (`a_client_that_closes_while_its_handler_waits_drops_the_handler_at_once`); nowhere else is
+/// one sent. Before the change each was left unanswered or cut
 /// short where the connection looked for its client's end (hyper's rule, which this test does
 /// not run on hyper's connection, which keeps it). Both unfinished-head cases also passed
 /// on base `72b3003c35`: a partial head alone got nothing, and a whole request followed
@@ -4869,32 +4885,68 @@ async fn a_client_that_closes_its_side_behind_whole_requests_is_answered_each() 
     let post = |fields: &str, body: &str| format!("POST /read HTTP/1.1\r\n{HOST}{fields}\r\n{body}");
     let waits = format!("GET /wait HTTP/1.1\r\n{HOST}\r\n");
     let cases = [
-        ("no body", waits.clone(), "", vec![200], "waited"),
-        ("a body of a length", post("content-length: 5\r\n", "hello"), "", vec![200], "read 5"),
-        ("a chunked body", post("transfer-encoding: chunked\r\n", "5\r\nhello\r\n0\r\n\r\n"), "", vec![200], "read 5"),
+        ("no body", waits.clone(), "", vec![200], "waited", true),
+        ("a body of a length", post("content-length: 5\r\n", "hello"), "", vec![200], "read 5", true),
+        ("a chunked body", post("transfer-encoding: chunked\r\n", "5\r\nhello\r\n0\r\n\r\n"), "", vec![200], "read 5", false),
         (
             "a body sent behind an Expect without waiting to be told",
             post("content-length: 5\r\nexpect: 100-continue\r\n", "hello"),
             "",
             vec![100, 200],
             "read 5",
+            false,
         ),
-        ("pipelined behind one that waits", format!("{waits}{GET}{GET}"), "", vec![200; 3], "hi"),
-        ("an answer that streams", format!("GET /stream HTTP/1.1\r\n{HOST}\r\n"), "", vec![200], "second\r\n0\r\n\r\n"),
-        ("a whole request and half of one", waits.clone(), "GET / HTTP/1.1\r\nhost: lo", vec![200], "waited"),
-        ("half of a request alone", String::new(), "GET / HTTP/1.1\r\nhost: lo", vec![], ""),
+        ("pipelined behind one that waits", format!("{waits}{GET}{GET}"), "", vec![200; 3], "hi", false),
+        ("an answer that streams", format!("GET /stream HTTP/1.1\r\n{HOST}\r\n"), "", vec![200], "second\r\n0\r\n\r\n", false),
+        // The probe goes behind the streamed answer, whole, ahead of the one that waits.
+        (
+            "one that waits behind an answer that streams",
+            format!("GET /stream HTTP/1.1\r\n{HOST}\r\n{waits}"),
+            "",
+            vec![200; 2],
+            "waited",
+            true,
+        ),
+        // The large piece goes out whole before the next head is read, so the probe follows it.
+        (
+            "one that waits behind an answer too large to copy",
+            format!("GET /large HTTP/1.1\r\n{HOST}\r\n{waits}"),
+            "",
+            vec![200; 2],
+            "waited",
+            true,
+        ),
+        ("a whole request and half of one", waits.clone(), "GET / HTTP/1.1\r\nhost: lo", vec![200], "waited", false),
+        ("half of a request alone", String::new(), "GET / HTTP/1.1\r\nhost: lo", vec![], "", false),
     ];
     let handled = Arc::new(AtomicUsize::new(0));
     let hyper = Served::start(half_closing_app(Arc::new(AtomicUsize::new(0))), false).await;
     for strict in [false, true] {
         let own = Served::start(half_closing_app(handled.clone()).strict_pipelining(strict), true).await;
-        for (name, whole, unfinished, expected, ends) in &cases {
+        for (name, whole, unfinished, expected, ends, probed) in &cases {
             handled.store(0, SeqCst);
             let mut client = TcpStream::connect(own.addr).await.unwrap();
             client.write_all(format!("{whole}{unfinished}").as_bytes()).await.unwrap();
             client.shutdown().await.unwrap();
             let (got, closed) = read(&mut client, SOON).await;
             assert!(closed, "{name}: the connection closes behind the answers: {got}");
+            let probe = "HTTP/1.1 100 Continue\r\n\r\n";
+            let probes = usize::from(*probed && cfg!(target_os = "linux"));
+            let interims = expected.iter().filter(|status| **status == 100).count();
+            assert_eq!(
+                got.matches(probe).count(),
+                interims + probes,
+                "{name}: one probe on Linux where it waits, none elsewhere: {got}"
+            );
+            let got = if probes == 1 {
+                // Right ahead of the last answer, behind the whole of every answer before it.
+                let last = got.rfind("HTTP/1.1 200").unwrap();
+                let ahead = last.checked_sub(probe.len()).expect("room for the probe ahead of the last answer");
+                assert_eq!(got.get(ahead..last), Some(probe), "{name}: the probe comes right ahead of the last answer: {got}");
+                format!("{}{}", &got[..ahead], &got[last..])
+            } else {
+                got
+            };
             assert_eq!(&statuses(&got), expected, "{name}, strict: {strict}: {got}");
             let answered = expected.iter().filter(|status| **status != 100).count();
             assert_eq!(handled.load(SeqCst), answered, "{name}: the handlers asked");
@@ -6106,6 +6158,80 @@ async fn a_handler_without_a_deadline_releases_its_connection_after_its_client_c
         assert_eq!(statuses(&got), [200], "the handler no longer holds the only connection");
         served.stop().await;
     }
+}
+
+/// A browser that aborts a fetch, and a proxy whose own client left, close the connection with
+/// a FIN, which reads as a half-close does (#3085 Corten keeps a cancelled request's upstream
+/// call running after the client's FIN, where ASP.NET and Express cancel it). On Linux the
+/// handler such a client left waiting is dropped a round trip after the close, not at the quiet
+/// bound or the deadline: the `100 Continue` the connection writes ahead of its answer draws
+/// the closed socket's reset (`docs/design.md#own-http1-fin-probe`). Both orders: the close
+/// sent once the handler waits, and sent right behind the request, before the connection has
+/// polled the handler. The connection's place is given back with it. Before the change the
+/// handler, with no deadline and a 30-second send timeout, held the only connection past the
+/// 2-second bound here.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_client_that_closes_while_its_handler_waits_drops_the_handler_at_once() {
+    use std::sync::Mutex;
+    use tokio::sync::oneshot;
+    for behind in [false, true] {
+        let (started, waiting) = oneshot::channel();
+        let started = Arc::new(Mutex::new(Some(started)));
+        // Stands for a call to another service, which only dropping its future stops.
+        let upstream = move |signal: crate::Signal| {
+            started.lock().unwrap().take().unwrap().send(signal).unwrap();
+            std::future::pending::<&'static str>()
+        };
+        let table = Table::new().route("/", get(|| async { "hi" })).route("/upstream", get(upstream));
+        let app = App::new(Routes::from(table)).max_connections(1).deadline(None).send_timeout(Duration::from_secs(30));
+        let served = Served::start(app, true).await;
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        client.write_all(format!("GET /upstream HTTP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+        let signal = if behind {
+            drop(client);
+            tokio::time::timeout(SOON, waiting).await.unwrap().unwrap()
+        } else {
+            let signal = tokio::time::timeout(SOON, waiting).await.unwrap().unwrap();
+            drop(client);
+            signal
+        };
+        let reason = tokio::time::timeout(Duration::from_secs(2), signal.aborted())
+            .await
+            .unwrap_or_else(|_| panic!("behind: {behind}: the waiting handler is dropped within 2 s of the close"));
+        assert_eq!(reason, crate::Abort::Disconnected, "behind: {behind}");
+        let got = served.closed(format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n")).await;
+        assert_eq!(statuses(&got), [200], "behind: {behind}: the handler no longer holds the only connection");
+        served.stop().await;
+    }
+}
+
+/// A client that closes only its sending side still reads its answer, behind the probe on
+/// HTTP/1.1 and with none on HTTP/1.0, to which no `1xx` may go (RFC 9110, section 15.2). Its
+/// handler waits through the connection's looks for a reset and is not dropped.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_half_closed_client_reads_its_answer_behind_the_probe() {
+    let wait = || async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        "waited"
+    };
+    let app = App::new(Routes::from(Table::new().route("/wait", get(wait)))).send_timeout(Duration::from_secs(30));
+    let served = Served::start(app, true).await;
+    for version in ["1.1", "1.0"] {
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        client.write_all(format!("GET /wait HTTP/{version}\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+        client.shutdown().await.unwrap();
+        let (got, closed) = read(&mut client, SOON).await;
+        assert!(closed, "HTTP/{version}: the connection closes behind the answer: {got}");
+        let answer = match version {
+            "1.1" => got.strip_prefix("HTTP/1.1 100 Continue\r\n\r\n").unwrap_or_else(|| panic!("the probe comes first: {got}")),
+            _ => got.as_str(),
+        };
+        assert_eq!(statuses(answer), [200], "HTTP/{version}: one answer behind at most one probe: {got}");
+        assert!(answer.ends_with("waited"), "HTTP/{version}: the whole answer: {got}");
+    }
+    served.stop().await;
 }
 
 /// The 500 a connection sends in place of an interim answer (a handler answered with a `1xx`,

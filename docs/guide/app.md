@@ -254,8 +254,8 @@ but that size: one that says another, or is not a number, is refused with none o
 sent and the connection closed. When Corten's encoder refuses a reply's head, it logs one
 warning before closing: `cannot send response head; closing connection`, followed by the reason.
 Use the `corten::h1` target to filter the warning in a subscriber; Corten's default subscriber
-omits the target from the line. The warning does not include header values or app-supplied header
-names. A `204` is sent without a `Content-Length`.
+omits the target and writes the event as a single line. The warning does not include header values
+or app-supplied header names. A `204` is sent without a `Content-Length`.
 
 An HTTP/1.0 client receives HTTP/1.0 answers. Its connection closes by default; an exact
 `keep-alive` token in any `Connection` line opts in, unless any line says `close`. A reply
@@ -378,7 +378,9 @@ limits and [host checks](#host-names) apply. The details are:
    one with `Connection: close`. [RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6)
    allows this: a half-close neither delimits a request nor means an answer is unwanted. A
    merely incomplete request head gets no answer, and a malformed unfinished one gets a 400; a
-   body cut short fails the handler's read and can get a 400.
+   body cut short fails the handler's read and can get a 400. A standalone `Server` also
+   keeps a complete request waiting for readiness after a clean half-close, under its
+   [admission timeout](#serve-without-an-app).
 
    A read error (such as a reset) ends the connection. A handler reading its body
    is given the error first, but nothing it answers after that is written; answers already
@@ -404,7 +406,18 @@ limits and [host checks](#host-names) apply. The details are:
    and to it a cut answer that its close ends (HTTP/1.0 without a length, or a stream with
    neither a length nor chunks) looks complete. A proxy may tell the app its client left by
    closing its upstream connection cleanly, which looks the same
-   ([Deploying](deploy.md#cortens-own-connection)). A started [live feed subscription](live-data.md#rows-feeds)
+   ([Deploying](deploy.md#cortens-own-connection)), and so does a browser that aborts a fetch.
+   So on plain TCP on Linux, a handler that waits behind a known FIN on an HTTP/1.1 request,
+   with no body left for it to read and none of its answer written, has `HTTP/1.1 100 Continue`
+   sent ahead of its answer, once a connection. Every HTTP/1.1 client must accept an interim
+   answer it did not ask for ([RFC 9110 section 15.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.2)).
+   A client that has closed its socket answers it with a reset, and the reset drops the handler
+   (`Abort::Disconnected`) about a round trip after the client left, as any reset does; a
+   client that closed only its sending side reads the `100` and then its answer. A handler that
+   answers without waiting is never probed, an HTTP/1.0 request (to which no `1xx` may go) and
+   other transports keep the bounds above, and a client that vanished without a reset, or one
+   behind a relay that takes the reset itself ([Deploying](deploy.md#cortens-own-connection)),
+   is still held to them. A started [live feed subscription](live-data.md#rows-feeds)
    returned as a `FeedResponse` is cut once EOF is known, its producer is waiting, and the
    server has flushed its output.
    It need not wait for the next event or keep-alive. A client that still wants events must
@@ -566,6 +579,7 @@ included, since the browser treats the rebound page as same-origin. On loopback,
 machine can reach the app, that is the access model it would break, so the check is the default
 rather than a setting to remember.
 
+<a id="host-compatibility"></a>
 The same check answers `400 Bad Request` to a request HTTP does not allow, whatever names the
 app has and with `Policy::any_host()` too, and nothing of the app runs for it either. The
 first two are what HTTP requires, and the last two are Corten's choice where HTTP leaves one:
@@ -1274,6 +1288,64 @@ untried. There is no supported `http2` feature yet.
 An app whose own default port is not 3000 (another service has it on that machine) passes its
 port, and `PORT` still overrides it: `corten::serve_on(corten::listeners(8320).await?, app)`,
 rather than setting `PORT` from the program, which is `unsafe` once threads may be running.
+
+### Serve without an app
+
+Use `Server::default().serve_on(listeners, service, stop)` to serve an infallible tower
+`Service<Request, Response = Response>` on Corten's HTTP/1 connection without an `App`.
+Pass `corten::shutdown_signal()` for Ctrl-C or `SIGTERM`, or give it a supervisor's stop future.
+The server checks HTTP framing, request-target and authority syntax, including the
+[Host compatibility exceptions](#host-compatibility). For an absolute-form target its URI
+authority wins; the original `Host` value still reaches the service unchanged. An authority-form
+`GET host:80` reaches it with an empty path. The transport bounds neither request-body size nor
+read time: apply those bounds in the service or a proxy.
+
+Only a complete, valid request head waits for service readiness. An idle socket holds no
+service permit, and bad heads are refused without waiting. Earlier replies can flush while
+admission waits. A clean half-close still lets a complete request wait for readiness. With an
+empty read buffer and no FIN seen, the server can observe a failed read and end the connection;
+that read can also buffer one piece of an unfinished upload. As with `App` when it stops reading,
+a reset behind buffered input or after a known FIN can go unseen. Unless a write reports failure,
+that wait ends only on readiness, idle expiry or shutdown. With `header_timeout(None)`, the socket
+can keep its connection slot until readiness or shutdown.
+
+Readiness uses the same idle clock as keep-alive: `header_timeout` runs from acceptance or the
+previous reply's flush, not from when the new head arrives. A request on a long-idle connection
+gets only the remaining time to wait for readiness, not a new timeout. With no complete head
+when that clock expires, the connection closes without a reply.
+
+Like `App`, `Server` polls the connection before observing shutdown, so it may read and answer a
+head that arrives on the same wake. A complete head dispatches if its service is ready on that poll,
+even after shutdown is observed or the idle clock has just expired. If the service is still pending
+when either limit is reached, `Server` sends an empty `503` with `Cache-Control: private, no-store`
+and closes without dispatching. Shutdown grace covers calls and writes already in progress, not a
+further wait for service capacity. A saturated concurrency or rate limit can therefore turn queued
+admission into `503`s at idle expiry or shutdown.
+
+A transport refusal after parsing a complete head, or an admission `503`, stops the idle clock.
+On an admission `503`, the server also drops the service clone before flushing or draining.
+Blocked writes remain subject to `send_timeout`; the usual closing drain still applies to
+unread input.
+
+The server does not supply a host allowlist, origin policy, security headers, cache rules,
+error pages or request deadlines. A slow upload can keep a service permit. Set `max_connections`
+to bound open connections, and limit body reads and request time in the service or a proxy.
+The service owns those decisions. Keep
+`corten::serve(App::new(routes))` for the app defaults, including state-changing routes that
+rely on the same-origin check.
+
+`Server::serve_tcp` takes exclusive ownership of TCP sockets and stops them on shutdown even if
+an opted-in Linux worker is blocked. `serve_on`, `serve_wrapped` and `serve_wrapped_with` only
+close their copies of supplied listeners. The wrapped variants run a handshake under the same
+head timeout and cap; `serve_wrapped_with` gives each request its typed `ConnectionInfo<T>`.
+On Linux `Server::per_core()` uses the same workers as `App::per_core()`. Calls and writes in
+progress get `shutdown_grace` to finish before the server drops their futures and sockets.
+Passing a custom `stop` future does not resolve `corten::draining()`; `corten::shutdown_signal()`
+sets that process-wide signal. Give separately spawned work its own cancellation: `Server`
+neither signals it nor waits for it. Passing `app.router()` uses the router but ignores the
+App's connection settings, tasks and drain. Standalone `Server` refuses CONNECT and ignores
+Upgrade offers, including HTTP/1.0 and `h2c` offers. If the service answers `101`, the server
+sends an empty `500` and closes instead. Protocol handoff is available only when serving an `App`.
 
 ## One event loop per core
 
@@ -2095,9 +2167,15 @@ fragment rendered elsewhere (`Rendered`) that holds a key is seen where it is pl
 `ClientIp` and `ClientZone` fail if they cannot read the scope's settings.
 A `Req` the handler takes, or makes itself while it runs, can be moved to a task it spawns and
 awaits, a blocking task or a thread of its own: what it marks there is seen too, whatever its
-signal. Not seen: a bare `to_html()` in such a task, a `Req` made inside one from a request or
-parts the handler moved there with another signal, and a caller read there from those parts;
-make the `Req` and read the caller in the handler and move those instead. So a `Public` handler
+signal. A caller read in such a task also marks the answer when the handler moves the request
+or its parts as given (even if middleware rebuilt it), or gives it a `Signal::default()` made
+while the route's extractors and handler run. A `Req` still needs the page context; neither a
+missing signal nor `Signal::default()` can supply it. A bare `to_html()` in such a task carries
+no mark; render with the moved `Req` (`req.rendered`) and place what it gives. Make the `Req`
+and read the caller in the handler before moving them if you are changing the request's
+extensions. The app's error page is watched as a route is: a key drawn with a replacement
+carrying page context, or a caller read after an extractor replaced or removed the signal,
+keeps it from shared caches. So a `Public` handler
 draws its forms itself, an answer whose body may draw a key later is not `Public`, says
 `Cache-Control: private` itself and carries none of those headers ([live data](live-data.md)),
 and a per-visitor key never goes in a feed's rows, snapshot or replay.

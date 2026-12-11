@@ -1514,6 +1514,8 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignalAtPeer {
 async fn marks_made_through_a_replaced_signal_reach_the_stages() {
     let mut wrong = Vec::new();
     wrong.extend(replaced_signal_answers("rebuilt answer", true, || (WritesShared, RebuiltAnswer)).await);
+    let label = "rebuilt request with a signal of its own";
+    wrong.extend(replaced_signal_answers(label, true, || (WritesShared, RebuiltAnswer, Rebuilds::Replaced)).await);
     for hop in [Hop::Called, Hop::Polled] {
         for how in [Rebuilds::Fresh, Rebuilds::Replaced] {
             let label = format!("{hop:?}, {how:?} rebuilt request");
@@ -1539,6 +1541,141 @@ impl crate::Middleware for WritesShared {
         res.headers_mut().insert(header::LAST_MODIFIED, HeaderValue::from_static("Tue, 01 Dec 2026 00:00:00 GMT"));
         res
     }
+}
+
+/// #3106: the app's error page runs after the route, and its extractors see the request again,
+/// so one of the app's own can replace or take away its signal there too. The error page's work
+/// is polled in custody of the request's signal as a route's is (`signal::InCustody`): a key
+/// drawn through a `Req` with a replacement carrying stage context, or a caller read after the
+/// signal was replaced or taken, still keeps the error page from shared caches, though the page
+/// wrote `public` caching itself. Dropping the context before taking `Req` uses the unshared
+/// fallback. A locale negotiated in a task through a signal made in the poll
+/// names `Accept-Language` in its `Vary`, behind a route and a cross-site refusal. One that reads
+/// nothing keeps them all: an error page in place of a handler's own failure (here a `429`) can
+/// reach a shared cache.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn marks_an_error_page_made_through_a_replaced_signal_reach_the_answer() {
+    use crate::extract::FromRequestParts;
+
+    /// Replaces or takes the error page's signal and reads who is asking, as its path says.
+    struct Reads {
+        key: bool,
+        /// The request again with another signal made here, for a `Req` the page moves to a task:
+        /// not the signal the page is drawn with, whose own `Vary` would name the language.
+        moved: Option<http::request::Parts>,
+    }
+
+    impl<S: Send + Sync> FromRequestParts<S> for Reads {
+        type Rejection = std::convert::Infallible;
+
+        async fn from_request_parts(parts: &mut http::request::Parts, state: &S) -> Result<Self, Self::Rejection> {
+            let path = parts.uri.path().to_owned();
+            if path.contains("-caller-") {
+                let staged = parts.extensions.remove::<crate::Signal>().unwrap();
+                if path.ends_with("-swapped") {
+                    parts.extensions.insert(crate::Signal::default());
+                }
+                let _ = <Caller<Viewer> as FromRequestParts<S>>::from_request_parts(parts, state).await;
+                // The caller read made no mark on this signal directly. Let `Req` draw the page.
+                parts.extensions.insert(staged);
+            } else if path == "/busy-key-swapped" {
+                let signal = different_signal(&parts.extensions);
+                parts.extensions.insert(signal);
+            } else if path == "/busy-key-dropped" {
+                parts.extensions.remove::<crate::Signal>();
+            }
+            let moved = path.contains("-moved-").then(|| {
+                let mut moved = parts.clone();
+                let signal = different_signal(&moved.extensions);
+                crate::signal::taken(&signal);
+                moved.extensions.insert(signal);
+                moved
+            });
+            Ok(Reads { key: path.contains("-key-"), moved })
+        }
+    }
+
+    async fn shared_error_page(_: Failure, reads: Reads, req: Req) -> HtmlResult {
+        // A `Req` made in a task of the request with a signal made in the error page's poll,
+        // which negotiates the locale there.
+        if let Some(mut moved) = reads.moved {
+            tokio::spawn(async move {
+                let other = <Req as FromRequestParts<()>>::from_request_parts(&mut moved, &()).await.unwrap();
+                let t: WordsMsg = other.t();
+                let _ = t.item_listings().to_string();
+            })
+            .await
+            .unwrap();
+        }
+        let drawn = if reads.key {
+            req.rendered(crate::SubmitKey::field(KeyedWrite::FIELDS.submit)).into_string()
+        } else {
+            String::new()
+        };
+        let mut res = req.test_page("Busy", html! { <p>{drawn}</p> })?;
+        let headers = res.headers_mut();
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=60"));
+        headers.insert(header::ETAG, HeaderValue::from_static("\"given\""));
+        headers.insert(header::LAST_MODIFIED, HeaderValue::from_static("Tue, 01 Dec 2026 00:00:00 GMT"));
+        for name in CDN_OVERRIDES {
+            headers.insert(name, HeaderValue::from_static("max-age=60"));
+        }
+        Ok(res)
+    }
+
+    let keyed = ["/busy-key-swapped", "/busy-key-dropped"];
+    let callers = ["/busy-caller-swapped", "/busy-caller-dropped"];
+    // Shared, as it reads nothing; the moved one varies on the language its task negotiated.
+    let quiet = ["/busy-quiet", "/busy-moved-swapped"];
+    let mut routes = Table::new();
+    for path in keyed.into_iter().chain(callers).chain(quiet) {
+        routes = routes.route(path, get(|| async { StatusCode::TOO_MANY_REQUESTS }));
+    }
+    let router = App::new(Routes::from(routes)).error_page(shared_error_page, ()).router();
+    let asks = [("accept", "text/html"), ("cookie", "viewer=ann"), ("if-none-match", "\"other\"")];
+    let mut wrong = Vec::new();
+    for path in keyed.into_iter().chain(callers).chain(quiet) {
+        let (status, headers, body) = fetch(&router, "GET", path, &asks).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        let cdn: Vec<_> = CDN_OVERRIDES.into_iter().filter(|name| headers.contains_key(*name)).collect();
+        let validators: Vec<_> =
+            [header::ETAG, header::LAST_MODIFIED].into_iter().filter(|name| headers.contains_key(name)).collect();
+        let control = headers[header::CACHE_CONTROL].to_str().unwrap_or_default().to_owned();
+        if keyed.contains(&path) {
+            let text = String::from_utf8_lossy(&body);
+            if path == "/busy-key-dropped" {
+                assert!(text.starts_with("The page could not be shown."), "{path}: {text}");
+            } else {
+                assert!(text.contains("data-submit value="), "{path}");
+            }
+            if control != "private, no-cache" || !cdn.is_empty() || !validators.is_empty() {
+                wrong.push(format!("{path}: {control:?} with {cdn:?} and {validators:?}"));
+            }
+        } else if callers.contains(&path) {
+            if !control.starts_with("private") || !cdn.is_empty() {
+                wrong.push(format!("{path}: {control:?} with {cdn:?}"));
+            }
+        } else if control != "public, max-age=60" || cdn.len() != CDN_OVERRIDES.len() || validators.len() != 2 {
+            wrong.push(format!("{path}: made private with nothing read: {headers:?}"));
+        }
+        let language = vary_names(&headers).iter().any(|name| name == "accept-language");
+        if language != (path == "/busy-moved-swapped") {
+            wrong.push(format!("{path}: Vary {:?}", vary_names(&headers)));
+        }
+    }
+    // The same error page for a write refused as cross-site, before any route: the app reads its
+    // marks as it settles the refusal, so the error page's custody gathers what is tied to it.
+    let refused = Request::post("/cross-moved-swapped")
+        .header("sec-fetch-site", "cross-site")
+        .header(header::ACCEPT, "text/html")
+        .body(Body::empty())
+        .unwrap();
+    let res = router.clone().oneshot(refused).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    if !vary_names(res.headers()).iter().any(|name| name == "accept-language") {
+        wrong.push(format!("cross-site refusal: Vary {:?}", vary_names(res.headers())));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// What [`marks_made_through_a_replaced_signal_reach_the_stages`] finds wrong behind `steps()`.
@@ -1604,6 +1741,110 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, has_context:
             })
             .0,
         )
+        // #3106: a request the handler gives a signal of its own in its poll, or whose signal an
+        // extractor replaced, moved to a task where a `Req` is made of it.
+        .route(
+            "/spawn-request",
+            typed(move |req: Request| async move {
+                let (mut parts, _) = req.into_parts();
+                let signal = different_signal(&parts.extensions);
+                crate::signal::taken(&signal);
+                parts.extensions.insert(signal);
+                tokio::spawn(async move {
+                    let req = <Req as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await.unwrap();
+                    req.rendered(field()).into_string()
+                })
+                .await
+                .unwrap()
+            })
+            .0,
+        )
+        .route(
+            "/blocking-request-swapped",
+            typed(move |_: SwapsSignal, req: Request| async move {
+                let (mut parts, _) = req.into_parts();
+                crate::signal::taken(parts.extensions.get::<crate::Signal>().unwrap());
+                let runtime = tokio::runtime::Handle::current();
+                tokio::task::spawn_blocking(move || {
+                    let req = runtime.block_on(<Req as FromRequestParts<()>>::from_request_parts(&mut parts, &())).unwrap();
+                    req.rendered(field()).into_string()
+                })
+                .await
+                .unwrap()
+            })
+            .0,
+        )
+        // #3106: a fragment rendered in a task with a `Req` moved there and placed in the answer
+        // here, as the guide says to rather than place a field's `to_html()` text made there.
+        .route(
+            "/spawned-rendered",
+            typed(move |req: Req| async move {
+                let rendered = tokio::spawn(async move { req.rendered(field()) }).await.unwrap();
+                let mut out = String::new();
+                crate::Render::render(&rendered, &mut out);
+                out
+            })
+            .0,
+        )
+        // #3106: the request as the handler was given it, moved to a task where who is asking is
+        // read, or a `Req` is made and negotiates the locale. If middleware rebuilt the request
+        // without a signal, the caller still marks it but extracting the `Req` fails.
+        .route(
+            "/moved-caller",
+            typed(|req: Request| async move {
+                let (mut parts, _) = req.into_parts();
+                tokio::spawn(async move {
+                    let found = <Caller<Viewer> as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
+                    found.map_or("nobody", |Caller(Viewer(name))| name)
+                })
+                .await
+                .unwrap()
+            })
+            .0,
+        )
+        .route(
+            "/moved-language",
+            get(move |req: Request| async move {
+                let (mut parts, _) = req.into_parts();
+                tokio::spawn(async move {
+                    let req = <Req as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await?;
+                    Ok::<_, Response>(words(req))
+                })
+                .await
+                .unwrap()
+            }),
+        )
+        // #3106: who is asking, read in a task from a request given a signal of its own in the
+        // handler's poll, or whose signal an extractor replaced.
+        .route(
+            "/caller-spawned",
+            typed(|req: Request| async move {
+                let (mut parts, _) = req.into_parts();
+                parts.extensions.insert(crate::Signal::default());
+                tokio::spawn(async move {
+                    let found = <Caller<Viewer> as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
+                    found.map_or("nobody", |Caller(Viewer(name))| name)
+                })
+                .await
+                .unwrap()
+            })
+            .0,
+        )
+        .route(
+            "/caller-blocking-swapped",
+            typed(|_: SwapsSignal, req: Request| async move {
+                let (mut parts, _) = req.into_parts();
+                crate::signal::taken(parts.extensions.get::<crate::Signal>().unwrap());
+                let runtime = tokio::runtime::Handle::current();
+                tokio::task::spawn_blocking(move || {
+                    let found = runtime.block_on(<Caller<Viewer> as FromRequestParts<()>>::from_request_parts(&mut parts, &()));
+                    found.map_or("nobody", |Caller(Viewer(name))| name)
+                })
+                .await
+                .unwrap()
+            })
+            .0,
+        )
         // Who is asking, read with no signal to mark.
         .route("/caller-dropped", typed(|_: DropsSignal, _: Caller<Viewer>| async { "caller" }).0)
         .route("/ip-dropped", typed(|_: DropsSignalAtPeer, _: crate::ClientIp| async { "address" }).0)
@@ -1631,8 +1872,18 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, has_context:
         "/swapped-json",
         typed(move |_: SwapsSignal, req: Req| async move { Json(req.rendered(field()).into_string()) }).0,
     );
-    let mut keyed =
-        vec!["/rendered", "/swapped", "/handler-body", "/to-html", "/fragment", "/spawn-swapped", "/blocking-swapped"];
+    let mut keyed = vec![
+        "/rendered",
+        "/swapped",
+        "/handler-body",
+        "/to-html",
+        "/fragment",
+        "/spawn-swapped",
+        "/blocking-swapped",
+        "/spawn-request",
+        "/blocking-request-swapped",
+        "/spawned-rendered",
+    ];
     if cfg!(feature = "json") {
         keyed.push("/swapped-json");
     }
@@ -1663,7 +1914,10 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, has_context:
         let (status, _, _) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{label}: {path}");
     }
-    for path in ["/caller-dropped", "/connection-dropped"] {
+    for path in ["/caller-dropped", "/connection-dropped", "/caller-spawned", "/caller-blocking-swapped", "/moved-caller"] {
+        if !has_context && path == "/caller-blocking-swapped" {
+            continue;
+        }
         let (status, headers, _) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::OK, "{label}: {path}");
         if !headers[header::CACHE_CONTROL].to_str().unwrap_or_default().starts_with("private") {
@@ -1674,8 +1928,13 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, has_context:
             wrong.push(format!("{label}: {path}: kept {kept:?}"));
         }
     }
-    let languages = ["/language", "/language-spawned"];
-    for path in ["/swapped-quiet", "/device", "/optional", "/any", "/language", "/language-spawned"] {
+    let languages = ["/language", "/language-spawned", "/moved-language"];
+    for path in ["/swapped-quiet", "/device", "/optional", "/any", "/language", "/language-spawned", "/moved-language"] {
+        if !has_context && path == "/moved-language" {
+            let (status, _, _) = fetch(&router, "GET", path, &asks).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{label}: {path}");
+            continue;
+        }
         if !has_context && (path == "/swapped-quiet" || languages.contains(&path)) {
             continue;
         }
@@ -2764,7 +3023,7 @@ impl crate::Middleware for Rebuilds {
 }
 
 /// The staged chain still calls the selected handler after middleware rebuilds a request,
-/// without inventing extensions for the custom extractor or the explicit HEAD.
+/// without inventing stage context for the custom extractor or the explicit HEAD.
 #[tokio::test]
 async fn rebuilt_requests_follow_the_selected_handler() {
     struct NoContext;
@@ -2773,7 +3032,9 @@ async fn rebuilt_requests_follow_the_selected_handler() {
         type Rejection = StatusCode;
 
         async fn from_request_parts(parts: &mut http::request::Parts, _: &()) -> Result<Self, Self::Rejection> {
-            if !parts.extensions.is_empty() {
+            // The private mark carrier is not stage context; there must be no other extension.
+            let marks = parts.extensions.get::<crate::signal::Detached>().is_some();
+            if parts.extensions.len() != usize::from(marks) {
                 return Err(StatusCode::INTERNAL_SERVER_ERROR);
             }
             Ok(Self)
@@ -7149,6 +7410,37 @@ fn an_answer_s_type_says_whether_its_body_is_kept() {
     assert!(!whole::<Json<crate::json::Raw>>());
 }
 
+#[cfg(all(feature = "json", feature = "compress"))]
+#[tokio::test]
+async fn public_json_sends_one_cookie_and_encoding_vary_line_even_on_a_304() {
+    for keep in [false, true] {
+        let items = || async { Public::new(Duration::from_secs(60), Ok::<_, JsonError>(Json("item ".repeat(300)))) };
+        let routes = Routes::from(Table::new().route("/items", crate::route::get(items).0));
+        let app = App::new(routes);
+        let router = if keep { app } else { app.kept_answers(0) }.router();
+        let zstd = ("accept-encoding", "zstd");
+        let (status, plain, _) = fetch(&router, "GET", "/items", &[("accept-encoding", "identity")]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!plain.contains_key(header::CONTENT_ENCODING));
+        assert!(!plain.contains_key(header::AGE));
+        let (status, coded, _) = fetch(&router, "GET", "/items", &[zstd]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(coded[header::CONTENT_ENCODING], "zstd");
+        assert_eq!(coded.contains_key(header::AGE), keep);
+        let tag = coded[header::ETAG].to_str().unwrap();
+        let (status, unchanged, body) = fetch(&router, "GET", "/items", &[zstd, ("if-none-match", tag)]).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert!(body.is_empty());
+        assert_eq!(unchanged.contains_key(header::AGE), keep);
+        for headers in [&plain, &coded, &unchanged] {
+            assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+            let mut lines = headers.get_all(header::VARY).iter();
+            assert_eq!(lines.next().unwrap(), "cookie, accept-encoding", "keep={keep}");
+            assert!(lines.next().is_none(), "keep={keep}");
+        }
+    }
+}
+
 /// A `Public` JSON answer and a `Public` text answer are made once for their lifetime, as a
 /// page is: the next request that shows nothing about who asks gets the same bytes with their
 /// age, with the tag and the coded bytes made once, and a write to the path drops them. A
@@ -10137,6 +10429,14 @@ fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
             "the sign-in's 500s, sent through `carried` with `marks`, which says `unshared: true` above them",
         ),
         ("router.rs", "Status(StatusCode::NOT_FOUND)", 1, "the router's 404, which `Status` marks as it answers"),
+        (
+            "security.rs", "return Some(StatusCode::BAD_REQUEST);", 1,
+            "standalone head refusal: Conn::receive writes private, no-store without making a response",
+        ),
+        (
+            "security.rs", "map_or(StatusCode::NOT_IMPLEMENTED", 1,
+            "standalone CONNECT refusal: Conn::receive writes private, no-store without making a response",
+        ),
         ("security/violations.rs", "StatusCode::UNSUPPORTED_MEDIA_TYPE,", 1, "a reason, which the extractor marks as it answers"),
         ("security/violations.rs", "let refused = |_| (StatusCode::BAD_REQUEST", 1, "a reason, which the extractor marks"),
         ("security/violations.rs", "_ => Err((StatusCode::BAD_REQUEST", 1, "a reason, which the extractor marks"),

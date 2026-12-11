@@ -326,6 +326,9 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
     /// The typed route's answer is a patch in action mode.
     const ACTION_PATCHES: bool = false;
 
+    /// Calling this handler with no request extensions cannot expose the request to app code.
+    const DISCARDS_BARE_REQUEST: bool = false;
+
     /// Corten's own implementation fills every argument ([`Filled`]), so what the handler reads
     /// is what Corten knows its extractors read, and the kept store may answer in its place
     /// (`answer::Endpoint::public`). No default: each handler, wrapper and stand-in says.
@@ -363,6 +366,7 @@ where
 {
     type Output = Res;
 
+    const DISCARDS_BARE_REQUEST: bool = true;
     const FILLED_BY_CORTEN: bool = true;
     const URL_ONLY: bool = true;
 
