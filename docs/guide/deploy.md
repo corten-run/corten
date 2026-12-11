@@ -140,11 +140,11 @@ and still reads. On plain TCP on Linux, a handler that waits behind it on an HTT
 before any of its answer is written, has an interim `100 Continue` sent ahead of its answer: the
 proxy's closed socket answers with a reset, which drops the handler a round trip later, and a
 client still reading gets its answer. That needs the proxy to speak HTTP/1.1 to the app (nginx
-before 1.29.7 speaks HTTP/1.0 to an upstream unless `proxy_http_version 1.1` is set) and to close its own
-socket: a TCP relay that passes the FIN on as a half-close, such as Docker's userland port proxy
-or a load balancer in TCP mode, takes the reset itself, and the handler waits for the bounds
-below. A started [live feed subscription](live-data.md#rows-feeds) is cut once EOF is
-known, the producer waits, and its output has flushed. Other responses keep the ordinary
+before 1.29.7 speaks HTTP/1.0 to an upstream unless `proxy_http_version 1.1` is set) and to
+close its own socket: a TCP relay that passes the FIN on as a half-close, such as Docker's
+userland port proxy or a load balancer in TCP mode, takes the reset itself, and the handler
+waits for the bounds below. A started [live feed subscription](live-data.md#rows-feeds) is cut
+once EOF is known, the producer waits, and its output has flushed. Other responses keep the ordinary
 half-close rule and the quiet bound of `App::send_timeout` (60 seconds when it is `None`).
 When a read finds a TCP reset, the server offers already-complete answers once and does not wait
 for the peer. Unread input can hide a reset.

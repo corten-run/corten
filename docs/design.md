@@ -12172,11 +12172,11 @@ rules something out.
     after reading the body, which RFC 9110 allows too), and a client that reads only the first
     status line of what it is sent takes that for the answer. The reset reaches Corten only
     where Corten's socket is the closed one: nginx before 1.29.7 speaks HTTP/1.0 to an upstream
-    unless `proxy_http_version 1.1` is set, so its requests get no probe, and a TCP relay that passes
-    the FIN on as a half-close (Docker's userland port proxy, a TCP-mode load balancer) takes
-    the reset on its own socket and leaves Corten's open. Those, a peer that vanished without
-    a reset, and a middlebox that drops resets, are still held to the deadline and the quiet
-    bound. The differential gate runs
+    unless `proxy_http_version 1.1` is set, so its requests get no probe, and a TCP relay that
+    passes the FIN on as a half-close (Docker's userland port proxy, a TCP-mode load balancer)
+    takes the reset on its own socket and leaves Corten's open. Those, a peer that vanished
+    without a reset, and a middlebox that drops resets, are still held to the deadline and the
+    quiet bound. The differential gate runs
     over in-memory pipes, which carry no reset and get no probe, so its streams and pins are
     unchanged; fixed tests over TCP hold the rule. No committed browser test holds it: the
     browser smoke tests reach their example servers through Docker's published ports, which

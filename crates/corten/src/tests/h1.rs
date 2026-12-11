@@ -4830,8 +4830,8 @@ fn half_closing_app(handled: Arc<AtomicUsize>) -> App {
             }
         }
     };
-    // A body larger than the buffer of answers copies on any transport (`FLUSH_AT`): it goes out
-    // from where it is, behind what is in the buffer.
+    // A body larger than `FLUSH_AT` is not copied into the buffer of answers on any transport: it
+    // goes out from where it is, behind what is in the buffer.
     let large = {
         let handled = handled.clone();
         move || {
