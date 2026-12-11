@@ -3034,21 +3034,35 @@ pub mod cookie {
             self
         }
 
-        /// Panics on a path that does not start with `/`, or has a `;` or an ASCII control byte.
         /// The path is sent as a browser asks for it: a byte the URL Standard's path
-        /// percent-encode set holds (non-ASCII, a space, `"`, `#`, `<`, `>`, `?`, `` ` ``, `{`,
-        /// `}`) is percent-encoded, so `path("/café")` is `Path=/caf%C3%A9`. A browser matches a
-        /// cookie's path against the request's byte for byte (RFC 6265 5.1.4), and the request's
-        /// is encoded. A `%` is kept, so a path already encoded is sent as given.
+        /// percent-encode set holds (non-ASCII, a space, `"`, `#`, `<`, `>`, `?`, `^`, `` ` ``,
+        /// `{`, `}`) is percent-encoded, so `path("/café")` is `Path=/caf%C3%A9`. A browser
+        /// matches a cookie's path against the request's byte for byte (RFC 6265 5.1.4), and the
+        /// request's is encoded. A `%` is kept, so a path already encoded is sent as given; write
+        /// its hex digits in uppercase, as a browser and Corten's links do.
+        ///
+        /// Panics on a path no request path can equal: one that does not start with `/`, has a
+        /// `;`, an ASCII control byte, a `\` or a `.` or `..` segment, or is longer than the
+        /// 1,024 bytes a browser keeps once encoded (it drops a longer `Path` and scopes the
+        /// cookie to the request's directory instead).
         #[track_caller]
         pub fn path(mut self, path: &str) -> Self {
-            assert!(path.starts_with('/') && !path.bytes().any(|b| b == b';' || b.is_ascii_control()), "invalid cookie path");
-            let encode = |b: u8| !b.is_ascii() || matches!(b, b' ' | b'"' | b'#' | b'<' | b'>' | b'?' | b'`' | b'{' | b'}');
-            if !path.bytes().any(encode) {
+            let encode = |b: u8| !b.is_ascii() || matches!(b, b' ' | b'"' | b'#' | b'<' | b'>' | b'?' | b'^' | b'`' | b'{' | b'}');
+            let (mut refused, mut encoded) = (false, 0);
+            for b in path.bytes() {
+                refused |= b == b';' || b == b'\\' || b.is_ascii_control();
+                encoded += usize::from(encode(b));
+            }
+            let dotted = path.split('/').any(|s| s == "." || s == "..");
+            assert!(
+                path.starts_with('/') && !refused && !dotted && path.len() + 2 * encoded <= 1024,
+                "invalid cookie path"
+            );
+            if encoded == 0 {
                 self.path = path.into();
                 return self;
             }
-            let mut out = String::with_capacity(path.len() * 3);
+            let mut out = String::with_capacity(path.len() + 2 * encoded);
             for b in path.bytes() {
                 if encode(b) {
                     out.push('%');
@@ -4383,11 +4397,16 @@ mod tests {
     }
 
     #[test]
-    fn a_path_with_a_control_character_panics_where_it_is_set_not_when_sent() {
-        for path in ["/a\nb", "/a\rb", "/a\tb", "/a\x01", "/a\x7f", "/a;b", "a"] {
+    fn a_path_no_request_can_match_panics_where_it_is_set_not_when_sent() {
+        // No request path equals these: a browser drops a `\` for `/`, removes dot segments, and
+        // drops a `Path` longer than 1,024 bytes once encoded.
+        let long = format!("/{}", "\u{e9}".repeat(171));
+        for path in ["/a\nb", "/a\rb", "/a\tb", "/a\x01", "/a\x7f", "/a;b", "a", "/e\\f", "/a/../b", "/a/./b", "/..", "/a/.", &long] {
             let set = std::panic::catch_unwind(|| cookie::SetCookie::new("s", "v").path(path));
             assert!(set.is_err(), "{path:?}");
         }
+        let longest = format!("/{}", "\u{e9}".repeat(170));
+        assert_eq!(cookie::SetCookie::new("s", "v").path(&longest).header().len(), "s=v; Path=; SameSite=Lax; HttpOnly; Secure".len() + 1021);
         assert_eq!(
             cookie::SetCookie::new("s", "v").path("/account").header(),
             "s=v; Path=/account; SameSite=Lax; HttpOnly; Secure"
@@ -4401,8 +4420,10 @@ mod tests {
         // The rest of the URL Standard's path set is encoded as a browser does; a `%` is kept,
         // so a path already encoded is sent as given.
         for (path, sent) in [
-            ("/a b\"#<>?`{}", "/a%20b%22%23%3C%3E%3F%60%7B%7D"),
+            ("/a b\"#<>?^`{}", "/a%20b%22%23%3C%3E%3F%5E%60%7B%7D"),
             ("/caf%C3%A9", "/caf%C3%A9"),
+            ("/100%", "/100%"),
+            ("/a..b/.c/", "/a..b/.c/"),
             ("/a!$&'()*+,=@[]|~:-._", "/a!$&'()*+,=@[]|~:-._"),
             ("/z\u{fc}rich/caf\u{e9}", "/z%C3%BCrich/caf%C3%A9"),
         ] {
