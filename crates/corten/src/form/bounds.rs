@@ -1688,7 +1688,7 @@ mod tests {
                 assert_eq!(Decimal::from_f32_hint(v, &hint, fraction_places(&hint)), Decimal::from_display(&hint), "{hint}");
             }
         };
-        for v in [312985.125, 16_777_216_f32.next_down(), 16_777_216.0, 16_777_216_f32.next_up()] {
+        for v in [312_985.0 + 0.125, 16_777_216_f32.next_down(), 16_777_216.0, 16_777_216_f32.next_up()] {
             check(v);
         }
         for biased in 0..=255 {
