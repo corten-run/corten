@@ -3296,11 +3296,11 @@ impl JsonRead {
             return false;
         }
         let headers = req.headers();
-        // Decline the usual browser and fetch offers before walking the rest of their fields.
-        static ENCODING: http::HeaderName = header::ACCEPT_ENCODING;
+        // Decline coding offers without a header-map lookup or classifying the rest of the head.
         (headers.len() == 1
-            || (!headers.get(&ENCODING).is_some_and(|value| !value.as_bytes().eq_ignore_ascii_case(b"identity"))
-                && Self::accepts_fields(headers)))
+            || (headers.iter().all(|(name, value)| {
+                *name != header::ACCEPT_ENCODING || value.as_bytes().eq_ignore_ascii_case(b"identity")
+            }) && Self::accepts_fields(headers)))
             // The ordinary host check also rejects repeated Host lines.
             && headers.contains_key(header::HOST)
             && self.host.asked(req) == crate::security::Asked::Here
@@ -3312,14 +3312,13 @@ impl JsonRead {
         // the write's Fetch Metadata check here. Neither the URL-only handler nor a
         // middleware can see these fields. The native parser handles persistence and
         // framing before dispatch; admit only the plain keep-alive token.
-        // Check every line, including encoding lines after the first.
+        // Encoding lines have already been checked, including repetitions.
         headers.iter().all(|(name, value)| match name.as_str() {
-            "host" | "user-agent" | "accept-language" | "cache-control" | "pragma" | "referer" | "priority"
-            | "sec-fetch-dest" | "sec-fetch-mode" | "sec-fetch-site" | "sec-fetch-user" | "sec-ch-ua" | "sec-ch-ua-mobile"
-            | "sec-ch-ua-platform" => true,
+            "host" | "accept-encoding" | "user-agent" | "accept-language" | "cache-control" | "pragma" | "referer"
+            | "priority" | "sec-fetch-dest" | "sec-fetch-mode" | "sec-fetch-site" | "sec-fetch-user" | "sec-ch-ua"
+            | "sec-ch-ua-mobile" | "sec-ch-ua-platform" => true,
             "accept" => value == "*/*" || value.as_bytes().eq_ignore_ascii_case(b"application/json"),
             "connection" => value.as_bytes().eq_ignore_ascii_case(b"keep-alive"),
-            "accept-encoding" => value.as_bytes().eq_ignore_ascii_case(b"identity"),
             _ => false,
         })
     }
