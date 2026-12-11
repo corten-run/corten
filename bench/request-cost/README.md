@@ -92,6 +92,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `prefill-f64` | `prefills` | `GET /prefill-f64`: a stepped `f64` whose origin needs more places than its step | HTML with the exact native prefill `0.35` and its bounds |
 | `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` (buffered) or `st` (streamed) |
 | `json` | `answers` | `GET /json`: a `Json<i64>` answer | `application/json`, exactly `42` |
+| `json-compressed-own` | `planned-json`, Corten's HTTP/1.1 connection | `GET /json/50?m=1` with only `Host` and `Accept-Encoding: gzip, br`, to a buffered `Json<T>` handler in an API scope | Length-framed Brotli, `Vary: accept-encoding`, exactly 50 decoded JSON rows |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
 | `static-get`, `static-range` | `static`, real App embedded file, no encoding offer | GET a 3,520-byte VTT at an old version URL, whole or with `Range: bytes=157-1180` | 200 with the entire file or 206 with the exact slice and Content-Range |
 | `static-match-range`, `static-stale-range` | Same as `static-range` | The same range with a matching or stale strong If-Match | 206 with the same slice, or empty 412 with no-store; the file's strong tag is checked, not masked |

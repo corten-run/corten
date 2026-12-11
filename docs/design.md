@@ -2577,12 +2577,19 @@ rules something out.
     validator, a cache could freshen an older page of the same length ([Limit 21](#limit-etag)).
     The matched GET or HEAD method can bind its buffered `Json<T>` handler and stages into one
     future at startup. It needs a single API scope with no middleware or CORS, and readers that
-    are all Corten's `Params` (or none). On HTTP/1.1 the parser's field count and a `Host`
-    lookup establish that the request has one field, `Host`; the normal host check still applies.
-    The JSON body carries the scope's compiled type, security, cache and compression `Vary` fields
-    to the writer, leaving the request's emptied header map for the next request. An explicit
-    HEAD handler is classified separately. No second path match or author option.
-    The public service, an outer layer, an access log, page tags, compression offers and error
+    are all Corten's `Params` (or none). On HTTP/1.1 the parser's field count and name lookups
+    establish that the request has `Host` alone or, with `compress`, exactly `Host` and one
+    `Accept-Encoding` field. A repeated offer or any other field takes the ordinary stages;
+    the normal host check still applies. The JSON body carries the
+    scope's compiled type, security, cache and compression `Vary` fields to the writer, leaving
+    the request's emptied header map for the next request. Negotiation reads the offer before
+    that map is cleared. After the handler succeeds, the buffered size threshold, coding choice
+    and one-shot encoder are the ordinary stage's. The selected coding uses the recycled map,
+    in room the two request fields already made. The body still holds exactly one pointer to
+    its compiled fields. The writer adds the selected coding after the compiled fields and
+    frames the encoded length. A HEAD runs the same selection before the
+    router removes the body; an explicit HEAD handler is classified separately. No second path
+    match or author option. The public service, an outer layer, an access log, page tags and error
     responses never receive deferred fields.
 
     The stage future holds the request once. Each stage moves its handle to the next, and
@@ -3434,7 +3441,27 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-11, reopened after finding at `142d894628` that the one pass kept
+    Last checked: 2026-12-11, at `7d8a4830db` against `7205a01c34`, the planned JSON layout
+    test (x86-64 Linux, rustc 1.100.1, debug, all features) read 1,720 bytes for the stage future,
+    128 for the no-argument handler's, and 40 for the body box payload, including 8 for its
+    compiled-fields pointer, on both. The wider wire test also compared fallback writing with
+    coding, a mixed-offer pipeline, compressed deadline and panic failures, and HSTS. The same
+    pair, `bench/request-cost` with Callgrind 3.26.0 and rustc 1.100.1, took 180,034 to 174,761
+    instructions a request on `json-compressed-own` (three matched windows of 1,000, ranges
+    180,034 to 180,034 and 174,760 to 174,761) and 19 to 14 allocations a request (one window
+    per side). Replies matched byte for byte with `Date` masked. This was a single-case reading;
+    2026-12-11, compressed buffered JSON phase diagnostic based on `f38e5db20b`
+    (Callgrind 3.26.0, rustc 1.100.1, release, all features; three identical windows of 1,000
+    calls per phase). For the 50-row fixture's 2,791 identity bytes and 184 Brotli bytes, reading
+    the `gzip, br` offer took 680 instructions per call (coding selection outside that wrapper),
+    copying the 305-byte compiled scope block to a reused buffer 100, and whole-body Brotli 1
+    encoding 147,632. These are separate in-process counts, not socket or savings figures;
+    2026-12-11, reopened against `9775f49abe` for
+    [#3092 Plan buffered JSON when the client offers compression](https://github.com/corten-run/corten/issues/3092).
+    The planned JSON wire test compares the native and staged answers for GET and HEAD,
+    including competing codings, ignored offers, the size boundary and a compressible error.
+    The counted fixture is [`json-compressed-own`](../bench/request-cost/README.md#the-cases);
+    2026-12-11, reopened after finding at `142d894628` that the one pass kept
     `Personal` on a bare `Unshared` answer after a caller read and the full stages did not.
     Both already sent it private. Keep the pass for its measured saving on short answers:
     the full stages now keep the same mark and the parity test compares it, not just the
@@ -3446,8 +3473,8 @@ rules something out.
     except for `Date`. The final code at `6913d53a88` in the head of
     [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049/commits)
     also requires the declared answer to equal the concrete handler's output before it can select
-    these stages. Offered encodings still use ordinary negotiation. A planned read's failure
-    takes compression's final header checks, not a proof about the successful body;
+    these stages. At that point, an offer took the ordinary stages. A planned read's failure
+    still takes compression's final header checks, not a proof about the successful body;
     2026-12-09, buffered compression using scope defaults: the Request Cost counts at
     `65cfed591f` against `d000391f0d`, and the test that compares the scope's proof with the
     final header checks, including both orders of repeated `Cache-Control` lines;

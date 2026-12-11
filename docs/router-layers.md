@@ -428,9 +428,12 @@ Smallest first, each pull request reviewable and readable alone.
    [CONTRIBUTING.md](../CONTRIBUTING.md#accepting-a-correctness-cost) asks.
 3. The startup halves, one a pull request, inside `App`, no word and no stage omitted:
    1. The planned read for text and byte answers: the security and cache lines written from
-      the scope's encoded block to the wire for a request that carries only `Host`, as the
-      planned JSON read does. This is not the "compiled API header maps" variant measured at
-      14 instructions more on `GET` and 48 more at depth 16
+      the scope's encoded block to the wire. The planned JSON read already does this for
+      `Host` alone or, with `compress`, exactly `Host` and one `Accept-Encoding` field.
+      That second shape negotiates per request and sends any coding beside the compiled
+      fields, using the ordinary buffered size threshold and encoder. This is not the
+      "compiled API header maps" variant measured at 14 instructions more on `GET` and 48 more
+      at depth 16
       ([its report](https://github.com/corten-run/corten/issues/3030#issuecomment-7571936079)):
       that one cloned a compiled `HeaderMap` for every answer and then grew it to insert
       `Vary`; this one makes no map on the planned path and leaves every other request on

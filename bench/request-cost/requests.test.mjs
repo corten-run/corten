@@ -454,6 +454,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
   const all = {
     ...expected,
     ...Object.fromEntries(own.map((name) => [`${name}-own`, [...expected[/** @type {keyof typeof expected} */ (name)], "own"]])),
+    "json-compressed-own": ["planned-json", `GET /json/50?m=1 HTTP/1.1\r\n${host}Accept-Encoding: gzip, br\r\n\r\n`, "own"],
     "get-handed-own": [...expected.get, "own", "post"],
     "get-10-log-own": [...expected["get-10"], "own", "log"],
     "reset-own": [...expected.get, "reset", "own"],
@@ -596,6 +597,19 @@ test("unencoded means no Content-Encoding field, and compressed means one zstd c
     assert.match(String(unexpected("screen-json", answer(plain, json + fields))), /Content-Encoding/);
     assert.match(String(unexpected("page-browser", answer(coded, fields))), /Content-Encoding/);
   }
+});
+
+test("the planned JSON case requires a framed Brotli response and the exact decoded rows", () => {
+  const name = "json-compressed-own";
+  const body = String(cases[name]?.body);
+  const coding = "Content-Encoding: br\r\n";
+  const fields = `Content-Type: application/json\r\nVary: accept-encoding\r\n${coding}`;
+  const br = (/** @type {string} */ text) => zlib.brotliCompressSync(Buffer.from(text)).latin1Slice();
+  assert.equal(unexpected(name, answer(br(body), fields)), null);
+  assert.match(String(unexpected(name, answer(br(body), fields.replace("Vary: accept-encoding\r\n", "")))), /Vary/);
+  assert.match(String(unexpected(name, answer(body, fields.replace(coding, "")))), /Content-Encoding none, not br/);
+  assert.match(String(unexpected(name, answer(br(body.replace('"marker":1', '"marker":0')), fields))), /not the body/);
+  assert.match(String(unexpected(name, answer(body, fields))), /not a br body/);
 });
 
 test("an answer is the case's only as a 200 with the case's body and encoding", () => {

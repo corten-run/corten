@@ -90,7 +90,7 @@ impl Coding {
         }
     }
 
-    fn header(self) -> HeaderValue {
+    pub(crate) fn header(self) -> HeaderValue {
         HeaderValue::from_static(match self {
             Coding::Zstd => "zstd",
             Coding::Brotli => "br",
@@ -514,13 +514,22 @@ pub(crate) fn encode(coding: Coding, data: &[u8], level: Level) -> Vec<u8> {
 pub(crate) struct Accepts([u16; 3]);
 
 impl Accepts {
+    /// The winning coding for a reply that can only be compressed as it is sent.
+    pub(crate) fn only(coding: Option<Coding>) -> Self {
+        let mut accepts = Self::default();
+        if let Some(coding) = coding {
+            accepts.0[coding as usize] = 1000;
+        }
+        accepts
+    }
+
     /// Whether the request accepts a coding a page is compressed with.
     pub(crate) fn any(self) -> bool {
         self.0 != [0; 3]
     }
 
     /// The coding for a body compressed as it is sent: the highest q-value, then the server's order.
-    fn now(self) -> Option<Coding> {
+    pub(crate) fn now(self) -> Option<Coding> {
         self.best(&[Coding::Zstd, Coding::Brotli, Coding::Gzip])
     }
 
@@ -614,7 +623,7 @@ pub(crate) fn finish(
     // representation before settling the asset condition, not just what the client accepts.
     // An app's bare `chunked` is framing alone; any other transfer coding is kept outermost.
     let coding = if accepts.any()
-        && res.body_mut().held_mut().is_some_and(|bytes| bytes.len() as u64 >= MIN_SIZE)
+        && res.body_mut().held_mut().is_some_and(|bytes| buffered_size(bytes.len() as u64))
         && !crate::http::transfer_coded(res.headers())
     {
         accepts.now()
@@ -653,6 +662,15 @@ pub(crate) fn weaken_etag(headers: &mut HeaderMap) {
     }
 }
 
+pub(crate) fn buffered_size(size: u64) -> bool {
+    size >= MIN_SIZE
+}
+
+/// The same one-shot encoder for a new buffered response, planned or staged.
+pub(crate) fn encode_now(coding: Coding, bytes: &[u8]) -> Bytes {
+    Bytes::from(encode(coding, bytes, Level::Fast))
+}
+
 fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accepts, coding: Coding) -> (Bytes, Coding) {
     // A held value's stored form, only while the body is still its bytes: a handler or a
     // middleware that replaced the body keeps the extension, not the bytes it stood for.
@@ -664,10 +682,7 @@ fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accept
     match stored {
         Some(made) => made,
         // A kept answer's bytes in this coding are made once ([`crate::kept`]).
-        None => {
-            let encode = || Bytes::from(encode(coding, bytes, Level::Fast));
-            (crate::kept::Kept::coded(extensions, bytes, coding, encode), coding)
-        }
+        None => (crate::kept::Kept::coded(extensions, bytes, coding, || encode_now(coding, bytes)), coding),
     }
 }
 

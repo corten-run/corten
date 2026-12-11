@@ -1,0 +1,1 @@
+- Eligible buffered JSON API reads can use the native HTTP/1.1 fast path with exactly `Host` and one `Accept-Encoding` field, with no app changes. [#3092 Plan buffered JSON when the client offers compression](https://github.com/corten-run/corten/issues/3092)

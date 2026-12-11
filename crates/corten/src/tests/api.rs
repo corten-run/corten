@@ -33,9 +33,11 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         assert!(res.headers().contains_key(http::header::X_CONTENT_TYPE_OPTIONS));
         assert!(res.headers().contains_key(http::header::CACHE_CONTROL));
     };
-    for (name, value) in [("accept-encoding", "gzip"), ("authorization", "Bearer abc"), ("cookie", "a=b")] {
+    for (name, value) in [("authorization", "Bearer abc"), ("cookie", "a=b")] {
         eager(&router.clone().oneshot(request("GET").header(name, value).body(Body::empty()).unwrap()).await.unwrap());
     }
+    #[cfg(not(feature = "compress"))]
+    eager(&router.clone().oneshot(request("GET").header("accept-encoding", "gzip").body(Body::empty()).unwrap()).await.unwrap());
     for method in ["GET", "HEAD", "POST"] {
         let req = || request(method).version(http::Version::HTTP_10).body(Body::empty()).unwrap();
         let got = router.clone().oneshot(req()).await.unwrap();

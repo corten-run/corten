@@ -66,6 +66,11 @@ impl Served {
 
 /// What `client` receives within `wait`, and whether the server closed the connection.
 async fn read(client: &mut TcpStream, wait: Duration) -> (String, bool) {
+    let (got, closed) = read_bytes(client, wait).await;
+    (String::from_utf8_lossy(&got).into_owned(), closed)
+}
+
+async fn read_bytes(client: &mut TcpStream, wait: Duration) -> (Vec<u8>, bool) {
     let mut got = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
     let closed = tokio::time::timeout(wait, async {
@@ -78,7 +83,7 @@ async fn read(client: &mut TcpStream, wait: Duration) -> (String, bool) {
         }
     });
     let closed = closed.await.is_ok();
-    (String::from_utf8_lossy(&got).into_owned(), closed)
+    (got, closed)
 }
 
 /// A planned HEAD carries the GET's length but no body, even in the middle of a pipeline.
@@ -122,48 +127,54 @@ async fn planned_json_pipeline_matches_the_ordinary_writer() {
 async fn planned_json_writer_falls_back_on_changed_response_parts() {
     use crate::h1::head::{self, Asked, Known, Output, PLANNED_WRITES};
     use ::http::{HeaderValue, Version};
+    use http_body::Body as _;
     let app = || {
         App::new(Routes::new())
             .dev(false)
-            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json("x".repeat(1024)) })))
     };
     let (native, eager) = (app().build_router(true), app().router());
-    for (status, version, asked11, is_head, extra) in [
-        (StatusCode::CREATED, Version::HTTP_11, true, false, false),
-        (StatusCode::OK, Version::HTTP_10, true, false, false),
-        (StatusCode::OK, Version::HTTP_11, false, false, false),
-        (StatusCode::OK, Version::HTTP_11, true, true, false),
-        (StatusCode::OK, Version::HTTP_11, true, false, true),
-    ] {
-        let request = || {
-            Request::builder()
-                .method(if is_head { "HEAD" } else { "GET" })
-                .uri("/api/slow")
-                .header("host", "localhost")
-                .body(Body::empty())
-                .unwrap()
-        };
-        let (mut actual, body) = native.clone().oneshot(request()).await.unwrap().into_parts();
-        let (mut expected, _) = eager.clone().oneshot(request()).await.unwrap().into_parts();
-        let fields = body.json_fields().expect("fixture used the planned handler");
-        for parts in [&mut actual, &mut expected] {
-            parts.status = status;
-            parts.version = version;
-            if is_head {
-                parts.headers.remove(header::CONTENT_LENGTH);
+    let offers = [None, Some("gzip")];
+    for &offer in &offers[..1 + usize::from(cfg!(feature = "compress"))] {
+        for (status, version, asked11, is_head, extra) in [
+            (StatusCode::CREATED, Version::HTTP_11, true, false, false),
+            (StatusCode::OK, Version::HTTP_10, true, false, false),
+            (StatusCode::OK, Version::HTTP_11, false, false, false),
+            (StatusCode::OK, Version::HTTP_11, true, true, false),
+            (StatusCode::OK, Version::HTTP_11, true, false, true),
+        ] {
+            let request = || {
+                let mut req =
+                    Request::builder().method(if is_head { "HEAD" } else { "GET" }).uri("/api/slow").header("host", "localhost");
+                if let Some(offer) = offer {
+                    req = req.header(header::ACCEPT_ENCODING, offer);
+                }
+                req.body(Body::empty()).unwrap()
+            };
+            let (mut actual, body) = native.clone().oneshot(request()).await.unwrap().into_parts();
+            let (mut expected, eager_body) = eager.clone().oneshot(request()).await.unwrap().into_parts();
+            let fields = body.json_fields().expect("fixture used the planned handler");
+            assert_eq!(expected.headers.get(header::CONTENT_ENCODING).map(|value| value.to_str().unwrap()), offer);
+            for parts in [&mut actual, &mut expected] {
+                parts.status = status;
+                parts.version = version;
+                if is_head {
+                    parts.headers.remove(header::CONTENT_LENGTH);
+                }
+                if extra {
+                    parts.headers.insert("x-added", HeaderValue::from_static("kept"));
+                }
             }
-            if extra {
-                parts.headers.insert("x-added", HeaderValue::from_static("kept"));
-            }
+            let asked = Asked { head: is_head, http11: asked11, keep_alive: true };
+            let (mut got, mut want) = (Vec::new(), Vec::new());
+            let before = PLANNED_WRITES.get();
+            let wrote =
+                Output { out: &mut got, parts: &mut actual, asked }.json(fields, body.size_hint().exact().unwrap()).unwrap();
+            let known = if is_head { Known::Nothing } else { Known::Exactly(eager_body.size_hint().exact().unwrap()) };
+            assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked).unwrap());
+            assert_eq!(PLANNED_WRITES.get(), before);
+            assert_eq!(undated(&got), undated(&want), "{offer:?} {status} {version:?} {is_head} {extra}");
         }
-        let asked = Asked { head: is_head, http11: asked11, keep_alive: true };
-        let (mut got, mut want) = (Vec::new(), Vec::new());
-        let before = PLANNED_WRITES.get();
-        let wrote = Output { out: &mut got, parts: &mut actual, asked }.json(fields, if is_head { 0 } else { 2 }).unwrap();
-        let known = if is_head { Known::Nothing } else { Known::Exactly(2) };
-        assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked).unwrap());
-        assert_eq!(PLANNED_WRITES.get(), before);
-        assert_eq!(undated(&got), undated(&want));
     }
 }
 
@@ -256,6 +267,134 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     }
     native.stop().await;
     eager.stop().await;
+}
+
+#[cfg(all(feature = "json", feature = "compress"))]
+#[tokio::test]
+async fn planned_json_compression_matches_the_layered_service() {
+    use crate::compress::MIN_SIZE;
+    use crate::h1::head::PLANNED_WRITES;
+    use std::io::Read as _;
+
+    #[derive(crate::Route)]
+    #[route("/api/bytes/{size}")]
+    struct Sample {
+        size: usize,
+    }
+    let app = || {
+        App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().hsts()).api::<ApiRoot>(|api| {
+            api.deadline(Duration::ZERO).errors(|_, _| "x".repeat(MIN_SIZE as usize - 2)).route::<Sample>(crate::route::get(
+                |crate::Params(sample): crate::Params<Sample>| async move {
+                    match sample.size {
+                        0 => std::future::pending().await,
+                        1 => panic!("read failed"),
+                        size => crate::Json("x".repeat(size - 2)),
+                    }
+                },
+            ))
+        })
+    };
+    let native = Served::start(app(), true).await;
+    let eager =
+        Served::start(app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })), true)
+            .await;
+    for method in ["GET", "HEAD"] {
+        for (size, offer, coding) in [
+            (MIN_SIZE, "gzip", Some("gzip")),
+            (MIN_SIZE, "GZIP", Some("gzip")),
+            (MIN_SIZE, "x-gzip", Some("gzip")),
+            (MIN_SIZE, "br", Some("br")),
+            (MIN_SIZE, "gzip, br", Some("br")),
+            (MIN_SIZE, "br;q=0.7, gzip;q=0.8", Some("gzip")),
+            (MIN_SIZE, "br;q=bad, gzip;q=0.8", Some("gzip")),
+            (MIN_SIZE, "br;q=1.001, gzip;q=0.8", Some("gzip")),
+            (MIN_SIZE, "gzip, deflate, br, zstd", Some("zstd")),
+            (MIN_SIZE, "gzip, deflate, br", Some("br")),
+            (MIN_SIZE, "gzip, deflate", Some("gzip")),
+            (MIN_SIZE, "br;q=0, gzip;q=0", None),
+            (MIN_SIZE, "zstd", Some("zstd")),
+            (MIN_SIZE, "identity", None),
+            (MIN_SIZE, "*", None),
+            (MIN_SIZE, "deflate", None),
+            (MIN_SIZE, "", None),
+            (MIN_SIZE - 1, "gzip, br", None),
+            (16 * 1024 + 1, "gzip, br", Some("br")),
+        ] {
+            let request = format!("{method} /api/bytes/{size} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: {offer}\r\n\r\n");
+            let before = PLANNED_WRITES.get();
+            let got = half_close_bytes(&native, &request).await;
+            assert_eq!(PLANNED_WRITES.get() - before, 1, "{request:?}");
+            let want = half_close_bytes(&eager, &request).await;
+            assert_eq!(PLANNED_WRITES.get() - before, 1, "the eager response is not planned");
+            assert_eq!(undated(&got), undated(&want), "{request:?}");
+            let end = find(&got, b"\r\n\r\n").unwrap();
+            let head = std::str::from_utf8(&got[..end]).unwrap();
+            let field = |name| head.split("\r\n").find_map(|line| line.strip_prefix(name));
+            assert!(head.starts_with("HTTP/1.1 200 OK\r\n"));
+            assert_eq!(field("vary: "), Some("accept-encoding"));
+            assert_eq!(field("strict-transport-security: "), Some("max-age=31536000; includeSubDomains"));
+            assert_eq!(field("content-encoding: "), coding);
+            let length: usize = field("content-length: ").unwrap().parse().unwrap();
+            let body = &got[end + 4..];
+            if method == "HEAD" {
+                assert!(body.is_empty());
+                assert!(length > 0);
+            } else {
+                assert_eq!(length, body.len());
+                let mut decoded = Vec::new();
+                match coding {
+                    Some("gzip") => flate2::read::GzDecoder::new(body).read_to_end(&mut decoded).unwrap(),
+                    Some("br") => brotli::Decompressor::new(body, 4096).read_to_end(&mut decoded).unwrap(),
+                    Some("zstd") => zstd::stream::read::Decoder::new(body).unwrap().read_to_end(&mut decoded).unwrap(),
+                    _ => {
+                        decoded.extend_from_slice(body);
+                        body.len()
+                    }
+                };
+                assert_eq!(decoded, format!("\"{}\"", "x".repeat(size as usize - 2)).as_bytes());
+            }
+        }
+    }
+    for (request, status, coding) in [
+        // The custom failures are large enough to encode. Their ordinary response stages need
+        // the original offer despite the plan having already recycled the request's fields.
+        ("GET /api/bytes/bad HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n", "400", "gzip"),
+        ("GET /api/bytes/0 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: br\r\n\r\n", "503", "br"),
+        ("GET /api/bytes/1 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n", "500", "gzip"),
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nAccept-Encoding: br\r\n\r\n", "200", "br"),
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nCookie: a=b\r\n\r\n", "200", "gzip"),
+    ] {
+        let before = PLANNED_WRITES.get();
+        let got = half_close_bytes(&native, request).await;
+        let want = half_close_bytes(&eager, request).await;
+        assert_eq!(PLANNED_WRITES.get() - before, 0, "{request:?}");
+        assert!(got.starts_with(format!("HTTP/1.1 {status} ").as_bytes()), "{request:?}");
+        assert!(find(&got, format!("\r\ncontent-encoding: {coding}\r\n").as_bytes()).is_some(), "{request:?}");
+        assert_eq!(undated(&got), undated(&want), "{request:?}");
+    }
+    let pipeline = concat!(
+        "GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n",
+        "HEAD /api/bytes/16385 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, br\r\n\r\n",
+        "GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: identity\r\n\r\n",
+        "GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: zstd\r\n\r\n",
+    );
+    let before = PLANNED_WRITES.get();
+    let got = half_close_bytes(&native, pipeline).await;
+    let want = half_close_bytes(&eager, pipeline).await;
+    assert_eq!(PLANNED_WRITES.get() - before, 4);
+    assert_eq!(undated(&got), undated(&want), "mixed offers in a pipeline");
+    native.stop().await;
+    eager.stop().await;
+}
+
+#[cfg(all(feature = "json", feature = "compress"))]
+async fn half_close_bytes(server: &Served, request: &str) -> Vec<u8> {
+    let mut client = TcpStream::connect(server.addr).await.unwrap();
+    client.write_all(request.as_bytes()).await.unwrap();
+    client.shutdown().await.unwrap();
+    let (reply, closed) = read_bytes(&mut client, SOON).await;
+    assert!(closed, "{request:?}");
+    reply
 }
 
 #[cfg(feature = "json")]
