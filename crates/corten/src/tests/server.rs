@@ -989,69 +989,65 @@ async fn per_core_serves_one_listener_with_one_limit_and_one_shutdown() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn per_core_limits_pending_handshakes_without_holding_established_connections() {
-    use crate::app::{prepare_supplied, serve_per_core, Connections, WorkerPool, WORKER_HANDSHAKES};
+async fn per_core_yields_during_ready_accepts_without_waiting_for_wrappers() {
+    use crate::app::{prepare_supplied, serve_per_core, Connections, WorkerPool};
+    use std::{
+        future::pending,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
     use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
-        net::{TcpListener, TcpStream},
+        io::{duplex, DuplexStream},
         sync::{mpsc, oneshot},
         time::timeout,
     };
 
+    // More than the rejected handshake cap, with every wrapping step still pending.
+    const ARRIVALS: usize = 65;
+    struct ReadyListener(Arc<AtomicUsize>);
+    impl crate::Listener for ReadyListener {
+        type Io = DuplexStream;
+        type Addr = ();
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            if self.0.load(Ordering::Relaxed) == ARRIVALS {
+                return pending().await;
+            }
+            self.0.fetch_add(1, Ordering::Relaxed);
+            (duplex(1).0, ())
+        }
+
+        fn local_addr(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
     let handles = pool.handles.clone();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let router = App::new(Routes::from(Table::new().route("/", get(|| async { "answer" })))).router();
+    let accepts = Arc::new(AtomicUsize::new(0));
     let (stop, stopped) = oneshot::channel();
-    let (started, mut handshakes) = mpsc::unbounded_channel();
+    let (started, mut wrapping) = mpsc::unbounded_channel();
     let server = tokio::spawn(serve_per_core(
-        vec![listener],
-        move |mut io: TcpStream| {
-            let _ = started.send(io.peer_addr().unwrap());
-            async move {
-                io.read_u8().await?;
-                Ok::<_, std::io::Error>((io, ()))
-            }
+        vec![ReadyListener(accepts.clone())],
+        move |_| {
+            let _ = started.send(accepts.load(Ordering::Relaxed));
+            pending::<std::io::Result<(DuplexStream, ())>>()
         },
-        router,
-        Connections { header_timeout: None, max: Some(WORKER_HANDSHAKES + 3), ..Connections::default() },
+        App::new(Routes::new()).router(),
+        Connections { header_timeout: None, ..Connections::default() },
         async {
             let _ = stopped.await;
         },
         |_| Ok(handles),
         prepare_supplied,
     ));
-    let ask = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
-    let mut established = TcpStream::connect(addr).await.unwrap();
-    established.write_all(b"!").await.unwrap();
-    established.write_all(ask).await.unwrap();
-    assert_eq!(worker_answer(&mut established).await.1, "answer");
-    assert_eq!(handshakes.try_recv().unwrap(), established.local_addr().unwrap());
-
-    let mut pending = Vec::new();
-    for _ in 0..WORKER_HANDSHAKES + 2 {
-        pending.push(TcpStream::connect(addr).await.unwrap());
+    let first = timeout(PER_CORE_WAIT, wrapping.recv()).await.unwrap().unwrap();
+    assert!(first <= 8, "first wrapper ran after {first} ready accepts");
+    for _ in 1..ARRIVALS {
+        timeout(PER_CORE_WAIT, wrapping.recv()).await.expect("pending wrappers do not throttle accepts").unwrap();
     }
-    let first = timeout(PER_CORE_WAIT, handshakes.recv()).await.unwrap().unwrap();
-    for _ in 1..WORKER_HANDSHAKES {
-        timeout(PER_CORE_WAIT, handshakes.recv()).await.unwrap().unwrap();
-    }
-    assert!(timeout(Duration::from_millis(100), handshakes.recv()).await.is_err(), "the worker is full");
-    established.write_all(ask).await.unwrap();
-    assert_eq!(worker_answer(&mut established).await.1, "answer");
-
-    let first = pending.iter_mut().find(|io| io.local_addr().unwrap() == first).unwrap();
-    first.write_all(b"!").await.unwrap();
-    first.write_all(ask).await.unwrap();
-    assert_eq!(worker_answer(first).await.1, "answer");
-    timeout(PER_CORE_WAIT, handshakes.recv()).await.unwrap().unwrap();
-    assert!(timeout(Duration::from_millis(100), handshakes.recv()).await.is_err(), "one completed handshake frees one slot");
-
     stop.send(()).unwrap();
     timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
-    assert_eq!(timeout(PER_CORE_WAIT, established.read(&mut [0])).await.unwrap().unwrap(), 0);
-    assert_eq!(handshakes.try_recv(), Err(mpsc::error::TryRecvError::Disconnected));
+    assert_eq!(wrapping.try_recv(), Err(mpsc::error::TryRecvError::Disconnected));
 }
 
 #[cfg(target_os = "linux")]

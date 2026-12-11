@@ -19,7 +19,6 @@ pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
     watch: Option<Arc<crate::watch::Watch>>,
     bound: Option<Arc<Bound>>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
-    handshake: Option<tokio::sync::OwnedSemaphorePermit>,
     alive: tokio::sync::mpsc::Sender<()>,
     mut stop: tokio::sync::watch::Receiver<Option<Closing>>,
 ) where
@@ -52,7 +51,6 @@ pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
                 _ => return,
             }
         };
-        drop(handshake);
         // Clone the service and connection state at dispatch; the answer takes this clone's
         // watch and deadline instead of cloning them again.
         let service = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
