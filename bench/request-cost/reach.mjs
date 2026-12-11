@@ -86,13 +86,30 @@ function covering({ code, ends }, at) {
 }
 
 /**
+ * Callgrind uses absolute addresses for unnamed objects. Only a stable, file-backed
+ * executable mapping with a different device/inode can account for one as external code.
+ * @param {string} binary @param {string[]} maps
+ */
+function externalMappings(binary, maps) {
+  if (maps.length !== 2) return [];
+  const before = new Set(maps[0].split("\n"));
+  const files = maps[1].split("\n").filter((line) => before.has(line)).flatMap((line) => {
+    const m = /^([0-9a-f]+)-([0-9a-f]+) ..x[ps] [0-9a-f]+ ([0-9a-f:]+ +[1-9]\d*) +(\/.*)$/.exec(line);
+    return m && !m[4].endsWith(" (deleted)") ? [{ start: parseInt(m[1], 16), end: parseInt(m[2], 16), inode: m[3], path: m[4] }] : [];
+  });
+  const own = new Set(files.filter((f) => f.path === binary).map((f) => f.inode));
+  return own.size ? files.filter((f) => !own.has(f.inode)) : [];
+}
+
+/**
  * Read self Ir only: the cost line immediately after `calls=` is inclusive, not another
  * execution of its caller. Count every self cost and reconcile it against each dump's total.
  * `ob=` is the charged object; `cob=` is only the called object's name. Never use the warm dump.
- * @param {Image} image @param {string[]} profiles @param {number} expected @returns {Reach}
+ * @param {Image} image @param {string[]} profiles @param {number} expected @param {string[]} [maps] @returns {Reach}
  */
-export function windowReach(image, profiles, expected) {
+export function windowReach(image, profiles, expected, maps = []) {
   let mapped = 0, outside = 0, unknown = 0;
+  const external = externalMappings(image.binary, maps);
   const functions = new Set();
   const locations = new Map();
   for (const profile of profiles) {
@@ -121,8 +138,11 @@ export function windowReach(image, profiles, expected) {
             mapped += ir;
             for (const id of ids) functions.add(id);
           }
-        } else if (!object || object === "???") unknown += ir;
-        else outside += ir;
+        } else if (!object || object === "???") {
+          const address = Number(cost[1]);
+          if (external.some(({ start, end }) => address >= start && address < end)) outside += ir;
+          else unknown += ir;
+        } else outside += ir;
       }
     }
     if (!positions || !events || inclusive || !Number.isSafeInteger(total) || total !== sum) {

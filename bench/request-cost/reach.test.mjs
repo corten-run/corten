@@ -69,3 +69,11 @@ test("reach uses only self costs and accounts for other objects and unattributed
   assert.equal(validatedReach({ ...turnover, functions: [base.code.length] }, 221, base.code.length), null);
   assert.equal(validatedReach(null, 221, base.code.length), null);
 });
+
+test("an unnamed address is external only with the same file mapping at both boundaries", () => {
+  const base = fixture();
+  const samples = [profile(["ob=/probe", "0x100 0 1", "ob=???", "0x600 0 5", "0x800 0 7"], 13)];
+  const before = "00000400-00000500 r-xp 0 fc:00 234 /probe\n00000600-00000700 r-xp 0 fc:00 235 /lib.so\n00000800-00000900 r-xp 0 fc:00 234 /other-probe-name\n";
+  assert.deepEqual(windowReach(base, samples, 13, [before, before]), { functions: [0], mapped: 1, outside: 5, unknown: 7 });
+  assert.deepEqual(windowReach(base, samples, 13, [before, before.replace("235", "236")]), { functions: [0], mapped: 1, outside: 0, unknown: 12 });
+});

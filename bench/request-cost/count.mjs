@@ -118,8 +118,8 @@ async function count() {
       try { executable = image(binary); }
       catch (error) { console.error(`Reach unavailable: ${error instanceof Error ? error.message : String(error)}`); }
     }
-    const reach = executable && ((/** @type {string[]} */ profiles, /** @type {number} */ instructions) => {
-      try { return windowReach(executable, profiles, instructions); }
+    const reach = executable && ((/** @type {string[]} */ profiles, /** @type {number} */ instructions, /** @type {string[]} */ maps) => {
+      try { return windowReach(executable, profiles, instructions, maps); }
       catch (error) {
         console.error(`Reach unavailable: ${error instanceof Error ? error.message : String(error)}`);
         return null;

@@ -457,7 +457,7 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
  * return that `pace`. Fails when the first thread did not serve, when the turnover sweep missed
  * a boundary, or on a kept connection when the other threads exceed the tick allowance.
  * @param {string} binary @param {string} name
- * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean, strict?: boolean, expected?: Parameters<typeof unexpected>[2], reach?: (profiles: string[], instructions: number) => import('./reach.mjs').Reach | null }} how `scratch`: a directory for the dumps
+ * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean, strict?: boolean, expected?: Parameters<typeof unexpected>[2], reach?: (profiles: string[], instructions: number, maps: string[]) => import('./reach.mjs').Reach | null }} how `scratch`: a directory for the dumps
  */
 export async function counted(binary, name, { cpu, port, depth, scratch, allocations = false, strict, expected, reach }) {
   const directory = mkdtempSync(join(scratch, "run-"));
@@ -484,6 +484,14 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const dump = (/** @type {number} */ part) => {
     execFileSync("callgrind_control", ["-d", String(probe.pid)], { stdio: "ignore" });
     if (written(part).length === 0) throw new Error(`callgrind_control did not make the probe write dump ${part}`);
+  };
+  // Some library instructions have no object name in Callgrind. The process mappings at
+  // both dump boundaries can establish that those addresses are outside the probe.
+  const maps = [];
+  const captureMap = () => {
+    if (!reach) return;
+    try { maps.push(readFileSync(`/proc/${probe.pid}/maps`, "utf8")); }
+    catch { maps.push(""); }
   };
   let seconds = 0;
   let reads;
@@ -517,12 +525,14 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
         : sendEach(name, port, count, undefined, { check, pace, headRead, firstRead, heldFin, resetRead });
     await requests(WARM);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
+    captureMap();
     const began = performance.now();
     dump(1);
     await requests(COUNTED, pace);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     dump(2);
     seconds = (performance.now() - began) / 1000;
+    captureMap();
     await connection?.finishAnswers();
   } finally {
     reads?.close();
@@ -566,7 +576,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  const observed = reach?.(turnover ? [profile, ...rest] : [profile], window.serving + (turnover ? window.others : 0));
+  const observed = reach?.(turnover ? [profile, ...rest] : [profile], window.serving + (turnover ? window.others : 0), maps);
   return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, reach: observed, watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
 }
 

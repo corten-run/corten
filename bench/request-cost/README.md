@@ -594,8 +594,9 @@ reached them. Names are the exact ELF symbols (aliases of the same extent stay t
 identity must be unique on both sides to compare its raw bytes, with no address or relocation
 normalization. A repeated identity or a symbol with no byte extent is unmatched. An executable
 section with no function symbols, such as a PLT, is compared as a whole. Instructions outside
-known probe extents or in an unknown object are unattributed; named objects outside the probe
-are tallied separately, not byte-matched. The map does not compare data, external libraries,
+known probe extents or in an unknown object are unattributed. Named external objects, and
+unnamed addresses in an unchanged file-backed external executable mapping at both dump
+boundaries, are tallied separately, not byte-matched. The map does not compare data, external libraries,
 source reach or any request not made by the fixture.
 
 `cases` lists both sets of counts and medians, the absolute width of base's three-window span
