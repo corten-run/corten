@@ -48,12 +48,13 @@ Mixed and both Live groups get `--measure`, and Live Delivery uses the
 SSH is polled every 30 seconds; a disconnection during polling does not stop
 the job. The host packs its results into one archive, which is copied back and
 unpacked under `bench/results-remote/` with `run.log` and `remote.json`.
+A failed copy is retried once before cleanup.
 `remote.json` records the runner's exit code; Client Heavy's runner exits 2
 even on a pass, so read each group's own verifier for the verdict. A failure may leave only partial results or a
 log; an unobserved exit has a null exit code. Ctrl-C requests cleanup, not
 collection. If create is not acknowledged, the launcher checks the exact name
 for three minutes and deletes every match it finds. Cleanup retries DELETE by
-exact ID while GET still shows it, and stops on an exact-ID GET 404. If the list
+exact ID until GET returns an exact-ID 404 or the deadline passes. If the list
 stays unavailable or deletion cannot be verified, use the printed command with
 the same doctl context to check by hand. A killed launcher or an unreachable
 provider can still leave a droplet behind: preview

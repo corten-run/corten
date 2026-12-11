@@ -64,6 +64,10 @@ test("explicit layout overrides, timed groups and safe passthrough", () => {
   assert.throws(() => options(["--group", "hardening", "--", "--out", "/tmp/elsewhere"]), /output/);
   assert.throws(() => options(["--cleanup", "--age-hours", "0"]), /positive/);
   assert.throws(() => options(["--cleanup", "--age-hours", "1", "--context", ""]), /context/);
+  const client = ["--group", "client-heavy"];
+  const explicit = plan(options([...client, "--", "--profile", "client-heavy-comparison-v1"]), sha, at);
+  assert.deepEqual(explicit.run, plan(options(client), sha, at).run);
+  assert.throws(() => options([...client, "--", "--profile", "other"]), /client-heavy-comparison-v1/);
 });
 
 test("dry-run prints SSH, SCP, create and exact-ID deletion without executing those programs", async (t) => {
@@ -96,7 +100,7 @@ for (const cancel of [false, true]) {
     const controller = new AbortController(), calls = [];
     const root = resolve(repo, "bench/results-remote"), rootExisted = existsSync(root);
     const start = "2026-12-10T01:02:03Z", end = "2026-12-10T01:03:04Z";
-    let output, polls = 0, deleted = false;
+    let output, polls = 0, copies = 0, deleted = false;
     t.after(() => {
       if (output) rmSync(output, { recursive: true });
       if (!rootExisted && existsSync(root)) rmdirSync(root);
@@ -114,7 +118,10 @@ for (const cancel of [false, true]) {
       }
       if (bin === "tar") {
         // The fake unpack stands in for the host's packed results archive.
-        if (args[0] === "-xzf") writeFileSync(resolve(repo, args.at(-1), "summary.json"), "{}");
+        if (args[0] === "-xzf") {
+          assert.equal(readFileSync(resolve(repo, args[1]), "utf8"), "complete");
+          writeFileSync(resolve(repo, args.at(-1), "summary.json"), "{}");
+        }
         return "";
       }
       calls.push(bin);
@@ -139,17 +146,26 @@ for (const cancel of [false, true]) {
       if (bin === "scp") {
         const target = args.at(-1);
         if (target.endsWith("/run.log")) writeFileSync(resolve(repo, target), "output");
+        if (target.endsWith("/.upload/results.tgz")) {
+          assert.equal(deleted, false);
+          if (++copies === 1) {
+            writeFileSync(resolve(repo, target), "partial");
+            throw Object.assign(new Error("copy timed out"), { timedOut: true });
+          }
+          writeFileSync(resolve(repo, target), "complete");
+        }
       }
       return "";
     };
     const result = run(options(["--group", "fullstack-browser", "--ssh-key", "42"]),
-      controller.signal, invoke, async (ms) => assert.equal(ms, 30_000));
+      controller.signal, invoke, async (ms) => assert.equal(ms, copies ? 5_000 : 30_000));
     if (cancel) {
       await assert.rejects(result, { name: "AbortError" });
       assert.ok(calls.every((call) => call === "doctl"));
     } else {
       assert.equal(await result, 1);
       assert.equal(polls, 2);
+      assert.equal(copies, 2);
       const receipt = JSON.parse(readFileSync(resolve(output, "remote.json")));
       assert.deepEqual([receipt.startedAt, receipt.endedAt, receipt.exitCode, receipt.summary], [start, end, 1, "results/summary.json"]);
     }
@@ -230,6 +246,20 @@ test("retirement retries DELETE while the exact ID is present and stops at a JSO
     return JSON.stringify([{ id: 7 }]);
   }, pause);
   assert.deepEqual(calls, ["delete 7", "get 7", "delete 7", "get 7"]);
+});
+
+test("retirement resends DELETE even if the first GET cannot establish presence", async (t) => {
+  const pause = fakeClock(t);
+  let deletes = 0;
+  await destroy({ context: "bench" }, "7", async (args) => {
+    if (args.includes("delete")) {
+      if (++deletes === 1) throw new Error("DELETE timed out");
+      return "";
+    }
+    if (deletes < 2) throw new Error("GET timed out");
+    throw gone(7);
+  }, pause);
+  assert.equal(deletes, 2);
 });
 
 test("retirement ignores non-JSON, wrong-ID, wrong-method and non-404 errors, then prints the exact delete command at deadline", async (t) => {

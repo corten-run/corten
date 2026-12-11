@@ -11,6 +11,7 @@ const repo = fileURLToPath(new URL("..", import.meta.url));
 const remote = "/root/corten-bench";
 const tag = "corten-bench-remote";
 const hour = 3_600_000;
+const clientHeavyProfile = "client-heavy-comparison-v1";
 const groups = {
   "json-api": ["json-api", "c-32", 12, "j1", "results/j1", "summary.json", ["--group", "json-api", "--build"]],
   "catalog-page": ["catalog", "c-32", 12, "c1", "results/c1", "summary.json", ["--group", "catalog-page", "--build"]],
@@ -21,7 +22,7 @@ const groups = {
   "mixed-production": ["mixed-production", "c-8", 8, "w1", "results/w1", "summary.json", ["--build", "--measure"]],
   "hardening": ["hardening", "c-8", 6, "w1", "results/w1", "summary.json",
     ["--build", "--review", "standalone-remote", "--out", "bench/hardening/results/w1"]],
-  "client-heavy": ["client-heavy", "c-8", 3, "remote", null, "result.json", ["--profile", "client-heavy-comparison-v1"]],
+  "client-heavy": ["client-heavy", "c-8", 3, "remote", null, "result.json", ["--profile", clientHeavyProfile]],
 };
 const usage = `Usage: node bench/remote.mjs --group <name> [--size <slug>] [--region <slug>]
        [--commit <ref>] [--ssh-key <id>] [--context <name>] [--dry-run] [-- <runner args>]
@@ -67,6 +68,15 @@ export function options(argv) {
       if (o[key] !== undefined && !/^[a-z0-9][a-z0-9-]*$/.test(o[key])) throw new Error(`invalid --${key}`);
     if (extra.some((arg) => /^--(?:out|group|build-ref)(?:=|$)/.test(arg)))
       throw new Error("runner output, group and source are set by remote.mjs");
+    if (o.group === "client-heavy") {
+      const i = extra.findIndex((arg) => /^--profile(?:=|$)/.test(arg));
+      if (i !== -1) {
+        if (extra[i] !== "--profile" || extra[i + 1] !== clientHeavyProfile ||
+            extra.slice(i + 2).some((arg) => /^--profile(?:=|$)/.test(arg)))
+          throw new Error(`Client Heavy uses --profile ${clientHeavyProfile} only`);
+        extra.splice(i, 2); // The recipe already supplies it.
+      }
+    }
   }
   if (o.context === "") throw new Error("--context cannot be empty");
   return { ...o, context: o.context ?? "default", extra };
@@ -119,19 +129,14 @@ const json = async (args, opts) => JSON.parse(await command(args, opts));
 export async function destroy(o, id, invoke = command, pause = sleep) {
   const deadline = Date.now() + 120_000;
   const remaining = () => deadline - Date.now();
-  let present = true;
+  // A failed GET is not proof of absence. Keep retrying the same ID.
   while (remaining() > 0) {
-    if (present) {
-      try { await invoke(remove(o, id), { timeout: Math.min(20_000, remaining()), detached: true }); }
-      catch { console.error(`DELETE not acknowledged for droplet ${id}; checking exact ID`); }
-    }
+    try { await invoke(remove(o, id), { timeout: Math.min(20_000, remaining()), detached: true }); }
+    catch { console.error(`DELETE not acknowledged for droplet ${id}; checking exact ID`); }
     if (remaining() <= 0) break;
-    try {
-      await invoke(get(o, id), { timeout: Math.min(20_000, remaining()), detached: true });
-      present = true;
-    } catch (error) {
+    try { await invoke(get(o, id), { timeout: Math.min(20_000, remaining()), detached: true }); }
+    catch (error) {
       if (notFound(error, id)) { console.log(`Droplet ${id} is gone`); return; }
-      present = false;
     }
     if (remaining() > 0) await pause(Math.min(5_000, remaining()));
   }
@@ -361,11 +366,18 @@ export async function run(o, signal, invoke = command, pause = sleep) {
     }
     receipt.endedAt ??= new Date().toISOString();
     const errors = [];
-    try { await invoke(wire.log, { signal, timeout: 120_000 }); }
+    const copy = async (args, timeout) => {
+      try { await invoke(args, { signal, timeout }); }
+      catch {
+        await pause(5_000, undefined, { signal });
+        await invoke(args, { signal, timeout });
+      }
+    };
+    try { await copy(wire.log, 120_000); }
     catch { errors.push("could not download log"); }
     try {
       await invoke(wire.pack, { signal, timeout: 30 * 60_000 });
-      await invoke(wire.results, { signal, timeout: 30 * 60_000 });
+      await copy(wire.results, 30 * 60_000);
       mkdirSync(local("results"));
       await invoke(wire.unpack, { signal, timeout: 30 * 60_000 });
     } catch { errors.push("could not download results"); }
