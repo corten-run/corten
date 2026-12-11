@@ -9,8 +9,8 @@ use super::*;
 use crate::response::IntoResponse;
 use crate::{app::OwnHttp1, h1::AHEAD};
 use bytes::Bytes;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -729,7 +729,7 @@ const KEEP_10: &str = "GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n";
 
 #[tokio::test]
 async fn http_1_0_does_not_advertise_keep_alive_after_it_observes_eof() {
-    use std::future::{poll_fn, Future};
+    use std::future::{Future, poll_fn};
     use std::pin::Pin;
     use tokio::sync::oneshot::channel;
 
@@ -814,7 +814,7 @@ fn http_1_0_removes_keep_alive_beside_an_opaque_connection_member() {
 
 #[test]
 fn http_1_0_advertises_persistence_only_when_the_reply_can_keep_the_socket() {
-    use crate::h1::head::{self, Asked, Coding, Known};
+    use crate::h1::head::{self, Asked, Coding, Known, OnEof};
     use ::http::Version;
     let write = |http11, head, keeps, status, known, length: Option<&'static str>, values: &[&'static str]| {
         let mut headers = HeaderMap::new();
@@ -832,7 +832,7 @@ fn http_1_0_advertises_persistence_only_when_the_reply_can_keep_the_socket() {
     };
     let ok = StatusCode::OK;
     let (answer, result) = write(false, false, true, ok, Known::Unknown, None, &["X, KeEp-AlIvE", "x-keep-alive-y"]);
-    assert_eq!(result, (Coding::Close, true));
+    assert_eq!(result, (Coding::Close(OnEof::Finish), true));
     assert_eq!(answer, "HTTP/1.0 200 OK\r\nconnection: X, x-keep-alive-y\r\ndate: -\r\n\r\n");
 
     let (answer, result) = write(false, false, true, ok, Known::Exactly(2), None, &["keep-alive", "close, X"]);
@@ -855,7 +855,7 @@ fn http_1_0_advertises_persistence_only_when_the_reply_can_keep_the_socket() {
     }
 
     let (answer, result) = write(true, false, false, ok, Known::Unknown, None, &["keep-alive"]);
-    assert_eq!(result, (Coding::Chunked, true));
+    assert_eq!(result, (Coding::Chunked(OnEof::Finish), true));
     assert!(answer.contains("connection: keep-alive, close\r\n"), "{answer}");
 }
 
@@ -1106,7 +1106,7 @@ async fn http_1_0_discards_a_malformed_length_on_an_informational_answer() {
 
 #[test]
 fn http_1_0_does_not_advertise_a_length_it_cannot_send() {
-    use crate::h1::head::{write, Asked, Coding, Known};
+    use crate::h1::head::{Asked, Coding, Known, write};
     let asked = Asked { head: false, http11: false, keep_alive: true };
     let encode = |status| {
         let mut wire = Vec::new();
@@ -1124,7 +1124,7 @@ fn http_1_0_does_not_advertise_a_length_it_cannot_send() {
 
 #[test]
 fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
-    use crate::h1::head::{write, Asked, Coding, Known};
+    use crate::h1::head::{Asked, Coding, Known, write};
     for (head, status) in [(true, StatusCode::OK), (false, StatusCode::NOT_MODIFIED)] {
         for http11 in BOTH {
             let asked = Asked { head, http11, keep_alive: true };
@@ -1152,7 +1152,7 @@ fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
 /// appeared: framing and `connection` values on one line, any other field on a line per value.
 #[test]
 fn native_head_groups_interleaved_values_by_name() {
-    use crate::h1::head::{write, Asked, Coding, Known};
+    use crate::h1::head::{Asked, Coding, Known, OnEof, write};
     let asked = Asked { head: false, http11: true, keep_alive: true };
     let x = ::http::HeaderName::from_static("x-a");
     let cases = [
@@ -1186,7 +1186,7 @@ fn native_head_groups_interleaved_values_by_name() {
         }
         let mut wire = Vec::new();
         let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Unknown, asked);
-        assert_eq!(coded.unwrap(), (Coding::Chunked, false));
+        assert_eq!(coded.unwrap(), (Coding::Chunked(OnEof::Finish), false));
         assert!(headers.is_empty());
         let wire = dateless(&String::from_utf8(wire).unwrap());
         assert_eq!(wire, format!("HTTP/1.1 200 OK\r\n{lines}date: -\r\n\r\n"));
@@ -1195,7 +1195,7 @@ fn native_head_groups_interleaved_values_by_name() {
 
 #[test]
 fn native_field_prefixes_preserve_arbitrary_values_and_repeated_lines() {
-    use crate::h1::head::{write, Asked, Known};
+    use crate::h1::head::{Asked, Known, write};
     let mut headers = ::http::HeaderMap::new();
     for name in [
         header::CONTENT_TYPE,
@@ -1230,7 +1230,7 @@ fn native_field_prefixes_preserve_arbitrary_values_and_repeated_lines() {
 /// with its capacity kept, as dropping a partly read `drain` did.
 #[test]
 fn refused_native_head_rolls_back_and_empties_the_map() {
-    use crate::h1::head::{write, Asked, Known};
+    use crate::h1::head::{Asked, Known, write};
     let asked = Asked { head: false, http11: true, keep_alive: true };
     let x = ::http::HeaderName::from_static("x-a");
     let cases = [
@@ -1487,7 +1487,7 @@ async fn a_whole_request_is_answered_before_what_is_behind_it_arrives() {
 }
 
 fn held_stream(release: Arc<tokio::sync::Notify>, tail: Option<&'static [u8]>) -> Body {
-    use futures_util::{stream, StreamExt};
+    use futures_util::{StreamExt, stream};
     let early = stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"early"))]);
     let later = stream::once(async move {
         release.notified().await;
@@ -1703,11 +1703,7 @@ async fn a_pipeline_is_bounded_by_answers_and_bytes() {
             Poll::Ready(Ok(wrote))
         }
         fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            if self.flushes {
-                Poll::Ready(Ok(()))
-            } else {
-                Poll::Pending
-            }
+            if self.flushes { Poll::Ready(Ok(())) } else { Poll::Pending }
         }
         fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
             Poll::Ready(Ok(()))
@@ -2200,11 +2196,7 @@ async fn assert_strict_order_around_body(
     let mut body = Some(body);
     let service = Does(|request: Request<Body>| {
         mark_handler_start(&writes, &starts);
-        if request.uri().path() == "/body" {
-            body.take().unwrap()
-        } else {
-            Response::new(Body::from("ok"))
-        }
+        if request.uri().path() == "/body" { body.take().unwrap() } else { Response::new(Body::from("ok")) }
     });
     let ending = AtomicBool::new(false);
     // The large body already forces delivery. Small answers on both sides distinguish the
@@ -3816,7 +3808,7 @@ async fn a_connection_that_waits_for_a_request_holds_buffers_of_a_bounded_room()
 /// buffer offers room, with each piece dropped as it is taken or held until the next is.
 #[tokio::test]
 async fn a_read_buffer_that_grew_is_not_kept_while_its_connection_waits() {
-    use crate::h1::{Inbox, FIRST, KEPT_READ};
+    use crate::h1::{FIRST, Inbox, KEPT_READ};
     let sent = vec![b'b'; 1_300_000];
     let (mut kept, mut grew) = (0, 0);
     for holds in [false, true] {
@@ -3846,7 +3838,7 @@ async fn a_read_buffer_that_grew_is_not_kept_while_its_connection_waits() {
 /// line is held 32 KB at most before it is refused, as hyper holds it.
 #[tokio::test]
 async fn a_head_that_does_not_end_is_read_in_a_buffer_no_larger_than_the_limit() {
-    use crate::h1::{Inbox, HELD};
+    use crate::h1::{HELD, Inbox};
     let sent = vec![b'h'; 2_000_000];
     for limit in [1usize, 300, 2_048, 5_000, 8_192, 32 * 1024, 40_000, 512 * 1024] {
         let (mut inbox, mut from, mut reads) = (Inbox::new(), &sent[..], 0);
@@ -4292,7 +4284,7 @@ async fn a_head_that_is_wrong_is_refused_before_its_end_comes() {
 /// client asks to close, so the refusal itself must close the connection, on both connections.
 #[tokio::test(start_paused = true)]
 async fn a_head_refused_when_a_later_get_ends_it_closes_by_itself() {
-    use super::h1_fuzz::{serve_app, WIDE};
+    use super::h1_fuzz::{WIDE, serve_app};
 
     let prefix = format!("GET / HTTP/1.1\r\n{HOST}x-long: {}\r\n", "v".repeat(3_000));
     let (start, rest) = prefix.split_at(crate::h1::FIRST);
@@ -4767,7 +4759,7 @@ async fn an_idle_feed_releases_its_subscriber_on_fin() {
 /// A generic stream keeps the ordinary half-close rule even when it uses SSE framing.
 #[tokio::test(start_paused = true)]
 async fn a_finite_event_stream_delivers_its_tail_after_fin() {
-    use futures_util::{stream, StreamExt};
+    use futures_util::{StreamExt, stream};
     use tokio::sync::oneshot;
 
     for http11 in [true, false] {
@@ -4821,7 +4813,7 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
 #[cfg(feature = "feed")]
 #[tokio::test(start_paused = true)]
 async fn a_slow_reader_gets_the_produced_feed_bytes_after_fin() {
-    use futures_util::{stream, StreamExt};
+    use futures_util::{StreamExt, stream};
     use std::task::Poll;
     use tokio::sync::oneshot;
 
@@ -4844,11 +4836,7 @@ async fn a_slow_reader_gets_the_produced_feed_bytes_after_fin() {
                 }))
                 .chain(stream::poll_fn(move |_| {
                     let _held = &held;
-                    if ends {
-                        Poll::Ready(None)
-                    } else {
-                        Poll::Pending
-                    }
+                    if ends { Poll::Ready(None) } else { Poll::Pending }
                 }));
             feed.live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0))))
                 .into_http()
@@ -5470,9 +5458,9 @@ async fn a_live_upload_gets_a_visible_failure_at_the_discard_cap_but_can_wait_ju
             crate::watch::Answer { inner, watch: None, connect: false }
         });
         let server = tokio::spawn(async move {
-            assert!(crate::h1::serve(io, service, HTTP, Some(Duration::from_secs(1)), false, &AtomicBool::new(false))
-                .await
-                .is_none());
+            assert!(
+                crate::h1::serve(io, service, HTTP, Some(Duration::from_secs(1)), false, &AtomicBool::new(false)).await.is_none()
+            );
         });
         client.write_all(format!("POST / HTTP/1.1\r\n{HOST}content-length: 32768\r\n\r\n").as_bytes()).await.unwrap();
         tokio::time::timeout(SOON, observed).await.unwrap().unwrap();
@@ -5509,11 +5497,7 @@ async fn a_live_pipeline_keeps_its_slow_work(streaming: bool) {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 Ok::<_, std::io::Error>(Bytes::from_static(b"slow"))
             };
-            if streaming {
-                Body::from_stream(futures_util::stream::once(wait))
-            } else {
-                Body::from(wait.await.unwrap())
-            }
+            if streaming { Body::from_stream(futures_util::stream::once(wait)) } else { Body::from(wait.await.unwrap()) }
         }
     };
     let table = Table::new().route("/", get(|| async { "hi" })).route("/slow", get(handler));
@@ -5938,7 +5922,7 @@ async fn header_name_spellings_reach_the_app_in_order_on_both_connections() {
 /// as `scan` gives them, so the refusal read is `build`'s own.
 #[test]
 fn a_header_name_http_refuses_is_refused() {
-    use crate::h1::head::{build, Refusal, Scanned};
+    use crate::h1::head::{Refusal, Scanned, build};
     let refused = [
         "",
         "x a",

@@ -131,20 +131,20 @@ pub(crate) mod head;
 
 use std::{
     convert::Infallible,
-    future::{poll_fn, Future},
+    future::{Future, poll_fn},
     io,
-    pin::{pin, Pin},
+    pin::{Pin, pin},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
-    task::{ready, Context, Poll},
+    task::{Context, Poll, ready},
     time::Duration,
 };
 
 use bytes::{Buf, Bytes, BytesMut};
-use http::{header, HeaderMap, Method, StatusCode, Version};
+use http::{HeaderMap, Method, StatusCode, Version, header};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use body::{Asks, Broken, Feed, Step};
-use head::{Asked, Coding, Head, Known, Refusal};
+use head::{Asked, Coding, Head, Known, OnEof, Refusal};
 
 use crate::{body::Body, upgrade::Offered, watch::Answered};
 
@@ -530,9 +530,6 @@ struct Conn<I> {
     unflushed: bool,
     /// The last send waited for the IO to take more ([`Conn::poll_send`]).
     stalled: bool,
-    /// This answer is an open-ended feed subscription that can end while idle after EOF.
-    #[cfg(feature = "feed")]
-    live_subscription: bool,
     /// A read found a clean end. Bytes already read remain available to the parser.
     eof: bool,
     /// A read failed: the connection's end ([`Conn::fail_read`]). An active body reader is given
@@ -697,8 +694,6 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             tail: [0; 3],
             unflushed: false,
             stalled: false,
-            #[cfg(feature = "feed")]
-            live_subscription: false,
             eof: false,
             read_failed: false,
             discard_left: PASSED,
@@ -1442,16 +1437,16 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// While an answer's body waits, check for a read error before writing more, as hyper
     /// reads before it writes. If [`Conn::poll_body`] already looked on this poll (`waited`),
     /// do not look twice. Flush the answer so far and bound any quiet wait.
-    fn poll_meanwhile(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+    fn poll_meanwhile(&mut self, cx: &mut Context<'_>, on_eof: OnEof) -> io::Result<()> {
         if !self.waited {
             self.poll_left(cx)?;
         }
         // Everything written so far goes out: the answers before this one, the pieces of a
         // stream.
-        self.send_while_waiting::<true>(cx)
+        self.send_while_waiting(cx, on_eof)
     }
 
-    fn send_while_waiting<const BODY: bool>(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+    fn send_while_waiting(&mut self, cx: &mut Context<'_>, _on_eof: OnEof) -> io::Result<()> {
         let flushed = match self.poll_send(cx) {
             Poll::Ready(result) => {
                 result?;
@@ -1462,7 +1457,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // A feed's producer is pending here, not just its writer. Keep it alive until all
         // produced bytes have flushed, and do not arm a quiet timer just to cut it now.
         #[cfg(feature = "feed")]
-        if BODY && flushed && self.eof && self.live_subscription && self.gone > self.begun {
+        if flushed && self.eof && _on_eof == OnEof::CutIdle && self.gone > self.begun {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
         self.bound_wait(cx, flushed)
@@ -1617,7 +1612,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         // While the handler waits, everything written so far goes out: the answers before this
         // one.
-        if let Err(error) = self.send_while_waiting::<false>(cx) {
+        if let Err(error) = self.send_while_waiting(cx, OnEof::Finish) {
             return Poll::Ready(Err(self.gave_up(error, asked)));
         }
         Poll::Pending
@@ -1661,15 +1656,19 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // encoding as HEAD so the encoder does not synthesize Content-Length: 0; unlike
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
-        let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
-            .map(|(coding, last)| (coding, TUNNEL || last));
+        let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing);
         #[cfg(feature = "feed")]
-        {
-            self.live_subscription = known == Known::Unknown
-                && matches!(written, Ok((Coding::Chunked | Coding::Close, _)))
+        let written = written.map(|(mut coding, last)| {
+            if known == Known::Unknown
                 && parts.status == StatusCode::OK
-                && parts.extensions.get::<corten_feed::LiveSubscription>().is_some();
-        }
+                && let Coding::Chunked(on_eof) | Coding::Close(on_eof) = &mut coding
+                && parts.extensions.get::<corten_feed::LiveSubscription>().is_some()
+            {
+                *on_eof = OnEof::CutIdle;
+            }
+            (coding, last)
+        });
+        let written = written.map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {
             // The next request's headers are built in this map: none of this answer's may remain.
             debug_assert!(parts.headers.is_empty());
@@ -1782,11 +1781,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         match coding {
             Coding::Length(0) => Ok(true),
             Coding::Length(_) => Err(io::Error::other("an answer's body ended before its Content-Length")),
-            Coding::Chunked => {
+            Coding::Chunked(_) => {
                 self.out.extend_from_slice(b"0\r\n\r\n");
                 Ok(true)
             }
-            Coding::Close => Ok(false),
+            Coding::Close(_) => Ok(false),
         }
     }
 
@@ -1826,7 +1825,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     ///
     /// Apart from [`Conn::poll_body`], which a body that does not wait never leaves.
     #[inline(never)]
-    fn poll_waiting(&mut self, cx: &mut Context<'_>, body: &mut Answered, late: bool) -> Poll<io::Result<Option<Bytes>>> {
+    fn poll_waiting(
+        &mut self,
+        cx: &mut Context<'_>,
+        body: &mut Answered,
+        late: bool,
+        on_eof: OnEof,
+    ) -> Poll<io::Result<Option<Bytes>>> {
         if late {
             if let Poll::Ready(Err(error)) = self.poll_send(cx) {
                 return Poll::Ready(Err(error));
@@ -1834,7 +1839,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         let mut turns = 0;
         loop {
-            self.poll_meanwhile(cx)?;
+            self.poll_meanwhile(cx, on_eof)?;
             if self.feed.is_none() {
                 return Poll::Pending;
             }
@@ -1919,7 +1924,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 if ahead.is_none() {
                     match Self::poll_piece(cx, body)? {
                         Poll::Ready(next) => *ahead = Some(next),
-                        Poll::Pending => match self.poll_waiting(cx, body, late)? {
+                        Poll::Pending => match self.poll_waiting(cx, body, late, coding.on_eof())? {
                             Poll::Ready(next) => *ahead = Some(next),
                             Poll::Pending => return Poll::Pending,
                         },
@@ -1931,7 +1936,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 Some(next) => next,
                 None => match Self::poll_piece(cx, body)? {
                     Poll::Ready(next) => next,
-                    Poll::Pending => match self.poll_waiting(cx, body, late)? {
+                    Poll::Pending => match self.poll_waiting(cx, body, late, coding.on_eof())? {
                         Poll::Ready(next) => next,
                         Poll::Pending => return Poll::Pending,
                     },
@@ -1970,12 +1975,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 // Shorter than its head said: sent, and the connection closes.
                 ends.then_some(false)
             }
-            Coding::Chunked => {
+            Coding::Chunked(_) => {
                 head::chunk_size(&mut self.out, piece.len());
                 self.put(piece, if ends { b"\r\n0\r\n\r\n" } else { b"\r\n" });
                 ends.then_some(true)
             }
-            Coding::Close => {
+            Coding::Close(_) => {
                 self.put(piece, b"");
                 ends.then_some(false)
             }
@@ -2429,11 +2434,7 @@ mod tests {
             let before = conn.discard_left;
             conn.poll_left(cx).unwrap();
             assert!(before - conn.discard_left <= TURN as usize, "only a batch may be read on one poll");
-            if conn.eof {
-                Poll::Ready(conn.discard_left)
-            } else {
-                Poll::Pending
-            }
+            if conn.eof { Poll::Ready(conn.discard_left) } else { Poll::Pending }
         }));
         let left = tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap();
         assert_eq!(left, PASSED - (TURN as usize * 2 + 1));
