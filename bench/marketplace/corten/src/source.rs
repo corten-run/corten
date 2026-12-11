@@ -162,6 +162,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reused_connection_lost_after_the_get_is_not_replayed() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let source = Source::api(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let upstream = std::thread::spawn(move || {
+            let mut socket = accept_get(&listener);
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            for id in ["warm", "lost"] {
+                let mut reader = BufReader::new(&mut socket);
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut head).unwrap(), 0);
+                }
+                assert!(head.starts_with(&format!("GET /marketplace/records/{id} HTTP/1.1\r\n")));
+                if id == "warm" {
+                    socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").unwrap();
+                }
+            }
+            // The peer received the second GET but closes before responding.
+            listener
+        });
+        assert!(source.native_record("warm", None).await.unwrap().is_none());
+        assert!(source.native_record("lost", None).await.is_err());
+        assert_eq!(upstream.join().unwrap().accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+
+    #[tokio::test]
     async fn native_timeout_closes_upstream_before_returning() {
         use std::{
             io::{BufRead, BufReader, Read, Write},

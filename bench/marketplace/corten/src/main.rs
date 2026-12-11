@@ -673,8 +673,15 @@ mod tests {
         tokio::time::sleep(source::UPSTREAM_IDLE + std::time::Duration::from_millis(100)).await;
         assert_eq!(app.get(&item).await.status(), StatusCode::OK);
         let seen = upstream.stop();
-        let answers: Vec<_> = seen.iter().filter_map(|(_, c, event)| matches!(event, Seen::Answered(_)).then_some(*c)).collect();
-        assert_eq!(answers, [0, 0, 1], "{seen:?}");
+        let line = "GET /marketplace/records/item_1 HTTP/1.1";
+        let answers: Vec<_> = seen
+            .iter()
+            .filter_map(|(_, c, event)| match event {
+                Seen::Answered(path) => Some((*c, path.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers, [(0, line), (0, line), (1, line)], "{seen:?}");
     }
 
     /// An item page whose upstream connection sat idle past the fixture's keep-alive is answered
