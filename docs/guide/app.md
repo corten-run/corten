@@ -2477,10 +2477,11 @@ either is never the same twice), an answer nothing may
 keep (`NoStore`, or `no_store` on its route) or that is immutable, one with an `ETag` or an encoding of its own, a stream, a
 relayed page, an error, a write and an API's answer. A body of exact size the app did not hand
 over whole (its own `Body::new`, or a request body it sends back) is tagged only for a request
-whose `If-None-Match` names a tag, `HEAD` included: Corten then reads it whole first, so that
-answer's head waits until the body ends (its trailers too), with no deadline of its own, and loses
-the body's trailer frames and `Trailer` header. Any other request, an empty `If-None-Match` or one
-that names no tag included, gets it untagged and unread
+whose `If-None-Match` names a tag, `HEAD` included: Corten then reads it whole first, with no
+deadline of its own. On a successful read, the head waits until the body ends (its trailers too),
+and the trailer frames and `Trailer` header are dropped. A body that fails while read gives an
+empty `private, no-store` answer instead. Any other request, an empty `If-None-Match` or one that
+names no tag included, gets it untagged and unread
 ([deploying](deploy.md#response-compression)). An answer compression sends as it is (a PNG, a
 PDF, `no-transform`) is tagged as well: its `304` saves no compression, but the whole body.
 A header of the app's own that only some answers at one URL carry (`Content-Disposition`, `Link`)
