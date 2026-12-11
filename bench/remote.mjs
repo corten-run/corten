@@ -11,6 +11,7 @@ const repo = fileURLToPath(new URL("..", import.meta.url));
 const remote = "/root/corten-bench";
 const tag = "corten-bench-remote";
 const hour = 3_600_000;
+const clientHeavyProfile = "client-heavy-comparison-v1";
 const groups = {
   "json-api": ["json-api", "c-32", 12, "j1", "results/j1", "summary.json", ["--group", "json-api", "--build"]],
   "catalog-page": ["catalog", "c-32", 12, "c1", "results/c1", "summary.json", ["--group", "catalog-page", "--build"]],
@@ -19,9 +20,9 @@ const groups = {
   "live-delivery": ["live", "c-8", 4, "remote", "results/parity/remote", "coverage.json", ["--group", "live-delivery", "--build", "--profile", "native-feed", "--measure"]],
   "recoverable-live": ["recoverable-live", "c-8", 4, "remote", "results/remote", "coverage.json", ["--build", "--profile", "native-feed", "--measure"]],
   "mixed-production": ["mixed-production", "c-8", 8, "w1", "results/w1", "summary.json", ["--build", "--measure"]],
-  "hardening": ["hardening", "c-8", 6, "remote", "results/remote", "summary.json",
-    ["--build", "--review", "standalone-remote", "--out", "bench/hardening/results/remote"]],
-  "client-heavy": ["client-heavy", "c-8", 3, "remote", null, "result.json", []],
+  "hardening": ["hardening", "c-8", 6, "w1", "results/w1", "summary.json",
+    ["--build", "--review", "standalone-remote", "--out", "bench/hardening/results/w1"]],
+  "client-heavy": ["client-heavy", "c-8", 3, "remote", null, "result.json", ["--profile", clientHeavyProfile]],
 };
 const usage = `Usage: node bench/remote.mjs --group <name> [--size <slug>] [--region <slug>]
        [--commit <ref>] [--ssh-key <id>] [--context <name>] [--dry-run] [-- <runner args>]
@@ -67,8 +68,18 @@ export function options(argv) {
       if (o[key] !== undefined && !/^[a-z0-9][a-z0-9-]*$/.test(o[key])) throw new Error(`invalid --${key}`);
     if (extra.some((arg) => /^--(?:out|group|build-ref)(?:=|$)/.test(arg)))
       throw new Error("runner output, group and source are set by remote.mjs");
+    if (o.group === "client-heavy") {
+      const i = extra.findIndex((arg) => /^--profile(?:=|$)/.test(arg));
+      if (i !== -1) {
+        if (extra[i] !== "--profile" || extra[i + 1] !== clientHeavyProfile ||
+            extra.slice(i + 2).some((arg) => /^--profile(?:=|$)/.test(arg)))
+          throw new Error(`Client Heavy uses --profile ${clientHeavyProfile} only`);
+        extra.splice(i, 2); // The recipe already supplies it.
+      }
+    }
   }
-  return { ...o, extra };
+  if (o.context === "") throw new Error("--context cannot be empty");
+  return { ...o, context: o.context ?? "default", extra };
 }
 
 export function plan(o, commit, now = new Date(), suffix = randomBytes(4).toString("hex")) {
@@ -95,7 +106,7 @@ export function plan(o, commit, now = new Date(), suffix = randomBytes(4).toStri
   return { group: o.group, commit, size, region, name, output, result, summary, hours, run };
 }
 
-const doctl = (o, ...args) => ["doctl", ...(o.context ? ["--context", o.context] : []), ...args];
+const doctl = (o, ...args) => ["doctl", "--context", o.context, ...args];
 const droplet = (o, ...args) => doctl(o, "compute", "droplet", ...args);
 const list = (o) => droplet(o, "list", "--tag-name", tag, "--output", "json");
 const get = (o, id) => droplet(o, "get", id, "--output", "json");
@@ -105,22 +116,62 @@ const create = (o, p, key) => droplet(o, "create", p.name, "--image", "ubuntu-24
   "--size", p.size, "--region", p.region, "--ssh-keys", key, "--tag-name", tag, "--droplet-agent=false",
   "--output", "json", "--http-retry-max", "0");
 const validId = (id) => /^[1-9]\d*$/.test(String(id));
-// doctl writes its error to stdout under --output json and to stderr otherwise.
-const notFound = (error, id) =>
-  new RegExp(`(?:GET|DELETE) https?://[^\\s"]+/v2/droplets/${id}: 404(?:\\s|$)`).test(`${error.stderr ?? ""}\n${error.stdout ?? ""}`);
+// With --output json, doctl puts the HTTP error envelope on stdout.
+function notFound(error, id) {
+  let errors;
+  try { ({ errors } = JSON.parse(error.stdout)); } catch { return false; }
+  const request = Array.isArray(errors) && errors.length === 1 && typeof errors[0]?.detail === "string"
+    ? /^GET https:\/\/api\.digitalocean\.com\/v2\/droplets\/([1-9]\d*): 404(?: [^\r\n]*)?$/.exec(errors[0].detail) : null;
+  return request?.[1] === id;
+}
 const json = async (args, opts) => JSON.parse(await command(args, opts));
 
 export async function destroy(o, id, invoke = command, pause = sleep) {
-  // An unacknowledged DELETE may still have worked. Only an exact-ID 404 proves absence.
-  try { await invoke(remove(o, id), { detached: true }); } catch (error) {
-    if (!notFound(error, id)) console.error(`DELETE not acknowledged for droplet ${id}; checking exact ID`);
+  const deadline = Date.now() + 120_000;
+  const remaining = () => deadline - Date.now();
+  // A failed GET is not proof of absence. Keep retrying the same ID.
+  while (remaining() > 0) {
+    try { await invoke(remove(o, id), { timeout: Math.min(20_000, remaining()), detached: true }); }
+    catch { console.error(`DELETE not acknowledged for droplet ${id}; checking exact ID`); }
+    if (remaining() <= 0) break;
+    try { await invoke(get(o, id), { timeout: Math.min(20_000, remaining()), detached: true }); }
+    catch (error) {
+      if (notFound(error, id)) { console.log(`Droplet ${id} is gone`); return; }
+    }
+    if (remaining() > 0) await pause(Math.min(5_000, remaining()));
   }
-  for (let i = 0; i < 6; i++) {
-    try { await invoke(get(o, id), { timeout: 20_000, detached: true }); }
-    catch (error) { if (notFound(error, id)) { console.log(`Droplet ${id} is gone`); return; } }
-    if (i < 5) await pause(5_000);
+  throw new Error(`Could not verify deletion of droplet ${id}; check the account and retry if present:\n${shell(remove(o, id))}`);
+}
+
+async function destroyAll(o, ids, invoke, pause, signal) {
+  const failures = [];
+  for (const id of ids) {
+    signal?.throwIfAborted();
+    try { await destroy(o, id, invoke, pause); } catch (error) { failures.push(error.message); }
   }
-  throw new Error(`could not verify deletion of droplet ${id}; check the account before retrying`);
+  if (failures.length) throw new Error(failures.join("\n"));
+}
+
+async function findLateCreates(o, name, invoke, pause) {
+  // An empty list can precede a late create. Look through the full window,
+  // without requiring a tag to be visible yet.
+  const scan = droplet(o, "list", "--output", "json");
+  const deadline = Date.now() + 180_000;
+  const remaining = () => deadline - Date.now();
+  const ids = new Set();
+  let listed = false;
+  while (remaining() > 0) {
+    try {
+      const rows = JSON.parse(await invoke(scan, { timeout: Math.min(10_000, remaining()), detached: true }));
+      if (!Array.isArray(rows)) throw new Error("invalid droplet list");
+      for (const row of rows) if (row?.name === name && validId(row.id)) ids.add(String(row.id));
+      listed = true;
+    } catch { listed = false; }
+    if (remaining() > 0) await pause(Math.min(10_000, remaining()));
+  }
+  if (!listed || !ids.size)
+    console.error(`WARNING: create outcome uncertain for ${name}; check this exact name by hand:\n${shell(scan)}`);
+  return [...ids];
 }
 
 export function oldIds(rows, cutoff) {
@@ -135,12 +186,7 @@ async function cleanup(o, signal) {
     return;
   }
   const cutoff = Date.now() - age * hour;
-  const failures = [];
-  for (const id of oldIds(await json(list(o), { signal }), cutoff)) {
-    signal.throwIfAborted();
-    try { await destroy(o, id); } catch (error) { failures.push(error.message); }
-  }
-  if (failures.length) throw new Error(failures.join("\n"));
+  await destroyAll(o, oldIds(await json(list(o), { signal }), cutoff), command, sleep, signal);
 }
 
 // The archive supplies files; a one-commit Git directory supplies the real HEAD and
@@ -263,7 +309,7 @@ export async function run(o, signal, invoke = command, pause = sleep) {
   mkdirSync(resolve(repo, "bench/results-remote"), { recursive: true });
   mkdirSync(local("."));
   const receipt = { group: p.group, commit, size: p.size, region: p.region, name: p.name, startedAt: null, endedAt: null, exitCode: null, summary: null };
-  let id;
+  let id, ids = [];
   try {
     mkdirSync(local(".upload"), { mode: 0o700 });
     for (const args of sourceCommands(p)) await invoke(args, { signal, timeout: 15 * 60_000 });
@@ -274,13 +320,11 @@ export async function run(o, signal, invoke = command, pause = sleep) {
       const [created] = await read(create(o, p, key), { detached: true });
       if (created?.name !== p.name || !validId(created.id)) throw new Error("create returned no matching ID");
       id = String(created.id);
+      ids = [id];
     } catch {
-      const rows = await read(list(o), { detached: true }).catch(() => []);
-      const matches = rows.filter((d) => d.name === p.name && Array.isArray(d.tags) && d.tags.includes(tag) && validId(d.id));
-      if (matches.length !== 1) throw new Error(`create outcome unknown for ${p.name}; check the exact name or use --cleanup later`);
-      id = String(matches[0].id);
-      receipt.dropletId = id;
-      throw new Error(`create not acknowledged; removing recovered droplet ${id}`);
+      ids = await findLateCreates(o, p.name, invoke, pause);
+      if (ids.length === 1) receipt.dropletId = ids[0];
+      throw new Error(`create not acknowledged for ${p.name}; cleaning up any matching droplets`);
     }
     receipt.dropletId = id;
     console.log(`Created droplet ${id} (${p.name})`);
@@ -322,11 +366,18 @@ export async function run(o, signal, invoke = command, pause = sleep) {
     }
     receipt.endedAt ??= new Date().toISOString();
     const errors = [];
-    try { await invoke(wire.log, { signal, timeout: 120_000 }); }
+    const copy = async (args, timeout) => {
+      try { await invoke(args, { signal, timeout }); }
+      catch {
+        await pause(5_000, undefined, { signal });
+        await invoke(args, { signal, timeout });
+      }
+    };
+    try { await copy(wire.log, 120_000); }
     catch { errors.push("could not download log"); }
     try {
       await invoke(wire.pack, { signal, timeout: 30 * 60_000 });
-      await invoke(wire.results, { signal, timeout: 30 * 60_000 });
+      await copy(wire.results, 30 * 60_000);
       mkdirSync(local("results"));
       await invoke(wire.unpack, { signal, timeout: 30 * 60_000 });
     } catch { errors.push("could not download results"); }
@@ -336,7 +387,7 @@ export async function run(o, signal, invoke = command, pause = sleep) {
     return receipt.exitCode;
   } finally {
     try {
-      if (id) await destroy(o, id, invoke, pause);
+      await destroyAll(o, ids, invoke, pause);
     } finally {
       receipt.endedAt ??= new Date().toISOString();
       writeFileSync(local("remote.json"), JSON.stringify(receipt, null, 2) + "\n");
