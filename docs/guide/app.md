@@ -2489,6 +2489,8 @@ empty `private, no-store` answer instead. Any other request, an empty `If-None-M
 names no tag included, gets it untagged and unread
 ([deploying](deploy.md#response-compression)). An answer compression sends as it is (a PNG, a
 PDF, `no-transform`) is tagged as well: its `304` saves no compression, but the whole body.
+Adding or removing the compression opt-out changes the generated tag: an old tag alone cannot
+revalidate a copy with the old compression policy.
 A header of the app's own that only some answers at one URL carry (`Content-Disposition`, `Link`)
 is not in the tag, and a cache keeps the stored one
 on a `304`; send such a header on every answer at that URL, or none. The hash's key is made when the

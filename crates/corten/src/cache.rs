@@ -896,7 +896,8 @@ pub(crate) struct Unrepeatable;
 /// request counted 55 instructions more (`bench/request-cost`, `page-browser`, at `dd17a6e8c`),
 /// which is why [`untagged`] is kept in line.
 pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&BesideATag>) -> Response {
-    let ready = given.is_some_and(|lines| lines.0);
+    let known_opt_out = given.and_then(|lines| lines.0);
+    let ready = known_opt_out.is_some();
     if res.status() != StatusCode::OK
         || (!ready && untagged(res.headers()))
         || res.extensions().get::<crate::answer::Relayed>().is_some()
@@ -920,16 +921,14 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
         parts.headers.remove(header::TRAILER);
         (hash(&parts.extensions, &bytes), Body::empty(), Some(bytes))
     };
-    let tag = tagged(hashed, &parts.headers, ready);
+    let opted_out = cfg!(feature = "compress") && known_opt_out.unwrap_or_else(|| no_transform(parts.headers.get_all(header::CACHE_CONTROL).iter()));
+    let tag = tagged(hashed, &parts.headers, ready, opted_out);
     if has.iter().any(|line| names(line.as_bytes(), &tag[2..])) {
         parts.status = StatusCode::NOT_MODIFIED;
         // What a cache updates its copy with (RFC 9110 15.4.5): not the body's type or length, and
         // the `Vary` compression would have given the `200`.
         #[cfg(feature = "compress")]
-        if crate::compress::varies(
-            parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or(""),
-            &parts.headers,
-        ) {
+        if !opted_out && crate::compress::supports(parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("")) {
             crate::compress::vary(&mut parts.headers);
         }
         parts.headers.remove(header::CONTENT_TYPE);
@@ -972,7 +971,8 @@ impl http_body::Body for Unsized {
 #[cfg(test)]
 fn weak_tag(body: &[u8], headers: &HeaderMap) -> [u8; 20] {
     let body = bytes::Bytes::copy_from_slice(body);
-    tagged(crate::kept::Kept::hashed(&http::Extensions::new(), &body, &*TAG_KEY), headers, false)
+    let opted_out = cfg!(feature = "compress") && no_transform(headers.get_all(header::CACHE_CONTROL).iter());
+    tagged(crate::kept::Kept::hashed(&http::Extensions::new(), &body, &*TAG_KEY), headers, false, opted_out)
 }
 
 /// Whether a header line of an answer leaves it without a tag ([`tag`]): a tag or an encoding of
@@ -1011,16 +1011,17 @@ fn counts(name: &header::HeaderName) -> bool {
 /// either, so it holds of every scope; where a line comes to, its scope's answers are searched
 /// as any other's.
 #[derive(Clone, Copy)]
-pub(crate) struct BesideATag(bool);
+pub(crate) struct BesideATag(Option<bool>);
 
 impl BesideATag {
     pub(crate) fn of(lines: &HeaderMap) -> Self {
-        BesideATag(!untagged(lines) && !lines.keys().any(counts))
+        let beside = !untagged(lines) && !lines.keys().any(counts);
+        BesideATag(beside.then(|| cfg!(feature = "compress") && no_transform(lines.get_all(header::CACHE_CONTROL).iter())))
     }
 
     #[cfg(test)]
     pub(crate) fn holds(self) -> bool {
-        self.0
+        self.0.is_some()
     }
 }
 
@@ -1028,7 +1029,7 @@ impl BesideATag {
 /// ([`crate::kept::Kept::hashed`]), and the headers that count, in the order the answer has them:
 /// found among all of them, or, for an answer whose other lines are beside a tag (`ready`,
 /// [`tag`]), its `Content-Type` alone, the one line of such an answer that can count.
-fn tagged(mut hasher: std::hash::DefaultHasher, headers: &HeaderMap, ready: bool) -> [u8; 20] {
+fn tagged(mut hasher: std::hash::DefaultHasher, headers: &HeaderMap, ready: bool, opted_out: bool) -> [u8; 20] {
     use std::hash::Hasher;
     let mut line = |name: &header::HeaderName, value: &HeaderValue| {
         hasher.write_usize(name.as_str().len());
@@ -1046,6 +1047,10 @@ fn tagged(mut hasher: std::hash::DefaultHasher, headers: &HeaderMap, ready: bool
                 line(name, value);
             }
         }
+    }
+    // A 304 must not leave a previously coded body under a new Vary without Accept-Encoding.
+    if opted_out {
+        hasher.write_u8(1);
     }
     let hash = hasher.finish();
     let mut tag = *b"W/\"0000000000000000\"";

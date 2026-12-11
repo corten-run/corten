@@ -869,7 +869,11 @@ impl Drop for StreamCoder {
 /// `accept-encoding`, whatever its size: a type worth compressing that does not say
 /// `no-transform`. A `304` in place of such an answer sends the same `Vary` (`cache::tag`).
 pub(crate) fn varies(content_type: &str, headers: &HeaderMap) -> bool {
-    varies_as(crate::api::media_type(content_type), headers)
+    supports(content_type) && !forbids_transform(headers)
+}
+
+pub(crate) fn supports(content_type: &str) -> bool {
+    compressible(crate::api::media_type(content_type))
 }
 
 /// [`varies`], for a media type already read from its `Content-Type`.
