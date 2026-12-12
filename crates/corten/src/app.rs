@@ -4183,8 +4183,8 @@ impl<S: Steps> Layer<S> {
         // A live stream's fragments carry no mark, so under `corten dev` it logs a key one draws
         // when its headers as sent let a shared cache keep it.
         #[cfg(debug_assertions)]
-        if let Some(path) = &path {
-            crate::LiveShared::note(&res, path);
+        if self.shared.dev {
+            crate::LiveShared::note(&res, page.target.uri.path());
         }
         // An answer given its scope's lines in one pass brought no line but its type, so what
         // its lines say of buffered coding is its scope's. The tag stage may replace the answer.
