@@ -4112,7 +4112,7 @@ impl<S: Steps> Layer<S> {
         } else {
             credentials.personal(|| headers.contains_key(header::AUTHORIZATION))
         };
-        let mut has = if !own && mount.is_none() { cache::request_tags(req.method(), headers, accepts_coding) } else { None };
+        let has = if !own && mount.is_none() { cache::request_tags(req.method(), headers, accepts_coding) } else { None };
         let watch = Watch(self.signal(&credentials, body_limit));
         let cors = cors.cloned();
         #[cfg(feature = "compress")]
@@ -4190,24 +4190,9 @@ impl<S: Steps> Layer<S> {
         if foreign {
             res.headers_mut().insert(header::ALLOW, http::HeaderValue::from_static(""));
         }
-        // An answer given its scope's lines in one pass carries no kept cache mark.
+        // An answer that brings none of its scope's lines is given them all in one pass; any
+        // other has each inserted.
         let ready = self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller);
-        // Compare the handler's lines before security adds its own. A conditional request
-        // needs the ordinary tag stage's match, not just the stored header value.
-        let public_tag = if self.shared.kept.is_some()
-            && !ready
-            && !own
-            && mount.is_none()
-            && matches!(page.target.method, http::Method::GET | http::Method::HEAD)
-        {
-            crate::kept::Kept::request_tag(
-                &res,
-                &mut has,
-                !personal && !caller && !drew_key && mode == Mode::Document && !fetched && scope.beside_a_tag.holds(),
-            )
-        } else {
-            None
-        };
         if !ready {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
             self.policy.headers(&mut res, page.nonce.as_ref(), csp, vary);
@@ -4230,11 +4215,7 @@ impl<S: Steps> Layer<S> {
         }
         // Corten's own routes (assets, the runtime) are settled the same way: they say what they
         // are, and anything that does not gets the default.
-        if let Some(tag) = public_tag.filter(|_| !nonced) {
-            res.headers_mut().append(header::VARY, http::HeaderValue::from_static("cookie"));
-            res.headers_mut().insert(header::ETAG, tag);
-            has = None;
-        } else if !ready {
+        if !ready {
             cache::settle_drawn(&mut res, seen, page.target.uri.path(), drew_key);
         }
         // A live stream's fragments carry no mark, so under `corten dev` it logs a key one draws

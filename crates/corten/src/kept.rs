@@ -863,7 +863,8 @@ pub(crate) struct Kept(Arc<Entry>);
 
 struct Tags {
     body: DefaultHasher,
-    public: OnceLock<Option<HeaderValue>>,
+    // no-transform contributes one bit to the validator of the same body and fields.
+    wire: [OnceLock<HeaderValue>; 2],
 }
 
 fn body_hash<S: BuildHasher<Hasher = DefaultHasher>>(body: &Bytes, key: &S) -> DefaultHasher {
@@ -880,44 +881,11 @@ impl Entry {
     }
 
     fn tags<S: BuildHasher<Hasher = DefaultHasher>>(&self, key: &S) -> &Tags {
-        self.tags.get_or_init(|| Box::new(Tags { body: body_hash(&self.body, key), public: OnceLock::new() }))
+        self.tags.get_or_init(|| Box::new(Tags { body: body_hash(&self.body, key), wire: Default::default() }))
     }
 }
 
 impl Kept {
-    /// An identity GET of a kept answer needs the same validator as HEAD (RFC 9111
-    /// section 4.3.5). Request the normal tag stage unless its finished tag can stand in.
-    pub(crate) fn request_tag(res: &Response, has: &mut Option<Vec<HeaderValue>>, public: bool) -> Option<HeaderValue> {
-        let kept = res.extensions().get::<Self>()?;
-        let conditions = has.get_or_insert_with(Vec::new);
-        if public && conditions.is_empty() {
-            kept.public_tag(res)
-        } else {
-            None
-        }
-    }
-
-    /// Only reuse the finished validator on the original representation. A middleware may
-    /// change the body, add a field or mark, or reorder the lines included in the hash.
-    fn public_tag(&self, res: &Response) -> Option<HeaderValue> {
-        if res.status() != StatusCode::OK || res.extensions().len() != 1 {
-            return None;
-        }
-        let bytes = res.body().held()?;
-        let entry = &self.0;
-        if !entry.has_body(bytes) {
-            return None;
-        }
-        let headers = res.headers();
-        if headers.len() != entry.head.len() + 1
-            || !headers.iter().filter(|(n, _)| *n != header::AGE).eq(entry.head.iter().map(|(n, v)| (n, v)))
-        {
-            return None;
-        }
-        let tags = entry.tags(&*crate::cache::TAG_KEY);
-        tags.public.get_or_init(|| crate::cache::public_tag(headers, &tags.body)).clone()
-    }
-
     /// The cache's mark of the kept answer these are the extensions of, which its handler's
     /// answer carried as an extension of its own (`crate::cache::Typed`).
     pub(crate) fn typed(extensions: &http::Extensions) -> Option<crate::cache::Typed> {
@@ -929,16 +897,30 @@ impl Kept {
         entry.has_body(body).then_some(&**entry)
     }
 
-    /// The tag's hasher with `body` read, which `start` makes: kept with the answer `body` is
-    /// from, so only its first tag reads the body.
-    pub(crate) fn hashed<S: BuildHasher<Hasher = DefaultHasher>>(
+    /// Called only after the ordinary request and response eligibility checks. Middleware may
+    /// replace the body or edit/reorder the lines that contribute to its validator.
+    pub(crate) fn validator(
         extensions: &http::Extensions,
         body: &Bytes,
-        key: &S,
-    ) -> DefaultHasher {
-        match Kept::of(extensions, body) {
-            Some(entry) => entry.tags(key).body.clone(),
-            None => body_hash(body, key),
+        headers: &HeaderMap,
+        ready: bool,
+        opted_out: bool,
+    ) -> HeaderValue {
+        let make = |hash| {
+            HeaderValue::from_bytes(&crate::cache::tagged(hash, headers, ready, opted_out)).expect("hex is a header value")
+        };
+        let key = &*crate::cache::TAG_KEY;
+        let Some(entry) = Self::of(extensions, body) else { return make(body_hash(body, key)) };
+        let tags = entry.tags(key);
+        let make = || make(tags.body.clone());
+        if !ready
+            && headers.iter().filter(|(n, _)| crate::cache::counts(n)).eq(
+                entry.head.iter().filter(|(n, _)| crate::cache::counts(n)).map(|(n, v)| (n, v)),
+            )
+        {
+            tags.wire[usize::from(opted_out)].get_or_init(make).clone()
+        } else {
+            make()
         }
     }
 
@@ -2598,12 +2580,13 @@ mod tests {
         let kept = answers.keep(entry(&answers, "/p", None, 60, 2000)).expect("kept");
         let mut extensions = http::Extensions::new();
         extensions.insert(Kept(kept.clone()));
-        let key = std::hash::RandomState::new();
-        let hash = |body: &Bytes| Kept::hashed(&extensions, body, &key).finish();
+        let headers = HeaderMap::new();
+        let hash = |body: &Bytes| Kept::validator(&extensions, body, &headers, false, false);
         let copy = Bytes::copy_from_slice(&kept.body);
         assert!(kept.tags.get().is_none());
         assert_eq!(hash(&copy), hash(&kept.body), "the same bytes, the same hash, kept or not");
-        assert!(kept.tags.get().is_some(), "kept for the next tag");
+        let tag = hash(&kept.body);
+        assert_eq!(tag.as_bytes().as_ptr(), hash(&kept.body).as_bytes().as_ptr(), "reuse the finished header allocation");
         assert_eq!(hash(&kept.body), hash(&copy));
         let other = Bytes::from_static(b"another body");
         assert_ne!(hash(&other), hash(&kept.body), "a body a middleware put in its place");

@@ -5218,7 +5218,8 @@ fn kept_routes(runs: &Runs) -> Table {
 }
 
 /// A kept answer is the same representation on the wire for GET and HEAD. In particular, the
-/// length HEAD sends is the length after negotiation, and the validator is not HEAD-only.
+/// length HEAD sends is the length after negotiation. HEAD includes a validator even when
+/// a GET without a condition or coding would not ask for one.
 #[tokio::test]
 async fn a_kept_page_head_has_its_get_headers_and_no_content() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -5259,14 +5260,22 @@ async fn a_kept_page_head_has_its_get_headers_and_no_content() {
         let (miss, length) = ask("HEAD", "identity", 200).await;
         assert!(!miss.contains_key(header::AGE) && length == 0);
         assert_eq!(runs.count(), before + 1, "a HEAD miss ran the handler");
-        assert!(!ask("GET", "identity", 200).await.0.contains_key(header::AGE), "a HEAD miss did not fill the store");
+        let (fill, _) = ask("GET", "identity", 200).await;
+        assert!(!fill.contains_key(header::AGE), "a HEAD miss did not fill the store");
+        assert!(!fill.contains_key(header::ETAG), "admission alone does not request a tag");
+        let mut identity_tag = None;
         for offer in ["identity", "gzip", "br", "zstd"] {
             let (mut get, length) = ask("GET", offer, 200).await;
             let (mut head, head_length) = ask("HEAD", offer, 200).await;
             assert_eq!(runs.count(), before + 2, "{offer}: a kept HEAD skipped the handler");
             assert_eq!(head_length, 0, "{offer}");
             assert_eq!(head[header::CONTENT_LENGTH], length.to_string(), "{offer}");
-            assert!(get.contains_key(header::ETAG), "{offer}: a HEAD must not freshen an old untagged copy");
+            if offer == "identity" {
+                assert!(!get.contains_key(header::ETAG));
+                identity_tag = Some(head.remove(header::ETAG).expect("HEAD must not freshen an old untagged copy"));
+            } else {
+                assert_eq!(get.get(header::ETAG), identity_tag.as_ref());
+            }
             assert_eq!(
                 head.get(header::CONTENT_ENCODING).map(|value| value.to_str().unwrap()),
                 (cfg!(feature = "compress") && offer != "identity").then_some(offer)
@@ -5640,7 +5649,7 @@ async fn a_kept_page_still_passes_every_middleware() {
     assert!(none.is_empty() && headers["x-request"] == "3", "{headers:?}");
 }
 
-/// Compare an unconditional hit to the ordinary tag stage (a nonmatching condition).
+/// Compare a hit to a render in an app with the store disabled.
 /// The entry survives all these middleware edits; neither its cached tag nor its public
 /// cache policy may overwrite the answer this particular request would have been given.
 #[tokio::test]
@@ -5675,12 +5684,14 @@ async fn a_kept_validator_follows_the_response_out_of_middleware() {
     }
     let runs = Runs::default();
     let router = App::new(Routes::from(kept_routes(&runs))).middleware(Edit).router();
-    let (_, filled, _) = fetch(&router, "GET", "/", &[]).await;
+    let none = App::new(Routes::from(kept_routes(&Runs::default()))).middleware(Edit).kept_answers(0).router();
+    let coding = ("accept-encoding", "gzip");
+    let (_, filled, _) = fetch(&router, "GET", "/", &[coding]).await;
     let original = &filled[header::ETAG];
     for edit in ["none", "body", "field", "type", "private", "no-store", "no-transform", "mark", "none"] {
-        let (status, mut hit, body) = fetch(&router, "GET", "/", &[("x-edit", edit)]).await;
-        let (other, mut ordinary, bytes) = fetch(&router, "GET", "/", &[("x-edit", edit), ("if-none-match", "\"other\"")]).await;
-        assert!(hit.remove(header::AGE).is_some() && ordinary.remove(header::AGE).is_some());
+        let (status, mut hit, body) = fetch(&router, "GET", "/", &[coding, ("x-edit", edit)]).await;
+        let (other, ordinary, bytes) = fetch(&none, "GET", "/", &[coding, ("x-edit", edit)]).await;
+        assert!(hit.remove(header::AGE).is_some() && !ordinary.contains_key(header::AGE));
         assert_eq!((status, &hit, body), (other, &ordinary, bytes), "{edit}");
         match edit {
             "none" => assert_eq!(&hit[header::ETAG], original),
@@ -5714,15 +5725,12 @@ async fn a_kept_page_has_the_tag_and_the_coded_bytes_of_the_handler_s_answer() {
         assert_ne!(each.as_ptr(), body.as_ptr(), "{coding}: an app that keeps none makes them each time");
         #[cfg(feature = "compress")]
         assert_eq!(given.get(header::CONTENT_ENCODING).map(|v| v.to_str().unwrap()), (coding != "identity").then_some(coding));
-        // An identity GET hit has its HEAD's validator, but the handler's own GET still does not.
-        let tag = given.get(header::ETAG).cloned().expect("the kept answer's tag");
-        if coding == "identity" {
-            assert!(!made.contains_key(header::ETAG));
-            given.remove(header::ETAG);
-        }
         assert_eq!(given, made, "{coding}");
-        let asked = [("accept-encoding", coding), ("if-none-match", tag.to_str().unwrap())];
-        assert_eq!(fetch(&kept, "GET", "/", &asked).await.0, StatusCode::NOT_MODIFIED, "{coding}");
+        assert_eq!(given.contains_key(header::ETAG), coding != "identity", "{coding}");
+        if let Some(tag) = given.get(header::ETAG) {
+            let asked = [("accept-encoding", coding), ("if-none-match", tag.to_str().unwrap())];
+            assert_eq!(fetch(&kept, "GET", "/", &asked).await.0, StatusCode::NOT_MODIFIED, "{coding}");
+        }
     }
     assert_eq!((runs.count(), each.count()), (1, 14), "one render for all of them");
 }
@@ -8109,8 +8117,10 @@ async fn a_public_json_or_text_answer_is_kept_and_given_again() {
     let data = [("accept", "application/json")];
     let (_, asked, same) = fetch(&router, "GET", "/items", &data).await;
     assert!(runs.count() == 2 && !asked.contains_key(header::AGE) && same == body, "{asked:?}");
+    assert!(!asked.contains_key(header::ETAG), "untagged identity data fill");
     let (_, asked, same) = fetch(&router, "GET", "/items", &data).await;
     assert!(runs.count() == 2 && asked.contains_key(header::AGE) && same == body, "{asked:?}");
+    assert!(!asked.contains_key(header::ETAG), "untagged identity data hit");
     // Outside an API the stages take a request for JSON first for one form of a page's URL, which
     // they send for the browser alone. What is kept is the handler's answer, whose key knows the form.
     assert_eq!(asked[header::CACHE_CONTROL], "private, max-age=60");

@@ -99,6 +99,43 @@ async fn few() -> Public<&'static str> {
     Public::new(Duration::from_secs(60), "words")
 }
 
+#[corten::routes]
+mod data {
+    #[route("/items", get = crate::items)]
+    pub struct Items;
+}
+
+async fn items() -> Public<Json<String>> {
+    Public::new(Duration::from_secs(60), Json("record".repeat(256)))
+}
+
+/// An identity data-client request on a kept body route outside an API mount.
+#[test]
+#[ignore]
+fn kept_data_cost() {
+    let requests: usize = std::env::var("ROUTER_REQUESTS").unwrap().parse().unwrap();
+    let router = App::new(data::router()).router();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let ask = || {
+            let req = Request::get("/items").header(header::ACCEPT, "application/json").body(corten::http::Body::empty()).unwrap();
+            router.clone().oneshot(req)
+        };
+        for hit in [false, true] {
+            let answer = ask().await.unwrap();
+            assert_eq!(answer.status(), StatusCode::OK);
+            assert_eq!(answer.headers().contains_key(header::AGE), hit);
+            assert!(!answer.headers().contains_key(header::ETAG));
+            assert!(answer.into_body().collect().await.unwrap().to_bytes().len() >= 1024);
+        }
+        for _ in 0..requests {
+            let answer = ask().await.unwrap();
+            assert_eq!(answer.status(), StatusCode::OK);
+            std::hint::black_box(answer.into_body().collect().await.unwrap());
+        }
+    });
+}
+
 async fn home(req: Req) -> Public<HtmlResult> {
     let page = html! {
         <html lang="en">
