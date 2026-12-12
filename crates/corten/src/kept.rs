@@ -2568,6 +2568,32 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "json")]
+    #[tokio::test]
+    async fn an_identity_data_fill_and_hit_do_not_allocate_validator_state() {
+        use std::time::Duration;
+        use tower::ServiceExt;
+
+        let items = || async { crate::Public::new(Duration::from_secs(60), crate::Json("record".repeat(256))) };
+        let routes = crate::router::Table::new().route("/items", crate::route::get(items).0);
+        let router = crate::App::new(crate::Routes::from(routes)).router();
+        let ask = |method| {
+            let req = http::Request::builder().method(method).uri("/items").header(header::ACCEPT, "application/json");
+            router.clone().oneshot(req.body(Body::empty()).unwrap())
+        };
+        for hit in [false, true] {
+            let res = ask("GET").await.unwrap();
+            assert_eq!(res.headers().contains_key(header::AGE), hit);
+            assert!(!res.headers().contains_key(header::ETAG));
+            assert!(res.extensions().get::<Kept>().unwrap().0.tags.get().is_none());
+        }
+        let first = ask("HEAD").await.unwrap();
+        let again = ask("HEAD").await.unwrap();
+        assert_eq!(first.headers()[header::ETAG].as_bytes().as_ptr(), again.headers()[header::ETAG].as_bytes().as_ptr());
+        let res = ask("GET").await.unwrap();
+        assert!(res.headers().contains_key(header::AGE) && !res.headers().contains_key(header::ETAG));
+    }
+
     /// The tag's hash of a kept body and its bytes in a coding are made once and counted, while
     /// the response still carries the kept bytes: a body put in their place is hashed and coded
     /// for itself, and nothing is counted for an answer that is no longer kept.

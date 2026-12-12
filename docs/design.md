@@ -9662,15 +9662,17 @@ rules something out.
     locale rather than for each `Accept-Language` sent.
 
     Counted for [#3200 Answer an implicit HEAD from the kept GET response](https://github.com/corten-run/corten/pull/3200)
-    with the same `router_cost` probe at base `6e7e43261` and `146d053cd`, release, all features,
-    x86-64 Linux, Rust 1.100.1, Callgrind and DHAT 3.26.0. Medians of three alternating pairs,
-    subtracting 200 requests from 1,200: an identity GET hit went from 16,415 to 16,097 instructions
-    and stayed at 22 allocations; identity HEAD went from 23,048 to 16,510 and from 29 allocations
-    to 23. With a gzip offer (page below the coding threshold) GET went from 19,923 to 16,126
-    and HEAD from 23,036 to 16,498. The plain staged GET in an app with no kept route went from
-    11,148 to 11,192, still 17 allocations. Inserting a new public page at every URL went from
-    28,377 to 33,797 and added two allocations: unlike base, its first identity answer gets a tag
-    too. These are not cycle or contention measurements: HEAD now takes the store's read lock.
+    with the same `router_cost` probe at base `f97c73753` and `e4e33be97`, release, all features,
+    x86-64 Linux, Rust 1.100.1, Callgrind and DHAT 3.24.0. Medians of three alternating pairs,
+    subtracting 200 requests from 1,200: an identity GET hit went from 17,779 to 17,798 instructions
+    and stayed at 22 allocations; identity HEAD went from 24,732 to 20,676 and from 29 allocations
+    to 23. With a gzip offer (page below the coding threshold) GET went from 21,333 to 20,237
+    and HEAD from 24,722 to 20,664. A plain staged GET went from 12,066 to 12,079, still 17
+    allocations. A fresh identity fill went from 29,950 to 30,024, still 37.006 allocations per
+    request, 64 fewer bytes. A data client's kept identity GET went from 18,219 to 18,237, still
+    25 allocations. Neither asks for a tag. The small increases are outside the base windows:
+    dispatch records the HEAD selection and the store checks it; the smaller fresh entry also
+    changed allocator work. These are not cycle or contention readings: HEAD now takes the store's read lock.
 
     Stands on: measured (giving back the catalog page rather than running its handler saved
     14.5% of cycles without compression and 46.3% with compression, the medians within 12
@@ -9828,9 +9830,9 @@ rules something out.
 
     Last checked: 2026-12-12 for `HEAD` reuse: the HTTP/1.1 parity regression
     `a_kept_page_head_has_its_get_headers_and_no_content` fails at `dca15c95d` and passes at
-    `16c424393` and `146d053cd`, with cache tests for dispatch, invalidation, refusal and miss
-    bookkeeping. At the latter, `a_kept_validator_follows_the_response_out_of_middleware` also
-    compares the reused validator to the ordinary tag stage after a middleware changes the answer;
+    `e4e33be97` with the ordinary identity tag rule, with cache tests for dispatch, invalidation,
+    refusal and miss bookkeeping. At that head, `a_kept_validator_follows_the_response_out_of_middleware`
+    compares the kept answer to a fresh render after the same middleware edits;
     2026-12-11 for the route custody: the counts above, and
     `tests::cache::marks_made_through_a_replaced_signal_reach_the_stages`, which fails at main
     `142d89462` for every keyed path (`/rendered`, whose key marks the request's own signal, only
