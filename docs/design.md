@@ -8061,7 +8061,7 @@ rules something out.
     `0.0000000000000000003e1` on the native grid starting at `1e-18` by `2e-18`,
     Chromium and WebKit can even step backward on Arrow Up. For a noncanonical
     entry the widget compares the native step from the draft and from the same exact
-    decimal with one digit before the point, on a detached input. A binary64 reading is
+    decimal as a whole coefficient and exponent (`3e-18`), on a detached input. A binary64 reading is
     not the reference: an integer field reads 9007199254740990.5 exactly, and its
     native Arrow Down to 9007199254740990 is correct. It repairs the step only if the readings
     differ; ordinary arrow keys keep native spelling and trusted events. It does not

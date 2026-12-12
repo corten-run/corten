@@ -163,10 +163,11 @@ function step(input, by, wide, arrow = false) {
   if (fine || by === Infinity) return;
   if (by === -Infinity) input.value = input.min;
   else {
-    // Compare on a detached input with the same exact decimal, normalized: an engine
-    // can misread leading fractional zeros. A different spelling, or a binary64
+    // Compare on a detached input with the draft's exact decimal as a whole coefficient:
+    // an engine can misread leading fractional zeros. A different spelling, or a binary64
     // reading that rounds the draft, is no reason to replace a native key.
-    const exact = normal(before);
+    const places = scale(before), p = position(before, places);
+    const exact = p && `${p.floor}e${-places}`;
     if (!wide && exact && before !== exact) {
       const probe = /** @type {HTMLInputElement} */ (input.cloneNode());
       // A physical arrow won't move farther out of range; stepDown/stepUp can
@@ -207,10 +208,6 @@ function decimalGrid(input, fine) {
   const { gridMin, gridMax, gridStep } = input.dataset;
   const [a, b, s] = fine ? [gridMin, gridMax, gridStep] : [input.min, input.max, input.step];
   if (!a || !b || !s) return;
-  const scale = (/** @type {string} */ text) => {
-    const m = decimal.exec(text);
-    return (m?.[3]?.length ?? 0) - Number(m?.[4] ?? 0);
-  };
   const places = Math.max(0, scale(a), scale(s));
   if (places > 324) return;
   const lo = position(a, places)?.floor, hi = position(b, places)?.floor, stride = position(s, places)?.floor;
@@ -249,14 +246,10 @@ function stepped(input, before) {
 
 const decimal = /^(-?)(\d*)(?:\.(\d+))?(?:e([+-]?\d+))?$/i;
 
-/** The same decimal with one digit before the point, `-1.25e-3`. @param {string} text */
-function normal(text) {
+/** The decimal places a number spells out (negative for a large exponent). @param {string} text */
+function scale(text) {
   const m = decimal.exec(text);
-  if (!m || !(m[2] || m[3])) return;
-  const fraction = m[3] ?? "", all = (m[2] + fraction).replace(/^0+/, ""), digits = all.replace(/0+$/, "");
-  if (!digits) return "0";
-  const power = Number(m[4] ?? 0) - fraction.length + all.length - 1;
-  return `${m[1]}${digits.replace(/^.(?=.)/, "$&.")}e${power}`;
+  return (m?.[3]?.length ?? 0) - Number(m?.[4] ?? 0);
 }
 
 /** The integer floor and whether a decimal lies strictly above it, in grid-scale units.

@@ -3,14 +3,19 @@
 // for its native editing, event order and validity; never copy the widget's hints.
 import { base, check } from "./helpers.mjs";
 
-/** The binary64 next to `x` (`by` is 1n or -1n), in full as the server draws a bound. */
+/** The binary64 next to `x` (`by` is 1n or -1n), in its shortest spelling. */
 function adjacent(x, by) {
   const bits = new BigInt64Array(new Float64Array([x]).buffer);
   bits[0] += by;
-  const [mantissa, power = "0"] = String(new Float64Array(bits.buffer)[0]).split(/e\+?/);
-  const [whole, fraction = ""] = mantissa.split(".");
-  const shift = Number(power) - fraction.length;
-  return shift >= 0 ? whole + fraction + "0".repeat(shift) : mantissa;
+  return String(new Float64Array(bits.buffer)[0]).replace("e+", "e");
+}
+
+/** A float hint as main's server draws it: the shortest digits in fixed notation. */
+function fixed(text) {
+  const [mantissa, power] = String(Number(text)).split(/e\+?/);
+  if (!power) return mantissa;
+  const sign = mantissa.startsWith("-") ? "-" : "", digits = mantissa.replace(/^-|\./g, ""), point = Number(power) + 1;
+  return sign + (point > 0 ? digits.padEnd(point, "0") : "0." + "0".repeat(-point) + digits);
 }
 
 /** `n + 0.5` for a whole `n`, exactly. */
@@ -45,7 +50,8 @@ function* grids() {
     yield float("-" + one, adjacent(2 * x, 1n), one, two, "0", String(unit + unit / 2n));
     yield float("0", adjacent(2 * x, -1n), one, one, String(unit + unit / 2n));
   }
-  yield float("0", "0.00000000000000000015", "1", "0", "0.0000000000000000001");
+  // Exponent drafts: Chromium and WebKit misread long fixed ones (see nativeSpelling).
+  yield float("0", "1.5e-19", "1", "0", "1e-19");
   const top = String(2n ** 53n - 1n);
   yield whole("number-grid", "0", top, "1");
   yield whole("integer-grid", "0", top, "1");
@@ -56,7 +62,7 @@ function* grids() {
 
 // This control encodes main's handler, not the candidate's JS. For these known
 // grids End's exact answer is fixture data, so no second decimal stepper is needed.
-function reference([, min, max, step, last]) {
+function reference([min, max, step, last]) {
   // Main's End compares the draft's exact decimal with its target, not a binary64 reading.
   const exact = text => {
     const m = /^(-?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);
@@ -86,9 +92,9 @@ function reference([, min, max, step, last]) {
   });
 }
 
-async function sample(page, url, grid, key, draft, caret, control) {
+async function sample(page, url, hints, key, draft, caret, control) {
   await page.goto(url);
-  if (control) await page.evaluate(reference, grid);
+  if (control) await page.evaluate(reference, hints);
   const field = page.locator("input[type=number]");
   await field.fill(draft);
   if (caret) await field.press(caret);
@@ -133,11 +139,13 @@ export async function nativeGridSweep(browser) {
     for (const grid of grids()) {
       const [route, min, max, step, last, ...drafts] = grid;
       const url = base + "/" + route + "/" + [min, max, step].join("/");
+      // Main draws an integer field's maximum at its last point, a float's cap as itself.
+      const hints = [min, route === "integer-grid" ? last : fixed(max), step, last];
       const starts = [[min, ""], [max, ""], ...drafts.map(draft => [draft, ""]), ["", ""], [min, "ArrowRight"], [last, "ArrowLeft"]];
       for (const key of ["Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown"]) {
         for (const [draft, caret] of starts) {
           const [expected, actual] = await Promise.all([oracle, widget].map((page, n) =>
-            sample(page, url, grid, key, draft, caret, n === 0)));
+            sample(page, url, hints, key, draft, caret, n === 0)));
           const a = JSON.stringify(actual), e = JSON.stringify(expected);
           cases++;
           check(route + " " + [min, max, step].join("/") + " " + key + " from " + JSON.stringify(draft) + " " + caret,
