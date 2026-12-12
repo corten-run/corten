@@ -1969,6 +1969,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_event_stream_announcing_a_digest_keeps_its_data_and_trailers() {
+        for (digest, declared) in [("content-digest", "X-Other, Content-Digest"), ("repr-digest", " rEpR-DiGeSt ")] {
+            let mut trailers = HeaderMap::new();
+            trailers.insert(digest, HeaderValue::from_static("sha-256=:test:"));
+            let frames = [http_body::Frame::data(Bytes::from_static(b"data: hello\n\n")), http_body::Frame::trailers(trailers.clone())];
+            let body = http_body_util::StreamBody::new(futures_util::stream::iter(frames.map(Ok::<_, std::convert::Infallible>)));
+            let res = Response::builder()
+                .header(header::CONTENT_TYPE, "text/event-stream")
+                .header(header::TRAILER, "x-first")
+                .header(header::TRAILER, declared)
+                .body(Body::new(body))
+                .unwrap();
+            let res = stream(res, Some(Coding::Gzip), None);
+            assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+            let body = res.into_body().collect().await.unwrap();
+            assert_eq!(body.trailers(), Some(&trailers));
+            assert_eq!(body.to_bytes(), "data: hello\n\n");
+        }
+    }
+
+    #[tokio::test]
     async fn an_event_stream_is_compressed_per_event_with_the_context_kept() {
         let sent = [redraw(1), redraw(2), redraw(2)];
         let (headers, frames) = events("gzip, deflate, br, zstd").await;

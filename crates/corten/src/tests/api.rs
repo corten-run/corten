@@ -1191,15 +1191,23 @@ async fn streamed_failure_media_type_does_not_wait_for_the_body() {
 }
 
 #[tokio::test]
-async fn failure_media_type_only_keeps_validators_and_digests_for_unchanged_bodies() {
+async fn failure_media_type_keeps_representation_headers_only_for_their_representation() {
     const DIGEST: &str = "sha-256=:uDAh9aX76lRsJpfXzJZlX5dhr0EDhy9loCftZhrSx/0=:";
     const MODIFIED: &str = "Tue, 01 Dec 2026 12:00:00 GMT";
-    for (content_type, replaced) in [("Text/Plain", true), ("text/plainx", false)] {
+    for (status, content_type, replaced) in [
+        (StatusCode::BAD_REQUEST, "Text/Plain", true),
+        (StatusCode::BAD_REQUEST, "text/plainx", false),
+        (StatusCode::RANGE_NOT_SATISFIABLE, "Text/Plain", true),
+    ] {
         let failure = move || async move {
             Response::builder()
-                .status(StatusCode::BAD_REQUEST)
+                .status(status)
                 .header("content-type", content_type)
                 .header("content-digest", DIGEST)
+                .header("content-disposition", "attachment")
+                .header("content-language", "fr")
+                .header("content-location", "/original")
+                .header("content-range", "bytes */42")
                 .header("repr-digest", DIGEST)
                 .header("etag", "\"original\"")
                 .header("last-modified", MODIFIED)
@@ -1215,6 +1223,14 @@ async fn failure_media_type_only_keeps_validators_and_digests_for_unchanged_bodi
         for uri in ["/api/slow", "/failure"] {
             let (_, headers, body) = call_with(router.clone(), "GET", uri, None, Some("text/html")).await;
             let expected = (!replaced).then_some(DIGEST);
+            for (name, value) in [("content-disposition", "attachment"), ("content-language", "fr"), ("content-location", "/original")] {
+                assert_eq!(headers.get(name).and_then(|v| v.to_str().ok()), (!replaced).then_some(value), "{uri}: {name}");
+            }
+            assert_eq!(
+                headers.get("content-range").and_then(|v| v.to_str().ok()),
+                (!replaced || status == StatusCode::RANGE_NOT_SATISFIABLE).then_some("bytes */42"),
+                "{uri}"
+            );
             assert_eq!(headers.get("content-digest").and_then(|v| v.to_str().ok()), expected, "{uri}");
             assert_eq!(headers.get("repr-digest").and_then(|v| v.to_str().ok()), expected, "{uri}");
             assert_eq!(headers.get("etag").and_then(|v| v.to_str().ok()), (!replaced).then_some("\"original\""), "{uri}");
@@ -1223,6 +1239,21 @@ async fn failure_media_type_only_keeps_validators_and_digests_for_unchanged_bodi
             assert_eq!(body == "bad input", !replaced, "{uri}");
         }
     }
+}
+
+#[cfg(feature = "log")]
+#[tokio::test]
+async fn api_logs_undecodable_failure_detail_without_sending_the_log_note() {
+    let lines = Lines(Default::default());
+    let _guard = log_to(&lines);
+    let res = Response::builder()
+        .status(StatusCode::INTERNAL_SERVER_ERROR)
+        .header("content-type", "text/plain")
+        .body(Body::from(vec![0xff]))
+        .unwrap();
+    let res = crate::api::json_failure(res, true, None);
+    assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), r#"{"title":"Internal Server Error","status":500}"#);
+    assert!(std::str::from_utf8(&lines.0.lock().unwrap()).unwrap().contains("request failed: no usable detail"));
 }
 
 #[tokio::test]
