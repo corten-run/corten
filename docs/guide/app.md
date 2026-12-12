@@ -2202,7 +2202,8 @@ A `Public` page in an app with several locales is one copy per `Accept-Language`
 `NoStore<..>` keeps an answer out of every cache, the browser's back/forward cache included:
 `async fn statement(req: Req) -> NoStore<HtmlResult>`. It goes out `private, no-store` (`private`
 for a CDN that ignores a bare `no-store`) with none of the CDN caching headers above, whatever a
-staged middleware made of its `Cache-Control`: `NoStore` may be all that says an answer is someone's
+staged middleware made of its `Cache-Control`: Corten replaces all its lines without reading
+their directives. `NoStore` may be all that says an answer is someone's
 (a code in a link, before sign-in). A failure it returns is not kept either: the error page for
 an expired code or someone else's statement goes out the same way, as does the error a debug build
 sends in place of an answer a browser would show wrongly (a `Refresh` header, a redirect outside
