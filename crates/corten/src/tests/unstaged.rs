@@ -372,6 +372,50 @@ async fn an_unstaged_route_meets_no_stage_and_the_routes_beside_it_meet_all() {
     assert!(body.contains("<html"), "with the error page: {body}");
 }
 
+/// In an app whose policy says `hsts`, an unstaged route's answer and every answer the floor makes
+/// in its lane (the host check's `421` and `400`, the router's `404`, `405` and `501`, an
+/// extractor's rejection and a panic's `500`) carry `Strict-Transport-Security`, as the staged
+/// answers beside them and the stages' own refusals (the `421`, the `400`, a cross-site write's
+/// `403`) do.
+/// Without `hsts` none of them carries it.
+#[tokio::test]
+async fn an_unstaged_route_and_the_floor_s_refusals_send_hsts_when_the_policy_says_so() {
+    let rebound = [("host", "rebound.attacker.example")];
+    let not_a_host = [("host", "user@localhost")];
+    let cross_site = [("origin", "https://attacker.example"), ("sec-fetch-site", "cross-site")];
+    let cases: [(&str, &str, &[(&str, &str)], StatusCode); 14] = [
+        ("GET", "/ping", &[], StatusCode::OK),
+        ("HEAD", "/ping", &[], StatusCode::OK),
+        ("GET", "/cookie", &[], StatusCode::OK),
+        ("GET", "/ping", &rebound, StatusCode::MISDIRECTED_REQUEST),
+        ("PUT", "/ping", &rebound, StatusCode::MISDIRECTED_REQUEST),
+        ("GET", "/ping", &not_a_host, StatusCode::BAD_REQUEST),
+        ("OPTIONS", "/ping", &[], StatusCode::METHOD_NOT_ALLOWED),
+        ("PUT", "/ping", &[], StatusCode::NOT_IMPLEMENTED),
+        ("GET", "/feeds/new", &[], StatusCode::NOT_FOUND),
+        ("GET", "/raw/seven", &[], StatusCode::BAD_REQUEST),
+        ("GET", "/boom", &[], StatusCode::INTERNAL_SERVER_ERROR),
+        // The stages' own, beside it.
+        ("GET", "/page", &rebound, StatusCode::MISDIRECTED_REQUEST),
+        ("GET", "/page", &not_a_host, StatusCode::BAD_REQUEST),
+        ("POST", "/page", &cross_site, StatusCode::FORBIDDEN),
+    ];
+    for hsts in [false, true] {
+        let policy = if hsts { crate::security::Policy::new().hsts() } else { crate::security::Policy::new() };
+        let router = App::new(unstaged_url::router()).policy(policy).router();
+        for (method, uri, headers, expected) in cases {
+            let (status, headers, _) = call_with_any(router.clone(), method, uri, headers).await;
+            assert_eq!(status, expected, "{method} {uri}: {headers:?}");
+            let sent = headers.get_all("strict-transport-security").iter().collect::<Vec<_>>();
+            if hsts {
+                assert_eq!(sent, ["max-age=31536000; includeSubDomains"], "{method} {uri} {status}: {headers:?}");
+            } else {
+                assert!(sent.is_empty(), "{method} {uri} {status}: {headers:?}");
+            }
+        }
+    }
+}
+
 /// An unstaged route meets no stage, and the app keeps nothing for it: a file for everyone there,
 /// which a route with stages would have kept, is its handler's for every request.
 #[tokio::test]
@@ -695,6 +739,21 @@ async fn an_unstaged_route_in_an_api_answers_its_failures_as_the_api_does() {
     assert!(body.contains(r#""type":"inner""#), "{body}");
     let (_, headers, _) = call_with_any(nested, "GET", "/lane/items/0", &[]).await;
     assert_eq!(headers["content-type"], problem, "the outer API's own route keeps the outer's");
+
+    // Under `hsts` its answers carry `Strict-Transport-Security`, the API's JSON for a failure and
+    // the host check's refusal included.
+    let https_only = App::new(Routes::new()).api(unstaged_api::api).policy(crate::security::Policy::new().hsts()).router();
+    let rebound = [("host", "rebound.attacker.example")];
+    for (uri, headers, expected) in [
+        ("/lane/items/7", &[][..], StatusCode::OK),
+        ("/lane/items/0", &[][..], StatusCode::NOT_FOUND),
+        ("/lane/boom", &[][..], StatusCode::INTERNAL_SERVER_ERROR),
+        ("/lane/items/7", &rebound[..], StatusCode::MISDIRECTED_REQUEST),
+    ] {
+        let (status, headers, _) = call_with_any(https_only.clone(), "GET", uri, headers).await;
+        assert_eq!(status, expected, "{uri}");
+        assert_eq!(headers["strict-transport-security"], "max-age=31536000; includeSubDomains", "{uri}: {headers:?}");
+    }
 }
 
 #[cfg(feature = "json")]

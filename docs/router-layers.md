@@ -2,7 +2,8 @@
 
 [Back to the README](../README.md)
 
-Missing stage context fails with its reason, and fixed text reads can use a startup plan
+Missing stage context fails with its reason, fixed text reads can use a startup plan, and an
+`unstaged` answer carries `Strict-Transport-Security` under `hsts`
 ([Choice 28](design.md#choice-fixed-stages)). The remaining steps are still designs.
 [docs/design.md](design.md) records what Corten does, and has no Choice that is decided and
 not built, so this design is kept here until it is: each step [below](#the-order-it-is-built-in)
@@ -42,10 +43,10 @@ What every route keeps is not a stage, and no word removes it:
 6. Under an API, the API's JSON for a failure.
 7. `Strict-Transport-Security` wherever the `Policy` says `hsts`, in an `App` or on a router
    served alone, on the floor's own refusals as on a handler's answer, as the staged path
-   sends it today. This one is new for `unstaged`: its answers in such an app carry none
-   today, and step 2 adds it.
+   sends it. This one was new for `unstaged`: step 2 added it, so its answers in such an app,
+   and the refusals its lane makes, carry it too.
 
-Items 1 and 3 to 6 are what an `unstaged` route keeps today; it answers reads only, so item 2
+Items 1 and 3 to 7 are what an `unstaged` route keeps today; it answers reads only, so item 2
 never runs for it. A router without `App` keeps the floor too. The `Server` proposed in
 [#3046 Serve a tower service on Corten's HTTP/1 connection without an App](https://github.com/corten-run/corten/pull/3046)
 (open as this is written) would check framing, the target and the authority's syntax and
@@ -417,13 +418,16 @@ Smallest first, each pull request reviewable and readable alone.
    instructions on `get`, where the body limit lookup already existed, and none on `unstaged`,
    whose handlers cannot take these readers. `Body` and `Violations` add a signal lookup rather
    than changing an existing one; see the pull request for the candidate's readings.
-2. The floor's `Strict-Transport-Security`: an `unstaged` answer, and the floor's own
-   refusals, carry it in an app whose `Policy` says `hsts`. A security fix to a default, so
-   it lands on its own with a changelog note. Tests: the line on an `unstaged` answer and on
-   a `421` with `hsts`, and neither without it. Reading: counted; the kit's `unstaged` cases
-   set no `hsts` and must not move, and an app with it pays one more line, 64 bytes and its
+2. Built in PRLINK:
+   the floor's `Strict-Transport-Security`. An `unstaged` answer, and the floor's own
+   refusals, carry it in an app whose `Policy` says `hsts`
+   ([Choice 28](design.md#choice-fixed-stages)). A security fix to a default, so it landed on
+   its own with a changelog note. Tests: the line on an `unstaged` answer, on a `421` and on
+   each other answer the lane makes with `hsts`, and on none without it. Reading: counted; the
+   kit's `unstaged` cases set no `hsts`, and an app with it pays one more line, 64 bytes and its
    insert (estimated), on answers that lacked it, a correctness cost recorded as
-   [CONTRIBUTING.md](../CONTRIBUTING.md#accepting-a-correctness-cost) asks.
+   [CONTRIBUTING.md](../CONTRIBUTING.md#accepting-a-correctness-cost) asks; see the pull
+   request for the readings.
 3. The startup halves, one a pull request, inside `App`, no word and no stage omitted:
    1. Built: the planned read for text answers ([Choice 28](design.md#choice-fixed-stages)). The security and cache lines are written from
       the scope's encoded block to the wire for a request that carries only `Host`, as the

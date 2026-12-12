@@ -2752,7 +2752,10 @@ rules something out.
     says, a page of the app's cannot load it as a script (`script-src 'self'` trusts every URL of
     the app's), and a file it sends (an uploaded picture) runs no script on the app's origin; a
     client that reads it as data sees nothing else change, and a PDF the browser opens still shows
-    in Chrome's, Edge's and Firefox's viewers; an answer that sets a cookie is
+    in Chrome's, Edge's and Firefox's viewers; in an app whose `Policy` says `hsts`, it and every
+    answer the lane makes (the host check's refusal, the router's `404`, `405` and `501`, a
+    panic's `500`) carry `Strict-Transport-Security`, as a staged answer does, since a browser
+    that meets the app first at such a path must learn it is HTTPS only there too; an answer that sets a cookie is
     `private, no-cache` (`private, no-store` when it says `no-store`) with no CDN caching header, so no shared cache hands one
     visitor's cookie to another, and a `NoStore` answer is `private, no-store` with none either,
     whatever the handler wrote after it; a panic is logged and answered `500` by the lane. It
@@ -3494,7 +3497,12 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-12, fixed text at `8b83b996a`: the hosted counts above and
+    Last checked: 2026-12-12, the lane's `Strict-Transport-Security` under `hsts`:
+    `an_unstaged_route_and_the_floor_s_refusals_send_hsts_when_the_policy_says_so` and the API
+    case in `an_unstaged_route_in_an_api_answers_its_failures_as_the_api_does`, with the kit's
+    `unstaged` and `get` cases (which set no `hsts`) counted against `9a14402477` in
+    [its pull request](https://github.com/corten-run/corten/pulls?q=head%3Asec%2Ffloor-hsts);
+    2026-12-12, fixed text at `8b83b996a`: the hosted counts above and
     `planned_text_matches_staged_wire_answers` (all features and no default features), which
     compares the responses with the ordinary stages and masks only `Date`;
     2026-12-11, `extractors_reject_a_router_missing_its_stages` at `ba07544736`
@@ -13758,7 +13766,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     ([Choice 28](#choice-fixed-stages)), but it does not change which stages a route takes.
     An unstaged route has
     no same-origin check, deadline, middleware,
-    error page, security headers but `nosniff` and `sandbox`, cache rule but `private` on a
+    error page, security headers but `nosniff`, `sandbox` and, under `Policy::hsts`,
+    `Strict-Transport-Security`, cache rule but `private` on a
     cookie, or allowed origins, which its handler gives itself if it needs them; the host check
     and, under an API's prefix, the API's JSON for a failure stay; it answers reads only; a wrong
     method or a missing suffix at its path is a plain 405 (501 for a method no route in the app

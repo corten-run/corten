@@ -2095,7 +2095,7 @@ impl<M: Middleware> App<M> {
             let mut unstaged = Table::new();
             for crate::route::UnstagedRoute { written, path, methods, .. } in self.unstaged.0 {
                 let json = mounts.iter().find(|mount| mount.contains(path)).map(|mount| (mount.errors.clone(), dev));
-                let lane = Arc::new(crate::route::Lane { hosts: hosts.clone(), json, written });
+                let lane = Arc::new(crate::route::Lane { hosts: hosts.clone(), json, written, hsts: shared.https_only });
                 lanes.push(path);
                 unstaged = unstaged.unstaged(path, written, methods, lane);
             }
