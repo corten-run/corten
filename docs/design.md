@@ -10360,11 +10360,12 @@ rules something out.
     one-sided tail of single slow loads, and one such load in one invocation could decide a
     pair ([Why the least of three loads](../bench/fullstack/README.md#why-the-least-of-three-loads)).
     The least reads the core's level, so a change that only makes slow loads more frequent is
-    not seen in the bound: where the change's share of slow loads, `head` less `base`, is wider
-    either way than its A/A's in the same run, the count reports it with the verdict and goes
-    to the maintainer, and a reading that would pass does not pass on its own (with no change
-    the two splits are alike, so an estimated 46% to 49% of runs go to the maintainer on this
-    alone). The least also hides what neither the bound nor that count shows: a cost under 10%
+    not seen in the bound: where the change's slow loads, `head` less `base`, exceed its A/A's
+    in the same run by more than 2.5 sqrt(pairs) loads, rounded up (14 at 30 pairs), the count
+    reports it with the verdict and goes to the maintainer, and a reading that would pass does
+    not pass on its own (estimated: 2.2% to 3.4% of 30-pair runs with no change, at every slow
+    share from 20% to 80%; a rise of 10 or 20 points from a 20% share is sent in 16% to 18% and
+    40% to 48% of runs, and from 60% up hardly more often than no change). The least also hides what neither the bound nor that count shows: a cost under 10%
     of a load that only some loads carry, which it reads nearly whole only where the cost hits
     about three loads in four, and a wider spread of the core, which reads as faster, since the
     least of three sits about 0.85 standard deviations below their middle. The report gives
@@ -10504,8 +10505,11 @@ rules something out.
     five none, and where 70% are, 41% and 49%; at a 50% share the report's slow loads, read
     against each invocation's own least, read 42%, and at any share at most about 49%, never
     half, while invocations read from a least more than 10% above their side's median least are
-    12.9% of a run's (1% to 3% at a 20% to 30% share); with no change the change's slow-load split is wider than its A/A's
-    in 46% to 49% of runs; and +5% in half of the head's loads moves the bound +1.8% from the
+    12.9% of a run's (1% to 3% at a 20% to 30% share); with no change the change's slow loads
+    exceed its A/A's by more than 2.5 sqrt(pairs), rounded up, in 2.2% to 3.4% of 30-pair runs
+    at every share from 20% to 80% (at most 4.0% from 16 to 100 pairs), and a rise of the slow
+    share by 10 or 20 points from 20% does so in 16% to 18% and 40% to 48% of them, from 50% in
+    8% and 10% to 13%; and +5% in half of the head's loads moves the bound +1.8% from the
     least, +3.4% from one load. Estimated from one host's loads, not measured on another
     host or share); measured (one A/A of the new reading,
     kit and image at `25cc2268ca`, on one c-16 host, a Xeon Platinum 8280: the image against
@@ -10514,7 +10518,7 @@ rules something out.
     (`json`); from each invocation's first load alone the same invocations resolved none, the
     largest +17.71% and +17.34%. Slow loads were 121 of 384 there, 5 of 128 invocations were
     read from a least more than 10% above their side's median least, neither target's change
-    split its slow loads wider than its A/A, and an invocation took 40.1 s. Its `report.json`,
+    had its slow loads rise past its A/A's by more than the margin, and an invocation took 40.1 s. Its `report.json`,
     ledger and `aa.mjs` are under that tag. Not the 30 pairs the estimates are for, and not an
     8168); value
     (Fast, and proven fast; Verified, not assumed, README Values).
@@ -10616,8 +10620,9 @@ rules something out.
     Last checked: 2026-12-12, reopened by reading the catalog count from the least of three
     loads ([#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)): the 248 invocations of [#3013 Write compiled security fields directly for private buffered API answers](https://github.com/corten-run/corten/pull/3013)'s catalog count read again load by load
     and resampled, as Stands on gives, and the A/A of the new reading at `25cc2268ca` on a c-16,
-    and after its review the same day the slow invocations, the slow-load split's rule and what the
-    least hides, each estimate worked out again by `resample.mjs` (seed 2150) and the A/A read
+    and after its review the same day the slow invocations, the slow-load rule and its margin
+    and what the least hides, each estimate worked out again from those loads (seed 2150) and
+    the A/A read
     by `aa.mjs`, both with their inputs and output under
     [`evidence/catalog-least-of-three`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three/catalog-least-of-three),
     commit `b6fd81792c`. The fixed classes, sizing and

@@ -1060,10 +1060,11 @@ establish a general ranking.
       runs far slower than the rest, and one such load in one invocation could decide a pair
       ([design Choice 72](docs/design.md#choice-placement-runs)); a count a plan declared
       before this was on `main` is taken with one load, as declared. The least does not see a
-      change that only makes slow loads more frequent, so where the change's share of slow
-      loads, `head` less `base`, is wider either way than its own A/A's in the same run, the
-      count reports that with its verdict and goes to the maintainer: a reading that would pass
-      does not pass on its own, and a miss still holds.
+      change that only makes slow loads more frequent, so where the change's slow loads, `head`
+      less `base`, exceed its own A/A's in the same run by more than 2.5 times the square root
+      of the recorded pairs, rounded up (14 loads at 30 pairs), the count reports that with its
+      verdict and goes to the maintainer: a reading that would pass does not pass on its own,
+      and a miss still holds.
       How the two targets are read under a plan that reads the change across placements on a
       probe is said with the default band, below. Otherwise, measure the affected route with an
       equivalent under-load test; an unaffected route does not count. Alternate the two

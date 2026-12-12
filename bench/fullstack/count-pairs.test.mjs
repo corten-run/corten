@@ -15,7 +15,7 @@ import { readCount } from "./count-admission.mjs";
 import { EVERY_EVENT } from "./count-perf.mjs";
 import { k6Provenance } from "../load-tool.mjs";
 import { EventEmitter } from "node:events";
-import { BAND, compare, complete, COUNTS, cycles, DAEMON_LOCK, inside, invalid, leastLoad, LOADS, lock, MARGIN, markdown, MIN_PAIRS, optionsError, parsePairs, readRun, reading, RELEASE_MS, resolution, runPairs, schedule, slowInvocations, slowLoads, slowSplit, SLOW_PCT, spawnBounded, spawnExec, within, withSlowSplit } from "./count-pairs.mjs";
+import { BAND, compare, complete, COUNTS, cycles, DAEMON_LOCK, inside, invalid, leastLoad, LOADS, lock, MARGIN, markdown, MIN_PAIRS, optionsError, parsePairs, readRun, reading, RELEASE_MS, resolution, runPairs, schedule, slowInvocations, slowLoads, slowMargin, slowSplit, SLOW_PCT, spawnBounded, spawnExec, within, withSlowSplit } from "./count-pairs.mjs";
 
 /** n recorded pairs whose changes are spread evenly from lo to hi. */
 const spread = (lo, hi, n = 100) => Array.from({ length: n }, (_, i) => lo + ((hi - lo) * i) / (n - 1));
@@ -272,9 +272,9 @@ test("a run reads each invocation from its least load, keeps all three rows with
     const side = { slow: 6, loads: 18, invocations: 6, slowInvocations: 0 };
     assert.deepEqual(targets.json.slow, { ab: { base: side, head: side }, aa: { base: side, head: side } });
     assert.match(md, /\| its A\/A \| 6 of 18 loads \(6 invocations\) \| 6 of 18 loads \(6 invocations\) \| 0 of 6 \| 0 of 6 \|/);
-    // Both sides split their slow loads alike, so the verdict stands as read.
-    assert.deepEqual([targets.json.slowSplit.wider, targets.json.reading.maintainer], [false, undefined]);
-    assert.match(md, /Slow-load split, `head` share less `base` share: the change \+0\.0 points, its A\/A \+0\.0 points; not wider than its A\/A's\./);
+    // Both comparisons' sides have as many slow loads, so the verdict stands as read.
+    assert.deepEqual([targets.json.slowSplit, targets.json.reading.maintainer], [{ change: 0, aa: 0, excess: 0, margin: 7, pairs: 6, referred: false }, undefined]);
+    assert.match(md, /Slow loads, `head` less `base`: the change \+0 loads, its A\/A \+0 loads, so the change's exceed its A\/A's by 0 against a margin of 7 at 6 pairs: not referred\./);
     assert.match(md, /the least of each invocation's 3 counted loads/);
     assert.match(md, /more than 10% above their own invocation's least/);
     const report = JSON.parse(readFileSync(join(s.results, "t1", "report.json"), "utf8"));
@@ -301,51 +301,57 @@ test("an invocation whose least is more than 10% above its side's median least i
   assert.equal(slowInvocations([100000, 100000, 101000, cycles(allSlow[leastLoad(allSlow)])]), 1);
 });
 
-test("a change whose slow loads split wider between its sides than its A/A's, either way, goes to the maintainer with its verdict, and a reading that would pass does not pass on its own", () => {
+test("the slow-load margin is 2.5 sqrt(pairs) loads rounded up, read in whole numbers", () => {
+  assert.deepEqual([5, 6, 16, 30, 100, 999].map(slowMargin), [6, 7, 10, 14, 25, 80]);
+  // 2.5 sqrt(n) is whole at n = 4 and 16: 5 and 10, not one more.
+  assert.deepEqual([slowMargin(4), slowMargin(16), slowMargin(36)], [5, 10, 15]);
+});
+
+test("a change whose slow loads rise past its A/A's by more than the margin goes to the maintainer with its verdict, and a reading that would pass does not pass on its own", () => {
   const side = (/** @type {number} */ slow) => ({ slow, loads: 90, invocations: 30 });
   const slow = (/** @type {number[]} */ ab, /** @type {number[]} */ aa) => ({ ab: { base: side(ab[0]), head: side(ab[1]) }, aa: { base: side(aa[0]), head: side(aa[1]) } });
-  // The change's head 10 more slow loads of 90 than its base, the A/A's 9: wider.
-  const wider = slowSplit(slow([20, 30], [25, 16]));
-  assert.equal(wider?.wider, true);
-  assert.ok(Math.abs(/** @type {number} */ (wider?.change) - 10 / 90) < 1e-12 && Math.abs(/** @type {number} */ (wider?.aa) + 9 / 90) < 1e-12);
-  // Fewer slow loads on the head is a split too; one as wide as the A/A's is not wider.
-  assert.equal(slowSplit(slow([30, 20], [25, 16]))?.wider, true);
-  assert.equal(slowSplit(slow([20, 29], [25, 16]))?.wider, false);
-  // Shares, not counts: 10 of 90 against 10 of 89 is wider than nothing, read exactly.
-  assert.equal(slowSplit({ ab: { base: { slow: 10, loads: 90 }, head: { slow: 10, loads: 89 } }, aa: { base: side(5), head: side(5) } })?.wider, true);
-  assert.equal(slowSplit({ ab: { base: side(1), head: { slow: 0, loads: 0 } }, aa: { base: side(1), head: side(1) } }), null);
+  // At 30 pairs the margin is 14. The change's head 10 more slow loads than its base, the A/A's 5 fewer: 15 past it.
+  const sent = slowSplit(slow([20, 30], [25, 20]));
+  assert.deepEqual(sent, { change: 10, aa: -5, excess: 15, margin: 14, pairs: 30, referred: true });
+  // 14 past is not more than the margin; fewer slow loads on the change's head is not sent, however many.
+  assert.equal(slowSplit(slow([20, 30], [25, 21]))?.referred, false);
+  assert.equal(slowSplit(slow([40, 10], [25, 25]))?.referred, false);
+  // Read in loads, so only where all four sides read three loads an invocation, as many invocations each.
+  assert.equal(slowSplit({ ...slow([20, 30], [25, 20]), ab: { base: side(20), head: { slow: 30, loads: 87, invocations: 29 } } }), null);
+  assert.equal(slowSplit({ ab: { base: side(1), head: side(1) } }), null);
   const meets = reading(of(-0.05, -0.04), of(-0.01, 0.01));
   assert.equal(meets.clears, true);
-  const sent = withSlowSplit(meets, wider);
-  assert.deepEqual([sent.clears, sent.holds, sent.decided, sent.maintainer], [false, false, true, true]);
-  assert.equal(sent.verdict, "meets +1%; its slow loads split wider between its sides than its A/A's (`head` less `base`: the change +11.1 points, its A/A -10.0 points), so it goes to the maintainer and does not pass on its own");
-  // A miss still holds; a split not wider leaves the reading as it was.
-  const miss = withSlowSplit(reading(of(0.06, 0.07), of(-0.01, 0.01)), wider);
+  const referred = withSlowSplit(meets, sent);
+  assert.deepEqual([referred.clears, referred.holds, referred.decided, referred.maintainer], [false, false, true, true]);
+  assert.equal(referred.verdict, "meets +1%; its slow loads rose past its A/A's (`head` less `base`: the change +10 loads, its A/A -5 loads), by more than the margin of 14 at 30 pairs, so it goes to the maintainer and does not pass on its own");
+  // A miss still holds; one not past the margin leaves the reading as it was.
+  const miss = withSlowSplit(reading(of(0.06, 0.07), of(-0.01, 0.01)), sent);
   assert.deepEqual([miss.holds, miss.maintainer], [true, true]);
-  assert.equal(withSlowSplit(meets, slowSplit(slow([20, 29], [25, 16]))), meets);
+  assert.equal(withSlowSplit(meets, slowSplit(slow([20, 30], [25, 21]))), meets);
   assert.equal(withSlowSplit(meets, null), meets);
 });
 
-test("a run whose change's head has more slow loads than its A/A's split reports it with the verdict, the slow invocations and the change read from the median load", async () => {
+test("a run whose change's head has slow loads past its A/A's by more than the margin reports it with the verdict, the slow invocations and the change read from the median load", async () => {
   const s = scratch();
   try {
-    // The change's head: its second load 20% above its least, so two slow loads an invocation where every other side has one.
-    // Its third load is 30% above, so its median load is 20% above the least where the others' is 3%.
-    const h = host(s.results, { row: (round, _image, _target, load) => (/-ab-\d+-head$/.test(round) && load > 0 ? { userCyclesPerRequest: Math.round(106000 * [1, 1.2, 1.3][load]) } : {}) });
+    // The change's base: no load 10% above its least. Its head: the second load 20% and the third 30% above,
+    // so two slow loads an invocation, 12 in six pairs, where the A/A's sides have one each: 12 past, the margin at 6 pairs 7.
+    const at = (/** @type {number} */ level, /** @type {number[]} */ by, /** @type {number} */ load) => ({ userCyclesPerRequest: Math.round(level * by[load]) });
+    const h = host(s.results, { row: (round, _image, _target, load) => (/-ab-\d+-head$/.test(round) ? at(106000, [1, 1.2, 1.3], load) : /-ab-\d+-base$/.test(round) ? at(100000, [1, 1.03, 1.05], load) : {}) });
     const { targets, md } = await runPairs(options(s, h));
     const t = targets.json;
-    assert.deepEqual([t.slow.ab.head.slow, t.slow.ab.base.slow, t.slow.aa.head.slow, t.slow.aa.base.slow], [12, 6, 6, 6]);
-    assert.equal(t.slowSplit.wider, true);
+    assert.deepEqual([t.slow.ab.head.slow, t.slow.ab.base.slow, t.slow.aa.head.slow, t.slow.aa.base.slow], [12, 0, 6, 6]);
+    assert.deepEqual(t.slowSplit, { change: 12, aa: 0, excess: 12, margin: 7, pairs: 6, referred: true });
     assert.equal(t.reading.maintainer, true);
-    assert.match(t.reading.verdict, /^a miss; its slow loads split wider between its sides than its A\/A's \(`head` less `base`: the change \+33\.3 points, its A\/A \+0\.0 points\), so it goes to the maintainer/);
-    assert.match(md, /^## `json`: a miss; its slow loads split wider/m);
-    // Read from the median load the change is about 6% x 1.2 / 1.03 - 1 = +23.5%; its A/A's none.
-    assert.ok(Math.abs(t.medianLoad.ab.change - (1.06 * 1.2) / 1.03 + 1) < 0.005, String(t.medianLoad.ab.change));
+    assert.match(t.reading.verdict, /^a miss; its slow loads rose past its A\/A's \(`head` less `base`: the change \+12 loads, its A\/A \+0 loads\), by more than the margin of 7 at 6 pairs, so it goes to the maintainer/);
+    assert.match(md, /^## `json`: a miss; its slow loads rose past its A\/A's/m);
+    // Read from the median load the change is 6% x 1.2 / 1.03 - 1 = +23.5%; its A/A's about none.
+    assert.ok(Math.abs(t.medianLoad.ab.change - (1.06 * 1.2) / 1.03 + 1) < 0.0005, String(t.medianLoad.ab.change));
     assert.ok(Math.abs(t.medianLoad.aa.change) < 0.005, String(t.medianLoad.aa.change));
     assert.equal(t.medianLoad.ab.pairs, 6);
-    assert.match(md, /Slow-load split, `head` share less `base` share: the change \+33\.3 points, its A\/A \+0\.0 points; wider than its A\/A's, so the count goes to the maintainer\./);
+    assert.match(md, /Slow loads, `head` less `base`: the change \+12 loads, its A\/A \+0 loads, so the change's exceed its A\/A's by 12 against a margin of 7 at 6 pairs: the count goes to the maintainer\./);
     const report = JSON.parse(readFileSync(join(s.results, "t1", "report.json"), "utf8"));
-    assert.equal(report.targets.json.slowSplit.wider, true);
+    assert.equal(report.targets.json.slowSplit.referred, true);
     assert.equal(report.targets.json.slow.ab.head.slowInvocations, 0);
   } finally {
     s.done();

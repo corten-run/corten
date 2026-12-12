@@ -13,9 +13,9 @@
 // reports how many loads were more than 10% above their own invocation's least and how many
 // invocations' least was more than 10% above the side's median least (all three slow), and each
 // comparison the median per-pair change read from each invocation's median load. Where the
-// change's share of slow loads, `head` less `base`, is wider either way than its A/A's, the
-// verdict says so and the count goes to the maintainer: a reading that would pass does not pass
-// on its own. The least hides a cost under 10% of a load that only some loads carry, and reads a
+// change's slow loads, `head` less `base`, exceed its A/A's by more than slowMargin (2.5
+// sqrt(pairs) loads, rounded up), the verdict says so and the count goes to the maintainer: a
+// reading that would pass does not pass on its own. The least hides a cost under 10% of a load that only some loads carry, and reads a
 // wider spread of loads as faster. For each target, pair i is two comparisons of two
 // invocations each: the change, sides `base` (the base's image) and `head` (the head's), and its
 // A/A, the same two names with the base's image under both. Pair 0 is not recorded; pairs 1 to
@@ -210,29 +210,47 @@ export function slowInvocations(leasts) {
 }
 
 /**
- * The change's slow-load split against its A/A's: each comparison's `head` share of slow loads less
- * its `base` share, and whether the change's is wider, either way, than its A/A's, compared exactly.
- * Null where a side has no loads read.
- * @param {Record<string, { base: { slow: number, loads: number }, head: { slow: number, loads: number } }>} slow
+ * The margin of the slow-load rule for n recorded pairs: 2.5 sqrt(n) slow loads, rounded up (10 at
+ * 16 pairs, 14 at 30, 25 at 100), the least whole m with 4 m^2 >= 25 n, worked out in whole numbers.
+ * Resampled from #3013's one-load count (estimated, #3221), the change's slow loads exceed its
+ * A/A's by more than this in at most 5% of runs with no change, at every slow share from 20% to
+ * 80% and 16 to 100 pairs.
+ * @param {number} n
  */
-export function slowSplit(slow) {
-  const of = (/** @type {any} */ c) => (c && c.base.loads > 0 && c.head.loads > 0 ? [BigInt(c.head.slow * c.base.loads - c.base.slow * c.head.loads), BigInt(c.head.loads * c.base.loads)] : null);
-  const ab = of(slow.ab), aa = of(slow.aa);
-  if (!ab || !aa) return null;
-  const abs = (/** @type {bigint} */ x) => (x < 0n ? -x : x);
-  return { change: Number(ab[0]) / Number(ab[1]), aa: Number(aa[0]) / Number(aa[1]), wider: abs(ab[0]) * aa[1] > abs(aa[0]) * ab[1] };
+export function slowMargin(n) {
+  let m = Math.ceil(2.5 * Math.sqrt(n));
+  while (m > 0 && 4 * (m - 1) * (m - 1) >= 25 * n) m--;
+  while (4 * m * m < 25 * n) m++;
+  return m;
 }
 
 /**
- * A reading with the change's slow-load split wider than its A/A's: reported with the verdict, and
- * the count goes to the maintainer, so a reading that would pass does not pass on its own. A miss
- * still holds.
+ * The change's slow loads against its A/A's: each comparison's `head` slow loads less its `base`
+ * ones, how far the change's exceeds the A/A's, and whether that is more than slowMargin of the
+ * recorded pairs, so the count goes to the maintainer. Read in loads, so only where all four sides
+ * read the same number of loads, three an invocation; null otherwise (such a count has no bound).
+ * A change with fewer slow loads on its head than its A/A is not sent: the least reads it whole.
+ * @param {Record<string, { base: { slow: number, loads: number, invocations: number }, head: { slow: number, loads: number, invocations: number } }>} slow
+ */
+export function slowSplit(slow) {
+  const sides = [slow.ab?.base, slow.ab?.head, slow.aa?.base, slow.aa?.head];
+  if (sides.some((x) => !x)) return null;
+  const n = sides[0].invocations;
+  if (n < 1 || sides.some((x) => x.invocations !== n || x.loads !== n * LOADS)) return null;
+  const change = slow.ab.head.slow - slow.ab.base.slow, aa = slow.aa.head.slow - slow.aa.base.slow, margin = slowMargin(n);
+  return { change, aa, excess: change - aa, margin, pairs: n, referred: change - aa > margin };
+}
+
+/**
+ * A reading whose change's slow loads exceed its A/A's by more than the margin: reported with the
+ * verdict, and the count goes to the maintainer, so a reading that would pass does not pass on its
+ * own. A miss still holds.
  * @param {ReturnType<typeof reading>} r
  * @param {ReturnType<typeof slowSplit>} split
  */
 export function withSlowSplit(r, split) {
-  if (!split?.wider) return r;
-  return { ...r, verdict: `${r.verdict}; its slow loads split wider between its sides than its A/A's (\`head\` less \`base\`: the change ${pts(split.change)}, its A/A ${pts(split.aa)}), so it goes to the maintainer and does not pass on its own`, clears: false, maintainer: true };
+  if (!split?.referred) return r;
+  return { ...r, verdict: `${r.verdict}; its slow loads rose past its A/A's (\`head\` less \`base\`: the change ${signedCount(split.change)}, its A/A ${signedCount(split.aa)}), by more than the margin of ${split.margin} at ${split.pairs} pairs, so it goes to the maintainer and does not pass on its own`, clears: false, maintainer: true };
 }
 
 /**
@@ -551,8 +569,8 @@ function split(/** @type {any[]} */ list) {
 
 const fmt = (/** @type {number | null} */ x) => (x == null ? "none" : pct(x));
 const num = (/** @type {number | null} */ x) => (x == null ? "none" : Math.round(x).toLocaleString("en-US"));
-/** A difference of two shares, in percentage points. */
-const pts = (/** @type {number} */ x) => `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)} points`;
+/** A difference of two counts of loads, signed. */
+const signedCount = (/** @type {number} */ x) => `${x >= 0 ? "+" : ""}${x} loads`;
 // Each measure names the load it is counted over: kernel instructions are a second load's (#2151).
 const LABELS = { userCyclesPerRequest: "user cycles, first load", kernelCyclesPerRequest: "kernel cycles, first load", userPerRequest: "user instructions, first load", kernelPerRequest: "kernel instructions, second load", userL1iMissesPerRequest: "user L1i misses, first load" };
 
@@ -577,12 +595,12 @@ export function markdown(/** @type {Record<string, any>} */ targets, /** @type {
         out.push(`| ${COMPARISON[/** @type {"ab" | "aa"} */ (comparison)]} | ${LABELS[/** @type {keyof typeof LABELS} */ (k)]} | ${num(v.base)} | ${num(v.head)} | ${fmt(v.change)} |`);
       }
     }
-    out.push("", `Slow loads: the counted loads more than ${SLOW_PCT}% above their own invocation's least, and the invocations whose least is itself more than ${SLOW_PCT}% above its side's median least (all three loads slow), over the valid recorded invocations of each side; and the median per-pair change read from each invocation's median load instead of its least. The reading is the least, so a change that makes slow loads more frequent, or that costs only some loads, shows here and not in the bound. Where the change's slow loads split wider between its sides than its A/A's, the count goes to the maintainer with its verdict.`, "",
+    out.push("", `Slow loads: the counted loads more than ${SLOW_PCT}% above their own invocation's least, and the invocations whose least is itself more than ${SLOW_PCT}% above its side's median least (all three loads slow), over the valid recorded invocations of each side; and the median per-pair change read from each invocation's median load instead of its least. The reading is the least, so a change that makes slow loads more frequent, or that costs only some loads, shows here and not in the bound. Where the change's slow loads, \`head\` less \`base\`, exceed its A/A's by more than 2.5 times the square root of the pairs, rounded up, the count goes to the maintainer with its verdict.`, "",
       "| comparison | slow loads, side `base` | slow loads, side `head` | slow invocations, `base` | slow invocations, `head` | per-pair change from the median load, median |",
       "| --- | ---: | ---: | ---: | ---: | ---: |");
     const slowCell = (/** @type {{ slow: number, loads: number, invocations: number }} */ s) => `${s.slow} of ${s.loads} loads (${s.invocations} invocations)`;
     for (const [comparison, s] of Object.entries(t.slow ?? {})) out.push(`| ${COMPARISON[/** @type {"ab" | "aa"} */ (comparison)]} | ${slowCell(s.base)} | ${slowCell(s.head)} | ${s.base.slowInvocations} of ${s.base.invocations} | ${s.head.slowInvocations} of ${s.head.invocations} | ${fmt(t.medianLoad?.[comparison]?.change ?? null)} |`);
-    if (t.slowSplit) out.push("", `Slow-load split, \`head\` share less \`base\` share: the change ${pts(t.slowSplit.change)}, its A/A ${pts(t.slowSplit.aa)}; ${t.slowSplit.wider ? "wider than its A/A's, so the count goes to the maintainer" : "not wider than its A/A's"}.`);
+    if (t.slowSplit) out.push("", `Slow loads, \`head\` less \`base\`: the change ${signedCount(t.slowSplit.change)}, its A/A ${signedCount(t.slowSplit.aa)}, so the change's exceed its A/A's by ${t.slowSplit.excess} against a margin of ${t.slowSplit.margin} at ${t.slowSplit.pairs} pairs: ${t.slowSplit.referred ? "the count goes to the maintainer" : "not referred"}.`);
     out.push("");
     const bad = Object.values(t.pairs).flat().filter((p) => p.why.length);
     if (bad.length) out.push("Not valid:", "", ...bad.flatMap((p) => p.why.map((/** @type {string} */ w) => `- ${w}`)), "");

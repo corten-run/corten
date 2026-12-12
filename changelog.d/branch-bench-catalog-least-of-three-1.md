@@ -1,2 +1,2 @@
-- The catalog count (`bench/fullstack/count-pairs.mjs`) counts three loads in each invocation and reads the least, reports each side's slow loads, and sends a count whose change splits its slow loads wider than its own A/A to the maintainer.
+- The catalog count (`bench/fullstack/count-pairs.mjs`) counts three loads in each invocation and reads the least, reports each side's slow loads, and sends a count to the maintainer when its change's slow loads rise past its own A/A's by more than a margin.
   [#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)

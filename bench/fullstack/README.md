@@ -2394,13 +2394,14 @@ invocations, how many of them were read from a least more than 10% above the sid
 least (all three of their loads slow, which the slow loads cannot count, as each load is read
 against its own invocation's least); each comparison's median per-pair change read from each
 invocation's median load instead of its least; and each pair not valid, named by its
-comparison, pair and side. Where the change's share of slow loads, `head` less `base`, is
-wider either way than its A/A's, the report says so with the verdict and the count goes to the
+comparison, pair and side. Where the change's slow loads, `head` less `base`, exceed its A/A's
+by more than 2.5 times the square root of the recorded pairs, rounded up (10 loads at 16 pairs,
+14 at 30, 25 at 100), the report says so with the verdict and the count goes to the
 maintainer: a reading that would pass does not pass on its own, and a miss still holds
 ([Why the least of three loads](#why-the-least-of-three-loads) gives how often that is
-estimated to happen with no change). `report.json` keeps every load's counts, which load each
-invocation was read from, how many of its loads were slow, each side's slow invocations, the
-split and the median-load changes.
+estimated to happen). `report.json` keeps every load's counts, which load each invocation was
+read from, how many of its loads were slow, each side's slow invocations, the two comparisons'
+slow-load differences with their excess and margin, and the median-load changes.
 
 The supported procedure needs, for the run's whole length, a resumed run included, a Docker
 host and network the run has to itself and a private checkout no one changes. The checks above
@@ -2540,12 +2541,19 @@ one in eight of a complete run's recorded invocations are such: estimated to hap
 runs at a 40% share, 52% at 50% and every run at 60%, where an A/A of either target does not
 resolve in 20% of runs.
 
-A count does not pass on the least alone where its slow loads move: where the change's share of
-slow loads, `head` less `base`, is wider either way than its A/A's in the same run, the count
-goes to the maintainer with its verdict. With no change the two splits are alike, so that is
-estimated to happen in 46% to 49% of runs (16 to 100 pairs); a change that moves the slow share
-from 25% to 50% of loads and nothing else is sent in 95% to 96% of 30-pair runs, where its bound
-averages +1.8% and reads a miss in 0.8% (`page`) and 1.5% (`json`) of them.
+A count does not pass on the least alone where its slow loads rise: where the change's slow
+loads, `head` less `base`, exceed its A/A's in the same run by more than 2.5 sqrt(pairs) loads,
+rounded up (14 at 30 pairs), the count goes to the maintainer with its verdict. A change with
+fewer slow loads on its head is not sent, as the least reads it whole. The margin is resampled
+from the same loads (as `resample.mjs` draws them, seed 2150; estimated, not measured): with no
+change, the excess passes it in 2.2% to 3.4% of 30-pair runs at every slow share from 20% to
+80% and at each target's own (2.4% to 3.6% at 16 pairs, 2.6% to 4.0% at 100), and 2.2 to 2.5
+times sqrt(pairs) is the least whole margin that keeps each of those cells at 5% or under. A
+change that raises the slow share and nothing else is sent at 30 pairs in 16% to 18% of runs for
++10 points and 40% to 48% for +20 from a 20% share, 8% and 10% to 13% from 50%, and about as
+often as with no change from 60% up, where the slow-load count, read against each invocation's
+own least, barely moves (at 100 pairs, 43% to 49% and 88% to 94% from 20%). Without the margin,
+a split wider either way than the A/A's would send 46% to 49% of no-change runs.
 
 Two costs neither the bound nor the slow-load count shows. A cost under 10% of a load that only
 some loads carry: +5% in half of the head's loads moves the 30-pair bound by an estimated +1.8%
@@ -2573,9 +2581,10 @@ loads of recorded invocations, 25% to 44% a side (12 to 21 of 48), on a host oth
 one the estimates came from. The least does not remove every outlier: each comparison's
 smallest per-pair change was still -9.2% to -15.5%. Read with the report's later
 diagnostics (`aa.mjs` under the same tag), 5 of the 128 recorded invocations were slow
-invocations, no side more than one of its 16; neither target's change split its
-slow loads wider than its A/A did (`page` -10.4 points against +10.4, `json` -4.2 against
--18.8), so neither would have gone to the maintainer on that; and read from each invocation's
+invocations, no side more than one of its 16; neither target's change had its slow loads rise
+past its A/A's by more than the margin of 10 at 16 pairs (`page` -5 loads against +5, an
+excess of -10; `json` -2 against -9, an excess of 7), so neither would have gone to the
+maintainer on that; and read from each invocation's
 median load the per-pair changes' medians were -4.13% and +0.08% (`page`, change and A/A) and
 -1.44% and -0.39% (`json`). An invocation took 40.1 s (median of 136, from 39.9 to 40.3 s).
 The run's `report.json` and ledger are under that tag.
