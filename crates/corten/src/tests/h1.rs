@@ -344,7 +344,10 @@ async fn unstaged_recycled_map_keeps_layer_fields_and_their_repeated_values_on_t
             let before = headers.capacity();
             headers.append("x-layer-repeat", HeaderValue::from_static("first"));
             for i in 0..13 {
-                headers.append(HeaderName::from_bytes(format!("x-layer-{i}").as_bytes()).unwrap(), HeaderValue::from_static("added"));
+                headers.append(
+                    HeaderName::from_bytes(format!("x-layer-{i}").as_bytes()).unwrap(),
+                    HeaderValue::from_static("added"),
+                );
             }
             headers.append("x-layer-repeat", HeaderValue::from_static("second"));
             assert!(headers.capacity() > before);
