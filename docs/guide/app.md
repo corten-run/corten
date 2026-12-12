@@ -3262,8 +3262,10 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    the request does not ask, and returns `SwitchOr<A>`: `upgrade.websocket(run)?.into()` or
    `SwitchOr::Answer(page)`. Its failures are answered as `A`'s are, and a switch it asks for is
    checked as above.
-3. The request's own `Signal` ends with the 101, so the work gets its own, which aborts with
-   `Abort::Shutdown` when the app begins to shut down; the work is not waited for.
+3. The request's own `Signal` ends with the 101, so the callback gets its own. It aborts with
+   `Abort::Shutdown` if shutdown begins while the callback's future is still pending.
+   A clone kept after the callback returns does not abort on a later shutdown.
+   Shutdown does not wait for the callback.
    `App::send_timeout` still holds on the switched connection: a write the client has made no
    room for in 60 seconds fails with `TimedOut`, and the socket should end there. The
    connection counts against `App::max_connections` until the work drops the stream, and
@@ -3388,7 +3390,7 @@ A `2xx` without admission or without that acceptance (the handler never called
 A tunnel holds a connection permit until its stream is dropped, even when idle. The HTTP header
 timeout and handler deadline no longer bound it; the send timeout still bounds a blocked write.
 Production handlers should cap concurrent tunnels and end inactive ones with an application idle
-timeout. Select the callback's `Signal` for process shutdown, as on a protocol switch. This is
+timeout. Select the callback's `Signal` for process shutdown. This is
 not the request's signal: the callback's signal does not abort when the HTTP response is sent.
 Tunnel signals observe process drain even if the callback has already returned. Shutdown does
 not wait for the tunnel callback.

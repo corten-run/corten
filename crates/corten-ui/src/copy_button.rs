@@ -1,6 +1,6 @@
 use corten::{prelude::*, view::Id};
 
-/// The event a [`CopyButton`] dispatches once it has written the clipboard (`ui-copied` in the
+/// The event a [`struct@CopyButton`] dispatches once it has written the clipboard (`ui-copied` in the
 /// page, under this crate's prefix). It bubbles from the button, so an ancestor hears the copies of the buttons inside it,
 /// and it carries nothing: the text may be a secret, and the element that heard it knows what it
 /// holds. A denied write, or nothing to copy, dispatches nothing.
@@ -25,7 +25,7 @@ pub struct Copied {}
 /// an event, even if the same button has since returned. The clipboard operation itself cannot
 /// be cancelled; its UI work belongs to the click's lifetime.
 ///
-/// After a write, and only then, the button dispatches a [`Copied`] event, which bubbles, so an
+/// After a write, and only then, the button dispatches a [`struct@Copied`] event, which bubbles, so an
 /// ancestor can count the copy (`on:Copied={js::counted(event)}`). Listing `CopyButton` serves
 /// the event's class; the app does not list `Copied`.
 ///

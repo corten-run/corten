@@ -720,8 +720,10 @@ impl Server {
     /// and writes have [`Server::shutdown_grace`] to finish; the server then drops their futures
     /// and sockets.
     ///
-    /// A custom `stop` future does not trigger [`crate::draining`]; [`crate::shutdown_signal`]
-    /// does. Separately spawned work is not cancelled or waited for by `Server`; give it its own
+    /// A custom `stop` future stops this server without starting process-wide drain.
+    /// [`crate::shutdown_signal`] starts that drain: live streams end and protocol switch and
+    /// CONNECT callbacks are notified as described in [`crate::upgrade::Stream`].
+    /// Separately spawned work is not cancelled or waited for by `Server`; give it its own
     /// stop signal. Passing `app.router()` serves that router but does not use the App's connection
     /// settings, tasks or shutdown drain. Convert service errors to responses before serving.
     ///

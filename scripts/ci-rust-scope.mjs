@@ -20,6 +20,7 @@ const checksSteps = [
   "Run cargo fmt --all --check",
   "Run cargo run -q -p corten-cli -- fmt --check crates examples bench",
   "Run cargo clippy --workspace --all-features --all-targets -- -D warnings",
+  "Build public Rust documentation without warnings",
   "Run cargo test --workspace --all-features",
   "Run cargo test -p corten-run --no-default-features",
   "Run cargo check -p corten-run --no-default-features --features json --all-targets",

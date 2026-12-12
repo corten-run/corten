@@ -4,7 +4,7 @@ use corten::prelude::*;
 #[derive(Id)]
 pub struct ToastId;
 
-/// What an action says when it is done ("Saved.", "3 items archived."), inside a [`Toaster`].
+/// What an action says when it is done ("Saved.", "3 items archived."), inside a [`struct@Toaster`].
 /// An action answers with it as a patch, `req.patch_or(Toast { message: Some(text), failed: false }, page)`
 /// (the page for an answer without JavaScript), which replaces the toaster's message; no message, `Toast { message: None::<&str>, failed: false }`,
 /// renders it `hidden` and empty. A message is text, or a view with text in it: the toaster shows

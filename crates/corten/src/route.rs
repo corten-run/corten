@@ -4870,7 +4870,7 @@ pub mod __private {
     /// An unstaged route's handlers: only the `__unstaged_route`s of `Routes`, `Area` and `Api`
     /// take them, so a handler checked for its arguments alone cannot reach `Area::route` or
     /// `Api::route`, which take `Methods`. The app routes them through the route's lane
-    /// ([`super::Lane`]) in place of its stages.
+    /// in place of its stages.
     pub struct UnstagedMethods<S = ()>(pub(crate) crate::router::MethodSet<S>);
 
     impl<S: Clone + Send + Sync + 'static> UnstagedMethods<S> {
@@ -4881,7 +4881,7 @@ pub mod __private {
     }
 
     /// An unstaged route's `get`, its only method. A handler whose answer may be `Public` is
-    /// watched for a form's new submit key ([`super::Watched`]); any other is routed as it is.
+    /// watched for a form's new submit key; any other is routed as it is.
     #[inline]
     pub fn unstaged_get<H, T, S, P, J>(handler: H) -> UnstagedMethods<S>
     where

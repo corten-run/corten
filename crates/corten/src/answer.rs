@@ -2120,7 +2120,7 @@ impl<A: Shareable> Public<A> {
     /// A public answer may be a patch, and `Public::new` finds its type around `action.patch` and
     /// `req.patch_or` as around `req.page`, with no turbofish, for a `Public<HtmlResult>` and for
     /// the `Public<HtmlResult<Patches>>` of a route that says `patches`
-    /// ([`Patches`](crate::Patches)):
+    /// ([`Patches`]):
     ///
     /// ```
     /// use std::time::Duration;

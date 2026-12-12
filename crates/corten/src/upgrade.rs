@@ -427,8 +427,8 @@ pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), Tu
 /// final successful answer still carries this request's acceptance, after sending its head.
 /// Middleware can edit the head; replacing the body discards the acceptance. A `2xx` without
 /// it, including one from a handler that never called this, becomes a closing `501`.
-/// The stream holds the connection permit and includes bytes read ahead. Like a protocol
-/// switch, the callback gets its own [`Signal`], aborted with [`Abort::Shutdown`] at drain.
+/// The stream holds the connection permit and includes bytes read ahead. The callback gets
+/// its own [`Signal`], aborted with [`Abort::Shutdown`] at process drain.
 /// A retained clone still observes drain after the callback returns.
 pub fn tunnel<F, Fut>(req: &mut crate::http::Request, run: F) -> crate::Result<Response>
 where
@@ -1015,9 +1015,11 @@ impl<A: crate::Answer> crate::Answer for SwitchOr<A> {
 
 /// The connection after a protocol switch or a successful CONNECT: bytes both ways
 /// (`tokio::io::AsyncRead` and `AsyncWrite`). An EOF is a read of zero bytes. The socket's
-/// connection permit is held until it is dropped. A [`Switch`] callback receives a [`Signal`]
-/// that aborts with [`Abort::Shutdown`] at process drain; a CONNECT task selects
-/// [`crate::draining`] itself. Neither task is waited for at shutdown.
+/// connection permit is held until it is dropped. A [`tunnel`] callback receives a [`Signal`]
+/// that aborts with [`Abort::Shutdown`] at process drain, even if only a retained clone remains.
+/// A [`Switch`] callback's signal aborts at drain only while its future is still pending.
+/// A clone kept after that future returns does not abort on a later drain.
+/// Shutdown waits for neither callback.
 pub struct Stream(StreamIo);
 
 enum StreamIo {

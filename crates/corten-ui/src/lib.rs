@@ -4,19 +4,19 @@
 //!
 //! | Component | Pattern | Without JavaScript |
 //! |---|---|---|
-//! | [`NumberField`] | a number input with decrease and increase buttons, press and hold | a native number input |
-//! | [`ComboBox`] | type to filter a list, pick one; the value is a native `<select>` | the `<select>` |
-//! | [`TabGroup`] | tabs with arrow keys; tabs can be links, and the address follows | links to each tab's page |
-//! | [`MenuButton`] | a button that opens a menu of the app's own items (links, form posts, dialog commands), arrow keys and typeahead | the menu opens (popover); items work |
-//! | [`Toaster`] | a live region an action's patch puts a message in; gone after a while, kept while read; its `failed` text when a submit gets no answer (`corten:error`) | the message is in the page the post answers with |
-//! | [`CopyButton`] | copies an element's text to the clipboard, says so politely, and tells the page ([`Copied`]) | no button; the text is on the page to select |
-//! | [`Tooltip`] | a short text beside a button or link on hover and keyboard focus (`interestfor`, `popover="hint"`), where the browser does not show one itself | Chromium shows it; elsewhere a screen reader still reads it |
-//! | [`PrintButton`] | opens the browser's print dialog; the page's print styles say what prints | no button; the browser's Print command prints the page |
-//! | [`RelativeTime`] | a time relative to now ("in 10 hours") that stays current, on one timer for the page | the time as the server wrote it |
-//! | [`LocalTime`] | a date in the visitor's zone on their first page too, before the browser has reported it to the server | the first page's date in UTC |
-//! | [`CheckboxGroup`] | checkboxes of one name of which one must be checked; the browser says so before sending | the form is sent, and the handler refuses it |
+//! | [`struct@NumberField`] | a number input with decrease and increase buttons, press and hold | a native number input |
+//! | [`struct@ComboBox`] | type to filter a list, pick one; the value is a native `<select>` | the `<select>` |
+//! | [`struct@TabGroup`] | tabs with arrow keys; tabs can be links, and the address follows | links to each tab's page |
+//! | [`struct@MenuButton`] | a button that opens a menu of the app's own items (links, form posts, dialog commands), arrow keys and typeahead | the menu opens (popover); items work |
+//! | [`struct@Toaster`] | a live region an action's patch puts a message in; gone after a while, kept while read; its `failed` text when a submit gets no answer (`corten:error`) | the message is in the page the post answers with |
+//! | [`struct@CopyButton`] | copies an element's text to the clipboard, says so politely, and tells the page ([`struct@Copied`]) | no button; the text is on the page to select |
+//! | [`struct@Tooltip`] | a short text beside a button or link on hover and keyboard focus (`interestfor`, `popover="hint"`), where the browser does not show one itself | Chromium shows it; elsewhere a screen reader still reads it |
+//! | [`struct@PrintButton`] | opens the browser's print dialog; the page's print styles say what prints | no button; the browser's Print command prints the page |
+//! | [`struct@RelativeTime`] | a time relative to now ("in 10 hours") that stays current, on one timer for the page | the time as the server wrote it |
+//! | [`struct@LocalTime`] | a date in the visitor's zone on their first page too, before the browser has reported it to the server | the first page's date in UTC |
+//! | [`struct@CheckboxGroup`] | checkboxes of one name of which one must be checked; the browser says so before sending | the form is sent, and the handler refuses it |
 //! | [`ChoiceGroup`] | one choice (a radio group) whose value shows and hides [`ShownFor`] parts anywhere on the page; options can be links, and the address follows | links to the page with each choice, where the server draws it |
-//! | [`RequiredWhen`] | fields required only for some values of another field, disabled for the rest | the fields are optional, and the handler checks the rule |
+//! | [`struct@RequiredWhen`] | fields required only for some values of another field, disabled for the rest | the fields are optional, and the handler checks the rule |
 //! | [`dialog::modal`] | a `<dialog>` the server draws `open` (a refused form) is modal: focus in it, the page behind inert | the dialog is open, not modal |
 //! | [`dialog::modalClosedBy`] | the same for a dialog the address opens (`?selected=it_1`), and a close request (Escape) goes to its close link's address | the dialog is open, and the link closes it |
 //! | [`dialog::failed`] | a `data-patch` submit in a dialog that got no answer (`corten:error`) is said in the dialog, by its own text, shown in a `role="alert"` region, not by the `Toaster` the dialog covers | the browser's error page |
@@ -113,7 +113,7 @@
 //! `<select>` (styled with `appearance: base-select` where supported) for selects, native
 //! checkboxes, radios and `<input type="range">` for switches, toggle groups and sliders. A
 //! tooltip is the platform's too, `interestfor` on the control and a `popover="hint"`, which
-//! Chromium shows on hover and focus; [`Tooltip`] is that element with a script that shows it
+//! Chromium shows on hover and focus; [`struct@Tooltip`] is that element with a script that shows it
 //! where the browser does not yet (Firefox and WebKit in November 2026), to go once they do.
 //!
 //! List the components once, with the app's own:
@@ -140,7 +140,7 @@
 //! there, or sets a popup's `display` under `:popover-open` only.
 //!
 //! **Text.** Every label comes from the app, in the page's language; there is no English default
-//! except the `−` and `+` of [`NumberField`]'s buttons, which a design system replaces with
+//! except the `−` and `+` of [`struct@NumberField`]'s buttons, which a design system replaces with
 //! icons.
 //!
 //! **Links** are typed routes (`&dyn corten::Href`): a tab cannot point at a URL the app does not
@@ -195,7 +195,7 @@
 //! ```
 //!
 //! A `data-patch` submit in a modal dialog that gets no answer (`corten:error`) is said in the
-//! dialog, which covers the page's [`Toaster`] and makes it inert: [`dialog::failed`] is the
+//! dialog, which covers the page's [`struct@Toaster`] and makes it inert: [`dialog::failed`] is the
 //! dialog's handler for it, given the dialog's own text for it, drawn `hidden` inside a live
 //! region (`role="alert"`) that stays rendered, the pattern a screen reader announces (not tried with one). It shows it and keeps
 //! the toaster quiet; a dialog already closed when the failure comes leaves it to the toaster:
@@ -444,7 +444,7 @@ pub const COMPONENTS: &[Component] = &[
 /// A value a control of a field of type `F` sends: a value of the field's own type (its
 /// `UrlValue` enum, its number), or text for a text field (`String`) or a checkbox's `value` (a
 /// `bool` field, sent as `on` unless the box says otherwise). What [`Picker::new`] and
-/// [`RequiredWhen`] check their values against the field's name with.
+/// [`struct@RequiredWhen`] check their values against the field's name with.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a value the field reads (`{F}`)",
     label = "a value of the field's own type",

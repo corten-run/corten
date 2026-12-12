@@ -594,8 +594,8 @@ impl fmt::Display for FormRejection {
 
 impl std::error::Error for FormRejection {}
 
-/// The extractor's refusal of the request's form, never shared wherever it is answered
-/// ([`crate::cache::Unshared`]); one the handler made ([`FormRejection::new`]) is its answer.
+/// The extractor's refusal of the request's form, never shared wherever it is answered.
+/// A refusal the handler made ([`FormRejection::new`]) is the handler's answer.
 impl IntoResponse for FormRejection {
     #[inline]
     fn may_share() -> crate::answer::sealed::MayShare {
@@ -1794,7 +1794,7 @@ pub enum Refusal {
     /// 502: a service the handler calls for the submit (a payment provider, a carrier, another
     /// app) failed or did not answer. Nothing the user sent is at fault, and the same submit may
     /// succeed later. Whether the service applied it is not known, so a retry must be recognized
-    /// as the same work: the runtime keeps the form's [`SubmitKey`](crate::SubmitKey), or the
+    /// as the same work: the runtime keeps the form's [`SubmitKey`], or the
     /// handler checks what is done already under a lock and sends the service a key made from
     /// what it acts on (the requests and forms guide, Work that must not run twice at once).
     Upstream,

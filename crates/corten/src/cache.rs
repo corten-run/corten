@@ -40,8 +40,8 @@
 //! whose handler or middleware read a [`crate::Caller`]. They get `private, no-cache`, and
 //! `corten dev` logs the first three. Such an answer, and a `Public` answer to a request with
 //! credentials, is personal: whatever its `Cache-Control` says (none, `private`, `no-store`), it
-//! also loses the caching headers a CDN reads first, by name ([`CDN_CACHING`]:
-//! `CDN-Cache-Control`, `Surrogate-Control`, ...), and a `no-store` on it goes out
+//! also loses the caching headers a CDN reads first, by name (such as `CDN-Cache-Control`
+//! and `Surrogate-Control`), and a `no-store` on it goes out
 //! `private, no-store`, for a CDN that ignores a bare one. A `NoStore` answer says
 //! `private, no-store` itself, and goes out so whatever a middleware made of its header since (the
 //! error page that replaces a failure it returns too); it and a `Public` one sent as the browser's
