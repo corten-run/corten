@@ -130,12 +130,12 @@ test("observe Phoenix from the running Live release, not the Catalog release", a
       assert.deepEqual(args.slice(0, 4), ["exec", containerId, "/app/bin/native_live", "eval"]);
       assert.match(args[4], /\/app\/releases\/OTP_VERSION/);
       assert.deepEqual(options, { timeout: 10_000, maxBuffer: 4096, killSignal: "SIGKILL" });
-      return { status: 0, signal: null, stdout: "unrecorded warning\ncorten-runtime: 1.20.5 29 17.1.1 29.1.3\n" };
+      return { status: 0, signal: null, stdout: "unrecorded warning\ncorten-runtime: 1.20.5 29 17.1.3 29.2\n" };
     },
   });
   assert.deepEqual(stages, ["inspect", "exec", "inspect"]);
   assert.deepEqual(row, { ...binding, observation: { status: "observed", imageId,
-    engine: "elixir", version: "1.20.5", otpMajor: "29", erts: "17.1.1", otpBuild: "29.1.3" } });
+    engine: "elixir", version: "1.20.5", otpMajor: "29", erts: "17.1.3", otpBuild: "29.2" } });
 });
 
 test("bound probe failures keep only fixed reasons, and compiled apps need no probe", async () => {

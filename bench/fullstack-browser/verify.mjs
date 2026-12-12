@@ -7,12 +7,13 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { alertsFromReadback, candidates, nativeFailures, parseOptions, retainedFamilies, schema, settings, sha256, validateTargets } from "./contract.mjs";
-import { exportBrowserCaptures } from "./capture.mjs";
+import { exportBrowserCaptures, lacksLivewireRetirement, lacksLivewireWrite, missingLivewireRetirement, missingLivewireWrite } from "./capture.mjs";
 import { recordSchema, cellReader, cellRecordName } from "./cell-records.mjs";
 import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { lateHomeFailure, replayCanceledHomeClose, replayLateHomeTail } from "./late-home.mjs";
 import { accountsForActionResources, cleanupObserved, oldHomeCancellation, replayDocumentNavigation, replayJSReplacement,
-  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
+  replayHotwireDocumentResources, replayLeptosDocumentResources, replayLivewireDocumentResources,
+  replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { expectedMutationBaseline, fallbackProbeKinds, leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, writeDestination } from "./navigation.mjs";
@@ -69,16 +70,24 @@ function savedFiles(folder, native = false) {
   ancestors.reverse();
   const checkReparse = () => {
     if (process.platform !== "win32") return;
-    // Check ancestors and each directory before enumeration, including NTFS tags
-    // Node does not classify as symlinks. No saved value is interpolated as code.
-    execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+    // Check each entry's enumerated attributes, then recheck directories before
+    // descending. No saved value is interpolated as code.
+    const reparseExit = 42;
+    try { execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
       "$ErrorActionPreference='Stop'; $inputPaths=ConvertFrom-Json ([Console]::In.ReadToEnd()); " +
       "$drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($inputPaths.root)); if($drive.DriveType -in @([IO.DriveType]::Network,[IO.DriveType]::Unknown,[IO.DriveType]::NoRootDirectory)){throw 'Local evidence drive required'}; " +
-      "function Attributes($p){$a=[IO.File]::GetAttributes($p); if(($a -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Reparse evidence path forbidden'}; return $a}; " +
-      "foreach($p in $inputPaths.ancestors){$null=Attributes $p}; $script:nodes=0; " +
-      "function Walk($p,$depth){$script:nodes++; if($depth -gt 3 -or $script:nodes -gt $inputPaths.maxNodes){throw 'Evidence inventory exceeds bounds'}; " +
-      "$a=Attributes $p; if(($a -band [IO.FileAttributes]::Directory) -ne 0){foreach($child in [IO.Directory]::GetFileSystemEntries($p)){Walk $child ($depth+1)}}}; Walk $inputPaths.root 0"],
-    { input: JSON.stringify({ root, ancestors, maxNodes: native ? 50100 : 100 }), windowsHide: true, stdio: ["pipe", "pipe", "pipe"], timeout: 15000 });
+      `function RefuseReparse($a){if(($a -band [IO.FileAttributes]::ReparsePoint) -ne 0){exit ${reparseExit}}}; ` +
+      "foreach($p in $inputPaths.ancestors){RefuseReparse ([IO.File]::GetAttributes($p))}; $script:nodes=1; " +
+      "function Walk($p,$depth){$a=[IO.File]::GetAttributes($p); RefuseReparse $a; " +
+      "if(($a -band [IO.FileAttributes]::Directory) -eq 0){throw 'Evidence directory changed'}; " +
+      "foreach($child in ([IO.DirectoryInfo]::new($p)).EnumerateFileSystemInfos()){$script:nodes++; " +
+      "if($depth -ge 3 -or $script:nodes -gt $inputPaths.maxNodes){throw 'Evidence inventory exceeds bounds'}; " +
+      "$a=$child.Attributes; RefuseReparse $a; if(($a -band [IO.FileAttributes]::Directory) -ne 0){Walk $child.FullName ($depth+1)}}}; Walk $inputPaths.root 0"],
+    { input: JSON.stringify({ root, ancestors, maxNodes: native ? 50100 : 100 }), windowsHide: true, stdio: ["pipe", "pipe", "pipe"], timeout: 15000 }); }
+    catch (error) {
+      if (error.status === reparseExit) throw new Error("Reparse evidence path forbidden");
+      throw error;
+    }
   };
   checkReparse();
   ancestors.forEach(inspect);
@@ -153,6 +162,12 @@ function requests(rows) {
     need(r.input === null || object(r.input) && Object.keys(r.input).sort().join() === "email,target_price"
       && Object.values(r.input).every((v) => v === null || typeof v === "string"), "Malformed public POST input");
     need(list(r.components) && (r.bodySha256 === null || hash.test(r.bodySha256)), "Malformed native request component/body hash");
+    if (r.livewireSaveComponent !== undefined) need(r.method === "POST" && r.transport === "livewire"
+      && (r.livewireSaveComponent === null || text(r.livewireSaveComponent) && r.components.includes(r.livewireSaveComponent)),
+    "Malformed Livewire save component");
+    if (r.livewireRequest !== undefined) need(r.method === "POST" && r.transport === "livewire" && object(r.livewireRequest)
+      && Object.keys(r.livewireRequest).sort().join() === "at,documentSha256" && hash.test(r.livewireRequest.documentSha256)
+      && (r.livewireRequest.at === null || finite(r.livewireRequest.at)), "Malformed Livewire request clock");
     need(r.bytes === null || object(r.bytes) && ["encodedBody", "headers", "decodedBody"].every((k) => r.bytes[k] === null || integer(r.bytes[k])), "Malformed measured request bytes");
     if (r.completed && !r.failure && !r.captureError && !(r.status >= 300 && r.status < 400)) need(r.bytes && integer(r.bytes.decodedBody) && hash.test(r.bodySha256), "Successful native request lacks measured body/hash receipts");
   }
@@ -597,6 +612,8 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
           need(endpoint && writeDestination(posts[0], { app, architecture: e.architecture, js: profile.js, form: row.formBefore }) === endpoint, "Native write lacks independent form binding");
         }
         if (enhancement) same(posts[0].transport, enhancement.transport, "Native enhancement transport mismatch");
+        need(!lacksLivewireWrite(e.steps[index - 1]?.dom, row, posts[0], { app, js: profile.js, architecture: e.architecture }, e.clock),
+          missingLivewireWrite);
         need((step.kind === "accepted-write" ? [200, 201, 202, 204, 302, 303] : [200, 302, 303, 400, 422]).includes(posts[0].status), "Unexpected native POST status");
         const accepted = profile.steps.find((s) => s.kind === "accepted-write");
         if (row.readback?.outcome === "read" && Array.isArray(row.readback.alerts)) same(row.readback.alerts, [{ item_id: step.itemId, email: accepted.input.email, target_minor: 125 }], "Native write/rejection store mismatch");
@@ -643,6 +660,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   const leptos = app === "leptos" && profile.js ? replayLeptosDocumentResources(e, profile, settings, app) : null;
   const svelteKit = app === "sveltekit" && profile.js ? replaySvelteKitDocumentResources(e, profile, settings, app) : null;
   const hotwire = app === "rails" && profile.js ? replayHotwireDocumentResources(e, profile, settings, app) : null;
+  const livewire = app === "laravel" && profile.js ? replayLivewireDocumentResources(e, profile, settings, app) : null;
   let provedActions = jsNavigation;
   if (jsNavigation) {
     same(e.jsDocumentNavigationProof, jsNavigation, "Stored JS document replacement proof differs from native receipts");
@@ -657,12 +675,13 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
         "Nuxt document registration and retirement proof unavailable");
     else if (leptos) need(leptos.actions.length === profile.steps.length, "Leptos Window listener proof unavailable");
     else if (svelteKit) need(svelteKit.actions.length === profile.steps.length, "SvelteKit document registration proof unavailable");
-    else if (usesReplacementDocumentResources(app) && profile.js)
+    else if ((usesReplacementDocumentResources(app) || usesReplacementDocumentResources(e.architecture)) && profile.js)
       need(jsNavigation?.replacementDocumentResources?.length === profile.steps.length, "Document resource proof unavailable");
     else if (hotwire) {
       need(hotwire.actions.length === profile.steps.length && hotwire.cleanup, hotwire.reason ?? "Hotwire resource proof unavailable");
       need(jsNavigation?.outcome === "proved", "Hotwire document replacement proof unavailable");
     }
+    else if (livewire) need(livewire.actions.length === profile.steps.length && livewire.cleanup, "Livewire document registration proof unavailable");
     else for (const row of e.steps) if (row.resources)
       need(Object.values(row.resources.unattributed).every((n) => n === 0)
         || accountsForActionResources(jsNavigation, row.action.id), "Captured case retains unattributed native resources");
@@ -721,9 +740,11 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     block("Native closed-scope DOM/probe cleanup proof unavailable");
   if (c?.outcome === "observed") {
     need(c.probe && c.dom && c.retired?.probeAvailable && c.retired.owned, "Claimed native cleanup lacks fresh observations");
+    need(!lacksLivewireRetirement(c, e.steps.at(-1)?.dom, { app, js: profile.js, architecture: e.architecture }, settings.observationMs),
+      missingLivewireRetirement);
     counts(c.probe.afterResources); counts(c.retired.owned); counts(c.probe.owned);
     need([...Object.values(c.probe.afterResources), ...Object.values(c.retired.owned), ...Object.values(c.probe.owned)].every((n) => n === 0), "Claimed cleanup retains resources");
-    const documentResources = leptos ?? svelteKit ?? hotwire;
+    const documentResources = leptos ?? svelteKit ?? hotwire ?? livewire;
     need(c.retired.connected === false && c.retired.scope === c.before?.scope && c.probe.scope === c.before.scope
       && (documentResources ? documentResources.cleanup : Object.values(c.after.unattributed).every((n) => n === 0)) && !c.after.unsupported.length,
     "Claimed cleanup lacks attributed native retirement");
@@ -770,6 +791,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
       && Array.isArray(j.realms) && j.realms.every((v) => object(v) && text(v.realm)), "Malformed native platform journal");
     same(j.contextConfiguration?.javaScriptEnabled, profile.js, "Native context JS configuration differs from profile");
     same(j.contextConfiguration?.hotwireHome, app === "rails" && profile.js ? true : undefined, "Native Hotwire Home observation differs from app/profile");
+    same(j.contextConfiguration?.livewireHome, app === "laravel" && profile.js ? true : undefined, "Native Livewire Home observation differs from app/profile");
     retirement = e.steps.filter((s) => s.platformRetirement).map((s) => ({ action: s.action.id,
       proof: validatePlatformRetirement(j, { ...s.platformRetirement, observationMs: settings.observationMs }) }));
     if (e.platformRetirementProofs !== undefined) same(e.platformRetirementProofs, retirement, "Stored retirement proofs differ from native receipts");
@@ -838,6 +860,7 @@ export function validateSaved(input = {}) {
 
 export function validateContextReceipts(contexts, terminal, execution) {
   need(Array.isArray(contexts) && contexts.length <= 1000, "Malformed native context inventory");
+  const { executionWindow, processWindows } = execution.monotonic ?? execution;
   const ids = new Set(); let complete = true;
   for (const c of contexts) {
     exactKeys(c, ["id", "role", "app", "case", "source", "javaScriptEnabled", "createStartedAt", "createdAt", "closeStartedAt", "closeEventAt", "closeCompletedAt", "absentAfter"], "Unknown context receipt");
@@ -847,14 +870,14 @@ export function validateContextReceipts(contexts, terminal, execution) {
     same(c.javaScriptEnabled, c.role === "application" ? nativeCaseJS.get(c.case) : false, "Native context JS configuration differs from fixed role/case");
     if (c.source === null) complete = false;
     else same(c.source, nativeCaseSources.get(c.case), "Native context source differs from fixed case");
-    const windows = execution.processWindows.filter((w) => w.app === c.app && w.case === c.case);
+    const windows = processWindows.filter((w) => w.app === c.app && w.case === c.case);
     if (windows.length !== 1) { complete = false; continue; }
     const times = [windows[0].startedAt, c.createStartedAt, c.createdAt, c.closeStartedAt, c.closeEventAt, c.closeCompletedAt, windows[0].endedAt];
     if (!times.every(finite) || !times.every((v, i) => !i || times[i - 1] <= v) || c.absentAfter !== true) complete = false;
   }
   if (!terminal) return false;
   exactKeys(terminal, ["closeStartedAt", "contextsBefore", "disconnectedAt", "closeCompletedAt", "connectedAfter"], "Unknown native browser terminal receipt");
-  const times = [execution.executionWindow.startedAt, terminal.closeStartedAt, terminal.disconnectedAt, terminal.closeCompletedAt, execution.executionWindow.endedAt];
+  const times = [executionWindow.startedAt, terminal.closeStartedAt, terminal.disconnectedAt, terminal.closeCompletedAt, executionWindow.endedAt];
   return complete && Array.isArray(terminal.contextsBefore) && terminal.contextsBefore.length === 0 && terminal.connectedAfter === false
     && times.every(finite) && times.every((v, i) => !i || times[i - 1] <= v);
 }
@@ -1095,7 +1118,7 @@ async function validateNativeV2(input) {
     // The core binding covers imported helpers as well as browser/build roots.
     // This fixed local module is never selected by saved input. Like an isolated
     // binding, it requires the exact clean measured HEAD; no historical upgrade.
-    const { captureSources } = await import("../workloads/isolated/contract.mjs");
+    const { captureSources } = await import("./source-binding.mjs");
     const binding = captureSources(input.commit); same(root("sourceBinding", "source-binding"), binding, "Canonical execution-source binding differs");
     const sources = { commit: binding.commit, files: binding.files };
     result.sources = sources;
@@ -1113,6 +1136,11 @@ async function validateNativeV2(input) {
     same(sha256(JSON.stringify(targets)), summary.targetsSha256, "Bundled target manifest differs from run");
     const executionValue = root("execution", "execution"),
       execution = replayExecution(reader, n.execution, { isolated: summary.options?.isolated === true });
+    const removalModes = executionValue.schema === "native-browser-execution/v3";
+    need(summary.options?.isolated !== true || execution.monotonic, "Missing monotonic Browser windows for isolated execution");
+    need(!removalModes || summary.qualificationPassed !== true || execution.participants.every((p) => p.removal?.mode === "stopped"),
+      "Forced Browser cleanup cannot qualify an isolated run");
+    const browserWindows = (execution.monotonic ?? execution).processWindows;
     same([executionValue.task, executionValue.commit], [summary.task, input.commit], "Native execution identity differs");
     need(Date.parse(summary.startedAt) <= execution.executionWindow.startedAt && execution.executionWindow.endedAt <= Date.parse(summary.finishedAt), "Native execution outside producer run");
     for (const reason of execution.blocked) block(`execution:${reason}`);
@@ -1150,11 +1178,17 @@ async function validateNativeV2(input) {
       if (!validateCaseParticipant(app, cell.case, e, execution)) block("application-process-binding-missing");
       const context = n.contexts.find((c) => c.id === e.context && c.role === "application" && c.app === app && c.case === cell.case);
       if (!context || contextIds.has(e.context)) { block("application-context-binding-missing"); proof.readbacks = false; } else contextIds.add(e.context);
-      const windows = execution.processWindows.filter((w) => w.app === app && w.case === cell.case), j = e.platformLifecycle;
+      const windows = browserWindows.filter((w) => w.app === app && w.case === cell.case), j = e.platformLifecycle;
       if (windows.length !== 1 || !finite(e.clock?.timeOrigin) || !j || Math.floor(e.clock.timeOrigin + j.boundaries.startedAt) < windows[0].startedAt
         || Math.ceil(e.clock.timeOrigin + j.boundaries.endedAt) > windows[0].endedAt + 1) block("native-case-process-window-unbound");
       const key = `${app}/${cell.case}`, tail = e.lateHomeTail;
       const epoch = (at) => e.clock?.timeOrigin + at;
+      if (e.cleanup?.closeStartedAt !== undefined || e.cleanup?.closeCompletedAt !== undefined) {
+        const { closeStartedAt, closeCompletedAt } = e.cleanup;
+        if (!context || !finite(closeStartedAt) || !finite(closeCompletedAt) || closeStartedAt > closeCompletedAt
+          || Math.floor(epoch(closeStartedAt)) !== context.closeStartedAt
+          || Math.floor(epoch(closeCompletedAt)) !== context.closeCompletedAt) block("native-context-close-clock-unbound");
+      }
       const lateHome = tail && cell.outcome === "unsupported" && context && windows.length === 1
         && epoch(tail.sealedAt) <= context.closeStartedAt + 1 && context.closeCompletedAt <= windows[0].endedAt
         && e.harnessClosedLifecycle?.observationFailures?.every((r) => context.closeStartedAt <= epoch(r.at) + 1
@@ -1216,7 +1250,8 @@ async function validateNativeV2(input) {
     const outer = [...files.entries].filter(([, f]) => !f.directory).map(([path]) => ({ path, sha256: files.hash(path) }));
     files.unchanged();
     if (!execution.blocked.length && sourcesComplete && result.cleanupComplete && execution.participants.every((p) => p.imageId && p.terminal)) result.hostSubject = {
-      schema: "native-browser-host-subject/v2", executionWindow: execution.executionWindow, processWindows: execution.processWindows,
+      schema: removalModes ? "native-browser-host-subject/v3" : "native-browser-host-subject/v2",
+      executionWindow: execution.executionWindow, processWindows: execution.processWindows,
       toolIdentities, participants: execution.participants,
       subjectSha256: execution.subjectSha256, filesSha256: sha256(encoded(outer)) };
     if (!result.selectedComplete) block("selected-proof-incomplete");

@@ -1,11 +1,12 @@
 // Starts the probe held to one CPU, under callgrind or not, and talks HTTP/1.1 to it.
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, on, once } from "node:events";
-import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { checkDiscardReads, discardPlan, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains, closingDrainPlan } from "./closing-drain.mjs";
-import { checkBodyResets, resetPlan } from "./body-reset.mjs";
+import { checkBodyResetTrace, followBodyResets, resetPlan } from "./body-reset.mjs";
+import { warmDumpStart, warmDumpEnd } from "./socket-events.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { checkPostReads, checkRefusalClose, checkSplitReads, followReads } from "./split-reads.mjs";
@@ -16,7 +17,7 @@ import { promisify } from "node:util";
 import { instructions, watchProfile, watchSweep } from "./allocations.mjs";
 import { COUNTED, TURNOVER_ALLOCATION_PACE, WARM, alone } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
-import { abandonedUpload, Answers, cases, masked, OFFER_REPLIES, postReadBounds, recorded, resetUpload, unexpected } from "./requests.mjs";
+import { abandonedUpload, Answers, cases, fileControl, masked, OFFER_REPLIES, postReadBounds, recorded, resetUpload, unexpected, unexpectedFileControl } from "./requests.mjs";
 
 /**
  * The allocator every reading runs with: jemalloc preloaded with the thread cache the image
@@ -89,9 +90,9 @@ export class WithoutOwnHttp1 extends Error {}
  * environment holds. With `callgrind`, under callgrind writing its profiles to `callgrind.out`,
  * with `callgrind.options` more.
  * @param {string} binary @param {import("./requests.mjs").Case["configuration"]} configuration
- * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, accessLog?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] }, deadline?: AbortSignal }} how
+ * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, strict?: boolean, accessLog?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] }, deadline?: AbortSignal }} how
  */
-export async function start(binary, configuration, { cpu, port, hosts, own, accessLog, callgrind, idleMemory = false, deadline }) {
+export async function start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind, idleMemory = false, deadline }) {
   const under = callgrind ? ["valgrind", "--tool=callgrind", `--callgrind-out-file=${callgrind.out}`, ...(callgrind.options ?? [])] : [];
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, ...ALLOCATOR };
@@ -104,7 +105,11 @@ export async function start(binary, configuration, { cpu, port, hosts, own, acce
   if (accessLog) env.PROBE_ACCESS_LOG = "1";
   if (idleMemory) env.PROBE_IDLE_MEMORY = "1";
   const without = own && builtWithoutOwnHttp1(`${binary}.own-http1`);
-  const child = spawn("taskset", ["-c", cpu, ...under, binary, String(port), configuration], {
+  // Old probes compile fin-reply out before checking the switch. Ask that same binary for
+  // the switch on a mode it recognizes; it must still print the exact refusal and exit 1.
+  const modeCheck = without && configuration === "fin-reply" ? "check-mode" : configuration;
+  const order = strict ? ["--strict-pipelining"] : [];
+  const child = spawn("taskset", ["-c", cpu, ...under, binary, String(port), modeCheck, ...order], {
     env,
     stdio: ["ignore", idleMemory ? "pipe" : "ignore", "pipe"],
     ...(deadline && { signal: deadline, killSignal: "SIGKILL" }),
@@ -125,9 +130,9 @@ export async function start(binary, configuration, { cpu, port, hosts, own, acce
       const announced = /^READY ([^\r\n]*)\n/m.exec(said)?.[1];
       if (announced === undefined) return;
       const address = `${configuration} on ${port}`;
-      const mode = `own_http1=${own ? "on" : "off"}`;
+      const mode = `own_http1=${own ? "on" : "off"}${strict ? " strict_pipelining=on" : ""}`;
       if (without) reject(new Error("the probe said READY when asked for own_http1 on, but its build record says without"));
-      else if (announced === `${address} ${mode}` || (!own && announced === address)) resolve(undefined);
+      else if (announced === `${address} ${mode}` || (!own && !strict && announced === address)) resolve(undefined);
       else reject(new Error(`the probe did not acknowledge ${mode}: ${announced}`));
     });
     child.on("error", reject);
@@ -192,7 +197,7 @@ export async function start(binary, configuration, { cpu, port, hosts, own, acce
 
 /** One connection to the probe: requests written, answers read one at a time. */
 export class Connection {
-  #answers = new Answers();
+  #answers;
   /** @type {Buffer[]} */
   #whole = [];
   /** @type {(() => void) | null} */
@@ -204,8 +209,9 @@ export class Connection {
   /** How long `answer` waits with nothing read, in milliseconds: as long as Corten waits for a request. */
   patience = 30_000;
 
-  /** @param {net.Socket} socket @param {number} port @param {AbortSignal} [deadline] */
-  constructor(socket, port, deadline) {
+  /** @param {net.Socket} socket @param {number} port @param {AbortSignal} [deadline] @param {boolean} [bodyless304] */
+  constructor(socket, port, deadline, bodyless304 = false) {
+    this.#answers = new Answers({ bodyless304 });
     this.socket = socket;
     this.port = port;
     this.deadline = deadline;
@@ -229,11 +235,11 @@ export class Connection {
     });
   }
 
-  /** @param {number} port @param {string} [from] the client's own address, another of 127.0.0.0/8 @param {AbortSignal} [deadline] */
-  static async open(port, from, deadline) {
+  /** @param {number} port @param {string} [from] the client's own address, another of 127.0.0.0/8 @param {AbortSignal} [deadline] @param {boolean} [bodyless304] */
+  static async open(port, from, deadline, bodyless304 = false) {
     const socket = net.connect({ host: "127.0.0.1", port, localAddress: from, noDelay: true, signal: deadline });
     await once(socket, "connect");
-    return new Connection(socket, port, deadline);
+    return new Connection(socket, port, deadline, bodyless304);
   }
 
   /** @param {Buffer} bytes */
@@ -282,8 +288,8 @@ export class Connection {
     this.socket.resetAndDestroy();
   }
 
-  /** For an untimed capture, require the replies already taken to account for every byte. */
-  async finishCapture() {
+  /** Close after a capture or count, requiring the replies already taken to account for every byte. */
+  async finishAnswers() {
     await this.close();
     if (this.#failed) throw this.#failed;
     if (this.#whole.length || this.#answers.pending) throw new Error("bytes after the last answer");
@@ -293,7 +299,7 @@ export class Connection {
 /** Opens a connection and checks the case's uncounted first request, if any.
  * @param {string} name @param {number} port @param {string} [from] @param {AbortSignal} [deadline] */
 export async function connect(name, port, from, deadline) {
-  const connection = await Connection.open(port, from, deadline);
+  const connection = await Connection.open(port, from, deadline, cases[name]?.status === 304);
   const before = cases[name]?.before;
   try {
     if (before) await send(connection, before, 1);
@@ -304,6 +310,17 @@ export async function connect(name, port, from, deadline) {
   }
 }
 
+/** Prove the whole representation and the nonmatching validator before a revalidation capture.
+ * @param {Connection} connection @param {string} name @param {number} port */
+export async function checkFileRepresentation(connection, name, port) {
+  const zstd = name.startsWith("static-304-zstd");
+  for (const stale of [false, true]) {
+    connection.write(fileControl(port, zstd, stale));
+    const wrong = unexpectedFileControl(await connection.answer(), zstd);
+    if (wrong) throw new Error(`${name} ${stale ? "stale-validator" : "whole-file"} control: ${wrong}`);
+  }
+}
+
 /**
  * `count` requests of a case on a connection, `depth` written at a time, each batch after the
  * answers to the one before it; a `count` that `depth` does not divide sends whole batches only
@@ -311,8 +328,9 @@ export async function connect(name, port, from, deadline) {
  * requests.mjs) and as long as the first. Resolves to the first answer, masked.
  * @param {Connection} connection @param {string} name @param {number} count @param {number} [depth]
  * @param {ReturnType<typeof followReads>} [reads] Actual socket reads when the probe is under Valgrind.
+ * @param {Parameters<typeof unexpected>[2]} [expected] Release-only oracle for an ordinary kept case.
  */
-export async function send(connection, name, count, depth = 1, reads) {
+export async function send(connection, name, count, depth = 1, reads, expected) {
   const request = /** @type {typeof cases[string]} */ (cases[name]).request(connection.port);
   const batch = Buffer.concat(Array(depth).fill(request));
   /** @type {Buffer | undefined} */
@@ -331,10 +349,10 @@ export async function send(connection, name, count, depth = 1, reads) {
     } else connection.write(batch);
     for (let read = 0; read < depth; read += 1) {
       const answer = await connection.answer();
-      const wrong = unexpected(name, answer);
+      const wrong = unexpected(name, answer, expected);
       if (wrong) throw new Error(`${name}: ${wrong}\n${answer.subarray(0, 400).latin1Slice()}`);
       // A compressed body may differ between answers; an answer's length does not.
-      const same = masked(answer);
+      const same = masked(answer, name.startsWith("static-"));
       first ??= same;
       if (same.length !== first.length) throw new Error(`${name}: an answer of another length than the first`);
     }
@@ -344,8 +362,8 @@ export async function send(connection, name, count, depth = 1, reads) {
 
 /** Each request opens a socket: receive the complete answer through server EOF, or reset after the upload prefix or a whole kept answer.
  * @param {string} name @param {number} port @param {number} count @param {number} [patience]
- * @param {{ deadline?: AbortSignal, pace?: typeof TURNOVER_ALLOCATION_PACE, resetRead?: (signal: AbortSignal) => Promise<void>, headRead?: (socket: net.Socket) => Promise<void>, firstRead?: (socket: net.Socket) => Promise<void>, heldFin?: {waiting(signal: AbortSignal): Promise<void>, drained(signal: AbortSignal): Promise<void>} }} [how] */
-export async function sendEach(name, port, count, patience = 30_000, { deadline, pace, headRead, firstRead, heldFin, resetRead } = {}) {
+ * @param {{ deadline?: AbortSignal, check?: typeof recorded, pace?: typeof TURNOVER_ALLOCATION_PACE, bodySteps?: ReturnType<typeof followBodyResets>, resetRead?: (signal: AbortSignal) => Promise<void>, headRead?: (socket: net.Socket) => Promise<void>, firstRead?: (socket: net.Socket) => Promise<void>, heldFin?: {waiting(signal: AbortSignal): Promise<void>, drained(signal: AbortSignal): Promise<void>} }} [how] */
+export async function sendEach(name, port, count, patience = 30_000, { deadline, check = recorded, pace, headRead, firstRead, heldFin, resetRead, bodySteps } = {}) {
   const { request: wire, afterPost, quiet, replyAfterFin, discardUpload, closingDrain, bodyReset, stalledOffer } = /** @type {typeof cases[string]} */ (cases[name]);
   const upload = discardUpload ? abandonedUpload(port, true) : bodyReset ? resetUpload(port) : undefined;
   const request = upload ? Buffer.alloc(0) : wire(port);
@@ -369,17 +387,20 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
         if (!same.equals(first)) throw new Error(`${name}: an answer different from the first`);
         continue;
       }
-      if (bounds || heldFin) socket.on("error", () => {});
+      if (bounds || heldFin || bodySteps) socket.on("error", () => {});
       const stream = upload ? socket[Symbol.asyncIterator]() : undefined;
       const chunks = [];
       let size = 0;
       if (upload && stream) {
+        if (bodySteps) await bodySteps.wait("head", signal);
         socket.write(upload.head);
         const continued = await expectContinue(stream);
         chunks.push(continued);
         size += continued.length;
+        if (bodySteps) await bodySteps.wait("byte", signal);
         socket.write(upload.first);
-        if (firstRead) await firstRead(socket);
+        if (bodySteps) await bodySteps.wait("reset", signal);
+        else if (firstRead) await firstRead(socket);
         else await waitForSocketRead(socket, patience, signal);
         if (socket.errored) throw socket.errored;
         if ("tail" in upload) socket.write(upload.tail);
@@ -409,8 +430,9 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
       }
       if (await gone) throw new Error(`${name}: the probe connection did not close cleanly`);
       await heldFin?.drained(signal);
+      if (bodySteps) await bodySteps.wait("closed", signal);
       const answer = Buffer.concat(chunks, size);
-      const { why, bytes: same } = recorded(name, answer);
+      const { why, bytes: same } = check(name, answer);
       if (why) throw new Error(`${name}: ${why}\n${answer.subarray(0, 400).latin1Slice()}`);
       first ??= same;
       if (!same.equals(first)) throw new Error(`${name}: an answer different from the first`);
@@ -440,9 +462,9 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
  * return that `pace`. Fails when the first thread did not serve, when the turnover sweep missed
  * a boundary, or on a kept connection when the other threads exceed the tick allowance.
  * @param {string} binary @param {string} name
- * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean }} how `scratch`: a directory for the dumps
+ * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean, strict?: boolean, expected?: Parameters<typeof unexpected>[2] }} how `scratch`: a directory for the dumps
  */
-export async function counted(binary, name, { cpu, port, depth, scratch, allocations = false }) {
+export async function counted(binary, name, { cpu, port, depth, scratch, allocations = false, strict, expected }) {
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
@@ -457,7 +479,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   let headResets = 0;
   const traced = split || afterPost || parkedFin || headReset || fin || discardUpload || closingDrain || bodyReset || stalledOffer;
   if (traced) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
-  const probe = await start(binary, configuration, { cpu, port, hosts, own, accessLog, callgrind: { out, options } });
+  const probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind: { out, options } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
   const read = (/** @type {string} */ file) => readFileSync(join(directory, file), "latin1");
@@ -468,9 +490,13 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     if (written(part).length === 0) throw new Error(`callgrind_control did not make the probe write dump ${part}`);
   };
   let seconds = 0;
+  const resetTrace = { warmBefore: 0, warmAfter: 0, before: 0, after: 0 };
   let reads;
-  const uploadPlan = discardUpload ? discardPlan(port) : bodyReset ? { ...resetPlan(port), tail: 0 } : undefined;
+  const uploadPlan = discardUpload ? discardPlan(port) : undefined;
+  /** @type {ReturnType<typeof followBodyResets> | undefined} */
+  let bodySteps;
   try {
+    bodySteps = bodyReset ? followBodyResets(trace, { ...resetPlan(port), connections: WARM + COUNTED }) : undefined;
     const observed = split || afterPost || parkedFin || headReset || uploadPlan
       ? followReads(trace, Boolean(afterPost || parkedFin || headReset || uploadPlan), headReset ? "reset" : watchClose) : undefined;
     const resetRead = headReset && observed ? (/** @type {AbortSignal} */ signal) => observed.resetClosed(++headResets, request(port).length, signal) : undefined;
@@ -492,18 +518,26 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
       await observed.through(prior + head + first, 30_000);
       prior += head + first + tail;
     } : undefined;
+    /** @type {typeof recorded | undefined} */
+    const check = expected && ((caseName, answer) => recorded(caseName, answer, expected));
     const requests = (/** @type {number} */ count, /** @type {typeof TURNOVER_ALLOCATION_PACE | undefined} */ pace = undefined) =>
-      connection ? send(connection, name, count, depth, reads) : sendEach(name, port, count, undefined, { pace, headRead, firstRead, heldFin, resetRead });
+      connection ? send(connection, name, count, depth, reads, expected)
+        : sendEach(name, port, count, undefined, { check, pace, headRead, firstRead, heldFin, resetRead, bodySteps });
     await requests(WARM);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();
+    if (bodySteps) resetTrace.warmBefore = bodySteps.cut(warmDumpStart);
     dump(1);
+    if (bodySteps) resetTrace.warmAfter = bodySteps.cut(warmDumpEnd);
     await requests(COUNTED, pace);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
+    if (bodyReset) resetTrace.before = statSync(trace).size;
     dump(2);
+    if (bodyReset) resetTrace.after = statSync(trace).size;
     seconds = (performance.now() - began) / 1000;
-    await connection?.close();
+    await connection?.finishAnswers();
   } finally {
+    bodySteps?.close();
     reads?.close();
     await probe.stop();
   }
@@ -513,7 +547,9 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   let drainReads;
   let resetReads;
   let offerReads;
-  if (traced && !headReset) {
+  if (bodyReset) {
+    resetReads = { case: name, port, ...await checkBodyResetTrace(trace, resetTrace, { ...resetPlan(port), connections: WARM + COUNTED }) };
+  } else if (traced && !headReset) {
     const bytes = request(port);
     const lines = createInterface({ input: createReadStream(trace), crlfDelay: Infinity });
     if (afterPost) postReads = { case: name, port, ...await checkPostReads(lines, { ...postReadBounds(bytes), connections: WARM + COUNTED, heldFin: Boolean(watchClose) }) };
@@ -526,7 +562,6 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
       }
       finReply = { case: name, port, ...wire, bound };
     }
-    else if (bodyReset) resetReads = { case: name, port, ...await checkBodyResets(lines, { ...resetPlan(port), connections: WARM + COUNTED }) };
     else if (uploadPlan) discardReads = { case: name, port, ...await checkDiscardReads(lines, { ...uploadPlan, connections: WARM + COUNTED }) };
     else if (closingDrain) drainReads = { case: name, port, ...await checkClosingDrains(lines, { ...closingDrainPlan(port), connections: WARM + COUNTED }) };
     else if (stalledOffer) {
@@ -545,7 +580,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
+  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */

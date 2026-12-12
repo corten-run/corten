@@ -2,8 +2,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { posix } from "node:path";
 import { pathToFileURL } from "node:url";
-import { markdown } from "./plan.mjs";
-import { retainedFamilies, standaloneDiagnostics } from "./registry.mjs";
+import { markdown, standaloneDiagnostics } from "./plan.mjs";
+import { retainedFamilies } from "./registry.mjs";
 
 function replaceTable(doc, name, table) {
   const start = `<!-- ${name}:start -->\n`, end = `<!-- ${name}:end -->`;

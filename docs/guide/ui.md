@@ -47,6 +47,8 @@ The first render can use the minimum's extra decimal places when it finds a poin
 within the drawn bounds that reads as the stored value. A field with minimum 0.5
 and step 1 can start at 1.5 and be submitted unchanged without JavaScript. Text
 from a rejected submission is still shown as sent.
+An inclusive stepped `f32` maximum can use the same checked spelling in both
+`value` and `max`, just like a plain input using those bounds.
 
 For an integer field, End goes to the last whole step from the minimum. On an integer
 grid whose step or either endpoint falls outside JavaScript's safe integer range,
@@ -124,6 +126,7 @@ shows, but it is not modal, so focus and Tab leave it for the page behind, which
 and there is no backdrop. `corten_ui::dialog::modal` makes such a dialog modal when it joins the
 page (a load, a navigation or a patch) and focuses the first field marked invalid in it; one drawn
 closed stays closed. It takes the dialog itself, so on any other element it does not compile.
+Pass `signal` to end the handler's listeners when the dialog leaves the page.
 An invalid custom field or form can supply its own `focus()` to reach its internal control.
 List `corten_ui::COMPONENTS` and it is served.
 
@@ -152,7 +155,7 @@ navigation updates to a kept layout element in place.
 
 ```rust,ignore
 <button type="button" command="show-modal" commandfor={RenameId}>"Rename"</button>
-<dialog id={RenameId} open={!errors.is_empty()} on:connect={dialog::modal(target)}
+<dialog id={RenameId} open={!errors.is_empty()} on:connect={dialog::modal(target, signal)}
     on:corten:error={dialog::failed(event, target, said)}>
     <div role="alert"><p ref={said} hidden>{t.not_saved()}</p></div>
     <form method="post" action={url::Rename} data-patch>..</form>

@@ -135,12 +135,19 @@ passes the upstream's headers on, so a stream without the header can be buffered
 
 A proxy tells the app that a browser left by closing its connection to the app (nginx does unless
 [`proxy_ignore_client_abort`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_ignore_client_abort)
-is on). With `App::own_http1` that clean close looks the same as a client that closed only its
-sending side and still reads, so the request is not cancelled by it: a handler or stream that has
-written nothing since is dropped after `App::send_timeout` (60 seconds, also when it is `None`),
-and a live stream or feed finds the departed viewer by its next keep-alive writes, 15 to 30
-seconds later. When the read for the next request's head finds a TCP reset, the server offers
-already-complete answers once and does not wait for the peer. Unread input can hide a reset.
+is on). The FIN alone does not tell a clean close from a client that closed only its sending side
+and still reads. On plain TCP on Linux, a handler that waits behind it on an HTTP/1.1 request,
+before any of its answer is written, has an interim `100 Continue` sent ahead of its answer: the
+proxy's closed socket answers with a reset, which drops the handler a round trip later, and a
+client still reading gets its answer. That needs the proxy to speak HTTP/1.1 to the app (nginx
+before 1.29.7 speaks HTTP/1.0 to an upstream unless `proxy_http_version 1.1` is set) and to
+close its own socket: a TCP relay that passes the FIN on as a half-close, such as Docker's
+userland port proxy or a load balancer in TCP mode, takes the reset itself, and the handler
+waits for the bounds below. A started [live feed subscription](live-data.md#rows-feeds) is cut
+once EOF is known, the producer waits, and its output has flushed. Other responses keep the ordinary
+half-close rule and the quiet bound of `App::send_timeout` (60 seconds when it is `None`).
+When a read finds a TCP reset, the server offers already-complete answers once and does not wait
+for the peer. Unread input can hide a reset.
 A failed write alone does not trigger the offer. Keep `App::deadline` set so handlers end sooner
 ([Corten's own connection](app.md#cortens-own-connection), item 8).
 
@@ -282,6 +289,10 @@ encoding). The example's home page does not serve JSON. With a stand-in that ser
 and sent `Vary: Accept`, nginx fetched JSON for the JSON request by default and sent the stored
 HTML with `Vary` ignored. The runtime loads a navigation answered with a document as a whole
 page, so it still works, more slowly; a data client gets HTML where it asked for JSON.
+
+When Corten's compression stage adds `accept-encoding` to a lone, non-sensitive lowercase
+`Vary: cookie` line, it sends `Vary: cookie, accept-encoding` instead of two lines. A shared cache
+must still vary the response on both request headers.
 
 The app keeps its own `Public` pages too, and its `Public` JSON, text and files of 1,024 bytes or more
 ([the pages the app keeps](app.md#the-pages-the-app-keeps)),
@@ -729,7 +740,30 @@ JSON API's, whose cycles were 13% lower.
 
 The starter enables `compress`: zstd, Brotli and gzip for responses compressed per request;
 Brotli and gzip for assets and held JSON compressed once; and zstd or gzip, never Brotli,
-for event streams ([Choice 32](../design.md#choice-stream-coding)).
+for event streams ([Choice 32](../design.md#choice-stream-coding)). For a body compressed per request
+with Brotli, the worker can reuse bounded scratch space up to a body size of 16 KiB and finish
+the whole body in one call. The scratch does not cache a response or share a compression dictionary.
+
+Buffered compression uses only a body the app handed over whole in memory (a string, bytes,
+a rendered page, held JSON). Neither the compressor nor the ETag step reads a custom
+`Body::new` to completion just because it declares its length, so such a body goes out
+uncompressed and untagged, with its head before its last byte and its trailer frames left in
+the body (Corten's HTTP/1 connection does not send an answer's trailers; a layer that relays
+the body can). That holds for an event stream of known length too. When Corten compresses an
+event stream of no stated length, it compresses event by event and drops trailer frames. A request
+body the app sends back is not one it made whole, so it goes out uncompressed too. If a request's
+`If-None-Match` names a tag (or is `*`), the ETag step reads that body whole to compare tags, with
+no deadline of its own. On a successful read, the head waits until the body ends (its trailers
+too), its trailer frames and `Trailer` header are dropped, and it is still sent uncompressed.
+A body that fails while read gives an empty `private, no-store` answer instead
+([design Limit 21](../design.md#limit-etag)). An empty `If-None-Match`, or one that names no
+tag, does not count. Use `Media::stream` or `Media::stream_sized` for a download Corten can
+compress chunk by chunk. If the app sets a `Transfer-Encoding` other than bare `chunked` itself,
+or one Corten cannot parse, Corten does not add a content coding under it; a bare `chunked` only
+frames the bytes, so a content coding goes inside it as usual. When your app already has the
+whole payload, return the bytes rather than a custom stream with the same length. If it knows
+a streamed representation's version without reading it, it can send its own `ETag` and answer
+conditional requests itself; setting the header alone does not implement that comparison.
 
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for

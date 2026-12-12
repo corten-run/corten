@@ -1,7 +1,7 @@
 # Saved producer evidence extension
 
 This additive producer/replay extension uses fixed-name sidecars without weakening
-the independent audit contract, inventory, native capabilities or group procedure.
+the inventory, native capabilities or group procedure.
 Historical captures lacking the evidence remain blocked. A complete rejecting
 native gate may be verified as recorded failure, never as target success or rank.
 The separate verifier-repair checkpoint remains immutable for its own review.
@@ -52,7 +52,7 @@ is imported only after exact committed-source checks. Missing participant covera
 blocks resource proof. Any invalid evidence clears positive proof fields.
 Historical v1 artifacts have blocked resources/sources and false cleanup, never
 an inferred positive. Extended proof also requires the input/response evidence below
-and independent exact-source audits. An adapter must honor all native blockers;
+and verified build inputs. An adapter must honor all native blockers;
 positive lifecycle observations alone cannot admit any group.
 
 Functional and measurement workers now mount the retained native Git archive,
@@ -61,7 +61,7 @@ context creation and measurement checks, run through the offline immutable-Git
 child: replacements and lazy fetching disabled, protocols denied, prompts/optional
 locks disabled, inherited Git overrides removed. No Git object fetching is allowed.
 
-The prebuild audit and the later Docker build share
+Source verification and the Docker build share
 `nativeBuildArchiveArgs(commit, app, {output} = {})` from `build-context.mjs`.
 It returns fixed Git arguments, optionally writing to `output`; omit that option
 to retain stdout bytes. App/prefix tree archives explicitly use
@@ -69,7 +69,7 @@ to retain stdout bytes. App/prefix tree archives explicitly use
 for tree objects. Corten's whole-commit archive keeps its existing immutable commit
 timestamp convention. Neither context is regenerated from a mutable checkout.
 Consumers still use the offline immutable-Git environment; this pure argument
-builder does not change Git transport/replacement policy or approve any audit.
+builder does not change Git transport/replacement policy.
 
 ## Mounted Inputs And Responses
 
@@ -101,7 +101,7 @@ that disagree are invalid. Native form evidence contains actual public field nam
 method, content type and local path, never hidden values, cookies or URL credentials.
 The discovery hash and actual found/absent branch remain bound to its HTTP receipt.
 
-The trust boundary is the exact pinned collector plus independent source audit,
+The trust boundary is the exact pinned collector and build inputs,
 not a cryptographic assertion about discarded secret-bearing response bytes.
 Credential-bearing query strings/hidden values are not serialized. A required DOM
 read containing a discovered credential blocks evidence instead of inventing a
@@ -210,8 +210,8 @@ Archived v1 journals remain read-only evidence for their own profile and cannot
 qualify a v2 measurement. Full replay of a v1 run requires its original measured
 checkout and dependencies: the verifier checks that the source files match the
 run. Reading the archived journal in a newer checkout does not requalify it.
-Negative/unsupported features are retained, not turned into success. This is not an
-independent source audit or proof that arbitrary native code behaves correctly.
+Negative/unsupported features are retained, not turned into success. This is not
+proof that arbitrary native code behaves correctly.
 The exact completed initial page/JSON unhealthy-response prefix can independently
 replay a rejecting qualification gate. Transport, filtering and interrupted probes
 do not become that target-failure variant.
@@ -240,8 +240,8 @@ Filtering is deliberately restrictive and fails closed:
    projection and must block these old receipts, not infer the missing facts.
 
 The explicit trust boundary remains collection by the pinned harness plus the
-separately required independent exact-source audit. No positive audit receipts,
-blanket capability flags, CPU estimates or native-cap waivers are generated here.
+build input and image checks. No blanket capability flags, CPU estimates or native-cap
+waivers are generated here.
 Unknown filter syntax can make an otherwise healthy app's evidence unsupported;
 that is an explicit blocked-proof limitation, not a reason to omit that candidate.
 
@@ -257,9 +257,8 @@ that is an explicit blocked-proof limitation, not a reason to omit that candidat
 
 The last check needs the locked packages already in a local cache and installed
 Chromium. It exercises all nine saved candidates with actual local HTTP failures,
-but explicitly synthetic lifecycle/audit vectors. It is not native framework parity
-or an independent audit. Missing audit and modified dependency regressions must
-still block/reject. `MIXED_RESOURCE_OS_PROBE=1` with a fresh absolute directory in
+but explicitly synthetic lifecycle vectors. It is not native framework parity.
+Modified dependencies must still block replay. `MIXED_RESOURCE_OS_PROBE=1` with a fresh absolute directory in
 `MIXED_RESOURCE_OS_OUTPUT` runs a separate bounded actual cgroup/restart/stats OS
 probe using an already cached Node image, then records removal/absence of all four
 owned labelled containers. Neither check builds or officially runs a group.

@@ -25,7 +25,6 @@ test("a complete negative raw attempt retains all selected apps but no gated com
     assert.deepEqual(report.outcomes, descriptor().apps.map((app) => ({ app, outcome: app === "corten" ? "failed" : "passed" })));
     assert.deepEqual(report.comparisonEligibleApps, []);
     assert.equal(report.apps.corten[profile.key].functional, false);
-    assert.equal(report.apps.corten[profile.key].nativeQualified, true);
     assert.ok(Object.values(report.apps).every((rows) => Object.values(rows).every((r) => !r.complete && r.attemptComplete)));
   }
 });
@@ -40,11 +39,10 @@ test("retained positive timing cannot override a replayed negative or its global
   assert.ok(report.warnings.some((w) => w.includes("global timing disposition differs")));
 });
 
-test("negative evidence cannot waive audits, raw completeness, identity, CPU, cleanup or the global timing gate", () => {
+test("negative evidence cannot waive raw completeness, identity, CPU, cleanup or the global timing gate", () => {
   for (const mutate of [
     (f) => { delete f.summary.tools.k6; },
     (f) => { delete f.summary.toolExecutions.k6; },
-    (f, c) => { delete c.native; },
     (f, c) => { c.functional = {}; },
     (f, c) => { const v = f.load(c.failure); delete v.attempt.requests[0].response; c.failure = f.put(v); },
     (f, c) => { const v = f.load(c.failure); v.exit.expired = true; c.failure = f.put(v); },
@@ -91,7 +89,7 @@ const base = result(), key = descriptor().cases[0].key, api = descriptor().cases
 const copy = () => structuredClone(base.summary);
 const inspect = (s) => inspectJson(s, { load: base.load });
 
-test("complete JSON baseline requires all 40 functional, audit and raw timing cells", () => {
+test("complete JSON baseline requires all 40 functional and raw timing cells without an audit bundle", () => {
   const report = inspect(copy()); assert.equal(report.baseline, true, report.warnings.join("\n"));
   assert.equal(Object.keys(report.apps).length, 10);
   assert.ok(Object.values(report.apps).every((rows) => Object.keys(rows).length === 4 && Object.values(rows).every((r) => r.complete)));
@@ -121,12 +119,6 @@ test("a missing, reordered, duplicate or wrong-profile effective schedule cannot
     assert.equal(report.baseline, false);
     assert.ok(report.warnings.some((warning) => warning.includes("missing/wrong effective timing plan")));
   }
-});
-
-test("missing native audit never becomes qualification from functional success", () => {
-  const s = copy(); delete s.apps.corten.checks[key].native; s.apps.corten.checks[key].nativeSerializationVerified = true;
-  const report = inspect(s); assert.equal(report.baseline, false);
-  assert.equal(report.apps.corten[key].functional, true); assert.equal(report.apps.corten[key].nativeQualified, false);
 });
 
 test("missing/extra app/source/payload/target evidence cannot form a baseline", () => {
@@ -188,20 +180,18 @@ test("missing/corrupted/extra fixed and efficiency aggregates or individual runs
   ]) { const s = copy(); change(s); assert.equal(inspect(s).baseline, false); }
 });
 
-test("raw checker observations, load summaries and native source snapshots are required and identity-bound", () => {
+test("raw checker observations and load summaries are required and identity-bound", () => {
   for (const [kind, mutate] of [
     ["check", (raw) => { raw.events.pop(); }], ["check", (raw) => { raw.events[1] = raw.events[0]; }],
     ["check", (raw) => { raw.identity.app = "aspnet-aot"; }],
-    ["audit", (raw) => { raw.receipt.verified.nativeSerialization = false; }],
-    ["audit", (raw) => { raw.files[Object.keys(raw.files)[0]] += "edited"; }],
     ["load", (raw) => { raw.identity.source = "fixture"; }], ["load", (raw) => { raw.k6.metrics.checks.values.fails = 1; }],
     ["load", (raw) => { raw.upstreamReads.after = {}; }], ["load", (raw) => { raw.samples.app = []; }],
     ["load", (raw) => { raw.counters.app.after = raw.counters.app.before; }], ["load", (raw) => { raw.config.mode = "fixed"; }],
   ]) {
     const s = copy(), checked = s.apps.corten.checks[api], run = s.apps.corten.runs[api][0];
-    const ref = kind === "check" ? checked.raw : kind === "audit" ? checked.native : run.phases.sat64.raw;
+    const ref = kind === "check" ? checked.raw : run.phases.sat64.raw;
     const raw = base.load(ref); mutate(raw); const changed = base.put(raw);
-    if (kind === "check") checked.raw = changed; else if (kind === "audit") checked.native = changed; else run.phases.sat64.raw = changed;
+    if (kind === "check") checked.raw = changed; else run.phases.sat64.raw = changed;
     assert.equal(inspect(s).baseline, false);
   }
   const s = copy(); s.apps.corten.checks[key].raw.sha256 = "0".repeat(64); assert.equal(inspect(s).baseline, false);
@@ -210,7 +200,9 @@ test("raw checker observations, load summaries and native source snapshots are r
 test("read-only incomplete report preserves every selected member and labels partial evidence", () => {
   const s = copy(); delete s.apps["aspnet-aot"]; s.apps.corten.runs[key][0].complete = false;
   const report = inspect(s), markdown = renderJson(report);
-  assert.equal(report.baseline, false); assert.equal(Object.keys(report.apps).length, 10);
+  assert.equal(report.baseline, false); assert.equal(report.attemptComplete, false);
+  assert.deepEqual(report.comparisonEligibleApps, []);
+  assert.equal(Object.keys(report.apps).length, 10);
   assert.match(markdown, /INCOMPLETE: not a baseline/); assert.match(markdown, /unverified partial/); assert.match(markdown, /pending/);
 });
 

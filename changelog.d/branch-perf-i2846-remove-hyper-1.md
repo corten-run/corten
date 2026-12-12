@@ -1,0 +1,2 @@
+- **Breaking:** [Corten now serves every HTTP/1 connection itself](https://github.com/corten-run/corten/issues/2846). Remove `App::own_http1` calls; use `App::strict_pipelining(true)` for flush-before-next-request ordering.
+  Response trailers and `Trailer` are omitted, and Corten writes standard reason phrases. Move metadata to a header or body. See the [upgrade and tunnel migration](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#cortens-own-connection).

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { apparatus, digest, runtimeAware, runtimeReceiptFile, workerHeadroom } from "./apparatus.mjs";
 import { verifyTimedPhase } from "./timed.mjs";
-import { cpuSettings } from "./contract.mjs";
+import { cpuSettings, wideLayout } from "./contract.mjs";
 
 export const preflightSchema = "catalog-apparatus-preflight/v1";
 export const preflightCases = ["fixture", "api"].map((source) => ({ app: "corten", source, target: "page" }));
@@ -24,7 +24,7 @@ export function requiredRoundArtifacts(summary) {
       if (summary.apps[app].checks[source].failure) keys.push(`${prefix}/checks.json.failure.json`);
       if (!gated) for (let pass = 1; pass <= summary.options.passes; pass++) {
         const raw = `${prefix}/p${pass}-page`;
-        if (summary.measurement.loadLayout === "c16-generator-v1") keys.push(`${raw}/cold-probe.json`);
+        if (wideLayout(summary.measurement.loadLayout)) keys.push(`${raw}/cold-probe.json`);
         keys.push(...["cold.json", "cold.log", "container.json", "app.log",
           ...["warmup", "fixed", "sat64", "sat256"].flatMap(phaseArtifacts)].map((k) => `${raw}/${k}`));
       }

@@ -1294,6 +1294,10 @@ pub use corten_macros::routes;
 pub(crate) struct NoStoreHandler<H>(pub(crate) H);
 
 impl<H: crate::handler::Handler<T, S>, T, S> crate::handler::Handler<T, S> for NoStoreHandler<H> {
+    type Output = crate::response::Response;
+
+    const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
+
     #[inline]
     fn call(
         self,
@@ -2836,11 +2840,12 @@ pub fn no_prefetch(name: &str, prefetch: bool, out: &mut String) {
 
 /// The URL of any [`Href`] as a header value: `Location` for a redirect.
 pub(crate) fn header_value(to: &(impl Href + ?Sized)) -> Result<http::HeaderValue, http::header::InvalidHeaderValue> {
-    // From text, not from the `String`: one with room to spare would cost `Bytes` an allocation of
-    // its own.
+    // A Uri can hold UTF-8 in its path or query. Keep those bytes as sent before http 1.6,
+    // while still refusing invalid header bytes. Borrow the text: a String with room to spare
+    // would cost Bytes an allocation of its own.
     match to.as_text() {
-        Some(text) => http::HeaderValue::from_str(text),
-        None => http::HeaderValue::from_str(&link(to)),
+        Some(text) => http::HeaderValue::from_bytes(text.as_bytes()),
+        None => http::HeaderValue::from_bytes(link(to).as_bytes()),
     }
 }
 
@@ -3887,7 +3892,9 @@ where
     R::Path: __private::ReadPath,
     R::Params: Send,
 {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = ParamsRejection;
+    const URL_ONLY: crate::handler::UrlOnly = crate::handler::UrlOnly(true);
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, ParamsRejection> {
         let path = <R::Path as __private::ReadPath>::read(parts).await?;
@@ -4710,6 +4717,10 @@ fn unshared(headers: &mut http::HeaderMap, no_store: bool) {
 pub(crate) struct Watched<H>(pub(crate) H);
 
 impl<H: crate::handler::Handler<T, S>, T, S> crate::handler::Handler<T, S> for Watched<H> {
+    type Output = crate::response::Response;
+
+    const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
+
     #[inline]
     fn call(
         self,
@@ -4755,7 +4766,7 @@ impl<F: std::future::Future<Output = crate::response::Response>> std::future::Fu
 fn drew_key(res: &mut crate::response::Response) {
     let headers = res.headers_mut();
     unshared(headers, false);
-    headers.remove(http::header::ETAG);
+    crate::cache::drop_keyed_reuse(headers);
     crate::cache::unrepeatable(res);
 }
 
@@ -5005,7 +5016,7 @@ pub mod __private {
         route.prefetch_by()
     }
 
-    pub use crate::form::de::{sorted_pairs, Pair};
+    pub use crate::form::de::{with_sorted_pairs, Pair};
     use crate::form::FormError;
 
     /// A path parameter followed by text in its segment (`{page}.xml`), read without the text,
@@ -5558,13 +5569,29 @@ pub mod __private {
 
     /// A handler a route names: an async function whose arguments a request fills (extractors,
     /// `Req`, `State<..>` of the routes module's state) and whose result is a response.
+    /// A wrapper's declared answer must be the concrete handler future's output, before
+    /// conversion to an HTTP response. Even two types that both send text are not interchangeable:
+    ///
+    /// ```compile_fail,E0271
+    /// use corten::{answer::Signature, route::__private::RouteHandler};
+    /// use std::future::{ready, Ready};
+    /// struct Text;
+    /// impl Signature<((),)> for Text {
+    ///     type Args = ();
+    ///     type Out = String;
+    /// }
+    /// impl RouteHandler<((),), ()> for Text {
+    ///     type Handler = fn() -> Ready<&'static str>;
+    ///     fn into_handler(self) -> Self::Handler { || ready("hello") }
+    /// }
+    /// ```
     #[diagnostic::on_unimplemented(
         message = "`{Self}` cannot serve this route",
         label = "not a handler for these routes",
         note = "a handler is an async fn whose arguments are extractors (Req, Params, Form, ..), with a State<T> only for the module's #[corten::routes(state = T)], and whose result is a response"
     )]
-    pub trait RouteHandler<T, S> {
-        type Handler: Handler<T, S>;
+    pub trait RouteHandler<T, S>: crate::answer::Signature<T> {
+        type Handler: Handler<T, S, Output = Self::Out>;
         fn into_handler(self) -> Self::Handler;
     }
 

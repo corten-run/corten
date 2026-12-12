@@ -92,7 +92,7 @@ test("native v2 malformed namespace is awaitable invalid evidence, never an obse
 });
 
 async function sealedDOMFixture(t, { contradictArticleCount = false } = {}) {
-  const { captureSources } = await import("../workloads/isolated/contract.mjs");
+  const { captureSources } = await import("./source-binding.mjs");
   const { captureSource, captureTools } = await import("./native-source.mjs");
   const { captureLiveInputs } = await import("./run.mjs");
   const { ExecutionLedger } = await import("./native-execution.mjs");
@@ -391,7 +391,7 @@ async function documentFixture(profile, check, {
   try {
     base = await listen(server);
     const source = await listen(upstream);
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, args: ["--enable-automation"] });
     let faultCount = 0;
     if (leptosFault) {
       const create = browser.newContext.bind(browser);
@@ -630,6 +630,13 @@ test("complete native no-JS document journey survives strict export and independ
     assert.equal(cell.outcome, "captured", [...e.failures, ...e.gaps].join("; "));
     assert.equal(cell.qualificationPassed, true);
     assert.equal(e.documentNavigationProof.outcome, "proved");
+    const cleanup = e.nativeCleanup;
+    assert.equal(cleanup.outcome, "unsupported", "The obsolete realm cannot supply the DOM probe");
+    assert.equal(cleanup.retired.owned, null);
+    assert.equal(cleanup.retired.probeAvailable, false);
+    assert.equal(cleanup.probe, null);
+    assert.equal(e.platformCleanupProof.outcome, "proved");
+    assert.equal(e.platformCleanupProof.terminalProbe.outcome, "context-not-found");
     assert.equal(e.lateHomeTail, undefined);
     const { f, projected, report } = savedDocumentFixture(t, cell, app, profile);
     assert.deepEqual(report.diagnostics, []);
@@ -650,6 +657,21 @@ test("complete native no-JS document journey survives strict export and independ
     assert.deepEqual(replayed.derived, { requestOutcome: "reconciled", upstreamOutcome: "reconciled",
       retirement: profile.steps.slice(1).map((step) => ({ action: step.id, outcome: "proved" })), noJS: "classified" });
     assert.deepEqual(treeHashes(f.folder), before);
+    for (const [name, remove, reason] of [
+      ["old unique-context receipt", (raw) => {
+        raw.platformLifecycle.events = raw.platformLifecycle.events.filter((row) =>
+          row.event !== "unique-context-read-probe" || row.realm !== cleanup.before.realm);
+      }, /Bounded terminal unique-context-not-found receipt absent/],
+      ["landing document inventory", (raw) => {
+        raw.platformLifecycle.documents = raw.platformLifecycle.documents.filter((row) => row.realm !== cleanup.after.realm);
+      }, /lacks.*parser|parser observation not bound/],
+    ]) {
+      const raw = structuredClone(e);
+      remove(raw);
+      const proof = replayDocumentNavigation(raw, profile, settings);
+      assert.equal(proof.outcome, "unknown", name);
+      assert.match(proof.reason, reason, name);
+    }
     delete e.nativeCleanup.landingSettledAt;
     f.save(false); // Leave the successful projection; the raw clock receipt no longer supports it.
     const tampered = await f.check();
@@ -721,15 +743,19 @@ test("Corten landing refuses different executing bytes at the same runtime sites
 });
 
 test("Corten action replay accounts for exact live history and a released hover timeout, not detached work", () => {
-  const path = "/marketplace/en-US/item_1", runtime = sha256(readFileSync(join(repo, "crates/corten/js/dist/corten.js")));
+  const path = "/marketplace/en-US/item_1", script = readFileSync(join(repo, "crates/corten/js/dist/corten.js"), "utf8");
+  const runtime = sha256(script);
+  // The first dispose hook is remember's registration on the live history entry.
+  const rememberDispose = script.split("\n")[1]?.indexOf('.addEventListener("dispose",') ?? -1;
+  assert.ok(rememberDispose >= 0, "Shipped runtime no longer has the live history registration on line 1");
   const urlSha256 = sha256("http://127.0.0.1/runtime.js");
   const binding = { realm: "realm", context: 1, uniqueId: "native-context", frame: "frame", loader: "loader" };
   const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
-  const fixed = Object.entries({ window: [39623, 45219, 45249], navigation: [34257, 38009],
-    document: [2162, 2796, 26170, 32289, 32387, 32448, 38174, 38174], "document-element": [13610] })
+  const fixed = Object.entries({ window: [40991, 46587, 46617], navigation: [35625, 39377],
+    document: [2162, 2796, 27384, 33657, 33755, 33816, 39542, 39542], "document-element": [13887] })
     .flatMap(([type, columns], target) => columns.map((column) => [type === "document-element" ? "subscriptions" : "listeners", 0, target + 1, type, 1, column]))
     .map(([kind, , ...fields], index) => [kind, index + 1, ...fields]);
-  const history = ["listeners", 15, 5, "history-entry", 1, 19875], hover = ["timers", 16, 6, "one-shot-clock", 1, 32344];
+  const history = ["listeners", 15, 5, "history-entry", 1, rememberDispose + 1], hover = ["timers", 16, 6, "one-shot-clock", 1, 33712];
   const make = (id, scope, at, dynamic) => {
     const registrations = [...fixed, ...dynamic];
     const snapshot = { realm: binding.realm, observer: id, scope, at, document: { path }, scriptExecutionEnabled: true, unsupported: [],
@@ -774,7 +800,7 @@ test("Corten action replay accounts for exact live history and a released hover 
     ["different context", (x) => { x.rows[1].cortenRuntimeAtDOM.uniqueId = "wrong"; }],
     ["stale receipt", (x) => { x.rows[1].cortenRuntimeResources.observedAt = 33; }],
     ["other clock registration site", (x) => { x.rows[1].cortenRuntimeAtDOM.registrations.at(-1)[5]++; }],
-    ["other history registration site", (x) => { x.rows[1].cortenRuntimeResources.registrations.at(-1)[4]++; }],
+    ["other history registration column", (x) => { x.rows[1].cortenRuntimeResources.registrations.at(-1)[5]++; }],
     ["retained clock", (x) => { const r = x.rows[1]; r.resources.unattributed.timers++; r.resources.unattributedDetails.push(r.resourcesAtDOM.unattributedDetails.at(-1));
       r.cortenRuntimeResources.registrations.push(r.cortenRuntimeAtDOM.registrations.at(-1)); }],
     ["detached work", (x) => { x.rows[1].resources.scopes[1].owned.listeners++; }],
@@ -1058,6 +1084,9 @@ test("JS document replacement qualifies independently of same-document retiremen
     assert.equal(cell.qualificationPassed, true);
     assert.equal(e.documentNavigationProof, undefined, "No-JS path must not run");
     assert.equal(e.lateHomeTail, undefined);
+    assert.equal(e.platformCleanupProof.outcome, "proved");
+    assert.equal(e.nativeCleanup.retired.owned, null);
+    assert.equal(e.nativeCleanup.probe, null);
     const actions = profile.steps.slice(1).filter((s) => s.kind !== "filter").map((s) => s.id);
     assert.deepEqual(e.jsDocumentNavigationProof, { outcome: "proved", reason: null, actions, cleanup: true });
     const { f, projected, report } = savedDocumentFixture(t, cell, app, profile);
@@ -1083,7 +1112,16 @@ test("JS document replacement qualifies independently of same-document retiremen
     assert.ok(!replayed.blocked.some((r) => /DOM\/probe cleanup proof unavailable|replacement unproved/.test(r)));
     assert.deepEqual(treeHashes(f.folder), before);
     for (const [name, remove] of [
+      ["missing startup cache policy", (r) => { r.platformLifecycle.events = r.platformLifecycle.events.filter((v) => v.event !== "browser-bfcache-policy"); }],
+      ["cache not disabled", (r) => { r.platformLifecycle.events.find((v) => v.event === "browser-bfcache-policy").disabled = false; }],
       ["old context terminal probe", (r) => { r.platformLifecycle.events = r.platformLifecycle.events.filter((v) => v.event !== "unique-context-read-probe"); }],
+      ["landing parser observation", (r) => { r.platformLifecycle.documents = r.platformLifecycle.documents.filter((v) => v.realm !== r.nativeCleanup.after.realm); }],
+      ["landing native network completion", (r) => {
+        const rows = r.platformLifecycle.events, loader = r.platformCleanupProof.replacement.commit.loader;
+        const document = rows.find((v) => v.event === "Network.requestWillBeSent" && v.type === "Document" && v.loader === loader);
+        assert.ok(document);
+        r.platformLifecycle.events = rows.filter((v) => v.request !== document.request || v.event !== "Network.loadingFinished");
+      }],
       ["landing settlement", (r) => { delete r.nativeCleanup.landingSettledAt; }],
       ["clean terminal landing", (r) => { delete r.nativeCleanup.terminalResources; }],
       ["request membership", (r) => { r.nativeCleanup.requests.pop(); }],
@@ -1616,7 +1654,7 @@ function lateHomeTeardownDetach(e, reason) {
 async function sealedDocumentFixture(t, { app, scenario = {}, retirement }) {
   // Real loopback/CDP, readback and typed DOM receipts. Docker wrapper events
   // are explicit synthetic controls, not evidence of a contender or host run.
-  const { captureSources } = await import("../workloads/isolated/contract.mjs");
+  const { captureSources } = await import("./source-binding.mjs");
   const { captureBuildContext, captureSource, captureTools } = await import("./native-source.mjs");
   const { captureLiveInputs } = await import("./run.mjs");
   const { ExecutionLedger, participantSnapshot } = await import("./native-execution.mjs");
@@ -2193,6 +2231,27 @@ test("path traversal, network/device/ADS paths and linked evidence cannot be rea
   symlinkSync(join(f.folder, "captures"), alias, process.platform === "win32" ? "junction" : "dir");
   assert.equal(f.check().outcome, "invalid", "junction/reparse subtree forbidden");
   assert.equal(validateSaved({ folder: alias, round: "w1", commit }).outcome, "invalid", "linked root forbidden"); unlinkSync(alias);
+  const nested = join(f.folder, "captures", "nested-link");
+  symlinkSync(dirname(f.folder), nested, process.platform === "win32" ? "junction" : "dir");
+  try {
+    const result = f.check();
+    assert.equal(result.outcome, "invalid", "linked descendant cannot be enumerated");
+    if (process.platform === "win32") assert.deepEqual(result.invalid, ["Reparse evidence path forbidden"]);
+  }
+  finally { unlinkSync(nested); }
+  if (process.platform === "win32") await t.test("Windows attribute scan refuses a file reparse point", (t) => {
+    const fileLink = join(f.folder, "captures", "linked-file.json");
+    try { symlinkSync(target, fileLink, "file"); }
+    catch (error) {
+      if (["EPERM", "EACCES"].includes(error.code)) return t.skip("Windows file symlinks need Developer Mode or elevated permission");
+      throw error;
+    }
+    try {
+      const result = f.check();
+      assert.equal(result.outcome, "invalid");
+      assert.deepEqual(result.invalid, ["Reparse evidence path forbidden"]);
+    } finally { unlinkSync(fileLink); }
+  });
   const rootLink = f.folder + "-link";
   symlinkSync(dirname(f.folder), rootLink, process.platform === "win32" ? "junction" : "dir");
   try { assert.equal(validateSaved({ folder: join(rootLink, basename(f.folder)), round: "w1", commit }).outcome, "invalid", "linked ancestor of an otherwise valid full inventory forbidden"); }

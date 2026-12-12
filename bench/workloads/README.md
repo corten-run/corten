@@ -68,44 +68,10 @@ is not a tenth group or a new phase multiplied across the official matrix.
 
 ## Implementation status
 
-The [grouped cloud controller](CLOUD.md) supports a dedicated fresh host for each complete
-registry group. `fleet.mjs ROUND --fleet-root ROOT --prepare` reserves the complete current
-inventory (with the exact commit, SSH key and saved provider identity). An explicitly reviewed
-`--detach` approval launches only the first complete group, not a common-setup qualification run.
-Every other group remains visibly deferred, including during first-stage `--collect`;
-the fleet is still incomplete. Each host runs only its group's
-native entries. The [campaign procedure](isolated/CAMPAIGN.md) retains independent source-audit
-waits and terminal-only evidence collection for each host. A separate fleet gate requires
-every current group before reporting a complete round. These are separate from the legacy marketplace
-schedule and the per-group development commands below. Exact merged-source review, native
-producer/validator integration and host-readiness gates remain mandatory before allocation;
-an implemented controller or a passing portable suite is not a completed benchmark.
-
-After collecting that same first host, a separate `--admit-remaining --print-approval`
-replays its actual intrinsic native evidence and checks its archive, extracted tree,
-source/provenance, complete selection and confirmed deletion. It requires the campaign's
-authoritative `verified` outcome, not perfect performance or success from every competitor;
-valid failed and unsupported app outcomes remain visible. Synthetic inspection, bootstrap
-readiness, operation receipts and saved status alone cannot authorize later admission.
-The new exact approval binds that evidence snapshot and every remaining child subject.
-Execution rechecks it under the fleet lock and consumes a once-only remaining intent before
-dispatch. Remaining dedicated hosts are admitted serially after each local worker settles;
-their remote group campaigns overlap. Changed evidence, uncertainty, interruption or an
-admission failure stops untouched children without making the intent replayable. Final fleet
-verification still refuses an active root operation lock and requires every official group.
-Use `--print-approval` for each fresh action, then supply its reviewed hash with
-`--approve-reviewed-merged-ready`; neither preview nor these commands grants operational
-approval. Historical fleets remain collectable, but legacy or consumed launch intents cannot
-acquire new remaining-admission authority.
-An accepted root alias remains bound to the same physical fleet: collection and remaining
-admission can use either spelling while the original requested path still resolves there.
-Removing or retargeting it refuses remaining admission, even via the physical path. Each
-invocation's requested spelling still requires its own exact approval; consumed intents are
-never rewritten to repair path identity.
-
-For a partial round, use [independent group continuation](CLOUD.md#independent-group-continuation)
-to reference already verified group results and run only missing groups. Each
-result keeps its measured revision and evidence; the index is not a new fleet.
+Run one group remotely with [bench/remote.mjs](../REMOTE.md), or invoke its own
+runner locally. A remote exit or downloaded summary does not qualify a result.
+Use each group’s saved-evidence reader and the original measured checkout to
+assess it. Historical controller state is not input to the new launcher.
 
 The [client-heavy runner](../client-heavy/README.md) builds all selected native
 applications, observes their actual DOM and resources, and gates a separate
@@ -135,16 +101,14 @@ selection and historical reservations are unchanged while native parity work is 
 The catalog runner accepts `--group catalog-page` for page-only timing of the exact registry
 selection in both sources, with its stronger native page and JSON correctness gates retained.
 Its versioned group evidence binds checks and timing to each immutable image and verifies
-after-run provenance and saved aggregates. Its separate explicit-commit cloud controller uses
-independent durable reservations and terminal-only collection/deletion. This is implementation,
+after-run provenance and saved aggregates. This is implementation,
 not a passing group result or proof of workload readiness; see the [catalog procedure](../catalog/README.md).
 
 The [JSON API runner](../json-api/README.md) keeps catalog and numeric marketplace payloads
-separate in both sources, with no HTML qualification. Functional responses and independently
-audited native parse/serialization sources are separate gates, bound to exact images and
-configuration. Neither gate can be borrowed from a passing subset or a different ASP.NET
-configuration. Native audit receipts and a complete matrix are prerequisites, not assumed
-readiness; no new baseline or cloud integration is claimed.
+separate in both sources, with no HTML qualification. It checks actual responses, binds
+measurement to the exact built images and configuration, and accounts for upstream requests.
+The native verifier needs the complete matrix; a passing subset or a different ASP.NET
+configuration does not fill missing cells. Per-commit audit receipts are no longer required.
 
 The other groups now have explicit local native driver entry points. Their apparatus still
 requires complete native qualification, reviewed measurement settings and isolated evidence.
@@ -154,44 +118,17 @@ application observations. `plan.mjs` reports the distinction for each group.
 
 ## Explicit execution
 
-Use one named group and one round, rather than a default that launches every server adapter:
+Use the local runner named by `node bench/workloads/plan.mjs <group>`, or follow
+[the remote runner guide](../REMOTE.md). Use the plan's `execution.args` with the local runner to select the group. The
+plan does not approve a launch or validate results. The old fleet-only
+`--isolated` flag is not a standalone mode; neither local nor remote runs should
+pass it. For example, for local use:
 
 ```sh
-node bench/workloads/run.mjs --plan catalog-page c3
-node bench/workloads/run.mjs client-heavy local-client
-node bench/workloads/run.mjs fullstack-browser w1 --build --out bench/fullstack-browser/work/w1
+node bench/catalog/run.mjs c3 --group catalog-page --check-only
+node bench/client-heavy/run.mjs local-client
+node bench/fullstack-browser/run.mjs w1 --build --out bench/fullstack-browser/work/w1
 ```
-
-The first command only prints the exact native invocation and pending deployment intent.
-The separate read-only group plan (`node bench/workloads/plan.mjs json-api`) lists
-`execution.groupedFleet` for every group and points to the [cloud runbook](CLOUD.md).
-It does not check provider availability, reserve a host, authorize a launch, or validate
-a result. Catalog's fixed grouped placement is shown separately from standalone Catalog;
-for other groups use the exact placement and options saved by the fleet controller.
-Execution delegates to the group's own runner, preserving its defaults, native exit status
-and raw evidence. The browser example requires a new output directory and the native runner's
-explicit development round (`wN`).
-It never launches a droplet or changes the nightly schedule. Contender and case filters
-are refused here; native diagnostic invocations remain separate and cannot qualify an
-incomplete group. Split-round `--part` is also refused, including `--part=1/2`.
-Planning reads the immutable inventory, independently of legacy `BENCH_APPS`, `BENCH_TIER`
-and `BENCH_EDGE`. Execution refuses these overrides when nonempty: unset them rather than
-silently changing the selected group or its native deployment.
-A dispatcher entry is not a passing result: missing native ports,
-failed controls and unsupported capabilities remain visible in the runner's ledger.
-The mixed, browser, live and hardening ports still require complete native qualification.
-
-Cancellation uses IPC to ask the native Node process to handle `SIGINT` or `SIGTERM`, not
-Windows' hard-terminating `kill`. Before native execution it skips startup; during startup
-it retains cancellation until a native signal handler registers. Parent disconnection also
-requests cancellation. The dispatcher waits for native exit without a force-kill deadline,
-so the native runner remains the owner of its processes, containers and `finally` cleanup.
-Repeated dispatcher signals do not force termination. Cancellation cannot become success,
-even if a native handler exits zero. Native nonzero failures remain nonzero.
-This is not a cleanup guarantee: synchronous work delays delivery, a runner without a signal
-handler may continue to completion, and a stuck or uncooperative runner may require operator
-intervention. The bootstrap reports unhandled cancellation if the native entry returns;
-only the native runner's own cleanup evidence can establish that resources were removed.
 
 [Deployment selection](deployments.md) names representative production configurations and
 bounded performance candidates without altering the legacy registry or any active round.
@@ -221,11 +158,11 @@ The plan displays supplied cells as
 references; it does not carry forward extra verdict or provenance fields. It does not
 check source, images or raw artifacts; use the native verifier for those checks.
 
-Planning is read-only and never creates cloud work. For an authorized official localized
-round use the [marketplace launch and collection procedure](../marketplace/nightly.md), with
-`--group localized-marketplace`; collection always uses its saved reservation. Discover
-current settings from the measured commit and retain complete provenance. Do not compare
-different groups, payloads, native deployments, gate versions or incompatible options.
+Planning is read-only and never creates cloud work. For a remote localized round use
+`node bench/remote.mjs --group localized-marketplace` as described in the
+[remote runner guide](../REMOTE.md). Verify the collected output from its measured checkout.
+Do not compare different groups, payloads, native deployments, gate versions or incompatible
+options.
 
 ## Parity boundaries
 
@@ -334,6 +271,7 @@ results distinct from measured zero, and use the registry at the measured commit
 | `distributed-reliability` | [run.mjs](../../examples/listings-feed/bench/run.mjs) | Corten-only diagnostic |
 | `distributed-failover` | [failover.mjs](../../examples/listings-feed/bench/failover.mjs) | Corten-only diagnostic |
 | `paired-save-to-reload` | [paired-reload.mjs](../fullstack/paired-reload.mjs) | Standalone; not part of grouped runs |
+| `client-heavy-repeat-mount` | [retention.mjs](../client-heavy/retention.mjs) | Standalone; not part of grouped runs |
 <!-- retained:end -->
 
 Use the [Fullstack command guide](../fullstack/README.md#running-it) and its
@@ -346,9 +284,11 @@ per-group commands in [Implementation status](#implementation-status), not these
 
 No grouped `save-to-reload` implementation or qualified result is recorded. The
 [standalone paired probe](../fullstack/README.md#paired-save-to-visible-reload) covers one warm
-source edit in Corten Card Market and Next.js; the registry lists it separately in
-`standaloneDiagnostics`, outside the campaign contract. The read-only `plan.mjs` output lists
-those diagnostics in the same separate field, not as group coverage or results. Its
+source edit in Corten Card Market and Next.js. The
+[Client Heavy repeat-mount diagnostic](../client-heavy/README.md#repeated-lifecycle-diagnostic)
+checks resource and DOM retention over repeated mounts in the same document, not load or
+navigation performance. The read-only `plan.mjs` output lists both in
+`standaloneDiagnostics`, not as group coverage or results. Its
 `retainedFamiliesNote` marks the historical wording in both copies of the group inventory,
 which is unchanged for compatible replay. The registry lists the
 [standalone Watchlist diagnostic](../fullstack/README.md#watchlist-save-to-visible-reload)

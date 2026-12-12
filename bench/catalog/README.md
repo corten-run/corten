@@ -641,34 +641,10 @@ Portable bounded checks (synthetic evidence is not native qualification):
 node --max-old-space-size=256 --test --test-concurrency=1 bench/catalog/workers.test.mjs bench/catalog/workers-replay.test.mjs bench/catalog/workers-producer.test.mjs
 ```
 
-### Explicit catalog-page droplet
+### Remote Catalog runs
 
-The separate `droplet.mjs` controller launches only this group at an explicit full
-commit already merged into `origin/main`, from a clean checkout. It does not reuse
-the nightly marketplace state or the historical catalog c1 host. Choose an unused
-`cN` round above c1 and one durable state root outside the checkout for all these
-catalog launches. For example, with operator-supplied values:
-
-```sh
-node bench/catalog/droplet.mjs c2 --group catalog-page --commit "$MEASURED_SHA" --ssh-key "$SSH_KEY_ID" --state-dir "$STATE_ROOT" --detach
-node bench/catalog/droplet.mjs c2 --group catalog-page --state-dir "$STATE_ROOT" --collect
-```
-
-The controller discovers the registry selection and native runner defaults, reserves
-the round before creation, and runs on an independently tagged c-8 host without a
-persistent local connection. A shared launch lock serializes rounds in that state
-root; unresolved reservations block a second launch. Separate roots or machines are
-not a distributed lock and must not be used for concurrent launches.
-
-Collection returns 3 while running, 0 for validated complete evidence and confirmed
-deletion, 1 for preserved partial evidence and confirmed deletion, or 2 for an error
-with recovery state retained. It verifies host/unit ownership, hashes the saved
-archive and extracted evidence, and deletes only its terminal owned host after the
-durable collection receipt exists. Never clear a live lock or relaunch an ambiguous
-reservation. Inspect the exact owning process and retained state first. Interrupted
-downloads are preserved rather than overwritten. Evidence stays under the state
-root until explicitly reviewed/imported; the controller does not publish results,
-change schedules, or certify workload readiness from its fake-cloud tests.
+Use the [remote runner](../REMOTE.md) with `--group catalog-page`, or invoke the
+Catalog runner directly on your local host. Validate saved results on their measured checkout.
 
 Every selected app must pass checks in both sources before **any** load runs. Checks compare
 all 500 JSON records with the fixture, representative pages and filter prefixes with the
@@ -719,7 +695,7 @@ CPU set and quota ancestry throughout each phase. Replay rejects a missing windo
 (more than two seconds) or a restricted sample. These are sampled limits, not
 continuous tracing. A requested Docker limit alone is not evidence of available CPUs.
 The load profile, request checks and app budget are unchanged.
-This opt-in does not select a larger host for the nightly fleet or qualify a mixed-layout
+This opt-in does not select a host size for the remote runner or qualify a mixed-layout
 comparison. A wider CPU set without the named layout still has the original four-CPU quota.
 By default they are not pinned. For dedicated-host measurements set
 `CATALOG_APP_CPUS`, `CATALOG_LOAD_CPUS` and `CATALOG_API_CPUS` to disjoint Docker CPU sets
@@ -742,23 +718,24 @@ unchecked change can still select an app. A change to the directory of an app th
 and the apps that share a driver it changed (`aspnet-aot` runs the JSON jobs instead), a change
 to the framework's Rust inputs (`crates`, `Cargo.toml`, `Cargo.lock`, `.cargo`, the toolchain
 files) or to `bench/catalog/corten` selects Corten. The standalone Corten Cargo locks under
-`bench/marketplace/corten` and `bench/live/apps/corten`, this guide and the listed fleet-controller files
+`bench/marketplace/corten` and `bench/live/apps/corten`, and this guide
 select Corten and both JSON jobs. The standalone multicore topology checker
 (`bench/workloads/multicore/topology.mjs`) and its dedicated `multicore-topology.test.mjs`
-use the same selection and retain the workload and Benchmark Evidence checks. The fleet list
-includes `bench/workloads/fleet.mjs` and its unit test. The workload CI test (`ci.test.mjs`)
-and the bootstrap tests (`cloud-bootstrap.test.mjs` and
-`cloud-bootstrap-execution.test.mjs`) also select Corten and both JSON jobs. All three still run in
-`npm run check:workloads`; the Linux SSH ingress check still runs in Benchmark Evidence.
+use the same selection and retain the workload and Benchmark Evidence checks. The workload CI test (`ci.test.mjs`)
+also selects Corten and both JSON jobs and runs in `npm run check:workloads`.
 The [server dependency refresh note](../fullstack/server-refresh.md), Fullstack guide,
-paired counter (`count-pairs.mjs`, `count-perf.mjs`), and its
-`count-pairs.test.mjs` and `round.test.mjs` suites have the same selection. Both suites still
-run in `npm run check`. The Catalog harness and Benchmark Evidence checks still run. A change to the benchmark's
+standalone round helper (`round.mjs`), summary (`summarize.mjs`), paired counter (`count-pairs.mjs`, `count-perf.mjs`),
+and the `count-pairs.test.mjs` and `round.test.mjs` suites have the same selection. Both suites still
+run in `npm run check`. The Catalog harness and Benchmark Evidence checks still run. The separate
+Live Phoenix `mix.exs` and `mix.lock` select Benchmark Evidence and its kernel check, not Catalog
+parity or JSON. Catalog Phoenix still uses its own Mix manifest and lock. A change to the benchmark's
 other shared inputs, to an app directory the matrix does not list yet, or to the workflow
 selects them all. Editing the Catalog policy (`scripts/catalog-scope.mjs`) or shared scope
 script selects every app. Request Cost does not load the Catalog policy; an edit confined
 to it does not count requests. Editing only the tests runs them in `npm run check` without
-selecting an app. A manual run or a push without a usable base and diff also selects them all;
+selecting an app. A pull request that edits only the Catalog policy, the shared scope script, its
+test and this guide can reuse the Rust jobs from a `codex/catalog-scope-` branch ([Checks](../../CONTRIBUTING.md#checks)).
+A manual run or a push without a usable base and diff also selects them all;
 a change to none of these builds none
 ([Checks](../../CONTRIBUTING.md#checks)).
 
@@ -770,13 +747,14 @@ Shared Catalog source and other Catalog test files still select every adapter.
 The workload guide, its generator, the read-only `bench/workloads/plan.mjs` and
 its test keep the Catalog harness, Corten parity and both JSON jobs. The planner
 tests also run in `npm run check:workloads`; Benchmark Evidence and the kernel
-checks still run. Changes to the workload registry, dispatcher or shared
+checks still run. Changes to the workload registry or shared
 contracts still select all Catalog adapters.
 
-The Fullstack Browser guide and `native-responses.test.mjs` keep the Catalog harness,
-Corten parity and both JSON jobs. `native-browser-dom.mjs` additionally selects Next.js
-parity, which imports it. Benchmark Evidence and the kernel checks still run for all
-three paths. Other Fullstack Browser files use the shared-input rule.
+Fullstack Browser's `README.md`, `LIFECYCLE.md`, `native-responses.test.mjs` and
+`lifecycle-proof.test.mjs` keep the Catalog harness, Corten parity and both JSON jobs.
+`native-browser-dom.mjs` additionally selects Next.js parity, which imports it. Benchmark
+Evidence and the kernel checks still run for those paths. Other Fullstack Browser files,
+including the shared `lifecycle.mjs` producer and verifier, use the shared-input rule.
 
 The Leptos and Topcoat `Cargo.lock` files, Rails `Gemfile.lock` and `README.md`, and
 Laravel `composer.lock`, `Dockerfile`, `README.md` and `test/inputs.mjs` under
@@ -785,18 +763,16 @@ They do not select the Catalog harness, parity or JSON jobs; the scope job still
 The corresponding locks under `bench/fullstack/apps` still select their adapters.
 Benchmark Evidence and the kernel checks still see these files. Other files under
 `bench/live` use the shared-input rule except the Corten lock listed above and
-`bench/live/review.test.mjs`. That review test, the isolated `live-delivery.test.mjs`
-and the campaign tests' `test-fixtures/live-campaign.mjs` keep
-the Catalog harness, Corten parity and both JSON jobs, not other adapter builds.
-The review test still runs in `npm run check:groups:host`, the isolated tests run
-in Benchmark Evidence, and all three paths still select the kernel checks.
+`bench/live/review.test.mjs`. That review test keeps the Catalog harness, Corten
+parity and both JSON jobs, not other adapter builds. It runs in
+`npm run check:groups:host` and still selects the kernel checks.
 
-The workload-only `bench/workloads/deployments.test.mjs`,
-`bench/workloads/cloud-account-settlement.test.mjs` and the settlement test's
-`cloud-account-settlement-fixture.mjs` do not select Catalog harness, parity or JSON
-jobs. The tests still run in `npm run check:workloads`; all three paths still select
-Benchmark Evidence and the kernel checks. The production deployment and account
-code still use the shared-input rule.
+The workload-only `bench/workloads/deployments.test.mjs` does not select Catalog
+harness, parity or JSON jobs. It runs in `npm run check:workloads` and still
+selects Benchmark Evidence and the kernel checks. The production deployment
+code still uses the shared-input rule.
+
+
 
 The runner creates the shared upstream container with `--pull=missing`. Docker reuses
 the pinned Node image for the requested platform or downloads it within the ten-minute

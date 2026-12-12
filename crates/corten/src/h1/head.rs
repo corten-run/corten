@@ -42,7 +42,7 @@
 //!
 //! An HTTP/1.0 request opts in to keeping the connection with an exact `keep-alive` token.
 //! A `close` token in any `Connection` line takes precedence. Only HTTP/1.1 can offer a
-//! protocol switch, and this connection does not open `CONNECT` tunnels.
+//! protocol switch or open a tunnel for a registered [`crate::App::connect`] endpoint.
 //!
 //! The answer's head is written as hyper 1.12 writes it (`proto/h1/role.rs`, `Server::encode`,
 //! and `proto/h1/conn.rs`, `enforce_version`): names in lower case in the order the map gives
@@ -163,6 +163,17 @@ pub(crate) struct Head {
     pub parts: http::request::Parts,
     /// The connection may go on to another request after this one.
     pub keep_alive: bool,
+    /// A possible protocol switch, and whether the client still expects 100 Continue.
+    offer: Option<bool>,
+}
+
+impl Head {
+    #[inline]
+    pub(crate) fn offer(&mut self, switch: &mut Option<super::SwitchRequest>, tunnels: bool) {
+        if let Some(expects) = self.offer {
+            switch_request(switch, &mut self.parts, expects, tunnels);
+        }
+    }
 }
 
 /// What a head says of its request's body.
@@ -282,7 +293,9 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
 /// all, and with each word's first letter a capital, as a browser writes the others and a Go
 /// front end writes all. That spares `http` lowering each byte and, for the names it has no
 /// constant for, an allocation of their own; every other name and spelling is `http`'s to read,
-/// and to refuse (`docs/design.md#choice-own-http1` names who sends each spelling).
+/// and to refuse. The [archived header-name observations] name who sends each spelling.
+///
+/// [archived header-name observations]: https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14491-L14526
 fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
     let taken = match name {
         b"host" | b"Host" => header::HOST,
@@ -324,7 +337,6 @@ pub(crate) fn build(
     indices: &[Indices],
     cached: &mut Option<HeaderMap>,
     body: &mut Option<Said>,
-    switch: &mut Option<super::SwitchRequest>,
 ) -> Result<Head, Refusal> {
     let Scanned { method, target, http11, .. } = scanned;
     let target = bytes.slice(target.0..target.1);
@@ -421,20 +433,22 @@ pub(crate) fn build(
         Version::HTTP_10
     };
     parts.headers = headers;
-    if may_switch {
-        switch_request(switch, &mut parts, expects && framing != Framing::None);
-    }
-    Ok(Head { parts, keep_alive })
+    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None) })
 }
 
 #[cold]
 #[inline(never)]
-fn switch_request(switch: &mut Option<super::SwitchRequest>, parts: &mut http::request::Parts, expects: bool) {
+fn switch_request(switch: &mut Option<super::SwitchRequest>, parts: &mut http::request::Parts, expects: bool, tunnels: bool) {
     *switch = if parts.method == Method::CONNECT {
-        parts.extensions.insert(crate::access::NativeConnect);
-        Some(super::SwitchRequest::Connect)
+        parts.extensions.insert(crate::access::WireConnect);
+        if tunnels && parts.version == Version::HTTP_11 && parts.uri.authority().is_some() && parts.uri.scheme().is_none() {
+            let refusal = crate::upgrade::tunnel_framing(&parts.headers);
+            Some(super::SwitchRequest::Offered(crate::upgrade::Offered::for_tunnel(&mut parts.extensions, refusal)))
+        } else {
+            Some(super::SwitchRequest::Connect)
+        }
     } else if parts.method == Method::GET && parts.version == Version::HTTP_11 {
-        crate::upgrade::Offered::from_upgrade(&parts.headers, &mut parts.extensions, expects).map(super::SwitchRequest::Upgrade)
+        crate::upgrade::Offered::from_upgrade(&parts.headers, &mut parts.extensions, expects).map(super::SwitchRequest::Offered)
     } else {
         None
     };
@@ -468,6 +482,10 @@ fn ends_chunked(value: &HeaderValue) -> bool {
 /// Whether `value`, a comma-separated list, has `token` (in any case).
 pub(crate) fn has_token(value: &HeaderValue, token: &str) -> bool {
     value.to_str().is_ok_and(|list| list.split(',').any(|each| each.trim().eq_ignore_ascii_case(token)))
+}
+
+fn connection_tokens(value: &[u8]) -> impl Iterator<Item = &[u8]> + Clone {
+    value.split(|byte| *byte == b',').map(<[u8]>::trim_ascii)
 }
 
 /// How long an answer's body says it is before it is read, as hyper's `BodyLength`.
@@ -531,10 +549,18 @@ pub(crate) struct Unsendable;
 
 impl Unsendable {
     #[cold]
-    fn warn(reason: &'static str) -> Self {
-        tracing::warn!(target: "corten::h1", "cannot send response head; closing connection: {reason}");
+    fn warn(message: std::fmt::Arguments<'_>) -> Self {
+        tracing::warn!(target: "corten::h1", message = message);
         Self
     }
+}
+
+// Assemble the fixed text at compile time, keeping one tracing callsite and a formatted
+// message field so both Corten's logger and an app's subscriber see the same event.
+macro_rules! unsendable {
+    ($reason:literal) => {
+        Unsendable::warn(format_args!(concat!("cannot send response head; closing connection: ", $reason)))
+    };
 }
 
 /// Adjusts the headers of an HTTP/1.0 reply and returns whether they permit reuse.
@@ -548,19 +574,33 @@ fn http10_headers(
 ) -> Result<bool, Unsendable> {
     // Reuse requires a `keep-alive` token on the wire. As hyper does, we can add it to a
     // reply authored as HTTP/1.1; unlike hyper, rewriting HTTP/2 alone cannot keep the socket.
-    let mut keep_alive = asked.keep_alive;
-    let says = headers.get_all(header::CONNECTION).iter().any(|value| has_token(value, "keep-alive"));
-    if !says {
-        if version == Version::HTTP_11 && keep_alive {
-            headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
-        } else {
-            keep_alive = false;
+    // A body of unknown length without an explicit length ends at EOF. HEAD and bodyless
+    // statuses have a boundary without either a length or a close.
+    let mut keep_alive = asked.keep_alive
+        && !(body == Known::Unknown && can_chunk(status, asked) && !headers.contains_key(header::CONTENT_LENGTH));
+    if keep_alive {
+        let mut says = false;
+        'fields: for value in headers.get_all(header::CONNECTION) {
+            for token in connection_tokens(value.as_bytes()) {
+                if token.eq_ignore_ascii_case(b"close") {
+                    keep_alive = false;
+                    break 'fields;
+                }
+                // An opaque field can veto reuse, but cannot newly grant it.
+                says = says || token.eq_ignore_ascii_case(b"keep-alive") && value.to_str().is_ok();
+            }
+        }
+        if keep_alive && !says {
+            keep_alive = version == Version::HTTP_11;
+            if keep_alive {
+                headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+            }
         }
     }
     for value in headers.get_all(header::CONTENT_LENGTH) {
         let value = value.as_bytes();
         if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
-            return Err(Unsendable::warn("invalid Content-Length"));
+            return Err(unsendable!("invalid Content-Length"));
         }
     }
     if status == StatusCode::NO_CONTENT {
@@ -575,10 +615,10 @@ fn http10_headers(
     let mut lengths = headers.get_all(header::CONTENT_LENGTH).iter();
     let Some(first) = lengths.next().filter(|_| body != Known::Nothing || asked.head) else { return Ok(keep_alive) };
     if lengths.any(|other| significant(other.as_bytes()) != significant(first.as_bytes())) {
-        return Err(Unsendable::warn("conflicting Content-Length values"));
+        return Err(unsendable!("conflicting Content-Length values"));
     }
     if headers.contains_key(header::TRANSFER_ENCODING) {
-        return Err(Unsendable::warn("conflicting response framing fields"));
+        return Err(unsendable!("conflicting response framing fields"));
     }
     Ok(keep_alive)
 }
@@ -587,6 +627,72 @@ fn http10_headers(
 fn significant(value: &[u8]) -> &[u8] {
     let zeros = value.iter().take_while(|digit| **digit == b'0').count();
     &value[zeros..]
+}
+
+/// The writer receives exactly one of these from the connection. An ordinary body's writer is
+/// unchanged; the private JSON body knows its type, lines and length before it ever gets here.
+pub(crate) struct Output<'a> {
+    pub out: &'a mut Vec<u8>,
+    pub parts: &'a mut http::response::Parts,
+    pub asked: Asked,
+}
+
+pub(crate) type Written = Result<(Coding, bool), Unsendable>;
+
+#[cfg(all(test, feature = "json"))]
+std::thread_local! {
+    pub(crate) static PLANNED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Output<'_> {
+    #[inline(never)]
+    pub(crate) fn json(self, fields: &crate::app::JsonFields, length: u64) -> Written {
+        if !self.asked.http11 || self.parts.version != Version::HTTP_11 || self.parts.status != StatusCode::OK {
+            return self.ordinary(fields, length);
+        }
+        let headers = &mut self.parts.headers;
+        let head_length = if self.asked.head {
+            match headers.get(header::CONTENT_LENGTH) {
+                Some(value) if headers.len() == 1 && digits(value.as_bytes()).is_some() => Some(value),
+                _ => return self.ordinary(fields, length),
+            }
+        } else if headers.is_empty() {
+            None
+        } else {
+            return self.ordinary(fields, length);
+        };
+        let out = self.out;
+        #[cfg(all(test, feature = "json"))]
+        PLANNED_WRITES.set(PLANNED_WRITES.get() + 1);
+        out.reserve(fields.bytes().len() + 100);
+        out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
+        out.extend_from_slice(fields.bytes());
+        if let Some(value) = head_length {
+            out.extend_from_slice(b"content-length: ");
+            out.extend_from_slice(value.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        if !self.asked.keep_alive {
+            out.extend_from_slice(b"connection: close\r\n");
+        }
+        if !self.asked.head {
+            out.extend_from_slice(b"content-length: ");
+            number(out, length);
+            out.extend_from_slice(b"\r\n");
+        }
+        headers.clear();
+        out.extend_from_slice(b"date: ");
+        date(out);
+        out.extend_from_slice(b"\r\n\r\n");
+        Ok((Coding::Length(if self.asked.head { 0 } else { length }), !self.asked.keep_alive))
+    }
+
+    #[cold]
+    fn ordinary(self, fields: &crate::app::JsonFields, length: u64) -> Written {
+        fields.materialize(&mut self.parts.headers);
+        let known = if length == 0 { Known::Nothing } else { Known::Exactly(length) };
+        write(self.out, self.parts.status, self.parts.version, &mut self.parts.headers, known, self.asked)
+    }
 }
 
 /// Writes the head of an answer to `out`, emptying `headers`, and returns how its body is
@@ -661,18 +767,18 @@ pub(crate) fn write(
             end_joined!();
             joined = None;
         }
-        match *name {
+        let prefix: &[u8] = match *name {
             // A `204` cannot say a length (RFC 9110 8.6); hyper writes one it is given.
             header::CONTENT_LENGTH if status == StatusCode::NO_CONTENT => continue,
             header::CONTENT_LENGTH => {
                 if wrote_len && joined.is_none() {
                     headers.clear();
                     out.truncate(start);
-                    return Err(Unsendable::warn(if matches!(coding, Coding::Chunked) {
-                        "conflicting response framing fields"
+                    return Err(if matches!(coding, Coding::Chunked) {
+                        unsendable!("conflicting response framing fields")
                     } else {
-                        "more than one Content-Length"
-                    }));
+                        unsendable!("more than one Content-Length")
+                    });
                 }
                 match body {
                     Known::Exactly(known) => {
@@ -684,11 +790,11 @@ pub(crate) fn write(
                             if length != Some(known) {
                                 headers.clear();
                                 out.truncate(start);
-                                return Err(Unsendable::warn(if length.is_some() {
-                                    "Content-Length does not match the response body size"
+                                return Err(if length.is_some() {
+                                    unsendable!("Content-Length does not match the response body size")
                                 } else {
-                                    "invalid Content-Length"
-                                }));
+                                    unsendable!("invalid Content-Length")
+                                });
                             }
                         }
                         if joined.is_none() {
@@ -704,13 +810,13 @@ pub(crate) fn write(
                         let Some(length) = digits(value.as_bytes()) else {
                             headers.clear();
                             out.truncate(start);
-                            return Err(Unsendable::warn("invalid Content-Length"));
+                            return Err(unsendable!("invalid Content-Length"));
                         };
                         match first_length {
                             Some(first) if first != length => {
                                 headers.clear();
                                 out.truncate(start);
-                                return Err(Unsendable::warn("conflicting Content-Length values"));
+                                return Err(unsendable!("conflicting Content-Length values"));
                             }
                             Some(_) => {}
                             None => {
@@ -729,12 +835,13 @@ pub(crate) fn write(
                     Known::Nothing => {}
                 }
                 wrote_len = true;
+                b"content-length: "
             }
             header::TRANSFER_ENCODING => {
                 if wrote_len && joined.is_none() {
                     headers.clear();
                     out.truncate(start);
-                    return Err(Unsendable::warn("conflicting response framing fields"));
+                    return Err(unsendable!("conflicting response framing fields"));
                 }
                 if !chunks {
                     continue;
@@ -757,6 +864,22 @@ pub(crate) fn write(
                 continue;
             }
             header::CONNECTION => {
+                if !asked.http11 && !keep_alive {
+                    let tokens = connection_tokens(value.as_bytes());
+                    // Leave an unfiltered field's bytes alone, including its spacing.
+                    if tokens.clone().any(|token| token.eq_ignore_ascii_case(b"keep-alive")) {
+                        for token in tokens.filter(|token| !token.is_empty() && !token.eq_ignore_ascii_case(b"keep-alive")) {
+                            if joined.is_some() {
+                                out.extend_from_slice(b", ");
+                            } else {
+                                joined = Some(name);
+                                out.extend_from_slice(b"connection: ");
+                            }
+                            out.extend_from_slice(token);
+                        }
+                        continue;
+                    }
+                }
                 if !last && has_token(value, "close") {
                     last = true;
                 }
@@ -769,13 +892,26 @@ pub(crate) fn write(
                 out.extend_from_slice(value.as_bytes());
                 continue;
             }
-            header::DATE => wrote_date = true,
+            header::DATE => {
+                wrote_date = true;
+                b"date: "
+            }
             // Trailers are not sent (the module's comment), so none are announced.
             header::TRAILER => continue,
-            _ => {}
-        }
-        out.extend_from_slice(name.as_str().as_bytes());
-        out.extend_from_slice(b": ");
+            // Copy a common field's name and separator together, whatever its value.
+            header::CONTENT_TYPE => b"content-type: ",
+            header::CONTENT_SECURITY_POLICY => b"content-security-policy: ",
+            header::X_CONTENT_TYPE_OPTIONS => b"x-content-type-options: ",
+            header::REFERRER_POLICY => b"referrer-policy: ",
+            header::X_FRAME_OPTIONS => b"x-frame-options: ",
+            header::CACHE_CONTROL => b"cache-control: ",
+            header::VARY => b"vary: ",
+            _ => {
+                out.extend_from_slice(name.as_str().as_bytes());
+                b": "
+            }
+        };
+        out.extend_from_slice(prefix);
         out.extend_from_slice(value.as_bytes());
         out.extend_from_slice(b"\r\n");
     }
@@ -841,6 +977,7 @@ fn digits(value: &[u8]) -> Option<u64> {
 }
 
 /// `number` in decimal.
+#[inline(always)]
 fn number(out: &mut Vec<u8>, mut number: u64) {
     let mut text = [0u8; 20];
     let mut at = text.len();
@@ -929,6 +1066,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parsed_field_count_preserves_wire_multiplicity_except_for_equal_lengths() {
+        for (fields, skipped) in [
+            (vec!["Host: localhost"], 0),
+            (vec!["Host: localhost", "Host: localhost"], 0),
+            (vec!["Host: localhost", "Connection: keep-alive", "Upgrade: example", "Expect: 100-continue"], 0),
+            (vec!["Host: localhost", "X-Name: a", "X-Name: b", "Transfer-Encoding: chunked"], 0),
+            (vec!["Host: localhost", "Content-Length: 0", "Content-Length: 0"], 1),
+        ] {
+            let bytes = Bytes::from(format!("GET / HTTP/1.1\r\n{}\r\n\r\n", fields.join("\r\n")));
+            let mut indices = Vec::new();
+            let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
+            assert_eq!(indices.len(), fields.len());
+            let head = build(&bytes, scanned, &indices, &mut None, &mut None).unwrap();
+            assert_eq!(head.parts.headers.len(), fields.len() - skipped);
+            let ordinary: Vec<_> = fields.iter().filter_map(|line| line.strip_prefix("X-Name: ")).collect();
+            assert!(head.parts.headers.get_all("x-name").iter().map(|v| v.as_bytes()).eq(ordinary.iter().map(|v| v.as_bytes())));
+            if skipped != 0 {
+                assert!(head.parts.headers.contains_key(header::CONTENT_LENGTH));
+            }
+        }
+    }
+
+    #[test]
     fn built_targets_agree_with_the_general_uri_parser() {
         for (method, target) in [
             ("GET", "/"),
@@ -948,7 +1108,7 @@ mod tests {
             let bytes = Bytes::from(format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n\r\n"));
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
-            let result = build(&bytes, scanned, &indices, &mut None, &mut None, &mut None);
+            let result = build(&bytes, scanned, &indices, &mut None, &mut None);
             let expected = http::Uri::from_maybe_shared(Bytes::from_static(target.as_bytes())).map_err(|_| Refusal::Bad);
             let text = |uri: &http::Uri| uri.path_and_query().map(|both| both.as_str().to_owned());
             let expected = expected.map(|uri| (Method::from_bytes(method.as_bytes()).unwrap(), text(&uri), uri));
@@ -1017,6 +1177,22 @@ mod tests {
     }
 
     #[test]
+    fn only_an_opted_in_app_builds_a_tunnel_offer() {
+        let bytes = Bytes::from_static(b"CONNECT peer.example:443 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        for tunnels in [false, true] {
+            let mut indices = Vec::new();
+            let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
+            let mut switch = None;
+            build(&bytes, scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, tunnels);
+            assert!(if tunnels {
+                matches!(switch, Some(super::super::SwitchRequest::Offered(offer)) if offer.tunnel)
+            } else {
+                matches!(switch, Some(super::super::SwitchRequest::Connect))
+            });
+        }
+    }
+
+    #[test]
     fn only_an_http_1_1_get_can_offer_a_switch() {
         for method in ["GET", "POST", "CONNECT"] {
             for version in ["HTTP/1.0", "HTTP/1.1"] {
@@ -1025,10 +1201,18 @@ mod tests {
                     let mut indices = Vec::new();
                     let scanned = scan(&sent, 1024, &mut indices).unwrap().unwrap();
                     let mut switch = None;
-                    build(&sent, scanned, &indices, &mut None, &mut None, &mut switch).unwrap();
+                    build(&sent, scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, true);
                     let offers = method == "GET" && version == "HTTP/1.1" && name != "x-upgrade";
-                    assert_eq!(matches!(switch, Some(super::super::SwitchRequest::Upgrade(_))), offers, "{sent:?}");
-                    assert_eq!(matches!(switch, Some(super::super::SwitchRequest::Connect)), method == "CONNECT", "{sent:?}");
+                    assert_eq!(
+                        matches!(&switch, Some(super::super::SwitchRequest::Offered(offer)) if !offer.tunnel),
+                        offers,
+                        "{sent:?}"
+                    );
+                    assert_eq!(
+                        switch.as_ref().is_some_and(super::super::SwitchRequest::connect),
+                        method == "CONNECT",
+                        "{sent:?}"
+                    );
                 }
             }
         }
@@ -1043,7 +1227,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
             let mut body = None;
-            build(&head, scanned, &indices, &mut None, &mut body, &mut None).map(|head| {
+            build(&head, scanned, &indices, &mut None, &mut body).map(|head| {
                 let lengths = head.parts.headers.get_all(header::CONTENT_LENGTH).iter().count();
                 let (framing, expects) = body.map_or((Framing::None, false), |said| (said.framing, said.expects));
                 (framing, head.keep_alive, expects, lengths)

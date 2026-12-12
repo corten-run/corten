@@ -480,6 +480,11 @@ pub(crate) struct SignIn(pub HeaderValue);
 /// the request's extensions, when they can be written.
 async fn find<S: Sync, T: Identify<S>>(parts: &Parts, state: &S) -> Result<T, Why> {
     let Some(signal) = parts.extensions.get::<Signal>() else {
+        // An extractor of the app's own may have taken the signal away (#2205): the answer is
+        // still the caller's, noted where the route's work runs, though no key is marked.
+        if parts.extensions.get::<crate::layout::Asking>().is_none() {
+            crate::signal::saw_personal(&parts.extensions);
+        }
         if let Some(Found(found)) = parts.extensions.get::<Found<T>>() {
             return found.clone();
         }
@@ -583,6 +588,7 @@ async fn find_mut<S: Sync, T: Identify<S>>(parts: &mut Parts, state: &S) -> Resu
 }
 
 impl<S: Send + Sync, T: Identify<S>> FromRequestParts<S> for Caller<T> {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
@@ -649,6 +655,7 @@ fn refused(status: StatusCode, message: Option<std::sync::Arc<str>>, header: Opt
 }
 
 impl<S: Send + Sync, T: Identify<S>> OptionalFromRequestParts<S> for Caller<T> {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Option<Self>, Response> {

@@ -12,31 +12,62 @@ const requestCostFiles = new Set([
   "allocations.mjs", "allocations.test.mjs", "compare.mjs", "compare.test.mjs", "count.mjs",
   "probe.mjs", "probe.test.mjs", "requests.mjs", "requests.test.mjs", "run.test.mjs", "test-answer.mjs",
 ].map(name => `bench/request-cost/${name}`));
+const catalogLane = "catalog-scope-only";
+// The Catalog selector, its shared scope module and test, and its guide. No Rust job reads them.
+const catalogFiles = new Set(["scripts/catalog-scope.mjs", "scripts/benchmark-scope.mjs",
+  "scripts/benchmark-scope.test.mjs", "bench/catalog/README.md"]);
+const checksSteps = [
+  "Run cargo fmt --all --check",
+  "Run cargo run -q -p corten-cli -- fmt --check crates examples bench",
+  "Run cargo clippy --workspace --all-features --all-targets -- -D warnings",
+  "Run cargo test --workspace --all-features",
+  "Run cargo test -p corten-run --no-default-features",
+  "Run cargo check -p corten-run --no-default-features --features json --all-targets",
+  "Run cargo check -p corten-run --no-default-features --features agent,feed",
+  "Run npm ci",
+  "Minimum supported TypeScript checks the runtime and kit scripts",
+  "Stub previews, appends and refuses duplicates without rewriting handlers",
+  "Pinned compiler checks the template's scripts",
+  "corten new writes an app that passes corten check, and so does every kit component in it",
+  "Verify the matching workspace crates from their package tarballs",
+];
 const releaseSteps = [
   "Run cargo test --locked --release --workspace --all-features",
   "Run the full HTTP/1.1 differential gate",
   "Run the HTTP/1.1 differential gate at more seeds",
 ];
+const exampleSteps = [
+  ["smoke (chromium-examples)", "watchlist", "card-market", "seller-desk", "deck-builder"],
+  ["smoke (firefox-feeds)", "watchlist", "auction-room", "listings-feed", "Listings Feed resource fixtures"],
+  ["smoke (webkit-gallery)", "watchlist", "watchlist under corten dev", "ui-gallery", "corten-site"],
+].map(steps => [...steps, "The group accounted for each of its parts"]);
 // These package inputs are consumed by the standalone adapter builds, not the Rust jobs.
 const serverRefresh = "bench/fullstack/server-refresh.md";
 const fullstackGuide = "bench/fullstack/README.md";
+const npmInputs = ["package.json", "package-lock.json"];
 const groups = [
-  { apps: ["astro"], companion: serverRefresh },
-  { apps: ["nuxt"], companion: serverRefresh },
-  { apps: ["sveltekit"], companion: fullstackGuide },
-  { apps: ["react-router", "tanstack-start"], companion: serverRefresh },
+  { apps: ["astro"], inputs: npmInputs, companions: [serverRefresh] },
+  { apps: ["nuxt"], inputs: npmInputs, companions: [serverRefresh] },
+  { apps: ["sveltekit"], inputs: npmInputs, companions: [fullstackGuide] },
+  { apps: ["react-router", "tanstack-start"], inputs: npmInputs, companions: [serverRefresh] },
+  { apps: ["fastapi"], inputs: ["requirements.txt"],
+    companions: [serverRefresh, "bench/fullstack/apps/fastapi/README.md"] },
+  { apps: ["django"], inputs: ["requirements.txt", "requirements-matched.txt"],
+    companions: [serverRefresh, "bench/fullstack/apps/django/production.md"] },
+  { apps: ["gin"], inputs: ["go.mod", "go.sum"], companions: [serverRefresh] },
 ];
-const adapters = new Map(groups.flatMap(group => group.apps.flatMap(app => ["package.json", "package-lock.json"]
+const adapters = new Map(groups.flatMap(group => group.apps.flatMap(app => group.inputs
   .map(file => [`bench/fullstack/apps/${app}/${file}`, group]))));
+const companionPaths = new Set(groups.flatMap(group => group.companions));
 
-function allowedDiff(diff, lane) {
+function allowedDiff(diff, lane, ginOnly) {
   const fields = diff.split("\0");
   if (fields.pop() !== "" || fields.length === 0 || fields.length % 2 !== 0) return false;
   const trees = new Set();
   const parents = new Set();
   let hasInput = false;
   let group;
-  let companion;
+  const companions = [];
   for (let i = 0; i < fields.length; i += 2) {
     const [mode, path] = [fields[i], fields[i + 1]];
     if (changedTree.test(mode)) {
@@ -55,8 +86,8 @@ function allowedDiff(diff, lane) {
       continue;
     }
     if (!modified.test(mode)) return false;
-    if (lane === requestCostLane) {
-      if (!requestCostFiles.has(path)) return false;
+    if (lane === requestCostLane || lane === catalogLane) {
+      if (!(lane === catalogLane ? catalogFiles : requestCostFiles).has(path)) return false;
       hasInput = true;
       continue;
     }
@@ -64,26 +95,28 @@ function allowedDiff(diff, lane) {
     if (input) {
       if (group && group !== input) return false;
       group = input;
-    } else if (!companion && (path === fullstackGuide || path === serverRefresh)) {
-      companion = path;
+    } else if (companionPaths.has(path)) {
+      companions.push(path);
     } else return false;
   }
   // Every changed directory must contain an audited change. A file-only diff hides empty trees.
   if (trees.size !== parents.size || [...trees].some(path => !parents.has(path))) return false;
-  return lane === "bench-inputs-only" ? !!group && (!companion || group.companion === companion) : hasInput;
+  return lane === "bench-inputs-only" ? !!group && (!ginOnly || group === adapters.get("bench/fullstack/apps/gin/go.mod")) &&
+    companions.every(path => group.companions.includes(path)) : hasInput;
 }
 
 function laneOf(branch) {
   if (typeof branch !== "string") return null;
   if (branch.startsWith("codex/prose-")) return "prose-only";
   if (branch.startsWith("codex/request-cost-")) return requestCostLane;
+  if (branch.startsWith("codex/catalog-scope-")) return catalogLane;
   return branch.startsWith("codex/bench-input-") ? "bench-inputs-only" : null;
 }
 
 const passed = record => record?.status === "completed" && record.conclusion === "success";
 const positiveInteger = x => Number.isSafeInteger(x) && x > 0;
 
-async function ranRelease(api, base, run, read) {
+async function ranJobs(api, base, run, read, expected) {
   if (!positiveInteger(run.id) || !positiveInteger(run.run_attempt)) return false;
   const url = new URL(`${api}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`);
   url.searchParams.set("per_page", "100");
@@ -91,22 +124,25 @@ async function ranRelease(api, base, run, read) {
   if (!response.ok) return false;
   const { jobs, total_count } = await response.json();
   if (!Array.isArray(jobs) || jobs.length !== total_count) return false;
-  const release = jobs.filter(job => job?.name === "rust-release");
-  if (release.length !== 1) return false;
-  const [job] = release;
-  if (!passed(job) || job.run_id !== run.id || job.run_attempt !== run.run_attempt || job.head_sha !== base ||
-      !Array.isArray(job.steps)) return false;
-  return releaseSteps.every(name => {
-    const steps = job.steps.filter(step => step?.name === name);
-    return steps.length === 1 && passed(steps[0]);
+  return expected.every(([jobName, ...stepNames]) => {
+    const matches = jobs.filter(job => job?.name === jobName);
+    if (matches.length !== 1) return false;
+    const [job] = matches;
+    if (!passed(job) || job.run_id !== run.id || job.run_attempt !== run.run_attempt || job.head_sha !== base ||
+        !Array.isArray(job.steps)) return false;
+    return stepNames.every(name => {
+      const steps = job.steps.filter(step => step?.name === name);
+      return steps.length === 1 && passed(steps[0]);
+    });
   });
 }
 
-export async function canReuseRust(env, cwd, fetchRun = fetch) {
+async function canReuse(env, cwd, fetchRun, ginOnly) {
   const { GITHUB_EVENT_NAME, GITHUB_HEAD_REF, GITHUB_SHA, PR_BASE, PR_HEAD, PR_BASE_REF,
     GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_TOKEN } = env;
   const lane = laneOf(GITHUB_HEAD_REF);
-  if (!lane || GITHUB_EVENT_NAME !== "pull_request" || PR_BASE_REF !== "main" || !GITHUB_TOKEN ||
+  if (!lane || (ginOnly && lane !== "bench-inputs-only") ||
+      GITHUB_EVENT_NAME !== "pull_request" || PR_BASE_REF !== "main" || !GITHUB_TOKEN ||
       ![GITHUB_SHA, PR_BASE, PR_HEAD].every(value => typeof value === "string" && sha.test(value))) return false;
 
   const git = args => execFileSync("git", args, {
@@ -115,7 +151,7 @@ export async function canReuseRust(env, cwd, fetchRun = fetch) {
   });
   try {
     if (git(["rev-list", "--parents", "-n", "1", "HEAD"]).trim() !== `${GITHUB_SHA} ${PR_BASE} ${PR_HEAD}`) return false;
-    if (!allowedDiff(git(["diff-tree", "--no-commit-id", "-r", "-t", "--raw", "--no-renames", "--ignore-submodules=none", "-z", PR_BASE, GITHUB_SHA, "--"]), lane)) return false;
+    if (!allowedDiff(git(["diff-tree", "--no-commit-id", "-r", "-t", "--raw", "--no-renames", "--ignore-submodules=none", "-z", PR_BASE, GITHUB_SHA, "--"]), lane, ginOnly)) return false;
 
     const api = `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}`;
     const url = new URL(`${api}/actions/workflows/ci.yml/runs`);
@@ -129,10 +165,27 @@ export async function canReuseRust(env, cwd, fetchRun = fetch) {
     const { workflow_runs: runs } = await response.json();
     const run = Array.isArray(runs) && runs.find(run => run?.event === "push" && run.head_branch === "main" &&
       run.head_sha === PR_BASE && passed(run));
-    return !!run && (lane !== requestCostLane || await ranRelease(api, PR_BASE, run, read));
+    if (!run) return false;
+    if (ginOnly) return await ranJobs(api, PR_BASE, run, read, exampleSteps);
+    if (lane === catalogLane) {
+      return await ranJobs(api, PR_BASE, run, read, [["rust-checks", ...checksSteps], ["rust-release", ...releaseSteps]]);
+    }
+    return lane !== requestCostLane || await ranJobs(api, PR_BASE, run, read, [["rust-release", ...releaseSteps]]);
   } catch {
     return false;
   }
+}
+
+// The steps each Rust job's base attempt must have passed, for the test that holds them to the workflow.
+export const reusedSteps = { "rust-checks": checksSteps, "rust-release": releaseSteps };
+export const catalogReuseFiles = [...catalogFiles];
+
+export function canReuseRust(env, cwd, fetchRun = fetch) {
+  return canReuse(env, cwd, fetchRun, false);
+}
+
+export function canReuseGinExamples(env, cwd, fetchRun = fetch) {
+  return canReuse(env, cwd, fetchRun, true);
 }
 
 if (import.meta.main) console.log(await canReuseRust(process.env) ? laneOf(process.env.GITHUB_HEAD_REF) : "run");
