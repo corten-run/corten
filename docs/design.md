@@ -3576,7 +3576,20 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-12, compressed planned reads merged onto the shared text and JSON plan:
+    Last checked: 2026-12-12, compressed planned reads merged with the admitted client fields, the
+    planned stages' one negotiation also giving an admitted read its coding: at `6f1eb2c8b5`
+    against `8ccb5e0ff6`, `bench/request-cost` (Callgrind 3.24.0, rustc 1.100.1, native HTTP/1.1,
+    depth 1, three windows of 1,000, both builds counted the same way) took Node `fetch`'s head
+    18,267 to 14,606 instructions a request, Firefox `fetch`'s 21,192 to 17,663 and `read()`'s
+    21,188 to 17,709, each from 12 allocations to 7, now that their offers plan, and
+    `json-compressed-own` 179,031 to 174,480 and 19 allocations to 14. The declined rows did not
+    rise: the Cookie fallback 15,035 to 15,031 and the late `X-Api-Key` decline 16,197 to 16,193.
+    The other planned rows rose by 10 to 27 (at most +0.23%), and `get`, `unstaged`, `pipeline`
+    and `page-browser` moved by at most one. Every captured answer matched byte for byte with
+    `Date` masked. The planned read layout test read 1,736 bytes for the stage future and 128 for
+    the handler's, and `staged_page_future_sizes` 2,168 (release) and 2,832 (debug) for the stage
+    and 760 for the handler's, on both commits;
+    2026-12-12, compressed planned reads merged onto the shared text and JSON plan:
     at `f658e525b7` against `507faeb654`, `bench/request-cost` (Callgrind 3.24.0, rustc 1.100.1,
     jemalloc, native HTTP/1.1, depth 1) took 178,997 to 174,544 instructions a request on
     `json-compressed-own` (three windows of 1,000, ranges 178,997 to 179,000 and 174,544 to
