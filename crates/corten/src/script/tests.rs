@@ -426,6 +426,247 @@ fn opaque_markup(view: impl Render) -> impl Render {
     view
 }
 
+mod compound_scope {
+    use super::*;
+    use crate::html as markup;
+
+    #[component]
+    fn DocumentKey() -> impl Render {
+        html! { <div on:document:keydown={shared::run(scope)}></div> }
+    }
+
+    #[component]
+    fn FormError() -> impl Render {
+        html! { <form method="post" data-patch on:corten:error={shared::run(scope)}></form> }
+    }
+
+    #[component]
+    fn FormProgress() -> impl Render {
+        html! { <form method="post" enctype="multipart/form-data" data-patch on:corten:progress={shared::run(scope)}></form> }
+    }
+
+    #[component]
+    fn DocumentNotice() -> impl Render {
+        html! { <div on:document:corten:notice={shared::run(scope)}></div> }
+    }
+
+    #[component]
+    fn DashedEvent() -> impl Render {
+        opaque_markup(markup! { <div on:sl-change={shared::run(scope)}></div> })
+    }
+
+    #[test]
+    fn document_key() {
+        assert_eq!(
+            DocumentKey {}.to_html(),
+            r#"<div data-scope="document-key" data-on='document.keydown:shared.run($c)'></div>"#
+        );
+    }
+
+    #[test]
+    fn form_error() {
+        assert_eq!(
+            FormError {}.to_html(),
+            r#"<form data-scope="form-error" method="post" data-patch data-on='corten:error:shared.run($c)'></form>"#
+        );
+    }
+
+    #[test]
+    fn form_progress() {
+        assert_eq!(
+            FormProgress {}.to_html(),
+            r#"<form data-scope="form-progress" method="post" enctype="multipart/form-data" data-patch data-on='corten:progress:shared.run($c)'></form>"#
+        );
+    }
+
+    #[test]
+    fn document_notice() {
+        assert_eq!(
+            DocumentNotice {}.to_html(),
+            r#"<div data-scope="document-notice" data-on='document.corten:notice:shared.run($c)'></div>"#
+        );
+    }
+
+    #[test]
+    fn dashed_event() {
+        assert_eq!(DashedEvent {}.to_html(), r#"<div data-scope="dashed-event" data-on='sl-change:shared.run($c)'></div>"#);
+    }
+
+    #[component]
+    fn SeparateChild(active: bool) -> impl Render {
+        let child = active.then(|| markup! { <button on:sl-change={shared::run(scope)}></button> });
+        html! { <article>{child}</article> }
+    }
+
+    #[test]
+    fn separate_child_selects_the_components_outer_element() {
+        assert_eq!(SeparateChild { active: false }.to_html(), "<article></article>");
+        assert_eq!(
+            SeparateChild { active: true }.to_html(),
+            r#"<article data-scope="separate-child"><button data-on='sl-change:shared.run($c)'></button></article>"#
+        );
+    }
+
+    #[component]
+    fn ForwardStored<'a, V: Render>(stored: &'a std::cell::RefCell<Option<V>>) -> impl Render {
+        stored.borrow_mut().take().unwrap()
+    }
+
+    #[test]
+    fn returning_an_opaque_view_does_not_transfer_its_scope() {
+        let stored = std::cell::RefCell::new(Some(scoped("builder", || {
+            opaque_markup(markup! { <button on:sl-change={shared::run(scope)}></button> })
+        })));
+        assert_eq!(
+            scoped("other", || ForwardStored { stored: &stored }.to_html()),
+            r#"<button data-on='sl-change:shared.run($c/builder)'></button>"#
+        );
+    }
+
+    #[test]
+    fn nested_component() {
+        assert_eq!(
+            OpaqueScopeChild { children: DocumentKey {} }.to_html(),
+            concat!(
+                r#"<section data-scope="opaque-scope-child" data-ref="child">"#,
+                r#"<div data-scope="document-key" data-on='document.keydown:shared.run($c)'></div></section>"#
+            )
+        );
+    }
+
+    #[component(js)]
+    fn CompoundOwner(delegates_root: bool) -> impl Render {
+        let view: Box<dyn Render> = if delegates_root {
+            let part = scoped("other", || CompoundPart {}.to_html());
+            Box::new(markup! { <OpaqueScopeChild>{crate::raw(part)}</OpaqueScopeChild> })
+        } else {
+            Box::new(
+                markup! { <main on:document:keydown={js::activate(scope)}><OpaqueScopeChild><CompoundPart /></OpaqueScopeChild></main> },
+            )
+        };
+        view
+    }
+
+    #[component(js = CompoundOwner)]
+    fn CompoundPart() -> impl Render {
+        let activate = js::activate;
+        markup! { <button on:sl-change={activate(scope)}></button> }
+    }
+
+    #[test]
+    fn borrowed_script_keeps_its_owner_across_another_root() {
+        assert_eq!(
+            CompoundOwner { delegates_root: false }.to_html(),
+            concat!(
+                r#"<main data-scope="compound-owner" data-on='document.keydown:compound_owner.activate($c)'>"#,
+                r#"<section data-scope="opaque-scope-child" data-ref="child">"#,
+                r#"<button data-on='sl-change:compound_owner.activate($c/compound-owner)'></button></section></main>"#
+            )
+        );
+    }
+
+    #[test]
+    fn deferred_part_in_its_owners_only_root_has_no_phantom_ancestor() {
+        assert_eq!(
+            CompoundOwner { delegates_root: true }.to_html(),
+            concat!(
+                r#"<section data-scope="opaque-scope-child" data-ref="child">"#,
+                r#"<button data-on='sl-change:compound_owner.activate($c)'></button></section>"#
+            )
+        );
+    }
+
+    #[test]
+    fn borrowed_script_in_a_separate_render_still_names_its_owner() {
+        assert_eq!(
+            scoped("other", || CompoundPart {}.to_html()),
+            r#"<button data-on='sl-change:compound_owner.activate($c/compound-owner)'></button>"#
+        );
+    }
+
+    #[component(js = super::Tally)]
+    fn ChosenPart(borrow: bool) -> impl Render {
+        let run: fn(_) -> _ = if borrow { js::bump } else { shared::run };
+        html! { <button on:sl-change={run(scope)}></button><span></span> }
+    }
+
+    #[test]
+    fn two_siblings_can_borrow_a_runtime_selected_owner_call() {
+        assert_eq!(
+            scoped("tally", || ChosenPart { borrow: true }.to_html()),
+            r#"<button data-on='sl-change:tally.bump($c)'></button><span></span>"#
+        );
+    }
+
+    #[test]
+    fn the_same_two_siblings_cannot_silently_borrow_the_outer_root_for_a_local_call() {
+        assert!(
+            std::panic::catch_unwind(|| scoped("tally", || ChosenPart { borrow: false }.to_html())).is_err(),
+            "the local call has no single root; it must not render a handler targeting tally"
+        );
+    }
+
+    #[component(js = super::Dialog)]
+    fn SiblingPart() -> impl Render {
+        let activate = js::submit;
+        html! {
+            <form method="post" data-patch on:corten:error={activate(target, scope)}></form>
+            <span></span>
+        }
+    }
+
+    #[test]
+    fn bound_owner_script_on_one_of_two_siblings() {
+        let html = scoped("dialog", || SiblingPart {}.to_html());
+        assert_eq!(html, r#"<form method="post" data-patch data-on='corten:error:dialog.submit($t,$c)'></form><span></span>"#);
+        assert!(OpaqueScopeChild { children: SiblingPart {} }.to_html().contains("dialog.submit($t,$c/dialog)"));
+    }
+
+    mod quote {
+        pub(super) use std::stringify as html;
+    }
+
+    #[component]
+    fn QuotedHandler() -> impl Render {
+        let _quoted = quote::html! { <div on:document:keydown={shared::run(scope)}></div> };
+        html! {
+            <div></div>
+            <span></span>
+        }
+    }
+
+    #[test]
+    fn quoted_markup() {
+        assert_eq!(QuotedHandler {}.to_html(), "<div></div><span></span>");
+    }
+
+    #[component]
+    fn ConditionalScope(active: bool) -> impl Render {
+        html! {
+            <section>
+                let item = opaque_markup(markup! { <button on:document:keydown={shared::run(scope)}></button> });
+                <OpaqueScopeChild>{item}</OpaqueScopeChild>
+                if active { <div on:sl-change={shared::run(scope)}></div> }
+            </section>
+        }
+    }
+
+    #[test]
+    fn conditional_owner() {
+        let inherited = r#"<section data-scope="opaque-scope-child" data-ref="child"><button data-on='document.keydown:shared.run($c/enclosing)'></button></section>"#;
+        assert_eq!(
+            scoped("enclosing", || ConditionalScope { active: false }.to_html()),
+            format!("<section>{inherited}</section>")
+        );
+        assert_eq!(
+            scoped("enclosing", || ConditionalScope { active: true }.to_html()),
+            format!(
+                r#"<section data-scope="conditional-scope">{inherited}<div data-on='sl-change:shared.run($c)'></div></section>"#
+            )
+        );
+    }
+}
+
 #[component]
 fn OpaqueScopeChild(children: impl Render) -> impl Render {
     let child = refs();
