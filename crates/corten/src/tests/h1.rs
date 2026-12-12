@@ -337,6 +337,8 @@ async fn unstaged_recycled_map_keeps_layer_fields_and_their_repeated_values_on_t
     use ::http::{HeaderName, HeaderValue};
 
     let layer = OuterFn(|req: crate::http::Request, inner: crate::Router| async move {
+        assert!(!req.headers().contains_key("x-layer-repeat"));
+        assert!(!req.headers().contains_key("x-layer-0"));
         let grow = req.uri().query() == Some("layer");
         let mut answer = inner.oneshot(req).await.unwrap();
         if grow {

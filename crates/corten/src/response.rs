@@ -128,6 +128,16 @@ pub trait IntoResponse {
     /// The response.
     fn into_response(self) -> Response;
 
+    /// Whether this conversion uses the map supplied to `into_compact_response`.
+    #[doc(hidden)]
+    #[inline]
+    fn uses_compact_headers() -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
     #[doc(hidden)]
     #[inline]
     fn into_compact_response(self, _: CompactHeaders) -> Response
@@ -311,6 +321,11 @@ macro_rules! bodies {
     ($content_type:expr => $($ty:ty),*) => {$(
         impl IntoResponse for $ty {
             #[inline]
+            fn uses_compact_headers() -> bool {
+                true
+            }
+
+            #[inline]
             fn may_share() -> MayShare {
                 MayShare::NO
             }
@@ -339,6 +354,11 @@ bodies!(OCTETS => Bytes, Vec<u8>, &'static [u8], Box<[u8]>, Cow<'static, [u8]>);
 
 impl IntoResponse for BytesMut {
     #[inline]
+    fn uses_compact_headers() -> bool {
+        true
+    }
+
+    #[inline]
     fn may_share() -> MayShare {
         MayShare::NO
     }
@@ -355,6 +375,11 @@ impl IntoResponse for BytesMut {
 
 impl<const N: usize> IntoResponse for [u8; N] {
     #[inline]
+    fn uses_compact_headers() -> bool {
+        true
+    }
+
+    #[inline]
     fn may_share() -> MayShare {
         MayShare::NO
     }
@@ -370,6 +395,11 @@ impl<const N: usize> IntoResponse for [u8; N] {
 }
 
 impl<const N: usize> IntoResponse for &'static [u8; N] {
+    #[inline]
+    fn uses_compact_headers() -> bool {
+        true
+    }
+
     #[inline]
     fn may_share() -> MayShare {
         MayShare::NO
