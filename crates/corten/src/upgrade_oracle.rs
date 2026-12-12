@@ -144,8 +144,8 @@ pub(crate) fn finish_hyper_connect(offer: Option<&HyperOffer>, request_version: 
         *res.body_mut() = crate::body::Body::empty();
     } else {
         if status.is_success() || status == StatusCode::SWITCHING_PROTOCOLS {
-            let headers = [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE)];
-            *res = crate::cache::unshared((StatusCode::NOT_IMPLEMENTED, headers).into_response());
+            crate::upgrade::refuse_switch(res, StatusCode::NOT_IMPLEMENTED);
+            *res.body_mut() = crate::body::Body::empty();
             if access.is_none() {
                 tracing::warn!(target: "corten::h1", app_status = status.as_u16(), wire_status = 501u16, "CONNECT has no successful admitted tunnel on this connection");
             }

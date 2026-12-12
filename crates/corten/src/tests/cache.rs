@@ -11210,6 +11210,8 @@ mod failure_check {
         "Error::corten",
         "unshared(",
         "unshared_in_place_of(",
+        // The wire-only switch refusal clears the old head and marks the replacement Unshared.
+        "upgrade::refuse_switch(",
         // Either passed as a function: `.map(cache::unshared)`.
         "unshared)",
         "corten: true",

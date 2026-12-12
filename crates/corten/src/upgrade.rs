@@ -20,6 +20,7 @@ use http::HeaderValue;
 use http::Method;
 use http::StatusCode;
 use http::Version;
+
 #[cfg(test)]
 #[path = "upgrade_oracle.rs"]
 pub(crate) mod oracle;
@@ -362,6 +363,19 @@ impl TunnelRefusal {
     pub(crate) fn response(self) -> Response {
         crate::cache::unshared(self.status().into_response())
     }
+}
+
+/// Replace the head after the switch decision, when none of the app's fields or markers may
+/// survive. Clearing both maps keeps their storage for the wire refusal. The caller discards
+/// the body and applies the connection's closing rules.
+#[cold]
+pub(crate) fn refuse_switch<B>(res: &mut http::Response<B>, status: StatusCode) {
+    *res.status_mut() = status;
+    *res.version_mut() = Version::HTTP_11;
+    res.headers_mut().clear();
+    res.headers_mut().insert(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE);
+    res.extensions_mut().clear();
+    res.extensions_mut().insert(crate::cache::Unshared);
 }
 
 /// A CONNECT has no content (RFC 9110 9.3.6). Any transfer coding or nonzero or invalid
