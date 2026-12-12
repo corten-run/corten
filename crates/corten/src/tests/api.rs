@@ -15,7 +15,7 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     for method in ["GET", "HEAD"] {
         let make = || request(method).body(Body::empty()).unwrap();
         let eager = public.clone().oneshot(make()).await.unwrap();
-        assert!(eager.body().json_fields().is_none());
+        assert!(eager.body().read_fields().is_none());
         let mut expected = Vec::new();
         for (name, value) in eager.headers().iter().filter(|(name, _)| *name != http::header::CONTENT_LENGTH) {
             expected.extend_from_slice(name.as_str().as_bytes());
@@ -24,12 +24,12 @@ async fn planned_json_fields_reach_only_the_native_writer() {
             expected.extend_from_slice(b"\r\n");
         }
         let native = router.clone().oneshot(make()).await.unwrap();
-        assert_eq!(native.body().json_fields().unwrap().bytes(), expected);
+        assert_eq!(native.body().read_fields().unwrap().bytes(), expected);
         assert_eq!(native.headers().get(http::header::CONTENT_LENGTH), eager.headers().get(http::header::CONTENT_LENGTH));
         assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
     }
     let eager = |res: &crate::http::Response| {
-        assert!(res.body().json_fields().is_none());
+        assert!(res.body().read_fields().is_none());
         assert!(res.headers().contains_key(http::header::X_CONTENT_TYPE_OPTIONS));
         assert!(res.headers().contains_key(http::header::CACHE_CONTROL));
     };
@@ -102,7 +102,7 @@ async fn planned_json_leaves_scoped_middleware_on_the_native_path() {
         let req = Request::builder().uri("/zone/api/ping").header("host", "localhost").body(Body::empty()).unwrap();
         let res = app.dev(false).build_router(true).oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        assert!(res.body().json_fields().is_none());
+        assert!(res.body().read_fields().is_none());
         assert_eq!(res.headers()["x-ran"], marker);
         assert_eq!(&res.into_body().collect().await.unwrap().to_bytes()[..], b"42");
     }
@@ -125,7 +125,7 @@ async fn planned_json_declines_dev_stored_and_fallible_answers() {
         let req = Request::builder().uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
         let res = app.build_router(true).oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        assert!(res.body().json_fields().is_none());
+        assert!(res.body().read_fields().is_none());
         assert_eq!(res.headers()[header::CONTENT_TYPE], crate::api::JSON);
         assert_eq!(&res.into_body().collect().await.unwrap().to_bytes()[..], b"42");
     }
@@ -154,7 +154,7 @@ async fn planned_json_declines_other_slots_hosts_and_ambiguous_scopes() {
     };
     let (native, eager) = (app().build_router(true), app().router());
     let get = Request::builder().uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
-    assert!(native.clone().oneshot(get).await.unwrap().body().json_fields().is_some());
+    assert!(native.clone().oneshot(get).await.unwrap().body().read_fields().is_some());
     for (method, path, host) in [
         ("POST", "/api/slow", "localhost"),
         ("GET", "/api/slow", "elsewhere.test"),
@@ -164,7 +164,7 @@ async fn planned_json_declines_other_slots_hosts_and_ambiguous_scopes() {
         let request = || Request::builder().method(method).uri(path).header("host", host).body(Body::empty()).unwrap();
         let got = native.clone().oneshot(request()).await.unwrap();
         let expected = eager.clone().oneshot(request()).await.unwrap();
-        assert!(got.body().json_fields().is_none(), "{method} {path} {host}");
+        assert!(got.body().read_fields().is_none(), "{method} {path} {host}");
         assert_eq!(got.status(), expected.status());
         if host == "elsewhere.test" {
             assert_eq!(got.status(), StatusCode::MISDIRECTED_REQUEST);
@@ -187,9 +187,9 @@ async fn planned_json_classifies_an_explicit_head_separately() {
             .build_router(true);
         let req =
             |method| Request::builder().method(method).uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
-        assert!(router.clone().oneshot(req("GET")).await.unwrap().body().json_fields().is_some());
+        assert!(router.clone().oneshot(req("GET")).await.unwrap().body().read_fields().is_some());
         let res = router.oneshot(req("HEAD")).await.unwrap();
-        assert_eq!(res.body().json_fields().is_some(), planned);
+        assert_eq!(res.body().read_fields().is_some(), planned);
         assert_eq!(res.headers()[http::header::CONTENT_LENGTH], "4");
         assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
     }
@@ -220,9 +220,9 @@ async fn planned_json_failures_match_the_stages() {
     let public = planned_read_app().router();
     let success = || Request::builder().uri("/api/read/7").header("host", "localhost").body(Body::empty()).unwrap();
     let native = router.clone().oneshot(success()).await.unwrap();
-    assert!(native.body().json_fields().is_some(), "the successful Params route really was planned");
+    assert!(native.body().read_fields().is_some(), "the successful Params route really was planned");
     let eager = public.clone().oneshot(success()).await.unwrap();
-    assert!(eager.body().json_fields().is_none());
+    assert!(eager.body().read_fields().is_none());
     assert_eq!(native.status(), eager.status());
     let bytes = native.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&bytes[..], b"7");
@@ -238,7 +238,7 @@ async fn planned_json_failures_match_the_stages() {
         assert_eq!(native.status(), expected);
         assert_eq!(eager.status(), expected);
         assert!(native.extensions().get::<crate::cache::Unshared>().is_some());
-        assert!(native.body().json_fields().is_none());
+        assert!(native.body().read_fields().is_none());
         assert_eq!(native.headers(), eager.headers());
         assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
     }

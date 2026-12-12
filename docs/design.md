@@ -1537,7 +1537,7 @@ rules something out.
     including an error page. Matched-route middleware cannot surround that work. Keeping the
     router a service separately lets an app drive it from its own server or test.
     The native server alone can bypass the ordinary stage future with a startup plan for a
-    matched buffered JSON read ([Choice 28](#choice-fixed-stages)). It does not bypass the
+    matched buffered JSON or fixed text read ([Choice 28](#choice-fixed-stages)). It does not bypass the
     host check, deadline or error response. The public service and a pass-through layer keep
     the ordinary stages and real HTTP fields. `planned_json_fields_reach_only_the_native_writer`
     checks that boundary; the native and layered wire tests compare their complete replies.
@@ -2600,15 +2600,18 @@ rules something out.
     does not select or order stages for `App` routes ([Choice 25](#choice-axum-router)). The page tag stage
     can skip the hash for a `GET`, but not for an otherwise taggable `HEAD`: without its
     validator, a cache could freshen an older page of the same length ([Limit 21](#limit-etag)).
-    The matched GET or HEAD method can bind its buffered `Json<T>` handler and stages into one
-    future at startup. It needs a single API scope with no middleware or CORS, and readers that
+    The matched GET or HEAD method can bind its buffered `Json<T>`, `String` or `&'static str`
+    handler and stages into one future at startup. It needs a single API scope with no middleware or CORS, and readers that
     are all Corten's `Params` (or none). On HTTP/1.1 the parser's field count and a `Host`
     lookup establish that the request has one field, `Host`; the normal host check still applies.
-    The JSON body carries the scope's compiled type, security, cache and compression `Vary` fields
-    to the writer, leaving the request's emptied header map for the next request. An explicit
-    HEAD handler is classified separately. No second path match or author option.
-    The public service, an outer layer, an access log, page tags, compression offers and error
-    responses never receive deferred fields.
+    The body carries the scope's compiled type, security, cache and, where the type can be coded,
+    `Vary` fields to the writer. The plan reuses the request's emptied header storage instead of
+    allocating a response map or cloning the compiled fields into one. HEAD uses that storage for
+    its length. An explicit HEAD handler is classified separately. No second path match or author
+    option. Forms of the answer that can bring their own headers, status or stream stay staged, as
+    do routes outside an API, where HEAD can get a page tag and failures can use an error page.
+    The public service, an outer layer, an access log, requests carrying fields beyond Host, and
+    error responses never receive deferred fields.
 
     The stage future holds the request once. Each stage moves its handle to the next, and
     dispatch consumes it to give the request to the first middleware or, when there is none,
@@ -2772,8 +2775,8 @@ rules something out.
     Nor presets or flags that keep some stages and drop others, each another path to
     read and test. How a route might name the stages it goes without, as a subset of this
     one order, is designed ahead of its code in
-    [Router layers](router-layers.md). Missing stage context now fails as described above;
-    naming a subset of the stages is not built.
+    [Router layers](router-layers.md). Missing stage context now fails and fixed text reads
+    can use a startup plan, as described above; naming a subset of the stages is not built.
     The lean catalog page met the old Revisit-when in letter: it needed the host
     check and the document's headers, but not a tag or a cache rule that looks for a caller's
     credentials. Nearly all the cost of the work it did not need was the tag. The tag is now
@@ -3123,13 +3126,30 @@ rules something out.
     `extractors_reject_a_router_missing_its_stages` drives a bare router with no signal and
     with a signal without scope settings. It checks that readers that need missing context log
     the reason and return an unshared 500, and that an optional upgrade still accepts a request
-    that offers no switch); reasoned (the JSON read plan uses the handler's concrete reader and
+    that offers no switch); reasoned (the native read plan uses the handler's concrete reader and
     return types, the existing route-to-scope resolution and an uninterrupted path to the native
     writer); measured (against `ba8aeb9643`, `29c84c5a16` took 11,763 instead of 17,119
     instructions per request at depth 1 and 8,998 instead of 14,385 at depth 16 for a 202-byte
     JSON answer. Both depths took 9 allocations instead of 14. Callgrind, one kept connection,
     two fresh processes per cell, 96 warm and 480 counted requests per process, with complete
     replies equal except for `Date`. These are gains for the planned handler, not a claim about other routes);
+    measured (fixed text at `8b83b996a` against `083efaac0`, [hosted Request Cost](https://github.com/corten-run/corten/actions/runs/48928971502/job/150547401533),
+    Callgrind 3.26.0 and rustc 1.100.1. The run passed as counted: `text-planned` went from 15,133
+    to 10,087 instructions per request (-5,046, -33.344%) and from 12 to 7 allocations and frees.
+    The Cookie fallback went from 15,688 to 15,723 (+35, +0.223%) with 12 allocations and frees
+    in both builds. `get`, `post` and `get-browser` each added one instruction, `get-10` added two,
+    `page` was unchanged and `page-browser` saved one. All other allocation counts were unchanged,
+    and the remaining instruction changes were between -0.127% and +0.055%. Both builds gave the
+    same wire answers in all 91 slots (69 distinct configurations), with `Date` and non-static
+    `ETag` masked. Allocator-live growth over 5,000 idle connections was unchanged in all six
+    readings: 22,621,024 bytes before any byte, 35,338,400 after one request, and 35,978,400 after
+    three browser requests, in both probe modes. The archived probe grew from 6,373,312 to
+    6,455,752 bytes (+82,440, +1.29%). The build steps took 84 and 74 seconds, single timings,
+    not a build speed claim. The request counts do not measure cycles or throughput);
+    measured (the release `staged_page_future_sizes`: 2,464 bytes for the stage, 760 for the
+    handler and 240 for the request on both revisions in the paired local check. The
+    [hosted release check](https://github.com/corten-run/corten/actions/runs/48928971534/job/150536023288)
+    confirmed those sizes on the test merge);
     measured (callgrind, release, five runs each, on a bench binary that is not in the
     repository, against main `9200aae4`: a request in an area with a pass-through middleware,
     one boxed future, 21,374 to 21,511 instructions against 20,497 to 20,646 with none; a request
@@ -3404,8 +3424,9 @@ rules something out.
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
 
     Revisit when: a planned handler can fail on its own (every non-200 is now treated as
-    Corten's own failure), another reader enters the fixed JSON response path, its scope's
-    lines change, or a different answer class wins a byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
+    Corten's own failure), another reader enters the fixed response path, its scope's
+    lines change, or a different answer class wins a byte-identical comparison; an app needs
+    a step at a stage the tuple's place cannot reach and a tower
     layer around the app cannot serve it; or a route needs some stages and not others, and a flag
     for a group it can do without saves cycles a request under load beyond the spread of
     alternated rounds, after taking out the work the request or the route's declaration already
@@ -3473,7 +3494,10 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-11, `extractors_reject_a_router_missing_its_stages` at `ba07544736`
+    Last checked: 2026-12-12, fixed text at `8b83b996a`: the hosted counts above and
+    `planned_text_matches_staged_wire_answers` (all features and no default features), which
+    compares the responses with the ordinary stages and masks only `Date`;
+    2026-12-11, `extractors_reject_a_router_missing_its_stages` at `ba07544736`
     covered the missing-context rule, including both forms of a missing deadline context;
     2026-12-11, reopened because a generated tag now distinguishes an answer
     with `no-transform` from one without it. Keep the startup check:
@@ -12370,12 +12394,14 @@ rules something out.
     HTTP/1.0 connection, and commits HTTP/1.1 switches and explicitly enabled `CONNECT` tunnels.**
     `App::own_http1` and the hyper serving path are removed. Hyper and its Tokio adapter remain
     dev-dependencies for the differential gate. Comparisons below are historical measurements
-    or tests of the reference, not runtime choices. The alternate writer for a planned JSON
-    read emits the fixed fields with the ordinary connection's length, date and close rules.
+    or tests of the reference, not runtime choices. The alternate writer for planned JSON and
+    text reads emits the fixed fields with the ordinary connection's length, date and close rules.
     A response outside that shape restores the fields and uses the ordinary encoder. With the
     `json` feature the HTTP/1.1 differential compares a planned GET and HEAD on one connection
     against hyper's ordinary service and counts both native writes. Separate wire tests compare
     refusals, mixed pipelines and graceful drain with a pass-through layer, masking only `Date`.
+    The same wire comparison holds fixed text answers against a pass-through layer for
+    GET, both kinds of HEAD, failures, and the scope's header settings.
 
     The connection clears the response header map and reuses it to decode the next request.
     For a direct unstaged text or bytes answer, keep the small map when the decoded request's
@@ -13010,7 +13036,11 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-11, `df3bd18456` reproduced the different answers to whole and
+    Last checked: 2026-12-12, `8b83b996a` (fixed text): the native loopback comparison
+    `planned_text_matches_staged_wire_answers` passed with all features and without default
+    features. It compares GET, implicit and explicit HEAD, fallbacks and failures against the
+    ordinary stages, including field order and masking only `Date`;
+    2026-12-11, `df3bd18456` reproduced the different answers to whole and
     split malformed heads, body read-ahead and HTTP/2 preface cuts; 2026-12-11, `bb69f31287`
     passed those controls, and the individual differential changes are accounted for above;
     2026-12-12, `489f965307`, after the preface repairs `ed42e1bcd9` and `86cb64f7ae` and a merge of
@@ -13687,8 +13717,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     ([Choice 28](#choice-fixed-stages)), not as hooks at several: a step that must see the raw
     request before every stage is a tower layer around the whole app (`.layer(l)`), and there is
     no step for one route, whose needs are its handler's arguments and return type. A route
-    takes every stage or, with `unstaged`, none. Planning a buffered JSON read changes where
-    the fixed work runs, not what a route may omit. [Router layers](router-layers.md)
+    takes every stage or, with `unstaged`, none. Planning a buffered JSON or fixed text read
+    changes where the fixed work runs, not what a route may omit. [Router layers](router-layers.md)
     designs how a route might name the stages it goes without. Missing context now fails
     ([Choice 28](#choice-fixed-stages)), but it does not change which stages a route takes.
     An unstaged route has
