@@ -235,7 +235,7 @@ impl Violations {
     }
 }
 
-/// Each refusal is Corten's, never shared wherever it is answered ([`crate::cache::Unshared`]).
+/// Each refusal is Corten's, never shared wherever it is answered.
 impl<S: Send + Sync> FromRequest<S> for Violations {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Response;
