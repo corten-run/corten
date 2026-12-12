@@ -168,8 +168,8 @@ pub(super) struct GridValue {
 #[derive(Id)]
 struct GridId;
 
-fn grid_bounds(route: &NumberGrid) -> Result<Bounds<f64>, corten::Error> {
-    let numbers = [&route.min, &route.max, &route.step].map(|text| text.parse::<f64>().ok().filter(|n| n.is_finite()));
+fn grid_bounds(min: &str, max: &str, step: &str) -> Result<Bounds<f64>, corten::Error> {
+    let numbers = [min, max, step].map(|text| text.parse::<f64>().ok().filter(|n| n.is_finite()));
     if let [Some(min), Some(max), Some(step)] = numbers
         && min <= max
         && step > 0.0
@@ -179,8 +179,9 @@ fn grid_bounds(route: &NumberGrid) -> Result<Bounds<f64>, corten::Error> {
     Err(corten::Error::new("Invalid grid").with_status(StatusCode::BAD_REQUEST))
 }
 
-pub(super) async fn grid(req: Req, Params(route): Params<NumberGrid>) -> HtmlResult {
-    let bounds = grid_bounds(&route)?;
+pub(super) async fn grid(req: Req, Params(at): Params<NumberGrid<'_>>) -> HtmlResult {
+    let route = NumberGrid { min: &at.min, max: &at.max, step: &at.step };
+    let bounds = grid_bounds(route.min, route.max, route.step)?;
     let field = Number {
         required: true,
         value: bounds.min().into(),
@@ -206,8 +207,11 @@ pub(super) async fn grid(req: Req, Params(route): Params<NumberGrid>) -> HtmlRes
     })
 }
 
-pub(super) async fn submit_grid(Params(route): Params<NumberGrid>, Form(form): Form<GridValue>) -> Result<String, corten::Error> {
-    grid_bounds(&route)?
+pub(super) async fn submit_grid(
+    Params(at): Params<NumberGrid<'_>>,
+    Form(form): Form<GridValue>,
+) -> Result<String, corten::Error> {
+    grid_bounds(&at.min, &at.max, &at.step)?
         .read(&form.value)
         .map(|value| format!("{value:e}"))
         .ok_or_else(|| corten::Error::new("Not on the step grid").with_status(StatusCode::UNPROCESSABLE_ENTITY))

@@ -99,10 +99,10 @@ pub mod url {
     pub struct IntegerSteps;
 
     #[route("/number-grid/{min}/{max}/{step}", get = crate::integer_steps::grid, post = crate::integer_steps::submit_grid)]
-    pub struct NumberGrid {
-        pub min: String,
-        pub max: String,
-        pub step: String,
+    pub struct NumberGrid<'a> {
+        pub min: &'a str,
+        pub max: &'a str,
+        pub step: &'a str,
     }
 
     #[route("/number-prefills", get = crate::number_prefills::page, post = crate::number_prefills::submit)]
