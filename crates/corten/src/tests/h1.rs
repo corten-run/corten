@@ -355,26 +355,28 @@ async fn unstaged_recycled_map_keeps_layer_fields_and_their_repeated_values_on_t
         answer
     });
     let server = Served::start(App::new(super::unstaged::unstaged_url::router()).layer(layer), true).await;
-    let mut client = TcpStream::connect(server.addr).await.unwrap();
     let wide = concat!(
         "accept: text/plain\r\naccept-encoding: identity\r\naccept-language: en\r\ncache-control: no-cache\r\n",
         "user-agent: test\r\nsec-fetch-mode: navigate\r\nsec-fetch-dest: document\r\n"
     );
-    for (query, fields) in [("", ""), ("?layer", wide), ("", "")] {
-        client.write_all(format!("GET /ping{query} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\n").as_bytes()).await.unwrap();
-        let wire = one(&mut client).await;
-        assert_eq!(statuses(&wire), [200]);
-        let (head, body) = wire.split_once("\r\n\r\n").unwrap();
-        assert_eq!(body, "pong");
-        let added: Vec<_> = head.lines().filter(|line| line.starts_with("x-layer-")).collect();
-        let mut expected = Vec::new();
-        if !query.is_empty() {
-            expected.extend(["x-layer-repeat: first".to_owned(), "x-layer-repeat: second".to_owned()]);
-            expected.extend((0..13).map(|i| format!("x-layer-{i}: added")));
+    for middle in ["", wide] {
+        let mut client = TcpStream::connect(server.addr).await.unwrap();
+        for (query, fields) in [("", ""), ("?layer", middle), ("", "")] {
+            let req = format!("GET /ping{query} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\n");
+            client.write_all(req.as_bytes()).await.unwrap();
+            let wire = one(&mut client).await;
+            assert_eq!(statuses(&wire), [200]);
+            let (head, body) = wire.split_once("\r\n\r\n").unwrap();
+            assert_eq!(body, "pong");
+            let added: Vec<_> = head.lines().filter(|line| line.starts_with("x-layer-")).collect();
+            let mut expected = Vec::new();
+            if !query.is_empty() {
+                expected.extend(["x-layer-repeat: first".to_owned(), "x-layer-repeat: second".to_owned()]);
+                expected.extend((0..13).map(|i| format!("x-layer-{i}: added")));
+            }
+            assert_eq!(added, expected);
         }
-        assert_eq!(added, expected);
     }
-    drop(client);
     server.stop().await;
 }
 
