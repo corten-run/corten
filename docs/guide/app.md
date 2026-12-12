@@ -1837,8 +1837,7 @@ sends `Access-Control-Allow-Origin` itself, and only with a request that needs n
 preflight's `OPTIONS` gets the route's 405). A handler that panics is logged and answered `500`
 (plain, or the API's JSON under an API's prefix). A 5xx it answers is logged when it is a
 `corten::Error`, which logs itself, or under an API's prefix when Corten can decode held plain text.
-Under an
-API's prefix a failure (the handler's, a path that does not parse, a method it has no handler for)
+Under an API's prefix a failure (the handler's, a path that does not parse, a method it has no handler for)
 is the API's Problem Details document, or its `Api::errors` shape, as every failure there is;
 anywhere else a failure is sent as the handler made it: a `JsonResult`'s `Err` is the status's
 reason as plain text, and a path that does not parse is the extractor's plain-text rejection.

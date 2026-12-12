@@ -2262,8 +2262,8 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-11, API and page error-media tests cover case, charset, lookalike
-    subtypes and pending trailers; the HTTP/1 loopback with gzip negotiation preserves an app's
+    Last checked: 2026-12-11, at `ba3491d8a`, API and page error-media tests cover case, charset,
+    lookalike subtypes and pending trailers. The HTTP/1 loopback with gzip negotiation preserves an app's
     transfer coding on both adapters in [#2556 Match failure media types by their full type](https://github.com/corten-run/corten/pull/2556);
     2026-12-10, standalone loopback tests (including `BoxCloneService`), and
     App's release parser, concrete router call and shared shutdown wait, at `08409a5f7`;
