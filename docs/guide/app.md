@@ -1428,16 +1428,29 @@ CSP allows it by its SHA-256 hash, computed once at startup. A nonce is made onl
 handler that takes a `Caller`, so static files, the runtime, the health checks and public pages
 never touch the session store.
 
-A JSON API handler returning `Json<T>` and taking only `Params` or no arguments needs no
-extra configuration. For an HTTP/1.1 `GET` or `HEAD` with exactly one field, `Host`, Corten's own server can run
-that handler and its stages in one future and write the scope's fixed response fields together.
-The host check, the scope's deadline, and the private JSON failure responses still apply.
-Dev mode, stored `Json<Raw>` responses, a route that can match more than one API scope, and
-requests offering compression use the ordinary stages. So do apps with outer layers or an
-access log and scopes with middleware or CORS (allowed origins): those readers must see real
-headers. `App::router()` always exposes the ordinary service. Tests through `App::test()`
-exercise those same ordinary stages, not the native plan; use a running server to test the
-planned wire response.
+A JSON API handler returning `Json<T>`, or a text one returning `String` or `&'static str`, and
+taking only `Params` or no arguments needs no extra configuration. For a native HTTP/1.1 `GET`
+or `HEAD`, Corten can run that handler and its stages in one future and write the scope's fixed
+response fields together. The host check, the scope's deadline, and the private JSON failure
+responses still apply.
+
+Alongside `Host`, the plan allows fields such as curl's `User-Agent` and `Accept: */*`,
+`Accept: application/json`, `X-Forwarded-For`, `Connection: keep-alive` and a single
+`Connection: close`. The [deploy guide's nginx recipe](deploy.md#nginx) can forward a curl
+read on the planned path: it keeps `Host`, adds `X-Forwarded-For` and sends neither
+`Connection` nor `Upgrade` for that read. What reaches Corten counts. An upstream HTTP/1.0
+request or an upgrade uses the ordinary stages, as do requests with credentials, `Origin`,
+conditional fields, ranges, body framing or fields outside the
+[allow list](../design.md#choice-fixed-stages), including `X-Forwarded-Proto`,
+`X-Forwarded-Host` and `Forwarded`. The plan accepts `Accept-Encoding: identity` only;
+browser and Node `fetch` reads with their default compression offers still use the ordinary
+stages for encoding negotiation, even through a proxy that passes the offers on. Both paths
+give the same answer.
+
+Dev mode, stored `Json<Raw>` responses, routes that can match more than one API scope, apps
+with outer layers or an access log, and scopes with middleware or CORS (allowed origins)
+also use the ordinary stages. `App::router()` and `App::test()` always use those stages; use
+a running server to test the planned wire response.
 
 Measured with callgrind (instructions per request, release build, in-process `oneshot`; `bare
 axum` is the same handler with no layers). "Three layers" and "one middleware" are one run each;
@@ -1597,14 +1610,15 @@ The cost is one or two instructions on an answer that is not tagged, for the las
 whether the pass was taken to where the tag is made, and eight on a tagged page.
 
 For the server's native HTTP/1.1 connection, a staged API's `GET` or `HEAD` can use a plan made
-at startup. The handler takes only `Params` (or no arguments) and returns `String`,
-`&'static str`, or buffered `Json<T>`. When the request
-carries only `Host` and the host check accepts it, the writer sends the compiled scope headers
-without allocating a response header map. The handler still runs under its deadline, its failures
-use the API's error response, and the wire answer is unchanged. A GET and a POST may share a
-route, but use a separate handler if the POST reads a body. APIs with allowed origins, apps in dev
-mode, scopes with middleware, an outer app layer or access logging, and other requests or answer
-types keep the ordinary stages. The public `Router` always returns the headers in its response.
+at startup. The handler takes only `Params` (or no arguments) and returns `String`, `&'static
+str`, or buffered `Json<T>`. When the request carries `Host` and only the client fields listed
+[above](#the-request-path), and the host check accepts it, the writer sends the compiled scope
+headers without allocating a response header map. The handler still runs under its deadline, its
+failures use the API's error response, and the wire answer is unchanged. A GET and a POST may
+share a route, but use a separate handler if the POST reads a body. APIs with allowed origins,
+apps in dev mode, scopes with middleware, an outer app layer or access logging, and other
+requests or answer types keep the ordinary stages. The public `Router` always returns the
+headers in its response.
 
 ## Your own middleware
 
