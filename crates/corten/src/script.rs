@@ -209,6 +209,23 @@
 //! assert!(html.starts_with(r#"<li data-scope="cart-line""#), "{html}");
 //! ```
 //!
+//! The owner can also get its root from the nested part alone. Parentheses,
+//! blocks and a local definition do not change whose handler this is:
+//!
+//! ```
+//! use corten::prelude::*;
+//! #[component(js)]
+//! fn CartLine() -> impl Render {
+//!     #[component(js = CartLine)]
+//!     fn Part() -> impl Render {
+//!         html! { <button on:document:keydown={(js::remove)(scope)}></button><i></i> }
+//!     }
+//!     html! { <li><Part /></li> }
+//! }
+//! assert_eq!(CartLine {}.to_html(),
+//!     r#"<li data-scope="cart-line"><button data-on='document.keydown:cart_line.remove($c)'></button><i></i></li>"#);
+//! ```
+//!
 //! Rendering this part alone would lose the only evidence that the owner needs a root:
 //!
 //! ```compile_fail,E0080
@@ -326,7 +343,9 @@
 //!     }
 //!     html! { <StockGrid /> }
 //! }
+//! # fn main() {
 //! assert!(CartLine {}.to_html().starts_with(r#"<li><div data-scope="stock-grid""#));
+//! # }
 //! ```
 //!
 //! No element owns both siblings. This also holds when a macro supplies the handler:

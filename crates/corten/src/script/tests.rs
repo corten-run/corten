@@ -517,6 +517,25 @@ mod handler_roots {
     }
 
     #[test]
+    fn a_macro_can_consume_an_apparent_component_and_return_just_the_markup() {
+        macro_rules! render_body {
+            (#[component] fn Child() -> impl Render $body:block) => { $body };
+        }
+        #[component]
+        fn Card() -> impl Render {
+            #[cfg(any())]
+            fn Never() -> ! { unreachable!() }
+            fn button() -> impl Render {
+                render_body!(#[component] fn Child() -> impl Render {
+                    markup! { <button on:x-y={shared::run(scope)}></button> }
+                })
+            }
+            markup! { <article>{button()}</article> }
+        }
+        assert_eq!(Card {}.to_html(), r#"<article data-scope="card"><button data-on='x-y:shared.run($c)'></button></article>"#);
+    }
+
+    #[test]
     fn shadowing_a_script_alias_does_not_borrow_the_script() {
         #[component(js = super::Tally)]
         fn Shadow() -> impl Render {

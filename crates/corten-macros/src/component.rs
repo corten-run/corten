@@ -535,25 +535,25 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     };
     let flag = |yes| q(if yes { "true" } else { "false" }, &[]);
     out.extend(q(
-        &format!("#[automatically_derived] impl __A0 __A1 __A2 __A3 {{
+        "#[automatically_derived] impl __A0 __A1 __A2 __A3 {
             #[inline]
-            fn __corten_view(&self, __out: &mut ::std::string::String, __root: ::core::option::Option<&'static str>, __part: ::corten::view::Part) -> impl ::corten::view::__private::Roots + '_ {{
+            fn __corten_view(&self, __out: &mut ::std::string::String, __root: ::core::option::Option<&'static str>, __part: ::corten::view::Part) -> impl ::corten::view::__private::Roots + '_ {
                 #[allow(unused_imports)]
-                use ::corten::view::__private::{{ParamCopy as _, ParamRef as _, ChildDemand as _}};
+                use ::corten::view::__private::{ParamCopy as _, ParamRef as _, ChildDemand as _};
                 __A4
                 __A5
-                let __view = {{ __A6 }};
+                let __view = { __A6 };
                 __A12
                 ::corten::view::__private::ty(&__view).__demand()
-            }}
-        }}
-        #[automatically_derived] impl __A0 ::corten::view::__private::Component for __A1 __A2 __A3 {{
+            }
+        }
+        #[automatically_derived] impl __A0 ::corten::view::__private::Component for __A1 __A2 __A3 {
             const NAME: &'static str = __A7;
             const FIXED: bool = __A8;
             const SCRIPT: bool = __A9;
             const BORROWS: bool = __A10;
             __A11
-        }}"),
+        }",
         &[impl_generics.clone(), TokenTree::Ident(name.clone()).into(), type_generics.clone(), stream(where_clause.clone()),
           lets, scope, tail, literal(&scope_name), flag(scoped), flag(script.is_some()), flag(js_owner.is_some()),
           if js_owner.is_some() { q("const DEMAND: ::core::option::Option<&'static str> = ::corten::view::__private::part_of(Self::__corten_view);", &[]) } else { TokenStream::new() }, write],
