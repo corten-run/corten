@@ -257,6 +257,30 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
         S::ANY_STEP
     }
 
+    /// Choose the widget's value and bounds together: a fallback has no native step
+    /// to format the value for. Its logical operands belong to this spread.
+    ///
+    /// ```compile_fail,E0080
+    /// use corten::prelude::*;
+    /// const B: Bounds<f64> = Bounds::new(0.0, 1.0);
+    /// let v = Entry::from(0.0);
+    /// let _ = html! { <input {..B.number_field_attrs(&v)} data-grid-min="0"> }.to_html();
+    /// ```
+    /// ```compile_fail,E0080
+    /// use corten::prelude::*;
+    /// const B: Bounds<f64> = Bounds::new(0.0, 1.0);
+    /// let v = Entry::from(0.0);
+    /// let _ = html! { <input {..B.number_field_attrs(&v)} data-grid-max="1"> }.to_html();
+    /// ```
+    #[doc(hidden)]
+    #[inline]
+    pub fn number_field_attrs<'a>(
+        &'a self,
+        entry: &'a super::Entry<T>,
+    ) -> impl Attrs + crate::view::__private::Writes + use<'a, T, S> {
+        NumberFieldHints { bounds: self, entry }
+    }
+
     /// The `value` of an `<input type="number">` using these bounds. Text sent back by a form
     /// stays as typed. A programmatic float can use a finer minimum's decimals or a different
     /// `f32` spelling to put the same value on the grid within native decimal precision.
@@ -311,8 +335,30 @@ impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for Bounds<T, S> 
     const WRITES: &'static [&'static str] = &["min", "max", "step"];
 }
 
+struct NumberFieldHints<'a, T, S> {
+    bounds: &'a Bounds<T, S>,
+    entry: &'a super::Entry<T>,
+}
+
+impl<T: Numeric, S: Spacing<T>> Attrs for NumberFieldHints<'_, T, S> {
+    #[inline]
+    fn render_attrs(&self, out: &mut String) {
+        S::render_widget_attrs(self.bounds, self.entry, out);
+    }
+}
+
+impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for NumberFieldHints<'_, T, S> {
+    type Static = NumberFieldHints<'static, T, S>;
+    const WRITES: &'static [&'static str] = &["value", "min", "max", "step", "data-grid-step", "data-grid-min", "data-grid-max"];
+}
+
 /// The spacing of a [`Bounds`]' values: a step, a `T` ([`Bounds::new`]), or [`AnyStep`]. Sealed.
 pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
+    #[doc(hidden)]
+    fn render_widget_attrs(bounds: &Bounds<T, Self>, entry: &super::Entry<T>, out: &mut String) {
+        bounds.input_value(entry).write_attr(" value", out);
+        Self::render_attrs(bounds, out);
+    }
     #[doc(hidden)]
     fn wide_integer_grid(_bounds: &Bounds<T, Self>, _input_max: T) -> bool {
         false
@@ -333,6 +379,11 @@ pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
 
 impl<T: Numeric> Spacing<T> for T {
     const ANY_STEP: bool = false;
+
+    #[inline]
+    fn render_widget_attrs(bounds: &Bounds<T>, entry: &super::Entry<T>, out: &mut String) {
+        T::write_widget_bounds(bounds, entry, out);
+    }
 
     #[inline]
     fn wide_integer_grid(bounds: &Bounds<T>, input_max: T) -> bool {
@@ -445,6 +496,15 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
 
 mod sealed {
     pub trait Sealed {
+        fn write_widget_bounds(bounds: &super::Bounds<Self>, entry: &super::super::Entry<Self>, out: &mut String)
+        where
+            Self: super::Numeric,
+        {
+            use super::AttrValue;
+            bounds.input_value(entry).write_attr(" value", out);
+            bounds.max.write_bounds(bounds.min, bounds.step, out);
+        }
+
         fn write_bounds(self, min: Self, step: Self, out: &mut String)
         where
             Self: super::Numeric,
@@ -509,7 +569,127 @@ macro_rules! whole {
 whole!(u8 => u8, u16 => u16, u32 => u32, u64 => u64, u128 => u128, usize => usize,
     i8 => u8, i16 => u16, i32 => u32, i64 => u64, i128 => u128, isize => usize);
 
-impl sealed::Sealed for f64 {}
+impl sealed::Sealed for f64 {
+    #[inline]
+    fn write_widget_bounds(bounds: &Bounds<Self>, entry: &super::Entry<Self>, out: &mut String) {
+        let Bounds { min, max, step } = *bounds;
+        // Common hundredths (including whole and quarter steps) need no decimal formatter
+        // for the proof. The reconstructed coefficients fit with the same spare digits.
+        let cents = |n: f64| ((n.abs() * 100.0 + 0.5) as i64) as f64 / 100.0 == n.abs();
+        if min > -1e11 && max < 1e11 && (0.01..1e11).contains(&step) && cents(step) && cents(min) && cents(max) {
+            bounds.input_value(entry).write_attr(" value", out);
+            max.write_bounds(min, step, out);
+        } else {
+            write_f64_widget_bounds(bounds, entry, out);
+        }
+    }
+}
+
+#[cold]
+fn write_f64_widget_bounds(bounds: &Bounds<f64>, entry: &super::Entry<f64>, out: &mut String) {
+    let Bounds { min, max, step } = *bounds;
+    if !min.is_finite() || !max.is_finite() || !step.is_finite() || min > max || step <= 0.0 || native_f64_grid(min, max, step) {
+        bounds.input_value(entry).write_attr(" value", out);
+        sealed::Sealed::write_bounds(max, min, step, out);
+    } else {
+        if let Some(text) = entry.text() {
+            text.write_attr(" value", out);
+        } else if let Some(value) = entry.value() {
+            number_attr(" value", value, out);
+        }
+        write_fine_widget_bounds(min, max, step, out);
+    }
+}
+
+// Keep all coefficients (including the span and a Page Up/Down) within f64's
+// 15 decimal digits, leaving spare digits in the engines' 18-digit arithmetic.
+#[cold]
+fn native_f64_grid(min: f64, max: f64, step: f64) -> bool {
+    let (Some(min), Some(max), Some(step)) = (Decimal::of(min), Decimal::of(max), Decimal::of(step)) else {
+        return false;
+    };
+    let e = min.exponent.min(step.exponent).min(0);
+    if e < -(NATIVE_DECIMAL_PLACES as i32) || max.exponent < -(NATIVE_DECIMAL_PLACES as i32) {
+        return false;
+    }
+    let (Some(lo), Some(hi), Some(gap)) = (min.at(e), max.floor_at(e), step.at(e)) else { return false };
+    let extent = lo.unsigned_abs().max(hi.unsigned_abs()).saturating_add(1);
+    extent.saturating_mul(2).saturating_add(gap.unsigned_abs().saturating_mul(10)) < 1_000_000_000_000_000
+}
+
+#[cold]
+fn write_fine_widget_bounds(min: f64, max: f64, step: f64, out: &mut String) {
+    use std::fmt::Write;
+    out.push_str(" min=\"");
+    write_f64_range_hint(min, false, out);
+    out.push_str("\" max=\"");
+    write_f64_range_hint(max, true, out);
+    write!(out, r#"" step="any" data-grid-step="{step:e}" data-grid-min="{min:e}" data-grid-max="{max:e}""#).unwrap();
+}
+
+// Bracket the outer rounding midpoint (inclusive or exclusive in binary64). The two
+// scientific conversions each err by at most half a unit at their own last place.
+// Align at the coarser place, then round out with one spare unit for those errors.
+// There need not be a largest accepted decimal below an exclusive midpoint; the
+// HTML hint is advisory and must not cut off a spelling the typed bound accepts.
+fn write_f64_range_hint(value: f64, upper: bool, out: &mut String) {
+    use std::fmt::Write;
+    // Blink and WebKit also count leading fractional zeros against their input
+    // precision. A fixed spelling (or an unnormalized mantissa) can truncate
+    // toward zero, independently of how far that spelling is from the midpoint.
+    if (upper && value < 0.0) || (!upper && value > 0.0) {
+        out.push('0');
+        return;
+    }
+    if value == 0.0 {
+        if !upper {
+            out.push('-');
+        }
+        // Just inside the midpoint to the least subnormal; the inside and outside
+        // brackets for zero have the same 18-digit decimal prefix.
+        out.push_str("2.47032822920623272e-324");
+        return;
+    }
+    let neighbor = if upper { value.next_up() } else { value.next_down() };
+    if !neighbor.is_finite() {
+        write!(out, "{value:e}").unwrap();
+        return;
+    }
+    let a = Decimal::precise(value);
+    let spacing = neighbor - value; // subtraction of adjacent finite floats is exact
+    let (scale, sum, allowance) = if spacing.is_normal() {
+        // A shortest spelling of this power of two errs by far less than one
+        // unit at the endpoint's 22-digit scale. Allow for that and the floor.
+        let offset = Decimal::of(spacing).unwrap().floor_at(a.exponent).unwrap();
+        (a.exponent, 2 * a.digits + offset, 2)
+    } else {
+        let b = if neighbor == 0.0 { Decimal { digits: 0, exponent: a.exponent } } else { Decimal::precise(neighbor) };
+        let scale = a.exponent.min(b.exponent);
+        // Adjacent nonzero f64s can cross at most one decimal decade.
+        let allowance = 1 + 10_i128.pow(a.exponent.abs_diff(b.exponent)) / 2;
+        (scale, a.at(scale).unwrap() + b.at(scale).unwrap(), allowance)
+    };
+    let lo = sum.div_euclid(2) - allowance;
+    let hi = (sum + 1).div_euclid(2) + allowance;
+    let (inside, outside) = if upper { (lo, hi) } else { (hi, lo) };
+    // Prefer the decimal that still rounds to the bound when both brackets
+    // compare identically at the browser's coefficient precision.
+    let digits = if native_prefix(lo) == native_prefix(hi) { inside } else { outside };
+    // Keep the point in scientific notation: fixed notation can lose digits even
+    // when its exponent spelling compares correctly in the same browser.
+    let sign = if digits < 0 { "-" } else { "" };
+    let mut buf = Buf::<32> { bytes: [0; 32], len: 0 };
+    write!(buf, "{}", digits.unsigned_abs()).unwrap();
+    let (first, rest) = buf.text().split_at(1);
+    write!(out, "{sign}{first}.{rest}e{}", scale + rest.len() as i32).unwrap();
+}
+
+fn native_prefix(digits: i128) -> (u32, u128) {
+    let digits = digits.unsigned_abs();
+    let width = digits.ilog10();
+    (width, digits / 10_u128.pow(width.saturating_sub(NATIVE_DECIMAL_PLACES as u32 - 1)))
+}
+
 impl sealed::Sealed for f32 {
     fn write_bounds(self, min: Self, step: Self, out: &mut String) {
         fn hint(out: &mut String, prefix: &str, v: f32) -> std::ops::Range<usize> {
@@ -1052,7 +1232,17 @@ impl Decimal {
         // `{:e}` is the shortest decimal in one form, `-4.915205e3`, which fits 32 bytes for an f64.
         let mut text = Buf { bytes: [0; 32], len: 0 };
         write!(text, "{value:e}").ok()?;
-        let text = std::str::from_utf8(&text.bytes[..text.len]).ok()?;
+        Self::from_scientific(text.text())
+    }
+
+    fn precise(value: f64) -> Self {
+        use std::fmt::Write;
+        let mut text = Buf::<32> { bytes: [0; 32], len: 0 };
+        write!(text, "{value:.21e}").unwrap();
+        Self::from_scientific(text.text()).unwrap()
+    }
+
+    fn from_scientific(text: &str) -> Option<Self> {
         let (mantissa, exponent) = text.split_once('e')?;
         let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
         let negative = whole.starts_with('-');
@@ -1118,6 +1308,42 @@ impl<const N: usize> std::fmt::Write for Buf<N> {
 mod tests {
     use super::*;
     use crate::form::Entry;
+
+    #[test]
+    fn f64_widget_native_grid_uses_scale_and_coefficient_capacity() {
+        assert!(native_f64_grid(0.0, 9e-17, 1e-18));
+        assert!(native_f64_grid(-0.25, 0.9, 0.5));
+        assert!(!native_f64_grid(0.0, 0.01, 2.9e-17)); // Scale fits, coefficient doesn't.
+        assert!(!native_f64_grid(0.0, 1e-9, 2.9e-18)); // Coefficient fits, scale doesn't.
+        assert!(!native_f64_grid(-0.001, 0.01, 2.9e-17));
+    }
+
+    #[test]
+    fn a_malformed_widget_grid_keeps_the_original_advisory_hints() {
+        for bounds in [Bounds::new(0.0, f64::INFINITY), Bounds::new(1.0, 0.0), Bounds::new(0.0, 1.0).step(0.0)] {
+            let mut ordinary = String::new();
+            let mut widget = String::new();
+            bounds.render_attrs(&mut ordinary);
+            bounds.number_field_attrs(&Entry::default()).render_attrs(&mut widget);
+            assert_eq!(widget, ordinary);
+        }
+    }
+
+    #[test]
+    fn f64_widget_range_hints_admit_rounded_spelling_without_changing_typed_bounds() {
+        let max: f64 = 2.0000000000000005e-18;
+        let mut hint = String::new();
+        write_f64_range_hint(max, true, &mut hint);
+        assert_eq!(hint.parse::<f64>().ok(), Some(max), "{hint}");
+        let bounds = Bounds::new(0.0, max).step(1.0000000000000003e-18);
+        assert_eq!(bounds.read(&Entry::typed("2.0000000000000006e-18")), Some(max));
+        assert_eq!(bounds.read(&Entry::typed("2.000000000000001e-18")), None);
+        for (value, upper) in [(-max, true), (max, false)] {
+            hint.clear();
+            write_f64_range_hint(value, upper, &mut hint);
+            assert_eq!(hint, "0");
+        }
+    }
 
     #[test]
     fn integer_input_hints_end_on_the_typed_grid_without_clipping_a_float() {

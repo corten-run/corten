@@ -24,7 +24,8 @@ pub struct Number<'a, I, T, S = T> {
     pub value: Entry<T>,
     /// Its `min`, `max` and `step`: a button adds one step; Page Up and Page Down add ten.
     /// A stored float can use a finer minimum's decimals or a different `f32` spelling to stay
-    /// on the native grid without changing its value. Native arrow keys use the input's own hints.
+    /// on the native grid without changing its value. On ordinary grids the arrow keys use
+    /// the input's own hints.
     /// `Bounds::<f64>::any_step` has no step for a button to add: a number is shown
     /// as it is, both buttons are drawn disabled, so the field keeps its layout, and the arrow
     /// keys are the browser's, which add 1 and never step past the ends the input says.
@@ -133,9 +134,10 @@ impl<'a, I: Id, T: Numeric, S: Spacing<T>> Number<'a, I, T, S> {
 ///
 /// The input is a native `<input type="number">`, so without the script it still steps with the
 /// arrow keys, and the browser checks `min`, `max`, `step` and `required` when the form is
-/// sent. The script (`number_field.js`) adds the buttons (press and hold repeats), Page Up and
-/// Page Down, keeps the step's decimals, disables a button at its bound, and sends `input` and
-/// `change` events like typing does.
+/// sent. On finely spaced `f64` grids that the widget can step exactly, the browser
+/// checks the range and the handler checks the step. The script (`number_field.js`) adds the
+/// buttons (press and hold repeats), Page Up and Page Down, keeps the step's decimals, disables
+/// a button at its bound, and sends `input` and `change` events like typing does.
 ///
 /// Parts: a `div` around `input` and `button[aria-controls]` twice, the first decreasing;
 /// `button:disabled` at a bound. Hide the input's own spin buttons in the design system's CSS
@@ -170,7 +172,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
     let max = S::input_max(&f.bounds);
     let at_max = stepless || number.is_some_and(|v| v >= max);
     let wide = S::wide_integer_grid(&f.bounds, max);
-    let shown = f.bounds.input_value(&f.value);
+    let hints = f.bounds.number_field_attrs(&f.value);
     html! {
         <div on:connect={js::connect(decrease, input, increase, signal)}>
             <button
@@ -191,8 +193,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 inputmode="decimal"
                 id={&f.id}
                 name={f.name}
-                value={shown}
-                {..f.bounds}
+                {..hints}
                 required={f.required}
                 disabled={f.disabled}
                 on:keydown={js::key(event, input)}
@@ -258,7 +259,44 @@ mod tests {
         let signed = Number::new(GridId, Form::FIELDS.signed, bounds, "Less", "More");
         assert!(NumberField { field: &signed }.to_html().contains("data-ref-value='true'"));
         let measure = Number::new(GridId, Form::FIELDS.measure, Bounds::new(0.0, 1e30).step(3.0), "Less", "More");
-        assert!(!NumberField { field: &measure }.to_html().contains("data-ref-value='true'"));
+        assert!(NumberField { field: &measure }.to_html().contains("data-ref-value='false'"));
+    }
+
+    #[test]
+    fn a_fine_grid_sends_the_exact_step_to_the_widget_not_to_native_validation() {
+        #[derive(Fields)]
+        #[allow(dead_code)]
+        struct Form {
+            measure: Entry<f64>,
+        }
+        #[derive(Id)]
+        struct FineId;
+        let bounds = Bounds::new(0.0, 1e-9).step(2.9e-18);
+        let field = Number::new(FineId, Form::FIELDS.measure, bounds, "Less", "More");
+        let html = NumberField { field: &field }.to_html();
+        assert!(html.contains(r#" step="any" data-grid-step="2.9e-18" data-grid-min="0e0" data-grid-max="1e-9""#), "{html}");
+        assert_eq!(bounds.read(&Entry::typed("9.999999994e-10")), Some(9.999999994e-10));
+        assert_eq!(bounds.read(&Entry::typed("9.999999995e-10")), None);
+        for (max, step, expected) in [
+            (2.0000000000000005e-18, 1.0000000000000003e-18, "2.0000000000000006e-18"),
+            (2e-18, 1.0000000000000003e-18, "1.00000000000000031e-18"),
+            (1e-8, 2.91e-17, "9.9999999801e-9"),
+            (0.01, 2.9e-17, "0.009999999999999984"),
+        ] {
+            let bounds = Bounds::new(0.0, max).step(step);
+            let field = Number::new(FineId, Form::FIELDS.measure, bounds, "Less", "More");
+            let html = NumberField { field: &field }.to_html();
+            assert!(
+                html.contains(&format!(r#" step="any" data-grid-step="{step:e}" data-grid-min="0e0" data-grid-max="{max:e}""#)),
+                "{html}"
+            );
+            assert!(bounds.read(&Entry::typed(expected)).is_some());
+        }
+        let native = Number::new(FineId, Form::FIELDS.measure, Bounds::new(0.0, 9e-17).step(1e-18), "Less", "More");
+        let html = NumberField { field: &native }.to_html();
+        assert!(html.contains(r#" step="0.000000000000000001""#) && !html.contains("data-grid-step"), "{html}");
+        let field = Number { bounds: Bounds::new(0.0, 1.0).step(2.9e-18), ..field };
+        assert!(NumberField { field: &field }.to_html().contains(r#" step="any" data-grid-step="2.9e-18""#));
     }
 
     #[test]
@@ -295,7 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tiny_stepped_value_and_its_bounds_keep_the_same_notation() {
+    fn a_tiny_stepped_prefill_keeps_its_value_when_native_grid_validation_is_disabled() {
         #[derive(Fields)]
         #[allow(dead_code)]
         struct Form {
@@ -305,10 +343,10 @@ mod tests {
         struct TinySteppedId;
         const WEIGHT: Bounds<f64> = Bounds::new(1e-20, 1.0).step(1e-20);
         let weight = Number { value: 1e-20.into(), ..Number::new(TinySteppedId, Form::FIELDS.weight, WEIGHT, "Less", "More") };
-        assert!(WEIGHT.holds(1e-20));
-        assert!(NumberField { field: &weight }
-            .to_html()
-            .contains(r#"value="0.00000000000000000001" min="0.00000000000000000001" max="1" step="0.00000000000000000001""#));
+        let html = NumberField { field: &weight }.to_html();
+        let prefill = html.split_once("value=\"").unwrap().1.split_once('"').unwrap().0;
+        assert_eq!(WEIGHT.read(&Entry::typed(prefill)), Some(1e-20));
+        assert!(html.contains(r#" step="any" data-grid-step="1e-20" data-grid-min="1e-20" data-grid-max="1e0""#), "{html}");
     }
 
     #[test]

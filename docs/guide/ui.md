@@ -63,8 +63,25 @@ For example, with a minimum of 0.25, a maximum of 0.9 and a step of 0.5, it goes
 0.75, not 0.9. If native validation refuses that step, End leaves the entry alone.
 The Increase button can still look enabled there: on a decimal grid it follows
 the drawn maximum, and a click does nothing when no higher native step fits.
-On very fine grids browsers can disagree with the handler; the HTML bounds do not
-change, and the handler still checks the result.
+For a stepped `f64` grid too fine or too large for native decimal arithmetic,
+the input advertises `step="any"`. A tiny step by itself need not trigger this:
+the number of digits in the scaled grid matters as well as the fractional places.
+Chromium and WebKit can otherwise refuse valid values depending on their decimal
+spelling. The browser receives advisory range hints that allow for rounding to the
+logical bounds and for long decimal spellings it truncates toward zero. For example,
+a fine grid entirely below zero can show a native upper hint of zero; the script and
+handler still use the original negative maximum. With the script, the buttons,
+arrow keys and Page Up/Down step on the grid, and End selects the last point
+that reads at or below the logical maximum within the widget's arithmetic budget.
+Stored fallback values keep their binary64 reading. Keys skip steps that read as the
+same number. At the common decimal scale (at least units), the widget limits the
+origin, stride, distance and result to magnitudes of `10^20`: enter values beyond
+that prefix by hand, including when the whole grid needs wider arithmetic.
+Without the script, type the value and submit
+normally; the browser checks the advisory range but not grid membership and does not
+provide exact arrow or spin-button increments. In either case the handler's
+original `Bounds::read` must check the step and report an off-grid submission.
+Other grids keep their native hints, which may still differ from the handler's check.
 
 Controls can be named `addEventListener`, `elements`, `getAttribute` or other DOM members without
 breaking the widgets. Their scripts use callable methods exposed by forms and fall back to the
