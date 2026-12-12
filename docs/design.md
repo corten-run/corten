@@ -4110,8 +4110,12 @@ rules something out.
     precondition pass; an unencoded range keeps the unencoded file's strong tag. A stored Brotli
     or gzip tag hashes the encoded bytes, since an encoder update can change them without
     changing the URL. Automatic compression keeps the same weak validator on a
-    static `304` as on the whole `200`. Middleware that changes a validator based on the status
-    owns keeping its whole and revalidation answers consistent.
+    static `304` as on the whole `200`. A versioned file eligible for automatic compression keeps
+    its strong identity tag and its weak form in one buffer. A revalidation can reuse the weak
+    tag once Corten knows the response would be encoded; it still checks the selected response
+    rather than applying the original file's conditional to a middleware replacement. Middleware
+    that changes a validator based on the status owns keeping its whole and revalidation answers
+    consistent.
     When the handler already knows the coding, it can settle a conditional before response
     middleware. Middleware that changes the validator on that answer owns preserving the settlement.
     An old version's URL is answered
@@ -4173,7 +4177,10 @@ rules something out.
     with Chromium, Firefox and WebKit each playing and seeking the clip, and on Windows with
     Chromium and Firefox; 2026-11-10, the count on `97a63a92` and `92d38464`; 2026-11-10, the
     count on `84719c0f` and `a7b1c808`; 2026-12-11, on `d82effdf87`, the HTTP/1 wire test for
-    deferred ranges and refusals with an app-supplied transfer coding.
+    deferred ranges and refusals with an app-supplied transfer coding; 2026-12-11, the static
+    revalidation controls in [#2858 Recover the extra instructions and allocation on static revalidation](https://github.com/corten-run/corten/issues/2858)
+    compare identity and dynamic coding with and without middleware, including whole GET and
+    range controls.
 
 38. <a id="choice-json-derives"></a>**A type's JSON role is the derive that names its direction,
     `ToJson` to write and `FromJson` to read, not a data-role attribute.** Each derive is already
