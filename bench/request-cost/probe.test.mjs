@@ -25,6 +25,7 @@ import { reportCase, syscallWindow } from "./syscalls.mjs";
 
 test("native syscall totals subtract warm calls and count completed calls on all threads", async () => {
   const trace = [
+    "17 clone3(0x1234, 0x58) = 0x12",
     "17 accept4(0x3, 0, 0, 0) = 0xa",
     "17 epoll_ctl(0x4, 0x1, 0xa, 0x1234) = 0",
     "18 clock_nanosleep(0x1, 0, 0, 0 <unfinished ...>",
@@ -83,6 +84,29 @@ test("every known child needs an exit, even when its entire trace is missing", a
     "17 <... clone resumed>) = 0x12",
   ].join("\n"));
   assert.equal(syscallWindow(early, 17, 64, 128).get("recvfrom"), 1);
+});
+
+test("a thread observed between cuts needs a successful creation, even if it runs before clone3 resumes", async () => {
+  const creation = "17 clone3(0x1234, 0x58) = 0x12";
+  const child = "18 gettid() = 0x12";
+  const trace = [
+    "17 accept4(0x3, 0, 0, 0) = 0xa",
+    "17 sendto(0xa, 0x1000, 0x40, 0, 0, 0) = 0x40",
+    creation, child,
+    "17 sendto(0xa, 0x2000, 0x40, 0, 0, 0) = 0x40",
+    "18 +++ exited with 0 +++",
+    "17 close(0xa) = 0",
+    "17 +++ exited with 0 +++", "",
+  ].join("\n");
+  const read = (text) => syscallWindow(text, 17, 64, 128);
+  const early = trace.replace(creation + "\n" + child, [
+    "17 clone3(0x1234, 0x58 <unfinished ...>", child, "17 <... clone3 resumed>) = 0x12",
+  ].join("\n"));
+  for (const complete of [trace, early]) {
+    assert.deepEqual(Object.fromEntries(read(complete)), { sendto: 1, clone3: 1, gettid: 1 });
+  }
+  const missing = trace.replace(creation + "\n", "");
+  assert.match(await reportCase("head", "get", async () => read(missing)), /unavailable \| unavailable \|$/);
 });
 
 test("aborting a stopped tracer reaps it and its probe before the next case", {

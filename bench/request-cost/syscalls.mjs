@@ -18,7 +18,8 @@ export function syscallWindow(trace, pid, warm, end) {
   const pending = new Map();
   // A child can run and even exit before the parent's clone resumes. Reconcile
   // both sides at EOF rather than reopening an already exited child.
-  const expected = new Set([String(pid)]);
+  const declared = new Set([String(pid)]);
+  const observed = new Set();
   const exited = new Set();
   const privateFiles = new Set();
   /** @type {Map<string, number>} */
@@ -32,12 +33,12 @@ export function syscallWindow(trace, pid, warm, end) {
     if (!row) return refuse();
     const [, tid, record] = row;
     if (exited.has(tid)) refuse();
+    observed.add(tid);
     if (record === "+++ exited with 0 +++") {
       if (pending.has(tid)) refuse();
       exited.add(tid);
       continue;
     }
-    expected.add(tid);
     let call = record;
     if (record.endsWith("<unfinished ...>")) {
       if (pending.has(tid)) refuse();
@@ -63,7 +64,7 @@ export function syscallWindow(trace, pid, warm, end) {
     const value = Number(result);
     if (["clone", "clone3", "fork", "vfork"].includes(name) && value > 0) {
       const child = String(value);
-      expected.add(child);
+      declared.add(child);
       // A fork completed before accept cannot have inherited the socket.
       // Raw clone3 arguments, in particular, do not prove CLONE_FILES.
       if (Number(tid) === pid && fd === undefined && (name === "fork" || name === "vfork")) privateFiles.add(child);
@@ -89,8 +90,9 @@ export function syscallWindow(trace, pid, warm, end) {
     if (bytes === warm) baseline = new Map(counts);
     finished ||= bytes === end;
   }
-  if (expected.size !== exited.size || !closed || pending.size || !finished || !baseline) return refuse();
-  for (const tid of expected) if (!exited.has(tid)) refuse();
+  if (!closed || pending.size || !finished || !baseline) return refuse();
+  for (const tid of observed) if (!declared.has(tid)) refuse();
+  for (const tid of declared) if (!exited.has(tid)) refuse();
   for (const [name, count] of baseline) counts.set(name, counts.get(name) - count);
   return counts;
 }

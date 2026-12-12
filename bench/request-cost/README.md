@@ -16,8 +16,9 @@ small Corten app, the [probe](probe/src/main.rs), built against the commit being
 3. Memory idle connections hold: growth in allocator live bytes after one request, after three,
    or before any byte. The same run also reports resident growth; it does not decide the gate.
 
-Nothing here is part of the workspace or of `corten`. The scripts are Node, standard library
-only, and a POSIX shell.
+Nothing here is part of the workspace or of `corten`. The scripts use Node's standard library
+and a POSIX shell. The report-only native syscall diagnostic runs only on Linux and also
+requires Python 3 and strace.
 
 ## Which tool for which number
 
@@ -845,8 +846,9 @@ witnesses answer a different question and cannot supply this count.
 Only the accepting thread supplies the byte cuts and socket close. A child forked by
 that thread before accept has a separate descriptor table: its calls count but its
 writes and closes cannot mark the socket. An ambiguous same-descriptor write or close
-refuses the trace. Every observed thread and every child ID returned by a successful
-fork, vfork, clone or clone3 needs a clean exit, even if it ran before the parent resumed.
+refuses the trace. Every thread or process observed besides the probe itself must have
+its ID returned by a successful fork, vfork, clone or clone3. The probe and every returned
+child ID need a clean exit, even if the child ran before the parent resumed.
 
 The report requires one accepted socket, both exact byte cuts and a complete trace.
 A Linux child subreaper waits for both probe and tracer to exit successfully. On timeout
