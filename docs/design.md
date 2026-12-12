@@ -2411,7 +2411,7 @@ rules something out.
     ([#763 Corten's form, route and JSON readers still require serde's Deserialize beside their own derives, and FromJson allocates every string it reads from an upstream body](https://github.com/corten-run/corten/issues/763),
     [#1042 Let FromJson generate its required Deserialize implementation](https://github.com/corten-run/corten/issues/1042)).
 
-    Stands on: platform (serde_derive 1.0.229's impl and bound inference, which
+    Stands on: platform (serde_derive 1.0.230's impl and bound inference, which
     `crates/corten/tests/derived_deserialize.rs` holds this one to by reading each of its types
     twice, with this derive and with serde's, and comparing values, errors and the names passed to
     the deserializer; and rustc reporting a cycle error (E0391) naming `SHAPE` when a `Fields`
@@ -2453,7 +2453,9 @@ rules something out.
     doctests with `--show-output`, 61 passed, one ignored); 2026-11-17, serde_derive 1.0.229's
     `check_transparent` and `check_from_and_try_from` against the `FromJson` compile errors in
     `crates/corten/src/json.rs`; 2026-11-18, serde_derive 1.0.229's conversion argument diagnostics
-    against the compile errors in `crates/corten/tests/handler_message.rs`.
+    against the compile errors in `crates/corten/tests/handler_message.rs`; 2026-12-12, serde_derive
+    1.0.230 (1.0.229 was yanked), the twin tests in `crates/corten/tests/derived_deserialize.rs` and
+    the compile errors in `crates/corten/tests/handler_message.rs`, at `9de3c70c`.
 
 27. <a id="choice-caller-types"></a>**Who may use a route is in its handler's type, and every route reaches the app through
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
@@ -4324,7 +4326,7 @@ rules something out.
     ([#1043 Evaluate whether a data-role attribute improves on the existing ToJson derive](https://github.com/corten-run/corten/issues/1043)).
 
     Stands on: platform (the std types' `ToJson` and `FromJson` write and read what serde and
-    serde_json do for them, some by Corten's own code: serde 1.0.229 and serde_json 1.0.154);
+    serde_json do for them, some by Corten's own code: serde 1.0.230 and serde_json 1.0.154);
     measured (an agent's `items.get` call in card-market's `tool_cost` runs about 21% fewer
     instructions, a median of 266,844 before (265,376 to 267,830) and 211,152 after (211,123 to
     211,865): callgrind, release, 1,200 calls less 200 over 1,000, three alternating runs each,
@@ -4361,7 +4363,9 @@ rules something out.
     name), at `d4aca597`; 2026-11-18, Rust's static and function address rules, Rust 1.89's
     [`TypeId::of`](https://doc.rust-lang.org/1.89.0/std/any/struct.TypeId.html#method.of), and the
     [`typeid` 1.0.3 source](https://github.com/dtolnay/typeid/blob/1.0.3/src/lib.rs), with the
-    `same_printed_types_and_generic_instances_get_separate_definitions` regression at `6d7d2cd92`.
+    `same_printed_types_and_generic_instances_get_separate_definitions` regression at `6d7d2cd92`;
+    2026-12-12, the std types' `ToJson` and `FromJson` against serde 1.0.230's bytes and values (the
+    `json` tests), at `9de3c70c`.
 
 39. <a id="choice-script-checks"></a>**Scripts are type-checked with `strict`, `noUncheckedIndexedAccess`,
     `noFallthroughCasesInSwitch`, `allowUnreachableCode: false` and
