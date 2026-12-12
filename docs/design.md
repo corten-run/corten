@@ -13752,9 +13752,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     many it keeps: otherwise sockets no one uses take the cap from every other request. The work
     on a switched connection is told when shutdown begins and is not waited for.
 
-    Each CONNECT callback has its own `Signal` state and observes process drain directly.
-    It subscribes only when the callback waits for shutdown, not simply because a tunnel
-    starts. A retained copy still sees drain after the callback returns; receiving it late
+    Each protocol switch or CONNECT callback has its own `Signal` state and observes process drain directly.
+    It subscribes only when code waits for shutdown, not simply because a connection switches.
+    A retained copy still sees drain after the callback returns; receiving it late
     does not hide a drain that has already begun.
 
     Only an admitted authority-form HTTP/1.1 `App::connect` request can

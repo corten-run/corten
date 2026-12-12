@@ -3201,7 +3201,7 @@ async fn handed_off_work_observes_process_drain() {
     }
 
     // Draining is process-wide. Keep this check in an isolated test child.
-    const CHILD: &str = "CORTEN_TEST_CONNECT_DRAIN_CHILD";
+    const CHILD: &str = "CORTEN_TEST_HANDOFF_DRAIN_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = tokio::time::timeout(
             Duration::from_secs(15),
@@ -3212,7 +3212,7 @@ async fn handed_off_work_observes_process_drain() {
                 .output(),
         )
         .await
-        .expect("CONNECT shutdown test child settled")
+        .expect("handoff shutdown test child settled")
         .unwrap();
         assert!(
             output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
@@ -3230,20 +3230,23 @@ async fn handed_off_work_observes_process_drain() {
     let (ended, mut ends) = tokio::sync::mpsc::unbounded_channel();
     const WS: &[u8] = b"GET /ws HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
     let (switched, mut switches) = tokio::sync::mpsc::unbounded_channel();
-    let routes = Table::new().route("/ws", get(move |upgrade: crate::upgrade::Upgrade| {
-        let switched = switched.clone();
-        async move {
-            upgrade.websocket(move |_stream, signal| async move {
-                let retained = signal.clone();
-                let (check, after_drain) = tokio::sync::oneshot::channel::<()>();
-                let task = tokio::spawn(async move {
-                    after_drain.await.unwrap();
-                    retained.reason()
-                });
-                switched.send((signal.reason(), check, task)).unwrap();
-            })
-        }
-    }));
+    let routes = Table::new().route(
+        "/ws",
+        get(move |upgrade: crate::upgrade::Upgrade| {
+            let switched = switched.clone();
+            async move {
+                upgrade.websocket(move |_stream, signal| async move {
+                    let retained = signal.clone();
+                    let (check, after_drain) = tokio::sync::oneshot::channel::<()>();
+                    let task = tokio::spawn(async move {
+                        after_drain.await.unwrap();
+                        retained.reason()
+                    });
+                    switched.send((signal.reason(), check, task)).unwrap();
+                })
+            }
+        }),
+    );
     let app = App::new(Routes::from(routes)).connect(move |mut req: Request<Body>| {
         let (started, ended) = (started.clone(), ended.clone());
         async move {

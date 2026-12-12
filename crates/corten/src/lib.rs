@@ -936,7 +936,7 @@ where
     let patches = shared.clone().watch(patches);
     // An event with no data is never dispatched, so `end` carries some.
     let end = futures_util::stream::once(async { Event::new().event("end").data("end") });
-    let res = unbuffered(sse::response(patches.chain(end).take_until(draining())));
+    let res = unbuffered(sse::response(patches.chain(end).take_until(signal::draining())));
     #[cfg(debug_assertions)]
     let res = {
         let mut res = res;
@@ -1135,14 +1135,6 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for LiveSince {
     }
 }
 
-/// Set when the process starts shutting down; open live streams end on it.
-static DRAINING: LazyLock<tokio::sync::watch::Sender<bool>> = LazyLock::new(|| tokio::sync::watch::channel(false).0);
-
-/// Resolves when the process begins draining, or immediately if it has already begun.
-pub(crate) async fn draining() {
-    let _ = DRAINING.subscribe().wait_for(|draining| *draining).await;
-}
-
 /// The runtime's route, at [`runtime_path`], and its part module's, at [`part_path`], versioned
 /// and cached forever.
 pub(crate) fn runtime_routes() -> router::Table {
@@ -1326,8 +1318,7 @@ pub async fn shutdown_signal() {
     };
     select(std::pin::pin!(asked), select(std::pin::pin!(interrupt), std::pin::pin!(terminate))).await;
     tracing::info!("corten: shutting down");
-    DRAINING.send_replace(true);
-    signal::drain_tunnels();
+    signal::drain();
     #[cfg(feature = "feed")]
     corten_feed::drain();
 }
