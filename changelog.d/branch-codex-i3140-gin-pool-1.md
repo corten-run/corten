@@ -1,0 +1,1 @@
+- The Gin benchmark's native Catalog and Marketplace JSON routes now reuse completed upstream connections without retrying a failed fetch ([#3140 Pool Gin's native JSON record client without replaying a fetch, as the other adapters now do](https://github.com/corten-run/corten/issues/3140)).

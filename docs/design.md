@@ -4129,8 +4129,12 @@ rules something out.
     precondition pass; an unencoded range keeps the unencoded file's strong tag. A stored Brotli
     or gzip tag hashes the encoded bytes, since an encoder update can change them without
     changing the URL. Automatic compression keeps the same weak validator on a
-    static `304` as on the whole `200`. Middleware that changes a validator based on the status
-    owns keeping its whole and revalidation answers consistent.
+    static `304` as on the whole `200`. A versioned file eligible for automatic compression keeps
+    its strong identity tag and its weak form in one buffer. A revalidation can reuse the weak
+    tag once Corten knows the response would be encoded; it still checks the selected response
+    rather than applying the original file's conditional to a middleware replacement. Middleware
+    that changes a validator based on the status owns keeping its whole and revalidation answers
+    consistent.
     When the handler already knows the coding, it can settle a conditional before response
     middleware. Middleware that changes the validator on that answer owns preserving the settlement.
     An old version's URL is answered
@@ -4192,7 +4196,9 @@ rules something out.
     with Chromium, Firefox and WebKit each playing and seeking the clip, and on Windows with
     Chromium and Firefox; 2026-11-10, the count on `97a63a92` and `92d38464`; 2026-11-10, the
     count on `84719c0f` and `a7b1c808`; 2026-12-11, on `d82effdf87`, the HTTP/1 wire test for
-    deferred ranges and refusals with an app-supplied transfer coding.
+    deferred ranges and refusals with an app-supplied transfer coding; 2026-12-11, static
+    revalidation on the runtime of `27d9f5e9e2`: identity and dynamic coding with and without
+    middleware, including whole GET and range controls.
 
 38. <a id="choice-json-derives"></a>**A type's JSON role is the derive that names its direction,
     `ToJson` to write and `FromJson` to read, not a data-role attribute.** Each derive is already
@@ -9325,6 +9331,20 @@ rules something out.
     a call and three atomic loads on a request a middleware rebuilt, whose answer is already
     boxed) was not counted. These are instruction counts, not cycles.
 
+    The error page still pays for custody, but preparing the head its extractors read offsets
+    part of that cost. `Asked::parts` reserves for the headers present and moves each straight
+    into the head, without building and walking an array of header names and values. An app
+    without layout reads kept no layout starter, even on a forwarded request, so the error
+    page need not look one up. The counts are for the two changes together.
+    Counted as above on 2026-12-11 (two opposite-order rounds, base `49712a33d`, custody
+    `582f7bf1f`, which differs from `445befaa8` only in this document, then `64215f507`):
+    the 404 took 17,064, 17,239 and 17,137 instructions a
+    request, the 405 took 18,059, 18,236 and 18,135 (rounded; both rounds). That leaves 73
+    (+0.43%) and 76 (+0.42%) over base. The ordinary text, API and write controls stayed within
+    one instruction of base. The error pages still take 25 and 28 allocations and the same
+    extra eight bytes as the custody wrapper. Neither these counts nor the controls establish a
+    cycle or latency change; none of the five cases starts layout reads.
+
     A keyed answer also loses a date it was given (`Last-Modified`), as it loses a tag: Corten
     answers no `If-Modified-Since` itself, but a `304` the app or a middleware gave to one would
     keep a body whose key the browser may already have sent
@@ -9731,7 +9751,8 @@ rules something out.
     spawned or blocking task with a signal made in the poll, and for a rebuilt request's caller
     and locale read in a task, and
     `tests::cache::marks_an_error_page_made_through_a_replaced_signal_reach_the_answer`, which
-    fail at `49712a33d` and pass at `445befaa8`; 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    fail at `49712a33d` and pass at `445befaa8`; 2026-12-11 for preparing the error page's head,
+    the two-round comparison above at `64215f507`; 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
     `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
     before counting, then two opposite-order rounds of 1,000 requests per case and build. A
     rebuilt request to a handler with no arguments saved five allocations and about 958
@@ -12661,6 +12682,82 @@ rules something out.
     memory changed. No cycles or times under ordinary load were read, so the counts say what the
     yields cost in work and not in time.
 
+    A piece the app asks for now takes in the small chunks behind its own that the read already
+    holds whole, and gives them as one piece
+    ([#3105 Hand already-buffered small chunks of a request body to the app as one piece on Corten's own connection](https://github.com/corten-run/corten/issues/3105)):
+    up to 64 bytes counted from the first chunk's data, framing included (`GATHER` in
+    `crates/corten/src/h1/body.rs`), so at most 11 one-byte chunks. Their bytes are moved down
+    over the framing in the read's own buffer, so a piece still shares that buffer and nothing
+    is allocated. Only a chunk whose size line is one to fifteen hex digits with no leading zero
+    and no extension, and whose data the read holds whole, is taken in; anything else ends the
+    piece and is left to the decoder, so a body is found right or wrong, and ends with the same
+    trailers, exactly as before, which the decoder's tests check at every cut of each body. A
+    body that has had an extension (or a zero before a size, which counts with them) gathers
+    nothing more, so its chunks do not pay for looking behind them, only for the check at each
+    chunk's end that says not to (counted below). A piece that gathered fills the poll's
+    count by itself: the work a poll gives the app stays bounded by bytes, not by how small the
+    chunks are, and a flood of one-byte chunks costs a poll for each 64 bytes of what has
+    arrived where it cost one for each two chunks. The piece handed over with the request stays
+    one chunk, as the one hyper reads ahead that it stands for. For a body the app dropped, each
+    chunk gathered behind another is one hyper would have given the app as a piece of its own
+    and read past, so it is taken from the pieces the check reads, and none of those is then
+    the piece hyper read ahead (a body found wrong in it is answered, as hyper answers it).
+    For an app that reads to a set number of pieces or bytes this never keeps a connection
+    hyper's closes. An app that reads to a number of bytes is given them in fewer pieces than
+    on hyper's, and can have its connection closed where hyper's keeps it (behind exactly three
+    one-byte chunks, for one that reads three bytes); tests pin both. Counting a gathered piece
+    once instead would keep connections hyper's closes: the differential gate's long run at
+    `7ec7b883a` (seed 20261124), which did, found 19 streams answered on behind hyper's close and
+    one where own refused a request hyper never read, which the gate does not list.
+    Chunk boundaries were never the app's to rely on: the app guide already says the chunks it
+    reads need not match the client's.
+
+    Counted as above (the kit's probe, Callgrind, three windows of 1,000 requests, Rust 1.100.1,
+    valgrind 3.24.0, the same host), `14397b31e` (before the bound), `49712a33d6` (the bound),
+    `6a5eb77a27` (main, the base) and `a8af721afd` (gathering, 64 bytes) built one after another
+    into one directory: `post-chunked-own` ran 27,050 instructions a request against 48,801 on
+    main, 48,927 with the bound and 44,727 before it (-44.6% against main, -39.5% against before
+    the bound), with the same allocations. `post-chunked-extensions-own`, whose chunks are not
+    gathered, ran 55,053 against 54,733 (+320, +0.58%, over the kit's budget of 0.5%, 273
+    instructions) and 50,661 before the bound: it keeps the bound's cost and pays a little for the
+    check at each chunk's end and the gathering path beside the decoder's. Three scratch cases not
+    added to the kit: a POST of 65,536 bytes in sixteen chunks of 4,096, too large to gather, ran
+    1,218,227 against 1,217,891 (+336, +0.03%) and 1,212,161 before the bound; and a body framed by
+    `Content-Length`, which has no chunks to gather, the 65,536-byte POST and echo of the bound's
+    reading, ran 1,227,794 and 27,418 against 1,227,725 and 27,386, and 1,226,826 and 26,628 before
+    the bound. So those keep the bound's cost: about 0.5% for the large chunks and 3% for the echo,
+    where a poll still gives the app two reads of the body. The large chunks also pay the check at
+    each chunk's end (+336, more than that row's windows spread on one build, up to 89); the two
+    `Content-Length` rows' differences from main (+69 and +32) are within their windows' spread
+    (up to 219 and 79). `get-own`, `post-own` and `media-stream` counted within one
+    instruction of main's; allocations matched main's in every kit case, and every answer
+    matched main's byte for byte. An earlier build gathering up to 256 bytes (`b55b982b7e`,
+    against `49712a33d6`) counted `post-chunked-own` at 24,266, with two `realloc` calls a
+    request fewer. No cycles were read: the counts say what gathering saves and costs in work,
+    not in time.
+    The tiny-chunk flood's new-client wait was taken as above, three runs a build, the builds'
+    order turned each round, against v0.3.2 and `49712a33d6` (the bound). These runs were not
+    quiet: release builds and the differential gate's long runs were running on the same host for
+    most of them (one-minute load 2.3 to 6.9 at the start of a run), so they compare the builds
+    with each other and not with the tables above:
+
+    | Probe cutoff | v0.3.2 (hyper) | `49712a33d6` | `a8af721afd` (gathering, 64 bytes) |
+    | --- | --- | --- | --- |
+    | 10 s | 0.78, 0.78, 0.78 s; 0.82 | 0.73, 0.76, 0.76 s; 0.81 | 0.03, 0.08, 0.07 s; 0.75 |
+    | 2 s | 0.78, 0.76, 0.77 s; 0.81, none cut off | 0.79, 0.79, 0.79 s; 0.84, none cut off | 0.55, 0.54, 0.38 s; 0.74, none cut off |
+
+    Under the 10-second cutoff, with gathering, the probes in the flood's first 10 seconds waited
+    0.26 to 0.75 seconds and those from 13 seconds on 0.001 to 0.09; the bound's build also
+    waited less from 17 seconds on. Under the 2-second cutoff the flood against the bound's build
+    and gathering ended sooner, so their runs gave 6 to 12 probes to the median, against 14 for
+    v0.3.2. Gathering up to 256 bytes (`b55b982b7e`) waited less at the median (0.11, 0.02 and
+    0.05 seconds under the 10-second cutoff) but its slowest probe took 1.03, 1.08 and 1.23
+    seconds, against at most 0.84 for v0.3.2 and the bound's build in the same rounds. One binary
+    that read the bound at startup, two runs each under the 10-second cutoff, had a slowest probe
+    of 1.09 and 1.01 seconds at 256 bytes, 0.87 and 0.81 at 128 and 0.77 and 0.74 at 64; those
+    rounds ran no v0.3.2, whose slowest probe was 0.81 to 0.84 seconds in the others, so 64 is the
+    bound kept.
+
     Apps can bound exposure to clients that pipeline and do not read
     with `App::max_connections` and `App::send_timeout`, or use a proxy that does not pipeline
     to its origin.
@@ -12682,6 +12779,9 @@ rules something out.
     as reported above); measured (the tiny-chunk flood's new-client wait at `41a8bd30e` against
     `9c117adaa` and v0.3.2 and at `84157f40c` against v0.3.2, and the request-cost counts of
     `84157f40c` against `14397b31e` and of `41a8bd30e` against `9c117adaa`, as reported above);
+    measured (the request-cost counts of `a8af721afd`, gathering, against `6a5eb77a27`,
+    `49712a33d6` and `14397b31e`, and the tiny-chunk flood's new-client wait with gathering at 64
+    bytes against v0.3.2 and `49712a33d6`, and at 128 and 256 bytes, as reported above);
     measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
@@ -12718,8 +12818,9 @@ rules something out.
     any of these reopens what a connection holds for a body no handler reads; a current
     native build's peak memory or new-client latency under a repeatable flood worsens beyond
     run-to-run variation against a checked native baseline; a change to how many pieces of a
-    body that has arrived one poll gives the app (`PIECES`), which takes the tiny-chunk flood's
-    new-client wait and the chunked request-cost rows again; the extra copy of a
+    body that has arrived one poll gives the app (`PIECES`), or to how many bytes a piece
+    gathers or what it gathers (`GATHER`), which takes the tiny-chunk flood's new-client wait and
+    the chunked request-cost rows again; the extra copy of a
     bodiless request's head returns or starting the body grows the serving future beyond its
     bound; a write or flush stalls past its send timeout, a quiet handler or stream waits past
     that timeout after a known EOF or the discard cap, a live pipeline is cut by the quiet
@@ -12756,6 +12857,8 @@ rules something out.
     hyper's connection.
 
     Last checked: 2026-12-11, CONNECT callback admission and shutdown on `e1335ef610` ([Limit 13](#limit-protocol-switch));
+    2026-12-11, `a8af721afd`: gathering's request-cost counts and the tiny-chunk
+    flood's new-client wait above;
     2026-12-11, `a3784887a4` (FIN probe), Linux over TCP: a handler left waiting
     by a client that closed its socket, with no deadline and a 30-second send timeout, was dropped
     with `Disconnected` within the test's 2-second bound, whether the close came before or after
@@ -12846,7 +12949,11 @@ rules something out.
     next for the pending accept in this mode, stopping accepts on that server. Even with TCP
     descriptors on every worker, an idle accept can reserve the server's last connection permit.
     If that worker blocks, the other workers cannot accept even when no connection is open.
-    No request hands its connection to another worker.
+    No request hands its connection to another worker. For each server, a worker yields after at
+    most eight consecutive accepts without waiting, even when the listener is still ready. A wait
+    for a connection permit or an accept resets the count because the worker has already yielded.
+    Pending handshakes do not add a connection limit: a stalled handshake does not stop accepts
+    below the server's configured connection limit, even if the head timeout is disabled.
 
     Workers are shared by servers and last for the process, so a blocked handler can delay
     other servers' accepts and cleanup on its worker. On shutdown or cancellation of its
@@ -12905,6 +13012,28 @@ rules something out.
     22.63 seconds in the same binary without it. Opening sockets and serving already open
     ones are different measurements.
 
+    With the eight-accept yield alone, the established-request p99 during 1,024 new arrivals
+    was 47.09 ms on the per-core base (`280189fc7d`), 9.68 ms on the per-core candidate
+    (`2e4781ef16`) and 7.49 ms on the candidate's default runtime for TCP plus TLS. These are
+    medians of three interleaved loopback runs with 16 server CPUs. The window for starting
+    requests covered at least one second and the end of each burst; per-core TLS p99 improved
+    in all three rounds. For TCP-only arrivals the
+    medians were 10.98, 8.26 and 0.29 ms. Two of three pairs favored the yield and the base
+    spread (7.74 to 16.48 ms) exceeded the median improvement, so a TCP-only gain is not
+    established. The candidate's TCP-only gap to the default runtime remains unexplained.
+    In separate three-round trials the short-lived median rose from 1,011,554 to 1,068,929
+    requests/s with the yield; the candidate's default runtime served 662,438 requests/s.
+    Steady JSON/TLS did not show a consistent gain. These are throughput readings, not a
+    CPU-cost verdict. [#3149 Bound new connection admission on per-core workers](https://github.com/corten-run/corten/pull/3149)
+    gives the windows and per-profile results.
+
+    A version that also capped wrapping steps at 64 per worker (`df9384d0f4`) reduced the
+    established-request p99 during 1,024 new arrivals from 9.51 to 4.29 ms (TCP only) and
+    from 51.01 to 11.23 ms (TCP plus TLS), medians of three interleaved loopback runs with
+    16 server CPUs. Sixty-four silent connections per worker could stop accepts until the head
+    timeout, or indefinitely with it disabled. The cap was removed. Those timings do not
+    isolate the eight-accept yield.
+
     Without the option, the [request-cost kit](../bench/request-cost/README.md) counted
     16,650 then 16,654 instructions for `get-own`, 25,334 then 25,237 for `close-own` and
     19,359 then 19,360 for `post-own` (`79cb210472` against `2836c2a678`, medians of three
@@ -12926,11 +13055,19 @@ rules something out.
     stable shared Tokio runtime removes the contended timer cost, or a real deployment
     measures a better default including a small proxy connection pool, blocking
     work and upstream pool limits. Revisit serialized accepts if turnover, rather than active
-    requests, limits throughput with this setting.
+    requests, limits throughput with this setting. Revisit the accept batch when a matched
+    comparison explains the residual TCP-only gap to the default runtime, finds that yielding
+    delays admission of a burst, or finds a different batch that improves established-request
+    latency without worsening admission or turnover.
 
-    Last checked: 2026-12-10, a standalone boxed service and wrapped connection metadata
-    on Linux workers at `33d05f398`; 2026-12-06, the shared and separate app modes on the same prototype
-    binary at `abfc550a31`, the staged handlers on `79cb210472` and `4e3d0d8d00`, and the
+    Last checked: 2026-12-11, the three-round yield-only burst and turnover measurements of
+    `280189fc7d` and `2e4781ef16` above. The Linux admission test checks the eight-accept bound
+    across all 65 wrapping steps with none finishing, and that a natural wait gives the next
+    batch its full allowance. The test checks scheduling, not latency under load.
+    2026-12-10, a standalone boxed service and
+    wrapped connection metadata on Linux workers at `33d05f398`; 2026-12-06, the shared and
+    separate app modes on the same prototype binary at `abfc550a31`, the staged handlers on
+    `79cb210472` and `4e3d0d8d00`, and the
     real entry on `79cb210472` and `2836c2a678` (three interleaved runs per mode including
     ntex, every response body checked). Each stack comparison sampled the 16 serving workers
     24 times per mode. The earlier samples are linked above. The socket-ownership checks at
@@ -13460,14 +13597,29 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `*` (it allows unlisted codings, RFC 9110 section 12.5.3). An absent or empty
     `Accept-Encoding` does not count in either build. A body of exact size the app did not hand
     over whole (its own `Body::new`, a request body sent back) is read for a tag only for a
-    request whose `If-None-Match` names one (or is `*`). This conditional read holds the whole body
-    in memory with no size limit
+    request whose `If-None-Match` names one (or is `*`), and only when its exact size is at most
+    2 MiB, the default of `App::body_limit` (a fixed bound: it does not follow the app's setting,
+    which is raised for uploads, not answers). So a conditional request makes Corten read at most
+    2 MiB of such an answer, and the frame that crosses it if the body goes on past the size it
+    gave. A body read in several frames is gathered in a buffer that grows as it is read, so the
+    allocation can be about twice what it holds (more for a moment as it grows), and it is kept at
+    that size until the answer has been sent. A larger body is not read: it goes out as it does without the condition,
+    untagged and uncompressed, its head before its last byte and its trailer frames kept, so a
+    request for it is never answered `304`. An app that knows such a body's version can send its
+    own `ETag` and answer the condition itself
     ([#3120 Bound the memory a conditional request makes Corten read from an exact-size body it does not hold](https://github.com/corten-run/corten/issues/3120)).
+    `*` names any current answer (RFC 9110 section 13.1.2), yet such a body is still read to tag
+    its `304`: a `304` without a validator has a cache that holds one untagged copy freshen it
+    (RFC 9111 section 4.3.4), and an untagged copy is what an unconditional request for such a
+    body leaves in a cache. Over 2 MiB, `*` gets the untagged `200`, as it does for a stream or
+    any other answer Corten does not tag, though RFC 9110 section 13.1.2 asks an origin for a
+    `304` there: Corten answers `If-None-Match` only with a tag it made.
     On a successful read, the answer waits until the body ends (its trailers too), loses its
     trailer frames and `Trailer` header, and is sent uncompressed as read, as it is without the
     condition. The read has no deadline of its own (a body that never ends holds its head back
-    until the client leaves). A body that fails while read gives an empty `private, no-store`
-    answer instead. An accepted coding, an unconditional `HEAD`, or an `If-None-Match` that names
+    until the client leaves). A body that fails while read, or goes on past 2 MiB after giving a
+    smaller size, gives an empty `private, no-store` answer instead. An accepted coding, an
+    unconditional `HEAD`, or an `If-None-Match` that names
     no tag (empty, commas alone, a list that does not parse) leaves it untagged and unread, so its
     head is not held back and the body keeps its trailer frames for whatever relays it (Corten's
     HTTP/1 connection does not send an answer's trailers). An event stream of that kind is not

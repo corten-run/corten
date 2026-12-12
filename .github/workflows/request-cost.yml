@@ -150,16 +150,19 @@ jobs:
         with:
           node-version-file: .node-version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        id: download-build
         if: ${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}
         with:
           name: request-cost-build-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/request-cost
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        id: download-kept
         if: ${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}
         with:
           name: request-cost-evidence-${{ github.run_id }}-${{ github.run_attempt }}-kept
           path: ${{ runner.temp }}/request-cost-kept
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        id: download-turnover
         if: ${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}
         with:
           name: request-cost-evidence-${{ github.run_id }}-${{ github.run_attempt }}-turnover
@@ -199,9 +202,17 @@ jobs:
           PREREQUISITES_RESULT: ${{ steps.prerequisites.outcome }}
           PLAN_RUN: ${{ needs.prepare.outputs.run }}
           COMPARE_RESULT: ${{ steps.compare.outcome }}
+          DOWNLOAD_FAILED: >-
+            ${{ steps.download-build.outcome == 'failure' ||
+            steps.download-kept.outcome == 'failure' ||
+            steps.download-turnover.outcome == 'failure' }}
         run: |
-          case "$PREREQUISITES_RESULT:$PLAN_RUN:$COMPARE_RESULT" in
-            success:false:skipped|success:true:success) ;;
+          case "$PREREQUISITES_RESULT:$PLAN_RUN:$COMPARE_RESULT:$DOWNLOAD_FAILED" in
+            success:false:skipped:*|success:true:success:*) ;;
+            success:true:skipped:true)
+              echo "::error::Request Cost did not reach comparison. If the build or readings are missing, rerun all jobs with gh run rerun $GITHUB_RUN_ID (not --failed or --job)."
+              exit 1
+              ;;
             *) echo "::error::Request Cost did not complete its required verdict"; exit 1 ;;
           esac
       - name: Refuse a cancelled verdict
