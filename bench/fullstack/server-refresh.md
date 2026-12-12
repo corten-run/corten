@@ -5,6 +5,28 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Phoenix and OTP security refresh, 2026-12-10
+
+Both the item-page and Live Delivery apps require
+[Phoenix 1.8.18](https://hex.pm/packages/phoenix/1.8.18) for the
+[published socket message memory fix](https://github.com/phoenixframework/phoenix/security/advisories/GHSA-mp48-9ff3-7rrv),
+and both builders move to the rebuilt `elixir:1.20.5-otp-29` index
+`sha256:d1bb8fde23a55a659c2059417ce4ad099e3efc95e8b444315f5874877fccd02e`, whose
+amd64 image reports [OTP 29.2](https://github.com/erlang/otp/releases/tag/OTP-29.2)
+(ERTS 17.1.3). Phoenix 1.8.18 has the same requirements as 1.8.17, so only its
+lock entry changes. Other locked versions, the Debian 13.8 release runtime and
+the workloads stay the same. Future builds use the new inputs; past comparisons
+keep the versions they recorded. This is not a performance comparison.
+
+## Phoenix LiveView security refresh, 2026-12-09
+
+Both the item-page and Live Delivery apps require
+[Phoenix LiveView 1.2.16](https://hex.pm/packages/phoenix_live_view/1.2.16)
+for the [published security fix](https://osv.dev/vulnerability/EEF-CVE-2026-144442).
+Other locked versions, the pinned builder and runtime bases, and the workloads
+stay the same. Rebuilt app images include the new dependency; past comparisons
+keep the versions they recorded. This is not a performance comparison.
+
 ## Phoenix server dependency refresh, 2026-12-07
 
 Both the item-page and LiveView applications move Bandit from 1.14.1 to
@@ -519,3 +541,31 @@ whose x/net requirement matches the app's existing 0.63.0 pin. The Live Gin
 lock, Go image, and workload are unchanged. This changes a dependency input for
 future builds, not the measured inputs of saved results. No performance effect
 was measured.
+
+## Fullstack Express Helmet (2026-12-09)
+
+The Fullstack Express app takes [Helmet 9.0.0](https://github.com/helmetjs/helmet/blob/v9.0.0/CHANGELOG.md#900---2026-12-08)
+for its matched profile. The pinned Node 26 already meets the new Node 22 minimum,
+and the profile supplies directive arrays and a nonempty referrer policy. The
+middleware settings, default profile, Live Express app and existing reservations
+are unchanged. This changes a dependency input to future builds, not earlier
+results. No performance effect was measured.
+
+## Gin Go security refresh (2026-12-09)
+
+Both Gin apps build with [Go 1.27.5](https://go.dev/doc/devel/release#go1.27.5)
+on the same digest-pinned Alpine 3.24 builder, and both modules select
+[`golang.org/x/net` v0.64.0](https://proxy.golang.org/golang.org/x/net/@v/v0.64.0.info).
+The Live app also takes the required `x/crypto` v0.60.0. The Gin framework,
+Debian runtime bases, and workload settings are unchanged. Future builds use
+the new Go standard library and module graph; earlier results retain the
+inputs they recorded. No performance effect was measured.
+
+## Rails Puma (2026-12-09)
+
+Both Rails locks take [Puma 8.2.0](https://github.com/puma/puma/releases/tag/v8.2.0).
+It adds a Date response header, tightens HTTP parsing and bounds the time to
+receive request headers. Its Ruby and nio4r requirements are unchanged. The
+Rails app source, server configuration and all other locked gems stay unchanged.
+Future builds use the new Puma; pinned reservations and saved results keep
+their original inputs. No performance effect was measured.

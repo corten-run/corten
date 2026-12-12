@@ -246,10 +246,10 @@ async fn fault(State(shared): State<Shared>, Json(input): Json<Value>) -> corten
 
 async fn live(State(shared): State<Shared>, since: Since) -> corten::Result<corten::Relay> {
     let (parts, body) = observed(shared, since)?.into_parts();
-    Ok(corten::Relay::new(parts.status, parts.headers, corten::http::Body::new(body)))
+    Ok(corten::Relay::new(parts.status, parts.headers, body))
 }
 
-fn observed(shared: Shared, since: Since) -> corten::Result<Response<Observed>> {
+fn observed(shared: Shared, since: Since) -> corten::Result<Response<corten::http::Body>> {
     let mut p = shared.0.lock().unwrap();
     if p.blocked || p.readers.len() >= 16 {
         return Err(corten::Error::status(StatusCode::SERVICE_UNAVAILABLE));
@@ -262,7 +262,10 @@ fn observed(shared: Shared, since: Since) -> corten::Result<Response<Observed>> 
     p.readers.insert(id, Reader { delivered, duplicate: None, last_frame: None, waker: None });
     let close = p.close;
     let (parts, body) = body.into_parts();
-    Ok(Response::from_parts(parts, Observed { body, shared: shared.clone(), close, first: true, from, id }))
+    Ok(Response::from_parts(
+        parts,
+        corten::http::Body::wrap_feed(body, |body| Observed { body, shared: shared.clone(), close, first: true, from, id }),
+    ))
 }
 
 pub struct Observed {

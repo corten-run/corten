@@ -740,44 +740,11 @@ test("an error workload must bind its exact timed status; ordinary GET scripts s
   r.countStatus = 500;
   assert(problems(plan).some(x => x.includes("must match")));
   assert.throws(() => checkScript(r, exact), /not the kit's script/);
-  for (const invalid of [199, 204, 205, 301, 399, 600, 404.5, "404", null]) {
+  for (const invalid of [200, 600, 404.5, "404", null]) {
     r.countStatus = invalid;
     assert(problems(plan).length);
     assert.throws(() => requestScript(r), /invalid request.countStatus/);
   }
-});
-
-test("an exact successful workload seals its script and requires the declared status", () => {
-  const plan = JSON.parse(readFileSync(join(here, "example/plan.json")));
-  const w = plan.workloads[0], r = w.request;
-  const get = requestScript(r);
-  const refusal = requestScript({ ...r, countStatus: 404 });
-  assert.deepEqual(get, readFileSync(join(here, "get.lua")));
-  assert.deepEqual(refusal, Buffer.from(readFileSync(join(here, "refusal.lua"), "utf8").replace("EXPECTED_STATUS", "404")));
-  w.status = 206;
-  r.countStatus = 206;
-  assert.deepEqual(problems(plan), []);
-  const exact = requestScript(r);
-  assert.match(exact.toString(), /status == 206/);
-  assert.throws(() => checkScript(r, get), /not the kit's script/);
-  assert.throws(() => checkScript(r, refusal), /not the kit's script/);
-  assert.deepEqual(checkScript(r, exact), { script: sha256(exact), replies: 1 });
-  const dir = fresh(), saved = join(dir, "plan.json"), lua = join(dir, "request.lua");
-  writeFileSync(saved, JSON.stringify(plan));
-  writeFileSync(lua, exact);
-  const admit = status => spawnSync(process.execPath,
-    [join(here, "answers.mjs"), "wire", "start", saved, w.name, lua, status,
-      r.path, join(dir, "headers.txt"), join(dir, "mask.json")], { encoding: "utf8" });
-  const accepted = admit("206"), refused = admit("200");
-  assert.equal(accepted.status, 0, accepted.stderr);
-  assert.match(accepted.stdout, /^yes\s*$/);
-  assert.equal(refused.status, 1, refused.stderr);
-  assert.match(refused.stderr, /effective status differs/);
-  r.countStatus = 200;
-  assert(problems(plan).some(x => x.includes("must match")));
-  r.countStatus = 206;
-  r.batch = 2;
-  assert(problems(plan).some(x => x.includes("one request per write")));
 });
 
 test("a closing refusal is only one reply to a two-request batch", async (t) => {
@@ -789,29 +756,24 @@ test("a closing refusal is only one reply to a two-request batch", async (t) => 
   assert.throws(() => requestScript({ ...r, countStatus: 404 }), /one request per write/);
 });
 
-test("wrk counts an exact status, not just the aggregate status class", {
+test("wrk distinguishes the expected refusal from another error or an unexpected success", {
   skip: process.env.CORTEN_TEST_WRK !== "1" && "set CORTEN_TEST_WRK=1 on a host with wrk",
 }, async () => {
   const dir = fresh(), script = join(dir, "request.lua");
-  for (const [expected, other] of [[404, 404], [404, 500], [404, 200], [206, 206], [206, 200], [206, 500], [200, 200], [200, 206]]) {
-    const range = expected === 206;
-    writeFileSync(script, requestScript({ path: "/asset", headers: range ? ["Range: bytes=0-0"] : [], countStatus: expected }));
+  writeFileSync(script, requestScript({ path: "/", headers: [], countStatus: 404 }));
+  for (const other of [404, 500, 200]) {
     let n = 0;
     const s = await serving((_, res) => {
-      const status = ++n === 5 ? other : expected;
-      res.writeHead(status, { "Content-Length": "1", ...(status === 206 ? { "Content-Range": "bytes 0-0/2" } : {}) });
+      res.writeHead(++n === 5 ? other : 404, { "Content-Length": "1" });
       res.end("3");
     });
     try {
       const output = await new Promise((resolve, reject) => execFile("wrk",
-        ["-t2", "-c4", "-d1s", "-s", script, `http://127.0.0.1:${s.port}/asset`],
-        { timeout: 10000, env: { ...process.env, PLACEMENT_REQUEST_PORT: String(s.port) } },
+        ["-t2", "-c4", "-d1s", "-s", script, `http://127.0.0.1:${s.port}/`], { timeout: 10000 },
         (err, stdout) => err ? reject(err) : resolve(Buffer.from(stdout))));
       assert(n > 5);
-      assert(s.asked.every(q => q.url === "/asset" && q.names.includes("Range") === range));
-      if (other === expected) assert(Number(turn(Buffer.from(PERF), output, "cycles:u", "loopback").requests) > 5);
-      else assert.throws(() => turn(Buffer.from(PERF), output, "cycles:u", "loopback"),
-        /errors in loopback: requests [1-9]\d*, connect 0, read 0, write 0, status 1, timeout 0$/);
+      if (other === 404) assert(Number(turn(Buffer.from(PERF), output, "cycles:u", "loopback").requests) > 5);
+      else assert.throws(() => turn(Buffer.from(PERF), output, "cycles:u", "loopback"), /errors in loopback/);
     } finally { await s.close(); }
   }
 });

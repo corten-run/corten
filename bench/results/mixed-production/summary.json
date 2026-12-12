@@ -1,0 +1,444 @@
+{
+  "schema": "benchmark-publication/v1",
+  "run": {
+    "group": "mixed-production",
+    "commit": "ac299f4fc886d8e12647da8fa54fef367fa46f9d",
+    "size": "c-8",
+    "region": "sfo2",
+    "startedAt": "2026-12-11T13:28:18Z",
+    "exitCode": 0
+  },
+  "data": {
+    "functionalPassed": false,
+    "planned": 3,
+    "comparisonEligible": false,
+    "unpinned": false,
+    "rows": [
+      {
+        "app": "corten",
+        "passed": 50,
+        "total": 53,
+        "findings": {
+          "cancel": [
+            1,
+            4,
+            40
+          ],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 8.02078898805442
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.098567967847774
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.071311707397278
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "calibration-or-window-rejected",
+                "rate": 1.3335817258162768
+              },
+              {
+                "outcome": "calibration-or-window-rejected",
+                "rate": 1.3350868115640084
+              },
+              {
+                "outcome": "calibration-or-window-rejected",
+                "rate": 1.329726173665398
+              }
+            ],
+            "calibration": "calibration-or-window-rejected"
+          }
+        ]
+      },
+      {
+        "app": "aspnet",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 8.06206733350662
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.081860511189195
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.047573571025456
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 1.3610115248319576
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3601466080120177
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3550670993827214
+              }
+            ],
+            "calibration": "measured"
+          }
+        ]
+      },
+      {
+        "app": "spring",
+        "passed": 47,
+        "total": 53,
+        "findings": {
+          "cancel": [
+            1,
+            4,
+            40
+          ],
+          "deadline": [
+            10,
+            15,
+            35
+          ]
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 7.735961511380795
+              },
+              {
+                "outcome": "measured",
+                "rate": 7.6319653623517665
+              },
+              {
+                "outcome": "measured",
+                "rate": 7.569760677205051
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "calibration-or-window-rejected",
+                "rate": 0.36865977607107214
+              },
+              {
+                "outcome": "calibration-or-window-rejected",
+                "rate": 0.3680704187271858
+              },
+              {
+                "outcome": "calibration-or-window-rejected",
+                "rate": 0.36873799820516173
+              }
+            ],
+            "calibration": "calibration-or-window-rejected"
+          }
+        ]
+      },
+      {
+        "app": "django",
+        "passed": 50,
+        "total": 53,
+        "findings": {
+          "cancel": [
+            1,
+            4,
+            40
+          ],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 7.4699075620026365
+              },
+              {
+                "outcome": "measured",
+                "rate": 7.442153780148606
+              },
+              {
+                "outcome": "measured",
+                "rate": 7.438343287347809
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "calibration-or-window-rejected",
+                "rate": 0.9636134071797113
+              },
+              {
+                "outcome": "calibration-or-window-rejected",
+                "rate": 0.962651784667727
+              },
+              {
+                "outcome": "calibration-or-window-rejected",
+                "rate": 0.962876652734277
+              }
+            ],
+            "calibration": "calibration-or-window-rejected"
+          }
+        ]
+      },
+      {
+        "app": "express",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 8.12130694175281
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.173762790987071
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.086383633561315
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 1.3583161996832884
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3581783755795673
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.360734618072906
+              }
+            ],
+            "calibration": "measured"
+          }
+        ]
+      },
+      {
+        "app": "fastapi",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 7.763294771987545
+              },
+              {
+                "outcome": "measured",
+                "rate": 7.690358066111996
+              },
+              {
+                "outcome": "measured",
+                "rate": 7.687439516852911
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 1.354404697507817
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3534392436732954
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3537594004952875
+              }
+            ],
+            "calibration": "measured"
+          }
+        ]
+      },
+      {
+        "app": "topcoat",
+        "passed": 50,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": [
+            10,
+            15,
+            35
+          ]
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 8.21364036900342
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.082161637533945
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.106665564549706
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "calibration-or-window-rejected",
+                "rate": 0.3725730338556452
+              },
+              {
+                "outcome": "calibration-or-window-rejected",
+                "rate": 0.3729174523202082
+              },
+              {
+                "outcome": "calibration-or-window-rejected",
+                "rate": 0.3727064499858093
+              }
+            ],
+            "calibration": "calibration-or-window-rejected"
+          }
+        ]
+      },
+      {
+        "app": "gin",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 8.207437804060156
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.160651011710705
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.186788539802011
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 1.3598419152693069
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3556937644548026
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3601046500605867
+              }
+            ],
+            "calibration": "measured"
+          }
+        ]
+      },
+      {
+        "app": "drogon",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 8.183499902748572
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.275095952145888
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.227750842333915
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 1.3570601441868808
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3574765692976802
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.357458042824115
+              }
+            ],
+            "calibration": "measured"
+          }
+        ]
+      }
+    ]
+  }
+}

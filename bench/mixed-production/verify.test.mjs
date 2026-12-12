@@ -14,13 +14,13 @@ import { cpuSettings } from "../catalog/contract.mjs";
 import { summarizeSamples } from "../catalog/stats.mjs";
 import { boundedFeatureProfile, featureProfile, qualification as qualifyProbes } from "../marketplace/feature-contract.mjs";
 import { qualificationProbes } from "../marketplace/qualification-fixture.mjs";
-import { captureSource, checkCell, combine, expectedOutcome, oracle, sha256, unsent } from "./capture.mjs";
+import { captureSource, checkCell, combine, expectedOutcome, functionalFindings, oracle, sha256, unsent } from "./capture.mjs";
 import { loadCycle } from "./load-capture.mjs";
 import { calibrationPolicy, deriveWindow, observedCpuCeiling } from "./metrics.mjs";
 import { resourceCoveragePolicy, mergeResourceSamples } from "./resources.mjs";
 import { reconcileLedger, upstreamManifest, upstreamPhase } from "./upstream-ledger.mjs";
 import { parseArgs } from "./run.mjs";
-import { mixedQualificationProfile, validateSaved } from "./verify.mjs";
+import { mixedQualificationProfile, nativeObservation, validateSaved } from "./verify.mjs";
 import { packTimingEvidence } from "./producer-evidence.mjs";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { createServer } from "node:http";
@@ -28,7 +28,6 @@ import { chromium } from "@playwright/test";
 import { nativeTransport } from "./native.mjs";
 import { createExecutionEvidence } from "./execution-evidence.mjs";
 import { finalizeExecutionInputs, prepareExecutionInputs } from "./execution-inputs.mjs";
-import { sourceAuditIdentity, verifySourceAudit } from "./source-audit.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const git = (args, input) => {
@@ -175,9 +174,27 @@ async function changed(path, mutate, check) {
 }
 const failed = (result) => { assert.equal(result.verdict, "failed", JSON.stringify(result.issues)); assert.equal(result.comparisonEligible, false); };
 
+test("saved redirect refusal retains the real HTTP clock only as diagnostic evidence", () => {
+  const request = plan.requests.find((r) => r.method === "POST"), { id, source, category, locale, variant, client } = request;
+  const value = { row: { ...unsent(request), outcome: "network-error", error: "network-error" }, evidence: { requestId: id, source,
+    gaps: ["capture-failed-after-primary-start"], stages: [{ stage: "primary", status: 303, error: null, elapsedMs: 2,
+      decodedBodyBytes: 0, decodedBodySha256: sha256(Buffer.alloc(0)) }] },
+    operation: { requestId: id, category, locale, variant, client, startedMs: 0, primaryStartedMs: 1, finishedMs: 4,
+      journeyMs: 4, primaryMs: 2, outcome: "network-error", status: 0, nativeHttpResponses: 1 }, incomplete: false };
+  const observe = (v) => nativeObservation(v, request, assert.fail, undefined, true);
+  assert.equal(observe(value).operation.primaryMs, 2);
+  assert.throws(() => nativeObservation(value, request));
+  for (const mutate of [
+    (v) => { v.evidence.gaps = []; }, (v) => { v.evidence.stages[0].status = 200; },
+    (v) => { v.row.page = {}; }, (v) => { v.operation.primaryMs = 1; },
+  ]) {
+    const changed = structuredClone(value); mutate(changed); assert.throws(() => observe(changed));
+  }
+});
+
 // This vector uses actual local HTTP failures and locked cached tooling. Docker
-// lifecycle and independent-audit inputs are explicitly synthetic unit vectors,
-// never receipts offered to a collector as framework or independent audit proof.
+// lifecycle inputs are explicitly synthetic unit vectors,
+// never evidence offered to a collector as native framework proof.
 test("complete native HTTP failure evidence admits a gated negative attempt, never a ranking", {
   skip: process.env.MIXED_NATIVE_CLOSURE_TESTS !== "1",
 }, async () => {
@@ -185,7 +202,7 @@ test("complete native HTTP failure evidence admits a gated negative attempt, nev
   const previousFolder = folder;
   folder = mkdtempSync(join(tmpdir(), "mixed-saved-verifier-"));
   const { cpSync } = await import("node:fs"); cpSync(previousFolder, folder, { recursive: true });
-  const s = read("summary.json"); s.functionalPassed = false; s.sourceAudits = {};
+  const s = read("summary.json"); s.functionalPassed = false;
   s.tools.playwright = JSON.parse(tracked["package-lock.json"]).packages["node_modules/@playwright/test"].version;
   const server = createServer((_req, res) => { res.writeHead(500, { "content-type": "text/html", "set-cookie": "session=credential-canary" }); res.end("native unavailable"); });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -196,7 +213,7 @@ test("complete native HTTP failure evidence admits a gated negative attempt, nev
       const driver = await nativeTransport({ browser, base: `http://127.0.0.1:${server.address().port}`, settings: s.options });
       const saved = {}, modes = new Map();
       try {
-        const result = await captureSource({ plan, records, app: "corten", source, transport: driver, settings: s.options,
+        const result = await captureSource({ plan, records, app: "corten", source, transport: driver, settings: s.options, reportOutcomeMismatch: false,
           injector: { async begin(id, mode) { modes.set(id, mode); }, async read(id) {
             return { requests: 0, completed: 0, cancelled: 0, pending: 0, events: [], mode: modes.get(id) };
           } }, save: async (request, value) => { saved[request.id] = structuredClone(value); } });
@@ -214,12 +231,6 @@ test("complete native HTTP failure evidence admits a gated negative attempt, nev
       }
       entry.cells.sort((a, b) => Number(a.requestId.slice(8)) - Number(b.requestId.slice(8)));
       const capture = combine(plan, app, parts); entry.oracle = oracle(plan, capture, records); save(`${app}-capture.json`, capture);
-      const paths = entry.buildInputs.map((f) => f.path), identity = sourceAuditIdentity(s, app);
-      const receipt = { schema: "json-api-native-audit/v1", identity, auditor: "synthetic-unit-vector-not-independent-review", auditedAt: "2026-11-12T00:00:00Z",
-        traceContext: { requestScoped: true, delayedWorkRetainsTrace: true, noAmbientCurrentOperation: true }, findings: [],
-        verified: { typedCompleteRecord: true, nativeSerialization: true, noOutputCache: true, noJsonPassthrough: true, fixtureParsedAtStartup: true, requestTimeFetchParse: true, upstreamErrors: true }, sourceFiles: entry.buildInputs };
-      const verified = verifySourceAudit(receipt, identity, { files: Object.fromEntries(paths.map((p) => [p, tracked[p]])), sourceFiles: entry.buildInputs }, entry.image);
-      const path = `source-audits/${app}.json`; save(path, { ...verified, receipt }); s.sourceAudits[app] = { eligible: true, failure: null, artifact: ref(path) };
     }
     mkdirSync(join(folder, "execution"));
     s.executionInputs = prepareExecutionInputs({ folder, buildRoot: join(folder, "build-source"), repo, commit,
@@ -267,9 +278,6 @@ test("complete native HTTP failure evidence admits a gated negative attempt, nev
     assert.ok(Object.values(result.apps).every((app) => ["fixture", "api"].every((source) => app.execution[source].healthy)));
     assert.equal(sha256(readFileSync(join(folder, "summary.json"))), before);
     await changed("summary.json", (v) => { v.functionalPassed = true; }, failed);
-    await changed("summary.json", (v) => { delete v.sourceAudits.corten; }, (r) => {
-      assert.equal(r.verdict, "blocked"); assert.equal(r.attemptComplete, false); assert.equal(r.comparisonEligible, false);
-    });
     const dependency = read("execution/inputs.json").packages[0].files[0].path;
     const bytes = readFileSync(join(folder, dependency));
     try { save(dependency, Buffer.from("mutated mounted executable")); failed(await verify()); } finally { writeFileSync(join(folder, dependency), bytes); }
@@ -432,12 +440,11 @@ test("a retained tar link is rejected even when its forged summary/image hashes 
   } finally { writeFileSync(join(folder, path), old); writeFileSync(join(folder, "summary.json"), oldSummary); }
 });
 
-async function addWindow({ redirects = false } = {}) {
+async function addWindow({ redirects = false, observeFindings = false } = {}) {
   const app = "corten", source = "fixture", stage = "steady", pass = 1, dir = `measurement/${app}/${source}/${stage}-${pass}`;
   const cpus = cpuSettings({ CATALOG_APP_CPUS: "0", CATALOG_LOAD_CPUS: "1-4", CATALOG_API_CPUS: "5-6" });
   const timing = summary.timing = { schema: "mixed-native-measurement/v1", nativeProfile: summary.options.profile, planSha256: plan.sha256,
     cpus, calibrationPolicy, resourceCoveragePolicy, qualified: false, calibrated: false, complete: false, comparisonEligible: false, timingBlocked: true,
-    sourceAudits: Object.fromEntries(inventory.map((a) => [a, { eligible: false, failure: "missing-or-invalid-independent-native-source-audit" }])),
     cells: Object.fromEntries(inventory.map((a) => [a, Object.fromEntries(["fixture", "api"].map((s) => [s, {
       qualification: null, calibration: null, passes: [1, 2, 3].map((pass) => ({ pass, outcome: "not-run", metrics: null })),
     }]))])) };
@@ -494,11 +501,11 @@ async function addWindow({ redirects = false } = {}) {
   save(`${dir}/final-upstream-ledger.json`, { admission, ledger }); save(`${dir}/resource-boundaries.json`, boundaries);
   save(`${dir}/stats.log.json`, { samples: statsSamples, summary: statsSummary });
   save(`${dir}/stats.log`, Buffer.from(Object.values(names).flatMap((Name) => statsSamples[Name].map(() => JSON.stringify({ Name, CPUPerc: "10%", MemUsage: "64MiB / 1GiB" }))).join("\n") + "\n"));
-  save(`${dir}/settings.json`, { plan, records, app, source, settings: summary.options, seconds: 1, warmup: 1, tailSeconds: summary.options.tailSeconds,
+  save(`${dir}/settings.json`, { plan, records, app, source, ...(observeFindings ? { observeFindings } : {}), settings: summary.options, seconds: 1, warmup: 1, tailSeconds: summary.options.tailSeconds,
     maxCycles: summary.options.maxCycles, folder: `/out/${dir}`, startupObservation, base: "http://127.0.0.1:8080",
     upstream: `http://${summary.runId}-${stage}-${pass}-${app}-${source}-up:8080`, readbackPath: "/api/alerts" });
   save(`${dir}/receipt.json`, raw);
-  const metrics = deriveWindow({ ...raw, captures, warmups, plan, records, quotas: Object.fromEntries(Object.entries(cpus).map(([r, c]) => [r === "api" ? "upstream" : r, observedCpuCeiling(c)])) });
+  const metrics = deriveWindow({ ...raw, captures, warmups, plan, records, observeFindings, quotas: Object.fromEntries(Object.entries(cpus).map(([r, c]) => [r === "api" ? "upstream" : r, observedCpuCeiling(c)])) });
   timing.cells.corten.fixture.passes[0] = { pass: 1, outcome: "measured", artifact: ref(`${dir}/receipt.json`), metrics, stats: statsSummary };
   const actualProbes = qualificationProbes(source), q = qualifyProbes(actualProbes, source);
   const qualification = { schema: "mixed-native-qualification/v1", app, source, imageId: summary.apps[app].image.id, nativeProfile: summary.options.profile,
@@ -512,6 +519,41 @@ async function addWindow({ redirects = false } = {}) {
   save("summary.json", { ...summary, ...archivedIdentity }); return dir;
 }
 
+test("saved timing replays windows beside an independent adapter's functional findings", async () => {
+  await setup();
+  const app = "topcoat", request = plan.requests.find((r) => r.source === "fixture" && r.method === "GET");
+  const path = `${app}/fixture/${request.id}.json`, capturePath = `${app}/fixture/capture.json`, combinedPath = `${app}-capture.json`;
+  await withSavedFiles(["summary.json", path, capturePath, combinedPath], async () => {
+    await addWindow({ observeFindings: true });
+    try {
+      const actual = read(path), source = read(capturePath), combined = read(combinedPath), s = read("summary.json");
+      actual.row = unsent(request, "dropped"); actual.evidence = { requestId: request.id, source: request.source, gaps: [], stages: [] };
+      source.capture.results[request.index] = actual.row; actual.check = checkCell(plan, source.capture, records, request); save(path, actual);
+      const update = (cells) => Object.assign(cells.find((c) => c.requestId === request.id), { outcome: "dropped", status: 0, ...actual.check, gaps: [] });
+      update(source.cells); save(capturePath, source);
+      combined.results[request.index] = actual.row; save(combinedPath, combined);
+      s.apps[app].oracle = oracle(plan, combined, records); update(s.apps[app].cells);
+      for (const entry of Object.values(s.apps)) for (const capture of Object.values(entry.sources)) capture.container.restartCount = 0;
+      s.functionalPassed = false;
+      s.timingExcluded = {};
+      s.functionalFindings = { [app]: functionalFindings(plan, s.apps[app].cells) };
+      s.timing.calibratedApps = []; s.timing.timedApps = [];
+      save("summary.json", s);
+      const result = await verify();
+      assert.equal(result.verdict, "blocked", JSON.stringify(result.issues)); // Synthetic fixture lacks full physical proof.
+      assert.equal(result.measurement.cells.corten.fixture.passes[0].primaryAttempts, 66);
+      assert.deepEqual(result.measurement.cells[app].fixture.outcomes.passes, ["not-run", "not-run", "not-run"]);
+      assert.match(result.functionalFindings[app].find((c) => c.requestId === request.id).reason, /expected completed, got dropped/);
+      assert.deepEqual(result.timingExcluded, {});
+      await changed("summary.json", (v) => { v.functionalFindings[app] = []; }, failed);
+      await changed("summary.json", (v) => { v.timingExcluded[app] = "no functional requests answered"; }, failed);
+    } finally {
+      summary.timing = null;
+      const target = resolve(folder, "measurement"); assert.equal(dirname(target), resolve(folder)); rmSync(target, { recursive: true });
+    }
+  });
+});
+
 test("saved windows rederive metrics and retain v1 proof blockers despite asserted qualification", async () => {
   await setup();
   const old = readFileSync(join(folder, "summary.json")), dir = await addWindow();
@@ -519,7 +561,6 @@ test("saved windows rederive metrics and retain v1 proof blockers despite assert
     const result = await verify(); assert.equal(result.verdict, "blocked", JSON.stringify(result.issues));
     assert.equal(result.measurement.cells.corten.fixture.passes[0].primaryAttempts, 66);
     assert.ok(result.issues.some((i) => i.code === "v1-qualification-raw-probes-not-retained"));
-    assert.ok(result.issues.some((i) => i.code === "independent-native-source-audit-missing"));
     assert.equal(result.comparisonEligible, false);
     await changed("summary.json", (s) => { s.timing.cells.corten.fixture.passes[0].metrics.primaryAttempts++; }, failed);
     await changed("summary.json", (s) => { s.timing.cells.corten.fixture.aggregate = { primaryHttpP99Ms: { median: 0, min: 0, max: 0 } }; }, failed);
@@ -882,12 +923,12 @@ test("semantic genuine unsent drops remain oracle-valid recorded failures, not i
   await withSavedFiles(["summary.json", path, capturePath, combinedPath], async () => {
     const actual = read(path), source = read(capturePath), combined = read(combinedPath), s = read("summary.json");
     actual.row = unsent(request, "dropped"); actual.evidence = { requestId: request.id, source: request.source, gaps: [], stages: [] };
-    source.capture.results[request.index] = actual.row; actual.check = checkCell(plan, source.capture, records, request); save(path, actual);
+    source.capture.results[request.index] = actual.row; actual.check = checkCell(plan, source.capture, records, request, false); save(path, actual);
     assert.deepEqual(actual.check, { passed: false, error: null });
-    Object.assign(source.cells.find((c) => c.requestId === request.id), { outcome: "dropped", status: 0, passed: false, error: null, gaps: [] }); save(capturePath, source);
+    Object.assign(source.cells.find((c) => c.requestId === request.id), { outcome: "dropped", status: 0, ...actual.check, gaps: [] }); save(capturePath, source);
     combined.results[request.index] = actual.row; save(combinedPath, combined); s.apps.corten.oracle = oracle(plan, combined, records);
     assert.equal(s.apps.corten.oracle.valid, true); assert.equal(s.apps.corten.oracle.result.functionalPassed, false);
-    Object.assign(s.apps.corten.cells.find((c) => c.requestId === request.id), { outcome: "dropped", status: 0, passed: false, error: null, gaps: [] });
+    Object.assign(s.apps.corten.cells.find((c) => c.requestId === request.id), { outcome: "dropped", status: 0, ...actual.check, gaps: [] });
     s.functionalPassed = false; save("summary.json", s);
     const before = objectInventory(folder), result = await verify(); assert.deepEqual(objectInventory(folder), before);
     assert.equal(result.verdict, "blocked", JSON.stringify(result.issues)); assert.equal(result.functionalPassed, false); assert.equal(result.comparisonEligible, false);

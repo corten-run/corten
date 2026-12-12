@@ -1,6 +1,6 @@
 // The probe bench/request-cost counts.
 //
-// Usage: <bin> <port> <api|short-head|pages|public-page|answers|rebuilt|screen|switch>
+// Usage: <bin> <port> <api|short-head|pages|public-page|answers|response-fields|rebuilt|screen|switch>
 //   api, an app with an API and no pages:
 //     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
 //     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
@@ -280,16 +280,49 @@ mod stalled_offer;
 #[cfg(feature = "strict-pipelining")]
 mod strict_check;
 
+/// Long enough for App's conditional compression decision.
+struct Static;
+impl corten::assets::Embed for Static {
+    const DIR: &'static str = "";
+    const OWNER: &'static str = "probe::Static";
+    const FILES: &'static [(&'static str, &'static [u8])] = &[("track.vtt", &{
+        let mut bytes = [0; 3520];
+        let mut i = 0;
+        while i < bytes.len() {
+            // Number each block, so no other 1,024-byte window can equal the range.
+            bytes[i] = match i % 89 {
+                0 => b'~',
+                1 => 33 + (i / 89) as u8,
+                at => 33 + at as u8,
+            };
+            i += 1;
+        }
+        bytes
+    })];
+}
+
+struct Pass;
+impl Middleware for Pass {
+    async fn call(&self, req: corten::http::Request, next: impl corten::Next) -> corten::http::Response {
+        next.run(req).await
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
+    let usage = "usage: <port> <api|short-head|pages|public-page|answers|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
         Some("--strict-pipelining") if matches!(args[2].as_str(), "api" | "check-mode") => true,
         Some(_) => return Err("--strict-pipelining is supported only with the api and check-mode configurations".into()),
     };
+    if args.get(2).is_some_and(|name| name == "static-pass") {
+        let (app, own) = switched(App::new(Routes::new()).assets(Static), own_http1()?)?;
+        let listener = listen(port, "static-pass", own, false)?;
+        return Ok(corten::serve_on(vec![listener], app.middleware(Pass)).await?);
+    }
     if args.get(2).is_some_and(|name| name == "rebuilt") {
         // Select the connection before the middleware changes the app's type.
         let (app, own) = switched(App::new(rebuilt::router()), own_http1()?)?;
@@ -303,6 +336,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("pages") => App::new(pages::router()),
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
         Some("answers") => App::new(answers::router()),
+        Some("response-fields") => App::new(response_fields::router()),
+        Some("static") => App::new(Routes::new()).assets(Static),
         Some("screen") => App::new(screens::router()),
         Some("prefills") => App::new(prefills_routes::router()),
         Some("check-mode" | "detect-mode") => App::new(mode_check::router()).max_request_head(MODE_HEAD_LIMIT),
@@ -406,6 +441,24 @@ async fn media_stream() -> corten::Media {
 
 async fn typed_json() -> Json<i64> {
     Json(42)
+}
+
+#[corten::routes]
+mod response_fields {
+    #[route("/cookie-path", get = crate::cookie_path)]
+    pub struct CookiePath;
+
+    #[route("/redirect-target", get = crate::redirect_target)]
+    pub struct RedirectTarget;
+}
+
+async fn cookie_path() -> corten::JsonResponse {
+    Json(1u32).with_cookie(corten::security::cookie::SetCookie::new("a", "1").path("/caf\u{e9}"))
+}
+
+async fn redirect_target(req: Req) -> HtmlResult {
+    let target: corten::http::Uri = "/caf\u{e9}?city=Z\u{fc}rich".parse().expect("valid fixture URI");
+    req.moved(&target)
 }
 
 #[corten::routes]

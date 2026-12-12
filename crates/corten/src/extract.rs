@@ -468,8 +468,8 @@ pub fn pieces_up_to(body: Body, max: usize) -> Pieces {
 
 std::thread_local! {
     /// What a read of the request body waited for during the handler's poll that the deadline is
-    /// making ([`crate::page`]'s `within`): set by [`Arriving`] and [`reading_past`], cleared
-    /// before each poll.
+    /// making ([`crate::page`]'s `within_deadline` and `within_late`): set by [`Arriving`] and
+    /// [`reading_past`], cleared before each poll.
     static WAITED: std::cell::Cell<Waited> = const { std::cell::Cell::new(Waited::Nothing) };
 }
 

@@ -110,15 +110,16 @@ for (const stalled of [false, true]) test(`feed recovery refuses a late subscrip
       matches.delete(match);
       return Promise.resolve();
     },
-    evaluate(fn, name) {
-      assert.equal(name, "refused");
+    evaluate(fn, input) {
       if (!calls.length) {
+        assert.equal(input.name, "refused");
         calls.push("start");
-        lateStart = () => fn(name);
+        lateStart = () => fn(input);
         return never();
       }
+      assert.equal(input, "refused");
       calls.push("stop");
-      return Promise.resolve(fn(name));
+      return Promise.resolve(fn(input));
     },
     async close() { assert.fail("the case does not own the shared page"); },
   };

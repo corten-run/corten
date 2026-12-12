@@ -67,12 +67,14 @@
 //!    so the same stream can be cut differently for it. The class is of that head, not the stream:
 //!    the bytes from where the first request neither server answered begins are as many as the limit
 //!    ([`unanswered_from`]), whatever was sent and answered before them, and no head ends in
-//!    the first that many of them ([`head_ends`]), whatever was sent behind it; this holds in
-//!    the bytes each pipe had accepted by the exchange's end, and each connection closed in the
-//!    snapshot that holds its refusal's end ([`refusal_with_code`]). Where hyper's
+//!    the first that many of them ([`head_ends`]), whatever was sent behind it. The 400 gives
+//!    evidence of bad grammar only from its own accepted input; on the 431 side the accepted
+//!    bytes must reach the limit in the write that begins the refusal. Each connection closed
+//!    in the snapshot that holds its refusal's end ([`refusal_with_code`]). Where hyper's
 //!    refusal is cut short by the fourth difference below, and so is not complete, the complete
 //!    one is hyper's replay over a wide pipe: the class holds only if that replay sent whole
-//!    what the cut began and differs from own's outcome by this class alone. It also holds a
+//!    what the cut began and differs from own's outcome by this class alone. If the cut began
+//!    a 431, its own first write must have reached the limit too. The class also holds a
 //!    malformed head both refuse with the same bytes, hyper's sent only once the last request
 //!    woke its connection ([`refused_late`]).
 //! 2. A chunked body with an LF that has no CR before it among its trailers is refused by
@@ -159,6 +161,12 @@
 //!    its extensions and trailers too; the class does not hold its 400 to more than 32 bytes of
 //!    empty lines before a head short of the limit ([`bodies_in_the_grammar`],
 //!    [`refused_as_a_head`]).
+//! 8. A final HTTP/1.0 answer that must close omits a misleading `keep-alive` token where
+//!    hyper leaves it in. Both sides must have accepted every answered request, until the
+//!    client's recorded FIN if its final fixed-length upload was cut. They must have sent the
+//!    same bytes apart from that token (and its separator or otherwise empty field) and closed
+//!    before the probe. If the FIN explains the difference, replaying without it must keep the
+//!    connection open and retain the token or wait for the rest of the cut upload.
 //!
 //! The servers of a run are on one thread, the run's own, over pipes in memory, with tokio's time
 //! paused: a client that waits for the server to go quiet waits until every task is idle, not for
@@ -172,9 +180,13 @@ use super::h1::{find, undated, undated_at, Dice};
 use super::*;
 use bytes::Bytes;
 use std::borrow::Cow;
+use std::future::poll_fn;
+use std::io::{self, IoSlice};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 
 /// The seed of the run the pull request reports, and of the smaller one in the suite.
 const SEED: u64 = 20_261_124;
@@ -192,13 +204,15 @@ pub(super) const QUIET: Duration = Duration::from_secs(2);
 const STALLED: Duration = Duration::from_secs(120);
 
 /// Listens on a channel: a connection is one end of a pipe the test made.
-pub(super) struct Piped(pub(super) tokio::sync::mpsc::UnboundedReceiver<DuplexStream>);
+pub(super) struct Piped<I = DuplexStream>(pub(super) tokio::sync::mpsc::UnboundedReceiver<I>);
 
-impl crate::Listener for Piped {
-    type Io = DuplexStream;
+type PipeSender<I = DuplexStream> = tokio::sync::mpsc::UnboundedSender<I>;
+
+impl<I: AsyncRead + AsyncWrite + Unpin + Send + 'static> crate::Listener for Piped<I> {
+    type Io = I;
     type Addr = ();
 
-    async fn accept(&mut self) -> (DuplexStream, ()) {
+    async fn accept(&mut self) -> (I, ()) {
         match self.0.recv().await {
             Some(io) => (io, ()),
             None => std::future::pending().await,
@@ -285,7 +299,10 @@ pub(super) fn app() -> App {
         .route("/echo", crate::router::any(echo))
         .route("/seen", crate::router::any(seen))
         .route("/switch", get(switch));
-    App::new(Routes::from(table))
+    let app = App::new(Routes::from(table));
+    #[cfg(feature = "json")]
+    let app = app.dev(false).api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })));
+    app
 }
 
 const SWITCH_BYTES: usize = 16;
@@ -354,7 +371,11 @@ fn serve(own: bool, head: usize) -> tokio::sync::mpsc::UnboundedSender<DuplexStr
 }
 
 /// [`serve`], for an app of a test's own.
-pub(super) fn serve_app(app: App, own: bool, head: usize) -> tokio::sync::mpsc::UnboundedSender<DuplexStream> {
+pub(super) fn serve_app(app: App, own: bool, head: usize) -> PipeSender {
+    serve_io(app, own, head)
+}
+
+fn serve_io<I: AsyncRead + AsyncWrite + Unpin + Send + 'static>(app: App, own: bool, head: usize) -> PipeSender<I> {
     let (connect, accepted) = tokio::sync::mpsc::unbounded_channel();
     let app = app.test_connection(own).max_request_head(head);
     tokio::spawn(crate::app::run(vec![Piped(accepted)], crate::app::plain, app, std::future::pending()));
@@ -423,19 +444,135 @@ pub(super) fn last_request(index: usize) -> String {
     format!("GET /seen?last={index} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
 }
 
-pub(super) async fn exchange(connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>, stream: &Stream) -> Outcome {
+pub(super) async fn exchange<I: CaptureIo>(connect: &PipeSender<I>, stream: &Stream) -> Outcome {
     observed_exchange(connect, stream).await.outcome
 }
 
 struct Exchange<T = Outcome> {
     outcome: T,
     submitted: Vec<u8>,
+    wire: Wire,
+    /// The client shut its sending side after the pipe took all the planned writes.
+    sent_fin: bool,
     /// How many bytes of the last request the pipe accepted: none where it was not sent, fewer
     /// than all where the server closed while it was being sent.
     probe: usize,
 }
 
-async fn observed_exchange(connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>, stream: &Stream) -> Exchange {
+#[derive(Default)]
+pub(super) struct PipeTrace {
+    accepted: usize,
+    emitted: usize,
+    // (Exclusive raw response offset, input accepted before the write.)
+    writes: Vec<(usize, usize)>,
+}
+
+struct ObservedIo(DuplexStream, Arc<Mutex<PipeTrace>>);
+
+pub(super) trait CaptureIo {
+    fn wrap(io: DuplexStream, trace: Arc<Mutex<PipeTrace>>) -> Self;
+}
+
+impl CaptureIo for DuplexStream {
+    fn wrap(io: DuplexStream, _: Arc<Mutex<PipeTrace>>) -> Self {
+        io
+    }
+}
+
+impl CaptureIo for ObservedIo {
+    fn wrap(io: DuplexStream, trace: Arc<Mutex<PipeTrace>>) -> Self {
+        Self(io, trace)
+    }
+}
+
+impl ObservedIo {
+    fn record_write(&mut self, poll: impl FnOnce(Pin<&mut DuplexStream>) -> Poll<io::Result<usize>>) -> Poll<io::Result<usize>> {
+        // Use the same lock as the client write, around the actual pipe operations. The task
+        // reading replies may see a write after the client has already submitted more input.
+        let mut trace = self.1.lock().unwrap();
+        let result = poll(Pin::new(&mut self.0));
+        if let Poll::Ready(Ok(n @ 1..)) = result {
+            trace.emitted += n;
+            let mark = (trace.emitted, trace.accepted);
+            match trace.writes.last_mut() {
+                Some(last) if last.1 == mark.1 => *last = mark,
+                _ => trace.writes.push(mark),
+            }
+        }
+        result
+    }
+}
+
+impl AsyncRead for ObservedIo {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for ObservedIo {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        self.record_write(|pipe| pipe.poll_write(cx, buf))
+    }
+
+    fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[IoSlice<'_>]) -> Poll<io::Result<usize>> {
+        self.record_write(|pipe| pipe.poll_write_vectored(cx, buf))
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.0.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+#[derive(Default)]
+struct Wire {
+    raw: Vec<u8>,
+    writes: Vec<(usize, usize)>,
+}
+
+impl Wire {
+    fn accepted_at(&self, raw: usize) -> Option<usize> {
+        if raw >= self.raw.len() {
+            return None;
+        }
+        let i = self.writes.partition_point(|&(end, _)| end <= raw);
+        self.writes.get(i).map(|&(_, accepted)| accepted)
+    }
+
+    fn accepted_at_final_head(&self) -> Option<usize> {
+        self.accepted_at(final_head(&self.raw)?.0.len())
+    }
+
+    fn accepted_at_normalized_offset(&self, offset: usize) -> Option<usize> {
+        // Only for a cut refusal: the earlier replies match after Date masking, and the
+        // cut may leave too little of the last line for final_head to find it on the raw wire.
+        let (mut lo, mut hi) = (offset, self.raw.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if undated_at(&self.raw, mid).1 < offset {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        self.accepted_at(lo)
+    }
+}
+
+impl Exchange {
+    fn evidence(&self) -> (&Outcome, &[u8], impl FnOnce() -> Option<usize> + '_) {
+        (&self.outcome, &self.submitted, || self.wire.accepted_at_final_head())
+    }
+}
+
+async fn observed_exchange<I: CaptureIo>(connect: &PipeSender<I>, stream: &Stream) -> Exchange {
     exchange_capturing(connect, stream, capture).await
 }
 
@@ -445,14 +582,30 @@ async fn observed_exchange(connect: &tokio::sync::mpsc::UnboundedSender<DuplexSt
 /// once the last request began, and whether it closed, are kept even where that request did not
 /// go out whole: a server that answers the part it read and closes is seen doing so, whether or
 /// not it reads the rest before it closes. How much of the request went out is `probe`.
-async fn exchange_capturing<T>(
-    connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>,
+async fn exchange_capturing<T, I: CaptureIo>(
+    connect: &PipeSender<I>,
     stream: &Stream,
     capture: impl FnOnce(usize, &[u8], bool, bool) -> T,
 ) -> Exchange<T> {
-    async fn submit(client: &mut (impl tokio::io::AsyncWrite + Unpin), mut rest: &[u8], sent: &mut Vec<u8>) -> bool {
+    async fn submit(
+        client: &mut (impl AsyncWrite + Unpin),
+        mut rest: &[u8],
+        sent: &mut Vec<u8>,
+        trace: &Mutex<PipeTrace>,
+    ) -> bool {
         while !rest.is_empty() {
-            let Ok(n @ 1..) = client.write(rest).await else { return false };
+            let Ok(n @ 1..) = poll_fn(|cx| {
+                let mut trace = trace.lock().unwrap();
+                let result = Pin::new(&mut *client).poll_write(cx, rest);
+                if let Poll::Ready(Ok(n)) = result {
+                    trace.accepted += n;
+                }
+                result
+            })
+            .await
+            else {
+                return false;
+            };
             sent.extend_from_slice(&rest[..n]);
             rest = &rest[n..];
         }
@@ -460,7 +613,8 @@ async fn exchange_capturing<T>(
     }
 
     let (client, server) = tokio::io::duplex(stream.pipe);
-    connect.send(server).expect("the server is listening");
+    let trace = Arc::new(Mutex::new(PipeTrace::default()));
+    assert!(connect.send(I::wrap(server, trace.clone())).is_ok(), "the server is listening");
     let (mut reading, mut client) = tokio::io::split(client);
     let received = Arc::new(Mutex::new(Received::default()));
     let reader = {
@@ -479,27 +633,27 @@ async fn exchange_capturing<T>(
     };
     let mut submitted = Vec::new();
     for write in &stream.writes {
-        if !submit(&mut client, write, &mut submitted).await {
+        if !submit(&mut client, write, &mut submitted, &trace).await {
             break;
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    if stream.closes {
-        let _ = client.shutdown().await;
-    }
+    let sent_fin =
+        stream.closes && client.shutdown().await.is_ok() && submitted.len() == stream.writes.iter().map(Vec::len).sum::<usize>();
     let (first, closed) = Received::quiet(&received).await;
     let cut = first.len();
     let mut probe = 0;
     let (all, closed_after) = if !closed && !stream.closes {
         let before = submitted.len();
-        submit(&mut client, last_request(stream.index).as_bytes(), &mut submitted).await;
+        submit(&mut client, last_request(stream.index).as_bytes(), &mut submitted, &trace).await;
         probe = submitted.len() - before;
         Received::quiet(&received).await
     } else {
         (first, closed)
     };
     reader.abort();
-    Exchange { outcome: capture(cut, &all, closed, closed_after), submitted, probe }
+    let writes = std::mem::take(&mut trace.lock().unwrap().writes);
+    Exchange { outcome: capture(cut, &all, closed, closed_after), submitted, sent_fin, probe, wire: Wire { raw: all, writes } }
 }
 
 /// Mask `Date` on the whole wire once, then split it at the mapped snapshot offset so that
@@ -513,7 +667,7 @@ fn capture(cut: usize, all: &[u8], closed: bool, closed_after: bool) -> Outcome 
 impl Exchange {
     /// Walk this connection's accepted bytes, including its probe prefix only if it sent
     /// anything behind the probe. A pipe can accept bytes the server never parses, including
-    /// during a closing drain: the capture does not timestamp reads against replies.
+    /// during a closing drain: the capture records writes, not when the server parsed input.
     fn answered_input(&self) -> &[u8] {
         let end = if self.outcome.after.0.is_empty() { self.submitted.len() - self.probe } else { self.submitted.len() };
         &self.submitted[..end]
@@ -728,8 +882,8 @@ fn refused_head_reaches<'a>(sent: &'a [u8], hyper: &Outcome, limit: usize) -> Op
 /// a 400. For syntax the common parser is enough; for a syntactically complete head let hyper
 /// check the target and framing under a larger limit, with no body or later request to refuse.
 async fn limit_and_grammar(
-    (hyper, hyper_sent): (&Outcome, &[u8]),
-    (own, own_sent): (&Outcome, &[u8]),
+    (hyper, hyper_sent, hyper_at_head): (&Outcome, &[u8], impl FnOnce() -> Option<usize>),
+    (own, own_sent, own_at_head): (&Outcome, &[u8], impl FnOnce() -> Option<usize>),
     limit: usize,
     wide_hyper: &tokio::sync::mpsc::UnboundedSender<DuplexStream>,
 ) -> bool {
@@ -745,14 +899,14 @@ async fn limit_and_grammar(
     }
     // Only the connection that answered 400 can supply evidence that the refused head it
     // received was malformed. A planned write or bytes accepted only on replay cannot.
-    let ((refusal, submitted), (long, long_sent)) = match (hyper_status, own_status) {
-        (400, 431) => ((hyper, hyper_sent), (own, own_sent)),
-        (431, 400) => ((own, own_sent), (hyper, hyper_sent)),
+    let ((refusal, submitted), (long, long_sent, at_head)) = match (hyper_status, own_status) {
+        (400, 431) => ((hyper, hyper_sent), (own, own_sent, own_at_head())),
+        (431, 400) => ((own, own_sent), (hyper, hyper_sent, hyper_at_head())),
         _ => return false,
     };
-    // A 431 needs a head that reaches the limit in that pipe's capture. The capture ends
-    // with the exchange; it does not say how many bytes were parsed when the reply began.
-    if refused_head_reaches(long_sent, long, limit).is_none() {
+    // And a 431 is the class's only where the head it refused had reached the limit in what
+    // that connection itself had accepted when it answered.
+    if at_head.and_then(|n| long_sent.get(..n)).and_then(|sent| refused_head_reaches(sent, long, limit)).is_none() {
         return false;
     }
     let Some(head) = refused_head_reaches(submitted, refusal, limit) else { return false };
@@ -774,6 +928,28 @@ async fn malformed(head: &[u8], wide_hyper: &tokio::sync::mpsc::UnboundedSender<
         Ok(httparse::Status::Partial) | Err(httparse::Error::TooManyHeaders) => false,
         Err(_) => true,
     }
+}
+
+/// A wide replay can identify what a cut began, but cannot supply input that the original
+/// connection had not yet accepted when it began a 431. With zero refusal bytes only the
+/// replay's 431 supplies a first write to check.
+fn cut_limit_witness(original: &Exchange, replay: &Exchange, limit: usize) -> bool {
+    if refusal_with_code(&replay.outcome).is_none_or(|(_, status)| status != 431) {
+        return true;
+    }
+    let replay_wire = replay.outcome.wire();
+    let Some((prior, _)) = final_head(&replay_wire) else { return false };
+    let original_wire = original.outcome.wire();
+    let Some(cut) = original_wire.strip_prefix(prior) else { return false };
+    if cut.is_empty() {
+        return true;
+    }
+    original
+        .wire
+        .accepted_at_normalized_offset(prior.len())
+        .and_then(|n| original.submitted.get(..n))
+        .and_then(|sent| refused_head_reaches(sent, &replay.outcome, limit))
+        .is_some()
 }
 
 /// The second: Corten's connection refused a body for an LF with no CR before it among its
@@ -1404,6 +1580,268 @@ fn response_body_size(response: &httparse::Response<'_, '_>, body: &[u8], closed
     }
 }
 
+const CLOSING_HTTP10: &str = "a closing HTTP/1.0 answer omits a misleading keep-alive token";
+
+/// Find the final answer by framing, not by searching for status lines in a body.
+/// Both clients saw EOF before the probe. The common accepted prefix must contain every
+/// answered request in full unless both clients sent FIN after the final request head and
+/// before the end of its fixed-length upload. Require complete response framing and grounds
+/// for the close independent of the token being removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClosingHttp10 {
+    Independent,
+    /// The open replay must keep the token, or for a cut upload wait at this response boundary.
+    Fin {
+        cut_reply_at: Option<usize>,
+    },
+}
+
+fn closing_http10_difference(
+    sent: &[u8],
+    own_sent: &[u8],
+    hyper: &Outcome,
+    own: &Outcome,
+    both_sent_fin: bool,
+) -> Option<ClosingHttp10> {
+    if ![hyper, own].iter().all(|side| side.closed && side.closed_after && side.after.0.is_empty()) {
+        return None;
+    }
+    let common = if sent.starts_with(own_sent) {
+        own_sent
+    } else if own_sent.starts_with(sent) {
+        sent
+    } else {
+        return None;
+    };
+    let wire = hyper.before.0.as_slice();
+    let (from, line, value, why) = closing_http10_line(common, wire, both_sent_fin && sent == own_sent)?;
+    let tokens: Vec<_> = value.split(|byte| *byte == b',').map(<[u8]>::trim_ascii).collect();
+    // The joined wire field does not identify the app's original field boundaries. Only
+    // normalize a list whose spacing is already canonical; the encoder can preserve the
+    // original spacing of an untouched field inside a joined line.
+    if tokens.iter().any(|token| token.is_empty())
+        || tokens.join(&b", "[..]) != value
+        || !tokens.iter().any(|token| token.eq_ignore_ascii_case(b"keep-alive"))
+    {
+        return None;
+    }
+    let tokens: Vec<_> = tokens.into_iter().filter(|token| !token.eq_ignore_ascii_case(b"keep-alive")).collect();
+    let mut expected = wire[..from].to_vec();
+    if !tokens.is_empty() {
+        expected.extend_from_slice(b"connection: ");
+        expected.extend_from_slice(&tokens.join(&b", "[..]));
+        expected.extend_from_slice(b"\r\n");
+    }
+    expected.extend_from_slice(&wire[from + line..]);
+    (expected == own.before.0).then_some(why)
+}
+
+fn closing_http10_line<'a>(mut sent: &[u8], wire: &'a [u8], sent_fin: bool) -> Option<(usize, usize, &'a [u8], ClosingHttp10)> {
+    let mut pos = 0;
+    loop {
+        let reply = wire.get(pos..)?;
+        let mut fields = [httparse::EMPTY_HEADER; 100];
+        let mut response = httparse::Response::new(&mut fields);
+        let head = response_head(reply, &mut response)?;
+        let code = response.code?;
+        let body = &reply[head..];
+        let named = |name: &str| response.headers.iter().any(|field| field.name.eq_ignore_ascii_case(name));
+        if code == 100 && !named("content-length") && !named("transfer-encoding") {
+            pos += head;
+            continue;
+        }
+        let mut fields = [httparse::EMPTY_HEADER; 100];
+        let mut request = httparse::Request::new(&mut fields);
+        let httparse::Status::Complete(request_head) = request.parse(sent).ok()? else { return None };
+        if code < 200 || request.method == Some("CONNECT") && code < 300 {
+            return None;
+        }
+        let has_body = request.method != Some("HEAD") && !matches!(code, 204 | 304);
+        let end = if has_body { response_body_size(&response, body, true)? } else { 0 };
+        let rest = body.get(end..)?;
+        // This exception needs its own proof of the request boundary, not the first
+        // length picked by the general request walker.
+        let size = exact_fixed_request_body(request.headers)?;
+        let received = sent.len() - request_head;
+        let next = (size <= received).then(|| request_head + size);
+        if !rest.is_empty() {
+            pos += head + end;
+            sent = &sent[next?..];
+            continue;
+        }
+        if response.version != Some(0) || request.version != Some(0) || named("transfer-encoding") {
+            return None;
+        }
+        if response.headers.iter().filter(|field| field.name.eq_ignore_ascii_case("connection")).count() != 1 {
+            return None;
+        }
+        // The raw response may veto reuse, but the request parser ignores opaque fields.
+        // The exception does not try to reconcile differing parsers for such requests.
+        if request.headers.iter().any(|field| {
+            field.name.eq_ignore_ascii_case("connection")
+                && !http::HeaderValue::from_bytes(field.value).is_ok_and(|value| value.to_str().is_ok())
+        }) {
+            return None;
+        }
+        let says = |fields: &[httparse::Header<'_>], token: &[u8]| {
+            fields
+                .iter()
+                .filter(|field| field.name.eq_ignore_ascii_case("connection"))
+                .any(|field| field.value.split(|byte| *byte == b',').any(|value| value.trim_ascii().eq_ignore_ascii_case(token)))
+        };
+        // A cut upload or a reply whose framing would otherwise permit reuse needs the FIN.
+        // The FIN cannot stand in for another request that remains unanswered.
+        let can_reuse = !says(request.headers, b"close")
+            && says(request.headers, b"keep-alive")
+            && !says(response.headers, b"close")
+            && (!has_body || named("content-length"));
+        let why = if next.is_none() || can_reuse {
+            if !sent_fin || size < received {
+                return None;
+            }
+            ClosingHttp10::Fin { cut_reply_at: next.is_none().then_some(pos) }
+        } else {
+            ClosingHttp10::Independent
+        };
+        let mut offset = pos;
+        let mut found = None;
+        for line in reply[..head].split_inclusive(|byte| *byte == b'\n') {
+            if let Some(value) = line.strip_prefix(b"connection: ").and_then(|line| line.strip_suffix(b"\r\n")) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((offset, line.len(), value, why));
+            }
+            offset += line.len();
+        }
+        return found;
+    }
+}
+
+fn exact_fixed_request_body(fields: &[httparse::Header<'_>]) -> Option<usize> {
+    if fields.iter().any(|field| field.name.eq_ignore_ascii_case("transfer-encoding")) {
+        return None;
+    }
+    let mut lengths = fields.iter().filter(|field| field.name.eq_ignore_ascii_case("content-length"));
+    let Some(length) = lengths.next() else { return Some(0) };
+    if lengths.next().is_some() || length.value.is_empty() || !length.value.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(length.value).ok()?.parse().ok()
+}
+
+#[test]
+fn closing_http10_lists_only_the_final_keep_alive_token_difference() {
+    let keep = b"GET / HTTP/1.0\r\nconnection: keep-alive\r\n\r\n";
+    let close = b"GET / HTTP/1.0\r\n\r\n";
+    let outcome = |wire: &str| Outcome { before: wire.into(), closed: true, after: Sent::default(), closed_after: true };
+    let difference = |sent: &[u8], other: &[u8], hyper: &Outcome, own: &Outcome| {
+        closing_http10_difference(sent, other, hyper, own, false).is_some()
+    };
+    let hyper = outcome("HTTP/1.0 200 OK\r\nconnection: keep-alive\r\n\r\ndata");
+    let own = outcome("HTTP/1.0 200 OK\r\n\r\ndata");
+    assert!(difference(keep, keep, &hyper, &own));
+    assert!(!difference(keep, close, &hyper, &own));
+    let ahead = [keep.as_slice(), b"GET / HTTP/1.1\r\nhost: local\r\n\r\n"].concat();
+    assert!(difference(keep, &ahead, &hyper, &own));
+    assert!(!difference(&keep[..keep.len() - 1], &ahead, &hyper, &own));
+    assert!(!difference(keep, keep, &hyper, &Outcome { closed: false, ..own }));
+    for different in ["HTTP/1.0 200 OK\r\nx-extra: yes\r\n\r\ndata", "HTTP/1.0 200 OK\r\n\r\nchanged"] {
+        assert!(!difference(keep, keep, &hyper, &outcome(different)));
+    }
+    for (value, result, listed) in
+        [("keep-alive, X, Y", "X, Y", true), ("keep-alive, X  , Y", "X  , Y", false), ("keep-alive, X  , Y", "X, Y", false)]
+    {
+        let hyper = outcome(&format!("HTTP/1.0 200 OK\r\nconnection: {value}\r\n\r\ndata"));
+        let own = outcome(&format!("HTTP/1.0 200 OK\r\nconnection: {result}\r\n\r\ndata"));
+        assert_eq!(difference(keep, keep, &hyper, &own), listed, "{value:?} to {result:?}");
+    }
+    for length in [4, 5] {
+        let hyper =
+            outcome(&format!("HTTP/1.0 200 OK\r\nconnection: Keep-Alive, x-test\r\ncontent-length: {length}\r\n\r\ndata"));
+        let own = outcome(&format!("HTTP/1.0 200 OK\r\nconnection: x-test\r\ncontent-length: {length}\r\n\r\ndata"));
+        assert!(!difference(keep, keep, &hyper, &own));
+        assert_eq!(difference(close, close, &hyper, &own), length == 4);
+    }
+    let hyper = outcome("HTTP/1.1 200 OK\r\nconnection: keep-alive\r\n\r\ndata");
+    let own = outcome("HTTP/1.1 200 OK\r\n\r\ndata");
+    assert!(!difference(close, close, &hyper, &own));
+    let hyper = outcome("HTTP/1.0 200 OK\r\n\r\nHTTP/1.0 200 OK\r\nconnection: keep-alive\r\n\r\n");
+    let own = outcome("HTTP/1.0 200 OK\r\n\r\nHTTP/1.0 200 OK\r\n\r\n");
+    assert!(!difference(keep, keep, &hyper, &own));
+}
+
+#[test]
+fn closing_http10_refuses_unproved_framing_even_without_fin() {
+    let hyper = closed_with(b"HTTP/1.0 200 OK\r\ncontent-length: 4\r\nconnection: keep-alive\r\n\r\ndata");
+    let own = closed_with(b"HTTP/1.0 200 OK\r\ncontent-length: 4\r\n\r\ndata");
+    let base = b"POST / HTTP/1.0\r\ncontent-length: 4\r\n\r\ndata";
+    assert_eq!(closing_http10_difference(base, base, &hyper, &own, false), Some(ClosingHttp10::Independent));
+    // These are in-memory judge inputs, not requests sent to either server.
+    for sent in [
+        &b"POST / HTTP/1.0\r\ncontent-length: 4\r\ncontent-length: 5\r\n\r\ndata"[..],
+        &b"POST / HTTP/1.0\r\ncontent-length: 4, 5\r\n\r\ndata"[..],
+        &b"POST / HTTP/1.0\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n"[..],
+        &b"POST / HTTP/1.0\r\nconnection: close, \xff\r\nconnection: keep-alive\r\ncontent-length: 4\r\n\r\ndata"[..],
+    ] {
+        assert_eq!(closing_http10_difference(sent, sent, &hyper, &own, false), None, "{sent:?}");
+    }
+}
+
+#[test]
+fn closing_http10_requires_both_fins_when_the_request_would_otherwise_keep_its_connection() {
+    let hyper = closed_with(b"HTTP/1.0 200 OK\r\ncontent-length: 4\r\nconnection: keep-alive\r\n\r\ndata");
+    let own = closed_with(b"HTTP/1.0 200 OK\r\ncontent-length: 4\r\n\r\ndata");
+    let get = b"GET / HTTP/1.0\r\nconnection: keep-alive\r\n\r\n";
+    let post = b"POST / HTTP/1.0\r\nconnection: keep-alive\r\ncontent-length: 5\r\n\r\npart";
+    for (sent, cut_reply_at) in [(&get[..], None), (&post[..], Some(0))] {
+        assert_eq!(closing_http10_difference(sent, sent, &hyper, &own, true), Some(ClosingHttp10::Fin { cut_reply_at }));
+        assert_eq!(closing_http10_difference(sent, sent, &hyper, &own, false), None);
+    }
+    let pipelined = [get.as_slice(), get.as_slice()].concat();
+    assert_eq!(closing_http10_difference(&pipelined, &pipelined, &hyper, &own, true), None);
+    assert_eq!(closing_http10_difference(get, &pipelined, &hyper, &own, true), None);
+    let ambiguous = b"POST / HTTP/1.0\r\nconnection: keep-alive\r\ncontent-length: 5\r\ncontent-length: 6\r\n\r\npart";
+    assert_eq!(closing_http10_difference(ambiguous, ambiguous, &hyper, &own, true), None);
+    let cut = closed_with(b"HTTP/1.0 200 OK\r\ncontent-length: 4\r\n\r\ndat");
+    assert_eq!(closing_http10_difference(post, post, &hyper, &cut, true), None);
+}
+
+fn holds_http10_fin(replay: &Exchange, sent: &[u8], expected_before_probe: &[u8]) -> bool {
+    !replay.outcome.closed
+        && !replay.sent_fin
+        && replay.submitted[..replay.submitted.len() - replay.probe] == *sent
+        && replay.outcome.before.0 == expected_before_probe
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_http10_replay_must_stay_open_before_the_probe() {
+    let sent = b"GET / HTTP/1.0\r\nconnection: keep-alive\r\n\r\n";
+    let wire = b"HTTP/1.0 200 OK\r\ncontent-length: 4\r\nconnection: keep-alive\r\n\r\ndata";
+    let stream = Stream { index: 0, writes: vec![sent.to_vec()], closes: false, pipe: WIDE };
+    for closes_early in [false, true] {
+        let (connect, mut accept) = tokio::sync::mpsc::unbounded_channel::<DuplexStream>();
+        let peer = tokio::spawn(async move {
+            let mut peer = accept.recv().await.unwrap();
+            let mut request = vec![0; sent.len()];
+            peer.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, sent);
+            peer.write_all(wire).await.unwrap();
+            if !closes_early {
+                let probe = last_request(0);
+                let mut request = vec![0; probe.len()];
+                peer.read_exact(&mut request).await.unwrap();
+                assert_eq!(request, probe.as_bytes());
+            }
+        });
+        let replay = observed_exchange(&connect, &stream).await;
+        peer.await.unwrap();
+        assert_eq!(holds_http10_fin(&replay, sent, wire), !closes_early);
+        assert!(!holds_http10_fin(&replay, sent, b""));
+        assert!(!holds_http10_fin(&replay, b"", wire));
+    }
+}
+
 /// The probe uses a query that no generated request carries. `seen` includes that query, the
 /// exact request head and the empty body in its hash. Require its one complete length-framed
 /// response: a snapshot in the middle of an original head or body is not a message boundary.
@@ -1501,12 +1939,12 @@ async fn half_close_held_behind_a_stricter_refusal(
 /// that request's answer (its `100 Continue` with them) are, byte for byte but `Date`, what
 /// hyper's connection sends that request sent alone (from its first byte to the stream's end)
 /// with its client's end behind it, closing behind.
-async fn half_close_held_behind_an_unfinished_body(
+async fn half_close_held_behind_an_unfinished_body<I: CaptureIo>(
     stream: &Stream,
     hyper: &Outcome,
     replay: &Outcome,
     own: &Outcome,
-    hyper_server: &tokio::sync::mpsc::UnboundedSender<DuplexStream>,
+    hyper_server: &PipeSender<I>,
 ) -> bool {
     if !stream.closes
         || !stops_behind_a_half_close(hyper, own)
@@ -1764,12 +2202,12 @@ async fn answered_on(
 /// Corten's last answer is its own 400 to bytes behind them that the common parser refuses as a
 /// head for a reason other than too many lines (which are a head too large), which hyper's refuses
 /// alone with the same bytes and closes behind.
-async fn answered_on_observed(
+async fn answered_on_observed<I: CaptureIo>(
     (hyper_sent, sent): (&[u8], &[u8]),
     stream: &Stream,
     hyper: &Outcome,
     own: &Outcome,
-    hyper_server: &tokio::sync::mpsc::UnboundedSender<DuplexStream>,
+    hyper_server: &PipeSender<I>,
 ) -> bool {
     if !hyper.closed || !hyper.after.0.is_empty() {
         return false;
@@ -3026,6 +3464,7 @@ pub(super) fn count_panics() {
 #[derive(Default)]
 struct Found {
     streams: usize,
+    generated: usize,
     /// Streams both connections answered the same, of which those with an answer of the app's.
     same: usize,
     answered: usize,
@@ -3053,6 +3492,8 @@ struct Found {
     /// Of those, the ones whose replay differs from own by a refused `CONNECT` alone.
     half_close_connects: usize,
     answered_on: usize,
+    closing_http10: usize,
+    generated_closing_http10: usize,
     first_listed: Option<String>,
     first_bare_lf: Option<String>,
     first_both: Option<String>,
@@ -3080,18 +3521,21 @@ struct Judged {
 /// Judges one stream from what each connection sent and accepted, `theirs` on hyper's and `ours`
 /// on Corten's, with Corten's own count of a stricter rule's refusals, `counted`: the judge, then
 /// each class a replay holds, in their order. `servers`: hyper's connection under the stream's
-/// limit on a head, and hyper's under one no head reaches.
-async fn judged(
+/// limit on a head, hyper's under one no head reaches, and optionally the own connection for
+/// a replay that proves whether a client FIN accounts for the last HTTP/1.0 reply.
+async fn judged<I: CaptureIo>(
     stream: &Stream,
-    servers: [&tokio::sync::mpsc::UnboundedSender<DuplexStream>; 2],
+    servers: (&PipeSender<I>, &PipeSender, Option<&PipeSender<I>>),
     theirs: &Exchange,
     ours: &Exchange,
     counted: Option<&'static str>,
 ) -> Judged {
-    let [hyper, wide_hyper] = servers;
+    let (hyper, wide_hyper, replay_own) = servers;
+    let (hyper_capture, own_capture) = (theirs, ours);
     let index = stream.index;
     let (hyper_input, own_input) = (theirs.answered_input(), ours.answered_input());
     let (hyper_sent, own_sent) = (&theirs.submitted[..], &ours.submitted[..]);
+    let both_sent_fin = theirs.sent_fin && ours.sent_fin;
     let (theirs, ours) = (&theirs.outcome, &ours.outcome);
     let mut judged =
         Judged { verdict: Verdict::Same, replayed: false, replayed_refusals: 0, replayed_limits: 0, half_close_connects: 0 };
@@ -3112,7 +3556,7 @@ async fn judged(
         };
     let long_and_malformed = match stricter {
         Some((LONG_METHOD, ..)) => long_method_grammar(theirs, hyper_sent, wide_hyper).await,
-        _ => limit_and_grammar((theirs, hyper_sent), (ours, own_sent), limit, wide_hyper).await,
+        _ => limit_and_grammar(hyper_capture.evidence(), own_capture.evidence(), limit, wide_hyper).await,
     };
     let verdict = match judge(theirs, ours, long_and_malformed, stricter) {
         verdict @ Verdict::Unlisted(_) => {
@@ -3122,7 +3566,26 @@ async fn judged(
         }
         verdict => verdict,
     };
+    let closing_http10 = if matches!(verdict, Verdict::Unlisted(_)) && not_the_fixtures.is_none() {
+        match closing_http10_difference(hyper_sent, own_sent, theirs, ours, both_sent_fin) {
+            Some(ClosingHttp10::Independent) => true,
+            Some(ClosingHttp10::Fin { cut_reply_at }) => {
+                if let Some(own) = replay_own {
+                    let open = observed_exchange(own, &Stream { closes: false, ..stream.clone() }).await;
+                    let wire = &theirs.before.0;
+                    judged.replayed = holds_http10_fin(&open, own_sent, &wire[..cut_reply_at.unwrap_or(wire.len())]);
+                    judged.replayed
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    } else {
+        false
+    };
     let verdict = match verdict {
+        Verdict::Unlisted(_) if closing_http10 => Verdict::Listed(CLOSING_HTTP10),
         Verdict::Unlisted(_) | Verdict::Laxer(_) => {
             if let Some(candidate) = switch_difference_observed(own_input, (hyper_sent, limit), theirs, ours) {
                 let replays = matches!(
@@ -3157,7 +3620,8 @@ async fn judged(
                 judged.replayed_refusals += usize::from(held_whole);
                 let long_and_malformed = match &replay {
                     Some(replay) if !unanswered => {
-                        limit_and_grammar((&replay.outcome, &replay.submitted), (ours, own_sent), limit, wide_hyper).await
+                        limit_and_grammar(replay.evidence(), own_capture.evidence(), limit, wide_hyper).await
+                            && cut_limit_witness(hyper_capture, replay, limit)
                     }
                     _ => false,
                 };
@@ -3277,7 +3741,9 @@ async fn run(
     count_panics();
     let bases = bases();
     // Hyper's connection and Corten's own, for each limit.
-    let servers = LIMITS.map(|limit| (serve(false, limit), serve_app(app().strict_pipelining(strict), true, limit)));
+    let servers = LIMITS.map(|limit| {
+        (serve_io::<ObservedIo>(app(), false, limit), serve_io::<ObservedIo>(app().strict_pipelining(strict), true, limit))
+    });
     let wide_hyper = serve(false, 1 << 20);
     let mut found = Found::default();
     let trace = std::env::var_os("H1_FUZZ_TRACE").is_some();
@@ -3286,6 +3752,26 @@ async fn run(
     for index in which {
         let stream = stream(seed, index, &bases);
         let (hyper, own) = &servers[index % 2];
+        // Exercise both eligible methods without changing the canonical corpus or its seeds.
+        #[cfg(feature = "json")]
+        if index == 0 {
+            use crate::h1::head::PLANNED_WRITES;
+            let read = Stream {
+                index,
+                writes: vec![
+                    b"GET /api/slow HTTP/1.1\r\nhost: localhost\r\n\r\nHEAD /api/slow HTTP/1.1\r\nhost: localhost\r\n\r\n"
+                        .to_vec(),
+                ],
+                closes: false,
+                pipe: WIDE,
+            };
+            let before = PLANNED_WRITES.get();
+            let expected = exchange(hyper, &read).await;
+            assert_eq!(PLANNED_WRITES.get(), before, "hyper uses the ordinary service");
+            let actual = exchange(own, &read).await;
+            assert_eq!(PLANNED_WRITES.get() - before, 2, "native GET and HEAD used the planned writer");
+            assert_eq!(actual, expected, "planned GET and HEAD must match hyper's ordinary replies");
+        }
         if index >= fixed && (index - fixed).is_multiple_of(257) {
             let (committed, opaque) = committed_stream(seed, index);
             let (theirs, ours) = (exchange(hyper, &committed).await, exchange(own, &committed).await);
@@ -3324,8 +3810,9 @@ async fn run(
             .zip([BARE_LF, BOTH_FRAMINGS, CHUNK_LINE, EMPTY_LINES, LONG_METHOD])
             .find_map(|((now, then), class)| (now != then).then_some(class));
         found.streams += 1;
+        found.generated += usize::from(index >= fixed);
         found.last_replied += usize::from(!ours.outcome.after.0.is_empty());
-        let judged = judged(&stream, [hyper, &wide_hyper], &theirs, &ours, counted).await;
+        let judged = judged(&stream, (hyper, &wide_hyper, Some(own)), &theirs, &ours, counted).await;
         found.replayed_refusals += judged.replayed_refusals;
         found.replayed_limits += judged.replayed_limits;
         found.half_close_connects += judged.half_close_connects;
@@ -3356,6 +3843,7 @@ async fn run(
                 LONG_METHOD,
                 HALF_CLOSE,
                 ANSWERED_ON,
+                CLOSING_HTTP10,
             ];
             let class = classes.iter().position(|listed| listed == class).map_or(0, |at| at + 1);
             found.trace.push(format!("H1 TRACE stream={index} class={class} replayed={replayed}{cut}"));
@@ -3422,6 +3910,11 @@ async fn run(
                 found.answered_on += 1;
                 found.first_answered_on.get_or_insert_with(|| describe(class));
             }
+            Verdict::Listed(CLOSING_HTTP10) => {
+                found.listed += 1;
+                found.closing_http10 += 1;
+                found.generated_closing_http10 += usize::from(index >= fixed);
+            }
             Verdict::Listed(class) => {
                 found.listed += 1;
                 found.first_listed.get_or_insert_with(|| describe(class));
@@ -3478,6 +3971,7 @@ where
             }
         };
         all.streams += found.streams;
+        all.generated += found.generated;
         all.same += found.same;
         all.answered += found.answered;
         all.last_replied += found.last_replied;
@@ -3495,6 +3989,8 @@ where
         all.half_closes += found.half_closes;
         all.half_close_connects += found.half_close_connects;
         all.answered_on += found.answered_on;
+        all.closing_http10 += found.closing_http10;
+        all.generated_closing_http10 += found.generated_closing_http10;
         all.first_listed = all.first_listed.or(found.first_listed);
         all.first_bare_lf = all.first_bare_lf.or(found.first_bare_lf);
         all.first_both = all.first_both.or(found.first_both);
@@ -3531,6 +4027,9 @@ fn report(seed: u64, found: &Found) {
         half_closes,
         half_close_connects,
         answered_on,
+        closing_http10,
+        generated,
+        generated_closing_http10,
         first_listed,
         first_bare_lf,
         first_both,
@@ -3556,11 +4055,13 @@ fn report(seed: u64, found: &Found) {
         - unused_upgrades
         - connects
         - half_closes
-        - answered_on;
+        - answered_on
+        - closing_http10;
     eprintln!(
-        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (head at the limit in {limit_or_grammar}, of which held by a replay in {replayed_limits}, a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a size line outside the grammar in {chunk_lines}, empty lines past the cap in {empty_lines}, a method at the limit in {long_methods}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}, answered behind a half-close in {half_closes}, of which a CONNECT refused in the replay in {half_close_connects}, answered on behind hyper's close in {answered_on}) failed={} last_request_replied={last_replied} committed_switches_alike={switched} replayed_refusals={replayed_refusals}",
+        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (head at the limit in {limit_or_grammar}, of which held by a replay in {replayed_limits}, a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a size line outside the grammar in {chunk_lines}, empty lines past the cap in {empty_lines}, a method at the limit in {long_methods}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}, answered behind a half-close in {half_closes}, of which a CONNECT refused in the replay in {half_close_connects}, answered on behind hyper's close in {answered_on}, closing HTTP/1.0 in {closing_http10}) failed={} last_request_replied={last_replied} committed_switches_alike={switched} replayed_refusals={replayed_refusals}",
         failures.len()
     );
+    eprintln!("H1 HTTP/1.0 token differences in generated streams: {generated_closing_http10} of {generated}");
     let firsts = [
         first_listed,
         first_bare_lf,
@@ -3666,28 +4167,29 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         const EXPECTED_GENERATED: usize = 250_000;
         assert_eq!(seed, EXPECTED_SEED, "the canonical long run's seed");
         assert_eq!(all.streams - fixed_streams, EXPECTED_GENERATED, "the canonical long run's generated stream count");
-        // Exact for each feature set, measured in a Linux container held to four CPUs and in CI's
-        // `rust-release` job on its hosted runner; no other CPU count was run. Behind an unused
-        // Upgrade, hyper drops the part of a parser refusal it has not flushed when its connection
-        // ends, and how much that is depends on the bytes of the answers before it, which
+        // Exact for each feature set. CI's `rust-release` job rechecks the measured class counts.
+        // Behind an unused Upgrade, hyper drops the part of a parser refusal it has not flushed
+        // when its connection ends, and how much that is depends on the bytes of the answers before it, which
         // `compress` changes (`vary: accept-encoding`): so the fourth class's cuts, and the
         // replays that hold some of them, differ with that feature and with the bytes written before a refusal. In particular,
         // keeping Allow on the router's own 405 changes where the refusal is cut. Alike, then
         // listed: head at the limit, bare LF among trailers, length with chunks, a refusal behind
         // an unused Upgrade, a refused CONNECT, a size line outside the grammar, empty lines past
         // the cap, a method at the limit, an answer behind a half-close and requests answered on
-        // behind hyper's close; then the refusals and the limit refusals held by a replay, and the
-        // half-closes whose replay differs by a refused CONNECT. Account:
-        // docs/design.md#choice-own-http1.
+        // behind hyper's close, and a closing HTTP/1.0 answer without keep-alive; then the
+        // refusals and limit refusals held by a replay, and the half-closes whose replay differs
+        // by a refused CONNECT. Stream 120458 is alike in both builds: both connections refuse
+        // a path-form CONNECT before dispatch.
+        // See docs/design.md#choice-own-http1 for the accounting.
         let (features, expected) = if cfg!(feature = "compress") {
             (
                 "with `compress` (as `--all-features` builds it, and CI)",
-                (256_229, 1_589, [232, 8, 59, 300, 0, 26, 0, 3, 961, 0], 30, 1, 0),
+                (255_977, 1_841, [232, 8, 59, 300, 0, 26, 0, 3, 960, 0, 253], 30, 1, 0),
             )
         } else {
             (
                 "without `compress` (as the default features build it)",
-                (256_260, 1_558, [232, 8, 59, 269, 0, 26, 0, 3, 961, 0], 35, 1, 0),
+                (256_008, 1_810, [232, 8, 59, 269, 0, 26, 0, 3, 960, 0, 253], 35, 1, 0),
             )
         };
         let limit_or_grammar = all.listed
@@ -3699,7 +4201,8 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
             - all.empty_lines
             - all.long_methods
             - all.half_closes
-            - all.answered_on;
+            - all.answered_on
+            - all.closing_http10;
         let classes = [
             limit_or_grammar,
             all.bare_lfs,
@@ -3711,6 +4214,7 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
             all.long_methods,
             all.half_closes,
             all.answered_on,
+            all.closing_http10,
         ];
         assert_eq!(
             (all.same, all.listed, classes, all.replayed_refusals, all.replayed_limits, all.half_close_connects),
@@ -3762,13 +4266,15 @@ fn own_and_hyper_answer_every_stream_alike_at_more_seeds() {
             - found.empty_lines
             - found.long_methods
             - found.half_closes
-            - found.answered_on;
+            - found.answered_on
+            - found.closing_http10;
         assert!(
             limits_and_switches * 200 < found.streams,
             "seed {seed}: {limits_and_switches} of {} streams differ by a head at the limit, a cut refusal or a CONNECT refusal",
             found.streams
         );
         all.streams += found.streams;
+        all.generated += found.generated;
         all.listed += found.listed;
         all.bare_lfs += found.bare_lfs;
         all.both_framings += found.both_framings;
@@ -3777,6 +4283,8 @@ fn own_and_hyper_answer_every_stream_alike_at_more_seeds() {
         all.long_methods += found.long_methods;
         all.half_closes += found.half_closes;
         all.answered_on += found.answered_on;
+        all.closing_http10 += found.closing_http10;
+        all.generated_closing_http10 += found.generated_closing_http10;
         all.connects += found.connects;
         all.half_close_connects += found.half_close_connects;
     }
@@ -3933,6 +4441,8 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         (8_803_000_859, 35_353),
         (8_803_167_573, 17_284),
         (8_804_667_999, 37_678),
+        // Both refuse the non-authority CONNECT before dispatch, including on a half-close.
+        (7_701_572_881, 24_419),
     ];
     for (seed, index) in alike {
         let found = watched(seed, bases, vec![std::iter::once(index)], STALLED);
@@ -3953,7 +4463,6 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         (6_705_550_640, 12_832, ANSWERED_ON),
         (6_706_493_201, 12_721, ANSWERED_ON),
         (5_303_407_935, 34_870, ANSWERED_ON),
-        (7_701_572_881, 24_419, HALF_CLOSE),
         (7_705_505_011, 14_264, LIMIT_OR_GRAMMAR),
         (4_402_042_081, 7_833, UNUSED_UPGRADE),
         (4_401_299_513, 31_435, HALF_CLOSE),
@@ -3988,6 +4497,7 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
                     - found.connects
                     - found.half_closes
                     - found.answered_on
+                    - found.closing_http10
             }
         };
         assert_eq!((found.listed, counted), (1, 1), "seed {seed}, stream {index} is listed as {class:?}");
@@ -4050,11 +4560,11 @@ async fn an_early_close_after_an_app_answer_still_needs_the_request_head() {
     let answers = all(&ours.outcome);
     assert_eq!(answers.last(), Some(&Answer { status: 405, apps: true }));
     assert!(ours.outcome.closed && ours.submitted.len() < stream.bytes().len() && ours.probe == 0);
-    assert_eq!(judged(&stream, [&hyper, &wide], &theirs, &ours, None).await.verdict, Verdict::Listed(ANSWERED_ON));
+    assert_eq!(judged(&stream, (&hyper, &wide, None), &theirs, &ours, None).await.verdict, Verdict::Listed(ANSWERED_ON));
 
     ours.submitted.truncate(unanswered_from(&ours.submitted, answers.len() - 1).unwrap());
     assert_eq!(
-        judged(&stream, [&hyper, &wide], &theirs, &ours, None).await.verdict,
+        judged(&stream, (&hyper, &wide, None), &theirs, &ours, None).await.verdict,
         Verdict::Laxer("own answers more requests than hyper")
     );
 }
@@ -4084,7 +4594,7 @@ async fn an_early_close_requested_by_the_last_head_needs_an_exact_replay() {
         assert!(replay.closed && reply.ends_with(format!("\r\n\r\n{ending}").as_bytes()));
         assert_eq!(answers(&reply), [Answer { status: 200, apps: true }]);
         assert_eq!(final_head(&ours.outcome.before.0).unwrap().1, reply);
-        assert_eq!(judged(&stream, [&hyper, &wide], &theirs, &ours, None).await.verdict, Verdict::Listed(ANSWERED_ON));
+        assert_eq!(judged(&stream, (&hyper, &wide, None), &theirs, &ours, None).await.verdict, Verdict::Listed(ANSWERED_ON));
 
         // The same reply is not enough if the replay keeps its side open.
         let (open, mut accept) = tokio::sync::mpsc::unbounded_channel::<DuplexStream>();
@@ -4096,7 +4606,7 @@ async fn an_early_close_requested_by_the_last_head_needs_an_exact_replay() {
             conn.write_all(&reply).await.unwrap();
             conn.read_to_end(&mut Vec::new()).await.unwrap();
         });
-        let verdict = judged(&stream, [&open, &wide], &theirs, &ours, None).await.verdict;
+        let verdict = judged(&stream, (&open, &wide, None), &theirs, &ours, None).await.verdict;
         drop(open);
         replay.await.unwrap();
         assert_eq!(verdict, Verdict::Laxer("own answers more requests than hyper"));
@@ -4144,11 +4654,13 @@ async fn verdict_of(stream: &Stream, hyper: &Outcome, own: &Outcome, counted: Op
         Exchange {
             outcome: outcome.clone(),
             submitted: [stream.bytes(), last_request(stream.index).as_bytes()[..probe].to_vec()].concat(),
+            wire: Wire::default(),
+            sent_fin: false,
             probe,
         }
     };
     let (hyper_server, wide_hyper) = (serve(false, limit(stream.index)), serve(false, 1 << 20));
-    judged(stream, [&hyper_server, &wide_hyper], &accepted(hyper), &accepted(own), counted).await.verdict
+    judged(stream, (&hyper_server, &wide_hyper, None), &accepted(hyper), &accepted(own), counted).await.verdict
 }
 
 fn closed_with(before: &[u8]) -> Outcome {
@@ -4215,7 +4727,7 @@ async fn a_narrow_pipe_refusal_at_the_limit_is_compared_by_both_431s() {
             "{outcome:?}"
         );
     }
-    assert_eq!(judged(&stream, [&hyper, &wide_hyper], &theirs, &ours, None).await.verdict, Verdict::Same);
+    assert_eq!(judged(&stream, (&hyper, &wide_hyper, None), &theirs, &ours, None).await.verdict, Verdict::Same);
 }
 
 /// If the peer really stays open and sends nothing behind the preceding answers, the whole
@@ -4242,7 +4754,7 @@ async fn an_open_silent_peer_is_not_listed_as_a_narrow_pipe_refusal_at_the_limit
     assert_eq!(theirs.probe, last_request(index).len());
 
     let (hyper, wide_hyper) = (serve(false, limit), serve(false, 1 << 20));
-    let verdict = judged(&stream, [&hyper, &wide_hyper], &theirs, &ours, None).await.verdict;
+    let verdict = judged(&stream, (&hyper, &wide_hyper, None), &theirs, &ours, None).await.verdict;
     assert!(matches!(verdict, Verdict::Unlisted(_)), "{verdict:?}");
 }
 
@@ -5257,7 +5769,7 @@ async fn a_last_unread_body_past_a_limit_fails_the_tenth_class_closed() {
             assert!(ours.outcome.closed && ours.outcome.after.0.is_empty(), "{:?}", ours.outcome);
             assert_eq!(last, without_its_close(&theirs_alone.before.0), "Corten's answer is hyper's to the request alone");
         }
-        verdicts.push(judged(&stream, [&hyper, &wide], &theirs, &ours, None).await.verdict);
+        verdicts.push(judged(&stream, (&hyper, &wide, None), &theirs, &ours, None).await.verdict);
     }
     let refused = Verdict::Laxer("own answers more requests than hyper");
     assert_eq!(verdicts, [Verdict::Listed(ANSWERED_ON), refused, refused]);
@@ -5369,8 +5881,9 @@ async fn a_long_method_behind_a_half_close_takes_the_replays_400_to_a_malformed_
     let ours = observed_exchange(&own, &stream).await;
     let refused = class_by_bytes(&stream.bytes(), &ours.outcome, limit(index));
     assert_eq!(refused.map(|(class, ..)| class), Some(LONG_METHOD), "{:?}", ours.outcome);
-    let silent = Exchange { outcome: closed_with(b""), submitted: stream.bytes(), probe: 0 };
-    let verdict = judged(&stream, [&hyper, &wide_hyper], &silent, &ours, Some(LONG_METHOD)).await.verdict;
+    let silent =
+        Exchange { outcome: closed_with(b""), submitted: stream.bytes(), sent_fin: false, probe: 0, wire: Wire::default() };
+    let verdict = judged(&stream, (&hyper, &wide_hyper, None), &silent, &ours, Some(LONG_METHOD)).await.verdict;
     assert_eq!(verdict, Verdict::Listed(HALF_CLOSE));
 }
 
@@ -5544,7 +6057,8 @@ async fn exchanged(
 
 /// As on the switches branch before the merge, the head-limit and switch classes together
 /// occur in fewer than one stream in 200, and each stricter class in fewer than one in 2,000, as
-/// do the requests answered on behind hyper's close.
+/// do the requests answered on behind hyper's close. Bound closing HTTP/1.0 token differences
+/// across the generated population: the fixed corpus exhaustively cuts some such requests.
 fn bounded(found: &Found) {
     assert_eq!((found.connects, found.half_close_connects), (0, 0), "neither connection opens unadmitted CONNECTs");
     let limits_and_switches = found.listed
@@ -5554,7 +6068,8 @@ fn bounded(found: &Found) {
         - found.empty_lines
         - found.long_methods
         - found.half_closes
-        - found.answered_on;
+        - found.answered_on
+        - found.closing_http10;
     let classes = [
         ("head at the limit, cut refusal or CONNECT refusal", limits_and_switches, 200),
         (BARE_LF, found.bare_lfs, 2_000),
@@ -5567,6 +6082,14 @@ fn bounded(found: &Found) {
     ];
     for (class, listed, one_in) in classes {
         assert!(listed * one_in < found.streams, "{listed} of {} streams differ by {class:?}", found.streams);
+    }
+    if found.generated != 0 {
+        assert!(
+            found.generated_closing_http10 * 200 < found.generated,
+            "{} of {} generated streams differ by {CLOSING_HTTP10:?}",
+            found.generated_closing_http10,
+            found.generated
+        );
     }
 }
 
@@ -5600,6 +6123,10 @@ fn a_cut_date_keeps_its_terminator_in_the_refusal_comparison() {
     assert_eq!(SwitchDifference::LimitRefusalCut.listed(&cut, Some(&replay), &own, true), None);
 }
 
+fn fully_submitted<'a>(outcome: &'a Outcome, sent: &'a [u8]) -> (&'a Outcome, &'a [u8], impl FnOnce() -> Option<usize> + 'a) {
+    (outcome, sent, || Some(sent.len()))
+}
+
 async fn long_refusals(replayed: bool) {
     let offer = b"GET / HTTP/1.1\r\nhost: localhost\r\nupgrade: echo\r\n\r\n";
     let prior = if replayed { "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi" } else { "" };
@@ -5613,7 +6140,7 @@ async fn long_refusals(replayed: bool) {
         let long_head = format!("GET / HTTP/1.1\r\nhost: localhost\r\nx-long: {}\r\n{field}\r\n\r\n", "a".repeat(limit));
         let sent = [if replayed { offer.as_slice() } else { b"" }, long_head.as_bytes()].concat();
         assert!(refused_head_reaches(&sent, &hyper, limit).is_some());
-        let evidence = limit_and_grammar((&hyper, &sent), (&own, &sent), limit, &wide_hyper).await;
+        let evidence = limit_and_grammar(fully_submitted(&hyper, &sent), fully_submitted(&own, &sent), limit, &wide_hyper).await;
         assert_eq!(evidence, malformed, "{field}");
         if replayed {
             let cut = outcome(&format!("{prior}HTTP/1.1 431 Request Header"));
@@ -5638,7 +6165,7 @@ async fn an_unsent_header_cannot_justify_a_400() {
     let stream = Stream { index: 0, writes: vec![first.clone(), b"bad name: no\r\n\r\n".to_vec()], closes: false, pipe: WIDE };
     let planned = stream.bytes();
     let refuse = |read, status| {
-        let (send, mut accept) = tokio::sync::mpsc::unbounded_channel::<DuplexStream>();
+        let (send, mut accept) = tokio::sync::mpsc::unbounded_channel::<ObservedIo>();
         tokio::spawn(async move {
             let mut conn = accept.recv().await.unwrap();
             conn.read_exact(&mut vec![0; read]).await.unwrap();
@@ -5654,14 +6181,16 @@ async fn an_unsent_header_cannot_justify_a_400() {
     assert_eq!(own.submitted, first);
     let wide_hyper = serve(false, 32 * 1024);
     // The old evidence path used all planned writes, even though both connections were closed.
-    assert!(limit_and_grammar((&hyper.outcome, &planned), (&own.outcome, &planned), LIMIT, &wide_hyper).await);
-    let ours = (&own.outcome, own.submitted.as_slice());
-    let evidence = limit_and_grammar((&hyper.outcome, &hyper.submitted), ours, LIMIT, &wide_hyper).await;
+    assert!(
+        limit_and_grammar(fully_submitted(&hyper.outcome, &planned), fully_submitted(&own.outcome, &planned), LIMIT, &wide_hyper)
+            .await
+    );
+    let evidence = limit_and_grammar(hyper.evidence(), own.evidence(), LIMIT, &wide_hyper).await;
     assert!(matches!(judge(&hyper.outcome, &own.outcome, evidence, None), Verdict::Unlisted(_)));
 
     let replay = observed_exchange(&refuse(planned.len(), "431 Request Header Fields Too Large"), &stream).await;
     assert_eq!(replay.submitted, planned);
-    let evidence = limit_and_grammar((&replay.outcome, &replay.submitted), ours, LIMIT, &wide_hyper).await;
+    let evidence = limit_and_grammar(replay.evidence(), own.evidence(), LIMIT, &wide_hyper).await;
     assert!(!evidence, "the 431 replay cannot supply the 400's grammar evidence");
 }
 
@@ -5708,13 +6237,15 @@ async fn a_tunnel_refusal_needs_the_whole_connect_on_each_connection() {
     let observed = |answer: &str, n| Exchange {
         outcome: Outcome { before: Sent::default(), closed: false, after: answer.into(), closed_after: true },
         submitted: [&stream.writes[0][..], &probe.as_bytes()[..n]].concat(),
+        wire: Wire::default(),
+        sent_fin: false,
         probe: n,
     };
     let tunnel = "HTTP/1.1 200 OK\r\ndate: -\r\n\r\n";
     let refusal = "HTTP/1.1 501 Not Implemented\r\ncache-control: private, no-store\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
     let (hyper, wide) = (serve(false, limit(stream.index)), serve(false, WIDE));
     let verdict = async |theirs, ours| {
-        judged(&stream, [&hyper, &wide], &observed(tunnel, theirs), &observed(refusal, ours), None).await.verdict
+        judged(&stream, (&hyper, &wide, None), &observed(tunnel, theirs), &observed(refusal, ours), None).await.verdict
     };
     let full = probe.len();
     assert_eq!(verdict(full, full).await, Verdict::Listed(CONNECT_REFUSED));
@@ -5741,6 +6272,8 @@ async fn a_stricter_refusal_is_read_from_the_bytes_its_own_pipe_took() {
     let observed = |answer: &str, n| Exchange {
         outcome: Outcome { before: Sent::default(), closed: false, after: answer.into(), closed_after: true },
         submitted: [&stream.writes[0][..], &probe.as_bytes()[..n]].concat(),
+        wire: Wire::default(),
+        sent_fin: false,
         probe: n,
     };
     let app = "HTTP/1.1 200 OK\r\nx-content-type-options: nosniff\r\ncontent-length: 6\r\ndate: -\r\n\r\nread 3";
@@ -5748,7 +6281,7 @@ async fn a_stricter_refusal_is_read_from_the_bytes_its_own_pipe_took() {
     let (hyper, wide) = (serve(false, limit(stream.index)), serve(false, WIDE));
     let verdict = async |theirs, ours| {
         let (theirs, ours) = (observed(app, theirs), observed(refusal, ours));
-        judged(&stream, [&hyper, &wide], &theirs, &ours, Some(BOTH_FRAMINGS)).await.verdict
+        judged(&stream, (&hyper, &wide, None), &theirs, &ours, Some(BOTH_FRAMINGS)).await.verdict
     };
     for (theirs, ours) in [(full, full), (part, full)] {
         assert_eq!(verdict(theirs, ours).await, Verdict::Listed(BOTH_FRAMINGS), "probes {theirs}, {ours}");
@@ -5786,20 +6319,109 @@ async fn a_431_sent_before_its_head_reached_the_limit_is_not_listed() {
     for hyper_is_long in [false, true] {
         let (hyper, own) = if hyper_is_long { (&long, &bad) } else { (&bad, &long) };
         let early = |outcome: &Outcome| if std::ptr::eq(outcome, &long) { first.as_bytes() } else { whole.as_bytes() };
-        let evidence = limit_and_grammar((hyper, early(hyper)), (own, early(own)), LIMIT, &wide_hyper).await;
+        let evidence =
+            limit_and_grammar(fully_submitted(hyper, early(hyper)), fully_submitted(own, early(own)), LIMIT, &wide_hyper).await;
         assert!(!evidence, "hyper_is_long={hyper_is_long}");
         let verdict = judge(hyper, own, evidence, None);
         assert!(matches!(verdict, Verdict::Unlisted(_)), "hyper_is_long={hyper_is_long}: {verdict:?}");
-        let evidence = limit_and_grammar((hyper, whole.as_bytes()), (own, whole.as_bytes()), LIMIT, &wide_hyper).await;
+        let evidence = limit_and_grammar(
+            fully_submitted(hyper, whole.as_bytes()),
+            fully_submitted(own, whole.as_bytes()),
+            LIMIT,
+            &wide_hyper,
+        )
+        .await;
         assert!(evidence, "hyper_is_long={hyper_is_long}");
         assert_eq!(judge(hyper, own, evidence, None), Verdict::Listed(LIMIT_OR_GRAMMAR));
     }
 }
 
-/// A refusal of the first class closes the connection in the snapshot that holds its end: two
-/// refusals that leave it open (the last request then sent and answered by neither), or that
-/// close only once the last request came, are not listed, even beside evidence that the head
-/// was malformed.
+#[tokio::test(start_paused = true)]
+async fn later_input_cannot_justify_the_start_of_a_431() {
+    const INDEX: usize = 1;
+    let head_limit = limit(INDEX);
+    const PRIOR: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\ndate: Sun, 06 Nov 1994 08:49:37 GMT\r\n\r\n";
+    const END: &str = "connection: close\r\ncontent-length: 0\r\ndate: Sun, 06 Nov 1994 08:49:37 GMT\r\n\r\n";
+    let prior = b"GET / HTTP/1.1\r\nhost: localhost\r\nupgrade: echo\r\n\r\n";
+    let head = format!("GET / HTTP/1.1\r\nx-long: {}\x01\r\n\r\n", "a".repeat(800));
+    let sent = [prior.as_slice(), head.as_bytes()].concat();
+    let wide_hyper = serve(false, 32 * 1024);
+    for at_limit in [true, false] {
+        let split = prior.len() + if at_limit { head_limit } else { 40 };
+        let rest = sent.len() - split;
+        let stream =
+            Stream { index: INDEX, writes: vec![sent[..split].to_vec(), sent[split..].to_vec()], closes: false, pipe: WIDE - 1 };
+        let refuse = |long, finish, prefix: &'static [u8], separate| {
+            let (send, mut accept) = tokio::sync::mpsc::unbounded_channel::<ObservedIo>();
+            tokio::spawn(async move {
+                let mut conn = accept.recv().await.unwrap();
+                conn.read_exact(&mut vec![0; split]).await.unwrap();
+                if separate {
+                    conn.write_all(PRIOR).await.unwrap();
+                    conn.read_exact(&mut vec![0; rest]).await.unwrap();
+                    conn.write_all(prefix).await.unwrap();
+                } else {
+                    // One write ends the earlier answer and starts the refusal. The status
+                    // code cannot be recognized until after the remaining input.
+                    let parts = [IoSlice::new(PRIOR), IoSlice::new(prefix)];
+                    assert_eq!(conn.write_vectored(&parts).await.unwrap(), PRIOR.len() + prefix.len());
+                    conn.read_exact(&mut vec![0; rest]).await.unwrap();
+                }
+                if finish {
+                    let status = if long { &LONG_HEAD[prefix.len()..] } else { &BAD_REQUEST[prefix.len()..] };
+                    conn.write_all(format!("{status}{END}").as_bytes()).await.unwrap();
+                }
+            });
+            send
+        };
+        let hyper = observed_exchange(&refuse(true, true, b"HTTP/", false), &stream).await;
+        let own = observed_exchange(&refuse(false, true, b"HTTP/", false), &stream).await;
+        assert_eq!(hyper.submitted, sent);
+        assert_eq!(own.submitted, sent);
+        assert!(hyper.outcome.closed && own.outcome.closed);
+        assert_eq!(hyper.wire.accepted_at_final_head(), Some(split));
+        let evidence = limit_and_grammar(hyper.evidence(), own.evidence(), head_limit, &wide_hyper).await;
+        assert_eq!(evidence, at_limit);
+        let verdict = judge(&hyper.outcome, &own.outcome, evidence, None);
+        if at_limit {
+            assert_eq!(verdict, Verdict::Listed(LIMIT_OR_GRAMMAR));
+        } else {
+            assert!(matches!(verdict, Verdict::Unlisted(_)), "{verdict:?}");
+        }
+        // The end-of-exchange count alone still agrees in both cases.
+        assert!(limit_and_grammar(fully_submitted(&hyper.outcome, &sent), own.evidence(), head_limit, &wide_hyper).await);
+        // Replay through the real classifier. A late replay cannot excuse any refusal
+        // bytes sent too early originally, and an early replay cannot excuse a silent cut.
+        for prefix in [b"H".as_slice(), b""] {
+            let cut = observed_exchange(&refuse(true, false, prefix, false), &stream).await;
+            assert_eq!(cut.submitted, sent);
+            let replay = refuse(true, true, b"HTTP/", true);
+            let verdict = judged(&stream, (&replay, &wide_hyper, None), &cut, &own, None).await.verdict;
+            if at_limit || prefix.is_empty() {
+                assert_eq!(verdict, Verdict::Listed(LIMIT_OR_GRAMMAR));
+            } else {
+                assert!(matches!(verdict, Verdict::Unlisted(_)), "{verdict:?}");
+            }
+            if !at_limit && prefix.is_empty() {
+                let early_replay = refuse(true, true, b"HTTP/", false);
+                let verdict = judged(&stream, (&early_replay, &wide_hyper, None), &cut, &own, None).await.verdict;
+                assert!(matches!(verdict, Verdict::Unlisted(_)), "{verdict:?}");
+            }
+        }
+        if !at_limit {
+            // Removing the Date value shortens the prior reply. Using that shorter offset
+            // on the raw wire would incorrectly attribute the cut to the earlier write.
+            let cut = observed_exchange(&refuse(true, false, b"HTTP/", true), &stream).await;
+            let offset = undated(PRIOR).len();
+            assert_eq!(cut.wire.accepted_at(offset), Some(split));
+            assert_eq!(cut.wire.accepted_at_normalized_offset(offset), Some(sent.len()));
+            let replay = refuse(true, true, b"HTTP/", true);
+            let verdict = judged(&stream, (&replay, &wide_hyper, None), &cut, &own, None).await.verdict;
+            assert_eq!(verdict, Verdict::Listed(LIMIT_OR_GRAMMAR));
+        }
+    }
+}
+
 /// Hyper's 400 to a method that fills the rest of the limit is of the eighth class only where the
 /// bytes its connection accepted with the method break the grammar: a byte no request line has,
 /// or a whole head the wide hyper refuses; not a method alone, unfinished, too many header fields
@@ -5839,6 +6461,10 @@ async fn hyper_s_400_to_a_long_method_needs_a_malformed_head() {
     }
 }
 
+/// A refusal of the first class closes the connection in the snapshot that holds its end: two
+/// refusals that leave it open (the last request then sent and answered by neither), or that
+/// close only once the last request came, are not listed, even beside evidence that the head
+/// was malformed.
 #[tokio::test(start_paused = true)]
 async fn a_head_limit_refusal_that_does_not_close_behind_it_is_not_listed() {
     const LIMIT: usize = 700;
@@ -5852,7 +6478,13 @@ async fn a_head_limit_refusal_that_does_not_close_behind_it_is_not_listed() {
             closed_after,
         };
         let (hyper, own) = (refused(BAD_REQUEST), refused(LONG_HEAD));
-        let evidence = limit_and_grammar((&hyper, whole.as_bytes()), (&own, whole.as_bytes()), LIMIT, &wide_hyper).await;
+        let evidence = limit_and_grammar(
+            fully_submitted(&hyper, whole.as_bytes()),
+            fully_submitted(&own, whole.as_bytes()),
+            LIMIT,
+            &wide_hyper,
+        )
+        .await;
         assert_eq!(evidence, listed, "closed={closed}, closed_after={closed_after}");
         for evidence in [evidence, true] {
             let verdict = judge(&hyper, &own, evidence, None);

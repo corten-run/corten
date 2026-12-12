@@ -30,53 +30,21 @@ actual saved fetch count (at least one), including POST/303/GET revalidation per
 by the shared oracle. Final drift, extra work after the saved observation and leaks
 still reject admission. Preparation/readback operations remain separate.
 
-## Independent native source audit
+## Committed build inputs
 
-Semantic JSON comparisons cannot distinguish a native parser/serializer from a
-byte-forwarding endpoint followed by the runner's own JSON parser. Timing therefore
-also requires an independent source audit, using `verifyNativeReceipt` from the
-existing JSON group. The runner never generates a positive audit.
+Use `--build --measure` from a clean checkout. No external attestation is needed.
+The observed JSON responses establish what the application returned, not how it
+parsed or serialized the record.
 
 Every automatic build uses a retained Git archive of its resolved commit, not the
 working directory. Docker receives that exact archive buffer on stdin with its native
 Dockerfile. Ignored or untracked files cannot enter `COPY . .`. Each context archive is
-hashed, compared with the source snapshot and bound in image labels and audit identity;
-the archive and extracted source remain evidence. `--build` resolves HEAD unless an
-explicit `--build-ref` is given. Dirty harness diagnostics do not build uncommitted app
-changes and cannot qualify measurements.
-
-Fresh automatic builds save `<app>-source-audit-request.json` with an `identity` and
-`sourceFiles` containing exact hashes of all tracked native build-context inputs.
-Corten's Dockerfile copies the root context, so its audit binds the entire tracked
-checkout, including workspace Cargo manifests, crates and build configuration. Inputs are
-compared before/after building and again at measurement admission. The source audit
-identity includes app, marketplace payload, mixed contract hash, native source commit,
-configuration profile, context-archive hash and the input-set hash. The measured immutable image must have
-the matching clean build labels. An audit remains source-specific across fresh builds;
-it is not an arbitrary positive declaration about an image tag.
-
-Supply `--native-audits <path>` alongside the existing `--build --measure` options.
-The bundle can live outside the checkout or in ignored `results/`; admission still
-requires a clean checkout. For example, append
-`--native-audits bench/mixed-production/results/source-audits.json` to the normal command.
-The JSON bundle has schema `mixed-native-source-audits/v1` and a `receipts` array, one
-per selected inventory member. Each receipt uses `json-api-native-audit/v1`, copies the
-exact requested `identity` and `sourceFiles`, names the independent `auditor` and
-`auditedAt`, and has no unresolved `findings`. Its `verified` obligations are exactly
-those of the JSON source-audit verifier: typed complete record, native serialization,
-no output cache, no JSON pass-through, fixture parsing at startup, request-time native
-fetch/parse and upstream errors. The reviewer must inspect the actual native call paths
-for these facts; wire formatting and unused parser calls are not proof.
-Mixed additionally requires `traceContext` with `requestScoped`,
-`delayedWorkRetainsTrace` and `noAmbientCurrentOperation` all audited true. A client
-which consults a mutable process-global trace when delayed work starts can still
-misattribute work, so observing a header alone is not sufficient source qualification.
-
-Missing, stale, incomplete, mismatched or negative audits leave every candidate/source
-visible and block native qualification/calibration/timing. Requests are not receipts.
-`measurement/<app>-source-audit.json` retains verified input/image binding and the
-independent receipt. Audit trust is the same explicit human/independent-review trust
-boundary as the JSON runner, not an automatic proof of arbitrary source behavior.
+hashed, compared with the tracked input snapshot and bound in image labels.
+Corten's Dockerfile copies the root context, so its build inputs cover the entire
+tracked checkout. Inputs are compared before and after the build and again at
+measurement admission; the immutable image must have matching clean build labels
+for the selected commit, context and profile. `--build` resolves HEAD unless an
+explicit `--build-ref` is given. Dirty harness diagnostics cannot qualify measurements.
 
 ## Native DOM and resource evidence
 

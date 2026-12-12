@@ -16,6 +16,21 @@ async fn with_cookie_sets_each_cookie_in_order() {
     assert_eq!(cookies, ["a=1; Path=/; SameSite=Lax; HttpOnly; Secure", "b=; Path=/; SameSite=Lax; Max-Age=0; HttpOnly; Secure"]);
 }
 
+#[tokio::test]
+async fn a_response_encodes_utf8_cookie_paths_and_keeps_uri_redirects() {
+    let routes = Table::new().route(
+        "/",
+        get(|req: Req| async move {
+            let to = "https://example.com/caf\u{e9}?city=Z\u{fc}rich".parse::<http::Uri>().unwrap();
+            Ok::<_, Error>(req.moved::<ForOne>(&to)?.with_cookie(SetCookie::new("a", "1").path("/caf\u{e9}")))
+        }),
+    );
+    let res = app(routes, None).oneshot(Request::get("/").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(res.headers()[header::LOCATION].as_bytes(), "https://example.com/caf\u{e9}?city=Z\u{fc}rich".as_bytes());
+    assert_eq!(res.headers()[header::SET_COOKIE], "a=1; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure");
+}
+
 /// Bytes as the app names their type: private by default, and a year in any cache when the URL
 /// names the content (`Public::immutable`), cookies or not, unless a caller was read.
 #[tokio::test]
@@ -351,7 +366,7 @@ async fn told(request: Request<Body>) -> String {
 #[tokio::test]
 async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunked_one_has_not() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    // A `2xx` to a `CONNECT` has no body to say it in, so this one is refused.
+    // Refuse the tunnel so the handler can report the request body's properties in HTTP.
     async fn refused(request: Request<Body>) -> (StatusCode, String) {
         (StatusCode::FORBIDDEN, told(request).await)
     }
@@ -361,12 +376,12 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     let routes = Table::new()
         .route("/told", crate::router::any(told))
         .route("/none", crate::router::any(within_none))
-        .route("/refused", crate::router::any(refused))
         .route("/text", crate::router::post(|text: String| async move { format!("{text:?}") }));
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, App::new(Routes::from(routes)), async {
+    let app = App::new(Routes::from(routes)).connect(refused);
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
         let _ = stopped.await;
     }));
     // Everything the server sends for what `sent` asks, until it closes the connection.
@@ -400,7 +415,7 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
         answer("GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close, Upgrade\r\nupgrade: websocket\r\n\r\n".into()).await;
     assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(OWN_ENDED), "{got}");
     // A CONNECT also has no body, but neither connection exposes hyper's unchecked upgrade.
-    let got = ask("CONNECT", "/refused", "", "").await;
+    let got = answer("CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n".into()).await;
     assert!(got.starts_with("HTTP/1.1 403") && got.ends_with(OWN_ENDED), "{got}");
     // Without a length or a request to keep the connection, HTTP/1.0 stays on Corten's own.
     let got = answer("GET /told HTTP/1.0\r\nhost: localhost\r\n\r\n".into()).await;
@@ -909,6 +924,110 @@ async fn a_streamed_download_is_pulled_as_the_client_reads_and_dropped_when_it_l
 
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn compression_ownership_keeps_app_transfer_coding_decodable_on_http1() {
+    use std::io::{Read as _, Write as _};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const PLAIN: [u8; 4096] = [b'a'; 4096];
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+    encoder.write_all(&PLAIN).unwrap();
+    let gzipped = crate::http::Bytes::from(encoder.finish().unwrap());
+    assert!(gzipped.len() as u64 >= crate::compress::MIN_SIZE);
+    let gzip = gzipped.clone();
+    let routes = Table::new()
+        .route(
+            "/",
+            get(move || {
+                let gzip = gzip.clone();
+                async move {
+                    Response::builder()
+                        .header("content-type", "text/plain")
+                        .header("transfer-encoding", "gzip, chunked")
+                        .body(Body::from(gzip))
+                        .unwrap()
+                }
+            }),
+        )
+        // Bare `chunked` only frames the bytes, so a content coding may go inside it.
+        .route(
+            "/chunked",
+            get(|| async {
+                Response::builder()
+                    .header("content-type", "text/plain")
+                    .header("transfer-encoding", "chunked")
+                    .body(Body::from(&PLAIN[..]))
+                    .unwrap()
+            }),
+        );
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let app = App::new(Routes::from(routes));
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    // Each path, what the request accepts, the transfer coding sent and the content coding.
+    let cases = [
+        ("/", "identity", "gzip, chunked", None),
+        ("/", "br", "gzip, chunked", None),
+        ("/chunked", "identity", "chunked", None),
+        ("/chunked", "gzip", "chunked", Some("gzip")),
+    ];
+    for (path, accept, transfer, content) in cases {
+        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        socket
+            .write_all(
+                format!(
+                    "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close, TE\r\nTE: gzip\r\nAccept-Encoding: {accept}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut wire = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
+        let end = wire.windows(4).position(|part| part == b"\r\n\r\n").expect("complete response head");
+        let head = std::str::from_utf8(&wire[..end]).unwrap().to_ascii_lowercase();
+        let case = format!("{path}, {accept}");
+        assert!(
+            head.starts_with("http/1.1 200 ") && head.contains(&format!("transfer-encoding: {transfer}\r\n")),
+            "{case}: {head}"
+        );
+        match content {
+            Some(coding) => assert!(head.contains(&format!("content-encoding: {coding}")), "{case}: {head}"),
+            None => assert!(!head.contains("content-encoding:"), "{case}: {head}"),
+        }
+        let mut wire = &wire[end + 4..];
+        let mut bytes = Vec::new();
+        loop {
+            let end = wire.windows(2).position(|part| part == b"\r\n").unwrap();
+            let size = usize::from_str_radix(std::str::from_utf8(&wire[..end]).unwrap(), 16).unwrap();
+            wire = &wire[end + 2..];
+            bytes.extend_from_slice(&wire[..size]);
+            assert_eq!(&wire[size..size + 2], b"\r\n");
+            wire = &wire[size + 2..];
+            if size == 0 {
+                break;
+            }
+        }
+        assert!(wire.is_empty(), "{case}");
+        if path == "/" {
+            assert_eq!(bytes, gzipped, "{case}");
+        }
+        if path == "/" || content.is_some() {
+            let mut decoded = Vec::new();
+            flate2::read::GzDecoder::new(bytes.as_slice()).read_to_end(&mut decoded).unwrap();
+            assert_eq!(decoded, PLAIN, "{case}");
+        } else {
+            assert_eq!(bytes, PLAIN, "{case}");
+        }
+    }
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
 }
 
 /// A relayed answer goes through the whole app uncompressed, a page-sized body and an event stream

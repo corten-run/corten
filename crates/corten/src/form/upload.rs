@@ -290,6 +290,7 @@ impl<T> Upload<T> {
 }
 
 impl<T, S: Send + Sync> FromRequest<S> for Upload<T> {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Response;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, Response> {

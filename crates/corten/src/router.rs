@@ -48,6 +48,15 @@ pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
 pub(crate) trait Endpoint: Send + Sync + 'static {
     fn call(&self, req: Request) -> Answering;
 
+    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, route: &Route) -> Answering {
+        stages.clone().run(req, route)
+    }
+
+    /// Bind the concrete handler future to this scope's stages before type erasure.
+    fn json_read(self: Arc<Self>, _: &Arc<crate::app::JsonRead>) -> Option<Route> {
+        None
+    }
+
     fn action_patches(&self) -> bool {
         false
     }
@@ -95,6 +104,23 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
     #[inline]
     fn call(&self, req: Request) -> Answering {
         Box::pin(self.handler.clone().call(req, self.state.clone()))
+    }
+
+    fn json_read(self: Arc<Self>, plan: &Arc<crate::app::JsonRead>) -> Option<Route> {
+        if !H::JSON_READ {
+            return None;
+        }
+        let bound = Arc::new((self.clone(), plan.clone()));
+        Some(Arc::new(ReadMethod {
+            plan: plan.clone(),
+            ordinary: self,
+            planned: move |req| {
+                let bound = bound.clone();
+                Box::pin(async move {
+                    bound.1.run(req, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
+                }) as Answering
+            },
+        }))
     }
 
     fn action_patches(&self) -> bool {
@@ -936,6 +962,56 @@ struct Entry {
     stages: Option<Arc<dyn Stages>>,
 }
 
+/// Only entries with a planned method get a different stage slot. The normal method
+/// selection still decides between explicit HEAD, GET, another method, or a refusal.
+struct Reads(Arc<dyn Stages>);
+
+impl Reads {
+    fn bind(slots: &mut [Option<Route>; 9], stages: Arc<dyn Stages>, plan: &Arc<crate::app::JsonRead>) -> Arc<dyn Stages> {
+        let mut any = false;
+        for route in slots[..=HEAD].iter_mut().flatten() {
+            if let Some(planned) = route.clone().json_read(plan) {
+                *route = planned;
+                any = true;
+            }
+        }
+        if any {
+            Arc::new(Self(stages))
+        } else {
+            stages
+        }
+    }
+}
+
+impl Stages for Reads {
+    fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering {
+        route.planned_or(req, &self.0, route)
+    }
+}
+
+struct ReadMethod<F> {
+    plan: Arc<crate::app::JsonRead>,
+    planned: F,
+    ordinary: Route,
+}
+
+impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMethod<F> {
+    fn call(&self, req: Request) -> Answering {
+        self.ordinary.call(req)
+    }
+
+    // Keep request eligibility and construction of the planned future out of ordinary dispatch.
+    // This method may be hot on a JSON API, so it is not marked cold.
+    #[inline(never)]
+    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, _: &Route) -> Answering {
+        if self.plan.accepts(&req) {
+            (self.planned)(req)
+        } else {
+            stages.clone().run(req, &self.ordinary)
+        }
+    }
+}
+
 enum OtherMethods {
     Any(Route),
     Refuse(Route),
@@ -976,7 +1052,7 @@ impl Router {
         table: Table,
         connect: Option<(Route, Arc<dyn Stages>)>,
         stages: Option<Arc<dyn Stages>>,
-        at: impl Fn(&str) -> Option<Arc<dyn Stages>>,
+        at: impl Fn(&str) -> Option<(Arc<dyn Stages>, Option<Arc<crate::app::JsonRead>>)>,
     ) -> Self {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());
@@ -991,9 +1067,9 @@ impl Router {
                     OtherMethods::Refuse(Arc::new(WrongMethod(allow)))
                 }
             };
-            let around = match through {
-                Through::App => at(&path).or_else(|| stages.clone()),
-                Through::Lane(lane) => Some(lane as Arc<dyn Stages>),
+            let (around, plan) = match through {
+                Through::App => at(&path).map_or_else(|| (stages.clone(), None), |(stages, plan)| (Some(stages), plan)),
+                Through::Lane(lane) => (Some(lane as Arc<dyn Stages>), None),
             };
             let mut slots = methods.slots.map(|slot| slot.map(Slot::route));
             // A page's named posts: its `POST` handler chooses among them by the post's `do`, so
@@ -1008,7 +1084,11 @@ impl Router {
                     slots = slots.map(|slot| slot.map(|inner| Arc::new(Posts { inner }) as Route));
                 }
             }
-            routes.push(Entry { path, slots, other, written, stages: around });
+            let stages = match (around, plan) {
+                (Some(stages), Some(plan)) => Some(Reads::bind(&mut slots, stages, &plan)),
+                (stages, _) => stages,
+            };
+            routes.push(Entry { path, slots, other, written, stages });
         }
         let not_found: Route = Arc::new(Status(StatusCode::NOT_FOUND));
         let not_implemented: Route = Arc::new(Unimplemented);
@@ -1065,7 +1145,7 @@ impl Router {
     }
 
     #[inline]
-    fn answer(&self, req: Request) -> RouterFuture {
+    pub(crate) fn answer(&self, req: Request) -> RouterFuture {
         match &self.inner {
             Inner::Routes(dispatch) => dispatch.answer(req, self.edge),
             Inner::Layered(outer) => {
@@ -1216,7 +1296,7 @@ impl Fix {
                     res.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(length));
                 }
             }
-            *res.body_mut() = Body::empty();
+            res.body_mut().empty_for_head();
         }
         res
     }
@@ -1543,6 +1623,30 @@ mod tests {
         })
     }
 
+    #[cfg(feature = "json")]
+    #[tokio::test]
+    async fn planned_json_checks_the_method_even_after_the_get_slot_was_picked() {
+        #[derive(crate::Route)]
+        #[route("/api")]
+        struct Api;
+        #[derive(crate::Route)]
+        #[route("/api/item")]
+        struct Item;
+        let router = App::new(crate::Routes::new())
+            .dev(false)
+            .api::<Api>(|api| api.route::<Item>(crate::route::get(|| async { crate::Json(7_i64) })))
+            .build_router(true);
+        let Inner::Routes(dispatch) = &router.inner else { panic!("expected the native router") };
+        let entry = &dispatch.routes[*dispatch.paths.at("/api/item").unwrap().value];
+        let get = entry.pick(&Method::GET, dispatch);
+        for (method, planned) in [(Method::GET, true), (Method::POST, false)] {
+            let req =
+                http::Request::builder().method(method).uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
+            let answer = entry.stages.as_ref().unwrap().clone().run(req, get).await;
+            assert_eq!(answer.body().json_fields().is_some(), planned);
+        }
+    }
+
     #[test]
     fn staged_page_future_sizes() {
         // Heap payloads of the real stage and typed handler boxes, with no app middleware or
@@ -1605,21 +1709,25 @@ mod tests {
         // docs/design.md#choice-fixed-stages) in a byte of room it had, in the word that holds
         // `own`, which the last stage reads for every request before it reaches the tag. So a
         // scope is as large as it was before it kept that, and a request that reads the byte
-        // reads no cache line it did not read.
+        // reads no cache line it did not read. What they say of buffered coding (`beside_coding`,
+        // read by compression for an answer given its scope's lines in one pass) is a byte in the
+        // same word, for the same reason.
         //
-        // Measured on x86_64-unknown-linux-gnu with rustc 1.99.1, in a debug and a release
-        // build: with the `types` feature, 336 bytes, as before the byte was kept, `own` at 328
-        // and the byte at 329; without it (an API's `Mount` keeps no OpenAPI document), 328
-        // bytes, `own` at 320 and the byte at 321.
+        // Measured in release on x86_64-unknown-linux-gnu with rustc 1.100.1: with all features,
+        // 256 bytes, `own` at 248, `beside_a_tag` at 249 and `beside_coding` at 250. With default
+        // features, 248 bytes, `own` at 240 and `beside_a_tag` at 241; without `compress` there
+        // is no `beside_coding`, and without `types` the API's `Mount` keeps no OpenAPI document.
+        // The scope holds no `http::HeaderMap` now (its lines are a boxed slice), so http 1.6's
+        // smaller map no longer changes its size.
         //
         // The layout is the compiler's, so the test can fail in two ways:
-        // - a scope grew, or the byte left `own`'s word, after a change to `Scope`: that makes
+        // - a scope grew, or either byte left `own`'s word, after a change to `Scope`: that makes
         //   the Choice's Revisit when true. Count `text-browser`, `page-browser` and the staged
         //   cases with `bench/request-cost` again and decide there whether a scope still keeps
-        //   the byte; a scope that only shrank needs the measurement lowered and nothing else;
+        //   the bytes; a scope that only shrank needs the measurement lowered and nothing else;
         // - another toolchain moved the layout with no such change. Measure both profiles again
         //   and move the measurement and the version above with it.
-        const MEASURED: usize = if cfg!(feature = "types") { 336 } else { 328 };
+        const MEASURED: usize = if cfg!(feature = "types") { 256 } else { 248 };
         let size = std::mem::size_of::<crate::app::Scope>();
         let (own, beside_a_tag) = crate::app::Scope::OWN_AND_BESIDE_A_TAG;
         eprintln!("scope: {size} bytes; own at {own}; beside_a_tag at {beside_a_tag}");
@@ -1632,5 +1740,15 @@ mod tests {
             beside_a_tag / 8,
             "`beside_a_tag` at {beside_a_tag} is not in the word of `own` at {own}: see this test's comment"
         );
+        #[cfg(feature = "compress")]
+        {
+            let beside_coding = crate::app::Scope::BESIDE_CODING;
+            eprintln!("beside_coding at {beside_coding}");
+            assert_eq!(
+                own / 8,
+                beside_coding / 8,
+                "`beside_coding` at {beside_coding} is not in the word of `own` at {own}: see this test's comment"
+            );
+        }
     }
 }

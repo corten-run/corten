@@ -1,4 +1,5 @@
 import { base, check, engine, ReportedSmokeFailure } from "./helpers.mjs";
+import { watchStepScripts } from "./step-scripts.mjs";
 
 /** @param {import("playwright").Browser} browser */
 export async function numberPrefills(browser) {
@@ -20,6 +21,14 @@ export async function numberPrefills(browser) {
     check("A grid point within the precision limit preserves the f64", await nearTwo.inputValue() === "2.0000000000000002");
     check("Large f32 prefills stay on both the zero-based and sparse grids",
       await zero.inputValue() === "335545.10" && await sparse.inputValue() === "1234567.35");
+    const maxima = [["Positive", "1000000.45", "1000000.55"], ["Negative", "-1000000.55", "-1000000.45"]];
+    for (const [kind, max] of maxima) {
+      for (const mode of ["raw", "widget"]) {
+        const input = page.getByLabel(`${kind} maximum, ${mode}`, { exact: true });
+        check(`${kind} ${mode} prefills its inclusive maximum`,
+          await input.inputValue() === max && await input.getAttribute("max") === max && await input.evaluate(i => i.checkValidity()));
+      }
+    }
     // Firefox can refuse both the original spelling and the exact grid point.
     if (engine !== "firefox") check("The near-two grid point is natively valid", await nearTwo.evaluate(i => i.checkValidity()));
     const valid = await measure.evaluate(i => i.form.checkValidity());
@@ -29,7 +38,16 @@ export async function numberPrefills(browser) {
       page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/number-prefills"),
       page.getByRole("button", { name: "Submit" }).click(),
     ]);
-    check("The gallery handler receives all six original float values", answer.status() === 200 && await answer.text() === "Stored values submitted");
+    check("The typed gallery handler receives all stored floats, including both maxima",
+      answer.status() === 200 && await answer.text() === "Stored values submitted");
+    await page.goto(base + "/number-prefills");
+    for (const [kind, , next] of maxima) {
+      for (const mode of ["raw", "widget"]) {
+        const input = page.getByLabel(`${kind} maximum, ${mode}`, { exact: true });
+        await input.fill(next);
+        check(`${kind} ${mode} rejects the next grid point`, await input.evaluate(i => i.validity.rangeOverflow));
+      }
+    }
   } finally { await page.close(); }
 }
 
@@ -51,31 +69,12 @@ async function endTwice(input, last, events = "input,change") {
   } finally { await counts.dispose(); }
 }
 
-/** Name only the fixture's scripts, without logging a URL or response body. @param {string} url */
-function stepScript(url) {
-  const { origin, pathname } = new URL(url);
-  if (origin !== new URL(base).origin) return;
-  if (/^\/corten\/[^/]+\/corten\.js$/.test(pathname)) return "runtime";
-  if (/^\/assets\/[^/]+\/scripts\/ui\.number_field\.js$/.test(pathname)) return "number field";
-}
-
 /** @param {import("playwright").Browser} browser */
 export async function integerSteps(browser) {
   const last = "18014398509481993";
   for (const script of [true, false]) {
     const page = await browser.newPage({ javaScriptEnabled: script });
-    const status = new Map();
-    const failed = new Set();
-    if (script) {
-      page.on("requestfailed", request => {
-        const kind = stepScript(request.url());
-        if (kind) failed.add(kind);
-      });
-      page.on("response", response => {
-        const kind = stepScript(response.url());
-        if (kind) status.set(kind, response.status());
-      });
-    }
+    const scriptReport = script ? watchStepScripts(page, base) : undefined;
     try {
       await page.goto(base + "/integer-steps");
       const copies = page.getByLabel("Copies", { exact: true });
@@ -97,7 +96,7 @@ export async function integerSteps(browser) {
             readyState: document.readyState,
             buttonsDisabled: Array.from(i.parentElement?.querySelectorAll("button") ?? [], button => button.disabled),
           }));
-          throw new ReportedSmokeFailure("Gallery integer steps: first End failed " + JSON.stringify({ ...state, status: [...status], failed: [...failed] }));
+          throw new ReportedSmokeFailure("Gallery integer steps: first End failed " + JSON.stringify({ ...state, ...scriptReport?.() }));
         }
         await near.evaluate(i => { i.value = "3e-1"; });
         await endTwice(near, "3e-1", "");

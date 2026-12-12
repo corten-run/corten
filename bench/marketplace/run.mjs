@@ -6,7 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { hostname, platform, release } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterPhase, browserRowsSchema, cpuSettings, imageBuildTimeoutMs, imageProvenance, inventory, parseArgs, passPlan, phaseEnd, phases, profileEncoding, rawPassName, readLoadSummary, readOutcome, recordRuntimeObservations, resultSchema, sources, stageAggregate, statsPhaseErrors, timedProfilesFor, upstreamErrors } from "./run-contract.mjs";
+import { afterPhase, appArgs as appContainerArgs, appUpstreamSysctls, browserRowsSchema, clientSocketArgs, cpuSettings, imageBuildTimeoutMs, imageProvenance, inventory, parseArgs, passPlan, phaseEnd, phases, profileEncoding, rawPassName, readLoadSummary, readOutcome, recordRuntimeObservations, resultSchema, sources, stageAggregate, statsPhaseErrors, timedProfilesFor, upstreamErrors } from "./run-contract.mjs";
 import { locales, workload } from "./contract.mjs";
 import { admitted, boundedFeatureProfile, boundedQualificationSettings, validateActiveQualification } from "./feature-contract.mjs";
 import { validateMarketplace } from "./records.mjs";
@@ -34,7 +34,7 @@ mkdirSync(folder);
 const summary = { schema, evidenceVersion, workload, round: options.round, runId, options, startedAt: new Date().toISOString(), complete: false, checksPassed: false, failures: [], cleanupFailures: [], apps: {}, host: { hostname: hostname(), platform: platform(), release: release() },
   scope: "marketplace-v2 rich localized rendering/JSON load only; fullstack bytes, build-cost, instructions and browser-timing measurements are not ported",
   measurement: { profiles: timedProfiles, cpus, appMemoryBytes: 2 ** 30, upstreamMemoryBytes: 512 * 2 ** 20, encoding: options.browserRows ? "identity+browser" : "identity",
-    ...(options.browserRows ? { browserAcceptEncoding } : {}), fixedRate: options.rate,
+    ...(options.browserRows ? { browserAcceptEncoding } : {}), fixedRate: options.rate, appUpstreamSysctls,
     upstream: "single Node process, even with a two-CPU quota; high upstream CPU can limit API-mode throughput; closed-loop VUs alone do not prove app saturation",
     cpuWindow: "cgroup v2 usage_usec before/after docker start -a of k6; includes small Docker command/idle windows, not only HTTP handler CPU", coldClock: "Docker-host container StartedAt to first complete 200, not process exec" } };
 const save = () => { writeFileSync(join(folder, "summary.json.tmp"), JSON.stringify(summary, null, 2)); renameSync(join(folder, "summary.json.tmp"), join(folder, "summary.json")); };
@@ -111,12 +111,7 @@ async function upstreamCounters() {
   assert.equal(response.status, 200, "upstream counters unavailable");
   return response.json();
 }
-function appArgs(name, source, image) {
-  return ["--network", network, ...cpus.app.args, "--memory", "1g", "-p", "127.0.0.1::8080",
-    "-v", `${fixtureDir}:/fixtures:ro`, "-e", `MARKETPLACE_SOURCE=${source}`, "-e", "MARKETPLACE_FIXTURE_PATH=/fixtures/marketplace.json",
-    "-e", `API_BASE=${apiBase}`, "-e", "PORT=8080", "-e", `HOSTS=${name},localhost,127.0.0.1`,
-    ...(options.group ? ["--ulimit", "nofile=65536:65536", "-e", `PROFILE=${boundedQualificationSettings.nativeProfile}`, "-e", `MAX_CONNECTIONS=${boundedQualificationSettings.maxConnections}`] : []), image];
-}
+const appArgs = (name, source, image) => appContainerArgs({ name, source, image, network, cpus, fixtureDir, apiBase, group: options.group });
 async function ready(base) {
   const deadline = Date.now() + options.startupTimeout * 1000;
   let last = "no response";
@@ -207,7 +202,7 @@ async function load(name, profile, phase, seconds, raw, pass) {
   const failed = (step, error) => errors.push({ step, error, at: new Date().toISOString() });
   let step = "k6";
   try {
-    await owned(["create", "--network", network, ...cpus.load.args, "--memory", "2g", "--sysctl", "net.ipv4.ip_local_port_range=1024 65535", "--sysctl", "net.ipv4.tcp_tw_reuse=1", ...mount, ...env,
+    await owned(["create", "--network", network, ...cpus.load.args, "--memory", "2g", ...clientSocketArgs, ...mount, ...env,
       k6Image, ...loadCommand(profile)], container);
     step = "cpu";
     before = samples.length ? await cpu(samples) : {};

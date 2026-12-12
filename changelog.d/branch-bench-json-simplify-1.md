@@ -1,0 +1,1 @@
+- JSON API benchmark timing accepts batched Docker stats without relaxing request, upstream or load-generator headroom checks ([#3090 Accept JSON API timing without apparatus sample-gap checks](https://github.com/corten-run/corten/pull/3090)).

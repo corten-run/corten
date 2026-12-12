@@ -2,7 +2,7 @@ import { maxConnections } from "./conformance.mjs";
 import { allApps as catalog } from "./inventory.mjs";
 
 /**
- * Which tier a round runs (BENCH_TIER; droplet.mjs --tier sets it on the droplet): "defaults",
+ * Which tier a round runs (BENCH_TIER; the former launcher --tier sets it on the droplet): "defaults",
  * each app as its framework starts it, or "matched", the matched tier's apps, each started with
  * PROFILE=matched so it adds the production profile its defaults lack (README, "The matched tier").
  */
@@ -20,7 +20,7 @@ export const viaEdge = tier === "matched" && process.env.BENCH_EDGE !== "off";
 export const tierEnv = tier === "matched" ? ["-e", "PROFILE=matched", "-e", `MAX_CONNECTIONS=${maxConnections}`] : [];
 /**
  * The apps a run measures: every one (the matched tier's, in that tier), or those BENCH_APPS
- * names (comma separated; droplet.mjs --apps sets it on the droplet), in the catalog's order.
+ * names (comma separated; the former launcher --apps sets it on the droplet), in the catalog's order.
  */
 const only = process.env.BENCH_APPS?.split(",").map((n) => n.trim()).filter(Boolean);
 for (const name of only ?? []) if (!(name in catalog)) throw new Error(`BENCH_APPS names ${name}, which is not an app`);
@@ -33,7 +33,7 @@ export const allApps = catalog;
 const inMatched = (/** @type {{ image: string, matchedImage?: string }} */ app) => (app.matchedImage ? { ...app, image: app.matchedImage } : app);
 /** The apps of the tier a round runs. */
 export const tierApps = tier === "matched" ? Object.fromEntries(Object.entries(catalog).filter(([, app]) => /** @type {{ matched?: boolean }} */ (app).matched).map(([name, app]) => [name, inMatched(app)])) : catalog;
-/** The `docker build` arguments for an app's image in a tier, from the repository root (droplet.mjs). */
+/** The `docker build` arguments for an app's image in a tier, from the repository root (the former launcher). */
 export const buildArgs = (/** @type {string} */ name, /** @type {string} */ forTier) => {
   if (name === "corten") throw new Error("corten's image is examples/card-market's, not built by buildArgs");
   /** @type {{ image: string, matchedImage?: string }} */

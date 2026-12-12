@@ -113,9 +113,8 @@ report their results. A skipped step, a scoped no-op, or a run for another head 
 for that check. Local results do not replace required GitHub checks. This changes neither the
 review nor the release checks.
 
-Grouped benchmark replay and observer controls also run in the separate
-`Benchmark Evidence` workflow: `npm run check:groups:evidence:core`,
-`npm run check:groups:evidence:contracts` and `npm run check:groups:evidence:browser`.
+Native benchmark evidence controls also run in the separate
+`Benchmark Evidence` workflow: `npm run check:groups:evidence:contracts` and `npm run check:groups:evidence:browser`.
 On pull requests and pushes to `main`, its scope job starts the suites only when the
 benchmark, tooling, workflow or committed source-custody inputs change. These inputs
 include `docs/`, `crates/`, and the Cargo manifests and locks for the portable suites.
@@ -129,41 +128,21 @@ the full repository history and the integrity-checked npm cache used by `npm ci`
 `npm --prefix bench ci`.
 The scope and portable jobs run on hosted Ubuntu 26.04. The portable jobs use the
 existing Git-capable Noble Playwright image and serial test files;
-they do not mount a Docker socket or qualify native framework images. A separate
-required native Linux job stays on Ubuntu 24.04 so it exercises the SSH ingress check
-specific to Noble's nftables 1.0.9. Its disposable kernel fixtures run on the host;
-they are not an official campaign or framework performance test. Editing the author-side Request Cost
-reader or its unit test runs portable evidence checks, but does not by itself select this
-native job. The benchmark producer and kernel fixtures still select it.
-
-The portable core selection excludes only `host-lifetime-linux.test.mjs` and
-`host-participant-linux.test.mjs` under `bench/workloads/isolated/`. The native job
-uses `scripts/benchmark-kernel-ci.sh` with fresh delegated systemd test units and
-one owned, digest-pinned Docker fixture. It exercises real process accounting and
-cancellation, matched Docker PID/cgroup observations and a private-PID-namespace
-negative. Any skipped or cancelled native control fails the job. Before the driver,
-the hosted job adds Google's Docker Hub cache to the runner daemon's registry mirrors
-(`scripts/ci-docker-hub-mirror.sh`), after any it already lists, and reloads Docker without
-restarting it. The daemon tries its mirrors before falling back to Docker Hub, so a pull the
-cache serves does not count against Docker Hub's anonymous limit; a miss still goes to Docker
-Hub. The image keeps its Hub reference and digest. If Docker does not list the cache within a
-minute, the step fails the job; the runner is discarded, so nothing is rolled back. The step
-refuses to run outside a GitHub-hosted runner; never run it on your own machine. The driver
-never edits a Docker configuration. A static coverage
-check rejects any other omitted core test file. Browser CI runs every
-portable saved-verifier test, excluding only the optional historical `retained real w28`
-capture test. Native production-image and Docker collector controls are also separate;
-their absence cannot establish framework or host qualification.
+they do not mount a Docker socket or qualify native framework images. The separate native
+Linux job checks Mixed source mounts and JSON resource reads on disposable Docker fixtures.
+Editing the author-side Request Cost reader or its unit test selects portable evidence but not
+that native job. Browser CI excludes only the optional historical `retained real w28` capture.
+Neither portable nor kernel fixtures qualify a benchmark. Use the [remote runner guide](bench/REMOTE.md)
+for remote groups, or run each group’s own local entry point.
 
 `Catalog Contract` runs the harness and Corten parity for framework-only changes; app
 changes run the harness and the affected apps, including consumers of shared drivers.
 The Catalog guide (`bench/catalog/README.md`), the server dependency refresh note
 (`bench/fullstack/server-refresh.md`), the workload overview and its exact tooling paths
-(`bench/workloads/README.md`, `docs.mjs`, and `plan.test.mjs` in that directory), the listed fleet-controller files,
-the standalone Fullstack build and droplet scripts (`bench/fullstack/build.mjs` and
-`bench/fullstack/droplet.mjs`), and the Corten Live and Marketplace apps' `Cargo.lock` files
+(`bench/workloads/README.md`, `docs.mjs`, and `plan.test.mjs` in that directory), the standalone Fullstack build script
+(`bench/fullstack/build.mjs`), and the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
-app builds. The offline plan test and listed cloud controller tests still run in
+app builds. The offline plan test still runs in
 `check:workloads`. Changes to the actual workload plan or registry still select all adapters.
 Browser CI omits the workload fixture suite, Marketplace browser oracle and
 native workload apparatus on a pull request only when the verified merge diff changes one or more
@@ -348,6 +327,15 @@ do not qualify. The exact main base must have a successful CI push with a comple
 `rust-release` job and passing release suite, long gate and more-seeds steps in that attempt.
 A successful workflow with a skipped release job is not evidence.
 
+A `codex/catalog-scope-` branch can reuse both Rust lanes for regular-file modifications
+to the Catalog selector (`scripts/catalog-scope.mjs`), the shared scope module
+(`scripts/benchmark-scope.mjs`), its test (`scripts/benchmark-scope.test.mjs`) and the
+[Catalog guide](bench/catalog/README.md), with optional changelog fragments. No Rust job reads
+these files; `npm run check` and the Catalog workflow still run the selector and its tests.
+New paths, removals, moves and any other change, including the Rust and example scope tools,
+do not qualify. The exact main base must have a successful CI push in which `rust-checks` and
+`rust-release` both completed, with every check step of each passing in that attempt.
+
 Other branches do not start
 the scope job. The branch name is not proof: the exact base's
 selector must verify the candidate merge's diff, and that base's full main CI push must
@@ -410,15 +398,27 @@ Name and bound browser-driver setup and cleanup calls. Put a case's private page
 context with `withPage`; remove its routes before closing it, even when the check fails. A case
 using a shared page should remove only its own fixtures, not close the shared page.
 
-A browser smoke that goes five minutes without finishing a check stops itself (`scripts/stall.mjs`),
-printing the last check it finished and, for the runtime's smoke, the requests still loading; give a
-new smoke script's `check` the same watchdog. Each smoke launches its browser through `steady` (`scripts/steady.mjs`), which
+A browser smoke that goes five minutes without reporting progress stops itself (`scripts/stall.mjs`),
+printing the last check or named step and, for the runtime's smoke, the requests still loading.
+Give a new smoke script's `check` the same watchdog. A long check made of individually bounded
+steps can report their names as it advances, as the Watchlist startup probes do; this does not
+extend any step's own timeout. Each smoke launches its browser through `steady` (`scripts/steady.mjs`), which
 retries a page's `goto` or `reload` once on `net::ERR_NETWORK_CHANGED` alone: Chromium aborts a
 navigation when Docker changes the machine's network interfaces, which says nothing about the app.
 A resource the page loads can be aborted the same way, and the page's console listeners are not
 told of the error Chromium logs for it (the exact text
 `Failed to load resource: net::ERR_NETWORK_CHANGED`); a check that needed the resource still fails
 on its own, and what the runtime logs for a loss it recovers from is still seen.
+When the Gallery's first scripted `End` assertion returns false, the integer-step report gives each
+fixture script's last observed HTTP status and first browser failure category, including
+`network-changed` when Chromium reports it. The status and failure may come from different requests.
+The report logs neither script URLs nor raw browser error text.
+
+So that the runner's changing interfaces cannot abort the Gallery's script loads this way, the
+hosted Gallery browser joins only the Gallery app's Docker network namespace, not the runner's
+network. It still tests a secure loopback page and explicitly uses the app's non-loopback
+address for the plain-HTTP notice-cookie case. None of the assertions are retried or omitted by
+this isolation.
 
 The watchlist and ui-gallery smokes gate the initial HTTP navigation on each new Linux WebKit
 page, including new tabs in an existing context. A fast `Cross-Origin-Opener-Policy: same-origin`
@@ -580,6 +580,14 @@ install with a mismatched receipt is refused. No PR artifact seeds another run. 
 force a cold setup for comparison or after a tooling security refresh, dispatch that
 workflow with `cold_tools`.
 
+The hosted browser tools' cold build and the Native AOT app's builder share a script that
+retries the full signed APT update once if the mirror's index size disagrees with its
+signed metadata. Each attempt has a 90-second
+deadline plus up to five seconds to stop. A persistent mismatch, signature error or
+deadline stops the build before install. A loopback fixture in Benchmark Evidence
+checks these outcomes without using a mirror. Neither builder skips its own source and
+signing checks. This does not change benchmark guest bootstrap.
+
 Framework CI's browser benchmark apparatus and direct Benchmark Evidence pull requests
 search for that same recipe key and accept only artifacts from completed, successful
 Benchmark Evidence runs on this repository's `main` pushes. They download by immutable run
@@ -632,6 +640,12 @@ after reconnecting with a 64-entry subscription queue.
 The failover benchmark is `node examples/listings-feed/bench/run.mjs`; see its header.
 
 ## Benchmark results
+
+For fresh runs from the simple remote runner, follow the [group results publication guide](bench/results/README.md).
+Commit the report, measured commit, host size/date and small inputs needed to regenerate it. Keep
+raw results local. Review the tables against the source output, including failures and limits, and
+check that no logs, private host identifiers or other raw evidence enter Git. The older publication
+routes below apply to legacy results, not these new group reports.
 
 A normal full clone fetches every version of a committed file still reachable in history, even
 after a later commit deletes it, so a benchmark commits its evidence, not its raw data. Committed evidence is the report, the provenance
@@ -722,17 +736,14 @@ A shallow clone fails too, since the commits it lacks would go unread: fetch the
 
 ## Pull requests
 
-For nightly performance evidence, use the [marketplace v2 procedure](bench/marketplace/nightly.md).
-Official `rN` rounds start at r17; `wN` stays for development. Require capability evidence for
-every candidate in the reserved [framework group](bench/marketplace/nightly.md#framework-groups),
-and both sources and every browser/content profile for each admitted app before load.
-The nightly suite measures CPU, memory,
-load and cold start only, with three short-window passes (`--duration 15 --warmup 10 --rate 150`)
-on a dedicated c-8, app CPU 1, upstream CPUs 2-3 and load CPUs 4-7, or on several such droplets
-when a [split round](bench/marketplace/nightly.md#split-rounds) is worth launching. Per source and
-pass, time one page profile cycling through `en-US`, `fr-FR`, `de-DE`, and one neutral JSON profile.
-Report medians, ranges and headroom limits, not a guaranteed finish by 7 am. Compare only
-compatible v2 rounds, with no r16 or catalog c1 delta; catalog is not a duplicate nightly run.
+For new performance evidence, use [the remote runner](bench/REMOTE.md) and the
+[native workload instructions](bench/workloads/README.md#explicit-execution).
+For Localized Marketplace, retain capability evidence for every selected candidate and both
+sources and every browser/content profile for each admitted app before load. Per source and
+pass, the identity comparison times one page profile cycling through `en-US`, `fr-FR`, `de-DE`
+and one neutral JSON profile. Report medians, ranges and headroom limits. Compare only
+compatible results. The [old nightly procedure](bench/marketplace/nightly.md) describes
+historical Marketplace rounds starting at r17; r16 and Catalog c1 are different workloads.
 Historical build, browser, byte and instruction evidence remains under its original workload
 labels. The tools below still serve focused measurements not yet covered by the v2 nightly.
 Keep framework feature claims separate from speed; unequal historical localization does not
@@ -759,10 +770,13 @@ establish a general ranking.
       fixture's 500 item API responses once each, and its doc comment gives the command.
 
       Work around the handler (routing, middleware and other stages, headers read or
-      written, future sizes, allocations or copies per request) is counted, unless it is one of
-      the kinds below, which are measured; `main` is to be read for what adds up (Trend)
-      ([design Choice 76](docs/design.md#choice-counted-or-measured)). The description says
-      which on a line of its own, `Request path: counted` or `Request path: measured`.
+      written, future sizes, allocations or copies per request) is counted by default. Use
+      the measured way for the kinds below, and read `main` for what adds up (Trend;
+      [design Choice 76](docs/design.md#choice-counted-or-measured)). The description says
+      which on a line of its own, `Request path: counted` or `Request path: measured`. A plan
+      or reading declared before this policy reaches `main` finishes and is read under the
+      rules it was declared under. Keep it with the description; do not redeclare it or use
+      a later count to erase its verdict.
 
       A change is measured when it is any of these, which a count cannot judge:
 
@@ -788,9 +802,23 @@ establish a general ranking.
          switch exception ended with the native default ([Choice 76](docs/design.md#choice-counted-or-measured)).
          The historical waivers ([Choice 78](docs/design.md#choice-own-http1)) do not change
          which later changes are measured or how they are read.
-      6. A count over the budget, allocations or idle memory that rise, or a case the kit
-         cannot count (Counted, below).
-      7. A change whose reason is a win in cycles, time or requests a second.
+      6. A count over budget, a rise in allocations or idle memory, or a case the kit cannot
+         count (below). Keep the counted result and investigate it in the measured way. A counted
+         miss is decided by a new head within budget or the maintainer's recorded decision, not
+         by a placement pass or a green hosted job under `measured`. The only prospective
+         exception is an instruction
+         movement within base's three-window span on a case the change cannot reach. To use it,
+         the kit must print a reach map from both builds' counted windows, matching function
+         machine bytes, and show that no function with changed, added, removed or unmatched bytes
+         has instructions in that case on either build. Show the case, both medians and base's
+         windows; an independent reviewer verifies the map, the threshold and that the change's
+         affected paths are otherwise covered. A missing figure, answer, allocation or idle-memory
+         miss is not excused. **The kit does not yet print this map, so no case can use the
+         exception.** A source diff or flat instructions is not proof.
+      7. A change whose reason is a win in cycles, time or requests a second. A performance-only
+         change that claims only fewer instructions a request, as the kit counts them, is not
+         this kind: it is counted when it is none of the others, and claims its saving in
+         instructions (Counted, below). It claims no cycle, time or throughput win.
 
       **Counted.** The hosted `Request Cost` workflow takes these counts for a pull request that
       changes what the probe is built from or counted with, pairing base and head on the same CPU
@@ -825,6 +853,13 @@ establish a general ranking.
       without a figure fails the hosted check for two distinct binaries with `Request path: counted`;
       the check names the row. Run the job again first to fill the missing row, not to replace a
       decided miss. A change that really allocates unevenly takes the measured way.
+      For `body-reset-own`, if either build's instruction windows span more than the
+      same +0.5% budget against the base median, the row is inconclusive: it cannot pass as
+      counted even when the medians are close. Keep the figures and take the measured way,
+      not another collection to find a favorable spread. Until the fix for
+      [#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097)
+      lands, measured cycles decide this inconclusive instruction row as before. This is not a
+      waiver for a decided counted miss.
       Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
       never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:
@@ -849,15 +884,52 @@ establish a general ranking.
       it may be taken again, and the description gives the refusal and the kit's reason for
       it; a case that still cannot be counted sends the change to measured. A cost inside the
       budget is weighed in review against what the change is for. A saving is claimed in
-      instructions, not as a CPU-cost win. This is all point 2.1 asks of a counted change: no
-      cycles and no plan. Points 2.2 to 2.4 ask of it what they ask of any change.
+      instructions, not as a CPU-cost win. A change that stays counted under point 2.1 needs no
+      cycle reading or plan. Points 2.2 to 2.4 still apply.
 
-      **Measured.** Give the instruction count **and** cycles per request under equivalent load
-      on a quiet Linux bench host, as the rest of this point says. A pull request's plans, their
-      addenda and their notes belong to this way alone (the trend's standing plan, below, is
-      not one of them). A count that sends a change here stays in the
-      description. A pull request that declares a plan once this paragraph is on `main` is
-      measured and stays so: it does not go from measured to counted.
+      **Measured.** Give the counted figures alongside user and kernel cycles per request under
+      equivalent load on a quiet Linux bench host. Name the affected workloads, including any
+      uncovered path that sent the change here; a nearby unaffected route does not count. Give
+      base and head, answers and their intentional differences, failed requests, the cycle split
+      and per-pair results as below. The plan, its addenda and its notes belong to this way
+      alone; the trend's standing plan is separate. Once declared, a plan stays measured.
+
+      <a id="fixed-placement-gates"></a>**New measured plans.** Unless the temporary +1%
+      fallback below is in effect, declare the fixed PR class for each affected workload from
+      [Choice 72](docs/design.md#choice-placement-runs) before any
+      turns. State why the actual request and server work fit the class. The
+      [placement kit](bench/placement/README.md#fixed-pr-classes) resolves K from the class;
+      there is no separate pilot or earlier sizing result. Use four recorded pairs, three-second
+      turns and the same-run A/A in both directions. Record the CPU model drawn; do not choose
+      hosts by their model or by a reading. The plan still verifies answers, pins separate CPUs,
+      and records and checks all scheduled placements and counters as below. If no class fits,
+      the current rule has no placement reading for that workload: report it and take it to the
+      maintainer, not to a smaller or unrelated class.
+
+      The margin is **+2% in user plus kernel cycles per request**. Both A/A upper bounds and
+      the change's one-sided 95% upper bound must be strictly below +2%; equality does not
+      pass. A missing bound or unresolved A/A is not a pass. The report also gives +2% of total
+      cycles as a fraction of base's user cycles, assuming unchanged kernel cycles; it is not
+      a second threshold. A CPU-cost win still requires the predeclared worthwhile reduction,
+      the change's bound at or below its negative, and both same-run A/A lower bounds above
+      that negative. Retain all figures. For a fixed class, at most one retry is allowed. Declare
+      the retry before the first plan's first turn. Run it only when the first run is complete
+      and its A/A reads `not resolved`; an incomplete run goes to the maintainer. Use the same
+      plan with `retry: true` on the affected workload (1.5 times its class K, rounded up) and
+      resolve it with `--retry-from` to bind the first report's digest. Keep both reports. An
+      unresolved reading without this retry needs the maintainer's recorded decision, not a
+      counted pass.
+      The [correctness-cost policy](#accepting-a-correctness-cost) is unchanged.
+
+      For a new plan, the placement comparison reads the affected path directly; a single-build
+      layout floor or default band cannot clear it. Keep applicable catalog comparisons and
+      their own A/A as below. Where a catalog target has a predeclared matching workload, its
+      +2% placement pass may stand in for a catalog result inside the band or with an unresolved
+      but complete A/A; the catalog's +1% threshold and outside-band miss still bind, and a
+      missing bound is still a failure. Report the affected-route, memory and waiting readings
+      as applicable. The older single-build and pilot rules below are retained for already
+      declared readings, the standing trend and the temporary +1% fallback below; they do not
+      size a fixed-class gate.
 
       <a id="accepting-a-correctness-cost"></a>**Accepting a correctness cost.** Correctness,
       security, privacy and reliability come before performance. Under item 2, a necessary fix
@@ -891,25 +963,33 @@ establish a general ranking.
       still apply. For an embargoed fix, record the decision, evidence and follow-up privately
       as described in [Urgent patches](RELEASING.md#urgent-patches).
 
-      **Trend.** `main` is to be read across placements against the last release, weekly and
-      before each release, so that costs that each passed do not add up unseen
-      ([#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113)).
-      One command of [`bench/placement`](bench/placement/README.md#the-trend) makes the run on
-      a quiet host and adds a row to [the trend's page](bench/placement/trend/README.md). A row
-      gates no pull request and no release. A run is past the threshold when the lower bound of
-      a workload's change, `main` against the release, is at or above +2%, the figure the
-      maintainer settled on 2026-11-27, to be read again once four weekly rows are in the table
-      ([design Choice 76](docs/design.md#choice-counted-or-measured) says what it rests on); the
-      command then drafts an issue for whoever made the run, naming the pull requests merged
-      since the row before when the run's head descends from that row's commit, and since the
-      release otherwise, and opens nothing. A run that is not past it has not shown the cost
-      to be under +2%. A row reads the one commit of `main` it names against the release it
-      names and no change merged after that commit. The 2026-11-26 row reads both workloads at
-      `056aba61c` against `v0.2.0`. The 2026-12-03 row reads only `unstaged` at `380ead3e1`
-      against `v0.3.1` and says nothing about the cost of `plain`. A release takes the kit's
-      counts of its candidate against the last release whenever no row reads that candidate
-      with every workload read ([RELEASING.md](RELEASING.md#readiness-checkpoints) gives the
-      full rule).
+      **Trend.** The maintainers own the weekly run; the coordinator runs it and handles
+      investigation with them. Read `main` across placements against the last release weekly
+      ([the standing plan and command](bench/placement/README.md#the-trend),
+      [saved rows](bench/placement/trend/README.md)). A workload is flagged when its lower bound
+      is at or above +2%. A pass says no such rise was shown; it does not establish that the cost
+      is under +2%. An unread workload is not a pass. The row gates no PR; only a release
+      candidate from `main` needs release evidence, under
+      [Release readiness](RELEASING.md#readiness-checkpoints). No row reads an untested commit
+      or a workload outside its plan.
+
+      The current release-relative run can miss a step after earlier savings and cannot separate
+      one merge from another. The prospective backstop adds a matched comparison against the
+      previous row's `main` head in the same run, on JSON, POST, pipelined, compressed and
+      multi-worker workloads as well as the existing cases. Once the runner implements that
+      comparison, a lower bound strictly above +0.5% flags the row and blocks a release from
+      `main`. Do not subtract two release-relative rows or call an unavailable comparison clear.
+      The maintainer investigates a flagged step; when its row-over-row lower bound is at
+      least +1%, bisect the first-parent merges between the two exact heads with the same
+      workload and a resolved A/A at each measured midpoint. Keep the run records, confirm the
+      smallest narrowed interval with a direct comparison, and do not classify an unresolved
+      midpoint. For smaller or diffuse drift, triage counted deltas and affected paths across
+      the period instead of attributing the sum to one merge. The additional comparison and
+      automated bisect are not in the standing runner yet. If the previous-head comparison is
+      not running by the fourth weekly row or 35 days after this policy merges, whichever comes
+      first, new measured plans use the pilot-sized +1% mode until it is running: declare
+      `K: "pilot"` and use this plan's pilot to size K under the existing rules below. Do not
+      change a plan already declared.
 
       A reading published under the rule as it stood before this paragraph was on `main` stays
       published, is never withdrawn and is read by the rule it was made under. One that was not
@@ -1357,6 +1437,64 @@ establish a general ranking.
       `old`, and its medians, at a standard deviation of 2.05%, give an estimated 69 by the
       smoothed resample, where the normal model, which they reject, gives 91); K = 30 is not to be
       used by default; and the run's own A/A still decides.
+
+      <a id="workloads-on-separate-hosts"></a>**Workloads on separate hosts.** A new measured
+      plan may run its across-placement workloads at the same time on separate quiet, dedicated
+      Linux hosts ([design Choice 72](docs/design.md#choice-placement-runs)). This does not split
+      single-build comparisons or their [Choice 71](docs/design.md#choice-layout-floor) layout
+      controls. A plan run on one machine posts no host assignment and may reboot between parts.
+      If any part runs on another machine, whether for a split plan or for a gate run on another
+      machine of the pilot's CPU model, post each machine's machine ID fingerprint and Linux
+      boot ID before its first turn under the plan, including a dry-run turn. A part whose saved
+      IDs do not match the posted IDs for its machine is not read.
+
+      Never run the candidate to choose the hosts. For a split plan, assign each workload to
+      a host label in the posted plan before the plan's first turn anywhere, even if its
+      workloads run serially. Declare the common setup, including one exact CPU model for all
+      hosts (`"split": true` and the full `cpuModel` in `plan.json`'s `host`). Declare any
+      differences in kernel or microcode by host and report the observed versions with the
+      results. The differences do not relax the setup matching required for sizing. The
+      [placement kit](bench/placement/README.md#what-it-does-not-do) gives the command for
+      recording the IDs before a turn.
+
+      A split plan keeps a workload's pilot and gated part on its assigned machine and boot.
+      No part, placement or pair is split, and no bounds or spreads are pooled. K can still
+      come from an earlier eligible A/A on the same setup, workload and R, as above; the gate
+      needs its own two-direction A/A. Run only one part at a time on a host and leave it alone
+      while it runs. Before and after each part record that the host was reserved for it, with
+      no other job or load on the pinned CPUs. Check the host record, CPU pinning, builds,
+      answers and counters as item 2 requires; the kit does not check quiet. Report each part's
+      run ID and, where assigned, its host label with its `host.txt` and `host-id.txt` receipts.
+
+      A host assigned to a workload may be replaced only before the plan's first turn, if it
+      is lost or fails those checks. Keep the refusal or loss record, qualify the replacement
+      and post the amended assignment before any host turns. After the first turn the workload
+      assignments are fixed, even for a workload that has not started. Keep a refusal before a
+      part's first turn. The part may start in a new work directory on the same machine (and
+      boot, if posted) after the refusal is corrected and the host checks pass, but only if the
+      record shows that part turned nothing. If a host is lost, reboots or fails its checks and
+      cannot continue under these rules, keep what it left: unstarted parts are not read and
+      failed or incomplete comparisons have no bound. An unread workload does not pass unless
+      the maintainer accepts it as unread. An unresolved A/A does not pass. No part is moved off
+      its assigned host under that plan. A later plan may read the workload elsewhere only
+      where item 2 already permits a new reading. Where the ineligible-pilot rule above permits
+      a new plan, the maintainer must accept the stated cause and how a change of host addresses
+      it before a new host is used. Keep the original refusal and follow the assignment rules
+      above for the new plan.
+
+      For a catalog count not already taken, name its host before the plan's first turn and
+      before taking the count. Post its machine ID fingerprint and boot ID at that time only
+      if the count uses a host the placement parts do not use. Run the count and its image A/A
+      alone on that host under the catalog rule above. It must use the plan's CPU model and
+      pass the applicable host checks, but need not use the host of the probe workload named for
+      that target. At the start and end of `count-pairs.mjs` (including the image A/A), capture
+      `sh run.sh --host-id` from the placement kit on the count's host and the UTC time
+      (`date -u +%FT%TZ`). Keep both records with the count's results. If the two host records
+      do not match each other or their IDs do not match the posted IDs when required, the count
+      is not read and goes back to the maintainer. A count an earlier plan declared and took is
+      not taken again.
+      Plans already declared before this rule is on `main` are read as declared. The choice of
+      counted or measured, the coverage owed and the trend's standing plan do not change.
    2. Memory (allocation, buffer sizes, copies, data layout): the count and times, because a
       count does not see cache misses or memory stalls, and the same count can take longer.
       For the item page, `render_cost` in `examples/card-market` prints the times of building,
@@ -1446,7 +1584,10 @@ conflict, the order in the README decides. What to look for:
    Choice's evidence again and leaves its "Last checked" date, or moves the date without doing so;
    a new or rewritten Choice without the three, or with a premise its evidence does not meet
    (measured with no number, or with no word on how often it was taken; an untested assumption
-   called reasoned) ([design, Choices](docs/design.md#choices)).
+   called reasoned) ([design, Choices](docs/design.md#choices)). The "Revisit when" of
+   [docs/router-layers.md](docs/router-layers.md), a design kept ahead of its code, binds a
+   change as a Choice's does; the page is removed when its last step lands or the design is
+   abandoned.
 - The other values: a dependency or concept a smaller change would avoid, a page that stops
    working without JavaScript, a default that is not production-ready, a guide or changelog
    that no longer matches.

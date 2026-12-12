@@ -340,9 +340,8 @@ async fn http_does_not_allow(own: bool) {
         (b"CONNECT 127.0.0.1:8080 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 501, "Not implemented."),
         (b"CONNECT [::1]:65535 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, "Not implemented."),
         (b"CONNECT localhost:0 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, "Not implemented."),
-        // A `CONNECT` to a path is a request as any other: no route in the app takes the method,
-        // so it is the router's `501`.
-        (b"CONNECT /spec HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, ""),
+        // A wire CONNECT must name an authority even when its path would have matched a route.
+        (b"CONNECT /spec HTTP/1.1\r\nHost: localhost\r\n\r\n", 400, "Bad request."),
     ];
     let mut runs = 0;
     for (request, status, body) in answered {
@@ -2047,6 +2046,7 @@ fn lines_answer(kind: &str) -> Response {
         "svg" => crate::Media::new("image/svg+xml", "<svg/>".repeat(300)).into_response(),
         "html" => ([("content-type", "text/html; charset=utf-8")], "<!doctype html><title>A</title>").into_response(),
         "nothing" => ().into_response(),
+        "unshared-bare" => crate::cache::unshared(Response::new(Body::empty())),
         "no-content" => StatusCode::NO_CONTENT.into_response(),
         "teapot" => (StatusCode::IM_A_TEAPOT, "short and stout").into_response(),
         "two" => own("x-own", "1"),
@@ -2269,7 +2269,7 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
             ("an API in the area", &*walled, false),
         ];
         for (scope, csp, page) in scopes {
-            let lines = applied.lines(csp, page);
+            let lines = crate::security::Lines::from(&applied.lines(csp, page));
             // One case of one answer: whether it was given the lines.
             let mut ready = |kind: &str, taken: bool, swap: bool, seen: Seen| {
                 let slot = page.then(|| NonceSlot::new(7, false));
@@ -2289,8 +2289,17 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                 if page {
                     applied.document(&mut each, csp, swap);
                 }
+                let caller = seen.caller;
                 crate::cache::settle(&mut each, seen, "/a/path");
                 assert_eq!(lines_of(one.headers()), lines_of(each.headers()), "{said}");
+                let personal = |res: &Response| res.extensions().get::<crate::cache::Personal>().is_some();
+                assert_eq!(personal(&one), personal(&each), "{said}, caller {caller}: Personal mark");
+                if kind == "unshared-bare" {
+                    assert_eq!(personal(&each), caller, "{said}: keep the caller mark");
+                    for answer in [&one, &each] {
+                        assert!(answer.extensions().get::<crate::cache::Unshared>().is_some(), "{said}: keep Unshared");
+                    }
+                }
                 assert_eq!(one.extensions().len(), each.extensions().len(), "{said}: what is left on it");
                 // Room is left for one more line (`Vary`, where the answer is compressed), as the
                 // stages leave it, so the map does not grow again for it.
@@ -2298,7 +2307,7 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                 given += 1;
                 true
             };
-            for kind in LINES_KINDS {
+            for kind in LINES_KINDS.into_iter().chain(["unshared-bare"]) {
                 for (taken, swap) in [(false, false), (false, true), (true, false), (true, true)] {
                     let personal = Seen { credentials: true, caller: true, partial: true, nonce: false, dev: true };
                     let was = ready(kind, taken, swap, anyone());
@@ -2306,7 +2315,9 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                 }
             }
             // The answers the pass is for are given their lines, so it cannot quietly stop.
-            for kind in ["text", "created", "missing", "failed", "long", "json", "png", "nothing", "teapot", "keyed"] {
+            for kind in
+                ["text", "created", "missing", "failed", "long", "json", "png", "nothing", "teapot", "keyed", "unshared-bare"]
+            {
                 assert!(ready(kind, false, false, anyone()), "{name}, {scope}: {kind}");
                 // A page's request that took its nonce names it in the policy.
                 assert_eq!(ready(kind, true, false, anyone()), !page, "{name}, {scope}: {kind}, its nonce taken");
@@ -2471,6 +2482,40 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_sent_as_one_each_line_
     assert!(marked * 2 > compared && compared > 20_000, "{marked} of {compared} answers had the one more line");
 }
 
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn buffered_coding_preserves_vary_with_or_without_scope_defaults() {
+    let app = lines_app(crate::security::Policy::default(), false).router();
+    let values = |sent: &LinesSent, name: &str| {
+        sent.1.iter().filter(|(key, _)| key == name).map(|(_, value)| value.clone()).collect::<Vec<_>>()
+    };
+    let coded = [("accept-encoding", "zstd")];
+    let small = lines_sent(&app, "GET", "/closed/text", &coded).await;
+    assert!(values(&small, "content-encoding").is_empty());
+    assert_eq!(values(&small, "vary"), [b"accept-encoding"]);
+    assert_eq!(small.2, b"ok");
+
+    let identity = lines_sent(&app, "GET", "/open/long", &[("origin", "https://partner.example")]).await;
+    let compressed = lines_sent(&app, "GET", "/open/long", &coded).await;
+    for sent in [&identity, &compressed] {
+        assert_eq!(values(sent, "vary"), [b"origin".as_slice(), b"accept-encoding"]);
+    }
+    assert!(values(&identity, "content-encoding").is_empty());
+    assert_eq!(values(&compressed, "content-encoding"), [b"zstd"]);
+    assert_eq!(identity.2, b"long ".repeat(400));
+    assert_eq!(zstd::bulk::decompress(&compressed.2, identity.2.len()).unwrap(), identity.2);
+
+    for kind in ["png", "empty-text", "relayed-bare", "no-transform", "ranged", "encoded"] {
+        let answer = lines_sent(&app, "GET", &format!("/closed/{kind}"), &coded).await;
+        assert!(values(&answer, "vary").is_empty(), "{kind}");
+        if kind == "encoded" {
+            assert_eq!(values(&answer, "content-encoding"), [b"gzip"]);
+        } else {
+            assert!(values(&answer, "content-encoding").is_empty(), "{kind}");
+        }
+    }
+}
+
 /// What [`crate::cache::tag`] makes of an answer: its status, its lines in the order they are
 /// sent and its body. `given` is what its scope's lines say of a tag when it was given them in
 /// one pass, so `None` has every line of it searched.
@@ -2516,6 +2561,7 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_tagged_as_one_whose_li
             // one's answers are tagged without the search. A line that changes that sends them to
             // the search (the test below), which this then says, where only a count would.
             let beside = crate::cache::BesideATag::of(&lines);
+            let lines = crate::security::Lines::from(&lines);
             assert!(beside.holds(), "{name}, {scope}");
             for kind in LINES_KINDS {
                 for caller in [false, true] {
@@ -2591,7 +2637,8 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
     // The answer of `kind` as the pass leaves it with `lines`.
     let one = |kind: &str, lines: &http::HeaderMap| {
         let mut res = lines_answer(kind);
-        assert!(applied.ready(&mut res, lines, Some(&slot), csp, false), "{kind}: given its lines in one pass");
+        let lines = crate::security::Lines::from(lines);
+        assert!(applied.ready(&mut res, &lines, Some(&slot), csp, false), "{kind}: given its lines in one pass");
         res
     };
     // The scope's lines themselves: all an answer that brought none has.
@@ -2631,5 +2678,8 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
     let mut more = fixed.clone();
     more.append("x-served-by", http::HeaderValue::from_static("a"));
     more.append("cache-control", http::HeaderValue::from_static("no-transform"));
+    more.append("x-served-by", http::HeaderValue::from_static("a"));
     assert!(BesideATag::of(&more).holds());
+    let sent = one("nothing", &more);
+    assert_eq!(sent.headers().iter().collect::<Vec<_>>(), more.iter().collect::<Vec<_>>());
 }
