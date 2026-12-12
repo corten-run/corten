@@ -372,8 +372,8 @@ async fn an_unstaged_route_meets_no_stage_and_the_routes_beside_it_meet_all() {
     assert!(body.contains("<html"), "with the error page: {body}");
 }
 
-/// In an app whose policy says `hsts`, an unstaged route's answer and every answer the floor makes
-/// in its lane (the host check's `421` and `400`, the router's `404`, `405` and `501`, an
+/// In an app whose policy says `hsts`, an unstaged route's answer and every answer the router makes
+/// at its path (the host check's `421` and `400`, the router's `404`, `405` and `501`, an
 /// extractor's rejection and a panic's `500`) carry `Strict-Transport-Security`, as the staged
 /// answers beside them and the stages' own refusals (the `421`, the `400`, a cross-site write's
 /// `403`) do.
@@ -414,6 +414,33 @@ async fn an_unstaged_route_and_the_floor_s_refusals_send_hsts_when_the_policy_sa
                 assert!(sent.is_empty(), "{method} {uri} {status}: {headers:?}");
             }
         }
+    }
+}
+
+#[crate::routes]
+mod own_hsts_url {
+    #[route("/own-hsts", get = unstaged_own_hsts, unstaged)]
+    pub struct OwnHsts;
+}
+
+/// A handler that writes a `Strict-Transport-Security` of its own.
+async fn unstaged_own_hsts() -> crate::response::Response {
+    crate::response::Response::builder().header("strict-transport-security", "max-age=60").body(Body::from("own")).unwrap()
+}
+
+/// An unstaged handler that sets its own `Strict-Transport-Security` sends one line: the policy's
+/// value under `hsts`, as a staged answer's is, and its own without it.
+#[tokio::test]
+async fn an_unstaged_handler_s_own_hsts_is_replaced_under_hsts_and_kept_without_it() {
+    for (policy, expected) in [
+        (crate::security::Policy::new(), "max-age=60"),
+        (crate::security::Policy::new().hsts(), "max-age=31536000; includeSubDomains"),
+    ] {
+        let router = App::new(own_hsts_url::router()).policy(policy).router();
+        let (status, headers, _) = call_with_any(router, "GET", "/own-hsts", &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        let sent = headers.get_all("strict-transport-security").iter().collect::<Vec<_>>();
+        assert_eq!(sent, [expected], "{headers:?}");
     }
 }
 

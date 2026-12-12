@@ -425,8 +425,8 @@ Smallest first, each pull request reviewable and readable alone.
    its own with a changelog note. Tests: the line on an `unstaged` answer, on a `421` and on
    each other answer the lane makes with `hsts`, and on none without it. Reading: counted; the
    kit's `unstaged` cases set no `hsts` and did not move, since the lane is chosen with or without
-   the line when the app is built (a flag read for each answer cost them 19 to 27 instructions),
-   and an app with it pays one more line, 64 bytes and its insert (estimated), on answers that
+   the line when the app is built (a flag read for each answer cost them instructions), and an
+   app with it pays one more line, 64 bytes and its insert (estimated), on answers that
    lacked it, a correctness cost recorded as
    [CONTRIBUTING.md](../CONTRIBUTING.md#accepting-a-correctness-cost) asks; see the pull
    request for the readings.

@@ -2753,8 +2753,8 @@ rules something out.
     the app's), and a file it sends (an uploaded picture) runs no script on the app's origin; a
     client that reads it as data sees nothing else change, and a PDF the browser opens still shows
     in Chrome's, Edge's and Firefox's viewers; in an app whose `Policy` says `hsts`, it and every
-    answer the lane makes (the host check's refusal, the router's `404`, `405` and `501`, a
-    panic's `500`) carry `Strict-Transport-Security`, as a staged answer does, since a browser
+    answer the router makes at its path (the host check's refusal, the router's `404`, `405` and
+    `501`, a panic's `500`) carry `Strict-Transport-Security`, as a staged answer does, since a browser
     that meets the app first at such a path must learn it is HTTPS only there too; an answer that sets a cookie is
     `private, no-cache` (`private, no-store` when it says `no-store`) with no CDN caching header, so no shared cache hands one
     visitor's cookie to another, and a `NoStore` answer is `private, no-store` with none either,

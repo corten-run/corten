@@ -4604,8 +4604,9 @@ fn written_checked<R: Route + ?Sized>() {
 /// the connection. A handler whose answer may be `Public` is watched for a form's new submit key
 /// ([`Watched`]), and an answer whose handler drew one is shared with no cache either. In an app
 /// whose policy says [`crate::security::Policy::hsts`] (`HSTS`, fixed when the app is built, so a
-/// lane without it tests nothing), every answer it sends, the host check's refusal and a panic's
-/// `500` included, carries `Strict-Transport-Security`, as a staged answer does. Under an API's
+/// lane without it tests nothing), every answer the router makes at its path, the host check's
+/// refusal, the router's `404`, `405` and `501` and a panic's `500` included, carries
+/// `Strict-Transport-Security`, as a staged answer does. Under an API's
 /// prefix a failure after the host check is the API's JSON, as every failure there is. It wraps
 /// the handler's boxed future in one box of its own ([`laned`]); only a failure under an API boxes
 /// the JSON it writes.
@@ -4692,8 +4693,8 @@ fn unstaged_headers<const HSTS: bool>(mut res: crate::response::Response) -> cra
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
     // A const, so a lane without it has no step for it: a flag read for each answer, or a step in
-    // `laned` itself, cost the kit's `unstaged` cases, which set no `hsts`, 19 to 27 instructions a
-    // request (counted).
+    // `laned` itself, cost the kit's `unstaged` cases, which set no `hsts`, instructions on every
+    // request (counted in https://github.com/corten-run/corten/pull/3219).
     if HSTS {
         headers.insert(header::STRICT_TRANSPORT_SECURITY, crate::security::HSTS);
     }
