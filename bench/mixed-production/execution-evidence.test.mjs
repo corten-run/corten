@@ -440,14 +440,19 @@ test("Spring WebFlux replay rejects MVC even when container and image command ag
 });
 
 test("default ASGI and WebFlux execution keeps the runtime profile empty", async (t) => {
-  for (const sourceKey of ["djangoSource", "springSource"]) await t.test(sourceKey, () => temporary(async (folder) => {
-    const s = await vector(folder, () => {}, { [sourceKey]: "api", profile: "defaults" });
-    assert.equal(replay(folder, s).resources, "verified");
-    mutate(folder, "participant-created", (event) => {
-      event.data.env.find(([key]) => key === "PROFILE")[1] = "matched";
-    });
-    assert.throws(() => replay(folder, s), /execution evidence differs/);
-  }));
+  for (const sourceKey of ["djangoSource", "springSource"]) {
+    const options = { [sourceKey]: "api", profile: "defaults" };
+    await t.test(`${sourceKey}: default profile`, () => temporary(async (folder) => {
+      const s = await vector(folder, () => {}, options);
+      assert.equal(replay(folder, s).resources, "verified");
+    }));
+    await t.test(`${sourceKey}: started under matched profile`, () => temporary(async (folder) => {
+      const s = await vector(folder, (p) => {
+        p.Config.Env[p.Config.Env.indexOf("PROFILE=")] = "PROFILE=matched";
+      }, options);
+      assert.throws(() => replay(folder, s), /execution evidence differs/);
+    }));
+  }
 });
 
 test("execution contradictions reject recomputed receipt hashes", async (t) => {
