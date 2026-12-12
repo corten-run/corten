@@ -5155,6 +5155,70 @@ fn kept_routes(runs: &Runs) -> Table {
         .route("/saved", crate::router::post(|req: Req| async move { req.redirect::<ForOne>(&Root) }))
 }
 
+/// A kept answer is the same representation on the wire for GET and HEAD. In particular, the
+/// length HEAD sends is the length after negotiation, and the validator is not HEAD-only.
+#[tokio::test]
+async fn a_kept_page_head_has_its_get_headers_and_no_content() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let runs = Runs::default();
+    let app = App::new(Routes::from(kept_routes(&runs)));
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    let ask = |method, offer, status| async move {
+        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let extra = if method == "POST" { "Sec-Fetch-Site: same-origin\r\nContent-Length: 0\r\n" } else { "" };
+        let request =
+            format!("{method} / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept-Encoding: {offer}\r\n{extra}\r\n");
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut wire = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
+        let mut fields = [httparse::EMPTY_HEADER; 64];
+        let mut res = httparse::Response::new(&mut fields);
+        let end = res.parse(&wire).unwrap().unwrap();
+        assert_eq!(res.code, Some(status));
+        let mut headers = HeaderMap::new();
+        for field in res.headers {
+            let name = header::HeaderName::from_bytes(field.name.as_bytes()).unwrap();
+            headers.append(name, HeaderValue::from_bytes(field.value).unwrap());
+        }
+        (headers, wire.len() - end)
+    };
+
+    for invalidate in [false, true] {
+        if invalidate {
+            ask("POST", "identity", 204).await;
+        }
+        let before = runs.count();
+        let (miss, length) = ask("HEAD", "identity", 200).await;
+        assert!(!miss.contains_key(header::AGE) && length == 0);
+        assert_eq!(runs.count(), before + 1, "a HEAD miss ran the handler");
+        assert!(!ask("GET", "identity", 200).await.0.contains_key(header::AGE), "a HEAD miss did not fill the store");
+        for offer in ["identity", "gzip", "br", "zstd"] {
+            let (mut get, length) = ask("GET", offer, 200).await;
+            let (mut head, head_length) = ask("HEAD", offer, 200).await;
+            assert_eq!(runs.count(), before + 2, "{offer}: a kept HEAD skipped the handler");
+            assert_eq!(head_length, 0, "{offer}");
+            assert_eq!(head[header::CONTENT_LENGTH], length.to_string(), "{offer}");
+            assert!(get.contains_key(header::ETAG), "{offer}: a HEAD must not freshen an old untagged copy");
+            assert_eq!(
+                head.get(header::CONTENT_ENCODING).map(|value| value.to_str().unwrap()),
+                (cfg!(feature = "compress") && offer != "identity").then_some(offer)
+            );
+            assert!(head.remove(header::AGE).is_some() && get.remove(header::AGE).is_some());
+            head.remove(header::DATE);
+            get.remove(header::DATE);
+            assert_eq!(head, get, "{offer}");
+        }
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
 /// A `Public` page's whole document is made once for its lifetime: the next request that shows
 /// nothing about who asks gets the same answer with its age, and the handler does not run. A
 /// request the page could differ for is the handler's, and does not take the kept one's place.

@@ -114,6 +114,41 @@ async fn home(req: Req) -> Public<HtmlResult> {
     Public::new(Duration::from_secs(60), req.page(page))
 }
 
+/// A stable GET/HEAD pair after a GET primes the page store. Count at 200 and 1,200 as above.
+/// `ROUTER_METHOD=HEAD` selects HEAD; `ROUTER_EXPECT_KEPT=0` checks the pre-fix HEAD baseline.
+/// Set `ROUTER_ENCODING=gzip` for the negotiated path (build with `--features compress`).
+#[test]
+#[ignore]
+fn kept_method_cost() {
+    let requests: usize = std::env::var("ROUTER_REQUESTS").unwrap().parse().unwrap();
+    let method = std::env::var("ROUTER_METHOD").ok().map(|method| method.parse().unwrap()).unwrap_or(Method::GET);
+    let offer = std::env::var("ROUTER_ENCODING").unwrap_or_else(|_| "identity".into());
+    let expect_kept = std::env::var("ROUTER_EXPECT_KEPT").as_deref() != Ok("0");
+    let router = App::new(paged::router()).router();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let ask = |method: Method| {
+            let req = Request::builder()
+                .method(method)
+                .uri("/home")
+                .header(header::ACCEPT_ENCODING, &offer)
+                .body(corten::http::Body::empty())
+                .unwrap();
+            router.clone().oneshot(req)
+        };
+        ask(Method::GET).await.unwrap().into_body().collect().await.unwrap();
+        let answer = ask(method.clone()).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(answer.headers().contains_key(header::AGE), expect_kept);
+        assert_eq!(answer.into_body().collect().await.unwrap().to_bytes().is_empty(), method == Method::HEAD);
+        for _ in 0..requests {
+            let answer = ask(method.clone()).await.unwrap();
+            assert_eq!(answer.status(), StatusCode::OK);
+            std::hint::black_box(answer.into_body().collect().await.unwrap());
+        }
+    });
+}
+
 /// An OPTIONS request to a matched, staged GET-only route, including the default HTML error page.
 #[test]
 #[ignore]
