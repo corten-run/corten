@@ -1688,9 +1688,11 @@ mod tests {
                 assert_eq!(Decimal::from_f32_hint(v, &hint, fraction_places(&hint)), Decimal::from_display(&hint), "{hint}");
             }
         };
-        let small = 1.0_f32 / 16_384.0;
-        for v in [small.next_down(), small, small.next_up(), 312_985.0 + 0.125, 16_777_216_f32.next_down(), 16_777_216.0, 16_777_216_f32.next_up()] {
-            check(v);
+        check(312_985.0 + 0.125);
+        for boundary in [1.0_f32 / 16_384.0, 16_777_216.0] {
+            for v in [boundary.next_down(), boundary, boundary.next_up()] {
+                check(v);
+            }
         }
         // Short binary fractions are the possible ties between two shortest decimal spellings.
         for shift in 1..=16 {
