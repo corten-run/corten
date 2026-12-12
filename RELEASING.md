@@ -44,12 +44,15 @@ keeping or changing the cadence. No schedule is in effect until approved.
    even when the row it was compared with falls before the interval. Do not skip intervening
    rows that name a different release baseline.
 
-   Check each reading's predecessor against the published history. The row it names (by date
-   and full head SHA, or by date for a same-head row) must be the row directly below it on the
-   trend page of a freshly fetched `origin/main`, with the candidate's row placed by its date
-   if it is not published yet. A reading that names any other row, or says there was no
-   previous row while one is below it, was taken against the wrong head: treat it as unread. `trend.mjs` refuses a page that lacks a row `origin/main`'s page
-   has when it starts, but cannot see a row published during its run.
+   Check each reading's predecessor against the published history. The row it names must be
+   the row directly below it on the trend page of a freshly fetched `origin/main`, with the
+   candidate's row placed by its date if it is not published yet: the same date and the same
+   full head SHA. For a row that says it has the same head as its predecessor, the row below it
+   must have that date and a full head SHA equal to this row's own. A reading that names any
+   other row, a same-head claim whose predecessor's SHA differs, or a claim of no previous row
+   while one is below it, was taken against the wrong head: treat it as unread. `trend.mjs`
+   refuses a page that lacks a row `origin/main`'s page has when it starts, but cannot see a
+   row published during its run.
 
    Each required comparison must pass for every workload, or have a recorded maintainer
    decision in the release record for each exception: accept a flag (a lower bound strictly
