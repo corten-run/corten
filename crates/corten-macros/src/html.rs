@@ -2563,7 +2563,6 @@ enum Level {
 }
 
 impl Gen {
-impl Gen {
     fn view(one: bool) -> Self {
         Self { facts: Some(Default::default()), opening: one, ..Self::default() }
     }
