@@ -77,8 +77,8 @@
 // the draft to one already open, is the reader's.
 // Exit 0: no unread workloads or flags; 1: a release or previous-head flag without an unread
 // workload; 3: an unread workload in either pair, whatever another read (3 outranks 1).
-// With no previous row there is no second pair. A same-head run retakes an unread, unflagged
-// pair; otherwise it carries the earlier previous-head disposition and its exit effect.
+// With no previous row or the same head there is no second pair. Exit describes this row
+// alone; RELEASING.md requires checking earlier previous-head readings separately.
 // 2: refused, with nothing run, nothing made and no row; anything else (4): trend.mjs itself failed, by a defect in it
 // or because the page changed while the run was made so that its row cannot be added (once the
 // parts have run, the row is in <run dir>/row.md before the page is touched).
@@ -223,10 +223,9 @@ export function row({ date, tag, base, head, threshold, readings, differ = [], p
   };
   let workloads = describe(readings, differ), result = verdict(threshold, readings);
   if (previous) {
-    const { prior, skipped, carried } = previous;
-    if (prior) workloads += previousLabel(prior) + (skipped ?? describe(previous.readings, previous.differ));
+    const { prior, skipped } = previous;
+    if (!skipped) workloads += previousLabel(prior) + describe(previous.readings, previous.differ);
     result = `Release: ${result}${PREVIOUS_CELL}${skipped ?? verdict(PREVIOUS_THRESHOLD, previous.readings, true)}`;
-    if (carried) result += `; carried from ${carried.date}: ${carried.text}`;
   }
   return `| ${date} | ${tag} ${link(base)} | ${link(head)} | ${cell(workloads)} | ${cell(result)} |`;
 }
@@ -265,25 +264,6 @@ function table(page) {
 
 /** The page's rows, newest first, each { date, tag, base, head, workloads, reading }. */
 export const rows = (page) => table(page).rows;
-
-/** Recover the original disposition, not a newer skip that repeated it. */
-function carriedPrevious(earlier, head) {
-  let releaseFlagged = false;
-  for (const prior of earlier) {
-    if (prior.head !== head) break;
-    const [release, text] = prior.reading.split(PREVIOUS_CELL);
-    releaseFlagged ||= release.startsWith("Release: past ");
-    if (text?.startsWith("no rise above ")) return { date: prior.date, text, exit: 0 };
-    if (text?.startsWith("not read: ")) {
-      const base = earlier.find((r) => r.head !== head);
-      // Retake only the pair named in the unread row, not a newly inferred comparison.
-      const retry = !releaseFlagged && base && prior.workloads.includes(previousLabel(base)) ? base : null;
-      return { date: prior.date, text, exit: 3, retry };
-    }
-    if (text?.startsWith("release-readiness flag ")) return { date: prior.date, text, exit: text.includes("; not read: ") ? 3 : 1 };
-  }
-  return null;
-}
 
 /** The page with a run's row added under the table's heading, above every earlier row. */
 export function insert(page, line, prior) {
@@ -486,10 +466,9 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
   const base = commit(`refs/tags/${tag}`, `${tag} names no commit`);
   const head = commit(`refs/remotes/${t.head}`, `the checkout has no ${t.head} (refs/remotes/${t.head}): fetch it`);
   const prior = earlier[0] ?? null;
-  const sameHead = prior?.head === head;
-  const carried = sameHead ? carriedPrevious(earlier, head) : null;
-  const previousPrior = sameHead ? carried?.retry : prior;
-  const previousAvailable = previousPrior && git("rev-parse", "--verify", "--quiet", `${previousPrior.head}^{commit}`) === previousPrior.head;
+  const skipped = !prior ? "not compared: no previous row" : prior.head === head
+    ? `same head as the ${prior.date} row; no previous-head comparison` : null;
+  const previousAvailable = prior && !skipped && git("rev-parse", "--verify", "--quiet", `${prior.head}^{commit}`) === prior.head;
   // The last refusal makes the directory, and makes it alone: two runs cannot share one.
   try { mkdirSync(dir); } catch (e) {
     refuse(e.code === "EEXIST" ? `${dir} is already there, and a run is made once in a directory of its own: nothing is run again for its result` : e.code === "ENOENT" ? `${dirname(dir)}, where the run's directory is to be made, is not there` : `${dir} cannot be made: ${e.message}`);
@@ -501,10 +480,9 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
   const inputs = { t, head, date, env, exec, say };
   const release = compare({ ...inputs, dir, base, baseName: tag });
   const { readings, differ, expected } = release;
-  const skipped = !prior ? "not compared: no previous row" : !previousPrior ? "not compared: same head" : null;
-  const previous = { prior: previousPrior ?? prior, skipped, carried: previousPrior ? null : carried };
-  if (previousAvailable) Object.assign(previous, compare({ ...inputs, dir: previousDir, base: previousPrior.head, baseName: "previous head", previous: true }));
-  else if (previousPrior) {
+  const previous = { prior, skipped };
+  if (previousAvailable) Object.assign(previous, compare({ ...inputs, dir: previousDir, base: prior.head, baseName: "previous head", previous: true }));
+  else if (!skipped) {
     previous.readings = t.plan.workloads.map(({ name }) => reading(PREVIOUS_THRESHOLD, name, { why: "the exact previous head is not available in the checkout" }));
     previous.differ = [];
   }
@@ -532,7 +510,7 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
   if (made) say(`\nPast the threshold. A draft of an issue, kept as ${join(dir, "issue.md")}; the command opens nothing:\n\n${made.title}\n\n${made.body}`);
   const all = [...readings, ...(previous.readings ?? [])];
   const currentExit = all.some((r) => r.state === "not read") ? 3 : all.some((r) => r.state === "past") ? 1 : 0;
-  const exit = dry ? (all.every((r) => r.dry && r.complete) ? 0 : 3) : Math.max(currentExit, previous.carried?.exit ?? 0);
+  const exit = dry ? (all.every((r) => r.dry && r.complete) ? 0 : 3) : currentExit;
   return { exit, line, readings, previous, issue: made };
 }
 
