@@ -37,6 +37,7 @@ test("every group selects its standalone entry point, round, placement and resul
     assert.match(p.output, new RegExp(`^bench/results-remote/2026-12-10T010203-456Z-${group}-0{10}$`));
     assert.equal(p.run.includes("--out"), result === "/results" || group === "hardening");
     assert.equal(p.run.includes("--build"), group !== "client-heavy");
+    assert.equal(p.run.includes("--pace-api-warmup"), group === "json-api");
     if (group === "client-heavy") {
       assert.deepEqual(p.run.slice(3), ["--profile", "client-heavy-comparison-v1", "--out", path]);
       assert.match(job(p), /'--profile' 'client-heavy-comparison-v1'/);
@@ -70,10 +71,42 @@ test("a command deadline kills the direct child and waits for it to close", asyn
     { timeout: 100 }), { message: /failed \(timeout\)$/, code: null, timedOut: true });
 });
 
+test("JSON API paces its warmups once, and not on a runner that predates the option", async (t) => {
+  const count = (run) => run.filter((arg) => arg === "--pace-api-warmup").length;
+  assert.equal(count(plan(options(["--group", "json-api"]), sha, at).run), 1);
+  assert.equal(count(plan(options(["--group", "json-api", "--", "--pace-api-warmup"]), sha, at).run), 1);
+  assert.equal(count(plan({ ...options(["--group", "json-api"]), paceApiWarmup: false }, sha, at).run), 0);
+  const log = t.mock.method(console, "log", () => {});
+  for (const supported of [true, false]) {
+    await run(options(["--group", "json-api", "--ssh-key", "42", "--dry-run"]), new AbortController().signal,
+      async ([bin, ...args]) => {
+        assert.equal(bin, "git");
+        if (args.includes("grep")) {
+          assert.deepEqual(args.slice(-3), [sha, "--", "bench/json-api/contract.mjs"]);
+          if (!supported) throw Object.assign(new Error("git failed (1)"), { code: 1 });
+          return "";
+        }
+        return sha;
+      });
+    const out = log.mock.calls.map((call) => call.arguments[0]).join("\n");
+    log.mock.resetCalls();
+    assert.equal(out.includes("--pace-api-warmup"), supported);
+  }
+  const probe = (code) => async ([bin, ...args]) => {
+    if (args.includes("grep")) throw Object.assign(new Error(`git failed (${code})`), { code });
+    return sha;
+  };
+  await assert.rejects(run(options(["--group", "json-api", "--ssh-key", "42", "--dry-run"]),
+    new AbortController().signal, probe(128)), { message: "git failed (128)" });
+  await assert.rejects(run(options(["--group", "json-api", "--ssh-key", "42", "--dry-run", "--", "--pace-api-warmup"]),
+    new AbortController().signal, probe(1)), { message: /not supported by the JSON API runner/ });
+});
+
 test("explicit layout overrides, timed groups and safe passthrough", () => {
   const p = plan(options(["--group", "json-api", "--size", "c-16", "--region", "sfo3"]), sha, at);
   assert.deepEqual(p.run.slice(0, 5), ["env", "JSON_API_APP_CPUS=1", "JSON_API_API_CPUS=2-3",
     "JSON_API_LOAD_LAYOUT=json-c16-generator-v1", "JSON_API_LOAD_CPUS=4-15"]);
+  assert.ok(p.run.includes("--pace-api-warmup"));
   assert.equal(p.region, "sfo3");
   assert.ok(!p.run.includes("--check-only"));
   assert.deepEqual(plan(options(["--group", "catalog-page"]), sha, at).run.slice(0, 5), ["env", "CATALOG_APP_CPUS=1",
@@ -102,6 +135,7 @@ test("dry-run prints SSH, SCP, create and exact-ID deletion without executing th
       ...(context === "default" ? [] : ["--context", context])]);
     await run(o, new AbortController().signal, ([bin, ...args]) => {
       assert.equal(bin, "git");
+      if (args.includes("grep")) return "";
       assert.ok(args.includes("rev-parse"));
       return sha;
     });

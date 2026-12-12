@@ -20,7 +20,7 @@ runner arguments.
 
 | Group | Entry under `bench/` | Default size | Wall limit |
 | --- | --- | --- | --- |
-| `json-api` | `json-api/run.mjs` | c-32 | 12 h |
+| `json-api` | `json-api/run.mjs` (adds `--pace-api-warmup`, which paces HTTP-upstream warmups only, when the selected commit supports it) | c-32 | 12 h |
 | `catalog-page` | `catalog/run.mjs` | c-32 | 12 h |
 | `localized-marketplace` | `marketplace/run.mjs` | c-8 | 12 h |
 | `fullstack-browser` | `fullstack-browser/run.mjs` | c-8 | 8 h |
