@@ -135,9 +135,16 @@ passes the upstream's headers on, so a stream without the header can be buffered
 
 A proxy tells the app that a browser left by closing its connection to the app (nginx does unless
 [`proxy_ignore_client_abort`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_ignore_client_abort)
-is on). Corten cannot distinguish a clean close from a client that closed only its sending side
-and still reads. A started [live feed subscription](live-data.md#rows-feeds) is cut once EOF is
-known, the producer waits, and its output has flushed. Other responses keep the ordinary
+is on). The FIN alone does not tell a clean close from a client that closed only its sending side
+and still reads. On plain TCP on Linux, a handler that waits behind it on an HTTP/1.1 request,
+before any of its answer is written, has an interim `100 Continue` sent ahead of its answer: the
+proxy's closed socket answers with a reset, which drops the handler a round trip later, and a
+client still reading gets its answer. That needs the proxy to speak HTTP/1.1 to the app (nginx
+before 1.29.7 speaks HTTP/1.0 to an upstream unless `proxy_http_version 1.1` is set) and to
+close its own socket: a TCP relay that passes the FIN on as a half-close, such as Docker's
+userland port proxy or a load balancer in TCP mode, takes the reset itself, and the handler
+waits for the bounds below. A started [live feed subscription](live-data.md#rows-feeds) is cut
+once EOF is known, the producer waits, and its output has flushed. Other responses keep the ordinary
 half-close rule and the quiet bound of `App::send_timeout` (60 seconds when it is `None`).
 When a read finds a TCP reset, the server offers already-complete answers once and does not wait
 for the peer. Unread input can hide a reset.
@@ -282,6 +289,10 @@ encoding). The example's home page does not serve JSON. With a stand-in that ser
 and sent `Vary: Accept`, nginx fetched JSON for the JSON request by default and sent the stored
 HTML with `Vary` ignored. The runtime loads a navigation answered with a document as a whole
 page, so it still works, more slowly; a data client gets HTML where it asked for JSON.
+
+When Corten's compression stage adds `accept-encoding` to a lone, non-sensitive lowercase
+`Vary: cookie` line, it sends `Vary: cookie, accept-encoding` instead of two lines. A shared cache
+must still vary the response on both request headers.
 
 The app keeps its own `Public` pages too, and its `Public` JSON, text and files of 1,024 bytes or more
 ([the pages the app keeps](app.md#the-pages-the-app-keeps)),
@@ -749,7 +760,10 @@ A body that fails while read gives an empty `private, no-store` answer instead
 tag, does not count. Use `Media::stream` or `Media::stream_sized` for a download Corten can
 compress chunk by chunk. If the app sets a `Transfer-Encoding` other than bare `chunked` itself,
 or one Corten cannot parse, Corten does not add a content coding under it; a bare `chunked` only
-frames the bytes, so a content coding goes inside it as usual.
+frames the bytes, so a content coding goes inside it as usual. When your app already has the
+whole payload, return the bytes rather than a custom stream with the same length. If it knows
+a streamed representation's version without reading it, it can send its own `ETag` and answer
+conditional requests itself; setting the header alone does not implement that comparison.
 
 To keep Corten from compressing a generated response, set the `no-transform` directive in
 `Cache-Control`. Compression reads all field lines of the outgoing response and compares directive names without regard to

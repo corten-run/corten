@@ -40,7 +40,13 @@ instead (the request had not arrived whole in time; a 413 while a body over its 
 past), and is warned of as the 503 is ([design.md, Choice 30](../design.md#choice-deadline-body)).
 A clean FIN can be a half-close from a client still reading
 its answer. It does not itself abort the handler or its stream. A read error still drops
-waiting work promptly. Once the connection has read the FIN, a wait with nothing written is
+waiting work promptly. A browser that aborts a `fetch`, or a proxy whose client left, sends the
+same FIN, so on plain TCP on Linux a handler still waiting behind it on an HTTP/1.1 request,
+before any of its answer is written, has an interim `100 Continue` sent ahead of its answer: a
+client that closed its socket answers that with a reset, and the handler is dropped with
+`Disconnected` about a round trip after the client left, while a client that only closed its
+sending side reads its answer behind the `100`
+([connection behavior](app.md#cortens-own-connection)). Otherwise, once the connection has read the FIN, a wait with nothing written is
 bounded by `send_timeout`, or 60 seconds when it is `None`, including with `deadline(None)`;
 the handler is dropped with `Disconnected`, and a client whose answer had not started gets a
 503. On a runtime with no clock (tokio's `enable_io()` alone), which the server finds out once
