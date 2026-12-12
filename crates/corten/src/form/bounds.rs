@@ -573,14 +573,7 @@ impl sealed::Sealed for f64 {
     #[inline]
     fn write_widget_bounds(bounds: &Bounds<Self>, entry: &super::Entry<Self>, out: &mut String) {
         let Bounds { min, max, step } = *bounds;
-        // Every point in this common case fits both the input and output precision.
-        let cents = |n: f64| ((n.abs() * 100.0 + 0.5) as i64) as f64 / 100.0 == n.abs();
-        if step > 0.0
-            && step < 1.0
-            && min < max
-            && !(min > -1e11 && max < 1e11 && cents(step) && cents(min))
-            && loses_widget_point(bounds)
-        {
+        if step > 0.0 && step < 1.0 && min < max && !fits_native_grid(min, max, step) && loses_widget_point(bounds) {
             if let Some(text) = entry.text() {
                 text.write_attr(" value", out);
             } else if let Some(value) = entry.value() {
@@ -594,6 +587,19 @@ impl sealed::Sealed for f64 {
     }
 }
 
+// At most 15 digits per point and 18 places after the decimal point.
+// Count digits starting at thousandths (18 - 15). If the origin and
+// stride round-trip at the resulting scale, every point fits. The cap
+// bounds the magnitude; its own fractional places don't refine the grid.
+#[inline]
+fn fits_native_grid(min: f64, max: f64, step: f64) -> bool {
+    let reach = min.abs().max(max.abs());
+    let digits = ((reach * 1000.0) as u64).checked_ilog10().map_or(0, |n| n as usize + 1);
+    let scale = NATIVE_SCALES[NATIVE_DECIMAL_PLACES.saturating_sub(digits)] as f64;
+    let fits = |n: f64| ((n.abs() * scale + 0.5) as i64) as f64 / scale == n.abs();
+    fits(step) && fits(min)
+}
+
 // A witness, not an estimate from the width of the range. From the fixed
 // minimum, Blink and WebKit step in multiples of 10^-18 at best, and write
 // fractional results with at most 15 significant digits. If even the shortest
@@ -602,7 +608,7 @@ impl sealed::Sealed for f64 {
 fn loses_widget_point(bounds: &Bounds<f64>) -> bool {
     use std::fmt::Write;
     let Bounds { min, max, step } = *bounds;
-    let (Some(origin), Some(cap), Some(gap)) = (Decimal::of(min), Decimal::of(max), Decimal::of(step)) else {
+    let (Some(origin), Some(gap)) = (Decimal::of(min), Decimal::of(step)) else {
         return false;
     };
     let lost = |index| {
@@ -619,14 +625,18 @@ fn loses_widget_point(bounds: &Bounds<f64>) -> bool {
                 .is_some_and(|d| d.exponent < -(NATIVE_DECIMAL_PLACES as i32) || d.digits.unsigned_abs() >= 1_000_000_000_000_000)
             && bounds.holds(point)
     };
-    // Probe the first step and the one just below or at the cap. Failure
-    // to align or reconstruct either is not evidence against native stepping.
+    // Check adjacent pairs at both ends. A step can cancel the origin
+    // or end in zeroes that hide the precision its neighbor needs.
     if lost(1) {
         return true;
     }
     let scale = origin.exponent.min(gap.exponent);
-    let (Some(lo), Some(hi), Some(stride)) = (origin.at(scale), cap.floor_at(scale), gap.at(scale)) else { return false };
-    hi.checked_sub(lo).is_some_and(|span| span >= stride && lost(span / stride))
+    let last = || {
+        let hi = Decimal::of(max)?.floor_at(scale)?;
+        Some(hi.checked_sub(origin.at(scale)?)? / gap.at(scale)?)
+    };
+    let Some(last) = last() else { return lost(2) };
+    (last >= 2 && lost(last)) || (last > 2 && lost(2)) || (last > 3 && lost(last - 1))
 }
 
 #[cold]
@@ -1327,12 +1337,19 @@ mod tests {
             (0.0, 0.01, 2.9e-17), // The last point needs 16 significant digits.
             (-0.001, 0.01, 2.9e-17),
             (0.0, 1e-9, 2.9e-18), // The first step needs 19 fractional places.
-            (1.0, 2.0, 1e-22),    // The first distinct reading needs 17 digits.
+            // Zero and the last point both fit, but not the second step.
+            (-2.9e-18, 3e-17, 2.9e-18),
+            (-2.91e-17, 3e-16, 2.91e-17),
+            (0.0, 0.01, 2e-18), // The last point fits, but not the penultimate one.
+            (1.0, 2.0, 1e-22),  // The first distinct reading needs 17 digits.
         ] {
             assert!(loses_widget_point(&Bounds::new(min, max).step(step)), "{min:e}..{max:e} by {step:e}");
         }
         for (min, max, step) in [
             (0.0, 9e-17, 1e-18),
+            (1e-18, 9e-17, 2e-18),
+            (-2.9e-17, 3e-16, 2.9e-17),
+            (-2.91e-16, 3e-15, 2.91e-16),
             (-0.25, 0.9, 0.5),
             (0.0, 1e-19, 2.9e-18), // There is no second point.
             (-0.01, -0.0010000000000000002, 0.001),

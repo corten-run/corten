@@ -48,6 +48,7 @@ function* grids() {
   yield float("-19", "5", "3", "5", "-7");
   yield float("-1.20", "0.58", "0.01", "0.58", "-0.60");
   yield float("0.25", "0.9", "0.5", "0.75", "0.5");
+  yield float("1", "10", "0.5", "10.0", "0.0000000000000000002e19");
   yield float("-1.25", "1.12", "0.25", "1.00", "-0.25");
   yield float("0.125", "0.5", "0.375", "0.500", "0.375");
   yield float("-5.75", "-1.5", "2.75", "-3.00", "-2.875");
@@ -59,7 +60,7 @@ function* grids() {
   // The cap can truncate toward zero onto the next step. Compare even a
   // native POST refused by the handler; do not mistake it for a legal point.
   for (const by of [-1n, 0n, 1n]) {
-    yield float("-0.01", adjacent(-0.001, by), "0.001", by > 0n ? "-0.002" : "-0.001", "-0.002");
+    yield float("-0.01", adjacent(-0.001, by), "0.001", by > 0n ? "-0.002" : "-0.001", "-0.002", "-0.0000000000000000002e16");
   }
   const zeros = "0".repeat(1050);
   const long = ["2", "12"].flatMap(n => [n + "." + zeros, n + "." + zeros + "1"]);
@@ -71,7 +72,8 @@ function* grids() {
     yield float("-" + one, adjacent(2 * x, 1n), one, two, "0", String(unit + unit / 2n));
     yield float("0", adjacent(2 * x, -1n), one, one, String(unit + unit / 2n));
   }
-  // Exponent drafts: Chromium and WebKit misread long fixed ones (see nativeSpelling).
+  // Even when the native engine misreads a draft, the grid hasn't lost a point.
+  yield float("1e-18", "9e-17", fixed("2e-18"), fixed("8.9e-17"), "0.0000000000000000003e1", "3e-18");
   yield float("0", "1.5e-19", "1", "0", "1e-19");
   const top = String(2n ** 53n - 1n);
   yield whole("number-grid", "0", top, "1");

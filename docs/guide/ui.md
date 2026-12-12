@@ -65,8 +65,10 @@ The Increase button can still look enabled there: on a decimal grid it follows
 the drawn maximum, and a click does nothing when no higher native step fits.
 For a stepped `f64` grid with a step below one, the input advertises `step="any"`
 only when the widget finds a legal fractional point native stepping loses. It
-checks the first step and the last one at or below the decimal cap, using the
-next float if a step still reads as the minimum. A tiny step alone is not enough:
+checks the first two steps and the last two at or below the decimal cap, using
+the next float if a step still reads as the minimum. For example, stepping
+from `-2.9e-18` through zero to `2.9e-18` needs 19 decimal places even though
+zero itself is easy to draw. A tiny step alone is not enough:
 `0 .. 9e-17` by `1e-18` works natively. With `0 .. 1e-9` by `2.9e-18`, Chromium
 and WebKit read the fixed step as `2e-18` and can reject a valid endpoint
 depending on its decimal spelling. The advisory range hints allow for rounding to the
@@ -84,13 +86,12 @@ normally; the browser checks the advisory range but not grid membership and does
 provide exact arrow or spin-button increments. In either case the handler's
 original `Bounds::read` must check the step and report an off-grid submission.
 Other grids keep their native hints, which may still differ from the handler's check.
-Without script, Chromium and WebKit can block an exact native grid point in one
+Chromium and WebKit can block an exact native grid point in one
 spelling but accept it in another. For example, both accept `3e-18` but block
 `0.0000000000000000003e1` on a grid starting at `1e-18` with step `2e-18`.
-When leading fractional zeroes make the browser report a range error, the widget
-can retry the step from the same exact decimal written with a short whole coefficient
-and exponent (`3e-18`). The spelling must be valid and give a different step.
-Ordinary drafts, including very long coefficients, keep native stepping and events.
+On a native grid the widget does not retry from a different spelling, even
+when leading fractional zeroes make the browser report a range error. Arrows
+keep native stepping and events, and Page Up and Down use ten native steps.
 A coarse grid such as `0 .. 1.0000000000000001e21` by `1.0000000000000001e21`
 retains its native step. A long negative cap can still round toward zero:
 on `-0.01 .. -0.0010000000000000002` by `0.001`, End selects `-0.002` but

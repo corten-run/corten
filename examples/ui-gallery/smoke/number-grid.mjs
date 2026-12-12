@@ -31,8 +31,18 @@ function* cases() {
   }
   yield ["0", "1e-9", "2.9e-18"];
   yield ["0", "0.01", "2.9e-17"];
+  yield ["0", "0.01", "2e-18"]; // The penultimate point needs 16 digits.
   yield ["0", "1e-8", "2.91e-17"];
   yield ["0", "2.0000000000000005e-18", "1.0000000000000003e-18"];
+  // The first step cancels the minimum. The last step can also shed
+  // digits that an adjacent point needs. Include both sides of 18 places.
+  for (let e = -15; e >= -20; e--) {
+    for (const digits of [29n, 291n]) {
+      const scale = e - String(digits).length + 1;
+      const step = spell(digits, scale, true);
+      yield ["-" + step, "3e" + (e + 1), step];
+    }
+  }
 }
 
 /** @param {import("playwright").Browser} browser */
@@ -81,6 +91,15 @@ export async function numberGridSweep(browser) {
         await field.press(String(key));
         await submit(js, String(key), spell(last, e, true), await field.inputValue());
       }
+      if (lo === -stride) {
+        for (const [key, target] of [["End", last], ["PageUp", last], ["ArrowUp", stride]]) {
+          await js.goto(url);
+          const field = js.getByLabel("Grid value", { exact: true });
+          await field.fill("0");
+          await field.press(String(key));
+          await submit(js, key + " from zero", spell(BigInt(target), e, true), await field.inputValue());
+        }
+      }
       // Each key starts from the same interior draft. Check direction independently
       // of native validity, for both fixed and exponent text on every generated grid.
       await js.goto(url);
@@ -106,7 +125,7 @@ export async function numberGridSweep(browser) {
         check(name + " typed POST refuses " + kind, response.status() === 422, `${text}, HTTP ${response.status()}`);
       }
     }
-    await nativeSpelling(js, bare);
+    await gridSpelling(js, bare);
     await nativeKeys(js, bare);
     await fallbackSweep(js, bare);
   } finally {
@@ -172,9 +191,15 @@ async function nativeKeys(js, bare) {
 }
 
 /** @param {import("playwright").Page} js @param {import("playwright").Page} bare */
-async function nativeSpelling(js, bare) {
-  const url = base + "/number-grid/1e-18/9e-17/2e-18";
-  const post = (/** @type {string} */ value) => bare.request.post(url, {headers: {origin: base}, form: {value}});
+async function gridSpelling(js, bare) {
+  // Keep the typed checks on the native differential's grid. Raising only
+  // the cap makes the last point need more than 15 significant digits:
+  // now the widget must step from either spelling of the same reading.
+  const native = base + "/number-grid/1e-18/9e-17/2e-18";
+  const url = base + "/number-grid/1e-18/0.01/2e-18";
+  const post = (/** @type {string} */ value) => bare.request.post(native, {headers: {origin: base}, form: {value}});
+  await js.goto(url);
+  check("The fine spelling control has a lost point", await js.locator("input").getAttribute("data-grid-step") === "2e-18");
   const long = "0.0000000000000000003e1";
   for (const start of [long, "3e-18"]) {
     check("Typed grid accepts " + start, (await post(start)).status() === 200);

@@ -8048,9 +8048,13 @@ rules something out.
     `2.9e-17` (written as `0.00999999999999998`) survives. Test the shortest
     decimal of the point's binary64 reading, not the width of the range or cap.
 
-    Look only on grids with a positive step below one, at the first step and the
-    decimal step at or just below the cap. If a step still reads as the minimum,
-    check the next distinct float instead. In each case require `Bounds::holds`.
+    On a grid with a positive step below one, check the first two steps and the
+    last two at or below the decimal cap. A point can shed trailing zeroes or
+    cancel the origin: from `-2.9e-18` by `2.9e-18` up to `3e-17`, both zero and
+    the last point `2.9e-17` fit, but the second step needs 19 places. If a step
+    still reads as the minimum, check the next distinct float instead. In each
+    case require `Bounds::holds`. Skip the search when the origin and step fit
+    a common scale of at most 18 places with at most 15 digits across the range.
     This is sufficient evidence to fall back, not a test for every native defect.
     No witness, no change to the hints: even `0 .. 1e38` by `1e38` keeps its step.
     A long fixed cap can truncate toward zero **past** a legal point. For example,
@@ -8060,12 +8064,10 @@ rules something out.
 
     Native validation can itself misread a draft. From `0.0000000000000000003e1`
     on the native grid starting at `1e-18` by `2e-18`, Chromium and WebKit report
-    underflow and can step backward on Arrow Up. Only for a range refusal after
-    losing all leading fractional places, retry that same decimal on a detached
-    input as a whole coefficient and exponent (`3e-18`). Require at most 15
-    coefficient digits and scale magnitude 18, the same reading, native validity
-    and a different step. Never rebuild an arbitrary draft or round one through
-    binary64. Otherwise leave arrows to the browser, including its trusted events.
+    underflow and can step backward on Arrow Up. That spelling alone is not a
+    lost grid point: the same browsers can step from `3e-18`. Without the
+    server's witness, do not retry from a different spelling. Even an equivalent
+    spelling can change the step, event order and whether the form submits.
 
     With a lost grid point use `step="any"` and give the script the three logical operands separately.
     For the native range hints, bracket the midpoint to the adjacent binary64 value in
@@ -8119,8 +8121,9 @@ rules something out.
     typed POSTs for multiple decimal scales and origins, with both signs and with aligned,
     unaligned and rounded caps. A native-key differential compares every key from six
     or more start and caret states with main's rule, including non-power-of-ten strides,
-    coarse two-point grids, negative caps, drafts with over 1,000 decimal places and
-    fractional drafts on `i64` and `f64` fields just below 2^53.
+    coarse two-point grids, negative caps, leading fractional zeroes, drafts with over
+    1,000 decimal places and fractional drafts on `i64` and `f64` fields just below 2^53.
+    The typed sweep also crosses zero with steps from `2.9e-15` to `2.91e-20`.
     2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
     JavaScript in Chromium, Firefox and WebKit: each submitted the signed maximum for raw and
     widget fields and refused the next grid point; 2026-12-03, Chromium, Firefox and WebKit
