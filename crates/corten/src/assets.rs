@@ -79,7 +79,7 @@ use http::HeaderValue;
 use http::Method;
 use http::StatusCode;
 
-use crate::router::{get, Table};
+use crate::router::{get, MatchedPath, Table};
 
 use crate::{fnv, Component};
 
@@ -250,6 +250,8 @@ struct File {
     content_type: &'static str,
     hash: u64,
     identity_tag: HeaderValue,
+    #[cfg(feature = "compress")]
+    weak_identity_tag: Option<HeaderValue>,
     #[cfg(feature = "compress")]
     stored_tags: [std::sync::OnceLock<HeaderValue>; 2],
 }
@@ -621,13 +623,19 @@ impl Assets {
             let content_type = content_type(&url);
             #[cfg(feature = "compress")]
             let body = crate::compress::Precompressed::new(body, content_type);
+            #[cfg(feature = "compress")]
+            let (identity_tag, weak_identity_tag) = file_identity_tags(hash, body.worth_coding());
+            #[cfg(not(feature = "compress"))]
+            let identity_tag = etag(hash, None);
             files.insert(
                 url.clone(),
                 File {
                     body,
                     content_type,
                     hash,
-                    identity_tag: etag(hash, None),
+                    identity_tag,
+                    #[cfg(feature = "compress")]
+                    weak_identity_tag,
                     #[cfg(feature = "compress")]
                     stored_tags: Default::default(),
                 },
@@ -859,16 +867,23 @@ impl Assets {
                     let (parts, _) = req.into_parts();
                     // A path that is not one is no file's answer, as a missing file's is not:
                     // the error page in its place may be about who is asking.
-                    let (version, path) = match crate::route::read_path::<(String, String)>(&parts) {
-                        Ok(read) => read,
-                        Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+                    let decoded;
+                    let pair = parts.extensions.get::<MatchedPath>().and_then(MatchedPath::unescaped_pair);
+                    let (version, path) = if let Some(pair) = pair {
+                        pair
+                    } else {
+                        decoded = match crate::route::read_path::<(String, String)>(&parts) {
+                            Ok(read) => read,
+                            Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+                        };
+                        (decoded.0.as_str(), decoded.1.as_str())
                     };
                     let (cache, url) = if version == assets.version {
                         (IMMUTABLE, Url::Current)
                     } else {
                         (HeaderValue::from_static("no-cache"), Url::Old)
                     };
-                    assets.serve(&path, (&parts.method, &parts.headers, Some(&parts.extensions)), cache, url, delivery)
+                    assets.serve(path, (&parts.method, &parts.headers, Some(&parts.extensions)), cache, url, delivery)
                 }
             }),
         )
@@ -950,10 +965,8 @@ impl Assets {
                 && url != Url::Fixed
                 && coding.is_none()
                 && headers.contains_key(header::ACCEPT_ENCODING)
-                && file.body.worth_coding()
-                && crate::compress::negotiate(headers).any()
             {
-                weak_identity_etag(&etag)
+                file.weak_identity_tag.as_ref().filter(|_| crate::compress::negotiate(headers).any()).cloned().unwrap_or(etag)
             } else {
                 etag
             };
@@ -980,17 +993,28 @@ impl Assets {
         // comparison; the files have no date). No `Accept-Ranges`: a browser asks for a range
         // unprompted (#1133).
         if late {
-            let answer = match named {
+            let (answer, validator) = match named {
                 Some(line) if line.as_bytes().trim_ascii() == b"*" && matches!(strong, None | Some(FileMatch::Any)) => {
-                    ConditionalAnswer::Existing(body.clone())
+                    (ConditionalAnswer::Existing(body.clone()), &etag)
                 }
-                Some(_) => ConditionalAnswer::Revalidate,
+                Some(_) => {
+                    #[cfg(feature = "compress")]
+                    let cached = may_encode && strong.is_none();
+                    #[cfg(feature = "compress")]
+                    if let Some(tag) = file.weak_identity_tag.as_ref().filter(|_| cached) {
+                        (ConditionalAnswer::RevalidateWithWeakTag, tag)
+                    } else {
+                        (ConditionalAnswer::Revalidate, &etag)
+                    }
+                    #[cfg(not(feature = "compress"))]
+                    (ConditionalAnswer::Revalidate, &etag)
+                }
                 None => match may_encode.then(|| range_header(headers, &etag, ranged)).flatten() {
-                    Some(value) => ConditionalAnswer::Range(value.clone()),
-                    None => ConditionalAnswer::Whole,
+                    Some(value) => (ConditionalAnswer::Range(value.clone()), &etag),
+                    None => (ConditionalAnswer::Whole, &etag),
                 },
             };
-            let condition = PendingMatch { strong, answer, etag: etag.clone() };
+            let condition = PendingMatch { strong, answer, etag: validator.clone() };
             let body = crate::http::Body::conditional_asset(body, Box::new(condition));
             let mut res = crate::response::typed(body, file.content_type);
             let headers = res.headers_mut();
@@ -1092,6 +1116,9 @@ enum ConditionalAnswer {
     Whole,
     Range(HeaderValue),
     Revalidate,
+    #[cfg(feature = "compress")]
+    // PendingMatch holds the file-owned weak identity tag, not its strong suffix.
+    RevalidateWithWeakTag,
     // The wildcard asks about existence, not a validator. Retain the exact file bytes so
     // middleware can strip its tag without breaking the check or lending it to a new body.
     Existing(Bytes),
@@ -1105,13 +1132,25 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
         return false;
     }
     let strong = condition.strong == Some(FileMatch::Strong);
+    #[cfg(feature = "compress")]
+    let cached_weak = matches!(condition.answer, ConditionalAnswer::RevalidateWithWeakTag);
+    #[cfg(not(feature = "compress"))]
+    let cached_weak = false;
+    #[cfg(feature = "compress")]
+    if encoded && cached_weak && condition.strong.is_none() && res.headers().len() <= crate::response::APP_HEADERS {
+        if let Some(settled) = finish_cached_match(res, &condition.etag) {
+            return settled;
+        }
+    }
     let tag = res.headers().get(header::ETAG);
-    let unchanged = tag == Some(&condition.etag);
+    let file_tag = condition.etag.as_bytes();
+    let file_tag = if cached_weak { &file_tag[2..] } else { file_tag };
+    let unchanged = tag.is_some_and(|tag| tag.as_bytes() == file_tag);
     if !unchanged {
         // A weak copy of the same tag identifies the selected file. It satisfies
         // If-None-Match, but must fail an exact If-Match.
-        let same_weak = condition.etag.as_bytes().starts_with(b"\"")
-            && tag.is_some_and(|tag| tag.as_bytes().strip_prefix(b"W/") == Some(condition.etag.as_bytes()));
+        let same_weak =
+            file_tag.starts_with(b"\"") && tag.is_some_and(|tag| tag.as_bytes().strip_prefix(b"W/") == Some(file_tag));
         if !same_weak
             && !matches!(&condition.answer, ConditionalAnswer::Existing(file) if res.body().held().is_some_and(|held| {
                 (held.len() == file.len() && held.as_ptr() == file.as_ptr()) || held == file
@@ -1131,8 +1170,14 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
     #[cfg(feature = "compress")]
     if encoded {
         // Only our strong identity tag is a quoted 16-digit hash without a coding suffix.
-        if unchanged && condition.etag.as_bytes().len() == IDENTITY_TAG_LEN {
-            res.headers_mut().insert(header::ETAG, weak_identity_etag(&condition.etag));
+        if unchanged && file_tag.len() == IDENTITY_TAG_LEN {
+            let tag = if cached_weak {
+                condition.etag.clone()
+            } else {
+                // Middleware can make a file compressible by changing its response type.
+                weak_identity_etag(&condition.etag)
+            };
+            res.headers_mut().insert(header::ETAG, tag);
         } else {
             crate::compress::weaken_etag(res.headers_mut());
         }
@@ -1156,6 +1201,43 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
         res.extensions_mut().insert(crate::page::AsIs);
     }
     true
+}
+
+/// For the small map of an ordinary encoded 304, find the ETag and the fields to discard in
+/// one pass. Leave multiple values to the usual first-value lookup and replacement.
+#[cfg(feature = "compress")]
+fn finish_cached_match(res: &mut Response, weak: &HeaderValue) -> Option<bool> {
+    let headers = res.headers_mut();
+    let mut tag = None;
+    let mut length = false;
+    let mut ranges = false;
+    for (name, value) in headers.iter_mut() {
+        if name == header::ETAG {
+            if tag.replace(value).is_some() {
+                return None;
+            }
+        } else if name == header::CONTENT_LENGTH {
+            length = true;
+        } else if name == header::ACCEPT_RANGES {
+            ranges = true;
+        }
+    }
+    let Some(tag) = tag else { return Some(false) };
+    if tag.as_bytes() == &weak.as_bytes()[2..] {
+        *tag = weak.clone();
+    } else if tag.as_bytes() != weak.as_bytes() {
+        return Some(false);
+    }
+    headers.remove(header::CONTENT_TYPE);
+    if length {
+        headers.remove(header::CONTENT_LENGTH);
+    }
+    if ranges {
+        headers.remove(header::ACCEPT_RANGES);
+    }
+    *res.status_mut() = StatusCode::NOT_MODIFIED;
+    *res.body_mut() = crate::http::Body::empty();
+    Some(true)
 }
 
 fn finish_range(res: &mut Response, value: &[u8]) -> bool {
@@ -1208,6 +1290,23 @@ fn weak_etag(hash: u64) -> HeaderValue {
 
 #[cfg(feature = "compress")]
 const IDENTITY_TAG_LEN: usize = b"\"0000000000000000\"".len();
+
+#[cfg(feature = "compress")]
+fn file_identity_tags(hash: u64, worth_coding: bool) -> (HeaderValue, Option<HeaderValue>) {
+    if !worth_coding {
+        return (etag(hash, None), None);
+    }
+    // Both validators reference one compact file-owned buffer. The common strong tag
+    // is still prepared once, so ordinary responses just clone a HeaderValue.
+    let mut tag = String::with_capacity(24);
+    tag.push_str("W/\"");
+    tag.push_str(crate::ascii::hex(hash, &mut [0; 16]));
+    tag.push('"');
+    let tag = Bytes::from(tag);
+    let strong = HeaderValue::from_maybe_shared(tag.slice(2..)).expect("hex tag");
+    let weak = HeaderValue::from_maybe_shared(tag).expect("hex tag");
+    (strong, Some(weak))
+}
 
 #[cfg(feature = "compress")]
 fn weak_identity_etag(etag: &HeaderValue) -> HeaderValue {
@@ -1628,6 +1727,100 @@ mod tests {
             assert_eq!(etag(hash, None), format!("\"{hash:016x}\"").as_str());
             for coding in ["zst", "br", "gz"] {
                 assert_eq!(etag(hash, Some(coding)), format!("\"{hash:016x}-{coding}\"").as_str());
+            }
+        }
+    }
+
+    #[cfg(feature = "compress")]
+    #[test]
+    fn the_files_identity_tags_share_one_buffer_and_replace_duplicate_etags() {
+        let (strong, weak) = file_identity_tags(42, true);
+        let weak = weak.unwrap();
+        assert_eq!(strong, etag(42, None));
+        assert_eq!(weak, weak_identity_etag(&strong));
+        assert_eq!(strong.as_bytes().as_ptr(), weak.as_bytes()[2..].as_ptr());
+        assert_eq!(file_identity_tags(42, false), (strong.clone(), None));
+
+        let mut res = StatusCode::OK.into_response();
+        res.headers_mut().insert(header::ETAG, strong.clone());
+        res.headers_mut().append(header::ETAG, HeaderValue::from_static("\"another-value\""));
+        let backing = weak.as_bytes().as_ptr();
+        let condition = PendingMatch { strong: None, answer: ConditionalAnswer::RevalidateWithWeakTag, etag: weak };
+        let mut identity = StatusCode::OK.into_response();
+        identity.headers_mut().insert(header::ETAG, strong.clone());
+        assert!(finish_match(&condition, &mut identity, false));
+        assert_eq!(identity.headers()[header::ETAG], strong);
+
+        let mut replaced = StatusCode::OK.into_response();
+        replaced.headers_mut().insert(header::ETAG, etag(43, None));
+        assert!(!finish_match(&condition, &mut replaced, true));
+        assert_eq!(replaced.status(), StatusCode::OK);
+        assert_eq!(replaced.headers()[header::ETAG], etag(43, None));
+
+        assert!(finish_match(&condition, &mut res, true));
+        assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+        drop(condition);
+        let mut tags = res.headers().get_all(header::ETAG).iter();
+        let tag = tags.next().expect("the weak validator");
+        assert_eq!(tag, "W/\"000000000000002a\"");
+        assert_eq!(tag.as_bytes().as_ptr(), backing);
+        assert!(tags.next().is_none());
+    }
+
+    #[cfg(feature = "compress")]
+    #[test]
+    fn cached_asset_match_keeps_the_same_header_rules_in_small_and_large_maps() {
+        use http_body::Body as _;
+
+        let (strong, weak) = file_identity_tags(42, true);
+        let weak = weak.unwrap();
+        let other = etag(43, None);
+        let condition = PendingMatch { strong: None, answer: ConditionalAnswer::RevalidateWithWeakTag, etag: weak.clone() };
+        for extra in [0, crate::response::APP_HEADERS] {
+            for (first, plural) in [
+                (None, false),
+                (Some(&other), true),
+                (Some(&strong), false),
+                (Some(&strong), true),
+                (Some(&weak), false),
+                (Some(&weak), true),
+            ] {
+                let mut res = crate::response::typed(Body::from("asset"), "image/svg+xml");
+                let headers = res.headers_mut();
+                headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("5"));
+                headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                for n in 0..extra {
+                    headers.insert(
+                        header::HeaderName::from_bytes(format!("x-test-asset-{n}").as_bytes()).unwrap(),
+                        HeaderValue::from_static("preserved"),
+                    );
+                }
+                if let Some(first) = first {
+                    headers.append(header::ETAG, first.clone());
+                    if plural {
+                        // A matching second value does not make an unrelated first one match.
+                        headers.append(header::ETAG, strong.clone());
+                    }
+                }
+                let before = res.headers().clone();
+                let matches = first.is_some_and(|tag| tag == strong || tag == weak);
+                assert_eq!(finish_match(&condition, &mut res, true), matches);
+                if matches {
+                    let mut expected = before;
+                    if first == Some(&strong) {
+                        expected.insert(header::ETAG, weak.clone());
+                    }
+                    for field in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::ACCEPT_RANGES] {
+                        expected.remove(field);
+                    }
+                    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+                    assert_eq!(res.headers(), &expected);
+                    assert_eq!(res.body().size_hint().exact(), Some(0));
+                } else {
+                    assert_eq!(res.status(), StatusCode::OK);
+                    assert_eq!(res.headers(), &before);
+                    assert_eq!(res.body().size_hint().exact(), Some(5));
+                }
             }
         }
     }

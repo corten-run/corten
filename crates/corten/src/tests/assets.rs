@@ -137,6 +137,37 @@ async fn a_range_through_the_app_is_answered_as_the_file_server_answers_it() {
 }
 
 #[tokio::test]
+async fn a_versioned_asset_resolves_plain_and_percent_encoded_parameters_the_same_way() {
+    let routes = Table::new().route("/", get(|req: Req| async move { req.asset(RefusedStatic::STYLE_CSS).to_string() }));
+    let router = App::new(Routes::from(routes)).assets(RefusedStatic).router();
+    let (status, _, current) = call_with(router.clone(), "GET", "/", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let version_and_path = current.strip_prefix("/assets/").unwrap();
+    let escaped = format!("/assets/%{:02x}{}", version_and_path.as_bytes()[0], &version_and_path[1..]);
+
+    let mut tag = None;
+    let immutable = "public, max-age=31536000, immutable";
+    for (path, cache) in [
+        ("/assets/000000000000/style.css", "no-cache"),
+        ("/assets/%3000000000000/%73tyle.css?ignored=1", "no-cache"),
+        (current.as_str(), immutable),
+        (escaped.as_str(), immutable),
+    ] {
+        let res = router.clone().oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+        assert_eq!(res.headers()[header::CACHE_CONTROL], cache, "{path}");
+        let etag = res.headers()[header::ETAG].clone();
+        assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), &include_bytes!("../assets/fixture/style.css")[..]);
+        if let Some(previous) = &tag {
+            assert_eq!(previous, &etag);
+        }
+        tag = Some(etag);
+    }
+    let bad = router.oneshot(Request::get("/assets/000000000000/%FF.css").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn asset_head_and_preconditions_on_a_kept_connection() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -688,6 +719,39 @@ async fn asset_revalidation_uses_the_offer_before_middleware() {
         assert_eq!(res.headers()["x-test-asset-status"], if offered || clear_extensions { "200" } else { "304" });
         assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
     }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn rebuilt_asset_request_can_replace_the_representation_before_revalidation() {
+    struct Replace;
+
+    impl crate::Middleware for Replace {
+        async fn call(&self, mut req: crate::http::Request, next: impl crate::Next) -> Response {
+            let matched = req.extensions_mut().remove::<crate::router::MatchedPath>().unwrap();
+            let signal = req.extensions_mut().remove::<crate::Signal>().unwrap();
+            req.extensions_mut().clear();
+            req.extensions_mut().insert(matched);
+            req.extensions_mut().insert(signal);
+            let res = next.run(req).await;
+            if res.status() == StatusCode::OK && res.headers().contains_key(header::ETAG) {
+                let mut replacement = crate::response::typed(Body::from("replacement"), "text/plain");
+                replacement.headers_mut().insert(header::ETAG, ::http::HeaderValue::from_static("\"replacement\""));
+                return replacement;
+            }
+            res
+        }
+    }
+
+    let upstream = App::new(Routes::new()).assets(Captions).router();
+    let clean = upstream.oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(clean.status(), StatusCode::OK);
+    let req = Request::get(CAPTIONS_URL).header(header::IF_NONE_MATCH, &clean.headers()[header::ETAG]);
+    let app = App::new(Routes::new()).assets(Captions).middleware(Replace).router();
+    let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::ETAG], "\"replacement\"");
+    assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "replacement");
 }
 
 #[cfg(feature = "compress")]

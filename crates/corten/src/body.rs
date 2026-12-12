@@ -27,8 +27,20 @@ pub struct Body(Option<Pin<Box<dyn Piece>>>);
 
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
 pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
-    fn empty_for_head(self: Pin<&mut Self>) -> bool {
-        false
+    fn for_head(self: Pin<Box<Self>>) -> Body {
+        if self.size_hint().exact().is_some() {
+            Body::piece(Head::<true, false>)
+        } else {
+            Body::piece(Head::<false, false>)
+        }
+    }
+
+    fn stream_state(&self) -> StreamState {
+        if self.size_hint().exact().is_some() {
+            StreamState::Sized
+        } else {
+            StreamState::Open
+        }
     }
 
     #[cfg(test)]
@@ -69,6 +81,62 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
 pub(crate) enum Framing<'a> {
     Ordinary(crate::h1::head::Known),
     Json(&'a Whole<false, crate::app::JsonFields>),
+    RelayedHead,
+}
+
+/// The content was discarded, not handed over as held bytes. The first router already put
+/// an exact length in the headers if allowed. Neither kind of empty marker needs an allocation.
+struct Head<const EXACT: bool, const RELAYED: bool>;
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum StreamState {
+    Sized,
+    Open,
+    /// No stated representation size, but there are no frames left to watch or encode.
+    Discarded,
+}
+
+impl<const EXACT: bool, const RELAYED: bool> http_body::Body for Head<EXACT, RELAYED> {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        Poll::Ready(None)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        true
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        if EXACT {
+            SizeHint::with_exact(0)
+        } else {
+            SizeHint::default()
+        }
+    }
+}
+
+impl<const EXACT: bool, const RELAYED: bool> Piece for Head<EXACT, RELAYED> {
+    fn stream_state(&self) -> StreamState {
+        if EXACT {
+            StreamState::Sized
+        } else {
+            StreamState::Discarded
+        }
+    }
+
+    fn for_head(self: Pin<Box<Self>>) -> Body {
+        Body::piece(Head::<EXACT, true>)
+    }
+
+    fn framing(&self) -> Framing<'_> {
+        if RELAYED {
+            Framing::RelayedHead
+        } else {
+            Framing::Ordinary(crate::h1::head::Known::Nothing)
+        }
+    }
 }
 
 /// The whole body, sent as one piece.
@@ -96,6 +164,14 @@ impl<const RECEIVED: bool, M: Unpin> http_body::Body for Whole<RECEIVED, M> {
 }
 
 impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
+    fn for_head(self: Pin<Box<Self>>) -> Body {
+        if RECEIVED {
+            Body::piece(Head::<true, false>)
+        } else {
+            Body::empty()
+        }
+    }
+
     fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
         (!RECEIVED || include_received).then_some(&mut self.get_mut().0)
     }
@@ -106,6 +182,10 @@ impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
 }
 
 impl Piece for Whole<false, Option<Box<PendingMatch>>> {
+    fn for_head(self: Pin<Box<Self>>) -> Body {
+        Body::empty()
+    }
+
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         Some(&mut self.get_mut().0)
     }
@@ -130,9 +210,9 @@ impl Piece for Whole<false, crate::app::JsonFields> {
         Framing::Json(self)
     }
 
-    fn empty_for_head(self: Pin<&mut Self>) -> bool {
-        self.get_mut().0 = Bytes::new();
-        true
+    fn for_head(mut self: Pin<Box<Self>>) -> Body {
+        self.0 = Bytes::new();
+        Body(Some(self))
     }
 
     #[cfg(test)]
@@ -154,9 +234,13 @@ impl Body {
 
     #[inline(never)]
     pub(crate) fn empty_for_head(&mut self) {
-        if !self.0.as_mut().is_some_and(|piece| piece.as_mut().empty_for_head()) {
-            *self = Self::empty();
+        if let Some(piece) = self.0.take() {
+            *self = piece.for_head();
         }
+    }
+
+    pub(crate) fn stream_state(&self) -> StreamState {
+        self.0.as_ref().map_or(StreamState::Sized, |piece| piece.stream_state())
     }
 
     #[cfg(test)]
@@ -286,6 +370,11 @@ impl Body {
         }
 
         impl Piece for Counted {
+            fn for_head(self: Pin<Box<Self>>) -> Body {
+                let Counted(body, _) = *Pin::into_inner(self);
+                body.for_head()
+            }
+
             fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
                 self.get_mut().0.as_mut().whole_mut(include_received)
             }
@@ -308,6 +397,11 @@ impl Body {
         S::Error: Into<BoxError>,
     {
         Self::piece(Streamed { stream, _kind: () })
+    }
+
+    #[cfg(feature = "compress")]
+    pub(crate) fn encoded_head<S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static>(stream: S) -> Self {
+        Self::piece(Streamed { stream, _kind: Head::<false, true> })
     }
 
     #[cfg(all(feature = "feed", feature = "compress"))]
@@ -511,6 +605,13 @@ where
 {
     fn is_live_feed(&self) -> bool {
         true
+    }
+}
+
+#[cfg(feature = "compress")]
+impl<S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static> Piece for Streamed<S, Head<false, true>> {
+    fn for_head(self: Pin<Box<Self>>) -> Body {
+        Body::piece(Head::<false, true>)
     }
 }
 

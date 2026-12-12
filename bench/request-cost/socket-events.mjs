@@ -12,17 +12,38 @@ export const warmDumpEnd = Symbol("warm reset dump returned");
 const resetNumbers = { accept4: 288, epoll_ctl: 233, setsockopt: 54, recvfrom: 45,
   clock_gettime: 228, epoll_wait: 232, write: 1, sendto: 44, shutdown: 48, close: 3 };
 
+// Only the spelling and width of numeric arguments, never values or symbolic text.
+/** @param {string} fields */
+function resetArgShape(fields) {
+  const raw = fields.trim();
+  const args = raw ? raw.split(/\s*,\s*/) : [];
+  const width = (/** @type {number} */ digits) => digits > 99 ? "99+" : String(digits);
+  const shown = args.slice(0, 6).map(arg => {
+    if (/^0x[\da-f]+$/i.test(arg)) return `hex:${width(arg.length - 2)}`;
+    if (/^\d+$/.test(arg)) return `dec:${width(arg.length)}`;
+    if (/^-\d+$/.test(arg)) return `signed:${width(arg.length - 1)}`;
+    return /^\w+$/.test(arg) ? "symbol" : "other";
+  });
+  if (args.length > shown.length) shown.push(`... ${args.length - shown.length} more`);
+  return `[${shown.join(", ")}]`;
+}
+
 // Unlike the socket-only readers below, the reset witness consumes the unfiltered
 // Valgrind syscall log. Start at the first accept entry; never resynchronize after it.
 /** @param {Iterable<string | DumpCut> | AsyncIterable<string | DumpCut>} lines
+ * @param {() => string} expectedStep the reader's current step, without trace values
  * @returns {AsyncGenerator<ResetRecord>} */
-export async function* resetRecords(lines) {
+export async function* resetRecords(lines, expectedStep) {
   let pid, pending;
+  let window = "warmup", index = 0;
   for await (const line of lines) {
     if (typeof line !== "string") {
       if (line === warmDumpStart) yield { name: "warm-start" };
-      else if (line === warmDumpEnd) yield { name: "warm-end" };
-      else if (line === resetDumpStart) yield { name: "counted-start" };
+      else if (line === warmDumpEnd) {
+        window = "counted";
+        index = 0;
+        yield { name: "warm-end" };
+      } else if (line === resetDumpStart) yield { name: "counted-start" };
       else throw new Error("body reset trace has an unknown cut");
       continue;
     }
@@ -39,7 +60,12 @@ export async function* resetRecords(lines) {
     if (entry) {
       if (pending) throw new Error("body reset trace has an entry before the pending result");
       const [, name, fields, rest] = entry;
-      if (String(resetNumbers[/** @type {keyof typeof resetNumbers} */ (name)]) !== nr) throw new Error("body reset trace has an unsupported syscall");
+      index++;
+      if (String(resetNumbers[/** @type {keyof typeof resetNumbers} */ (name)]) !== nr) {
+        const traced = name.length > 44 ? name.slice(0, 41) + "..." : name;
+        const number = nr.length > 10 ? "over 10 digits" : nr;
+        throw new Error(`body reset trace has an unsupported syscall at ${window} entry ${index}: sys_${traced} (${number}), args ${resetArgShape(fields)}; expected ${expectedStep()}`);
+      }
       const blocking = /^--> \[async\] \.\.\.\s*$/.test(rest);
       yield { name, args: fields.trim().split(/\s*,\s*/), blocking };
       if (blocking) { pending = nr; continue; }

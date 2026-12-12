@@ -48,8 +48,17 @@ function describeArgs(fields) {
  * @param {{head:number, first:number, connections:number}} plan */
 async function* resetSteps(lines, { head, first, connections }) {
   if (![head, first, connections].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error("body reset trace has an invalid plan");
-  const records = resetRecords(lines);
-  const next = async () => (await records.next()).value ?? { name: "end" };
+  let expectedStep = "";
+  /** @type {number | undefined} */
+  let expectedResult;
+  const records = resetRecords(lines, () => expectedResult === undefined ? expectedStep :
+    expectedStep === "result" ? `result ${expectedResult}` : `${expectedStep} then result ${expectedResult}`);
+  /** @param {string} wanted @param {number} [result] */
+  const next = async (wanted, result) => {
+    expectedStep = wanted;
+    expectedResult = result;
+    return (await records.next()).value ?? { name: "end" };
+  };
   const fd = /^\d+$/, ptr = /^0x[\da-f]*[1-9a-f][\da-f]*$/, positive = /^[1-9]\d*$/;
   /** @param {string} wanted @param {string} got */
   const refuse = (wanted, got) => { throw new Error(`body reset trace expected ${wanted}, got ${got}`); };
@@ -67,14 +76,14 @@ async function* resetSteps(lines, { head, first, connections }) {
   }
   /** @param {number} [expected] */
   async function result(expected) {
-    const row = await next();
+    const row = await next("result", expected);
     if (row.name !== "result" || !Number.isSafeInteger(row.result) ||
         (expected !== undefined && row.result !== expected)) refuse(`result ${expected ?? ""}`, row.name + ":" + row.result);
     return Number(row.result);
   }
   /** @param {string} name @param {(RegExp|string)[]} fields @param {number} expected */
   async function call(name, fields, expected) {
-    const args = match(name, fields, await next());
+    const args = match(name, fields, await next(name, expected));
     await result(expected);
     return args;
   }
@@ -85,25 +94,25 @@ async function* resetSteps(lines, { head, first, connections }) {
   /** @type {string | undefined} */
   let reactor, registry, waker, listener;
   async function park() {
-    const row = await next();
+    const row = await next("blocking epoll_wait");
     const args = match("epoll_wait", [reactor ?? fd, ptr, "1024", /^(?:-1|[1-9]\d*)$/], row);
     if (!row.blocking) refuse("pending blocking epoll_wait", row.name);
     reactor = args[0];
   }
   /** @param {string} end */
   async function dump(end) {
-    let row = await next();
+    let row = await next(`interrupted poll or blocked final poll at ${end}`);
     if (row.name === "result" && row.result === -4) {
       await clocks(3);
       await park();
-      row = await next();
+      row = await next(`blocked final poll at ${end}`);
     }
     if (row.name !== end) refuse(`blocked final poll at ${end}`, row.name);
   }
   try {
     for (let n = 1; n <= connections; n++) {
       if (n > 1) { await result(1); await clocks(2); }
-      const accepted = match("accept4", [listener ?? fd, ptr, ptr, "526336"], await next());
+      const accepted = match("accept4", [listener ?? fd, ptr, ptr, "526336"], await next("accept4"));
       listener = accepted[0];
       const socket = String(await result());
       if (!fd.test(socket) || socket === listener) refuse("new accepted socket", socket);
@@ -115,11 +124,11 @@ async function* resetSteps(lines, { head, first, connections }) {
       await call("accept4", [listener, ptr, ptr, "526336"], -11);
       const readArgs = [socket, ptr, positive, "0", "0x0", "0x0"];
       // The trace can include one CLOCK_MONOTONIC_COARSE sample before this read.
-      let row = await next();
+      let row = await next("clock_gettime then result 0, or recvfrom then result -11");
       if (row.name === "clock_gettime") {
         match("clock_gettime", ["6", ptr], row);
         await result(0);
-        row = await next();
+        row = await next("recvfrom", -11);
       }
       match("recvfrom", readArgs, row);
       await result(-11);
@@ -144,12 +153,12 @@ async function* resetSteps(lines, { head, first, connections }) {
       await call("close", [socket], 0);
       await clocks(1); await park(); yield "closed";
       if (n === WARM && n < connections) {
-        const cut = await next();
+        const cut = await next("warm-start");
         if (cut.name !== "warm-start") refuse("warm-start", cut.name);
         await dump("warm-end");
       }
     }
-    const cut = await next();
+    const cut = await next("blocked final poll at counted dump");
     if (cut.name !== "counted-start") refuse("blocked final poll at counted dump", cut.name);
     await dump("end");
   } finally {

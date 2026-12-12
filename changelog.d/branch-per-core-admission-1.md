@@ -1,0 +1,1 @@
+- `per_core()` workers yield after at most eight consecutive accepts without waiting, giving existing connections a chance to run during bursts ([#3147 A burst of new connections stalls in-flight requests on per_core() workers for 44 to 88 ms](https://github.com/corten-run/corten/issues/3147)).

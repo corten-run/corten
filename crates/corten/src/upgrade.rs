@@ -310,7 +310,7 @@ where
     F: FnOnce(Stream, Signal) -> Fut,
     Fut: Future<Output = ()>,
 {
-    let signal = Signal::default();
+    let signal = Signal::untied();
     let mut work = pin!(run(stream, signal.clone()));
     let draining = pin!(crate::draining());
     if let futures_util::future::Either::Right(((), work)) = futures_util::future::select(work.as_mut(), draining).await {
@@ -352,11 +352,15 @@ pub(crate) enum TunnelRefusal {
 }
 
 impl TunnelRefusal {
-    pub(crate) fn response(self) -> Response {
+    pub(crate) fn status(self) -> StatusCode {
         match self {
-            Self::Content => crate::cache::unshared(StatusCode::BAD_REQUEST.into_response()),
-            Self::Continue => crate::cache::unshared(StatusCode::EXPECTATION_FAILED.into_response()),
+            Self::Content => StatusCode::BAD_REQUEST,
+            Self::Continue => StatusCode::EXPECTATION_FAILED,
         }
+    }
+
+    pub(crate) fn response(self) -> Response {
+        crate::cache::unshared(self.status().into_response())
     }
 }
 

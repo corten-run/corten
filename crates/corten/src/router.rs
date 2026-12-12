@@ -1145,7 +1145,7 @@ impl Router {
     }
 
     #[inline]
-    fn answer(&self, req: Request) -> RouterFuture {
+    pub(crate) fn answer(&self, req: Request) -> RouterFuture {
         match &self.inner {
             Inner::Routes(dispatch) => dispatch.answer(req, self.edge),
             Inner::Layered(outer) => {
@@ -1467,6 +1467,15 @@ impl MatchedPath {
     /// The request's path and query as they were when the router matched them.
     pub(crate) fn matched(&self) -> &PathAndQuery {
         &self.path
+    }
+
+    /// Borrow two matched parameters only when neither needs percent decoding.
+    #[inline]
+    pub(crate) fn unescaped_pair(&self) -> Option<(&str, &str)> {
+        let &[(a, b), (c, d)] = self.ranges() else { return None };
+        let path = self.path.path();
+        let (first, second) = (&path[a as usize..b as usize], &path[c as usize..d as usize]);
+        (!first.as_bytes().contains(&b'%') && !second.as_bytes().contains(&b'%')).then_some((first, second))
     }
 
     #[inline]
