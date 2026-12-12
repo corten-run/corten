@@ -1062,7 +1062,9 @@ establish a general ranking.
       before this was on `main` is taken with one load, as declared. The least does not see a
       change that only makes slow loads more frequent, so where the change's slow loads, `head`
       less `base`, exceed its own A/A's in the same run by more than 2.5 times the square root
-      of the recorded pairs, rounded up (14 loads at 30 pairs), the count reports that with its
+      of the recorded pairs, rounded up (14 loads at 30 pairs; derived in
+      [`evidence/catalog-least-of-three-margin`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin/catalog-least-of-three-margin)),
+      the count reports that with its
       verdict and goes to the maintainer: a reading that would pass does not pass on its own,
       and a miss still holds.
       How the two targets are read under a plan that reads the change across placements on a

@@ -10505,7 +10505,10 @@ rules something out.
     five none, and where 70% are, 41% and 49%; at a 50% share the report's slow loads, read
     against each invocation's own least, read 42%, and at any share at most about 49%, never
     half, while invocations read from a least more than 10% above their side's median least are
-    12.9% of a run's (1% to 3% at a 20% to 30% share); with no change the change's slow loads
+    12.9% of a run's (1% to 3% at a 20% to 30% share); and, by `margin.mjs` with seed 2150
+    under
+    [`evidence/catalog-least-of-three-margin`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin/catalog-least-of-three-margin),
+    with no change the change's slow loads
     exceed its A/A's by more than 2.5 sqrt(pairs), rounded up, in 2.2% to 3.4% of 30-pair runs
     at every share from 20% to 80% (at most 4.0% from 16 to 100 pairs), and a rise of the slow
     share by 10 or 20 points from 20% does so in 16% to 18% and 40% to 48% of them, from 50% in
@@ -10620,12 +10623,13 @@ rules something out.
     Last checked: 2026-12-12, reopened by reading the catalog count from the least of three
     loads ([#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)): the 248 invocations of [#3013 Write compiled security fields directly for private buffered API answers](https://github.com/corten-run/corten/pull/3013)'s catalog count read again load by load
     and resampled, as Stands on gives, and the A/A of the new reading at `25cc2268ca` on a c-16,
-    and after its review the same day the slow invocations, the slow-load rule and its margin
-    and what the least hides, each estimate worked out again from those loads (seed 2150) and
-    the A/A read
+    and after its review the same day the slow invocations, the slow-load rule and what the
+    least hides, each estimate worked out again by `resample.mjs` (seed 2150) and the A/A read
     by `aa.mjs`, both with their inputs and output under
     [`evidence/catalog-least-of-three`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three/catalog-least-of-three),
-    commit `b6fd81792c`. The fixed classes, sizing and
+    commit `b6fd81792c`, and the rule's margin by `margin.mjs` (seed 2150) with its output under
+    [`evidence/catalog-least-of-three-margin`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin/catalog-least-of-three-margin),
+    commit `577882cf39`. The fixed classes, sizing and
     every other rule here are unchanged;
     2026-12-11, replayed 46 archived pilots and 24 complete archived gates
     without a new campaign. The inventory and replay script are under

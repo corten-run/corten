@@ -2545,7 +2545,9 @@ A count does not pass on the least alone where its slow loads rise: where the ch
 loads, `head` less `base`, exceed its A/A's in the same run by more than 2.5 sqrt(pairs) loads,
 rounded up (14 at 30 pairs), the count goes to the maintainer with its verdict. A change with
 fewer slow loads on its head is not sent, as the least reads it whole. The margin is resampled
-from the same loads (as `resample.mjs` draws them, seed 2150; estimated, not measured): with no
+from the same loads by `margin.mjs` under
+[`evidence/catalog-least-of-three-margin`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin/catalog-least-of-three-margin) (as
+`resample.mjs` draws them, seed 2150, 20,000 runs a cell; estimated, not measured): with no
 change, the excess passes it in 2.2% to 3.4% of 30-pair runs at every slow share from 20% to
 80% and at each target's own (2.4% to 3.6% at 16 pairs, 2.6% to 4.0% at 100), and 2.2 to 2.5
 times sqrt(pairs) is the least whole margin that keeps each of those cells at 5% or under. A

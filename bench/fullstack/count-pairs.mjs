@@ -212,7 +212,8 @@ export function slowInvocations(leasts) {
 /**
  * The margin of the slow-load rule for n recorded pairs: 2.5 sqrt(n) slow loads, rounded up (10 at
  * 16 pairs, 14 at 30, 25 at 100), the least whole m with 4 m^2 >= 25 n, worked out in whole numbers.
- * Resampled from #3013's one-load count (estimated, #3221), the change's slow loads exceed its
+ * Resampled from #3013's one-load count (estimated, #3221; `margin.mjs` under the tag
+ * evidence/catalog-least-of-three-margin), the change's slow loads exceed its
  * A/A's by more than this in at most 5% of runs with no change, at every slow share from 20% to
  * 80% and 16 to 100 pairs.
  * @param {number} n
