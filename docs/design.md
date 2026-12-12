@@ -12442,9 +12442,9 @@ rules something out.
     still apply. Browser and proxy closes can look like half-closes; an idle feed otherwise
     holds its reader until its writes detect loss. Only the feed's open-ended subscription
     carries the policy on its body. Returning `FeedResponse` as an answer attaches it;
-    Corten's lifetime and compression wrappers preserve it. Turning a raw feed body
-    from `into_http()` into a generic `Body::new` does not attach it; Corten's native
-    benchmark relay uses the feed-specific wrapper instead. A replacement body cannot
+    Corten's lifetime and compression wrappers preserve it. Apps and the native Live
+    benchmark relay use `corten::http::Body::wrap_feed` when wrapping the raw body from
+    `into_http()`; a generic `Body::new` does not attach the policy. A replacement body cannot
     inherit it from response metadata. Once the answer has begun,
     cut it on EOF only with the producer pending and all output flushed to the transport,
     not when only the writer is blocked. There is no lookup in the response head and no app
@@ -12948,7 +12948,9 @@ rules something out.
     These are behavior checks, not cost readings;
     2026-12-11, `84157f40c`: the tiny-chunk flood's new-client wait and the
     request-cost counts above; 2026-12-11, the head-limit class's first-write and replay control at
-    `c100de80c8`; 2026-12-10, standalone checks at `08409a5f7` for held bodies, half-close
+    `c100de80c8`; 2026-12-11, `32609f0864`: the all-features Linux loopback test with
+    `Body::wrap_feed` and an identity-encoded `Relay` saw the subscriber count drop from one to
+    zero within 5 s of TCP FIN; 2026-12-10, standalone checks at `08409a5f7` for held bodies, half-close
     and reset, buffered delivery, readiness at shutdown and expiry, a second head under the
     remaining idle time, and complete transport refusals and admission `503` replies before
     drain. At `33d05f398`, shared permits, transport refusals, and blocked writes at the send
