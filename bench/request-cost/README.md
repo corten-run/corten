@@ -797,13 +797,15 @@ Only allocation runs install the [jemalloc 5.3.0 allocation hooks](https://githu
 The client reads cumulative call and byte counters on either side of each of the two existing
 Callgrind dumps. A figure requires stable counters across each dump, agreement with the
 profile's allocation call total in each included thread group, and whole calls and bytes per
-request. A different hook ABI, missing or inconsistent counters, or unverified answer gives
+request. There is no depth-16 byte estimate from a depth-one window. A different hook ABI,
+missing or inconsistent counters, or an unverified answer gives
 a refusal, not zero. Differences compare only matching answers; identical-probe collection
 shows one observation. Neither a byte change nor a refusal changes the verdict.
 
-The syscall traces used to check particular wire sequences are not complete, named
-per-request censuses for all cases. Such counts, the multi-worker lock comparison, and
-any new decision rule remain separate work.
+The existing wire-sequence checks read Valgrind guest syscall records for selected cases,
+not all native kernel entries in each counted window. Do not turn an absent trace into
+zero calls. A by-name syscall count, the multi-worker lock comparison, and any new
+decision rule remain separate work.
 
 How many watches accumulate before a sweep can change the number of `realloc` calls as the
 clock's watch list grows. The switch cases share that call site with other reallocations, so

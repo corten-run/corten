@@ -189,6 +189,8 @@ function builds(t, edit = () => {}, nativeSides = [], bindAnswers = true) {
 }
 
 const counting = "Request path: counted\n";
+/** Exclude the diagnostic table, which has no Rule column. @param {string} markdown */
+const ruleTables = markdown => markdown.split("### Requested bytes per request or connection")[0];
 test("byte changes and refusals are visible but cannot change the counted verdict", t => {
   const { base, head } = builds(t);
   const report = () => compare(base, head, { description: counting });
@@ -207,6 +209,9 @@ test("byte changes and refusals are visible but cannot change the counted verdic
     assert.deepEqual([result.status, result.holds, verdict(result.markdown)], [original.status, original.holds, verdict(original.markdown)]);
   }
   assert.ok(original.markdown.includes("refused: missing or invalid byte counters"));
+  add(head, 65000);
+  rmSync(join(base, "answers", "get.http.connection"));
+  assert.ok(report().markdown.includes("| `get` | refused: no verified answer | 65 | no comparable figures |"));
 });
 const measuring = "Request path: measured\n";
 /** What a verdict says it read of `counting`, and of `measuring`. */
@@ -2045,7 +2050,7 @@ function without(at) {
 test("turnover evidence cannot take away the waiver for kept connections on a legacy base", (t) => {
   const { base, head } = builds(t);
   without(base);
-  const keptRows = (/** @type {string} */ markdown) => markdown.split("\n").filter((row) => {
+  const keptRows = (/** @type {string} */ markdown) => ruleTables(markdown).split("\n").filter((row) => {
     const name = /^\| `([^`]+-own)`/.exec(row)?.[1];
     return name === undefined ? /^\| [^|]+own_http1 on \|/.test(row) : !cases[name]?.turnover;
   });
@@ -2146,7 +2151,7 @@ test("a base without the switch cannot hide a missing or invalid head reading or
 test("every switch-on row validates head's evidence the same way with or without a capable base", (t) => {
   const idle = ["after one request", "after three of a browser's requests", "before any byte"].map((what) => `${what}, own_http1 on`);
   const figures = readings().filter(({ expect: of }) => cases[of.case]?.own);
-  const tableRows = (/** @type {string} */ markdown) => markdown.split("\n").filter((line) => /^\| (?:`[^`]+-own`|.*own_http1 on \|)/.test(line));
+  const tableRows = (/** @type {string} */ markdown) => ruleTables(markdown).split("\n").filter((line) => /^\| (?:`[^`]+-own`|.*own_http1 on \|)/.test(line));
   const rule = (/** @type {string} */ row) => row.split("|").at(-2)?.trim();
   const { base } = builds(t);
   const absent = builds(t).base;

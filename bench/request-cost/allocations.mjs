@@ -2,13 +2,12 @@
 // allocator.
 
 import { WARM } from "./figures.mjs";
-import { endianness } from "node:os";
 
 /** Native u64s: serving calls/bytes, other calls/bytes, invalid-hook flag. @param {Buffer} bytes */
 export function requestedSnapshot(bytes) {
   if (bytes.length !== 40) return null;
-  const words = Array.from({ length: 5 }, (_, i) => Number(endianness() === "LE" ? bytes.readBigUInt64LE(8 * i) : bytes.readBigUInt64BE(8 * i)));
-  return words.every(Number.isSafeInteger) && words.pop() === 0 ? words : null;
+  const words = Array.from(new BigUint64Array(Uint8Array.from(bytes).buffer), Number);
+  return words.every(Number.isSafeInteger) && words[4] === 0 ? words.slice(0, 4) : null;
 }
 
 /** Optional evidence; never part of allocation receipt admission.

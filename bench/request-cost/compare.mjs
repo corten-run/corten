@@ -782,14 +782,14 @@ export function compare(base, head, { description = "", names = { base: "base", 
     table(single ? ["Case", "Observed median", "Counts"] : ["Case", "Base", "Head", "Difference", "Percent", "Base's counts", "Head's counts", "Rule"], instructions),
     "### Allocations per request or connection",
     table(single ? ["Case", "Observed allocations", "Calls"] : ["Case", "Base", "Head", "Difference", "Percent", "Base's calls", "Head's calls", "Rule"], allocations),
-    "### Requested bytes per request or connection (report only)",
-    table(single ? ["Case", "Observed bytes"] : ["Case", "Base bytes", "Head bytes", "Difference"], byteRows),
     "### Memory idle connections hold",
     `Each run's growth in allocator live bytes over its ${whole(connections)} connections, with resident growth in bytes in parentheses.${single ? "" : ` Only live growth decides: a rise is allowed up to the larger of base's three span and ${FLOOR_WORD} pages.`}`,
     table(single ? ["Reading", "Observed median", "Runs", "Rule"] : ["Reading", "Base's median", "Head's median", "Difference", "Percent", "Allowed", "Base's runs", "Head's runs", "Rule"], idle),
     "Each run, with what decides it (as `idle.mjs` prints a run on a host, and in its place in a description):",
     ["```text", ...records, "```"].join("\n"),
     ...(refusals.length > 0 ? ["### Runs that gave no figure", refusals.join("\n")] : []),
+    "### Requested bytes per request or connection (report only)",
+    table(single ? ["Case", "Observed bytes"] : ["Case", "Base bytes", "Head bytes", "Difference"], byteRows),
   ].join("\n\n");
   return { markdown: `${markdown}\n`, status, holds };
 }
