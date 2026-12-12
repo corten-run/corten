@@ -12857,7 +12857,11 @@ rules something out.
     next for the pending accept in this mode, stopping accepts on that server. Even with TCP
     descriptors on every worker, an idle accept can reserve the server's last connection permit.
     If that worker blocks, the other workers cannot accept even when no connection is open.
-    No request hands its connection to another worker.
+    No request hands its connection to another worker. For each server, a worker yields after at
+    most eight consecutive accepts without waiting, even when the listener is still ready. A wait
+    for a connection permit or an accept resets the count because the worker has already yielded.
+    Pending handshakes do not add a connection limit: a stalled handshake does not stop accepts
+    below the server's configured connection limit, even if the head timeout is disabled.
 
     Workers are shared by servers and last for the process, so a blocked handler can delay
     other servers' accepts and cleanup on its worker. On shutdown or cancellation of its
@@ -12916,6 +12920,28 @@ rules something out.
     22.63 seconds in the same binary without it. Opening sockets and serving already open
     ones are different measurements.
 
+    With the eight-accept yield alone, the established-request p99 during 1,024 new arrivals
+    was 47.09 ms on the per-core base (`280189fc7d`), 9.68 ms on the per-core candidate
+    (`2e4781ef16`) and 7.49 ms on the candidate's default runtime for TCP plus TLS. These are
+    medians of three interleaved loopback runs with 16 server CPUs. The window for starting
+    requests covered at least one second and the end of each burst; per-core TLS p99 improved
+    in all three rounds. For TCP-only arrivals the
+    medians were 10.98, 8.26 and 0.29 ms. Two of three pairs favored the yield and the base
+    spread (7.74 to 16.48 ms) exceeded the median improvement, so a TCP-only gain is not
+    established. The candidate's TCP-only gap to the default runtime remains unexplained.
+    In separate three-round trials the short-lived median rose from 1,011,554 to 1,068,929
+    requests/s with the yield; the candidate's default runtime served 662,438 requests/s.
+    Steady JSON/TLS did not show a consistent gain. These are throughput readings, not a
+    CPU-cost verdict. [#3149 Bound new connection admission on per-core workers](https://github.com/corten-run/corten/pull/3149)
+    gives the windows and per-profile results.
+
+    A version that also capped wrapping steps at 64 per worker (`df9384d0f4`) reduced the
+    established-request p99 during 1,024 new arrivals from 9.51 to 4.29 ms (TCP only) and
+    from 51.01 to 11.23 ms (TCP plus TLS), medians of three interleaved loopback runs with
+    16 server CPUs. Sixty-four silent connections per worker could stop accepts until the head
+    timeout, or indefinitely with it disabled. The cap was removed. Those timings do not
+    isolate the eight-accept yield.
+
     Without the option, the [request-cost kit](../bench/request-cost/README.md) counted
     16,650 then 16,654 instructions for `get-own`, 25,334 then 25,237 for `close-own` and
     19,359 then 19,360 for `post-own` (`79cb210472` against `2836c2a678`, medians of three
@@ -12937,11 +12963,19 @@ rules something out.
     stable shared Tokio runtime removes the contended timer cost, or a real deployment
     measures a better default including a small proxy connection pool, blocking
     work and upstream pool limits. Revisit serialized accepts if turnover, rather than active
-    requests, limits throughput with this setting.
+    requests, limits throughput with this setting. Revisit the accept batch when a matched
+    comparison explains the residual TCP-only gap to the default runtime, finds that yielding
+    delays admission of a burst, or finds a different batch that improves established-request
+    latency without worsening admission or turnover.
 
-    Last checked: 2026-12-10, a standalone boxed service and wrapped connection metadata
-    on Linux workers at `33d05f398`; 2026-12-06, the shared and separate app modes on the same prototype
-    binary at `abfc550a31`, the staged handlers on `79cb210472` and `4e3d0d8d00`, and the
+    Last checked: 2026-12-11, the three-round yield-only burst and turnover measurements of
+    `280189fc7d` and `2e4781ef16` above. The Linux admission test checks the eight-accept bound
+    across all 65 wrapping steps with none finishing, and that a natural wait gives the next
+    batch its full allowance. The test checks scheduling, not latency under load.
+    2026-12-10, a standalone boxed service and
+    wrapped connection metadata on Linux workers at `33d05f398`; 2026-12-06, the shared and
+    separate app modes on the same prototype binary at `abfc550a31`, the staged handlers on
+    `79cb210472` and `4e3d0d8d00`, and the
     real entry on `79cb210472` and `2836c2a678` (three interleaved runs per mode including
     ntex, every response body checked). Each stack comparison sampled the 16 serving workers
     24 times per mode. The earlier samples are linked above. The socket-ownership checks at
