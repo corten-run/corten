@@ -1400,7 +1400,14 @@ fn unsatisfiable(len: usize) -> Response {
 }
 
 fn unsatisfied_range(len: usize) -> HeaderValue {
-    HeaderValue::try_from(format!("bytes */{len}")).expect("digits")
+    const PREFIX: &[u8] = b"bytes */";
+    let mut text = [0; PREFIX.len() + 20];
+    text[..PREFIX.len()].copy_from_slice(PREFIX);
+    let mut digits = [0; 20];
+    let digits = crate::ascii::digits(len as u64, &mut digits);
+    let end = PREFIX.len() + digits.len();
+    text[PREFIX.len()..end].copy_from_slice(digits);
+    HeaderValue::from_bytes(&text[..end]).expect("digits are a valid header")
 }
 
 /// A file's ETag: the selected bytes' hash in hex, quoted, and a suffix for a stored coding.
@@ -1952,6 +1959,13 @@ mod tests {
         assert_eq!(content_range(&(3..1024), 3520), "bytes 3-1023/3520");
         let len = usize::MAX;
         assert_eq!(content_range(&(len - 2..len), len), format!("bytes {}-{}/{len}", len - 2, len - 1));
+    }
+
+    #[test]
+    fn unsatisfied_range_prints_the_complete_body_length() {
+        assert_eq!(unsatisfied_range(0), "bytes */0");
+        assert_eq!(unsatisfied_range(3520), "bytes */3520");
+        assert_eq!(unsatisfied_range(usize::MAX), format!("bytes */{}", usize::MAX));
     }
 
     /// A video seeks: a range of a file is sent as a 206 of those bytes, named by `Content-Range`,
