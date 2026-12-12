@@ -748,7 +748,7 @@ commands.spawn = (command, [isolated, ...args], options) => {
   child.once("exit", (code, signal) => {
     const elapsed = performance.now() - start;
     // Renamed into place, so the test never reads a partly written record.
-    writeFileSync(process.env.STAND_IN + "/exit.part", JSON.stringify({ pid: child.pid, code, signal, elapsed }));
+    writeFileSync(process.env.STAND_IN + "/exit.part", JSON.stringify({ pid: child.pid, code, signal, elapsed, at: Date.now() }));
     renameSync(process.env.STAND_IN + "/exit.part", process.env.STAND_IN + "/exit.json");
   });
   return child;
@@ -774,16 +774,18 @@ function liveState(pid) {
   return state === "Z" || state === "X" ? undefined : state;
 }
 
-// Supervisor death must stop its window promptly. The grace ends long before the
-// stalled helper's own 30-second exit, so a window that merely outlives the
-// supervisor until that exit cannot pass.
-/** @param {string[]} pids @param {number} grace */
-async function assertTerminatedWithin(pids, grace) {
-  const limit = performance.now() + grace;
+// Supervisor death must stop its window promptly. The grace runs from the
+// supervisor's recorded exit and ends long before the stalled helper's own
+// 30-second exit. Termination counts only when it is seen before the grace ends,
+// so a late poll cannot accept a window that merely outlived the supervisor.
+/** @param {string[]} pids @param {number} died wall-clock exit time @param {number} grace */
+async function assertTerminatedWithin(pids, died, grace) {
+  const limit = died + grace;
   for (;;) {
     const alive = pids.map(pid => [pid, liveState(pid)]).filter(([, state]) => state);
+    const seen = Date.now();
+    assert.ok(seen <= limit, `${alive.length ? `surviving ${alive.map(([pid, state]) => `PID ${pid} (state ${state})`).join(", ")}` : "termination not seen"} ${grace} ms after the supervisor died`);
     if (!alive.length) return;
-    assert.ok(performance.now() < limit, `surviving ${alive.map(([pid, state]) => `PID ${pid} (state ${state})`).join(", ")} ${grace} ms after the supervisor died`);
     await sleep(10);
   }
 }
@@ -807,11 +809,11 @@ for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM", "exit"])) {
       const exit = join(stand.directory, "exit.json");
       const observed = performance.now() + 10_000;
       while (!existsSync(exit) && performance.now() < observed) await sleep(10);
-      const { pid, code, signal, elapsed } = stand.notes("exit.json");
+      const { pid, code, signal, elapsed, at } = stand.notes("exit.json");
       assert.equal(pid, Number(owner));
       assert.deepEqual([code, signal], death === "exit" ? [0, null] : [null, death]);
       assert.ok(elapsed < 10_000, `supervisor exited after ${elapsed} ms, too close to the 15 s deadline`);
-      await assertTerminatedWithin([driver, probe], 5000);
+      await assertTerminatedWithin([driver, probe], at, 5000);
       assert.deepEqual(await ended, [0, null]);
       assert.match(stdout, /\| `get` \| unavailable: [a-z ]+ \| unavailable: [a-z ]+ \|/);
       assert.match(stdout, /\| `post` \| 96 \| 128 \|/);
