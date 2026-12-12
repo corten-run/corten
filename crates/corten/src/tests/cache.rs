@@ -8846,6 +8846,130 @@ async fn an_unheld_exact_body_is_read_for_a_tag_only_when_the_request_names_one(
     assert!(!res.headers().contains_key(header::TRAILER), "{:?}", res.headers());
 }
 
+/// A body of exact size that Corten does not hold whole is read for a tag only up to
+/// [`crate::cache::READ_FOR_A_TAG`] (#3120). One whose size is more is not read at all for a
+/// request that names a tag or is `*`: its head leaves before its body ends, untagged and uncoded,
+/// and its body keeps its trailers, as for the request without the condition. One of the bound
+/// itself is still read and tagged, and `*` gets its `304` with the tag. One that says it is
+/// smaller and goes on past the bound is read no further than the bound and a frame, and fails as
+/// read: an empty `private, no-store` answer.
+#[tokio::test(start_paused = true)]
+async fn an_unheld_exact_body_past_the_bound_is_not_read_for_a_tag() {
+    use http_body::Body as _;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Arc,
+    };
+
+    const BOUND: usize = crate::cache::READ_FOR_A_TAG;
+    const PIECE: usize = 256 << 10;
+
+    /// Says it has `said` bytes left, whatever it has given, and gives `left` frames of `PIECE`.
+    struct Overlong {
+        said: u64,
+        left: usize,
+        given: Arc<AtomicUsize>,
+    }
+
+    impl http_body::Body for Overlong {
+        type Data = bytes::Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<bytes::Bytes>, std::convert::Infallible>>> {
+            if self.left == 0 {
+                return std::task::Poll::Ready(None);
+            }
+            self.left -= 1;
+            self.given.fetch_add(PIECE, Relaxed);
+            std::task::Poll::Ready(Some(Ok(http_body::Frame::data(bytes::Bytes::from(vec![b'y'; PIECE])))))
+        }
+
+        fn size_hint(&self) -> http_body::SizeHint {
+            http_body::SizeHint::with_exact(self.said)
+        }
+    }
+
+    let given = Arc::new(AtomicUsize::new(0));
+    let overlong = Arc::clone(&given);
+    let answer = |length: usize, pending: bool| {
+        move || async move {
+            Response::builder()
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .header(header::TRAILER, "x-result")
+                .body(Exact::body(length, pending))
+                .unwrap()
+        }
+    };
+    let routes = Table::new()
+        .route("/over/pending", get(answer(BOUND + 1, true)))
+        .route("/over/ready", get(answer(BOUND + 1, false)))
+        .route("/bound", get(answer(BOUND, false)))
+        .route(
+            "/overlong",
+            get(move || {
+                let given = Arc::clone(&overlong);
+                async move {
+                    let body = Body::new(Overlong { said: 16, left: 3 * BOUND / PIECE, given });
+                    Response::builder().header(header::CONTENT_TYPE, "text/plain; charset=utf-8").body(body).unwrap()
+                }
+            }),
+        );
+    let router = App::new(Routes::from(routes)).router();
+    let ask = |method: &'static str, uri: &'static str, condition: &'static str| {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .header(header::IF_NONE_MATCH, condition);
+        let res = router.clone().oneshot(req.body(Body::empty()).unwrap());
+        async move { tokio::time::timeout(Duration::from_millis(500), res).await.ok().map(Result::unwrap) }
+    };
+    const OTHER: &str = "W/\"0000000000000000\"";
+    for condition in [OTHER, "*"] {
+        for method in ["GET", "HEAD"] {
+            let case = format!("{method}, If-None-Match {condition}");
+            let res =
+                ask(method, "/over/pending", condition).await.unwrap_or_else(|| panic!("{case}: the head waited for the body"));
+            assert_eq!(res.status(), StatusCode::OK, "{case}");
+            for name in [header::ETAG, header::CONTENT_ENCODING] {
+                assert!(!res.headers().contains_key(&name), "{case}: {:?}", res.headers());
+            }
+            assert_eq!(res.headers()[header::TRAILER], "x-result", "{case}");
+        }
+        let res = ask("GET", "/over/ready", condition).await.expect("a ready body");
+        assert_eq!(res.status(), StatusCode::OK, "{condition}");
+        assert!(!res.headers().contains_key(header::ETAG), "{condition}: {:?}", res.headers());
+        assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "{condition}: {:?}", res.headers());
+        assert_eq!(res.body().size_hint().exact(), Some(BOUND as u64 + 1));
+        let (data, trailers, failed) = frames_of(res.into_body()).await;
+        assert!(!failed);
+        assert_eq!(data.concat(), vec![b'x'; BOUND + 1]);
+        assert_eq!(trailers.expect("the body keeps its trailers")["x-result"], "complete");
+    }
+
+    let res = ask("GET", "/bound", OTHER).await.expect("a ready body is read at once");
+    assert_eq!(res.status(), StatusCode::OK);
+    let tag = res.headers().get(header::ETAG).cloned().expect("a body of the bound is read for its tag");
+    assert!(!res.headers().contains_key(header::TRAILER), "{:?}", res.headers());
+    let (data, trailers, failed) = frames_of(res.into_body()).await;
+    assert!(!failed && trailers.is_none());
+    assert_eq!(data.len(), 1);
+    assert_eq!(data[0].len(), BOUND);
+    let res = ask("GET", "/bound", "*").await.expect("a ready body is read at once");
+    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(res.headers()[header::ETAG], tag, "the 304 to * says the tag the 200 would");
+
+    let res = ask("GET", "/overlong", OTHER).await.expect("a ready body is read at once");
+    assert!(given.load(Relaxed) <= BOUND + PIECE, "read {} bytes past a bound of {BOUND}", given.load(Relaxed));
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!res.headers().contains_key(header::ETAG), "{:?}", res.headers());
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-store");
+    assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+}
+
 /// An event stream of exact size that Corten does not hold whole (an app's own `Body::new`)
 /// goes out as such a body of another type does: uncoded, with its length and its trailers,
 /// whatever coding the request accepts, and uncoded as read after a tag that did not match. An
