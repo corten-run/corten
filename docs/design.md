@@ -4231,7 +4231,11 @@ rules something out.
     2026-12-12, in-process Callgrind and DHAT on `a52ba51158` against its main parent
     `633a2f4933`: a matching If-Match with an unsatisfiable range, answered `416`, 20,653 to
     20,281 instructions and 21 to 20 allocations a request (20,850 to 20,478 and 21 to 20 with
-    middleware), with the matching range, whole GET, stale `412` and `304` controls within 0.03%.
+    middleware), with the matching range, whole GET, stale `412` and `304` controls within 0.03%;
+    2026-12-12, two alternating in-process Callgrind and DHAT pairs on `473774a721` against
+    `fa2850c08f`: reading the decimal range bounds directly from the header bytes took the same
+    matching `416` from 20,325 to 20,080 instructions (20,514 to 20,269 with middleware),
+    at 20 allocations in both. The matching `206` took 300 fewer instructions in both.
     These counts do not measure seeking or latency.
 
 38. <a id="choice-json-derives"></a>**A type's JSON role is the derive that names its direction,
