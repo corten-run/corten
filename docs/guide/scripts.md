@@ -381,16 +381,11 @@ A component with refs, a handler that takes `scope`, or a script that imports `k
 element. For handlers written directly in the component's markup, the name after `on:` can be
 one identifier or several joined by `-` or `:`. So `on:document:keydown`, `on:corten:error`,
 `on:corten:progress`, `on:document:corten:notice` and `on:sl-change` work like `on:click`.
-Handlers in a nested `#[component]` function count toward that component's root, not the
-enclosing function's. The check recognizes `component`, `corten::component`,
-`corten::view::component` and `corten::prelude::component`, with or without a leading `::`.
-It cannot resolve aliases or expand `#[cfg_attr(..., component)]`. In those forms the
-nested function's handlers also count toward the enclosing component's root, as in a
-plain helper.
 
-The check runs before other macros expand. Even a quoted handler such as
-`stringify!(on:click={js::remove(scope)})` counts: it can require a single root or, in a
-part calling its owner's handler, a root on the owner. Use a string literal for an example.
+The check sees tokens before other macros expand. Handlers in a nested `#[component]`
+definition count toward the enclosing component too. Define the child outside the parent
+to avoid that. Even a quote like `stringify!(on:click={js::remove(scope)})` counts.
+Use a string literal for an example. See [#3220 A handler quoted inside another macro counts toward a component's root](https://github.com/corten-run/corten/issues/3220).
 
 The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
 resolves to the elements with that name inside the root and outside any nested component's root.
@@ -661,12 +656,10 @@ an owner's handler takes is the owner's root, so the owner needs one (a ref, a h
 whose handlers take `scope` or keep state renders inside its owner. An owner without a script
 does not compile (E0432, naming the owner's hidden handler module).
 
-Write the owner's call directly as `js::name(..)`. Parentheses around the call or callee
-and single-expression braces around the call keep the owner's root: `on:click={(js::remove)(scope)}`
-and `on:document:keydown={{ js::remove(scope) }}` both require it, not the part's root.
-The check does not look through statement blocks, tuples or wrapped method chains to find
-the owner. An unwrapped expression starting with `js::` still counts as the owner's even
-if chained, so write a shared handler directly rather than returning it from such a chain.
+As with `on:click`, write the owner's handler directly as `js::name(..)`. The check looks
+for a leading `js::`, not the resolved function. Wrapping the call or callee in parentheses
+or the call in an extra pair of braces counts `scope` toward the part instead. A chain
+starting with `js::` counts toward the owner even if it returns a shared handler.
 
 ```rust,ignore
 #[component(js = TermsPage, css = TermsPage)]

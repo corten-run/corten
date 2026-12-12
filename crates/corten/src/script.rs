@@ -187,61 +187,6 @@
 //! assert!(html.contains(r#"<span data-scope="quantity"><input value="2" data-on='input:cart_line.enable(@save)'>"#), "{html}");
 //! ```
 //!
-//! A component defined inside another component has its own root. Its handler does not
-//! require the enclosing component to have a single root:
-//!
-//! ```
-//! use corten::prelude::*;
-//!
-//! #[component]
-//! fn Pair() -> impl Render {
-//!     #[component(js)]
-//!     fn CartLine() -> impl Render {
-//!         let line = refs();
-//!         html! { <li ref={line} on:document:keydown={js::remove(scope)}></li> }
-//!     }
-//!     html! { <p></p><ul><CartLine /></ul> }
-//! }
-//!
-//! assert_eq!(Pair {}.to_html(), concat!(
-//!     r#"<p></p><ul><li data-scope="cart-line" data-ref="line" "#,
-//!     r#"data-on='document.keydown:cart_line.remove($c)'></li></ul>"#,
-//! ));
-//! ```
-//!
-//! Nor does it require the owner of a part's script to have a root:
-//!
-//! ```
-//! use corten::prelude::*;
-//! # #[corten::script::event]
-//! # pub struct RowToggled {
-//! #     pub id: String,
-//! #     pub selected: bool,
-//! # }
-//!
-//! #[component(js)]
-//! pub fn CartLine() -> impl Render {
-//!     html! { <li><Stock /></li> }
-//! }
-//!
-//! #[component(js = CartLine)]
-//! fn Stock() -> impl Render {
-//!     #[component(js)]
-//!     fn StockGrid() -> impl Render {
-//!         let grid = refs();
-//!         html! { <div ref={grid} on:document:keydown={js::clear(scope)}></div> }
-//!     }
-//!     html! { <StockGrid /> }
-//! }
-//!
-//! # fn main() {
-//! assert_eq!(CartLine {}.to_html(), concat!(
-//!     r#"<li><div data-scope="stock-grid" data-ref="grid" "#,
-//!     r#"data-on='document.keydown:stock_grid.clear($c)'></div></li>"#,
-//! ));
-//! # }
-//! ```
-//!
 //! A handler of the owner's that takes `scope` gets the owner's root, so the owner has one (a
 //! ref, a handler that takes `scope`, or a script that keeps state); a part whose owner has none
 //! does not compile, and says so:
@@ -262,117 +207,6 @@
 //!
 //! let html = CartLine { name: "Lamp" }.to_html();
 //! assert!(html.starts_with(r#"<li data-scope="cart-line""#), "{html}");
-//! ```
-//!
-//! Parentheses and a single-expression block around the call still leave the owner as the only root.
-//! The part can draw two elements:
-//!
-//! ```
-//! use corten::prelude::*;
-//!
-//! #[component(js)]
-//! pub fn CartLine() -> impl Render {
-//!     let line = refs();
-//!     html! { <li ref={line}><Actions /></li> }
-//! }
-//!
-//! #[component(js = CartLine)]
-//! fn Actions() -> impl Render {
-//!     html! {
-//!         <button on:click={(js::remove(scope))}>"Remove"</button>
-//!         <button on:document:keydown={({ js::remove(scope) })}>"Shortcut"</button>
-//!     }
-//! }
-//!
-//! assert_eq!(CartLine {}.to_html(), concat!(
-//!     r#"<li data-scope="cart-line" data-ref="line">"#,
-//!     r#"<button data-on='click:cart_line.remove($c)'>Remove</button>"#,
-//!     r#"<button data-on='document.keydown:cart_line.remove($c)'>Shortcut</button></li>"#,
-//! ));
-//! ```
-//!
-//! Grouping just the callee also leaves the root on the owner:
-//!
-//! ```
-//! use corten::prelude::*;
-//!
-//! #[component(js)]
-//! pub fn CartLine() -> impl Render {
-//!     let line = refs();
-//!     html! { <li ref={line}><Actions /></li> }
-//! }
-//!
-//! #[component(js = CartLine)]
-//! fn Actions() -> impl Render {
-//!     html! {
-//!         <button on:click={(js::remove)(scope)}></button>
-//!         <button on:x-y={((js::remove)(scope))}></button>
-//!     }
-//! }
-//!
-//! assert_eq!(CartLine {}.to_html(), concat!(
-//!     r#"<li data-scope="cart-line" data-ref="line">"#,
-//!     r#"<button data-on='click:cart_line.remove($c)'></button>"#,
-//!     r#"<button data-on='x-y:cart_line.remove($c)'></button></li>"#,
-//! ));
-//! ```
-//!
-//! Without that root, even a parenthesized callee or call on a single button is refused:
-//!
-//! ```compile_fail,E0080
-//! use corten::prelude::*;
-//!
-//! #[component(js)]
-//! pub fn CartLine() -> impl Render {
-//!     html! { <li><Callee /></li> }
-//! }
-//!
-//! #[component(js = CartLine)]
-//! fn Callee() -> impl Render {
-//!     html! { <button on:click={(js::remove)(scope)}></button> }
-//! }
-//! ```
-//!
-//! ```compile_fail,E0080
-//! use corten::prelude::*;
-//!
-//! #[component(js)]
-//! pub fn CartLine() -> impl Render {
-//!     html! { <li><RemoveButton /></li> }
-//! }
-//!
-//! #[component(js = CartLine)]
-//! fn RemoveButton() -> impl Render {
-//!     html! { <button on:click={(js::remove(scope))}>"Remove"</button> }
-//! }
-//! ```
-//!
-//! ```compile_fail,E0080
-//! use corten::prelude::*;
-//!
-//! #[component(js)]
-//! pub fn CartLine() -> impl Render {
-//!     html! { <li><RemoveButton /></li> }
-//! }
-//!
-//! #[component(js = CartLine)]
-//! fn RemoveButton() -> impl Render {
-//!     html! { <button on:document:keydown={(js::remove(scope))}>"Remove"</button> }
-//! }
-//! ```
-//!
-//! ```compile_fail,E0080
-//! use corten::prelude::*;
-//!
-//! #[component(js)]
-//! pub fn CartLine() -> impl Render {
-//!     html! { <li><RemoveButton /></li> }
-//! }
-//!
-//! #[component(js = CartLine)]
-//! fn RemoveButton() -> impl Render {
-//!     html! { <button on:click={{ js::remove(scope) }}>"Remove"</button> }
-//! }
 //! ```
 //!
 //! ```compile_fail,E0080
@@ -402,6 +236,33 @@
 //! #[component(js = CartLine)]
 //! fn RemoveButton() -> impl Render {
 //!     html! { <button type="button" on:document:keydown={js::remove(scope)}>"Remove"</button> }
+//! }
+//! ```
+//!
+//! The scan sees even a nested component's direct `js::` call in the part. Define the
+//! component outside the part to keep its handlers out of the owner's check:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//! # #[corten::script::event]
+//! # pub struct RowToggled {
+//! #     pub id: String,
+//! #     pub selected: bool,
+//! # }
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><Stock /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn Stock() -> impl Render {
+//!     #[component(js)]
+//!     fn StockGrid() -> impl Render {
+//!         let grid = refs();
+//!         html! { <div ref={grid} on:x-y={js::clear(scope)}></div> }
+//!     }
+//!     html! { <StockGrid /> }
 //! }
 //! ```
 //!

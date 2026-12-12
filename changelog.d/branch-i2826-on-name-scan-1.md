@@ -1,2 +1,3 @@
-- Document, Corten and dashed handlers taking `scope` need one root like `on:click`. Parentheses or single-expression braces around a part's direct `js::` call keep the owner's root. The check can't see through statement blocks or `cfg_attr`.
-  [#2826 A component whose only scope handler is on:document:, on:corten: or a dashed event gets no root, so scope resolves to another component's root or throws](https://github.com/corten-run/corten/issues/2826)
+- Document, Corten and dashed handlers now count like `on:click`. Previously missed `scope` calls now give the same E0080 for a rootless owner. Use direct `js::name(..)` calls.
+  Nested definitions and quotes count too. [#3220 A handler quoted inside another macro counts toward a component's root](https://github.com/corten-run/corten/issues/3220)
+  [#3218 Give document, Corten and dashed on: handlers the same component root as on:click](https://github.com/corten-run/corten/pull/3218)

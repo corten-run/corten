@@ -362,114 +362,6 @@ fn a_parent_passes_a_handler_and_its_refs_resolve_in_its_scope() {
     );
 }
 
-#[test]
-fn a_tool_attribute_does_not_hide_a_helpers_handlers() {
-    // rustc accepts the tool attribute but rustfmt rejects it in unexpanded source.
-    macro_rules! render {
-        ($tool:ident, $markup:expr) => {{
-            #[component]
-            fn Outer() -> impl Render {
-                #[$tool::component]
-                fn button() -> impl Render {
-                    $markup
-                }
-                html! { <section>{button()}</section> }
-            }
-            Outer {}.to_html()
-        }};
-    }
-    let click = render!(rustfmt, html! { <button on:click={shared::run(scope)}></button> });
-    let document = render!(rustfmt, html! { <button on:document:keydown={shared::run(scope)}></button> });
-    assert_eq!(click, r#"<section data-scope="outer"><button data-on='click:shared.run($c)'></button></section>"#);
-    assert_eq!(document, click.replace("click:", "document.keydown:"));
-}
-
-#[test]
-fn cfg_attr_counts_toward_the_parent_like_a_click() {
-    #[component]
-    fn Outer() -> impl Render {
-        #[cfg_attr(all(), component)]
-        fn Child() -> impl Render {
-            html! { <div on:click={shared::run(scope)}></div> }
-        }
-        html! { <section><Child /></section> }
-    }
-    #[component]
-    fn Other() -> impl Render {
-        #[cfg_attr(all(), component)]
-        fn Child() -> impl Render {
-            html! { <div on:x-y={shared::run(scope)}></div> }
-        }
-        html! { <section><Child /></section> }
-    }
-    let click = Outer {}.to_html();
-    assert_eq!(click, r#"<section data-scope="outer"><div data-scope="child" data-on='click:shared.run($c)'></div></section>"#);
-    assert_eq!(Other {}.to_html(), click.replace("outer", "other").replace("click:", "x-y:"));
-}
-
-#[test]
-fn nested_components_with_brace_or_bracket_arguments_own_their_handlers() {
-    #[component]
-    fn Outer() -> impl Render {
-        #[corten::view::component{}]
-        fn First() -> impl Render {
-            html! { <div on:document:keydown={shared::run(scope)}></div> }
-        }
-        #[component[]]
-        fn Second() -> impl Render {
-            html! { <div on:x-y={shared::run(scope)}></div> }
-        }
-        html! {
-            <section>
-                <First />
-                <Second />
-            </section>
-        }
-    }
-    assert_eq!(
-        Outer {}.to_html(),
-        concat!(
-            r#"<section><div data-scope="first" data-on='document.keydown:shared.run($c)'></div>"#,
-            r#"<div data-scope="second" data-on='x-y:shared.run($c)'></div></section>"#,
-        )
-    );
-}
-
-#[test]
-fn a_wrapped_chain_returning_a_shared_handler_keeps_the_parts_click_root() {
-    #[component(js = Field)]
-    fn Part() -> impl Render {
-        use crate::script::Bind as _;
-        html! { <input on:click={(js::trim(target).present().then(|| shared::run(scope)))}> }
-    }
-    assert_eq!(Part {}.to_html(), r#"<input data-scope="part" data-on='click:shared.run($c)'>"#);
-}
-
-#[test]
-fn a_wrapped_chain_keeps_the_parts_root_for_a_dashed_handler() {
-    #[component(js = Field)]
-    fn Part() -> impl Render {
-        use crate::script::Bind as _;
-        html! { <input on:x-y={(js::trim(target).present().then(|| shared::run(scope)))}> }
-    }
-    assert_eq!(Part {}.to_html(), r#"<input data-scope="part" data-on='x-y:shared.run($c)'>"#);
-}
-
-#[test]
-fn a_tuple_and_an_unwrapped_chain_keep_the_original_click_behavior() {
-    #[component(js = Field)]
-    fn Tuple() -> impl Render {
-        html! { <input on:click={(js::trim(target), shared::run(scope)).1}> }
-    }
-    #[component(js = Field)]
-    fn Unwrapped() -> impl Render {
-        use crate::script::Bind as _;
-        html! { <input on:click={js::trim(target).present().then(|| shared::run(scope))}> }
-    }
-    assert_eq!(Tuple {}.to_html(), r#"<input data-scope="tuple" data-on='click:shared.run($c)'>"#);
-    assert_eq!(Unwrapped {}.to_html(), r#"<input data-on='click:shared.run($c)'>"#);
-}
-
 /// A child with refs of its own, inside a parent with refs: the parent's handler names its
 /// refs with the parent's scope.
 #[component(js)]
@@ -575,108 +467,66 @@ mod handler_roots {
     use crate::prelude::*;
 
     #[test]
-    fn a_click_inside_a_nested_component_does_not_require_one_root_on_the_pair() {
-        #[component]
-        fn Pair() -> impl Render {
-            #[corten::component]
-            /// A nested component with its own handler.
-            pub(crate) fn CartLine() -> impl Render {
-                html! { <li on:click={js::run(scope)}></li> }
-            }
-            html! {
-                <p></p>
-                <ul><CartLine /></ul>
-            }
+    fn compound_names_classify_roots_and_owners_like_click() {
+        // Use the same component names in every expansion so only the event bytes can differ.
+        macro_rules! render {
+            ($($on:tt)+) => {{
+                #[component]
+                fn Outer() -> impl Render {
+                    #[component]
+                    fn Child() -> impl Render {
+                        html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+={js::run(scope)}></form> }
+                    }
+                    html! { <section><Child /></section> }
+                }
+                #[component(js = super::Tally)]
+                fn Direct() -> impl Render {
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+={js::bump(scope)}></form> }
+                }
+                #[component(js = super::Tally)]
+                fn Wrapped() -> impl Render {
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+={(js::bump(scope))}></form> }
+                }
+                #[component(js = super::Tally)]
+                fn Callee() -> impl Render {
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+={(js::bump)(scope)}></form> }
+                }
+                #[component(js = super::Tally)]
+                fn Block() -> impl Render {
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+={{ js::bump(scope) }}></form> }
+                }
+                #[component]
+                fn Quoted() -> impl Render {
+                    let _ = stringify!($($on)+={js::run(scope)});
+                    html! { <div></div> }
+                }
+                [
+                    Outer {}.to_html(),
+                    Direct {}.to_html(),
+                    Wrapped {}.to_html(),
+                    Callee {}.to_html(),
+                    Block {}.to_html(),
+                    Quoted {}.to_html(),
+                ]
+            }};
         }
 
-        assert_eq!(Pair {}.to_html(), r#"<p></p><ul><li data-scope="cart-line" data-on='click:shared.run($c)'></li></ul>"#);
-    }
-
-    #[test]
-    fn a_view_component_owns_its_document_handler() {
-        #[component]
-        fn Outer() -> impl Render {
-            #[corten::view::component]
-            fn Child() -> impl Render {
-                html! { <div on:document:keydown={js::run(scope)}></div> }
-            }
-            html! { <section><Child /></section> }
+        let click = render!(on:click);
+        assert!(click[0].starts_with(r#"<section data-scope="outer"><form data-scope="child""#));
+        assert!(!click[1].contains("data-scope"));
+        for part in &click[2..5] {
+            assert!(part.contains("data-scope"));
         }
-
-        assert_eq!(
-            Outer {}.to_html(),
-            r#"<section><div data-scope="child" data-on='document.keydown:shared.run($c)'></div></section>"#
-        );
-    }
-
-    #[test]
-    fn a_prelude_component_owns_its_dashed_handler() {
-        #[component]
-        fn Outer() -> impl Render {
-            #[::corten::prelude::component]
-            fn Child() -> impl Render {
-                html! { <div on:x-y={js::run(scope)}></div> }
-            }
-            html! { <section><Child /></section> }
+        assert_eq!(click[5], r#"<div data-scope="quoted"></div>"#);
+        for (event, actual) in [
+            ("document.keydown", render!(on:document:keydown)),
+            ("corten:error", render!(on:corten:error)),
+            ("corten:progress", render!(on:corten:progress)),
+            ("document.corten:notice", render!(on:document:corten:notice)),
+            ("x-y", render!(on:x-y)),
+        ] {
+            assert_eq!(actual, click.each_ref().map(|html| html.replace("click:", &format!("{event}:"))));
         }
-
-        assert_eq!(Outer {}.to_html(), r#"<section><div data-scope="child" data-on='x-y:shared.run($c)'></div></section>"#);
-    }
-
-    #[test]
-    fn quoted_handlers_count_toward_the_root_like_a_quoted_click() {
-        #[component]
-        fn Click() -> impl Render {
-            let _ = stringify!(on:click={js::remove(scope)});
-            html! { <div></div> }
-        }
-        #[component]
-        fn Document() -> impl Render {
-            let _ = stringify!(on:document:keydown={js::remove(scope)});
-            html! { <div></div> }
-        }
-        #[component]
-        fn ErrorEvent() -> impl Render {
-            let _ = stringify!(on:corten:error={js::remove(scope)});
-            html! { <div></div> }
-        }
-        #[component]
-        fn Dashed() -> impl Render {
-            let _ = stringify!(on:x-y={js::remove(scope)});
-            html! { <div></div> }
-        }
-
-        assert_eq!(Click {}.to_html(), r#"<div data-scope="click"></div>"#);
-        assert_eq!(Document {}.to_html(), r#"<div data-scope="document"></div>"#);
-        assert_eq!(ErrorEvent {}.to_html(), r#"<div data-scope="error-event"></div>"#);
-        assert_eq!(Dashed {}.to_html(), r#"<div data-scope="dashed"></div>"#);
-    }
-
-    #[test]
-    fn a_helper_after_a_nested_component_still_counts_even_with_an_html_alias() {
-        use crate::html as markup;
-
-        #[component]
-        fn Outer() -> impl Render {
-            #[component]
-            fn Child() -> impl Render {
-                html! { <span></span> }
-            }
-            fn button() -> impl Render {
-                markup! { <button on:click={js::run(scope)}></button> }
-            }
-            html! {
-                <section>
-                    <Child />
-                    {button()}
-                </section>
-            }
-        }
-
-        assert_eq!(
-            Outer {}.to_html(),
-            r#"<section data-scope="outer"><span></span><button data-on='click:shared.run($c)'></button></section>"#
-        );
     }
 
     #[component]
@@ -805,17 +655,6 @@ fn Tallies() -> impl Render {
             </Labeled>
         </div>
     }
-}
-
-#[test]
-fn a_block_returning_a_shared_handler_keeps_scope_on_the_part() {
-    #[component(js = Framed)]
-    fn Part() -> impl Render {
-        use crate::script::Bind as _;
-        html! { <button on:click={{ js::ready(signal).write_bind(&mut String::new()); shared::run(scope) }}></button> }
-    }
-
-    assert_eq!(Part {}.to_html(), r#"<button data-scope="part" data-on='click:shared.run($c)'></button>"#);
 }
 
 /// A layout with a script of its own: its handlers are in scope in each part a page draws of it,
