@@ -100,7 +100,7 @@ async fn planned_json_refuses_coding_offers_without_changing_negotiation() {
         };
         let got = native.clone().oneshot(req()).await.unwrap();
         let expected = staged.clone().oneshot(req()).await.unwrap();
-        assert!(got.body().json_fields().is_none(), "{first}, {second}");
+        assert!(got.body().read_fields().is_none(), "{first}, {second}");
         assert_eq!(got.headers()[header::CONTENT_ENCODING], "gzip");
         assert_eq!(got.status(), expected.status());
         assert_eq!(got.headers(), expected.headers());
