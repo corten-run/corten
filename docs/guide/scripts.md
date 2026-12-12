@@ -378,7 +378,22 @@ separately from `cargo test` and `corten check`; keep them in the app's CI too.
 ## Components and their roots
 
 A component with refs, whose handlers take `scope`, or whose script imports `keep` has one root
-element. The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
+element. A handler taking `scope` counts whether it listens on its element, on the document, or
+for a browser event with a dashed name or a Corten event such as `on:corten:error`.
+Write the component's final markup as `html! { ... }`. For a fragment with one of these event
+names, write `html!` directly in the component's Rust body. If another macro wraps it (even
+`vec![html! { ... }]`), bind the markup to a local variable first: the component macro cannot see
+through another Rust macro or resolve a renamed one. A part with `js = Owner` can call an owner's
+handler through `js::`, or import the module or handler by name. With `use js::*` (or a glob of an
+alias of `js`), the scan for these events cannot tell where an unqualified call gets its name.
+It requires both roots if that call takes `scope`. Use a qualified call or import the handler
+by name when only the owner should need a root. Use a separate name for a conditionally imported
+script rather than shadowing `js` in a handler for these events.
+For these event names, `#[cfg]` and `#[cfg_attr]` on a markup binding, direct `html!` statement,
+Rust or `html!` match arm, or `let` in a handler only contribute to the root requirement in a
+build that includes them. The legacy scan for single names (such as `on:click`) also sees
+handlers forwarded by other macros and may require a root even for markup excluded by `cfg`.
+The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
 resolves to the elements with that name inside the root and outside any nested component's root.
 Two `OfferList`s on one page never see each other's rows (a handler a component passes to a
 nested copy of itself resolves to the nearest copy). The root can be any element, so a component

@@ -105,6 +105,20 @@ pub fn is_ident(token: Option<&TokenTree>, name: &str) -> bool {
     matches!(token, Some(TokenTree::Ident(i)) if i.to_string() == name)
 }
 
+pub fn conditional_attr_before(mut before: &[TokenTree]) -> Option<Span> {
+    while let [rest @ .., TokenTree::Punct(hash), TokenTree::Group(attr)] = before {
+        if hash.as_char() != '#' || attr.delimiter() != Delimiter::Bracket {
+            break;
+        }
+        let name = attr.stream().into_iter().next().map(|t| t.to_string());
+        if matches!(name.as_deref().map(|n| n.strip_prefix("r#").unwrap_or(n)), Some("cfg" | "cfg_attr")) {
+            return Some(hash.span());
+        }
+        before = rest;
+    }
+    None
+}
+
 /// The value of a string literal (plain or raw), or `None` for any other literal.
 pub fn string_value(literal: &Literal) -> Option<String> {
     let text = literal.to_string();

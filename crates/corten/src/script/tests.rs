@@ -6,6 +6,283 @@ use crate::{
 
 script::script!(mod shared = "shared.js");
 
+use crate::html as scoped_markup;
+use std::stringify as show_markup;
+
+#[component]
+fn DocumentKeyScope() -> impl Render {
+    html! { <div on:document:keydown={shared::run(scope)}>"Key"</div> }
+}
+
+#[component]
+fn FormErrorScope() -> impl Render {
+    html! { <form method="post" data-patch on:corten:error={shared::run(scope)}></form> }
+}
+
+#[component]
+fn DocumentNoticeScope() -> impl Render {
+    html! { <div on:document:corten:notice={shared::run(scope)}>"Notice"</div> }
+}
+
+#[component]
+fn DashedEventScope() -> impl Render {
+    html! { <div on:sl-change={shared::run(scope)}>"Change"</div> }
+}
+
+#[component]
+fn WithoutEventScope() -> impl Render {
+    html! { <div on:sl-change={shared::run(target)}>"Change"</div> }
+}
+
+#[component]
+fn OrdinaryEventNamedAttribute(scope: &'static str) -> impl Render {
+    html! {
+        <div data-on:sl-change={scope}></div>
+        <span></span>
+    }
+}
+
+#[component]
+fn QuotedHandlerSpelling() -> impl Render {
+    #[allow(unused_macros)]
+    macro_rules! unexpanded {
+        () => {
+            html! { <button on:sl-change={shared::run(scope)}></button> }
+        };
+    }
+    html! {
+        <div>{stringify!(on:document:keydown={js::remove(scope)})}</div>
+        <span>{stringify!(html! { <div on:sl-change={js::remove(scope)}></div> })}</span>
+    }
+}
+
+#[component]
+fn RenamedQuotingMacro() -> impl Render {
+    html! {
+        <div>{show_markup!(<button on:sl-change={shared::run(scope)}></button>)}</div>
+        <span>{show_markup!(html! { <button on:sl-change={shared::run(scope)}></button> })}</span>
+    }
+}
+
+#[test]
+fn a_dashed_handler_spelling_in_a_renamed_quoting_macro_does_not_add_a_root() {
+    let html = RenamedQuotingMacro {}.to_html();
+    assert!(html.starts_with("<div>&lt;button"), "{html}");
+    assert!(html.contains("</div><span>html!"), "{html}");
+}
+
+#[component]
+fn LocallyQuotedMarkup() -> impl Render {
+    macro_rules! html {
+        ($($markup:tt)*) => { stringify!($($markup)*) };
+    }
+    let text = html! { <button on:document:keydown={shared::run(scope)}></button> };
+    crate::html! {
+        <div>{text}</div>
+        <span></span>
+    }
+}
+
+#[test]
+fn a_local_quoting_macro_named_html_does_not_require_a_root() {
+    let html = LocallyQuotedMarkup {}.to_html();
+    assert!(html.starts_with("<div>&lt;button"), "{html}");
+    assert!(html.ends_with("</div><span></span>"), "{html}");
+}
+
+#[component]
+fn ImportedQuotingMarkup() -> impl Render {
+    use std::stringify as html;
+    let text = html! { <button on:document:keydown={shared::run(scope)}></button> };
+    crate::html! {
+        <div>{text}</div>
+        <span></span>
+    }
+}
+
+#[test]
+fn a_quoting_macro_imported_as_html_does_not_require_a_root() {
+    let html = ImportedQuotingMarkup {}.to_html();
+    assert!(html.starts_with("<div>&lt;button"), "{html}");
+    assert!(html.ends_with("</div><span></span>"), "{html}");
+}
+
+#[component]
+fn DisabledHandlerMarkup() -> impl Render {
+    #[cfg_attr(all(), cfg(any()))]
+    let not_rendered = html! { <button on:document:keydown={shared::run(scope)}></button> };
+    #[cfg(any())]
+    crate::html! { <button on:corten:error={shared::run(scope)}></button> };
+    html! {
+        <div></div>
+        <span></span>
+    }
+}
+
+#[component]
+fn EnabledHandlerMarkup() -> impl Render {
+    #[cfg(any())]
+    macro_rules! html {
+        ($($markup:tt)*) => { stringify!($($markup)*) };
+    }
+    #[cfg(test)]
+    let button = html! { <button on:document:keydown={shared::run(scope)}></button> };
+    html! { <div>{button}</div> }
+}
+
+#[component]
+fn DisabledHandlerArm() -> impl Render {
+    let button = match false {
+        #[cfg(any())]
+        true => html! { <button on:document:keydown={shared::run(scope)}></button> },
+        _ => "",
+    };
+    html! {
+        <div>{button}</div>
+        <span></span>
+    }
+}
+
+#[component]
+fn DisabledHandlerArgument() -> impl Render {
+    html! {
+        <div
+            on:document:keydown={{
+                #[cfg_attr(all(), cfg(any()))]
+                let _ = shared::run(scope);
+                None::<Handler<'static>>
+            }}
+        ></div>
+        <span></span>
+    }
+}
+
+#[test]
+fn conditional_markup_needs_a_scope_only_when_compiled() {
+    assert_eq!(DisabledHandlerMarkup {}.to_html(), "<div></div><span></span>");
+    assert_eq!(DisabledHandlerArm {}.to_html(), "<div></div><span></span>");
+    assert_eq!(DisabledHandlerArgument {}.to_html(), "<div></div><span></span>");
+    assert_eq!(
+        EnabledHandlerMarkup {}.to_html(),
+        r#"<div data-scope="enabled-handler-markup"><button data-on='document.keydown:shared.run($c)'></button></div>"#,
+    );
+}
+
+#[component]
+fn ScopeAfterDisabledIfArm() -> impl Render {
+    // Rustfmt wraps the `if` in a block, which would not exercise the comma-less `if` arm.
+    #[rustfmt::skip]
+    let button = match false {
+        #[cfg(any())]
+        true => if true { Html::empty() } else { Html::empty() }
+        _ => html! { <button on:document:keydown={shared::run(scope)}></button> },
+    };
+    html! { <div>{button}</div> }
+}
+
+#[test]
+fn a_comma_less_if_arm_does_not_gate_the_next_arm() {
+    assert_eq!(
+        ScopeAfterDisabledIfArm {}.to_html(),
+        r#"<div data-scope="scope-after-disabled-if-arm"><button data-on='document.keydown:shared.run($c)'></button></div>"#,
+    );
+}
+
+#[component]
+fn BoundHandlerMarkup() -> impl Render {
+    let button = html! { <button on:sl-change={shared::run(scope)}></button> };
+    html! { <div>if true { {button} }</div> }
+}
+
+#[component]
+fn AliasedHandlerMarkup() -> impl Render {
+    let button = scoped_markup! { <button on:click={shared::run(scope)}></button> };
+    html! { <div>{button}</div> }
+}
+
+#[test]
+fn a_scope_handler_in_aliased_markup_marks_the_root() {
+    assert_eq!(
+        AliasedHandlerMarkup {}.to_html(),
+        r#"<div data-scope="aliased-handler-markup"><button data-on='click:shared.run($c)'></button></div>"#,
+    );
+}
+
+macro_rules! quote {
+    (true; $($markup:tt)*) => { html! { $($markup)* } };
+}
+
+#[component]
+fn ForwardedHandlerMarkup() -> impl Render {
+    let button = quote!(true; <button on:click={shared::run(scope)}></button>);
+    html! { <div>{button}</div> }
+}
+
+#[test]
+fn a_single_name_handler_forwarded_by_a_macro_keeps_its_root() {
+    assert_eq!(
+        ForwardedHandlerMarkup {}.to_html(),
+        r#"<div data-scope="forwarded-handler-markup"><button data-on='click:shared.run($c)'></button></div>"#,
+    );
+}
+
+#[component]
+fn LocallyForwardedMarkup() -> impl Render {
+    macro_rules! html {
+        (pass; $($markup:tt)*) => { crate::html! { $($markup)* } };
+    }
+    let button = html!(pass; <button on:click={shared::run(scope)}></button>);
+    crate::html! { <div>{button}</div> }
+}
+
+#[test]
+fn a_forwarding_macro_named_html_keeps_the_existing_scope_root() {
+    assert_eq!(
+        LocallyForwardedMarkup {}.to_html(),
+        r#"<div data-scope="locally-forwarded-markup"><button data-on='click:shared.run($c)'></button></div>"#,
+    );
+}
+
+#[component]
+fn NestedEventScope() -> impl Render {
+    let root = refs();
+    html! { <section ref={root}><DocumentKeyScope /></section> }
+}
+
+#[test]
+fn every_event_name_that_passes_scope_marks_the_components_own_root() {
+    for (html, root, event) in [
+        (DocumentKeyScope {}.to_html(), "document-key-scope", "document.keydown"),
+        (FormErrorScope {}.to_html(), "form-error-scope", "corten:error"),
+        (DocumentNoticeScope {}.to_html(), "document-notice-scope", "document.corten:notice"),
+        (DashedEventScope {}.to_html(), "dashed-event-scope", "sl-change"),
+    ] {
+        assert!(html.contains(&format!(r#"data-scope="{root}""#)), "{html}");
+        assert!(html.contains(&format!("data-on='{event}:shared.run($c)'")), "{html}");
+    }
+    assert_eq!(
+        NestedEventScope {}.to_html(),
+        concat!(
+            r#"<section data-scope="nested-event-scope" data-ref="root">"#,
+            r#"<div data-scope="document-key-scope" data-on='document.keydown:shared.run($c)'>Key</div></section>"#,
+        )
+    );
+    assert_eq!(WithoutEventScope {}.to_html(), "<div data-on='sl-change:shared.run($t)'>Change</div>");
+    assert_eq!(
+        OrdinaryEventNamedAttribute { scope: "ordinary" }.to_html(),
+        r#"<div data-on:sl-change="ordinary"></div><span></span>"#,
+    );
+    let quoted = QuotedHandlerSpelling {}.to_html().replace(char::is_whitespace, "");
+    assert_eq!(
+        quoted,
+        "<div>on:document:keydown={js::remove(scope)}</div><span>html!{&lt;divon:sl-change={js::remove(scope)}&gt;&lt;/div&gt;}</span>",
+    );
+    assert_eq!(
+        BoundHandlerMarkup {}.to_html(),
+        r#"<div data-scope="bound-handler-markup"><button data-on='sl-change:shared.run($c)'></button></div>"#,
+    );
+}
+
 #[test]
 fn a_href_ref_value_uses_the_same_wire_as_text() {
     for url in ["/?order=up", "/?order=up&page=2"] {
@@ -362,6 +639,26 @@ fn a_parent_passes_a_handler_and_its_refs_resolve_in_its_scope() {
     );
 }
 
+#[component(js = Dialog)]
+fn AliasedOwnerPart() -> impl Render {
+    use js::{self as owner, submit};
+    html! {
+        <form method="post" data-patch on:corten:error={submit(target, scope)}></form>
+        <form method="post" data-patch on:corten:error={owner::submit(target, scope)}></form>
+    }
+}
+
+#[test]
+fn reimported_handlers_take_the_owners_scope_not_the_parts() {
+    assert_eq!(
+        AliasedOwnerPart {}.to_html(),
+        concat!(
+            "<form method=\"post\" data-patch data-on='corten:error:dialog.submit($t,$c/dialog)'></form>",
+            "<form method=\"post\" data-patch data-on='corten:error:dialog.submit($t,$c/dialog)'></form>",
+        ),
+    );
+}
+
 /// A child with refs of its own, inside a parent with refs: the parent's handler names its
 /// refs with the parent's scope.
 #[component(js)]
@@ -391,6 +688,45 @@ fn a_handler_made_by_a_parent_keeps_the_parents_scope_inside_a_child() {
             r#"data-on='input:field.trim($t) change:form.enable(@form/save,$c/form)'></label>"#,
             r#"<button data-ref="save">Save</button></div>"#,
         )
+    );
+}
+
+#[component]
+fn HandlerPropScope() -> impl Render {
+    html! { <div><Field on:change={shared::run(scope)} /></div> }
+}
+
+#[test]
+fn a_parent_can_take_its_scope_only_in_a_handler_prop() {
+    assert_eq!(
+        HandlerPropScope {}.to_html(),
+        concat!(
+            r#"<div data-scope="handler-prop-scope"><label data-scope="field"><input data-ref="input" "#,
+            r#"data-on='input:field.trim($t) change:shared.run($c/handler-prop-scope)'></label></div>"#,
+        ),
+    );
+}
+
+#[component(js = Field)]
+fn ShadowedPart() -> impl Render {
+    html! { <button on:click={{#[cfg(all())] use self::shared as r#js; js::run(scope)}}></button> }
+}
+
+mod alternate {
+    pub(super) use super::shared as js;
+}
+
+#[component(js = Field)]
+fn GroupedImportPart() -> impl Render {
+    html! { <button on:sl-change={{use self::alternate::js::{self}; js::run(scope)}}></button> }
+}
+
+#[test]
+fn a_locally_imported_handler_in_a_part_takes_the_parts_scope() {
+    assert_eq!(ShadowedPart {}.to_html(), r#"<button data-scope="shadowed-part" data-on='click:shared.run($c)'></button>"#,);
+    assert_eq!(
+        GroupedImportPart {}.to_html(),
+        r#"<button data-scope="grouped-import-part" data-on='sl-change:shared.run($c)'></button>"#,
     );
 }
 

@@ -121,8 +121,20 @@ test("Watchlist startup reports progress across long, bounded probes", async (t)
   // more than five minutes, even though its driver commands have kept completing.
   const slow = (value) => delay(28_000).then(() => value);
   const ref = "shared-refs-page/part";
+  let documentKeyPressed = false;
+  const documentScope = {
+    or(boundary) {
+      assert.equal(boundary, loc);
+      return { and: () => ({ async waitFor() { assert(documentKeyPressed); await delay(4_000); } }) };
+    },
+    getAttribute(name) {
+      assert.equal(name, "title");
+      return slow(documentKeyPressed ? "Shared handler ran" : null);
+    },
+  };
   const loc = {
-    nth: () => loc, locator: () => loc, and: () => loc, getByText: () => loc, getByRole: () => loc,
+    nth: () => loc, locator: (selector) => selector === "#document-scope-probe" ? documentScope : loc,
+    and: () => loc, getByText: () => loc, getByRole: () => loc,
     getAttribute: (name) => slow(name === "data-ref" ? ref : null),
     elementHandle: () => slow({ evaluate: () => true }),
     evaluate: () => slow(), click: () => slow(), waitFor: () => slow(), dispatchEvent: () => slow(),
@@ -130,6 +142,7 @@ test("Watchlist startup reports progress across long, bounded probes", async (t)
   };
   const shared = {
     async goto() { await slow(); },
+    keyboard: { async press(key) { assert.equal(key, "k"); await slow(); documentKeyPressed = true; } },
     locator: () => loc,
     waitForResponse: () => slow({ headers: () => ({ "corten-patch": "1" }), text: () => `<p data-ref="${ref}"></p>` }),
     waitForEvent: () => slow(),
@@ -170,5 +183,6 @@ test("Watchlist startup reports progress across long, bounded probes", async (t)
   assert(Date.now() - started > 300_000, "the probe actually exceeded five minutes");
   assert.equal(exit.mock.callCount(), 0, "bounded Shared refs work never looks stalled");
   assert.deepEqual(closed.slice(2), ["scoped", "shared"]);
+  assert.equal(log.mock.calls.filter(({ arguments: [line] }) => /^ok .*a document key handler receives its own root/.test(line)).length, 1);
   assert.equal(log.mock.calls.filter(({ arguments: [line] }) => /^ok .*a (shared handler|standalone patch)/.test(line)).length, 3);
 });

@@ -346,11 +346,18 @@ async function prepareWatchlist(browser, page, bug) {
     };
     await readPart(first, "Original 1");
     await readPart(second, "Original 2");
+    const probe = second.locator("#document-scope-probe");
+    const boundary = second.locator('[data-scope="part-boundary"]');
+    await step("press document handler key", shared.keyboard.press("k"));
+    await step("observe document handler", probe.or(boundary).and(shared.locator('[title="Shared handler ran"]')).waitFor(), 5000);
+    check("a document key handler receives its own root inside another scoped component",
+      (await step("read document handler title", probe.getAttribute("title"))) === "Shared handler ran" &&
+      (await step("read nested document handler title", boundary.getAttribute("title"))) === null);
     await step("dispatch handler change", second.getByRole("textbox", { name: "Check shared handler scope" }).dispatchEvent("change"));
     await step("observe shared handler", second.and(shared.locator('[title="Shared handler ran"]')).waitFor());
     check("a shared handler passed through a scoped child receives the exporting parent's root",
       (await step("read first handler title", first.getAttribute("title"))) === null &&
-      (await step("read nested handler title", second.locator('[data-scope="part-boundary"]').getAttribute("title"))) === null);
+      (await step("read nested handler title", boundary.getAttribute("title"))) === null);
     const replace = () => Promise.all([
       shared.waitForResponse((r) => new URL(r.url()).pathname === "/smoke/shared-refs/2/replace"),
       second.getByRole("button", { name: "Replace part" }).click(),

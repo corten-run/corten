@@ -158,6 +158,57 @@
 //! # }
 //! ```
 //!
+//! For document, Corten, and dashed events, a removed `html!` match arm does not need a root:
+//!
+//! ```
+//! use corten::prelude::*;
+//!
+//! #[component]
+//! fn Choice() -> impl Render {
+//!     html! {
+//!         <div>match false {
+//!             #[cfg_attr(all(), cfg(any()))]
+//!             true => { <button on:document:keydown={not_in_this_build(scope)}></button> }
+//!             _ => { "Ready" }
+//!         }</div>
+//!         <span></span>
+//!     }
+//! }
+//! assert_eq!(Choice {}.to_html(), "<div>Ready</div><span></span>");
+//! ```
+//!
+//! An included arm still needs one, even if the match will not select it:
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! fn CartLine() -> impl Render {
+//!     html! {
+//!         <div>match false {
+//!             #[cfg(all())]
+//!             true => { <button on:document:keydown={js::remove(scope)}></button> }
+//!             _ => { "Ready" }
+//!         }</div>
+//!         <span></span>
+//!     }
+//! }
+//! ```
+//!
+//! The legacy scan for single-name events also finds handlers forwarded by Rust macros. It can
+//! require a root even for a handler excluded by `cfg`:
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//!
+//! #[component]
+//! fn Choice() -> impl Render {
+//!     #[cfg(any())]
+//!     let removed = html! { <button on:click={not_in_this_build(scope)}></button> };
+//!     html! { <div></div><span></span> }
+//! }
+//! ```
+//!
 //! A part of a component (a sheet, a row, a field drawn by a function of its own) calls its
 //! owner's handlers with `#[component(js = Owner)]` (`js = path::to::Owner` from another module
 //! that can see it): `js` there is the owner's module, so the page loads the owner's one script,
@@ -202,11 +253,15 @@
 //!
 //! #[component(js = CartLine)]
 //! fn RemoveButton() -> impl Render {
-//!     html! { <button type="button" on:click={js::remove(scope)}>"Remove"</button> }
+//!     html! {
+//!         <button type="button" on:document:keydown={((js::remove::<_>))(scope)}>"Remove"</button>
+//!         <span on:document:focusin={true.then_some(js::remove(scope))}></span>
+//!     }
 //! }
 //!
 //! let html = CartLine { name: "Lamp" }.to_html();
 //! assert!(html.starts_with(r#"<li data-scope="cart-line""#), "{html}");
+//! assert!(html.contains(r#"<button type="button" data-on='document.keydown:cart_line.remove($c)'>Remove</button><span data-on='document.focusin:cart_line.remove($c)'></span>"#), "{html}");
 //! ```
 //!
 //! ```compile_fail,E0080
@@ -219,8 +274,142 @@
 //!
 //! #[component(js = CartLine)]
 //! fn RemoveButton() -> impl Render {
-//!     html! { <button type="button" on:click={js::remove(scope)}>"Remove"</button> }
+//!     html! { <button type="button" on:document:keydown={true.then_some((r#js::remove)(scope))}>"Remove"</button> }
 //! }
+//! ```
+//!
+//! A disabled local import cannot hide the owner's script or supply its missing root:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine<'a>(name: &'a str) -> impl Render {
+//!     html! { <li>{name}<RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     html! {
+//!         <button on:document:keydown={{
+//!             #[cfg(any())]
+//!             use corten::script as js;
+//!             js::remove(scope)
+//!         }}>"Remove"</button>
+//!     }
+//! }
+//! ```
+//!
+//! Visibility qualifiers do not change that rule:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine<'a>(name: &'a str) -> impl Render {
+//!     html! { <li>{name}<RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     #[cfg(any())]
+//!     pub(self) use corten::script as js;
+//!     html! { <button on:document:keydown={js::remove(scope)}>"Remove"</button> }
+//! }
+//! ```
+//!
+//! Re-importing the owner's module does not change whose root the handler takes. Only the
+//! owner needs a single root for this handler, not the part:
+//!
+//! ```
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     let root = refs();
+//!     html! { <li ref={root}><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     use js::{self};
+//!     html! { <button on:document:keydown={js::remove(scope)}>"Remove"</button><span></span> }
+//! }
+//! assert!(CartLine {}.to_html().contains(r#"data-scope="cart-line""#));
+//! ```
+//!
+//! Importing the handler rather than the module still requires the owner's root:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     use js::remove as remove_line;
+//!     html! { <button on:document:keydown={remove_line(scope)}>"Remove"</button> }
+//! }
+//! ```
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     use js::{self};
+//!     html! { <button on:document:keydown={js::remove(scope)}>"Remove"</button> }
+//! }
+//! ```
+//!
+//! A glob of the owner's module does not bypass this check, even when the part has a root:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     use js::*;
+//!     html! { <button on:document:keydown={remove(scope)}>"Remove"</button> }
+//! }
+//! ```
+//!
+//! For a document, Corten, or dashed event, an unqualified call visible to the owner's glob
+//! may also name a local handler. The scan requires both roots in that case; call `js::remove`
+//! or import `remove` by name to require only the owner's root.
+//!
+//! ```
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     let line = refs();
+//!     html! { <li ref={line}><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     use js as handlers;
+//!     use handlers::{*};
+//!     html! { <button on:document:keydown={remove(scope)}>"Remove"</button> }
+//! }
+//!
+//! let html = CartLine {}.to_html();
+//! assert!(html.contains("data-scope=\"remove-button\""), "{html}");
+//! assert!(html.contains("document.keydown:cart_line.remove($c/cart-line)"), "{html}");
 //! ```
 //!
 //! The owner has a script, or `js = Owner` does not compile:
