@@ -1,0 +1,110 @@
+bytes br-q1 [1084, 1554, 1876] mean 1504.7
+bytes ld-1 [1012, 1421, 1708] mean 1380.3
+bytes ld-1-kept [1012, 1421, 1708] mean 1380.3
+bytes rust [1012, 1421, 1708] mean 1380.3
+bytes rust16 [1012, 1421, 1708] mean 1380.3
+bytes miniz-1 [1196, 1703, 2035] mean 1644.7
+bytes miniz-2 [1078, 1497, 1779] mean 1451.3
+bytes zrs-1 [1266, 1828, 2212] mean 1768.7
+bytes zrs-2 [1036, 1485, 1787] mean 1436.0
+bytes fdeflate [6245, 9962, 12457] mean 9554.7
+bytes libflate [1151, 1640, 1978] mean 1589.7
+cpu 0 br-q1 13.370
+cpu 0 ld-1 8.448
+cpu 0 ld-1-kept 8.366
+cpu 0 rust 9.697
+cpu 0 rust16 9.873
+cpu 0 miniz-1 10.434
+cpu 0 miniz-2 17.536
+cpu 0 zrs-1 6.855
+cpu 0 zrs-2 13.773
+cpu 0 fdeflate 3.433
+cpu 0 libflate 126.193
+cpu 1 ld-1 8.481
+cpu 1 ld-1-kept 8.447
+cpu 1 rust 9.085
+cpu 1 rust16 10.214
+cpu 1 miniz-1 13.742
+cpu 1 miniz-2 24.190
+cpu 1 zrs-1 6.536
+cpu 1 zrs-2 13.795
+cpu 1 fdeflate 3.448
+cpu 1 libflate 112.775
+cpu 1 br-q1 13.147
+cpu 2 ld-1-kept 8.444
+cpu 2 rust 8.932
+cpu 2 rust16 9.187
+cpu 2 miniz-1 10.376
+cpu 2 miniz-2 17.687
+cpu 2 zrs-1 6.512
+cpu 2 zrs-2 13.730
+cpu 2 fdeflate 3.448
+cpu 2 libflate 112.065
+cpu 2 br-q1 13.179
+cpu 2 ld-1 8.494
+cpu 3 rust 8.947
+cpu 3 rust16 9.190
+cpu 3 miniz-1 10.410
+cpu 3 miniz-2 17.563
+cpu 3 zrs-1 6.496
+cpu 3 zrs-2 13.674
+cpu 3 fdeflate 3.445
+cpu 3 libflate 127.000
+cpu 3 br-q1 13.244
+cpu 3 ld-1 8.468
+cpu 3 ld-1-kept 8.425
+cpu 4 rust16 9.201
+cpu 4 miniz-1 10.565
+cpu 4 miniz-2 17.581
+cpu 4 zrs-1 6.632
+cpu 4 zrs-2 13.725
+cpu 4 fdeflate 3.441
+cpu 4 libflate 113.136
+cpu 4 br-q1 14.204
+cpu 4 ld-1 8.466
+cpu 4 ld-1-kept 8.419
+cpu 4 rust 8.951
+cpu 5 miniz-1 10.383
+cpu 5 miniz-2 20.244
+cpu 5 zrs-1 7.702
+cpu 5 zrs-2 14.122
+cpu 5 fdeflate 3.537
+cpu 5 libflate 113.395
+cpu 5 br-q1 13.137
+cpu 5 ld-1 8.481
+cpu 5 ld-1-kept 8.466
+cpu 5 rust 9.278
+cpu 5 rust16 9.374
+cpu 6 miniz-2 17.868
+cpu 6 zrs-1 6.580
+cpu 6 zrs-2 13.747
+cpu 6 fdeflate 3.463
+cpu 6 libflate 117.209
+cpu 6 br-q1 13.162
+cpu 6 ld-1 8.639
+cpu 6 ld-1-kept 8.405
+cpu 6 rust 9.306
+cpu 6 rust16 9.205
+cpu 6 miniz-1 10.806
+cpu 7 zrs-1 6.499
+cpu 7 zrs-2 14.026
+cpu 7 fdeflate 3.436
+cpu 7 libflate 117.461
+cpu 7 br-q1 13.125
+cpu 7 ld-1 8.519
+cpu 7 ld-1-kept 8.441
+cpu 7 rust 8.964
+cpu 7 rust16 9.224
+cpu 7 miniz-1 10.376
+cpu 7 miniz-2 17.482
+cpu 8 zrs-2 13.620
+cpu 8 fdeflate 3.436
+cpu 8 libflate 111.892
+cpu 8 br-q1 13.184
+cpu 8 ld-1 8.487
+cpu 8 ld-1-kept 8.401
+cpu 8 rust 8.954
+cpu 8 rust16 9.178
+cpu 8 miniz-1 10.383
+cpu 8 miniz-2 17.522
+cpu 8 zrs-1 6.501

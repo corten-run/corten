@@ -1,0 +1,50 @@
+bytes br-q1 [1084, 1554, 1876] mean 1504.7
+bytes ld-1 [1012, 1421, 1708] mean 1380.3
+bytes rust [1012, 1421, 1708] mean 1380.3
+bytes yazi-1 [1185, 1687, 2048] mean 1640.0
+bytes deflate-fast [1184, 1686, 2047] mean 1639.0
+cpu 0 br-q1 12.990
+cpu 0 ld-1 8.370
+cpu 0 rust 8.887
+cpu 0 yazi-1 17.473
+cpu 0 deflate-fast 18.090
+cpu 1 ld-1 8.407
+cpu 1 rust 8.932
+cpu 1 yazi-1 17.489
+cpu 1 deflate-fast 18.082
+cpu 1 br-q1 13.090
+cpu 2 rust 8.918
+cpu 2 yazi-1 17.478
+cpu 2 deflate-fast 18.062
+cpu 2 br-q1 13.100
+cpu 2 ld-1 8.381
+cpu 3 yazi-1 17.507
+cpu 3 deflate-fast 18.088
+cpu 3 br-q1 13.116
+cpu 3 ld-1 8.417
+cpu 3 rust 8.883
+cpu 4 deflate-fast 18.051
+cpu 4 br-q1 13.102
+cpu 4 ld-1 8.416
+cpu 4 rust 8.912
+cpu 4 yazi-1 17.390
+cpu 5 br-q1 13.093
+cpu 5 ld-1 8.419
+cpu 5 rust 8.900
+cpu 5 yazi-1 17.509
+cpu 5 deflate-fast 18.052
+cpu 6 ld-1 8.410
+cpu 6 rust 8.904
+cpu 6 yazi-1 17.438
+cpu 6 deflate-fast 18.104
+cpu 6 br-q1 13.125
+cpu 7 rust 8.910
+cpu 7 yazi-1 17.557
+cpu 7 deflate-fast 18.067
+cpu 7 br-q1 13.114
+cpu 7 ld-1 8.424
+cpu 8 yazi-1 17.472
+cpu 8 deflate-fast 18.074
+cpu 8 br-q1 13.124
+cpu 8 ld-1 8.426
+cpu 8 rust 8.896

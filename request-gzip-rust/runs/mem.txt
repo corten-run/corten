@@ -1,0 +1,2 @@
+rust gzip coder new: 339840 bytes
+rust gzip coder after one 8,397-byte body: 350592 bytes

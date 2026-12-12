@@ -1,0 +1,1 @@
+verify: 22601 identical to libdeflate level 1, 0 differ; every one decoded to its input

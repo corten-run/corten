@@ -1,0 +1,66 @@
+bytes br-q1 [2473] mean 2473.0
+bytes ld-1 [2310] mean 2310.0
+bytes ld-1-kept [2310] mean 2310.0
+bytes rust [2310] mean 2310.0
+bytes rust16 [2310] mean 2310.0
+bytes miniz-1 [2608] mean 2608.0
+bytes miniz-2 [2340] mean 2340.0
+bytes zrs-1 [2918] mean 2918.0
+bytes zrs-2 [2379] mean 2379.0
+bytes fdeflate [14632] mean 14632.0
+bytes libflate [2469] mean 2469.0
+cpu 0 br-q1 20.247
+cpu 0 ld-1 11.521
+cpu 0 ld-1-kept 11.462
+cpu 0 rust 12.540
+cpu 0 rust16 12.763
+cpu 0 miniz-1 14.014
+cpu 0 miniz-2 25.593
+cpu 0 zrs-1 10.654
+cpu 0 zrs-2 20.523
+cpu 0 fdeflate 5.303
+cpu 0 libflate 174.942
+cpu 1 ld-1 11.440
+cpu 1 ld-1-kept 11.435
+cpu 1 rust 12.516
+cpu 1 rust16 12.723
+cpu 1 miniz-1 14.060
+cpu 1 miniz-2 25.261
+cpu 1 zrs-1 10.349
+cpu 1 zrs-2 20.373
+cpu 1 fdeflate 5.256
+cpu 1 libflate 189.109
+cpu 1 br-q1 20.352
+cpu 2 ld-1-kept 11.574
+cpu 2 rust 12.669
+cpu 2 rust16 12.879
+cpu 2 miniz-1 14.210
+cpu 2 miniz-2 25.599
+cpu 2 zrs-1 10.440
+cpu 2 zrs-2 20.407
+cpu 2 fdeflate 5.262
+cpu 2 libflate 170.177
+cpu 2 br-q1 20.194
+cpu 2 ld-1 11.530
+cpu 3 rust 12.594
+cpu 3 rust16 12.766
+cpu 3 miniz-1 14.114
+cpu 3 miniz-2 25.521
+cpu 3 zrs-1 10.428
+cpu 3 zrs-2 20.293
+cpu 3 fdeflate 5.281
+cpu 3 libflate 170.131
+cpu 3 br-q1 20.136
+cpu 3 ld-1 11.513
+cpu 3 ld-1-kept 11.490
+cpu 4 rust16 12.877
+cpu 4 miniz-1 14.097
+cpu 4 miniz-2 25.659
+cpu 4 zrs-1 10.538
+cpu 4 zrs-2 20.506
+cpu 4 fdeflate 5.276
+cpu 4 libflate 174.712
+cpu 4 br-q1 20.081
+cpu 4 ld-1 11.468
+cpu 4 ld-1-kept 11.462
+cpu 4 rust 12.532
