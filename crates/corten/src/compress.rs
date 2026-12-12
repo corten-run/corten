@@ -647,14 +647,23 @@ pub(crate) fn finish(
 fn has_digest(headers: &HeaderMap) -> bool {
     static CONTENT: header::HeaderName = header::HeaderName::from_static("content-digest");
     static REPR: header::HeaderName = header::HeaderName::from_static("repr-digest");
-    headers.contains_key(&CONTENT)
-        || headers.contains_key(&REPR)
-        || headers.get_all(header::TRAILER).iter().any(|line| {
-            line.as_bytes()
-                .split(|&byte| byte == b',')
-                .map(<[u8]>::trim_ascii)
-                .any(|name| name.eq_ignore_ascii_case(b"content-digest") || name.eq_ignore_ascii_case(b"repr-digest"))
-        })
+    // On an ordinary page, one pass over the distinct names costs less than hashing both
+    // custom names. Keep that pass bounded for an app with a large response head.
+    if headers.keys_len() <= 32 {
+        return headers
+            .keys()
+            .any(|name| name == CONTENT || name == REPR || (name == header::TRAILER && trailer_has_digest(headers)));
+    }
+    headers.contains_key(&CONTENT) || headers.contains_key(&REPR) || trailer_has_digest(headers)
+}
+
+fn trailer_has_digest(headers: &HeaderMap) -> bool {
+    headers.get_all(header::TRAILER).iter().any(|line| {
+        line.as_bytes()
+            .split(|&byte| byte == b',')
+            .map(<[u8]>::trim_ascii)
+            .any(|name| name.eq_ignore_ascii_case(b"content-digest") || name.eq_ignore_ascii_case(b"repr-digest"))
+    })
 }
 
 fn finish_unencoded(mut res: Response, pending: Option<&PendingMatch>) -> Response {
@@ -2065,6 +2074,26 @@ mod tests {
             frames.push(frame.unwrap());
         }
         (parts.headers, frames)
+    }
+
+    #[test]
+    fn either_digest_blocks_recoding_in_small_and_large_heads() {
+        for extras in [0, 30, 31, 64] {
+            let mut headers = HeaderMap::new();
+            for i in 0..extras {
+                headers.insert(header::HeaderName::try_from(format!("x-extra-{i}")).unwrap(), HeaderValue::from_static("x"));
+            }
+            headers.append(header::TRAILER, HeaderValue::from_static("x-content-digest, repr-digest-extra"));
+            for (name, declaration) in [("content-digest", "Other, CONTENT-DIGEST"), ("repr-digest", " RePr-Digest ")] {
+                headers.insert(name, HeaderValue::from_static(""));
+                assert!(has_digest(&headers), "the field itself suffices, even after an unrelated Trailer");
+                headers.remove(name);
+                assert!(!has_digest(&headers));
+                let mut declared = headers.clone();
+                declared.append(header::TRAILER, HeaderValue::from_static(declaration));
+                assert!(has_digest(&declared), "read all Trailer field lines");
+            }
+        }
     }
 
     #[tokio::test]

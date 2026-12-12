@@ -13758,7 +13758,10 @@ by design; where it is known, a limit says what would lift it or why it is so.
     pass a digest for the old bytes, discard the app's integrity information, or guess which
     digests to recompute. The paired gzip tests use a held 2 KiB success and a passed-through
     failure: without a digest they decode to the original bytes; with either digest they keep
-    the original bytes and header.
+    the original bytes and header. Compression checks the final response fields, including on
+    kept hits: middleware can add a digest without replacing the stored body. For a small
+    response head it compares the distinct field names once; for larger heads it looks up the
+    three names instead. In either case it reads every `Trailer` line until it finds a digest.
 
     An otherwise taggable `HEAD` whose body Corten holds gets a weak
     `ETag` in both builds even without an accepted coding or `If-None-Match`. The tag cannot match
