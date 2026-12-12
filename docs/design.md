@@ -3590,9 +3590,9 @@ rules something out.
     native HTTP/1.1, depth 1, three windows of 1,000, both builds counted the same way) took it
     from 21,653 to 21,735 instructions a request (+82, +0.38%) with 12 allocations on both. Before
     the `Cookie` pass it took 21,921 (+268, +1.24%), reading every admitted name first, where
-    the base declines a coded offer unread; with hashed lookups of `Cookie` and `Authorization`,
-    21,764, and with a tag pass for both, 21,767. The other rows moved as before: Node `fetch`
-    18,248 to 14,660, Firefox `fetch` 21,156 to 17,723 and `read()` 21,172 to 17,788 (12
+    the base declines a coded offer unread. With hashed lookups of `Cookie` and `Authorization`
+    it took 21,764, and with a tag pass for both, 21,767. The other rows moved as before: Node
+    `fetch` 18,248 to 14,660, Firefox `fetch` 21,156 to 17,723 and `read()` 21,172 to 17,788 (12
     allocations to 7), `json-compressed-own` 179,011 to 174,496 (19 to 14), the identity head
     17,983 to 17,829, the planned rows without an offer up by 21 to 45 (at most +0.40%, curl's
     head), the Cookie and `X-Api-Key` fallbacks by one, and `get`, `unstaged`, `pipeline` and
