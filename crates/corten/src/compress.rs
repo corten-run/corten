@@ -621,6 +621,7 @@ pub(crate) fn finish(
     let coding = if accepts.any()
         && res.body_mut().held_mut().is_some_and(|bytes| bytes.len() as u64 >= MIN_SIZE)
         && !crate::http::transfer_coded(res.headers())
+        && !has_digest(res.headers())
     {
         accepts.now()
     } else {
@@ -640,6 +641,20 @@ pub(crate) fn finish(
     parts.headers.remove(header::ACCEPT_RANGES);
     weaken_etag(&mut parts.headers);
     Response::from_parts(parts, body)
+}
+
+/// These fields describe the original content or representation data, not a new coding (RFC 9530).
+fn has_digest(headers: &HeaderMap) -> bool {
+    static CONTENT: header::HeaderName = header::HeaderName::from_static("content-digest");
+    static REPR: header::HeaderName = header::HeaderName::from_static("repr-digest");
+    headers.contains_key(&CONTENT)
+        || headers.contains_key(&REPR)
+        || headers.get_all(header::TRAILER).iter().any(|line| {
+            line.as_bytes()
+                .split(|&byte| byte == b',')
+                .map(<[u8]>::trim_ascii)
+                .any(|name| name.eq_ignore_ascii_case(b"content-digest") || name.eq_ignore_ascii_case(b"repr-digest"))
+        })
 }
 
 fn finish_unencoded(mut res: Response, pending: Option<&PendingMatch>) -> Response {
@@ -693,7 +708,7 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
     if crate::http::transfer_coded(res.headers()) || (state == crate::body::StreamState::Sized && res.body().held().is_none()) {
         return finish_unencoded(res, pending);
     }
-    let Some(coder) = coding.and_then(StreamCoder::new) else {
+    let Some(coder) = coding.filter(|_| !has_digest(res.headers())).and_then(StreamCoder::new) else {
         return finish_unencoded(res, pending);
     };
     // Budget refusal leaves the stream unencoded. Once a coder is available, settle the
@@ -2050,6 +2065,28 @@ mod tests {
             frames.push(frame.unwrap());
         }
         (parts.headers, frames)
+    }
+
+    #[tokio::test]
+    async fn an_event_stream_announcing_a_digest_keeps_its_data_and_trailers() {
+        for (digest, declared) in [("content-digest", "X-Other, Content-Digest"), ("repr-digest", " rEpR-DiGeSt ")] {
+            let mut trailers = HeaderMap::new();
+            trailers.insert(digest, HeaderValue::from_static("sha-256=:test:"));
+            let frames =
+                [http_body::Frame::data(Bytes::from_static(b"data: hello\n\n")), http_body::Frame::trailers(trailers.clone())];
+            let body = http_body_util::StreamBody::new(futures_util::stream::iter(frames.map(Ok::<_, std::convert::Infallible>)));
+            let res = Response::builder()
+                .header(header::CONTENT_TYPE, "text/event-stream")
+                .header(header::TRAILER, "x-first")
+                .header(header::TRAILER, declared)
+                .body(Body::new(body))
+                .unwrap();
+            let res = stream(res, Some(Coding::Gzip), None);
+            assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+            let body = res.into_body().collect().await.unwrap();
+            assert_eq!(body.trailers(), Some(&trailers));
+            assert_eq!(body.to_bytes(), "data: hello\n\n");
+        }
     }
 
     #[tokio::test]

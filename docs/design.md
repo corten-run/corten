@@ -1781,13 +1781,19 @@ rules something out.
        fault for as it is for a `405`, so the page waits for the layout's reads; the router marks
        its `501` (a response extension), so a `501` a handler or a middleware answers for a part
        not built yet stays `Failure::Failed`, a failure of the app's; the mark counts only while
-       the answer is still the router's empty `501` (a body whose size is known to be zero), so a
+       the answer is still the router's empty `501` (the body has ended and its size is known to be zero), so a
        middleware that turned it into another status, or gave it a body of its own that is not
-       plain text, keeps what it wrote on the error page's path, as it does on an API's; a
-       plain-text body is `Failure::Rejected { status: 501 }` for a browser and JSON for an API's
-       client, as a handler's plain-text `501` is; and an empty body whose size is not known (a
-       middleware that wraps or streams it) is sent as a bare `501` with no error page, as the
-       router's `404` and `405` are then. An origin-form `CONNECT` that reaches this router
+       unencoded plain text held in memory, keeps what it wrote on the error page's path, as it
+       does on an API's; unencoded plain text held in memory is `Failure::Rejected { status: 501 }`
+       for a browser and JSON for an API's client, as a handler's same `501` is. The full type
+       and subtype match ignoring ASCII case ([RFC 9110 §8.3.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.3.1));
+       parameters affect only the detail: Corten uses valid UTF-8 or explicitly declared US-ASCII
+       within its 16 KiB limit, and omits the detail if it cannot decode it or the response has
+       more than one `Content-Type` field (a singleton, [RFC 9110 §8.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.3)).
+       A replacement discards the old `Content-Length`; a `HEAD` has no body and advertises the
+       replacement `GET` length. An empty stream
+       not yet known to have ended is sent as a bare `501` with no error page, as the router's
+       `404` and `405` are then. An origin-form `CONNECT` that reaches this router
        rule is from a request constructed in process or rewritten by the app. On the wire it
        is a `400` at admission. The authority form (`CONNECT host:443`) names no path; its
        opt-in endpoint is described in [Choice 78](#choice-own-http1).
@@ -2259,7 +2265,12 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-10, standalone loopback tests (including `BoxCloneService`), and
+    Last checked: 2026-12-12, at `adf98acb65`, an unsized stream that declared a `Content-Digest`
+    trailer kept its data and its trailer frame without a coding; 2026-12-11, at `960704ec3`, API and page error-media tests cover repeated `Content-Type`
+    fields and the replacement `HEAD` length; 2026-12-11, at `ba3491d8a`, tests cover case, charset, lookalike subtypes and
+    pending trailers. The native HTTP/1 loopback with gzip negotiation preserves an app's
+    transfer coding in [#2556 Match failure media types by their full type](https://github.com/corten-run/corten/pull/2556);
+    2026-12-10, standalone loopback tests (including `BoxCloneService`), and
     App's release parser, concrete router call and shared shutdown wait, at `08409a5f7`;
     2026-12-10, the code and tests at `1660a54193` in the final head of
     [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049/commits):
@@ -3829,7 +3840,10 @@ rules something out.
 32. <a id="choice-stream-coding"></a>**A compressed stream is zstd, else gzip, never brotli.** A
     live stream, a feed and a streamed `Media` are compressed as one stream per connection,
     flushed after each event or chunk with the context kept, so the client decodes each at once
-    and a redraw costs about what changed. Playwright's WebKit (27.2, on Windows) dispatches a
+    and a redraw costs about what changed. An app response with a `Content-Digest` or
+    `Repr-Digest` header, or one that names either in `Trailer`, is not recoded, for the same
+    reason as a held response
+    ([Limit 21](#limit-etag)). Playwright's WebKit (27.2, on Windows) dispatches a
     flushed brotli event that decodes to more than 16 KiB only once more of the body arrives, so the
     last change before a quiet spell showed one event late: an event of 16,385 bytes showed only
     when the next chunk came, with Corten's encoder and with Node's at quality 4 and 11, and with
@@ -3884,7 +3898,9 @@ rules something out.
     brotli can come back for a client without zstd), or late under zstd or gzip; or apps send redraws
     over 32 KB to clients without zstd often enough that gzip's bytes show in a round.
 
-    Last checked: 2026-11-08, WebKit 27.2, Chromium 156 and Firefox 157: the late brotli event
+    Last checked: 2026-12-11, at `960704ec3`, a held body of type `text/event-stream` kept the original bytes and digest header,
+    while the same response without a digest was gzipped and decoded to those bytes;
+    2026-11-08, WebKit 27.2, Chromium 156 and Firefox 157: the late brotli event
     against `c65c10ec`'s streams and Node's encoder, by replaying a stream's captured chunks one a
     second from a Node server (the issue's Isolation), and each engine's `Accept-Encoding`;
     2026-11-08, the callgrind counts on `c65c10ec` (brotli 4, zstd) and `541fc59b` (gzip 3, zstd);
@@ -13718,6 +13734,15 @@ by design; where it is known, a limit says what would lift it or why it is so.
     rerun at `7205a01c34`, the custom and gzip-transfer-coded replies measured 4,765 and 4,831 bytes respectively
     (one complete HTTP/1 answer each, Date and ETag masked, both decoded payloads checked).
     The earlier smaller replies withheld the head or put the codings in the wrong order.
+
+    `Content-Digest` and `Repr-Digest` cover the content and selected representation data,
+    respectively ([RFC 9530](https://www.rfc-editor.org/rfc/rfc9530.html)). Adding a content
+    coding changes those bytes. Keep an answer with either digest field, in its headers or
+    named in `Trailer`, unrecoded rather than
+    pass a digest for the old bytes, discard the app's integrity information, or guess which
+    digests to recompute. The paired gzip tests use a held 2 KiB success and a passed-through
+    failure: without a digest they decode to the original bytes; with either digest they keep
+    the original bytes and header.
 
     An otherwise taggable `HEAD` whose body Corten holds gets a weak
     `ETag` in both builds even without an accepted coding or `If-None-Match`. The tag cannot match

@@ -4652,9 +4652,8 @@ where
     });
     let res = unstaged_headers(res);
     match &lane.json {
-        // Boxed: a failure is rare, and its future would make every answer's larger.
         Some((shape, dev)) if res.status().is_client_error() || res.status().is_server_error() => {
-            Box::pin(crate::api::json_failure(res, *dev, shape.as_ref())).await
+            crate::api::json_failure(res, *dev, shape.as_ref())
         }
         _ => res,
     }
