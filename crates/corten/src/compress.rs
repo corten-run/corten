@@ -645,16 +645,16 @@ pub(crate) fn finish(
 
 /// These fields describe the original content or representation data, not a new coding (RFC 9530).
 fn has_digest(headers: &HeaderMap) -> bool {
-    static CONTENT: header::HeaderName = header::HeaderName::from_static("content-digest");
-    static REPR: header::HeaderName = header::HeaderName::from_static("repr-digest");
+    const CONTENT: header::HeaderName = header::HeaderName::from_static("content-digest");
+    const REPR: header::HeaderName = header::HeaderName::from_static("repr-digest");
     // On an ordinary page, one pass over the distinct names costs less than hashing both
     // custom names. Keep that pass bounded for an app with a large response head.
-    if headers.keys_len() <= 32 {
+    if headers.keys_len() <= 16 {
         return headers
             .keys()
             .any(|name| name == CONTENT || name == REPR || (name == header::TRAILER && trailer_has_digest(headers)));
     }
-    headers.contains_key(&CONTENT) || headers.contains_key(&REPR) || trailer_has_digest(headers)
+    headers.contains_key(CONTENT) || headers.contains_key(REPR) || trailer_has_digest(headers)
 }
 
 fn trailer_has_digest(headers: &HeaderMap) -> bool {
@@ -2078,7 +2078,7 @@ mod tests {
 
     #[test]
     fn either_digest_blocks_recoding_in_small_and_large_heads() {
-        for extras in [0, 30, 31, 64] {
+        for extras in [0, 14, 15, 64] {
             let mut headers = HeaderMap::new();
             for i in 0..extras {
                 headers.insert(header::HeaderName::try_from(format!("x-extra-{i}")).unwrap(), HeaderValue::from_static("x"));
