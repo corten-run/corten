@@ -3,11 +3,12 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bounded, probeSourcePath, replaceProbeSource, withProbeCleanup } from "./reload-probe.mjs";
+import { bounded, observeSave, probeSourcePath, replaceProbeSource, withProbeCleanup } from "./reload-probe.mjs";
 
 // The smallest common edit on the two real home pages. The untimed first edit
 // makes both headings literals before any timed save, without changing the titles.
 export const heading = "Popular items";
+const homeHeading = "main h1";
 export const fixturePath = "examples/card-market/fixtures/smoke.json";
 export const nextConfig = "bench/fullstack/apps/nextjs/tsconfig.json";
 const nextLock = "bench/fullstack/apps/nextjs/package-lock.json";
@@ -231,14 +232,132 @@ export function expectedShelf(fixture) {
     .map(([id, item]) => ({ href: `/items/${id}`, title: item.title }));
 }
 
+/** Runs in Chromium. The timed read returns only the matching document root.
+ * @param {{home: string, homeHeading: string, edit: {before: string, after: string} | null,
+ *   observedRoot?: Node | null, headingOnly?: boolean}} input */
+function readShelfDocument({ home, homeHeading, edit, observedRoot, headingOnly }) {
+  const homeMatches = location.href === home;
+  const visible = (/** @type {Element} */ element) => {
+    const { width, height } = element.getBoundingClientRect();
+    return width > 0 && height > 0 && element.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  };
+  /** @type {CanvasRenderingContext2D | null | undefined} */
+  let context;
+  const colors = new Map();
+  const textRange = document.createRange();
+  const visibleText = (/** @type {Element} */ element) => {
+    if (!visible(element)) return false;
+    textRange.selectNodeContents(element);
+    if (![...textRange.getClientRects()].some(({ width, height }) => width > 0 && height > 0)) return false;
+    if (context === undefined) {
+      const pixel = document.createElement("canvas");
+      pixel.width = pixel.height = 1;
+      context = pixel.getContext("2d", { willReadFrequently: true });
+    }
+    if (!context) return false;
+    const color = getComputedStyle(element).webkitTextFillColor;
+    if (!colors.has(color)) {
+      // Let Chromium parse its computed color, including modern color spaces.
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = "transparent";
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      colors.set(color, context.getImageData(0, 0, 1, 1).data[3] > 0);
+    }
+    return colors.get(color);
+  };
+  const headings = edit ? document.querySelectorAll(homeHeading) : [];
+  const [heading] = headings;
+  const headingMatches = !edit || (headings.length === 1 && heading instanceof HTMLHeadingElement &&
+    heading.childElementCount === 0 && heading.innerText.trim() === edit.after &&
+    edit.after !== edit.before && visibleText(heading));
+  if (headingOnly) return homeMatches && headingMatches && visible(document.documentElement)
+    ? document.documentElement : false;
+  const rendered = [];
+  for (const link of document.querySelectorAll("main a[href]")) {
+    const destination = link instanceof HTMLAnchorElement ? URL.parse(link.href) : null;
+    if (!destination?.pathname.startsWith("/items/")) continue;
+    const title = link.querySelector("strong");
+    const href = destination.href === new URL(destination.pathname, home).href ? destination.pathname : null;
+    rendered.push({ href, title: title && title.childElementCount === 0 && visible(link) && visibleText(title)
+      ? title.innerText : undefined });
+  }
+  return { rendered, headingMatches, homeMatches, sameDocument: !observedRoot || observedRoot.ownerDocument === document };
+}
+
 /** @param {import('@playwright/test').Page} page @param {ReturnType<typeof expectedShelf>} expected
- * @param {string} app @param {number} timeoutMs */
-export async function verifyShelf(page, expected, app, timeoutMs) {
-  const rendered = await bounded(() => page.locator('main a[href^="/items/"]').evaluateAll((links) => links.map((link) =>
-    ({ href: link.getAttribute("href"), title: link.querySelector("strong")?.textContent }))),
+ * @param {string} app @param {number} timeoutMs @param {string} home
+ * @param {{before: string, after: string}} [edit]
+ * @param {import('@playwright/test').ElementHandle<Node> | null} [observedRoot] */
+export async function verifyShelf(page, expected, app, timeoutMs, home, edit, observedRoot = null) {
+  const receipt = await bounded(() => page.evaluate(readShelfDocument,
+    { home, homeHeading, edit: edit ? { before: edit.before, after: edit.after } : null, observedRoot }).catch((error) => {
+    if (!observedRoot) throw error;
+    throw new Error(`${app} could not read the observed document for the fixture check`, { cause: error });
+  }),
   timeoutMs, `Reading the ${app} fixture shelf timed out`);
+  if (!receipt || !("rendered" in receipt)) throw new Error(`${app} did not read the matched fixture shelf`);
+  const { rendered, headingMatches, homeMatches, sameDocument } = receipt;
+  if (!sameDocument) throw new Error(`${app} did not retain the observed document for the fixture check`);
+  if (!homeMatches) throw new Error(`${app} did not retain its configured home URL during the fixture check`);
+  if (!headingMatches) throw new Error(`${app} did not retain the edited heading with the matched fixture shelf`);
   if (rendered.length !== expected.length || rendered.some(({ href, title }, i) =>
     href !== expected[i].href || title !== expected[i].title)) {
     throw new Error(`${app} did not render the matched fixture shelf`);
   }
+}
+
+/** @param {Parameters<typeof observeSave>[0]} page
+ * @param {Parameters<typeof observeSave>[1] & {app: string, home: string, shelf: ReturnType<typeof expectedShelf>}} sample
+ * @param {() => number} [now] */
+export async function observePairedSave(page, { app, home, shelf, ...edit }, now) {
+  const waitForHeading = (/** @type {string} */ before, /** @type {string} */ after,
+      /** @type {number} */ timeout, /** @type {string} */ message) => {
+    let abandoned = false;
+    return bounded(async () => {
+      const handle = await page.waitForFunction(readShelfDocument, {
+        home, homeHeading, edit: { before, after }, headingOnly: true,
+      }, { timeout }).catch((error) => {
+        if (error.name !== "TimeoutError") throw error;
+        throw Object.assign(new Error(message, { cause: error }), { name: "TimeoutError" });
+      });
+      const element = handle.asElement();
+      if (abandoned || !element) await handle.dispose();
+      if (!element) throw new Error(`${app} did not capture the observed document`);
+      return element;
+    }, timeout, message).finally(() => { abandoned = true; });
+  };
+  /** @type {import('@playwright/test').ElementHandle<Node> | null} */
+  let root = null;
+  /** @type {import('@playwright/test').ElementHandle<Node> | null} */
+  let original = null;
+  const main = page.mainFrame();
+  let navigated = false;
+  const recordNavigation = (/** @type {import('@playwright/test').Frame} */ frame) => {
+    if (frame === main) navigated = true;
+  };
+  const release = (/** @type {typeof root} */ handle, /** @type {string} */ message) =>
+    handle ? bounded(() => handle.dispose(), edit.timeoutMs, message) : Promise.resolve();
+  return withProbeCleanup(() => observeSave(page, edit, now, {
+    headingSelector: homeHeading,
+    async preflight(_matched, timeout, message) {
+      page.on("framenavigated", recordNavigation);
+      original = await waitForHeading(edit.after, edit.before, timeout, message);
+      return () => {
+        page.off("framenavigated", recordNavigation);
+        if (navigated) throw new Error(`${app} document navigated before the save`);
+      };
+    },
+    async observe(_matched, timeout, message) {
+      root = await waitForHeading(edit.before, edit.after, timeout, message);
+    },
+    async confirm() {
+      if (!root) throw new Error(`${app} did not capture the observed document`);
+      await verifyShelf(page, shelf, app, edit.timeoutMs, home, edit, root);
+    },
+  }), async () => {
+    page.off("framenavigated", recordNavigation);
+    await withProbeCleanup(() => release(root, "Releasing the observed document timed out"),
+      () => release(original, "Releasing the original document timed out"), "releasing the original document");
+  }, "releasing the probe documents");
 }

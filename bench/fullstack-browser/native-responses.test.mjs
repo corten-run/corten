@@ -523,8 +523,11 @@ test("only the pinned Livewire production script version leaves the typed DOM un
   assert.equal(livewire.version, "v4.4.11");
   assert.equal(livewire.source.reference, revision);
   assert.equal(livewire.dist.reference, revision);
-  // The exact public /livewire.js marker in dist/manifest.json at that revision.
-  const version = "5b639a71", prefix = "http://localhost/livewire-0123abcd";
+  const version = "7724a616", prefix = "http://localhost/livewire-0123abcd";
+  const recipe = readFileSync(new URL("../fullstack/apps/laravel/Dockerfile", import.meta.url), "utf8");
+  assert.ok(recipe.includes(`https://github.com/livewire/livewire.git ${revision}`));
+  assert.ok(recipe.includes(`'{"\/livewire.js":"${version}"}'`));
+  assert.match(recipe, new RegExp(`${version}[a-f0-9]{56} dist/livewire\\.min\\.js`));
   const src = `${prefix}/livewire.min.js?id=${version}`;
   const csrf = "synthetic-livewire-private";
   const script = (source = src, module = prefix, update = `${prefix}/update`) =>
@@ -534,7 +537,7 @@ test("only the pinned Livewire production script version leaves the typed DOM un
     f.setBody(html.replace("</body>", markup + "</body>"));
     const { observation } = await f.read();
     const result = sealedBrowserDOM(t, observation);
-    assert.doesNotMatch(JSON.stringify(observation), /livewire-0123abcd|5b639a71|eb714c1b|synthetic-livewire-private|synthetic-private/);
+    assert.doesNotMatch(JSON.stringify(observation), /livewire-0123abcd|7724a616|5b639a71|eb714c1b|synthetic-livewire-private|synthetic-private/);
     return { observation, result };
   };
   const control = await project(script(`${prefix}/livewire.min.js`));
@@ -546,6 +549,7 @@ test("only the pinned Livewire production script version leaves the typed DOM un
   assert.deepEqual(pinned.observation.events, control.observation.events);
 
   for (const [label, markup, html] of [
+    ["unpatched-release-marker", script(src.replace(version, "5b639a71"))],
     ["previous-lock-marker", script(src.replace(version, "eb714c1b"))],
     ["wrong-version", script(src.replace(version, "fedcba98"))],
     ["arbitrary-query-value", script(src.replace(version, "replace-this-value"))],

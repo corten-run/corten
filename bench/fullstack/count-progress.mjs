@@ -1,5 +1,5 @@
 // Read a bounded inventory of standalone benchmark count journals. Installed outside /bench
-// by droplet.mjs so a resumed checkout cannot substitute its old count reader.
+// by the former launcher so a resumed checkout cannot substitute its old count reader.
 
 /** run-all.mjs's steps in order; the slow builds come last. */
 export const steps = ["cold-start", "fixture", "api", "count", "conform", "browser", "build"];
@@ -35,6 +35,46 @@ export function countRestartError(progress, bootId) {
 }
 const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** @param {string} progress */
+export function unfinishedBuildStart(progress) {
+  /** @type {string | undefined | null} */
+  let started = null;
+  for (const line of progress.split("\n")) {
+    const [, what, step, boot] = line.trim().split(" ");
+    if (step !== "build") continue;
+    if (what === "start") started = boot;
+    if (what === "end") started = null;
+  }
+  return started;
+}
+
+/** The unattended child must be the app the current boot's build journal just recorded.
+ * @param {string} progress
+ * @param {string | null} boot
+ * @param {string} app
+ */
+export function journalOwnsBuild(progress, boot, app) {
+  if (!boot || !BOOT_ID.test(boot) || !progress.endsWith("\n") || unfinishedBuildStart(progress) !== boot) return false;
+  const [, what, recorded, ...extra] = progress.slice(0, -1).split("\n").at(-1)?.split(" ") ?? [];
+  return what === "build" && recorded === app && extra.length === 0;
+}
+
+/**
+ * An unfinished build may have left daemon-side containers. The start is written and synced
+ * before the first app; only its end or a known different boot permits automatic reset.
+ * The caller checks countRestartError first, including the torn progress-line check.
+ * @param {string} progress
+ * @param {string | null} bootId
+ */
+export function buildRestartError(progress, bootId) {
+  const started = unfinishedBuildStart(progress);
+  if (started === null) return null;
+  const why = !started || !BOOT_ID.test(started) ? "its build step's start recorded no boot ID"
+    : !bootId || !BOOT_ID.test(bootId) ? "this boot's ID cannot be read"
+    : started === bootId ? "it started again in the boot its build step started in" : null;
+  return why && `the round stopped in its build step and ${why}, so Docker build containers may still run; nothing more runs on this host`;
+}
+
 // Bound what the controller and start guard read. The final clear compares a digest.
 export const journalBudget = 32_768;
 export const journalName = "results-[A-Za-z0-9._-]+\\.progress";
@@ -60,12 +100,21 @@ export function readCountProgress(output) {
   return { boot, journals };
 }
 
-/** @param {ReturnType<typeof readCountProgress>} snapshot @param {string} [except] */
+/**
+ * Keep the installed start guard's entry point and progress-v1 payload stable.
+ * @param {ReturnType<typeof readCountProgress>} snapshot
+ * @param {string} [except]
+ */
 export function hostCountError(snapshot, except) {
   if (!snapshot) return "the droplet's boot ID and progress journals could not be read, so whether a perf or probe may still run is not known";
   for (const [file, text] of snapshot.journals) {
     if (file === except) continue;
     const why = countRestartError(text, snapshot.boot);
+    if (why) return `${file}: ${why}`;
+  }
+  for (const [file, text] of snapshot.journals) {
+    if (file === except) continue;
+    const why = buildRestartError(text, snapshot.boot);
     if (why) return `${file}: ${why}`;
   }
   return null;

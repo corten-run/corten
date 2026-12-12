@@ -22,7 +22,7 @@ const server = productionServer((req, res) =>
     : handle(req, res));
 // Do not put a smaller pending-connection queue in front of the matched admission limit.
 server.listen({ port, host: hostname, backlog: server.maxConnections },
-  () => console.log(`Next.js listening on ${hostname}:${port}`));
+  () => console.log(`Next.js listening on ${hostname}:${server.address().port}`));
 
 let closing = false;
 async function stop() {

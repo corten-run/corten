@@ -75,30 +75,22 @@ async fn the_app_begins_the_shutdown_a_signal_would() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (told, mut heard) = mpsc::unbounded_channel();
-    let app = App::new(url::router()).own_http1(false).task("watch", move |signal: Signal| async move {
+    let app = App::new(url::router()).task("watch", move |signal: Signal| async move {
         let _ = told.send(signal.aborted().await);
     });
     let server = tokio::spawn(corten::serve_on(vec![listener], app));
-    let native = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let native_addr = native.local_addr().unwrap();
-    let native_server = tokio::spawn(corten::serve_on(vec![native], App::new(url::router()).own_http1(true)));
-
-    let mut switched = Vec::new();
-    for addr in [addr, native_addr] {
-        let mut stream =
-            send(addr, "GET /switch HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: echo\r\n\r\n").await;
-        let response = tokio::time::timeout(Duration::from_secs(5), async {
-            let mut bytes = Vec::new();
-            while !bytes.ends_with(b"\r\n\r\n") {
-                bytes.push(stream.read_u8().await.unwrap());
-            }
-            bytes
-        })
-        .await
-        .unwrap();
-        assert!(response.starts_with(b"HTTP/1.1 101 "), "{response:?}");
-        switched.push(stream);
-    }
+    let mut switched =
+        send(addr, "GET /switch HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: echo\r\n\r\n").await;
+    let response = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            bytes.push(switched.read_u8().await.unwrap());
+        }
+        bytes
+    })
+    .await
+    .unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 101 "), "{response:?}");
 
     let mut live = send(addr, "GET /live HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
     assert_eq!(head(&mut live).await, "HTTP/1.1 200");
@@ -118,20 +110,15 @@ async fn the_app_begins_the_shutdown_a_signal_would() {
     let mut answer = String::new();
     tokio::time::timeout(Duration::from_secs(5), slow.read_to_string(&mut answer)).await.expect("the slow request").unwrap();
     assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("done"), "a request in progress finishes: {answer}");
-    for server in [server, native_server] {
-        tokio::time::timeout(Duration::from_secs(5), server).await.expect("serve_on did not return").unwrap().unwrap();
-    }
+    tokio::time::timeout(Duration::from_secs(5), server).await.expect("serve_on did not return").unwrap().unwrap();
     assert!(TcpStream::connect(addr).await.is_err(), "the listener is closed");
-    assert!(TcpStream::connect(native_addr).await.is_err(), "the native listener is closed");
-    for mut stream in switched {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            let mut notice = [0; 8];
-            stream.read_exact(&mut notice).await.unwrap();
-            assert_eq!(&notice, b"draining");
-            stream.write_all(b"x").await.unwrap();
-            assert_eq!(stream.read(&mut notice).await.unwrap(), 0);
-        })
-        .await
-        .expect("switched work is told to stop but does not hold up shutdown");
-    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut notice = [0; 8];
+        switched.read_exact(&mut notice).await.unwrap();
+        assert_eq!(&notice, b"draining");
+        switched.write_all(b"x").await.unwrap();
+        assert_eq!(switched.read(&mut notice).await.unwrap(), 0);
+    })
+    .await
+    .expect("switched work is told to stop but does not hold up shutdown");
 }

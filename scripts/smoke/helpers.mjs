@@ -1,4 +1,5 @@
 import { chromium, firefox, webkit } from "@playwright/test";
+import { browserBug } from "../browser-bugs.mjs";
 import { steady } from "../steady.mjs";
 import { stall } from "../stall.mjs";
 import { validateServer, httpChecks } from "./http.mjs";
@@ -149,13 +150,26 @@ export function watchRoute(page, name, match, respond) {
   };
   return {
     install: () => driverStep(`${name}: install route`, page.route(match, handler)),
-    remove: () => cleanUp(
-      () => driverStep(`${name}: remove route`, page.unroute(match, handler)),
-      async () => {
+    remove: async () => {
+      /** @type {unknown[]} */
+      const errors = [];
+      try {
+        await driverStep(`${name}: remove route`, page.unroute(match, handler));
+      } catch (error) {
+        errors.push(error);
+      }
+      try {
         await driverStep(`${name}: drain route callbacks`, Promise.all(active), 10_000);
-        if (failure) throw failure.error;
-      },
-    ),
+      } catch (error) {
+        errors.push(error);
+      }
+      // Check even if the drain timed out on a different callback.
+      if (failure) errors.unshift(failure.error);
+      if (errors.length) {
+        for (const secondary of errors.slice(1)) console.error("smoke cleanup:", secondary);
+        throw errors[0];
+      }
+    },
   };
 }
 
@@ -208,6 +222,22 @@ export function openPage(context, name) {
  * @type {WeakMap<import("@playwright/test").Browser, import("@playwright/test").Browser["newContext"]>} */
 const beforeInit = new WeakMap();
 
+/** @type {WeakMap<import("@playwright/test").Browser, () => void>} */
+const bugScripts = new WeakMap();
+
+/** @param {import("@playwright/test").Browser} browser */
+export function watchlistBrowserBug(browser) {
+  return browserBug(browser, (script) => bugScripts.set(browser, script));
+}
+
+/** @param {import("@playwright/test").Browser} browser
+ * @param {import("@playwright/test").BrowserContext} context */
+async function initSmokeContext(browser, context) {
+  if (beforeInit.has(browser)) await installTrustedTypes(context);
+  const script = bugScripts.get(browser);
+  if (script) await driverStep("install smoke WebKit CSP reporter", context.addInitScript(script));
+}
+
 /** Give the caller custody before init. Its setup clock must never include a close that init
  * failure requires. A context that arrives after the acquisition step failed is closed uninitialized.
  * @param {import("@playwright/test").Browser} browser
@@ -235,7 +265,7 @@ export async function openOwnedContext(browser, name, { options, closeMs, step }
   }
   return {
     context,
-    async init() { if (open) await installTrustedTypes(context); },
+    init: () => initSmokeContext(browser, context),
     close: async () => closeContext(context, name, closeMs),
   };
 }
@@ -254,13 +284,7 @@ export async function withContext(browser, name, run, options, closeMs) {
       await init();
       return await run(context);
     } catch (error) {
-      // Closing the context drops its requests from the suite's later failure report.
-      const loading = pending(context);
-      if (loading.length) console.log(`[${engine}] ${name}: still loading before context cleanup:\n${loading.join("\n")}`);
-      if (error instanceof Error && loading.length) {
-        const requests = [...inflight].filter(([, at]) => at.context === context).map(([request]) => request);
-        failedRequests.set(error, [...(failedRequests.get(error) ?? []), ...requests]);
-      }
+      preservePendingRequests(context, name, error);
       throw error;
     }
   }, close);
@@ -427,11 +451,11 @@ function trusting(browser) {
   browser.newContext = async (...args) => {
     const context = await newContext(...args);
     try {
-      await installTrustedTypes(context);
+      await initSmokeContext(browser, context);
     } catch (error) {
       // The caller never gets the context if its init script fails.
       try {
-        await closeContext(context, "smoke Trusted Types setup");
+        await closeContext(context, "smoke context setup");
       } catch (cleanup) {
         console.error("smoke cleanup:", cleanup);
       }
@@ -472,6 +496,17 @@ function pending(only) {
       if (page && !c.pages.has(page)) c.pages.set(page, c.pages.size + 1);
       return `  ${now - at}ms page ${c.n}.${page ? c.pages.get(page) : "worker"} ${r.method()} ${r.url()} (${r.resourceType()})`;
     });
+}
+
+/** Closing the context drops its requests from the suite's later failure report.
+ * @param {import("@playwright/test").BrowserContext} context @param {string} name @param {unknown} error */
+export function preservePendingRequests(context, name, error) {
+  const loading = pending(context);
+  if (loading.length) console.log(`[${engine}] ${name}: still loading before context cleanup:\n${loading.join("\n")}`);
+  if (error instanceof Error && loading.length) {
+    const requests = [...inflight].filter(([, at]) => at.context === context).map(([request]) => request);
+    failedRequests.set(error, [...(failedRequests.get(error) ?? []), ...requests]);
+  }
 }
 
 /**

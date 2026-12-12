@@ -473,7 +473,10 @@ attributes for native validation, and `Bounds::read` gives the handler the numbe
 the bounds, or `None` for the field's message, whatever the client sent.
 For an integer range, the input's `max` is the last whole step from `min`: a range
 from 1 to 10 in steps of 4 writes `max="9"`. `Bounds::max()` still returns 10.
-Floating-point ranges keep their declared maximum.
+Floating-point ranges keep their declared maximum as a typed value. For a stepped
+`f32`, if the drawn cap would block its only usable grid spelling, the input can
+write that spelling as `max` and as the prefill for the maximum. Both read as the
+original cap, and `Bounds::read` still enforces the same rule.
 
 ```rust,ignore
 const COPIES: Bounds<u32> = Bounds::new(0, 3); // decimals: Bounds::new(0.0, 10_000.0).step(0.01)
@@ -2051,7 +2054,7 @@ An export too large to hold (every order as CSV, an archive) is `Media::stream(t
 with `chunks` a stream of `Result<Bytes, E>`: each chunk goes out as it is made, so the client
 has the first before the last exists, and the stream is pulled only as fast as the client reads,
 so memory stays at a few chunks. When the connection drops the stream, it also drops what makes
-it: a cursor closes, a channel's sender fails. With `own_http1`, a clean close can look like a
+it: a cursor closes, a channel's sender fails. A clean close can look like a
 half-close, so this need not happen as soon as the client leaves
 ([connection behavior](app.md#cortens-own-connection)). Read what can fail before returning it (the
 first page of rows, the file being there), since that error is still an error page; once the
@@ -2067,7 +2070,7 @@ the connection ends there as for a failure. A text type is compressed a chunk at
 else gzip, never brotli, ended when the stream ends; uncompressed for a client that takes neither
 zstd nor gzip), so make chunks of some kilobytes, a few hundred rows, not a row each. No `ETag`
 is made for a stream, and the request's deadline bounds the handler, not the download:
-`App::send_timeout` bounds a stalled write (and a quiet wait after a FIN with `own_http1`),
+`App::send_timeout` bounds a stalled write (and a quiet wait after a FIN),
 but a client that keeps its sending side open can still wait on a source that has stopped making
 chunks. Give each page's read a time limit (a query timeout). A failed chunk is logged with the media type only, so its error should
 say which export it was.

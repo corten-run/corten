@@ -17,8 +17,8 @@ import { fanoutJourney, waitForFanoutDrain } from "./fanout.mjs";
 import { portFor, settingsFor, workloadFor } from "./native.mjs";
 import { browserJourney, liveRuntimeBinding, liveRuntimeSources, runLiveAdapters } from "./parity.mjs";
 import { verifyRound } from "./verify.mjs";
-import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity } from "../workloads/isolated/host-lifetime.mjs";
-import { liveActorCpus } from "../workloads/isolated/native-roles.mjs";
+import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity } from "../fullstack-browser/docker-gate.mjs";
+import { liveActorCpus } from "../workloads/native-cpus.mjs";
 
 const group = "live-delivery", workload = workloadFor();
 const settings = settingsFor(group, "normal");

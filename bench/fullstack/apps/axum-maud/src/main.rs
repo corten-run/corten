@@ -9,6 +9,7 @@ mod items;
 mod marketplace;
 mod marketplace_page;
 mod model;
+mod native_pool;
 mod pages;
 mod record_http;
 
