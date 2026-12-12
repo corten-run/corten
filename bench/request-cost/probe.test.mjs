@@ -169,6 +169,35 @@ test("an incomplete body reset is proved by a same-socket read error after the i
       await assert.rejects(countedTrace([...complete, ...next, ok(nr, name, "0"), ...complete], two), /body reset trace/);
     }
   });
+  await t.test("identifies the unknown syscall or wrong number without publishing arguments", async () => {
+    const pointer = "0x1ffefeddb0";
+    const args = `3, ${pointer}, 0x0, 526336`;
+    for (const [nr, name] of [[777, "unknown_call"], [43, "accept4"]]) {
+      const rejected = ok(nr, name, args, "Failure(0xb)");
+      const lines = complete.with(setup.length - 1, rejected);
+      await assert.rejects(countedTrace(lines), {
+        message: `body reset trace has an unsupported syscall at warmup entry 4: sys_${name} (${nr}), args [dec:1, hex:10, hex:1, dec:6]; expected accept4 then result -11`,
+      });
+    }
+  });
+  await t.test("names both valid paths when a syscall replaces the optional clock or first read", async () => {
+    const lines = complete.with(setup.length, ok(777, "unknown_call", ""));
+    await assert.rejects(countedTrace(lines), {
+      message: "body reset trace has an unsupported syscall at warmup entry 5: sys_unknown_call (777), args []; expected clock_gettime then result 0, or recvfrom then result -11",
+    });
+  });
+  await t.test("bounds the refusal for oversized names, numbers and arguments", async () => {
+    const secret = "private_argument";
+    const rejected = ok("9".repeat(1000), "unknown_" + "x".repeat(1000),
+      ["0x" + "b".repeat(1000), secret, ...Array(20).fill("-99")].join(", "));
+    await assert.rejects(countedTrace(complete.with(setup.length - 1, rejected)), error =>
+      error instanceof Error &&
+      error.message.includes("warmup entry 4: sys_unknown_") &&
+      error.message.includes("args [hex:99+, symbol, signed:2") &&
+      error.message.includes("16 more]; expected accept4 then result -11") &&
+      !error.message.includes(secret) && !error.message.includes("bbbb") && !error.message.includes("9999") &&
+      !error.message.includes("-99") && error.message.length <= 300 && !error.message.includes("\n"));
+  });
   await t.test("refuses duplicate and orphan wait completions", async () => {
     for (const orphan of [wake, interrupted]) {
       await assert.rejects(countedTrace([...complete, wake, orphan, ...clocks(2), ...complete], two), /unmatched syscall result/);
@@ -221,6 +250,10 @@ test("an incomplete body reset is proved by a same-socket read error after the i
       await assert.rejects(checkBodyResetTrace(path, { ...cuts, [key]: cuts[key] - 1 }, counted), /partial line/);
     }
     await assert.rejects(checkBodyResetTrace(path, { ...cuts, after: shutdown }, counted), /blocked final poll/);
+    const withMismatch = complete.with(setup.length - 1, listenerEmpty.replace("(288)", "(43)"));
+    await assert.rejects(countedTrace([...warm, warmDumpStart, ...repair, warmDumpEnd, ...next, ...withMismatch], counted), {
+      message: "body reset trace has an unsupported syscall at counted entry 6: sys_accept4 (43), args [dec:1, hex:2, hex:2, dec:6]; expected accept4 then result -11",
+    });
   });
   for (const [name, between] of [
     ["two ready events", [wake.replace("0x1", "0x2"), ...clocks(2)]],

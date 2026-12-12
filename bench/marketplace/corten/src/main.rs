@@ -212,7 +212,8 @@ mod tests {
             assert_eq!(item.status(), StatusCode::OK);
             assert_eq!(home.status(), StatusCode::OK);
             assert!(item.text().contains(r#"href="/" data-reload"#));
-            let (Some(item_shell), Some(home_shell)) = (item.headers().get("corten-shell"), home.headers().get("corten-shell")) else {
+            let (Some(item_shell), Some(home_shell)) = (item.headers().get("corten-shell"), home.headers().get("corten-shell"))
+            else {
                 panic!("both pages must send a shell key");
             };
             assert_ne!(item_shell, home_shell, "a shared shell can use ordinary client navigation");
@@ -662,16 +663,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_json_does_not_reuse_upstream_connections() {
+    async fn native_json_reuses_a_warm_connection_but_not_an_expired_one() {
         let upstream = ClosingUpstream::start(include_str!("../tests/marketplace.json"));
         let app = app(Source::api(&upstream.at).unwrap(), false).test();
         let item = api::Record { id: "item_1" };
         for _ in 0..2 {
             assert_eq!(app.get(&item).await.status(), StatusCode::OK);
         }
+        tokio::time::sleep(source::UPSTREAM_IDLE + std::time::Duration::from_millis(100)).await;
+        assert_eq!(app.get(&item).await.status(), StatusCode::OK);
         let seen = upstream.stop();
-        assert_eq!(connections(&seen, "GET /marketplace/records/item_1 HTTP/1.1"), [0, 1], "{seen:?}");
-        assert_eq!(seen.iter().filter(|(_, _, event)| matches!(event, Seen::Answered(_))).count(), 2, "{seen:?}");
+        let line = "GET /marketplace/records/item_1 HTTP/1.1";
+        let answers: Vec<_> = seen
+            .iter()
+            .filter_map(|(_, c, event)| match event {
+                Seen::Answered(path) => Some((*c, path.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers, [(0, line), (0, line), (1, line)], "{seen:?}");
     }
 
     /// An item page whose upstream connection sat idle past the fixture's keep-alive is answered

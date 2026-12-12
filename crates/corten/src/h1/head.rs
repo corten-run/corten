@@ -645,6 +645,18 @@ std::thread_local! {
 }
 
 impl Output<'_> {
+    /// A second router kept the GET representation's fields but not its content. Use the
+    /// ordinary GET framing rules for HTTP/1.1, without writing even a chunk terminator.
+    pub(crate) fn relayed_head(self) -> Written {
+        let Self { out, parts, asked } = self;
+        if asked.head && asked.http11 && parts.version != Version::HTTP_10 && has_length(parts.status) {
+            write(out, parts.status, parts.version, &mut parts.headers, Known::Unknown, Asked { head: false, ..asked })
+                .map(|(_, last)| (Coding::Length(0), last))
+        } else {
+            write(out, parts.status, parts.version, &mut parts.headers, Known::Nothing, asked)
+        }
+    }
+
     #[inline(never)]
     pub(crate) fn json(self, fields: &crate::app::JsonFields, length: u64) -> Written {
         if !self.asked.http11 || self.parts.version != Version::HTTP_11 || self.parts.status != StatusCode::OK {

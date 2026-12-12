@@ -1,0 +1,54 @@
+# Benchmark results
+
+These reports compare the measured adapters on the same workload within each run. They are
+observations at the listed commits and host sizes, not a framework-wide ranking or a comparison
+between runs. A failed, incomplete, or unsupported cell is not a zero. The reports retain the
+native verdicts; publication does not requalify a run.
+
+## Republish a group
+
+From the repository root, with the downloaded output of the
+[#3073 Run a benchmark group on a throwaway droplet with its own runner](https://github.com/corten-run/corten/pull/3073) already on disk:
+
+    node bench/results/publish.mjs <group> <downloaded-run-directory> [reporter-checkout]
+
+Pass the directory containing the completed run's `remote.json` and `results/`, even if the
+runner exited nonzero. The command updates that group's report, measured commit, small
+regeneration inputs, and this index. It never runs a benchmark or talks to the benchmark host.
+Pass the path to a trusted local reporter checkout if the native tool here cannot read that
+run's summary. For example, the published c-32 Catalog run needs the checkout that knows
+its c-32 layout.
+
+Catalog, Marketplace and JSON API use their native report tools on the downloaded inputs.
+The publication keeps structured tables, not source traces or free-form error output.
+The native tools calculate those table values at import; to apply a new calculation,
+republish from the downloaded run. Other groups keep just the counts, status and measurements
+used by the publication script.
+
+[Mixed Production](mixed-production/report.md) reports functional findings alongside
+load-paced operation rates, not successful throughput. A steady window can record a rate
+without passing its timing checks, so the table shows recorded and accepted counts separately.
+A successful launcher exit does not mean the functional gate passed.
+
+Regenerate any checked-in report without the download:
+
+    node bench/results/publish.mjs <group>
+
+Review the result against the source summary before committing. Publish no logs, traces,
+raw archives, credentials, host identifiers, or captured pages.
+
+<!-- Group index -->
+
+| Group | What it measures | Measured commit | Date (UTC) | Result |
+|---|---|---|---|---|
+| catalog-page | Lean HTML rendering from memory and an HTTP upstream | `ac299f4fc886` | 2026-12-11 | [Report](catalog-page/report.md) |
+| localized-marketplace | Localized HTML and neutral JSON under production load | `63aa9895c82b` | 2026-12-11 | [Report](localized-marketplace/report.md) |
+| hardening | Bounded HTTP resilience, directly and through a deployed edge | `ac299f4fc886` | 2026-12-11 | [Report](hardening/report.md) |
+| json-api | JSON API throughput, request latency, and server cost | `ac299f4fc886` | 2026-12-11 | [Report](json-api/report.md) |
+| mixed-production | Mixed production journeys and steady operation rates | `ac299f4fc886` | 2026-12-11 | [Report](mixed-production/report.md) |
+| fullstack-browser | Native Marketplace journeys across browser profiles | `ac299f4fc886` | 2026-12-11 | [Report](fullstack-browser/report.md) |
+| client-heavy | Mounting and updating interactive browser screens | `ac299f4fc886` | 2026-12-11 | [Report](client-heavy/report.md) |
+| live-delivery | Delivery and slow-reader behavior with bounded browser fan-out | `ac299f4fc886` | 2026-12-11 | [Report](live-delivery/report.md) |
+| recoverable-live | Reconnect, replay, and snapshot recovery plus bounded fan-out | `ac299f4fc886` | 2026-12-11 | [Report](recoverable-live/report.md) |
+
+<!-- End group index -->

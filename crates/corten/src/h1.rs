@@ -1793,7 +1793,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             asked.keep_alive = false;
         }
         let (mut parts, body) = answer.into_parts();
-        let shape = body.body.framing();
+        let shape = if TUNNEL { crate::body::Framing::Ordinary(head::Known::Nothing) } else { body.body.framing() };
         if self.waited {
             head::tick();
             self.waited = false;
@@ -1811,6 +1811,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             }
             crate::body::Framing::Json(read) => {
                 read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
+            }
+            crate::body::Framing::RelayedHead => {
+                head::Output { out: &mut self.out, parts: &mut parts, asked: framing }.relayed_head()
             }
         }
         .map(|(coding, last)| (coding, TUNNEL || last));

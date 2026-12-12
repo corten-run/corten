@@ -41,6 +41,13 @@ commits. This measures neither an early refusal nor socket work or latency. Repo
 staged GET (`--ignored --exact request_cost`, with `ROUTER_TARGET` unset) alongside the 405.
 Do not subtract that GET's count from the 405: the two cases do different work.
 
+For a middleware that returns another router's HEAD, build the all-feature release library
+tests and count `--ignored --exact tests::cache::relayed_head_cost` with the same two
+`ROUTER_REQUESTS` values. Set `EXACT_HEAD=1` for an exact-size unheld event stream or leave
+it unset for an unsized stream. Leave `HEAD_ROUTE` unset for two staged routers, or set it to
+`outer` for coding only at the outer router, `direct` for one staged router, or `held` for
+the direct held-text control. All offer gzip; none includes writing the wire head.
+
 ## The cases
 
 Each case measures one request unless the table names a request pair. The `api` and `pages`
@@ -971,11 +978,19 @@ stay together on one runner; all turnover readings use the other.
    exit status. If neither attempt gives a count, the summary says `no figure` for the row
    and lists each reason under **Runs that gave no figure**. A reading is never taken again
    for its figure.
+   When `body-reset-own` refuses an unsupported syscall, the uploaded `.refused` line and
+   the verdict summary show the traced name and number, argument types and digit widths
+   without values, and the expected step. The one-based entry index counts serving-thread syscall
+   entries from the first accept in warmup and starts over after the warmup dump. The line
+   is bounded; the raw Valgrind log is not saved as evidence.
 4. The verdict verifies the two parts against the checkout, run and attempt, build records,
    and exact disjoint file inventories before assembling the original comparison input. A
    missing, wrong or failed part cannot pass as a scope skip. Cancellation or a skipped
-   comparison on a counted run cannot count as a completed verdict. To retry an infrastructure
-   failure, rerun all jobs: the verdict does not combine artifacts across attempts. It runs
+   comparison on a counted run cannot count as a completed verdict. To retry an inconclusive
+   verdict, rerun the full workflow with `gh run rerun <id>`, not `--failed` or `--job`.
+   A partial rerun can leave the build or readings in a previous attempt, and the verdict
+   does not combine artifacts across attempts. A full rerun rebuilds both probes and takes
+   both readings again. The verdict runs
    `compare.mjs` on the joined directories with the pull request's description, and
    writes what it prints to the job's summary: for each case base, head, the difference and
    the percent, every count of every run with its longest window and the most that other

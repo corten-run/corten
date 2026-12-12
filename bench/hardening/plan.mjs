@@ -14,6 +14,7 @@ export const sources = ["fixture", "api"];
 export const apps = selectedApps("hardening");
 export const appSourcePath = (app, path) => app === "corten"
   ? path === "Cargo.toml" || path === "Cargo.lock" || path === "bench/json-api/corten-source-http.rs"
+    || path === "bench/json-api/native_pool.rs" || path === "bench/json-api/native_pool_tests.rs"
     || path.startsWith("crates/") || path.startsWith("bench/marketplace/corten/")
   : path.startsWith(`bench/fullstack/apps/${app}/`);
 export const appSourceRows = (app, files) => files.filter(({ path }) => appSourcePath(app, path))
