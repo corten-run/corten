@@ -54,7 +54,9 @@ impl HyperOffer {
     fn commit_tunnel(&self, commit: Option<&TunnelCommit>) -> bool {
         match (self.0 .0.close(), commit) {
             (Pending::Admitted(_), None) => true,
-            (Pending::Work((on, start)), Some(TunnelCommit(Registered::Hyper(request)))) if Arc::ptr_eq(&self.0 .0, &request.0) => {
+            (Pending::Work((on, start)), Some(TunnelCommit(Registered::Hyper(request))))
+                if Arc::ptr_eq(&self.0 .0, &request.0) =>
+            {
                 start(on);
                 true
             }

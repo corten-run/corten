@@ -1814,7 +1814,7 @@ async fn a_connect_acceptance_follows_the_body_not_the_head() {
                 })
             })
             .layer(tower::util::MapResponseLayer::new(move |res: Response| {
-                let mut res = if keep { Response::new(res.into_body()) } else { res.map(|_| Body::empty()) };
+                let mut res = if keep { Response::new(res.into_body()) } else { res.map(|_| Body::from("replacement")) };
                 *res.status_mut() = StatusCode::CREATED;
                 res
             }));
