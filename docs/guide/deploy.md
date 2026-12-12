@@ -764,6 +764,11 @@ frames the bytes, so a content coding goes inside it as usual. When your app alr
 whole payload, return the bytes rather than a custom stream with the same length. If it knows
 a streamed representation's version without reading it, it can send its own `ETag` and answer
 conditional requests itself; setting the header alone does not implement that comparison.
+When middleware returns another
+router's answer to the same `HEAD`, discarding the content does not turn a stream into held
+bytes: the relayed head keeps the GET representation's coding and does not invent a zero length.
+For an unheld stream an HTTP/1.1 relay repeats the GET's chunked framing when applicable,
+without sending a chunk terminator. A direct HEAD need not repeat that transfer coding.
 
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for

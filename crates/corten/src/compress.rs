@@ -684,9 +684,8 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
     // A body of stated size Corten does not hold (an app's own `Body::new`, or what the tag stage
     // read from one) goes out as a buffered one does: uncoded, with its length and its trailer
     // frames. An event stream of no stated size, or held bytes, is coded.
-    if crate::http::transfer_coded(res.headers())
-        || (http_body::Body::size_hint(res.body()).exact().is_some() && res.body().held().is_none())
-    {
+    let state = res.body().stream_state();
+    if crate::http::transfer_coded(res.headers()) || (state == crate::body::StreamState::Sized && res.body().held().is_none()) {
         return finish_unencoded(res, pending);
     }
     let Some(coder) = coding.and_then(StreamCoder::new) else {
@@ -724,6 +723,11 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
             }
         }
     });
+    if state == crate::body::StreamState::Discarded {
+        // If the outer request is HEAD, stripping this stream keeps the inner HEAD's framing.
+        // For a GET borrowing that same answer, polling still finishes the empty coded member.
+        return Response::from_parts(parts, Body::encoded_head(chunks));
+    }
     #[cfg(feature = "feed")]
     let body = Body::from_encoded_stream(chunks, live_feed);
     #[cfg(not(feature = "feed"))]
