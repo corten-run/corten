@@ -828,7 +828,8 @@ on Linux with strace and the normal probe libraries. A separate job after the ve
 one native trace per distinct build for kept depth-one `get`, `post` and `get-10-own`
 (HTTP/1.0 on the own connection). This covers a read, a body and an explicitly kept own
 connection without tracing the whole case matrix. It neither changes nor reads the gated
-counts or their retries. Identical binaries with matching capabilities give one observation.
+counts or their retries. Identical binaries with matching capabilities give one observation;
+when both binaries are observed the masked answers for the case must match.
 
 The driver checks each reply on one socket. The two cuts are completed writes to the
 accepted descriptor at exactly the cumulative response bytes the client read after 240

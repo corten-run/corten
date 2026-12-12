@@ -42,7 +42,8 @@ test("native syscall totals subtract warm calls and count completed calls on all
   assert.match(report, /Total\*\* \| 4 \| 0\.004 \|/);
   for (const bad of ["", trace.trimEnd(), trace.replace("17 recvfrom", "bad 17 recvfrom"),
     trace.replace("clock_nanosleep resumed", "futex resumed"), trace.replace("= 0x30\n", "= 0x31\n"),
-    trace.replace("17 close(0xa)", "17 close(0xb)"), trace.replace("17 +++ exited with 0 +++\n", "")]) {
+    trace.replace("17 close(0xa)", "17 close(0xb)"), trace.replace("17 +++ exited with 0 +++\n", ""),
+    trace.replace("18 +++ exited with 0 +++\n", "")]) {
     assert.match(await reportCase("head", "get", async () => read(bad)), /unavailable \| unavailable \|$/);
   }
   assert.match(await reportCase("head", "get", async () => { throw new Error("strace not installed"); }), /unavailable/);

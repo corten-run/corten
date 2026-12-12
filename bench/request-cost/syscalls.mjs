@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WARM, COUNTED } from "./figures.mjs";
@@ -16,6 +16,7 @@ export function syscallWindow(trace, pid, warm, end) {
   if (!(warm > 0 && end > warm && trace.endsWith("\n"))) refuse();
   /** @type {Map<string, string>} */
   const pending = new Map();
+  const live = new Set();
   /** @type {Map<string, number>} */
   const counts = new Map();
   /** @type {Map<string, number> | undefined} */
@@ -27,10 +28,11 @@ export function syscallWindow(trace, pid, warm, end) {
     if (!row) return refuse();
     const [, tid, record] = row;
     if (record === "+++ exited with 0 +++") {
-      if (pending.has(tid)) refuse();
+      if (pending.has(tid) || !live.delete(tid)) refuse();
       if (Number(tid) === pid) exited = true;
       continue;
     }
+    live.add(tid);
     let call = record;
     if (record.endsWith("<unfinished ...>")) {
       if (pending.has(tid)) refuse();
@@ -68,26 +70,27 @@ export function syscallWindow(trace, pid, warm, end) {
     if (bytes === warm) baseline = new Map(counts);
     finished ||= bytes === end;
   }
-  if (!exited || !closed || pending.size || !finished || !baseline) return refuse();
+  if (!exited || live.size || !closed || pending.size || !finished || !baseline) return refuse();
   for (const [name, count] of baseline) counts.set(name, counts.get(name) - count);
   return counts;
 }
 
-/** @param {string} binary @param {string} name @param {string} cpu @param {number} port */
-async function measure(binary, name, cpu, port) {
+/** @param {string} binary @param {string} name @param {string} cpu @param {number} port
+ * @param {Map<string, Buffer>} answers @param {AbortSignal} interrupt */
+async function measure(binary, name, cpu, port, answers, interrupt) {
   const scratch = mkdtempSync(join(tmpdir(), "request-cost-syscalls-"));
   const syscallLog = join(scratch, "trace");
   try {
     const { configuration, own } = cases[name];
-    const deadline = AbortSignal.timeout(30_000);
+    const deadline = AbortSignal.any([AbortSignal.timeout(30_000), interrupt]);
     const probe = await start(binary, configuration, { cpu, port, own, syscallLog, deadline });
-    let warm, end;
+    let warm, end, answer;
     try {
       const connection = await connect(name, port, undefined, deadline);
       try {
         const first = await send(connection, name, WARM);
         warm = connection.socket.bytesRead;
-        const answer = await send(connection, name, COUNTED);
+        answer = await send(connection, name, COUNTED);
         assert.ok(first.equals(answer));
         end = connection.socket.bytesRead;
         await connection.finishAnswers();
@@ -99,7 +102,10 @@ async function measure(binary, name, cpu, port) {
     }
     deadline.throwIfAborted();
     assert.ok(statSync(syscallLog).size <= 16 * 1024 * 1024);
-    return syscallWindow(readFileSync(syscallLog, "utf8"), probe.pid, warm, end);
+    const counts = syscallWindow(readFileSync(syscallLog, "utf8"), probe.pid, warm, end);
+    if (answers.has(name)) assert.ok(answer.equals(answers.get(name)), "different masked answers");
+    answers.set(name, answer);
+    return counts;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -128,9 +134,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const single = hash(base) === hash(head);
   assert.ok(!single || modes[0] === modes[1]);
   console.log("### Native syscall totals (report only)\n\n| Build | Case | Syscall | Calls in 1,000 requests | Calls/request |\n| --- | --- | --- | ---: | ---: |");
-  for (const [label, binary] of single ? [["observed", head]] : [["base", base], ["head", head]]) {
-    for (const name of ["get", "post", "get-10-own"]) {
-      console.log(await reportCase(label, name, () => measure(binary, name, cpu, Number(port))));
+  const answers = new Map();
+  const interrupt = new AbortController();
+  const signals = /** @type {const} */ (["SIGHUP", "SIGINT", "SIGTERM"]);
+  const abort = (/** @type {typeof signals[number]} */ signal) => {
+    interrupt.abort();
+    process.exitCode = 128 + constants.signals[signal];
+  };
+  for (const signal of signals) process.on(signal, abort);
+  try {
+    for (const [label, binary] of single ? [["observed", head]] : [["base", base], ["head", head]]) {
+      for (const name of ["get", "post", "get-10-own"]) {
+        if (interrupt.signal.aborted) break;
+        console.log(await reportCase(label, name, () => measure(binary, name, cpu, Number(port), answers, interrupt.signal)));
+      }
     }
+  } finally {
+    for (const signal of signals) process.off(signal, abort);
   }
 }
