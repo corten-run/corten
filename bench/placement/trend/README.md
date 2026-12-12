@@ -66,14 +66,17 @@ since the row before it, or since the release when the draft says so, and opens 
 
 The previous-head comparison uses the same workloads, seeds and sizing rule, but its own
 pilot, A/A and receipts under `previous-head/` in the run directory. With no previous row the
-second pair is `not compared`. At the same head, if the previous-head reading was unread and
-no workload was flagged, a run on a later date retakes that exact pair. The new row records
-its own date and verdict and leaves the original row unchanged. Otherwise the second pair is
-`not compared`, and the row carries the earlier previous-head reading and its date, if any.
-A flagged reading is not automatically retaken; it needs a recorded maintainer decision.
-An unavailable previous commit, unresolved A/A, or difference in the pair's answers
-leaves the affected workload `not read`. Thresholds use the unrounded lower bound. Older rows have
-only the release comparison; subtracting their figures does not give a matched comparison.
+second pair is `not compared`. When the newest row has the same head, the run names that row
+by date and records no previous-head comparison. A missing previous commit, missing K,
+unresolved A/A, unreadable report or difference in the pair's answers leaves the affected
+workload `not read`. Thresholds use the unrounded lower bound.
+
+At [release readiness](../../../RELEASING.md#readiness-checkpoints), read each row's
+previous-head reading since the last release was tagged through the candidate's row.
+Every required comparison must pass for all workloads, or have a recorded
+maintainer decision for each flag (with a recovery issue) or unread workload (with a reason).
+A later row never clears either, even if it names the same head. Where an older row lacks a
+required comparison, it is unread; subtracting release-relative figures does not supply it.
 
 A row's figures are read from the run's directory, each part's `results` as the kit leaves
 them. The tag `evidence/trend-<the run's date>` keeps the reports, per-placement summaries,

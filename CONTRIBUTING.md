@@ -986,9 +986,9 @@ establish a general ranking.
 
       The release comparison can miss a step after earlier savings and cannot separate one
       merge from another. The same run compares the standing workloads with the newest
-      previous row's exact head, with a separate pilot and A/A for that pair. A lower bound
-      strictly above +0.5% flags release readiness, not a pull request. Do not subtract two
-      release-relative rows or call an unavailable comparison clear.
+      previous row's exact head when it differs, with a separate pilot and A/A for that pair.
+      A lower bound strictly above +0.5% flags release readiness, not a pull request. Do not
+      subtract two release-relative rows or call an unavailable comparison clear.
       The maintainer investigates a flagged step; when its row-over-row lower bound is at
       least +1%, bisect the first-parent merges between the two exact heads with the same
       workload and a resolved A/A at each measured midpoint. Keep the run records, confirm the

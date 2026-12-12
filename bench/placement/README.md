@@ -359,10 +359,9 @@ The previous-head pair repeats the steps with the same probe, workloads and seed
 own base, answers, pilot-sized K and A/A, under `<run dir>/previous-head/`. Budget an estimated
 6 hours of extra load turns for that pair if its K values match the 2026-12-10 row (62 and 37),
 on top of a single-pair run of about 9.4 hours wall time. The extra estimate excludes builds,
-verification and reporting; the new pair's own pilot can size a different K. See the
-[trend page](trend/README.md) for when a same-head run retakes the earlier pair or carries
-its reading. A missing exact previous commit is `not read`. Each step is one of the commands
-above with its output in the pair's `log/`:
+verification and reporting; the new pair's own pilot can size a different K. No previous row
+or a same-head row means no second pair. A missing exact previous commit is `not read`. Each
+step is one of the commands above with its output in the pair's `log/`:
 
 1. It writes the run's plan from the trend's: the two commits, the seeds and a copy of the probe.
 2. For each workload it resolves and builds a dry part and turns nothing, so a probe that does
@@ -535,11 +534,17 @@ empty.
 
 | Exit | What ended |
 | --- | --- |
-| 0 | No unread workloads or flags, including in a carried previous-head reading. |
-| 1 | At least one release or previous-head flag (including one carried from an earlier row), with no unread workloads. |
-| 3 | An unread workload in either pair or in a carried previous-head reading: 3 outranks 1, and the issue is still drafted if a release-relative workload is past its threshold. |
+| 0 | No unread workloads or flags in this run. |
+| 1 | At least one release or previous-head flag in this run, with no unread workloads. |
+| 3 | An unread workload in either pair in this run: 3 outranks 1, and the issue is still drafted if a release-relative workload is past its threshold. |
 | 2 | Refused, with nothing run, nothing made and no row. |
 | 4 | `trend.mjs` itself failed, or the page cannot accept the row. Before writing, the command refuses a changed previous row or one with this run's date or later. It keeps the row in `<run dir>/row.md` even when it cannot publish it. Run and publish one at a time; two writes can still race. |
+
+A run's exit status is not a release decision. At [release readiness](../../RELEASING.md#readiness-checkpoints),
+read every [trend row's](trend/README.md) previous-head reading since the last release was
+tagged through the candidate's row. Each required comparison must pass for all
+workloads or have a recorded maintainer decision for each flag (with a recovery issue) or
+unread workload (with a reason). A later row never clears either.
 
 `DRYRUN=1` makes every part a dry run: the row goes to `<run dir>/row.md` alone, marked, the
 page is left as it was and no issue is drafted, whatever a report holds. It exits 0 when every

@@ -10910,6 +10910,9 @@ rules something out.
     tracks the matched comparison against the prior row's head, not a subtraction of rows.
     The runner now compares the standing workloads in the same run, with a separate pilot and
     A/A. A resolved lower bound strictly above +0.5% flags release readiness, not a pull request.
+    The runner skips the comparison when the head is unchanged; the
+    [release checkpoint](../RELEASING.md#readiness-checkpoints) reads every row in the release
+    interval, so a later row cannot clear an earlier flag or unread result.
     Extra workloads remain follow-ups. For the original coverage gap, see
     [#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113).
     Maintainers bisect a step with a lower bound of at least +1% across first-parent merges
@@ -11554,8 +11557,9 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-11, fixture-checked the matched previous-head plan, unread cases and
-    strict +0.5% boundary added to `fd4467ad4a`, without a PMU run;
+    Last checked: 2026-12-12, fixture-checked `533e95a21` for matched previous-head plans, unread
+    cases, the strict +0.5% boundary and same-head rows that leave earlier readings intact, without
+    a PMU run;
     2026-12-11, checked the standing row's scope on `ac299f4fc8` against release
     readiness and the archived margin replay in [Choice 72](#choice-placement-runs);
     2026-12-11, the local Linux `parked-upload-reset/v5` check, one probe binary read by two kits:

@@ -29,20 +29,26 @@ keeping or changing the cadence. No schedule is in effect until approved.
    required checks, candidate-versus-tag evidence below, publication approval or any applicable
    P0/P1 defect. For a release from `main`, take the
    [standing trend](bench/placement/trend/README.md) row for the candidate against the last
-   release's tag and, when the newest previous row names a different head, against that exact
-   head. Normally every workload in each required comparison must be read, its A/A must
-   resolve, and no workload may be flagged. The release threshold is a lower bound at or above
-   +2%; a previous-head lower bound strictly above +0.5% also flags the row. With no previous
-   row there is no second comparison. At the same head, a later run retakes the exact earlier
-   previous-head pair if it was unread and no workload was flagged. Otherwise it records
-   `not compared` and carries the earlier previous-head reading, if any. Resolve outstanding
-   unread readings and flags before release. A flagged result is not automatically retaken;
-   it needs a recorded maintainer decision. Do not infer the comparison from old release-relative rows.
-   A row for another commit or tag does not qualify, except for the preparation-only allowance
-   below. Keep the row and its receipts with the release record before tagging; do not advance
-   the candidate by merging its results into `main` first. Publish the row to the trend page
-   separately. Request Cost's counts do not replace the row. An unread row may be taken again
-   on a later date only if no workload was flagged; keep both rows.
+   release's tag. Normally every workload in that comparison must be read, its A/A must
+   resolve, and no lower bound may reach +2%.
+
+   At the release checkpoint, read the previous-head reading in every trend row since the
+   last release was tagged, through the candidate's row inclusive. Do not skip intervening
+   rows that name a different release baseline.
+   Each required comparison must pass for every workload, or have a recorded maintainer
+   decision in the release record for each exception: accept a flag (a lower bound strictly
+   above +0.5%) with a linked recovery issue, or accept an unread workload with the reason.
+   A later row never clears an earlier row's flag or unread reading. A row with no
+   predecessor or the same head as its predecessor needs no previous-head comparison and
+   is not a pass for any other row. If a historical row lacks a comparison it would have
+   needed, treat it as unread; do not infer it from release-relative figures.
+
+   The candidate's row must name that exact commit and release tag, except for the
+   preparation-only allowance below. Keep the row and its receipts with the release record
+   before tagging; do not advance the candidate by merging its results into `main` first.
+   Publish the row to the trend page
+   separately. Request Cost's counts do not replace the row. An unread release comparison
+   may be taken again on a later date only if no workload was flagged; keep both rows.
 
    For an urgent patch prepared on `main` or a fix there with an accepted correctness cost, still
    take and record the row. An unread or flagged row goes to the maintainer for a recorded
