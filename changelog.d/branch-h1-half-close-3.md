@@ -1,2 +1,0 @@
-- `corten-run` now needs `tokio` 1.47 or later, the first release whose `net` feature uses the `socket2` 0.6 that `own_http1`'s closing read depends on.
-  See [#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406).

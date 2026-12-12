@@ -1,1 +1,0 @@
-- Mixed Production replay checks saved native forms without requiring the live write transport in the archive. See [#2515 Mixed Production r162 refuses its saved forms because replay requires live transport](https://github.com/corten-run/corten/issues/2515).

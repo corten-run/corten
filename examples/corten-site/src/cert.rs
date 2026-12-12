@@ -195,7 +195,7 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
                 <dl class={Heat}>
                     <div>
                         <dt>"Current release"</dt>
-                        <dd>"corten-run 0.3"</dd>
+                        <dd>"corten-run 0.4"</dd>
                     </div>
                     <div>
                         <dt>"Measured at"</dt>

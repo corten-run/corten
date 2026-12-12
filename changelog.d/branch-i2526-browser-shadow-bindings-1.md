@@ -1,1 +1,0 @@
-- Fullstack Browser binds initial listeners on proved shallow shadow targets and the measured Corten runtime's unchanged document-global registrations on a live landing. Unknown ownership and retained Marketplace work still refuse. [#2526 Fullstack Browser r163 cannot attribute initial Corten and Next.js runtime resources](https://github.com/corten-run/corten/issues/2526).

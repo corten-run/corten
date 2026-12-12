@@ -1,1 +1,0 @@
-- Release preparation now verifies both sides of a known response change instead of comparing their request costs as if they did the same work. Unexplained missing evidence still blocks the comparison. [#2809 Release Request Cost cannot compare a tag that builds but intentionally answers differently](https://github.com/corten-run/corten/issues/2809)

@@ -1,1 +1,0 @@
-- Ranked navigation no longer stores a match depth per entry or ranks aliased groups twice. Its links and current-page marks are unchanged. [#3115 Recover the instructions ranked navigation added to pages with and without a nav](https://github.com/corten-run/corten/issues/3115)

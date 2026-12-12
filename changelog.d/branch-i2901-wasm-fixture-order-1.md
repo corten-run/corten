@@ -1,1 +1,0 @@
-- Keep the hosted no-JavaScript Wasm preload control from depending on Chromium's event delivery race, without changing what saved Browser Evidence accepts. [#2901 Hosted Browser Evidence intermittently cannot bind its no-JS Wasm preload](https://github.com/corten-run/corten/issues/2901)

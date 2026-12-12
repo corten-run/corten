@@ -1,1 +1,0 @@
-- Fullstack Browser checks the Leptos enhanced alert write against its declared server action without changing the HTML fallback. [#2656 Fullstack Browser expects the Leptos HTML fallback route for hydrated alert writes](https://github.com/corten-run/corten/issues/2656).

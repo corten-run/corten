@@ -1,1 +1,0 @@
-- [#2636 Use Corten's own HTTP/1.1 connection by default](https://github.com/corten-run/corten/pull/2636): the measured GET used fewer instructions and allocations, and idle connections held less memory. See the [migration guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#cortens-own-connection) for the connection shipped in this release.

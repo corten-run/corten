@@ -1,1 +1,0 @@
-- New monitored JSON API benchmark hosts use the same five-second SSH keepalive as Browser, giving lost clients time to drain before the existing bootstrap deadline. [#2963 JSON API r197 exits before publishing its first campaign state](https://github.com/corten-run/corten/issues/2963)

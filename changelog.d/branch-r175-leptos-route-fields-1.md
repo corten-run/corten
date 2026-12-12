@@ -1,1 +1,0 @@
-- Fullstack Browser evidence now distinguishes the alert form's public locale and item fields from private hidden values. [Why](https://github.com/corten-run/corten/issues/2620).

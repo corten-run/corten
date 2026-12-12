@@ -58,7 +58,7 @@ const HELD: [(&str, &str, &str, &str); 20] = [
         PERFORMANCE,
         "round browser-2 measured 29.5 ms for Corten, and three reruns of that step on one CPU model gave 4.9, 20.7 and 6.3 ms",
     ),
-    (CERT, "corten-run 0.3", MANIFEST, "version = \"0.3."),
+    (CERT, "corten-run 0.4", MANIFEST, "version = \"0.4."),
     (
         AFTER,
         "Firefox 147 and later, Safari 26.2 and later",
@@ -72,7 +72,7 @@ const HELD: [(&str, &str, &str, &str); 20] = [
         "`corten::serve` speaks HTTP/1.1, so an app with live streams goes behind a proxy or CDN",
     ),
     (AFTER, "You need Rust 1.89 or later", MANIFEST, "rust-version = \"1.89\""),
-    (AFTER, "Corten is 0.3: usable and tested", README, "Corten is 0.3: usable and tested, on Rust 1.89 or later"),
+    (AFTER, "Corten is 0.4: usable and tested", README, "Corten is 0.4: usable and tested, on Rust 1.89 or later"),
     (
         AFTER,
         "When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",

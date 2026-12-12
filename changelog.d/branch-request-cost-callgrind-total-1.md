@@ -1,1 +1,0 @@
-- Request Cost refuses incomplete, duplicate or inexact instruction totals instead of reporting an ambiguous count. [#2862 Refuse incomplete or inexact Callgrind totals in Request Cost](https://github.com/corten-run/corten/issues/2862).

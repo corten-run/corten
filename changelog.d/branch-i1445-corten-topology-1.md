@@ -1,1 +1,0 @@
-- Document the stock Corten images' optional multicore deployment for [#1445 Benchmark: qualify fair multicore worker deployments across frameworks](https://github.com/corten-run/corten/issues/1445). No benchmark defaults or results change.

@@ -1,1 +1,0 @@
-- New monitored Noble benchmark hosts use Canonical's HTTPS Azure mirror for the signed security index. Existing reservations keep their original sources. See [#2453 Bound the fresh benchmark droplet apt update after Mixed r154 times out before setup](https://github.com/corten-run/corten/issues/2453).

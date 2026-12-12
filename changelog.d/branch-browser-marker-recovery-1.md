@@ -1,1 +1,0 @@
-- An approved Fullstack Browser collect can recover a stranded bootstrap-marker read from its original guest drain receipt, without treating the run as a benchmark result ([issue](https://github.com/corten-run/corten/issues/2787)).

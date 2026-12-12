@@ -1,1 +1,0 @@
-- Fullstack Browser saved validation keeps sealed cell records bound to the original validated summary in both passes. Qualification rules are unchanged. [#2535 Fullstack Browser saved verification loses the cell binding after rereading summary.json](https://github.com/corten-run/corten/issues/2535).

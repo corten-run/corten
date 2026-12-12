@@ -1,1 +1,0 @@
-- The standalone development reload diagnostic can now run the same visible home-page edit in Corten Card Market and Next.js, without changing the official benchmark workloads or rankings. [#1321 Benchmark groups: retain cold, efficiency, build, instruction and browser evidence by capability](https://github.com/corten-run/corten/issues/1321).

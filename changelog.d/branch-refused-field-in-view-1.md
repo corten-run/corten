@@ -1,1 +1,0 @@
-- The browser check for a refused field now waits for its message, focus and visible position together. See [#2122 The WebKit smoke case for a refused field below the fold reads the field's position before it is scrolled into view](https://github.com/corten-run/corten/issues/2122).

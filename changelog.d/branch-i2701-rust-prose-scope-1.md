@@ -1,1 +1,0 @@
-- Multicore guide edits on a `codex/prose-` branch can reuse Rust CI from their already-tested base. [#2701 Prose-only benchmark guide edits rebuild both Rust CI lanes](https://github.com/corten-run/corten/issues/2701)

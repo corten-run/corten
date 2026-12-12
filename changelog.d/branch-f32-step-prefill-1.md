@@ -1,1 +1,0 @@
-- [#2316 A valid f32 step can render off its grid when the float cannot represent the exact decimal, even with a zero minimum](https://github.com/corten-run/corten/issues/2316): A stepped number field can render a large stored `f32` on its native grid without changing its value, so a prefill such as `335545.10` on a zero-based `0.05` grid can be submitted as drawn.
