@@ -3359,12 +3359,13 @@ not start the callback. Corten never answers CONNECT in the browser runtime's mo
 regardless of `corten` or `Accept`, even if middleware changes the method before the tunnel
 handler runs. Sign-in and handler redirects send an HTTP redirect with
 `Location`, never `204` with `corten-location`.
-Without a taker the socket is dropped, not reused for HTTP.
 A successful response has no body, `Content-Length` or `Transfer-Encoding`; buffered bytes beyond the request arrive
 first on `Stream`, even if they look like another HTTP request. A refusal such as `407` closes
 without processing further requests on that connection (RFC 9931, section 8). The connection
-flushes the refusal before closing. A `2xx` without admission or without the registered callback's acceptance,
-or any `101` to `CONNECT`, becomes a closing `501`.
+flushes the refusal before closing. A `2xx` to `CONNECT` tells the client the connection now
+tunnels (RFC 9110, section 9.3.6), so only one carrying this request's acceptance is sent as one.
+A `2xx` without admission or without that acceptance (the handler never called
+`upgrade::tunnel`, or replaced its body), or any `101` to `CONNECT`, becomes a closing `501`.
 
 A tunnel holds a connection permit until its stream is dropped, even when idle. The HTTP header
 timeout and handler deadline no longer bound it; the send timeout still bounds a blocked write.

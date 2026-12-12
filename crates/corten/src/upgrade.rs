@@ -410,7 +410,8 @@ pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), Tu
 /// Accepts an [`App::connect`](crate::App::connect) request. Authorize its destination and port
 /// before calling this, then return the response. The connection starts `run` only if its
 /// final successful answer still carries this request's acceptance, after sending its head.
-/// Middleware can edit the head; replacing the body discards the acceptance.
+/// Middleware can edit the head; replacing the body discards the acceptance. A `2xx` without
+/// it, including one from a handler that never called this, becomes a closing `501`.
 /// The stream holds the connection permit and includes bytes read ahead. Like a protocol
 /// switch, the callback gets its own [`Signal`], aborted with [`Abort::Shutdown`] at drain.
 /// A retained clone still observes drain after the callback returns.
@@ -598,9 +599,11 @@ impl Offered {
         Self { native, expects: false, tunnel: true }
     }
 
+    /// Whether a final `2xx` opens this request's tunnel: only one that still carries the
+    /// acceptance `tunnel` registered for it (RFC 9110 9.3.6: a `2xx` to `CONNECT` means the
+    /// connection now tunnels). An admitted request whose handler never called it opens nothing.
     pub(crate) fn selects_tunnel(&self, commit: Option<&TunnelCommit>) -> bool {
         match *self.native.0.pending.lock().expect("never poisoned") {
-            Pending::Admitted(_) => commit.is_none(),
             Pending::Work(_) => {
                 matches!(commit, Some(TunnelCommit(Registered::Native(request))) if Arc::ptr_eq(&self.native.0, &request.0))
             }
