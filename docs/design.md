@@ -1781,13 +1781,19 @@ rules something out.
        fault for as it is for a `405`, so the page waits for the layout's reads; the router marks
        its `501` (a response extension), so a `501` a handler or a middleware answers for a part
        not built yet stays `Failure::Failed`, a failure of the app's; the mark counts only while
-       the answer is still the router's empty `501` (a body whose size is known to be zero), so a
+       the answer is still the router's empty `501` (the body has ended and its size is known to be zero), so a
        middleware that turned it into another status, or gave it a body of its own that is not
-       plain text, keeps what it wrote on the error page's path, as it does on an API's; a
-       plain-text body is `Failure::Rejected { status: 501 }` for a browser and JSON for an API's
-       client, as a handler's plain-text `501` is; and an empty body whose size is not known (a
-       middleware that wraps or streams it) is sent as a bare `501` with no error page, as the
-       router's `404` and `405` are then. An origin-form `CONNECT` that reaches this router
+       unencoded plain text held in memory, keeps what it wrote on the error page's path, as it
+       does on an API's; unencoded plain text held in memory is `Failure::Rejected { status: 501 }`
+       for a browser and JSON for an API's client, as a handler's same `501` is. The full type
+       and subtype match ignoring ASCII case ([RFC 9110 §8.3.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.3.1));
+       parameters affect only the detail: Corten uses valid UTF-8 or explicitly declared US-ASCII
+       within its 16 KiB limit, and omits the detail if it cannot decode it or the response has
+       more than one `Content-Type` field (a singleton, [RFC 9110 §8.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.3)).
+       A replacement discards the old `Content-Length`; a `HEAD` has no body and advertises the
+       replacement `GET` length. An empty stream
+       not yet known to have ended is sent as a bare `501` with no error page, as the router's
+       `404` and `405` are then. An origin-form `CONNECT` that reaches this router
        rule is from a request constructed in process or rewritten by the app. On the wire it
        is a `400` at admission. The authority form (`CONNECT host:443`) names no path; its
        opt-in endpoint is described in [Choice 78](#choice-own-http1).
@@ -2259,7 +2265,12 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-10, standalone loopback tests (including `BoxCloneService`), and
+    Last checked: 2026-12-12, at `adf98acb65`, an unsized stream that declared a `Content-Digest`
+    trailer kept its data and its trailer frame without a coding; 2026-12-11, at `960704ec3`, API and page error-media tests cover repeated `Content-Type`
+    fields and the replacement `HEAD` length; 2026-12-11, at `ba3491d8a`, tests cover case, charset, lookalike subtypes and
+    pending trailers. The native HTTP/1 loopback with gzip negotiation preserves an app's
+    transfer coding in [#2556 Match failure media types by their full type](https://github.com/corten-run/corten/pull/2556);
+    2026-12-10, standalone loopback tests (including `BoxCloneService`), and
     App's release parser, concrete router call and shared shutdown wait, at `08409a5f7`;
     2026-12-10, the code and tests at `1660a54193` in the final head of
     [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049/commits):
@@ -3436,17 +3447,21 @@ rules something out.
     `fad2caf29`); or when the pass and the stages differ in what they send or in the marks an
     in-process relay receives; or
     when a stage comes to read something of an answer or its request that the pass's two tests
-    cannot vary, so that nothing would hold the two paths equal. Search the lines of every
-    answer for its tag again when a tag comes to be made from something of an answer's lines
-    that `cache::tag`'s two tests of them do not read, which `cache::BesideATag` would then not
-    know of; or when leaving the search out saves `text-browser` fewer than about 150
+    cannot vary, so that nothing would hold the two paths equal. Search every answer's lines
+    again if a tag depends on a header that `cache::BesideATag` does not check at startup:
+    it now carries the compression opt-out as well as checking which lines accompany the tag.
+    Revisit also when leaving the search out saves `text-browser` fewer than about 150
     instructions (565 at `10bfc8a21`); or when a scope comes to be larger than it was before
     it kept what its lines say, or to keep that where a request reads nothing else, which
     `a_scope_s_layout` fails on.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-11, reopened after finding at `142d894628` that the one pass kept
+    Last checked: 2026-12-11, reopened because a generated tag now distinguishes an answer
+    with `no-transform` from one without it. Keep the startup check:
+    `a_tag_cannot_validate_across_a_change_to_the_compression_policy` compares the known
+    scope and final-header paths for the same policy and for both changes of policy.
+    Also reopened after finding at `142d894628` that the one pass kept
     `Personal` on a bare `Unshared` answer after a caller read and the full stages did not.
     Both already sent it private. Keep the pass for its measured saving on short answers:
     the full stages now keep the same mark and the parity test compares it, not just the
@@ -3825,7 +3840,10 @@ rules something out.
 32. <a id="choice-stream-coding"></a>**A compressed stream is zstd, else gzip, never brotli.** A
     live stream, a feed and a streamed `Media` are compressed as one stream per connection,
     flushed after each event or chunk with the context kept, so the client decodes each at once
-    and a redraw costs about what changed. Playwright's WebKit (27.2, on Windows) dispatches a
+    and a redraw costs about what changed. An app response with a `Content-Digest` or
+    `Repr-Digest` header, or one that names either in `Trailer`, is not recoded, for the same
+    reason as a held response
+    ([Limit 21](#limit-etag)). Playwright's WebKit (27.2, on Windows) dispatches a
     flushed brotli event that decodes to more than 16 KiB only once more of the body arrives, so the
     last change before a quiet spell showed one event late: an event of 16,385 bytes showed only
     when the next chunk came, with Corten's encoder and with Node's at quality 4 and 11, and with
@@ -3880,7 +3898,9 @@ rules something out.
     brotli can come back for a client without zstd), or late under zstd or gzip; or apps send redraws
     over 32 KB to clients without zstd often enough that gzip's bytes show in a round.
 
-    Last checked: 2026-11-08, WebKit 27.2, Chromium 156 and Firefox 157: the late brotli event
+    Last checked: 2026-12-11, at `960704ec3`, a held body of type `text/event-stream` kept the original bytes and digest header,
+    while the same response without a digest was gzipped and decoded to those bytes;
+    2026-11-08, WebKit 27.2, Chromium 156 and Firefox 157: the late brotli event
     against `c65c10ec`'s streams and Node's encoder, by replaying a stream's captured chunks one a
     second from a Node server (the issue's Isolation), and each engine's `Accept-Encoding`;
     2026-11-08, the callgrind counts on `c65c10ec` (brotli 4, zstd) and `541fc59b` (gzip 3, zstd);
@@ -4198,7 +4218,15 @@ rules something out.
     count on `84719c0f` and `a7b1c808`; 2026-12-11, on `d82effdf87`, the HTTP/1 wire test for
     deferred ranges and refusals with an app-supplied transfer coding; 2026-12-11, static
     revalidation on the runtime of `27d9f5e9e2`: identity and dynamic coding with and without
-    middleware, including whole GET and range controls.
+    middleware, including whole GET and range controls; 2026-12-11, Request Cost's counted cases
+    on `18471ec1` against `7205a01c`, over a kept socket: a matching range 26,565 to 25,102
+    instructions and 19 to 16 allocations a request (26,760 to 25,298 and 19 to 16 with
+    middleware), an ordinary GET within two instructions at 14 allocations (seeking and latency
+    were not measured again); 2026-12-11, in-process Callgrind and DHAT on `1fa97057f9`
+    against its main parent `d3053ab76b`: a matching If-Match range 21,651 to 19,913
+    instructions and 24 to 21 allocations a request (21,848 to 20,110 and 24 to 21 with
+    middleware), and a plain range 20,208 to 18,732 instructions and 21 to 19 allocations.
+    These counts do not measure seeking or latency.
 
 38. <a id="choice-json-derives"></a>**A type's JSON role is the derive that names its direction,
     `ToJson` to write and `FromJson` to read, not a data-role attribute.** Each derive is already
@@ -8017,7 +8045,10 @@ rules something out.
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
     native number hints at full double precision or consistently accept longer grid spellings.
 
-    Last checked: 2026-12-03, Chromium, Firefox and WebKit (Playwright 1.65.1) submitted
+    Last checked: 2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
+    JavaScript in Chromium, Firefox and WebKit: each submitted the signed maximum for raw and
+    widget fields and refused the next grid point; 2026-12-03, Chromium, Firefox and WebKit
+    (Playwright 1.65.1) submitted
     the untouched positive and negative `f32` maxima without JavaScript, in raw inputs and
     `NumberField`. The handler read the same stored float and all three browsers refused the
     next grid point on a separate load. On 2026-12-01, all three engines submitted the corrected
@@ -12427,9 +12458,9 @@ rules something out.
     still apply. Browser and proxy closes can look like half-closes; an idle feed otherwise
     holds its reader until its writes detect loss. Only the feed's open-ended subscription
     carries the policy on its body. Returning `FeedResponse` as an answer attaches it;
-    Corten's lifetime and compression wrappers preserve it. Turning a raw feed body
-    from `into_http()` into a generic `Body::new` does not attach it; Corten's native
-    benchmark relay uses the feed-specific wrapper instead. A replacement body cannot
+    Corten's lifetime and compression wrappers preserve it. Apps and the native Live
+    benchmark relay use `corten::http::Body::wrap_feed` when wrapping the raw body from
+    `into_http()`; a generic `Body::new` does not attach the policy. A replacement body cannot
     inherit it from response metadata. Once the answer has begun,
     cut it on EOF only with the producer pending and all output flushed to the transport,
     not when only the writer is blocked. There is no lookup in the response head and no app
@@ -12521,6 +12552,19 @@ rules something out.
     replay; that is not a capture of what the original pipe accepted. The class predicates, exact
     replay requirements and feature-specific pins belong to the judge.
 
+    For the serving connection, parse errors are decided from at most the configured head
+    limit, even when a previous body's read brought more. A head still unfinished at the
+    limit gets a final parse even without a blank line: a malformed header within the prefix
+    gets 400 ([RFC 9112 section 2.2](https://www.rfc-editor.org/rfc/rfc9112#section-2.2));
+    an otherwise unfinished header gets 431 ([RFC 9110 section 5.4](https://www.rfc-editor.org/rfc/rfc9110#section-5.4)).
+    Both close. The existing long-method and empty-line refusals still apply.
+    Only a complete HTTP/2 client preface within the budget closes silently; an exact partial
+    match waits under the existing head deadline and a differing byte rules it out.
+    At cuts after 12, 18 or 23 bytes hyper already answers 400; Corten waits so that
+    splitting the same preface across reads does not change its silent close.
+    If a complete head has already been taken and its fields are refused, both connections
+    close silently when the unread bytes after any line endings begin with the full preface.
+
     In the head-limit class, a 400 and a 431 must each close in the snapshot that holds its
     refusal's end. The 400 supplies grammar evidence from its own accepted input. The 431
     must have reached the head limit in its pipe when the first raw byte of its status line
@@ -12531,6 +12575,36 @@ rules something out.
     `later_input_cannot_justify_the_start_of_a_431` control checks these cases, including a
     cut after a Date-bearing reply
     ([#2446 The differential gate's head-limit class lists a 431 sent before the limit was reached, and a refusal that does not close](https://github.com/corten-run/corten/issues/2446)).
+
+    At seed 20261124, comparing `512ced34aa` with `bb69f31287`, the same stream numbers
+    moved in both feature builds. The following accounts for every change to a listed stream:
+
+    - **Both now send 400.** The final parse found the in-budget error that Corten had
+      answered with 431. These 37 leave the head-limit class: 15233, 19819, 40509, 41461,
+      61865, 62183, 69815, 73851, 74825, 104641, 111259, 114323, 126495, 135879, 136333,
+      138179, 142925, 146991, 149719, 165119, 171109, 173551, 178639, 188375, 198937,
+      207249, 207687, 210685, 216965, 217189, 223935, 225095, 225581, 232045, 234595,
+      241167 and 256797.
+    - **Corten now sends 400; hyper still sends 431.** These 70 were alike and enter the
+      head-limit class for the same in-budget final parse: 15477, 18427, 27713, 33483, 35749,
+      36245, 37541, 38525, 43889, 45983, 48463, 50971, 53529, 61975, 73153, 74891, 80577,
+      84125, 85389, 85855, 88539, 89299, 93655, 99533, 100683, 102915, 103167, 107643,
+      117205, 118363, 126769, 127043, 128633, 147287, 149767, 149779, 153099, 155869,
+      156215, 157781, 158987, 159999, 161483, 168169, 175661, 176055, 177491, 178107,
+      190335, 194139, 194365, 194399, 197191, 205415, 205653, 210087, 211307, 212617,
+      216907, 220591, 225191, 230235, 238633, 238817, 241483, 243573, 243653, 248971,
+      252923 and 253329. Three separately pinned (seed, stream) controls change from alike
+      to the same class and statuses: (77777777, 33789), (6101454330, 16977), (6101607416, 13891).
+    - **Corten now sends 431; hyper still sends 400.** Stream 28349 enters the head-limit
+      class: unlike hyper, Corten does not parse the malformed bytes beyond its budget.
+    - **Cut refusals after an unused Upgrade.** At 15791, 80187 and 235475 hyper's cut is
+      still the first 64 bytes of its 431; Corten now sends a full 400. These move from
+      the cut-refusal class to the head-limit class. Widening the pipe for replay also
+      changed hyper's status to 400. Sending the same bytes in pieces no larger than the
+      original pipe, with room for the full reply, recovers its 431. Both original and replay
+      must have reached the limit at the first write, close, and match the original cut.
+      Stream 28203 moves the other way: hyper's cut 400 now matches Corten's full 400,
+      so it no longer needs a replay of unlike statuses.
 
     The HTTP/1.0 token difference is listed only on the final answer to a whole request that
     both pipes accepted, or to a final fixed-length upload cut after its complete head. Both
@@ -12861,7 +12935,13 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-11, `a8af721afd`: gathering's request-cost counts and the tiny-chunk
+    Last checked: 2026-12-11, `df3bd18456` reproduced the different answers to whole and
+    split malformed heads, body read-ahead and HTTP/2 preface cuts; 2026-12-11, `bb69f31287`
+    passed those controls, and the individual differential changes are accounted for above;
+    2026-12-12, `489f965307`, after the preface repairs `ed42e1bcd9` and `86cb64f7ae` and a merge of
+    main, passed them again with both long differentials at 257,818 streams
+    ([#2667 Give a malformed head the same 400 or 431 however its bytes are read](https://github.com/corten-run/corten/issues/2667));
+    2026-12-11, `a8af721afd`: gathering's request-cost counts and the tiny-chunk
     flood's new-client wait above;
     2026-12-11, `a3784887a4` (FIN probe), Linux over TCP: a handler left waiting
     by a client that closed its socket, with no deadline and a 30-second send timeout, was dropped
@@ -12884,7 +12964,9 @@ rules something out.
     These are behavior checks, not cost readings;
     2026-12-11, `84157f40c`: the tiny-chunk flood's new-client wait and the
     request-cost counts above; 2026-12-11, the head-limit class's first-write and replay control at
-    `c100de80c8`; 2026-12-10, standalone checks at `08409a5f7` for held bodies, half-close
+    `c100de80c8`; 2026-12-11, `32609f0864`: the all-features Linux loopback test with
+    `Body::wrap_feed` and an identity-encoded `Relay` saw the subscriber count drop from one to
+    zero within 5 s of TCP FIN; 2026-12-10, standalone checks at `08409a5f7` for held bodies, half-close
     and reset, buffered delivery, readiness at shutdown and expiry, a second head under the
     remaining idle time, and complete transport refusals and admission `503` replies before
     drain. At `33d05f398`, shared permits, transport refusals, and blocked writes at the send
@@ -13653,10 +13735,22 @@ by design; where it is known, a limit says what would lift it or why it is so.
     (one complete HTTP/1 answer each, Date and ETag masked, both decoded payloads checked).
     The earlier smaller replies withheld the head or put the codings in the wrong order.
 
+    `Content-Digest` and `Repr-Digest` cover the content and selected representation data,
+    respectively ([RFC 9530](https://www.rfc-editor.org/rfc/rfc9530.html)). Adding a content
+    coding changes those bytes. Keep an answer with either digest field, in its headers or
+    named in `Trailer`, unrecoded rather than
+    pass a digest for the old bytes, discard the app's integrity information, or guess which
+    digests to recompute. The paired gzip tests use a held 2 KiB success and a passed-through
+    failure: without a digest they decode to the original bytes; with either digest they keep
+    the original bytes and header.
+
     An otherwise taggable `HEAD` whose body Corten holds gets a weak
     `ETag` in both builds even without an accepted coding or `If-None-Match`. The tag cannot match
     a stored untagged `GET`, so the cache should consider that copy stale even if the new answer
     has the same `Content-Length` ([RFC 9111 section 4.3.5](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.3.5)).
+    A generated tag distinguishes a compression opt-out from the same body without one. When
+    middleware adds `no-transform`, a cache must replace its old coded body, not keep it after a
+    `304` drops `Accept-Encoding` from its `Vary`.
     A file of a type compression does not vary on (a PNG, a PDF, `no-transform`) is tagged for
     every other client, since its `304` saves the whole body. Its `Vary` does not name `Accept-Encoding`, though
     whether it carries a tag depends on it, so a shared cache whose fetch of a public file accepted

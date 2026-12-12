@@ -108,6 +108,9 @@ included: one past it is answered `431 Request Header Fields Too Large` as soon 
 the HTTP server, with no body and none of the app's headers, and the connection closes (a client
 still sending the rest may see it reset instead). With the limit raised above 64 KiB, a URL over
 64 KiB gets 414. A request has at most 100 headers whatever the size.
+At the byte limit the server parses the bounded prefix: a malformed header byte within it
+gets 400, while a still-unfinished header gets 431 even if a read already brought a bad byte
+past the limit. Neither refusal dispatches a request or keeps the connection open.
 <a id="connection-budget"></a>
 `App::max_connections(n)` caps how many connections are open across the listeners (none unless
 set, [design Choice 19](../design.md#choice-head-size)). A switched connection, a WebSocket after
@@ -1596,7 +1599,9 @@ before it (a route that says `unstaged` goes through none;
    weight-like text inside that value is not a repeated weight. If the quote never closes, that
    item is ignored and the remaining text is split on commas to recover other codings.
    Only space and tab may surround the weight's `;`, and no whitespace may touch its `=`.
-   A coding with no weight still has weight 1.
+   A coding with no weight still has weight 1. Corten does not recode a response with a
+   `Content-Digest` or `Repr-Digest` header, or one that names either field in `Trailer`:
+   the digest would not describe the new bytes.
 2. A write another site sent is refused (`Failure::CrossSite`). A browser's gets the error page,
    with the request's `Signal` made for it as in stage 3; its layout reads are not started.
 3. The request gets its `Signal`, its nonce and the app.
@@ -1847,9 +1852,9 @@ theirs, and an API's allowed origins are not sent: a partner's page reads it onl
 sends `Access-Control-Allow-Origin` itself, and only with a request that needs no preflight (a
 preflight's `OPTIONS` gets the route's 405). A handler that panics is logged and answered `500`
 (plain, or the API's JSON under an API's prefix). A 5xx it answers is logged when it is a
-`corten::Error`, which logs itself, and under an API's prefix when it is plain text, which the
-API's JSON reads and logs as it does for any route there. Under an
-API's prefix a failure (the handler's, a path that does not parse, a method it has no handler for)
+`corten::Error`, which logs itself, or under an API's prefix when Corten renders a held plain-text
+failure. If there is no usable detail, the server logs that fact without adding a detail to the response.
+Under an API's prefix a failure (the handler's, a path that does not parse, a method it has no handler for)
 is the API's Problem Details document, or its `Api::errors` shape, as every failure there is;
 anywhere else a failure is sent as the handler made it: a `JsonResult`'s `Err` is the status's
 reason as plain text, and a path that does not parse is the extractor's plain-text rejection.
@@ -1998,6 +2003,8 @@ and a whole file compressed as it is sent have weak tags, so only `*` can satisf
 Corten can settle these conditions in the file handler when it already knows the coding,
 for example for a small identity file or stored gzip. If response middleware changes the
 validator on an already-settled answer, it is responsible for preserving those conditions.
+When a matching range must wait for this decision, Corten slices the selected identity bytes
+in their existing response body rather than boxing them again.
 
 A file is sent with the type its extension names: scripts, styles, HTML, JSON and source maps,
 web manifests, images, fonts, `wasm`, video (`mp4`, `webm`), captions (`vtt`), text
@@ -2285,11 +2292,13 @@ ignore the `no-store`), which is left as written unless the answer is personal. 
 goes out where every reader sees it. When the rules for personal answers, partial pages or new
 submit keys do not rewrite the header, one line of unquoted text such as `no-transform, no-store`
 stays as written, and several lines of unquoted text are joined in their original order. Beside
-a quoted value or a byte that is not text, `no-store` goes out alone. An answer that sets a cookie,
-for example, sends `private, no-store` instead of `no-transform, no-store`. A personal answer (it
+a quoted value or a byte that is not text, Corten drops the other directives, except a bare
+`no-transform`: that still tells Corten not to compress the response. A personal answer (it
 sets a cookie, read a caller, has the CSP nonce, draws a form's new submit key, or is a `Cache`
-answer to a request with credentials) whose header does not count goes out
-`private, no-cache`, or `private, no-store` if any reader could find a `no-store` in its header.
+answer to a request with credentials) whose header does not count goes out `private, no-cache`,
+or `private, no-store` if any reader could find a `no-store` in its header, and both keep a bare
+`no-transform`: an answer that sets a cookie and says `no-transform, no-store` sends
+`private, no-store, no-transform`.
 
 An answer at a URL that names its content (a hash of its bytes, as an uploaded picture's can be)
 never changes there. `Public::immutable(answer)` sends it as Corten's versioned files are sent,
@@ -2583,6 +2592,8 @@ one that names no tag and a body over 2 MiB included, gets it untagged and unrea
 `ETag` for a large body whose version you know
 ([deploying](deploy.md#response-compression)). An answer compression sends as it is (a PNG, a
 PDF, `no-transform`) is tagged as well: its `304` saves no compression, but the whole body.
+Adding or removing the compression opt-out changes the generated tag: an old tag alone cannot
+revalidate a copy with the old compression policy.
 A header of the app's own that only some answers at one URL carry (`Content-Disposition`, `Link`)
 is not in the tag, and a cache keeps the stored one
 on a `304`; send such a header on every answer at that URL, or none. The hash's key is made when the
@@ -2983,9 +2994,14 @@ handler. For an explicit 4xx or 5xx, the document includes the answer's format a
 in the operation's `default` response, including the framework's failure format and any
 handler failure it already describes. If they can use the same media type, its schema allows
 either. The `default` still describes failures at unlisted statuses. To keep an error body
-sent with `Media::new` as written, send a nonempty body and a `Content-Type` whose value does
-not start with the exact lowercase prefix `text/plain`. The API renders those empty or
-prefix-matching errors in its own format.
+sent with `Media::new` as written, send a nonempty body with a `Content-Type` other than
+`text/plain`, a `Content-Encoding` that describes its bytes, or a streaming body. The error filter
+does not collect a body wrapped from an external HTTP body with `Body::new` or made with
+`Body::from_stream`. The API renders
+empty errors and plain-text errors held in memory without `Content-Encoding` or `Transfer-Encoding`
+in its own format. The media type is case-insensitive, and parameters do not change the match.
+The charset controls only whether Corten can use the detail, as on an [error page](#error-pages).
+A plain-text failure with repeated `Content-Type` fields gets the generic error without detail.
 
 ```rust
 # #[tokio::main(flavor = "current_thread")]
@@ -4172,7 +4188,7 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 |---|---|---|
 | `NotFound` | no route has the URL, or the handler returned a 404 | 404 |
 | `WrongMethod` | the route has the URL but not the method, which the app implements elsewhere (`Allow` is kept) | 405 |
-| `UnknownMethod` | the route has the URL and no route in the app has the method (no `Allow`); a 501 a handler or a middleware answers is `Failed`; the router's turned into another status, or given a body that is not plain text, by a middleware keeps what the middleware wrote, a plain-text body is `Rejected` with status 501, and an empty body of unknown size (a wrapping or streaming middleware) is sent as a bare 501 | 501 |
+| `UnknownMethod` | the route has the URL and no route in the app has the method (no `Allow`), and the router's 501 still has an ended body of known zero size; an otherwise empty 501 from a handler or middleware is `Failed`; unencoded plain text held in memory is `Rejected` and other bodies are kept as written | 501 |
 | `CrossSite` | a write another site sent, refused before anything else ran | 403 |
 | `Refused { status }` | a `Caller` refused, with nowhere to sign in | 401, 403, 429 |
 | `Unidentified { detail }` | who is asking could not be looked up (`Refused::unavailable`), unlike a handler's own 503 | 503 |
@@ -4181,6 +4197,24 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 | `Panicked { detail }` | the handler panicked | 500 |
 | `TimedOut` | the handler ran past its deadline (`App::deadline`, or its area's or API's), not waiting for the body | 503 |
 | `Offline` | the PWA's offline page | 200, so the worker keeps it |
+
+When a handler or middleware sends its own nonempty error body, a browser gets the error page
+for `Content-Type: text/plain` held in memory, regardless of case or parameters. The error filter
+leaves a streaming body, a body with `Content-Encoding` or `Transfer-Encoding`, or a different media
+type such as `text/plain-example` alone. A body wrapped from an external HTTP body with `Body::new`
+or made with `Body::from_stream` counts as a stream; the filter does not collect it for detail.
+Corten uses the detail only when it can read it as UTF-8
+(the default for Corten's error text) or explicitly declared US-ASCII, up to 16 KiB. An unsupported
+charset, repeated `Content-Type` fields, malformed parameters, or invalid bytes give the same error
+without a detail. The browser only gets
+the detail in dev mode, and a JSON client does not get a 5xx detail in production. When the error
+filter replaces a body, it drops the original transfer coding and trailer declaration, the fields
+that describe the old body (`Content-Encoding`, `Content-Disposition`, `Content-Language` and
+`Content-Location`), and digests and validators (`Content-Digest`, `Repr-Digest`,
+`ETag`, and `Last-Modified`). A `HEAD` has no body and carries the replacement `GET` length, not
+the original `Content-Length`. On a 416, it keeps `Content-Range`, which describes the requested
+representation, not the error body; on any other status it drops it. A streaming body can still send trailers after zero data bytes, so
+the error filter does not treat a zero byte count alone as an empty body.
 
 A method is one the app implements when some route in it has a handler for that method, or
 when it is `GET`, `HEAD` (which every server implements, RFC 9110 9.1) or `OPTIONS` (whose
@@ -4223,7 +4257,8 @@ middleware made of the failure's header, and on a page Corten never lets be shar
 ([Caching](#caching): in place of a failure Corten made rather than a handler, a refusal, or the router's own
 404, 405, 501 or a named post's 400), where a `no-store` written by hand goes out so as well and none of the failure's
 CDN caching headers is kept. On the page for a handler's own failure, a `no-store` written by hand
-goes out bare unless the page is personal.
+does not add `private` unless the page is personal. The replacement page keeps its own
+`no-transform` if it set one; it does not inherit that directive from the discarded body.
 
 If Corten observes the error page draw a new submit key in one of its polls, the response follows
 the same [cache policy as other answers that draw a key](#caching): `private, no-cache` (or

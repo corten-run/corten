@@ -3035,7 +3035,7 @@ mod tests {
         assert!(bad.to_string().starts_with("Failed to deserialize form body: page: invalid value"), "{bad}");
         let res = bad.into_response();
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(crate::api::is_plain_text(res.headers()));
+        assert!(crate::api::plain_failure_text(&res).is_some());
         let bad_get = Form::<Picks>::from_request(request("GET", "/?page=x", None, ""), &()).await.unwrap_err();
         assert_eq!(bad_get.into_response().status(), StatusCode::BAD_REQUEST);
 

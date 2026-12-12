@@ -376,9 +376,14 @@ For scripts that keep state (a table of live prices, a grid), a `corten::feed::F
 handler calls `subscribe(feed, { snapshot, patch, status }, { signal })`. When the browser or
 proxy closes its sending side, HTTP/1 releases a started subscription once it sees EOF, the
 producer is waiting, and the output has flushed. Leave the sending side open while you still
-want events. Return the `FeedResponse` as the handler's answer to keep this behavior; converting
-its raw body with `Body::new` treats it as an ordinary stream. Finite replies and other event streams
-keep the ordinary rule ([connection behavior](app.md#cortens-own-connection)).
+want events. Return the `FeedResponse` as the handler's answer if you do not need to wrap it.
+To track presence or metrics around the stream, take the status, headers and body from
+`into_http().into_parts()`. Use `corten::http::Body::wrap_feed(body, your_wrapper)`, where
+`your_wrapper` takes the feed body and returns an HTTP body that polls and owns it, then return
+`Relay::new(parts.status, parts.headers, wrapped)`. Reboxing the raw feed with `Body::new` or
+making an ordinary stream with `Body::from_stream` does not preserve idle-disconnect behavior.
+Finite replies and other event streams keep the ordinary rule
+([connection behavior](app.md#cortens-own-connection)).
 
 A row derives `Row` beside `Clone` and `Serialize`, and marks the field that keys it, the id its
 upserts and removes name: a `String` or another type that derefs to `str` (`Box<str>`, `&'static
@@ -508,9 +513,12 @@ hex time): it is the cursor's epoch, which goes into the stream's URL and each e
 as it is, so `Feed::follow` panics on any other character (`deploy:3`, base64's `/` and `=`, a
 `-`) where it is set, instead of serving a feed that never goes live.
 
-Feed guarantees: every `write` is one numbered patch carrying the final value of each row it
-touched, encoded once and sent as the same bytes to every subscriber. A snapshot is serialized
-once per change too: its body is kept (in memory, the size of the JSON) until the next write,
+Feed guarantees: a `write` that touches rows publishes one numbered patch carrying their final
+values, encoded once and sent as the same bytes to every subscriber. A successful `Tx::get_mut`
+touches the row even if the closure leaves it unchanged; looking up a missing row does not touch
+anything. To change a row's ID, remove it under the old ID and insert it under the new one.
+A snapshot is serialized once per change too: its body is kept (in memory, the size of the JSON)
+until the next write that touches rows,
 `apply` or `reset`, so pages that subscribe between two writes cost no serialization. A
 subscriber gets the snapshot and then each later patch exactly once, in order; `subscribe()`
 resumes from its last applied cursor in `since` (other SSE clients can use `Last-Event-ID`). An

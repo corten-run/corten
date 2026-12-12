@@ -515,7 +515,7 @@ impl sealed::Sealed for f32 {
         fn hint(out: &mut String, prefix: &str, v: f32) -> std::ops::Range<usize> {
             out.push_str(prefix);
             let start = out.len();
-            v.render(out);
+            crate::view::push_f32_hint(v, out);
             start..out.len()
         }
         let lo = hint(out, " min=\"", min);
@@ -1682,10 +1682,24 @@ mod tests {
     fn the_counted_f32_hints_match_the_full_decimal_reader() {
         let check = |v: f32| {
             for v in [v, -v] {
-                let hint = v.to_string();
+                let mut hint = String::new();
+                crate::view::push_f32_hint(v, &mut hint);
+                assert_eq!(hint, v.to_string());
                 assert_eq!(Decimal::from_f32_hint(v, &hint, fraction_places(&hint)), Decimal::from_display(&hint), "{hint}");
             }
         };
+        check(312_985.0 + 0.125);
+        for boundary in [1.0_f32 / 16_384.0, 16_777_216.0] {
+            for v in [boundary.next_down(), boundary, boundary.next_up()] {
+                check(v);
+            }
+        }
+        // Short binary fractions are the possible ties between two shortest decimal spellings.
+        for shift in 1..=16 {
+            for odd in (1..256).step_by(2) {
+                check((odd * 65_537) as f32 / (1 << shift) as f32);
+            }
+        }
         for biased in 0..=255 {
             for fraction in [0, 1, 0x345678, 0x7fffff] {
                 check(f32::from_bits((biased << 23) | fraction));

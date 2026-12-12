@@ -121,6 +121,12 @@ review starts a run with every check; a rerun of a draft's run is still a draft'
 draft's run started just before marking it ready ends up cancelling the ready run, rerun all of
 the ready run's jobs, which keeps it a ready run, or push again.
 
+Hosted runners are shared by every run in the repository, and each push to a pull request cancels
+its run and queues its checks again behind the others. A draft's push queues only the fast checks
+above, so open a pull request as a draft and push to it as often as is useful while the work
+changes. Run the focused local checks before marking it ready, and after that push a complete
+change, such as a set of review fixes, rather than each step of one.
+
 Native benchmark evidence controls also run in the separate
 `Benchmark Evidence` workflow: `npm run check:groups:evidence:contracts` and `npm run check:groups:evidence:browser`.
 On pull requests that are not drafts and pushes to `main`, its scope job starts the suites

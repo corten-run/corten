@@ -105,6 +105,26 @@ async fn corten_s_error_page_reads_no_language_without_messages_or_layout_reads(
 }
 
 #[test]
+fn error_page_uses_the_original_target_and_nonce_after_dispatch() {
+    use crate::page::{default_error_page, error_page_fn, Asked, RequestPage, Shared};
+    use crate::security::NonceSlot;
+    let shared = std::sync::Arc::new(Shared::new(error_page_fn(default_error_page, ()), None, String::new()));
+    let signal = crate::Signal::for_app(shared.clone(), crate::extract::BODY_LIMIT);
+    let nonce = NonceSlot::default();
+    let mut req = Request::head("/original?part=two").body(Body::empty()).unwrap();
+    let mut page = RequestPage::read(&req, Some(nonce.clone()));
+    let asked = Asked::new(&req, &shared, &mut page, &signal);
+    *req.uri_mut() = "/changed".parse().unwrap();
+    *req.method_mut() = http::Method::GET;
+    req.extensions_mut().insert(NonceSlot::default());
+    drop(req);
+    let parts = asked.parts();
+    assert_eq!(parts.uri, "/original?part=two");
+    assert_eq!(parts.method, http::Method::HEAD);
+    assert!(std::ptr::eq(parts.extensions.get::<NonceSlot>().unwrap().get(), nonce.get()));
+}
+
+#[test]
 fn an_error_page_without_layout_reads_does_not_keep_a_forwarded_layout_starter() {
     use crate::layout::StartHere;
     use crate::page::{default_error_page, error_page_fn, Asked, RequestPage, Shared};
@@ -114,8 +134,8 @@ fn an_error_page_without_layout_reads_does_not_keep_a_forwarded_layout_starter()
     req.extensions_mut().insert(StartHere::new(app(), None));
     let receiving = app();
     let signal = crate::Signal::for_app(receiving.clone(), crate::extract::BODY_LIMIT);
-    let mut page = RequestPage::read(&req, true);
-    let parts = Asked::new(&req, &receiving, &mut page, None, &signal).parts();
+    let mut page = RequestPage::read(&req, Some(crate::security::NonceSlot::default()));
+    let parts = Asked::new(&req, &receiving, &mut page, &signal).parts();
     assert!(parts.extensions.get::<StartHere>().is_none());
 }
 
@@ -124,8 +144,8 @@ async fn render_error_with_policy(page: Box<crate::page::ErrorPage>, failure: Fa
     let shared = std::sync::Arc::new(Shared::new(page, None, String::new()));
     let signal = crate::Signal::for_app(shared.clone(), crate::extract::BODY_LIMIT);
     let req = Request::new(Body::empty());
-    let mut page = RequestPage::read(&req, true);
-    let asked = Asked::new(&req, &shared, &mut page, None, &signal);
+    let mut page = RequestPage::read(&req, Some(crate::security::NonceSlot::default()));
+    let asked = Asked::new(&req, &shared, &mut page, &signal);
     crate::page::error_page(&shared, asked, failure).await
 }
 
@@ -541,6 +561,56 @@ async fn errors_render_in_the_shell_for_each_mode_without_leaking_the_message() 
     let (status, _, body) = call_with(app(failing(), None), "GET", "/missing", None, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.contains("<title>Not found</title>"));
+}
+
+#[tokio::test]
+async fn page_failure_media_type_uses_the_whole_type_without_case() {
+    for (content_type, converted) in [("Text/Plain; charset=utf-8", true), ("text/plain-x", false)] {
+        let routes = Table::new().route(
+            "/",
+            get(move || async move {
+                Response::builder()
+                    .status(StatusCode::BAD_REQUEST)
+                    .header("content-type", content_type)
+                    .body(Body::from("bad input"))
+                    .unwrap()
+            }),
+        );
+        let router = app(routes, None);
+        let (status, headers, body) = call_with(router, "GET", "/", None, Some("text/html")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        if converted {
+            assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+            assert!(body.contains("<title>Something went wrong</title>"), "{body}");
+        } else {
+            assert_eq!(headers["content-type"], content_type);
+            assert_eq!(body, "bad input");
+        }
+    }
+}
+
+#[tokio::test]
+async fn error_page_keeps_the_resource_length_in_a_416_response() {
+    for status in [StatusCode::RANGE_NOT_SATISFIABLE, StatusCode::BAD_REQUEST] {
+        let routes = Table::new().route(
+            "/",
+            get(move || async move {
+                Response::builder()
+                    .status(status)
+                    .header("content-type", "Text/Plain")
+                    .header("content-range", "bytes */1234")
+                    .body(Body::from("invalid range"))
+                    .unwrap()
+            }),
+        );
+        let (actual, headers, _) = call_with(app(routes, None), "GET", "/", None, Some("text/html")).await;
+        assert_eq!(actual, status);
+        assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+        assert_eq!(
+            headers.get("content-range").map(|v| v.to_str().unwrap()),
+            (status == StatusCode::RANGE_NOT_SATISFIABLE).then_some("bytes */1234")
+        );
+    }
 }
 
 #[tokio::test]
