@@ -13119,7 +13119,7 @@ rules something out.
     `planned_json_wire_heads_match_the_layered_service` compared every admitted and refused client
     head, and a GET and a HEAD with more admitted names than a staged answer's header map holds,
     each followed by another request on the connection, against the ordinary stages with only
-    `Date` masked; `planned_text_matches_staged_wire_answers` passed with all features and
+    `Date` masked, and `planned_text_matches_staged_wire_answers` passed with all features and
     without default features;
     2026-12-12, `8b83b996a` (fixed text): the native loopback comparison
     `planned_text_matches_staged_wire_answers` passed with all features and without default
