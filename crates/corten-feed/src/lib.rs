@@ -273,17 +273,16 @@ impl<T: Row> Feed<T> {
         let seq = state.seq.checked_add(1).expect("feed cursor exhausted; start a new generation");
         let mut tx = Tx {
             rows: &mut state.rows,
-            snapshot: &mut state.snapshot,
-            touched: state.write_keys.insert(Vec::new()),
-            seen: HashSet::new(),
+            touched: Touched { snapshot: &mut state.snapshot, ids: state.write_keys.insert(Vec::new()), seen: HashSet::new() },
         };
         let out = f(&mut tx);
-        let Tx { rows, touched, .. } = tx;
-        if touched.is_empty() {
+        let Tx { rows, touched } = tx;
+        if touched.ids.is_empty() {
             state.write_keys = None;
             return out;
         }
         let changes: Vec<Change<'_, T>> = touched
+            .ids
             .iter()
             .map(|id| match rows.get(id) {
                 Some(value) => {
@@ -724,20 +723,26 @@ fn snapshot_response(body: Bytes) -> Response<FeedBody> {
 /// Rows inside [`Feed::write`]. Reads are free; anything that may change a row marks it.
 pub struct Tx<'a, T> {
     rows: &'a mut BTreeMap<String, T>,
+    touched: Touched<'a>,
+}
+
+struct Touched<'a> {
     snapshot: &'a mut Cached,
-    touched: &'a mut Vec<String>,
+    ids: &'a mut Vec<String>,
     seen: HashSet<String>,
 }
 
-impl<T: Row> Tx<'_, T> {
-    fn touch(&mut self, id: &str) {
+impl Touched<'_> {
+    fn mark(&mut self, id: &str) {
         if self.seen.insert(id.to_string()) {
-            self.touched.push(id.to_string());
+            self.ids.push(id.to_string());
             // Before the row changes: a closure that panics still leaves no stale snapshot.
             self.snapshot.stale();
         }
     }
+}
 
+impl<T: Row> Tx<'_, T> {
     pub fn get(&self, id: &str) -> Option<&T> {
         self.rows.get(id)
     }
@@ -745,23 +750,21 @@ impl<T: Row> Tx<'_, T> {
     /// A row to change. It is published even if the closure leaves it as it was. Do not change
     /// its id in place; remove it under the old id and insert it under the new one instead.
     pub fn get_mut(&mut self, id: &str) -> Option<&mut T> {
-        if !self.rows.contains_key(id) {
-            return None;
-        }
-        self.touch(id);
-        self.rows.get_mut(id)
+        let row = self.rows.get_mut(id)?;
+        self.touched.mark(id);
+        Some(row)
     }
 
     /// Inserts or replaces the row with the same id.
     pub fn insert(&mut self, row: T) {
         let id = row.id().to_string();
-        self.touch(&id);
+        self.touched.mark(&id);
         self.rows.insert(id, row);
     }
 
     pub fn remove(&mut self, id: &str) -> Option<T> {
         let row = self.rows.remove(id)?;
-        self.touch(id);
+        self.touched.mark(id);
         Some(row)
     }
 
@@ -1152,7 +1155,12 @@ mod tests {
             tx.remove("i3");
             tx.insert(Item { id: "i4".into(), n: 4 });
         });
-        feed.write(|tx| assert!(tx.get("i1").is_some()));
+        let version = feed.lock().snapshot.version;
+        feed.write(|tx| {
+            assert!(tx.get("i1").is_some());
+            assert!(tx.get_mut("missing").is_none());
+        });
+        assert_eq!(feed.lock().snapshot.version, version);
         let batch = rx.try_recv().unwrap();
         let epoch = &feed.inner.epoch;
         assert_eq!(
