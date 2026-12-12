@@ -15,8 +15,9 @@ disabled and a ten-second whole-response timeout. Each native JSON fetch uses
 one Go HTTP/1.1 connection and sends at most one GET. The source keeps up to
 1,000 idle connections, discarding connections that have been idle for four
 seconds at checkout. The active read owns the connection until the complete
-body is consumed and closed. Failed sends are never replayed; a timeout or
-abandoned body closes the connection instead of returning it to the pool. A
+body is consumed and closed. Only HTTP/1.1 responses without `Connection: close`
+or trailers can return to the pool. Failed sends are never replayed; a timeout,
+cancellation before handoff or abandoned body closes the connection instead. A
 successful record needs exactly one typed JSON document and a complete body;
 a missing record or other upstream status needs a complete body too. A framing
 error or read timeout does not count as an ordinary 404. Invalid JSON and

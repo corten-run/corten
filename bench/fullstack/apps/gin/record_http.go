@@ -150,12 +150,15 @@ func (c *recordJSONClient) take(origin recordJSONOrigin) *http.ClientConn {
 	}
 }
 
-func (c *recordJSONClient) put(conn *http.ClientConn, origin recordJSONOrigin) {
+func (c *recordJSONClient) put(ctx context.Context, conn *http.ClientConn, origin recordJSONOrigin) {
 	c.mu.Lock()
 	if len(c.idle) < recordJSONMaxIdle {
-		c.idle = append(c.idle, recordJSONIdle{conn, origin, c.now()})
-		c.mu.Unlock()
-		return
+		entry := recordJSONIdle{conn, origin, c.now()}
+		if ctx.Err() == nil {
+			c.idle = append(c.idle, entry)
+			c.mu.Unlock()
+			return
+		}
 	}
 	c.mu.Unlock()
 	_ = conn.Close()
@@ -189,9 +192,14 @@ func (c *recordJSONClient) Do(req *http.Request) (*http.Response, error) {
 		cancel()
 		return nil, err
 	}
-	res.Body = &recordJSONBody{
+	body := &recordJSONBody{
 		ReadCloser: res.Body, conn: conn, pool: c, origin: origin, ctx: ctx, cancel: cancel,
 	}
+	if res.ProtoMajor == 1 && res.ProtoMinor == 1 && !res.Close {
+		// The final read can populate or replace Trailer, even without a Trailer header.
+		body.trailer = &res.Trailer
+	}
+	res.Body = body
 	if res.StatusCode == http.StatusSwitchingProtocols {
 		// An upgrade can hand the socket to Body, outside ClientConn's ownership.
 		_ = res.Body.Close()
@@ -214,6 +222,7 @@ type recordJSONBody struct {
 	origin   recordJSONOrigin
 	ctx      context.Context
 	cancel   context.CancelFunc
+	trailer  *http.Header // nil unless the response head allows reuse
 	complete bool
 }
 
@@ -237,14 +246,14 @@ func (b *recordJSONBody) Close() error {
 		_ = conn.Close()
 	}
 	err := b.ReadCloser.Close()
-	b.cancel()
 	if complete {
-		if err == nil && conn.Available() != 0 {
-			b.pool.put(conn, b.origin)
+		if err == nil && b.trailer != nil && len(*b.trailer) == 0 && conn.Available() != 0 {
+			b.pool.put(b.ctx, conn, b.origin)
 		} else {
 			_ = conn.Close()
 		}
 	}
+	b.cancel()
 	return err
 }
 
