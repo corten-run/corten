@@ -2638,9 +2638,11 @@ rules something out.
     headers, and no mark crosses that boundary. The error page drawn in place of an answer copies
     its marks onto the page (`cache::Marks`), `NoStore` included; a failure Corten sends in place of
     an answer it could not send as it was (a debug build's error, a page whose layout reads could
-    not be filled or that could not be read to be kept) is marked whatever that answer was and keeps
-    its `NoStore` (`cache::unshared_in_place_of`), as does the `500` for a tuple whose header part
-    is not one, whatever order its parts are in (round 15). Every failure Corten makes is made through
+    not be filled) is marked whatever that answer was and keeps its `NoStore`
+    (`cache::unshared_in_place_of`), as does the `500` for a tuple whose header part is not one,
+    whatever order its parts are in (round 15). A page that could not be read to be kept is always
+    a public answer with a positive lifetime, so it has no `NoStore` to keep: its `500` is made by
+    `Error::corten`, which marks it `Unshared`. Every failure Corten makes is made through
     `Error::corten`, `cache::unshared` or `cache::unshared_in_place_of`, and `tests::cache` holds the
     crate's source to them and checks each exit, since rounds 10 to 12 of the review each found
     another exit made without the mark (round 13). The source check reads each failure the source
