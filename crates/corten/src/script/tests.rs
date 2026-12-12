@@ -700,10 +700,11 @@ fn Tallies() -> impl Render {
 }
 
 #[test]
-fn a_block_returning_a_shared_handler_does_not_borrow_the_first_calls_scope() {
+fn a_block_returning_a_shared_handler_keeps_scope_on_the_part() {
     #[component(js = Framed)]
     fn Part() -> impl Render {
-        html! { <button on:click={{ js::ready(signal); shared::run(scope) }}></button> }
+        use crate::script::Bind as _;
+        html! { <button on:click={{ js::ready(signal).write_bind(&mut String::new()); shared::run(scope) }}></button> }
     }
 
     assert_eq!(Part {}.to_html(), r#"<button data-scope="part" data-on='click:shared.run($c)'></button>"#);
