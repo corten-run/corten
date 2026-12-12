@@ -13,7 +13,7 @@ const tag = "corten-bench-remote";
 const hour = 3_600_000;
 const clientHeavyProfile = "client-heavy-comparison-v1";
 const groups = {
-  "json-api": ["json-api", "c-32", 12, "j1", "results/j1", "summary.json", ["--group", "json-api", "--build", "--pace-api-warmup"]],
+  "json-api": ["json-api", "c-32", 12, "j1", "results/j1", "summary.json", ["--group", "json-api", "--build"]],
   "catalog-page": ["catalog", "c-32", 12, "c1", "results/c1", "summary.json", ["--group", "catalog-page", "--build"]],
   "localized-marketplace": ["marketplace", "c-8", 12, "w1", "results/w1", "summary.json", ["--group", "localized-marketplace", "--build"]],
   "fullstack-browser": ["fullstack-browser", "c-8", 8, "w1", null, "summary.json", ["--build"]],
@@ -105,7 +105,10 @@ export function plan(o, commit, now = new Date(), suffix = randomBytes(4).toStri
   } else if (o.group === "mixed-production") {
     env = ["MIXED_PRODUCTION_APP_CPUS=1", "MIXED_PRODUCTION_API_CPUS=2-3", "MIXED_PRODUCTION_LOAD_CPUS=4-7"];
   }
-  const run = [...(env.length ? ["env", ...env] : []), "node", `bench/${dir}/run.mjs`, round, ...flags,
+  // Pace HTTP-upstream warmups unless the measured runner predates the option or the caller already passed it.
+  const pace = o.group === "json-api" && o.paceApiWarmup !== false && !o.extra.includes("--pace-api-warmup")
+    ? ["--pace-api-warmup"] : [];
+  const run = [...(env.length ? ["env", ...env] : []), "node", `bench/${dir}/run.mjs`, round, ...flags, ...pace,
     ...(!nested ? ["--out", result] : []), ...o.extra];
   return { group: o.group, commit, size, region, name, output, result, summary, hours, run };
 }
@@ -294,7 +297,14 @@ export async function run(o, signal, invoke = command, pause = sleep) {
   const read = async (args, opts) => JSON.parse(await invoke(args, opts));
   const commit = await invoke(["git", "--no-replace-objects", "rev-parse", "--verify", "--end-of-options",
     `${o.commit ?? "origin/main"}^{commit}`], { signal });
-  const p = plan(o, commit);
+  let paceApiWarmup = true;
+  if (o.group === "json-api") {
+    try {
+      await invoke(["git", "--no-replace-objects", "grep", "--quiet", "--fixed-strings", "-e", "--pace-api-warmup", commit,
+        "--", "bench/json-api/contract.mjs"], { signal });
+    } catch { paceApiWarmup = false; }
+  }
+  const p = plan({ ...o, paceApiWarmup }, commit);
   let key = o["ssh-key"] ?? process.env.DOCTL_SSH_KEY_ID;
   if (key !== undefined && !validId(key)) throw new Error("--ssh-key must be a numeric DigitalOcean key ID");
   if (o["dry-run"]) {

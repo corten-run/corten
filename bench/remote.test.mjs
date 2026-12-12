@@ -71,6 +71,29 @@ test("a command deadline kills the direct child and waits for it to close", asyn
     { timeout: 100 }), { message: /failed \(timeout\)$/, code: null, timedOut: true });
 });
 
+test("JSON API paces its warmups once, and not on a runner that predates the option", async (t) => {
+  const count = (run) => run.filter((arg) => arg === "--pace-api-warmup").length;
+  assert.equal(count(plan(options(["--group", "json-api"]), sha, at).run), 1);
+  assert.equal(count(plan(options(["--group", "json-api", "--", "--pace-api-warmup"]), sha, at).run), 1);
+  assert.equal(count(plan({ ...options(["--group", "json-api"]), paceApiWarmup: false }, sha, at).run), 0);
+  const log = t.mock.method(console, "log", () => {});
+  for (const supported of [true, false]) {
+    await run(options(["--group", "json-api", "--ssh-key", "42", "--dry-run"]), new AbortController().signal,
+      async ([bin, ...args]) => {
+        assert.equal(bin, "git");
+        if (args.includes("grep")) {
+          assert.deepEqual(args.slice(-3), [sha, "--", "bench/json-api/contract.mjs"]);
+          if (!supported) throw new Error("git failed (1)");
+          return "";
+        }
+        return sha;
+      });
+    const out = log.mock.calls.map((call) => call.arguments[0]).join("\n");
+    log.mock.resetCalls();
+    assert.equal(out.includes("--pace-api-warmup"), supported);
+  }
+});
+
 test("explicit layout overrides, timed groups and safe passthrough", () => {
   const p = plan(options(["--group", "json-api", "--size", "c-16", "--region", "sfo3"]), sha, at);
   assert.deepEqual(p.run.slice(0, 5), ["env", "JSON_API_APP_CPUS=1", "JSON_API_API_CPUS=2-3",
