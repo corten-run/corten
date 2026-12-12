@@ -196,6 +196,38 @@ its parameters and JSDoc from the call. The script stays plain JavaScript.
 
 ## Performance
 
+These [workload results](bench/results/README.md) measure `ac299f4fc886d8e12647da8fa54fef367fa46f9d`
+on c-8 hosts (c-32 for Catalog Page and JSON API), except Marketplace, which measures `63aa9895c82bba0852ed1ec4913c195c30017e0b` on c-8.
+
+At 64 users in [Catalog Page](bench/results/catalog-page/report.md), Corten led at 51,586 successful requests/s from memory and
+15,156 over HTTP, versus 42,663 and 13,677 for axum + Maud. FastAPI's in-memory failures at 256 users leave the baseline incomplete.
+
+At 64 users in [Localized Marketplace](bench/results/localized-marketplace/report.md), Corten led by median total requests/s on
+in-memory HTML (20402.76 vs. Topcoat's 4669.61), HTTP-backed HTML (5225.66 vs. 2823.63), and in-memory JSON (24452.30 vs. 17435.89).
+On HTTP-backed JSON, Corten recorded 0.00% failed but trailed Topcoat (2626.24 vs. 4818.37 req/s), Leptos, and ASP.NET. It used
+380.89 CPU us/request versus Topcoat's 207.48 ([#3130 Corten's JSON over an HTTP upstream costs twice the CPU of its pages and trails Topcoat, Leptos and ASP.NET by up to 45%](https://github.com/corten-run/corten/issues/3130)).
+
+In [JSON API](bench/results/json-api/report.md) on c-32 at 64 users, Corten led both in-memory cases: 51,459 req/s for catalog-v1 versus ntex's 48,832,
+and 41,091 for marketplace-v2 versus ntex's 33,430. With an HTTP upstream it trailed: catalog-v1 at 3,997 versus ASP.NET's 7,854,
+and marketplace-v2 at 3,557 versus ASP.NET's 5,062 ([#3130 Corten's JSON over an HTTP upstream costs twice the CPU of its pages and trails Topcoat, Leptos and ASP.NET by up to 45%](https://github.com/corten-run/corten/issues/3130)). FastAPI is excluded for client timeouts; the other nine apps are comparable.
+
+In [Hardening](bench/results/hardening/report.md), Corten qualified with 12/12 cells observed. The matrix observed 108/108 cells, with production gaps for Spring.
+In [Mixed Production](bench/results/mixed-production/report.md), Corten passed 50/53 functional checks versus 53/53 for ASP.NET and Express.
+Corten failed cancellation checks ([#3085 Corten keeps a cancelled request's upstream call running after the client's FIN, where ASP.NET and Express cancel it](https://github.com/corten-run/corten/issues/3085)).
+None of Corten's HTTP-upstream steady windows were accepted. The group failed its functional gate; the load-paced rates are not throughput comparisons.
+
+Corten passed 24/24 cases in [Fullstack Browser](bench/results/fullstack-browser/report.md). The group captured 239/240 and did not qualify
+because one Rails case failed. In [Client Heavy](bench/results/client-heavy/report.md), Corten had the lowest diagnostic medians for mount-ready
+(29.2 ms vs. React's 45.5 ms) and creating 1000 rows (69.2 ms vs. Solid's 72.9 ms), over three samples per adapter, not a ranking.
+
+At four clients in [Live Delivery](bench/results/live-delivery/report.md), Corten recorded the lowest container CPU time (50.7 ms vs. Leptos's
+52.2 ms); p95 was 23.9 ms vs. Gin's 22.6 ms. Both live groups ran once per fan-out level, so small latency or CPU gaps are not conclusive.
+In [Recoverable Live](bench/results/recoverable-live/report.md), Corten passed 6/6 journeys but needed 1004.1 ms to recover from a disconnect
+versus 10.6 to 86.3 ms for the other adapters ([#3096 Corten's live feed waits about 1 s before its first reconnect, where every other Recoverable Live adapter recovers in 11 to 82 ms](https://github.com/corten-run/corten/issues/3096)).
+Laravel's four-client fan-out failed, so the group did not complete all its gates.
+
+### Historical Marketplace baseline
+
 Historical round r20 is the **first validated v2 production baseline**, measured on 2026-11-12 (UTC)
 at `43550265076e378d2159a9ebc254cf9412a2355a` on one dedicated c-8 (Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz).
 It is a saved measurement of that commit, not today's code or a baseline for the newer

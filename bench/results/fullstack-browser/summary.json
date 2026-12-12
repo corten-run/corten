@@ -1,0 +1,124 @@
+{
+  "schema": "benchmark-publication/v1",
+  "run": {
+    "group": "fullstack-browser",
+    "commit": "ac299f4fc886d8e12647da8fa54fef367fa46f9d",
+    "size": "c-8",
+    "region": "sfo2",
+    "startedAt": "2026-12-11T13:28:06Z",
+    "exitCode": 1
+  },
+  "data": {
+    "complete": true,
+    "qualificationPassed": false,
+    "browserVersion": "159.0.8154.6",
+    "rows": [
+      {
+        "app": "corten",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "nextjs",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "nuxt",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "react-router",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "rails",
+        "captured": 23,
+        "unsupported": 0,
+        "failed": 1,
+        "other": 0,
+        "total": 24,
+        "passed": false,
+        "findings": [
+          {
+            "key": "fixture-en-US-mobile-js",
+            "outcome": "failed",
+            "finding": "Failed or unfinished requests at initial navigation."
+          }
+        ]
+      },
+      {
+        "app": "laravel",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "sveltekit",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "astro",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "tanstack-start",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "leptos",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      }
+    ]
+  }
+}
