@@ -462,6 +462,98 @@ fn opaque_markup_built_outside_a_scope_uses_its_rendering_scope() {
     );
 }
 
+mod handler_roots {
+    use super::{shared as js, Live};
+    use crate::prelude::*;
+
+    #[component]
+    fn DocumentKey() -> impl Render {
+        html! { <div on:document:keydown={js::run(scope)}></div> }
+    }
+
+    #[test]
+    fn document_key() {
+        assert_eq!(DocumentKey {}.to_html(), r#"<div data-scope="document-key" data-on='document.keydown:shared.run($c)'></div>"#);
+    }
+
+    #[component]
+    fn FormError() -> impl Render {
+        html! { <form method="post" action={Live} data-patch on:corten:error={js::run(scope)}></form> }
+    }
+
+    #[test]
+    fn form_error() {
+        assert_eq!(
+            FormError {}.to_html(),
+            r#"<form data-scope="form-error" method="post" action="/live" data-patch data-on='corten:error:shared.run($c)'></form>"#
+        );
+    }
+
+    #[component]
+    fn Upload() -> impl Render {
+        html! {
+            <form method="post" action={Live} data-patch enctype="multipart/form-data" on:corten:progress={js::run(scope)}></form>
+        }
+    }
+
+    #[test]
+    fn upload_progress() {
+        assert_eq!(
+            Upload {}.to_html(),
+            concat!(
+                r#"<form data-scope="upload" method="post" action="/live" data-patch enctype="multipart/form-data" "#,
+                r#"data-on='corten:progress:shared.run($c)'></form>"#,
+            )
+        );
+    }
+
+    #[component]
+    fn Notice() -> impl Render {
+        html! { <div on:document:corten:notice={js::run(scope)}></div> }
+    }
+
+    #[test]
+    fn document_notice() {
+        assert_eq!(Notice {}.to_html(), r#"<div data-scope="notice" data-on='document.corten:notice:shared.run($c)'></div>"#);
+    }
+
+    #[component]
+    fn Dashed() -> impl Render {
+        html! { <div on:x-y={js::run(scope)}></div> }
+    }
+
+    #[test]
+    fn dashed_event() {
+        assert_eq!(Dashed {}.to_html(), r#"<div data-scope="dashed" data-on='x-y:shared.run($c)'></div>"#);
+    }
+
+    #[component]
+    fn Outer() -> impl Render {
+        html! { <section on:click={js::run(scope)}><DocumentKey /></section> }
+    }
+
+    #[test]
+    fn nested_document_handler_has_its_own_root() {
+        assert_eq!(
+            Outer {}.to_html(),
+            concat!(
+                r#"<section data-scope="outer" data-on='click:shared.run($c)'>"#,
+                r#"<div data-scope="document-key" data-on='document.keydown:shared.run($c)'></div></section>"#,
+            )
+        );
+    }
+
+    #[component]
+    fn Plain() -> impl Render {
+        html! { <div on:click={js::run(target)}></div> }
+    }
+
+    #[test]
+    fn a_target_alone_needs_no_root() {
+        assert_eq!(Plain {}.to_html(), r#"<div data-on='click:shared.run($t)'></div>"#);
+    }
+}
+
 /// A component whose script keeps state, with no refs and no `scope`: still scoped, so each
 /// instance keeps its own.
 #[component(js)]
