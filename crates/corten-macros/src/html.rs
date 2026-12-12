@@ -118,6 +118,7 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             let mut gen = Gen::default();
             gen.doc_nodes(&nodes);
             let draw = render_closure(&nodes, inside, Some("::corten::view::Part"), gen.finish());
+            let tag_end = if nodes.iter().any(|n| matches!(n, Node::Markup(_))) { "<!DOCTYPE html><html" } else { "<html" };
             q(
                 "::corten::view::DocHtml::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
@@ -125,8 +126,8 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 }, {
                     const SHELL: u64 = ::corten::view::__private::shell_id(file!(), line!(), column!());
                     SHELL
-                }, __A0)",
-                &[draw],
+                }, __A0).__root(__A1.len())",
+                &[draw, literal(tag_end)],
             )
         }
         // One component: the component itself, its props evaluated where the markup is, so a
@@ -196,13 +197,18 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 body.extend(q("::corten::view::__private::TextOrElementWithoutId", &[]));
                 body
             };
+            let mut elements = nodes.iter().filter(|n| !matches!(n, Node::Let(_)));
+            let tag_end = match (elements.next(), elements.next()) {
+                (Some(Node::Element { name, .. }), None) if scope.is_none() => name.len() + 1,
+                _ => 0,
+            };
             let draw = render_closure(&nodes, inside, None, body);
             q(
-                "::corten::view::Html::new({
+                "::corten::view::Html::__markup({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
                     &SIZE
-                }, __A0)",
-                &[draw],
+                }, __A0, __A1)",
+                &[draw, TokenTree::Literal(proc_macro::Literal::usize_unsuffixed(tag_end)).into()],
             )
         }
         Err((span, message)) => compile_error(span, &message),
@@ -231,7 +237,7 @@ fn uses_scope(nodes: &[Node]) -> bool {
 
 fn scope_capture(nodes: &[Node]) -> TokenStream {
     if uses_scope(nodes) {
-        q("let __A0 = ::corten::script::__private::current_scope();", &[scope_var()])
+        q("let __A0 = ::corten::script::__private::ScopeKw::capture();", &[scope_var()])
     } else {
         TokenStream::new()
     }
@@ -262,7 +268,7 @@ fn render_closure(nodes: &[Node], inside: bool, part: Option<&str>, body: TokenS
         q(
             &format!(
                 "{{
-                let __corten_draw = |{params}, __A1: ::core::option::Option<&'static str>| __A0;
+                let __corten_draw = |{params}, __A1: ::corten::script::__private::ScopeKw| __A0;
                 __A2
                 move |{params}| __corten_draw({args}, __A1)
             }}"
@@ -1386,6 +1392,19 @@ fn foreign_breakout(parsing: Parsing, name: &str, attrs: &[Attr]) -> Option<Stri
     }
 }
 
+/// The tokens after the first name segment. Also used by the component's cheap
+/// check for a possible handler, before Rust expands the markup.
+pub(crate) fn attr_tail(tokens: &[TokenTree]) -> usize {
+    tokens
+        .chunks_exact(2)
+        .take_while(|pair| {
+            matches!(&pair[0], TokenTree::Punct(p) if matches!(p.as_char(), '-' | ':'))
+                && matches!(pair[1], TokenTree::Ident(_) | TokenTree::Literal(_))
+        })
+        .count()
+        * 2
+}
+
 struct Cursor {
     tokens: Vec<TokenTree>,
     i: usize,
@@ -1984,14 +2003,11 @@ impl Cursor {
     /// `data-ref`, `aria-label`, `xlink:href`.
     fn attr_name(&mut self) -> Result<String, Error> {
         let mut name = self.next().map(|t| t.to_string()).unwrap_or_default();
-        while let (Some(TokenTree::Punct(p)), Some(TokenTree::Ident(_) | TokenTree::Literal(_))) = (self.peek(), self.peek2()) {
-            if p.as_char() != '-' && p.as_char() != ':' {
-                break;
-            }
-            name.push(p.as_char());
-            self.next();
-            name.push_str(&self.next().unwrap().to_string());
+        let end = self.i + attr_tail(&self.tokens[self.i..]);
+        for token in &self.tokens[self.i..end] {
+            name.push_str(&token.to_string());
         }
+        self.i = end;
         Ok(name)
     }
 
@@ -2715,7 +2731,7 @@ impl Gen {
             let draw = if !moving && uses_scope(children) {
                 q(
                     "{
-                        let __corten_draw = |__OUT: &mut ::std::string::String, __A1: ::core::option::Option<&'static str>| __A0;
+                        let __corten_draw = |__OUT: &mut ::std::string::String, __A1: ::corten::script::__private::ScopeKw| __A0;
                         let __corten_child_owner = __A1;
                         move |__OUT: &mut ::std::string::String| __corten_draw(__OUT, __corten_child_owner)
                     }",
@@ -3411,7 +3427,10 @@ fn keywords(tokens: TokenStream, event_ty: &TokenStream, target_ty: &TokenStream
                     "event" => q("::corten::script::__private::EventKw::<__A0>::NEW", std::slice::from_ref(event_ty)),
                     "target" => q("::corten::script::__private::TargetKw::<__A0>::NEW", std::slice::from_ref(target_ty)),
                     "signal" => q("::corten::script::__private::SignalKw", &[]),
-                    _ => q("::corten::script::__private::ScopeKw::new(__A0)", &[scope_var()]),
+                    _ => {
+                        out.extend(scope_var());
+                        continue;
+                    }
                 };
                 // Errors about the keyword point at it.
                 out.extend(replaced.into_iter().map(|mut t| {

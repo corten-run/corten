@@ -223,6 +223,23 @@
 //! }
 //! ```
 //!
+//! The same check applies when a part calls the handler through a binding on a document event:
+//!
+//! ```compile_fail,E0277
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     let remove = js::remove;
+//!     html! { <button on:document:keydown={remove(scope)}>"Remove"</button> }
+//! }
+//! ```
+//!
 //! The owner has a script, or `js = Owner` does not compile:
 //!
 //! ```compile_fail,E0432
@@ -3626,14 +3643,113 @@ pub mod __private {
     /// `signal`: aborts when the element with the `on:` leaves the page.
     #[derive(Clone, Copy)]
     pub struct SignalKw;
+
+    /// The other arguments of a parameter which could take a component root.
+    #[diagnostic::on_unimplemented(
+        message = "this handler's component has no root for scope: give it a ref, a scoped handler or kept state"
+    )]
+    pub trait WithoutScope {}
+    impl<T, V, W, K, const EXPORTED: bool> WithoutScope for Ref<T, V, W, K, EXPORTED> {}
+    impl<T> WithoutScope for Closest<T> {}
+    impl<T> WithoutScope for TargetKw<T> {}
+    impl<E> WithoutScope for EventKw<E> {}
+    impl WithoutScope for SignalKw {}
+    #[cfg(feature = "json")]
+    impl<T: crate::json::ToJson> WithoutScope for T {}
+
     /// `scope`: the root element of the component that made the handler.
     #[derive(Clone, Copy)]
-    pub struct ScopeKw(Option<&'static str>);
+    pub struct ScopeKw {
+        enclosing: Option<&'static str>,
+        builder: Option<&'static str>,
+    }
+
+    // A compound event may be behind Rust control flow, a macro alias or a
+    // function pointer. Only the call actually written knows whose root it uses.
+    // Never make an unconfirmed root the ambient scope: a separate html! built
+    // while drawing could otherwise retain a name which is never emitted.
+    thread_local! {
+        static ROOTS: RefCell<Vec<Root>> = const { RefCell::new(Vec::new()) };
+    }
+
+    struct Root {
+        name: &'static str,
+        enclosing: Option<&'static str>,
+        into: usize,
+        drawing: bool,
+        used: bool,
+    }
+
+    pub struct PendingRoot(());
+
+    impl PendingRoot {
+        pub fn enter(name: &'static str, out: &String) -> Self {
+            ROOTS.with_borrow_mut(|roots| {
+                roots.push(Root { name, enclosing: current_scope(), into: buffer(out), drawing: false, used: false })
+            });
+            Self(())
+        }
+
+        pub fn draw<V: crate::view::Render + ?Sized>(self, view: &V, out: &mut String, draw: impl FnOnce(&V, &mut String)) {
+            ROOTS.with_borrow_mut(|roots| roots.last_mut().unwrap().drawing = true);
+            let start = out.len();
+            draw(view, out);
+            let name = ROOTS.with_borrow(|roots| {
+                let root = roots.last().unwrap();
+                root.used.then_some(root.name)
+            });
+            if let Some(name) = name {
+                let end = view.__component_tag_end();
+                assert!(end != 0, "a handler taking scope in {name} needs one root element");
+                out.insert_str(start + end, &format!(" data-scope=\"{name}\""));
+            }
+        }
+
+        pub fn document<V: crate::view::Document + ?Sized>(self, view: &V, out: &mut String, part: crate::view::Part) {
+            if part == crate::view::Part::Full {
+                self.draw(view, out, |v, out| v.render_part(out, part));
+            } else {
+                // A navigation keeps the document element of the full page.
+                ROOTS.with_borrow_mut(|roots| roots.last_mut().unwrap().drawing = true);
+                view.render_part(out, part);
+            }
+        }
+    }
+
+    impl Drop for PendingRoot {
+        fn drop(&mut self) {
+            ROOTS.with_borrow_mut(|roots| roots.pop());
+        }
+    }
 
     impl ScopeKw {
         #[inline]
-        pub const fn new(owner: Option<&'static str>) -> Self {
-            Self(owner)
+        pub fn capture() -> Self {
+            let enclosing = current_scope();
+            let builder =
+                ROOTS.with_borrow(|roots| roots.last().filter(|r| !r.drawing && r.enclosing == enclosing).map(|r| r.name));
+            Self { enclosing, builder }
+        }
+
+        fn owner(self, ctx: &Ctx, out: &String) -> Option<&'static str> {
+            let name = if ctx.declared_home { ctx.home } else { self.builder.or(self.enclosing).or(ctx.home) }?;
+            ROOTS.with_borrow_mut(|roots| {
+                let Some(i) = roots.iter().rposition(|r| r.name == name) else { return Some(name) };
+                let (owners, nested) = roots.split_at_mut(i + 1);
+                let root = &mut owners[i];
+                if !root.drawing {
+                    // A part pre-rendered while its owner is still building its
+                    // view may be placed under a delegated root. It must not
+                    // capture an unrelated scope around the temporary string.
+                    return None;
+                }
+                if root.into != buffer(out) {
+                    return Some(name);
+                }
+                root.used = true;
+                let nearest = ctx.current == root.enclosing && !nested.iter().any(|r| r.into == root.into && r.drawing);
+                (!nearest).then_some(name)
+            })
         }
     }
 
@@ -3711,8 +3827,7 @@ pub mod __private {
     impl<P: OneParam<el::HTMLElement>> Arg<P> for ScopeKw {
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             out.push_str("$c");
-            let home = if ctx.declared_home { ctx.home } else { self.0.or(ctx.home) };
-            if let Some(home) = home {
+            if let Some(home) = self.owner(ctx, out) {
                 if ctx.current != Some(home) {
                     out.push('/');
                     out.push_str(home);

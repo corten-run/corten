@@ -328,9 +328,12 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     // A script that keeps state (`keep`) keeps it on the component's root, one per instance.
     // In a part (`js = Owner`), the `scope` its owner's handlers take is the owner's root, so they
     // do not make the part a root; any other handler's `scope` does, as in any component.
-    let takes_scope = handlers_take_scope(&body.stream(), js_owner.as_ref().map(|_| false));
+    let takes_scope = handlers_take_scope(&body.stream(), js_owner.as_ref().map(|_| false), false);
     let scoped = has_refs || takes_scope || script.as_ref().is_some_and(|s| s.keeps);
-    let owner_scope = js_owner.is_some() && handlers_take_scope(&body.stream(), Some(true));
+    let owner_scope = js_owner.is_some() && handlers_take_scope(&body.stream(), Some(true), false);
+    // This is only a fast path out of tracking. A name in Rust tokens cannot tell us
+    // whether the markup runs, or which function an alias or function pointer calls.
+    let conditional = !scoped && handlers_take_scope(&body.stream(), None, true);
     if returns_classes && (script.is_some() || js_owner.is_some() || view.is_some() || scoped) {
         return err(
             name.span(),
@@ -405,9 +408,10 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             q("::core::option::Option::None", &[]),
             // A scoped component's handlers are its own wherever they render, children a child
             // renders included, and a part's.
-            scoped.then_some(scope_name.as_str()),
+            (scoped || conditional).then_some(scope_name.as_str()),
+            !scoped && !conditional,
             // Whether it has a root, which a part's handler taking `scope` needs.
-            q(if scoped { "pub const SCOPED: bool = true;" } else { "pub const SCOPED: bool = false;" }, &[]),
+            q(if scoped || conditional { "pub const SCOPED: bool = true;" } else { "pub const SCOPED: bool = false;" }, &[]),
         ));
         scope.extend(q("#[allow(unused_imports)] use __A0 as js;", &[TokenTree::Ident(module_name).into()]));
     }
@@ -529,6 +533,16 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             &format!("::corten::script::__private::scoped_into(__A1, __corten_component_out, |__corten_component_out| {render_fn}(&__A0, __corten_component_out));"),
             &[TokenTree::Group(body).into(), literal(&scope_name)],
         )
+    } else if conditional {
+        q(
+            &format!(
+                "{{
+                let __root = ::corten::script::__private::PendingRoot::enter(__A1, __corten_component_out);
+                __root.draw(&__A0, __corten_component_out, {render_fn});
+            }}"
+            ),
+            &[TokenTree::Group(body).into(), literal(&scope_name)],
+        )
     } else {
         q(&format!("{render_fn}(&__A0, __corten_component_out);"), &[TokenTree::Group(body).into()])
     };
@@ -558,6 +572,14 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
                 &format!(
                     "::corten::script::__private::scoped_into(__A1, __corten_component_out, |__corten_component_out| {draw});"
                 ),
+                &[TokenTree::Group(doc_body).into(), literal(&scope_name)],
+            )
+        } else if conditional {
+            q(
+                "{
+                    let __root = ::corten::script::__private::PendingRoot::enter(__A1, __corten_component_out);
+                    __root.document(&__A0, __corten_component_out, __corten_part);
+                }",
                 &[TokenTree::Group(doc_body).into(), literal(&scope_name)],
             )
         } else {
@@ -785,18 +807,20 @@ fn ref_name(n: &Ident) -> Result<String, Error> {
 /// True when a handler in the markup (`on:click={js::close(scope)}`) takes the keyword `scope`.
 /// A variable, field or call that happens to be named `scope` elsewhere does not count. `js`:
 /// only the calls through `js::` (`Some(true)`), only the others (`Some(false)`), or any.
-fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>) -> bool {
+fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>, compound: bool) -> bool {
     let tokens: Vec<TokenTree> = tokens.clone().into_iter().collect();
     tokens.iter().enumerate().any(|(i, token)| match token {
         TokenTree::Ident(on) if on.to_string() == "on" => {
+            let tail = crate::html::attr_tail(&tokens[i + 1..]);
             is_punct(tokens.get(i + 1), ':')
-                && matches!(tokens.get(i + 2), Some(TokenTree::Ident(_)))
-                && is_punct(tokens.get(i + 3), '=')
-                && matches!(tokens.get(i + 4), Some(TokenTree::Group(value))
+                && tail >= 2
+                && compound == (tail > 2 || !matches!(tokens.get(i + 2), Some(TokenTree::Ident(_))))
+                && is_punct(tokens.get(i + 1 + tail), '=')
+                && matches!(tokens.get(i + 2 + tail), Some(TokenTree::Group(value))
                     if crate::html::passes_keyword(value.stream(), "scope")
                         && js.is_none_or(|js| js == through_js(&value.stream())))
         }
-        TokenTree::Group(g) => handlers_take_scope(&g.stream(), js),
+        TokenTree::Group(g) => handlers_take_scope(&g.stream(), js, compound),
         _ => false,
     })
 }

@@ -209,6 +209,7 @@ impl Module {
         ident: Ident,
         owner: TokenStream,
         home: Option<&str>,
+        rootless: bool,
         items: TokenStream,
     ) -> TokenStream {
         let declared_home = q(if home.is_some() { "true" } else { "false" }, &[]);
@@ -218,7 +219,7 @@ impl Module {
         };
         let mut fns = items;
         for g in &self.groups {
-            fns.extend(group(g, &self.file));
+            fns.extend(group(g, &self.file, rootless));
         }
         for h in &self.handlers {
             let mut generics = TokenStream::new();
@@ -231,6 +232,7 @@ impl Module {
                 let arg: TokenStream = TokenTree::Ident(rust_ident(name, i)).into();
                 let path = param_path(param);
                 generics.extend(q("__A0: ::corten::script::Arg<__A1>", &[ty.clone(), path.clone()]));
+                generics.extend(root_bound(param, rootless));
                 // A refused type: a call does not compile, and says why (`#[deprecated]` below).
                 if let Param::Refused(_) = param {
                     generics.extend(q("+ ::corten::script::Refused", &[]));
@@ -320,9 +322,21 @@ fn param_path(param: &Param) -> TokenStream {
     }
 }
 
+// Only these parameters admit the root keyword. Put the restriction on the
+// function itself, so Rust checks the same call through imports and aliases.
+fn root_bound(param: &Param, rootless: bool) -> TokenStream {
+    if rootless
+        && (matches!(param, Param::Any) || matches!(param, Param::Checked(p) if p == "el::Element" || p == "el::HTMLElement"))
+    {
+        q("+ ::corten::script::__private::WithoutScope", &[])
+    } else {
+        TokenStream::new()
+    }
+}
+
 /// A group: `pub struct Selection<A0: Arg<..>, ..> { pub rows: A0, .. }`, a marker type its
 /// handlers' parameters name, and how it is written: `{rows:*row,all:@all}`.
-fn group(g: &ArgGroup, file: &str) -> TokenStream {
+fn group(g: &ArgGroup, file: &str, rootless: bool) -> TokenStream {
     let name: TokenStream = TokenTree::Ident(Ident::new(&g.name, Span::call_site())).into();
     let marker = param_path(&Param::Group(g.name.clone()));
     let mut bounded = TokenStream::new();
@@ -333,7 +347,7 @@ fn group(g: &ArgGroup, file: &str) -> TokenStream {
         let ty: TokenStream = TokenTree::Ident(Ident::new(&format!("A{i}"), Span::call_site())).into();
         let path = param_path(param);
         let ident: TokenStream = TokenTree::Ident(rust_ident(field, i)).into();
-        bounded.extend(q("__A0: ::corten::script::Arg<__A1>,", &[ty.clone(), path.clone()]));
+        bounded.extend(q("__A0: ::corten::script::Arg<__A1> __A2,", &[ty.clone(), path.clone(), root_bound(param, rootless)]));
         plain.extend(q("__A0,", std::slice::from_ref(&ty)));
         fields.extend(q("pub __A0: __A1,", &[ident.clone(), ty.clone()]));
         writes.extend(q(
@@ -2055,7 +2069,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
     );
     // Served at `scripts/{name}.js`, as a component's script is: two with one name fail to build.
     items.extend(crate::id::guards(&name.to_string(), &[("two_scripts_are", &module.name, true)]));
-    Ok(module.module(vis, name.clone(), q("::core::option::Option::Some(&COMPONENT)", &[]), None, items))
+    Ok(module.module(vis, name.clone(), q("::core::option::Option::Some(&COMPONENT)", &[]), None, false, items))
 }
 
 #[cfg(test)]
