@@ -204,7 +204,8 @@ At 64 users in [Catalog Page](bench/results/catalog-page/report.md), Corten led 
 
 At 64 users in [Localized Marketplace](bench/results/localized-marketplace/report.md), Corten led by median requests/s in all four cases:
 in-memory HTML (20,094 vs. Topcoat's 4,475), HTTP-backed HTML (5,324 vs. 2,910), in-memory JSON (24,285 vs. 18,302), and
-HTTP-backed JSON (9,194 vs. Topcoat's 4,742).
+HTTP-backed JSON (9,194 vs. Topcoat's 4,742). Next.js and Drogon failed all four 256-user profiles, and Django failed the
+fixed-rate HTTP-backed HTML profile; the report marks each failed row.
 
 In [JSON API](bench/results/json-api/report.md) on c-32 at 64 users, Corten led both in-memory cases: 51,459 req/s for catalog-v1 versus ntex's 48,832,
 and 41,091 for marketplace-v2 versus ntex's 33,430. With an HTTP upstream it trailed: catalog-v1 at 3,997 versus ASP.NET's 7,854,
