@@ -11539,6 +11539,14 @@ rules something out.
 
     Last checked: 2026-12-11, checked the standing row's scope on `ac299f4fc8` against release
     readiness and the archived margin replay in [Choice 72](#choice-placement-runs);
+    2026-12-11, the local Linux `parked-upload-reset/v5` check, one probe binary read by two kits:
+    the v4 kit at `8acda93d09`, with jemalloc's timed purging on, refused one window in four at a
+    serving-thread `futex` the clock thread's `madvise` purge woke, and the v5 kit at
+    `16be1e676e`, which turns that purging off for this case on both sides, refused none of 12
+    consecutive windows. Six allocation windows measured 37,000 allocations
+    and 35,000 frees per 1,000 counted connections and six instruction windows spanned 0.019%. It
+    isolates the reset sequence from allocator reclamation production can pay, so it is a
+    same-build check, not a server-cost comparison with v4, which stays as recorded below;
     2026-12-11, the local Linux `parked-upload-reset/v4` check at `65d78f74`.
     Three instruction windows measured 44,648.692 / 44,665.910 / 44,649.012 instructions per
     counted connection. One allocation window measured 37,000 allocations and 35,000 frees
