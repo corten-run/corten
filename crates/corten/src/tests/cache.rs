@@ -2613,6 +2613,78 @@ async fn a_no_store_answer_goes_out_private_no_store_whatever_a_middleware_made_
     assert!(wrong.is_empty(), "NoStore, but not private, no-store: {wrong:#?}");
 }
 
+/// The final policy ignores the supplied directives but not the marks that an inline relay needs.
+#[tokio::test]
+async fn typed_no_store_replaces_directives_without_changing_the_rest_of_the_answer() {
+    use crate::cache::{Personal, Seen, Typed, Unrepeatable};
+
+    for (credentials, caller, nonce, cookie, marked, keyed, signal, personal) in [
+        (false, false, false, None, false, false, false, false),
+        (true, false, false, None, false, false, false, true),
+        (false, true, false, None, false, false, false, true),
+        (false, false, true, None, false, false, false, true),
+        (false, false, false, Some("viewer=ann"), false, false, false, true),
+        (false, false, false, Some("corten-notice=; Max-Age=0"), false, false, false, false),
+        (false, false, false, None, true, false, false, true),
+        (false, false, false, None, false, true, false, false),
+        (false, true, false, None, false, false, true, true),
+    ] {
+        for with_policy in [false, true] {
+            let mut res = Response::new(Body::from("statement"));
+            *res.status_mut() = StatusCode::ACCEPTED;
+            Cache::no_store().apply(&mut res);
+            if marked {
+                res.extensions_mut().insert(Personal);
+            }
+            if keyed {
+                res.extensions_mut().insert(Unrepeatable);
+            }
+            let headers = res.headers_mut();
+            headers.remove(header::CACHE_CONTROL);
+            for name in CDN_OVERRIDES {
+                headers.append(name, HeaderValue::from_static("max-age=60"));
+                headers.append(name, HeaderValue::from_static("max-age=120"));
+            }
+            headers.insert(header::ETAG, HeaderValue::from_static("\"from-middleware\""));
+            headers.insert(header::LAST_MODIFIED, HeaderValue::from_static("Mon, 30 Nov 2026 16:00:00 GMT"));
+            headers.append(header::VARY, HeaderValue::from_static("corten"));
+            headers.append(header::VARY, HeaderValue::from_static("accept"));
+            if let Some(cookie) = cookie {
+                headers.insert(header::SET_COOKIE, HeaderValue::from_static(cookie));
+            }
+            if with_policy {
+                headers.append(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=60"));
+                headers.append(header::CACHE_CONTROL, HeaderValue::from_static("must-understand, private=\"set-cookie\""));
+            }
+
+            // Pin the order as well as the values: HeaderMap removal can move the last field.
+            // The original settlement reserves the policy's place before removing CDN overrides,
+            // except that submit-key cleanup already runs before policy settlement.
+            let mut expected = headers.clone();
+            if !keyed && !signal {
+                expected.insert(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE);
+            }
+            for name in CDN_OVERRIDES {
+                expected.remove(name);
+            }
+            if keyed || signal {
+                expected.remove(header::ETAG);
+                expected.remove(header::LAST_MODIFIED);
+                expected.insert(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE);
+            }
+
+            let seen = Seen { credentials, caller, nonce, partial: true, dev: false };
+            crate::cache::settle_drawn(&mut res, seen, "/statement", signal);
+            assert_eq!(res.headers().iter().collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>());
+            assert_eq!(res.extensions().get::<Personal>().is_some(), personal);
+            assert_eq!(res.extensions().get::<Unrepeatable>().is_some(), keyed);
+            assert!(Typed::is_no_store(&res));
+            assert_eq!(res.status(), StatusCode::ACCEPTED);
+            assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "statement");
+        }
+    }
+}
+
 /// A `Public` page asked for as anything but its full document is the browser's alone, and goes out
 /// with none of the caching headers a CDN reads first also when a staged middleware already made
 /// its `Cache-Control` `private` or `no-store`, or took it out. A `no-store` any reader could find
@@ -8217,7 +8289,9 @@ async fn settle_unstaged_private() -> String {
 /// `asset`, a stylesheet no version of the app's static files has (`RefusedStatic`, an old
 /// version's URL) asked for as HTML: the static files' `404` with the error page in its place;
 /// `fill`, a page with a layout read's place ([`SettleCount`]) whose body fails as it is read to be
-/// filled, asked for as HTML: Corten's `500` with the error page in its place. `json` is a `Public`
+/// filled, asked for as HTML: Corten's `500` with the error page in its place. `cut` is a `Public`
+/// page whose body fails when the app tries to keep it: a `500`, with keeping enabled.
+/// `json` is a `Public`
 /// JSON body with no key, and `json-private` the same body as a plain `JsonResult<T>`, whose handler
 /// is watched since its `JsonError` may hold a `JsonResponse`; `unstaged-public` a `Public` text body from a route that says `unstaged`,
 /// with no key, which is watched for one; `unstaged-private` text from such a route, which says no
@@ -8271,6 +8345,8 @@ fn what_settling_a_page_costs() {
     let requests: usize = std::env::var("SETTLE_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
     let case = std::env::var("SETTLE_CASE").unwrap_or_else(|_| "public".to_string());
     let cdn = std::env::var("SETTLE_CDN").ok();
+    let print_answer = std::env::var_os("SETTLE_PRINT_ANSWER").is_some();
+    assert!(!print_answer || requests == 1, "print only a single answer");
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     if matches!(case.as_str(), "denied-html" | "denied-caller") {
         assert!(cdn.is_none(), "a refused write does not run the staged middleware");
@@ -8280,7 +8356,11 @@ fn what_settling_a_page_costs() {
                 let (parts, body) = denied_write(&router, "/", "text/html").await.into_parts();
                 assert_eq!(parts.status, StatusCode::FORBIDDEN);
                 assert_eq!(parts.headers[header::CACHE_CONTROL], "private, no-cache");
-                assert!(String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).contains("Write declined."));
+                let body = body.collect().await.unwrap().to_bytes();
+                assert!(String::from_utf8_lossy(&body).contains("Write declined."));
+                if print_answer {
+                    println!("answer: {:?} {:?} {body:?}", parts.status, parts.headers);
+                }
             }
         });
         return;
@@ -8335,6 +8415,8 @@ fn what_settling_a_page_costs() {
             Table::new().route("/", get(move |req: Req| async move { req.test_page("Form", form()) }))
         } else if case == "fill" {
             Table::new().route("/", get(settle_fill_fails))
+        } else if case == "cut" {
+            Table::new().route("/", crate::route::get(kept_cut).0)
         } else if case == "rejected" {
             Table::new().route("/", get(|_: GreetsInstead| async { "never" }))
         } else if case == "nostore" {
@@ -8372,7 +8454,7 @@ fn what_settling_a_page_costs() {
         "unstaged-private" => App::new(settle_unstaged_private_url::router()),
         _ => App::new(Routes::from(routes)),
     };
-    let app = if std::env::var("SETTLE_KEPT").is_ok_and(|kept| kept == "0") { app.kept_answers(0) } else { app };
+    let app = if case != "cut" && std::env::var("SETTLE_KEPT").is_ok_and(|kept| kept == "0") { app.kept_answers(0) } else { app };
     let app = if case == "custom" { app.error_page(settle_error_page, ()) } else { app };
     let app = if case == "asset" { app.assets(super::RefusedStatic) } else { app };
     let app = if case == "fill" { app.layout_read(SettleCount) } else { app };
@@ -8407,7 +8489,7 @@ fn what_settling_a_page_costs() {
                 req = req.header("accept", "application/json");
             } else if case == "unnamed" {
                 req = req.method("POST").uri("/?do=sell").header("sec-fetch-site", "same-origin");
-            } else if case == "asset" || case == "fill" {
+            } else if matches!(case.as_str(), "asset" | "fill" | "cut") {
                 req = req.header("accept", "text/html");
             }
             let (parts, body) = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap().into_parts();
@@ -8415,7 +8497,7 @@ fn what_settling_a_page_costs() {
             match case.as_str() {
                 "missing" => assert_eq!(parts.status, StatusCode::NOT_FOUND, "{body}"),
                 "asset" => assert!(parts.status == StatusCode::NOT_FOUND && body.contains("<html"), "{}: {body}", parts.status),
-                "fill" => {
+                "fill" | "cut" => {
                     assert!(
                         parts.status == StatusCode::INTERNAL_SERVER_ERROR && body.contains("<html"),
                         "{}: {body}",
@@ -8442,10 +8524,9 @@ fn what_settling_a_page_costs() {
                 }
             }
             // The router's `400`, the static files' `404` and the failed fill's `500` go out with
-            // what the build settles such a failure with, and `NoStore` as the build writes it
-            // (`private, no-store`, or a bare `no-store`).
+            // what the build settles such a failure with.
             if case == "nostore" {
-                assert!(parts.headers[header::CACHE_CONTROL].to_str().unwrap().ends_with("no-store"), "{:?}", parts.headers);
+                assert!(parts.headers.get_all(header::CACHE_CONTROL).iter().eq([&crate::cache::PRIVATE_NO_STORE]));
             } else if case == "unstaged-private" {
                 assert!(!parts.headers.contains_key(header::CACHE_CONTROL), "{:?}", parts.headers);
             } else if !["unnamed", "asset", "fill"].contains(&case.as_str()) {
@@ -8456,6 +8537,9 @@ fn what_settling_a_page_costs() {
                 for name in CDN_OVERRIDES {
                     assert_eq!(parts.headers.contains_key(name), kept, "{name}");
                 }
+            }
+            if print_answer {
+                println!("answer: {:?} {:?} {body:?}", parts.status, parts.headers);
             }
         }
     });
@@ -9463,6 +9547,17 @@ async fn read_marked(res: Response) -> (StatusCode, http::HeaderMap, String, boo
     (parts.status, parts.headers, body, marked)
 }
 
+/// A page eligible for keeping, but whose exact-size body cannot be read.
+async fn kept_cut(req: Req) -> Public<HtmlResult> {
+    Public::new(
+        Duration::from_secs(60),
+        req.test_page_for("Kept", html! { <p>"kept"</p> }).map(|mut page| {
+            *page.body_mut() = Body::new(CutOff);
+            page
+        }),
+    )
+}
+
 /// Every failure Corten makes itself, rather than one a handler chose to answer with, as the audit
 /// of #1890 lists them: no shared cache keeps it, in any form it goes out in. Behind a staged
 /// middleware that marks every answer for a CDN, the app's error page drawn in its place greets Ann
@@ -9472,16 +9567,6 @@ async fn read_marked(res: Response) -> (StatusCode, http::HeaderMap, String, boo
 /// inline. A handler's own failure is the handler's answer and keeps them (the control).
 #[tokio::test]
 async fn every_failure_corten_makes_is_never_shared() {
-    let minute = Duration::from_secs(60);
-    let cut = move |req: Req| async move {
-        Public::new(
-            minute,
-            req.test_page_for("Kept", html! { <p>"kept"</p> }).map(|mut page| {
-                *page.body_mut() = Body::new(CutOff);
-                page
-            }),
-        )
-    };
     let routes = Table::new()
         .route("/", get(|| async { "home" }).post(|| async { "saved" }).named("save"))
         .route("/form", crate::router::post(|| async { "saved" }))
@@ -9536,7 +9621,7 @@ async fn every_failure_corten_makes_is_never_shared() {
         .route("/no-head", get(|req: Req| async move { req.page::<ForOne>(NoCortenHead) }))
         .route("/resend", get(|req: Req| async move { req.resend_to::<ForOne>(&crate::Local::parse("/").unwrap()) }))
         // Made as an app's routes are (`corten::get`), which is where an answer is known to be `Public`.
-        .route("/kept-cut", crate::route::get(cut).0)
+        .route("/kept-cut", crate::route::get(kept_cut).0)
         .route(
             "/hint",
             get(|req: Req| async move { req.test_page("Hint", html! { <p id={crate::form::HintId(&QtyId)}>"Pick one."</p> }) }),
