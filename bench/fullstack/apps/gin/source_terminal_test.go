@@ -32,15 +32,19 @@ func terminalRouter(t *testing.T, name, base string, dial func(context.Context, 
 
 type terminalSocket struct {
 	net.Conn
-	closed   atomic.Bool
-	writes   atomic.Int32
-	mu       sync.Mutex
-	wire     bytes.Buffer
-	wantMore chan struct{}
+	closed    atomic.Bool
+	failWrite atomic.Bool
+	writes    atomic.Int32
+	mu        sync.Mutex
+	wire      bytes.Buffer
+	wantMore  chan struct{}
 }
 
 func (s *terminalSocket) Write(p []byte) (int, error) {
 	s.writes.Add(1)
+	if s.failWrite.Load() {
+		return 0, io.ErrClosedPipe
+	}
 	return s.Conn.Write(p)
 }
 
@@ -151,10 +155,14 @@ func TestNativeJSONOwnsTerminalExchange(t *testing.T) {
 					return s, nil
 				})
 				client.timeout = time.Second
+				reusable := tc.name == "typed" || tc.name == "missing" || tc.name == "unavailable" || tc.name == "empty-missing"
 				res := terminalRecorder{httptest.NewRecorder(), func() {
 					s := socket.Load()
-					if s == nil || !s.closed.Load() {
-						t.Error("response started before local source socket close returned")
+					client.mu.Lock()
+					pooled := len(client.idle) == 1
+					client.mu.Unlock()
+					if s == nil || s.closed.Load() == reusable || pooled != reusable {
+						t.Errorf("response started without terminal source ownership: pooled=%t want reusable=%t", pooled, reusable)
 					}
 					if s != nil && (tc.name == "missing" || tc.name == "unavailable") {
 						s.mu.Lock()
@@ -174,6 +182,46 @@ func TestNativeJSONOwnsTerminalExchange(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestNativeJSONDoesNotRetryUnwrittenGET(t *testing.T) {
+	var gets, dials atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		gets.Add(1)
+		_ = json.NewEncoder(w).Encode(sampleCatalogRecord())
+	}))
+	t.Cleanup(upstream.Close)
+	var warm atomic.Pointer[terminalSocket]
+	router, _ := terminalRouter(t, "catalog", upstream.URL, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		n := dials.Add(1)
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		s := &terminalSocket{Conn: conn}
+		if n == 1 {
+			warm.Store(s)
+		}
+		return s, nil
+	})
+	read := func() int {
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/catalog/record_1", nil))
+		return res.Code
+	}
+	if status := read(); status != http.StatusOK || gets.Load() != 1 || warm.Load() == nil {
+		t.Fatalf("warm read: status=%d GETs=%d", status, gets.Load())
+	}
+	socket := warm.Load()
+	writes := socket.writes.Load()
+	socket.failWrite.Store(true)
+	if status := read(); status != http.StatusBadGateway || gets.Load() != 1 || dials.Load() != 1 ||
+		socket.writes.Load() != writes+1 || !socket.closed.Load() {
+		t.Fatalf("failed send: status=%d GETs=%d dials=%d writes=%d closed=%t", status, gets.Load(), dials.Load(), socket.writes.Load()-writes, socket.closed.Load())
+	}
+	if status := read(); status != http.StatusOK || gets.Load() != 2 || dials.Load() != 2 {
+		t.Fatalf("next independent read: status=%d GETs=%d dials=%d", status, gets.Load(), dials.Load())
 	}
 }
 
