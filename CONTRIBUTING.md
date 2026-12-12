@@ -641,6 +641,12 @@ The failover benchmark is `node examples/listings-feed/bench/run.mjs`; see its h
 
 ## Benchmark results
 
+For fresh runs from the simple remote runner, follow the [group results publication guide](bench/results/README.md).
+Commit the report, measured commit, host size/date and small inputs needed to regenerate it. Keep
+raw results local. Review the tables against the source output, including failures and limits, and
+check that no logs, private host identifiers or other raw evidence enter Git. The older publication
+routes below apply to legacy results, not these new group reports.
+
 A normal full clone fetches every version of a committed file still reachable in history, even
 after a later commit deletes it, so a benchmark commits its evidence, not its raw data. Committed evidence is the report, the provenance
 and, where it is small and approved for public disclosure, the summary: small enough to diff and

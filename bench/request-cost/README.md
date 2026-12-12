@@ -971,6 +971,11 @@ stay together on one runner; all turnover readings use the other.
    exit status. If neither attempt gives a count, the summary says `no figure` for the row
    and lists each reason under **Runs that gave no figure**. A reading is never taken again
    for its figure.
+   When `body-reset-own` refuses an unsupported syscall, the uploaded `.refused` line and
+   the verdict summary show the traced name and number, argument types and digit widths
+   without values, and the expected step. The one-based entry index counts serving-thread syscall
+   entries from the first accept in warmup and starts over after the warmup dump. The line
+   is bounded; the raw Valgrind log is not saved as evidence.
 4. The verdict verifies the two parts against the checkout, run and attempt, build records,
    and exact disjoint file inventories before assembling the original comparison input. A
    missing, wrong or failed part cannot pass as a scope skip. Cancellation or a skipped
