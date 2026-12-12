@@ -4059,14 +4059,20 @@ impl Offered for Offer<true> {
     }
     #[inline(always)]
     fn declined(held: Self::Held, req: &Request) -> bool {
-        // Comparing each name's tag with two costs less than one hashed lookup (measured).
-        held.is_some_and(crate::compress::Accepts::any)
-            && req.headers().keys().any(|name| matches!(*name, header::COOKIE | header::AUTHORIZATION))
+        held.is_some_and(crate::compress::Accepts::any) && credentialed(req.headers())
     }
     #[inline(always)]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts {
         held.unwrap_or_else(|| crate::compress::negotiate(req.headers()))
     }
+}
+
+/// Comparing each name's tag with two costs less than one hashed lookup (measured), and a call
+/// of its own keeps the pass out of the planned stages' method, which every read runs.
+#[cfg(feature = "compress")]
+#[inline(never)]
+fn credentialed(headers: &http::HeaderMap) -> bool {
+    headers.keys().any(|name| matches!(*name, header::COOKIE | header::AUTHORIZATION))
 }
 
 /// Without compression there is no offer to read.
