@@ -7,7 +7,7 @@
 // /proc, so these run on Linux with sh and are skipped elsewhere; the refusals of an option run
 // anywhere.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -15,6 +15,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as compare from "./compare.mjs";
 import { WARM } from "./figures.mjs";
@@ -472,6 +473,26 @@ test("only counted body-reset probes disable page decay", { skip }, async (t) =>
   }
 });
 
+test("a gated body-reset dump disables page decay without inheriting the byte hook", { skip }, async () => {
+  for (const options of [["--reps", "1"], ["--allocations"]]) {
+    const run = await running("count.mjs", ["--cases", "body-reset-own", "--json", ...options], {
+      STAND_IN_BODY_RESET: "1", STAND_IN_REFUSE_BYTE_PROBE: "1", PROBE_REQUESTED_BYTES: "must-not-be-inherited",
+    }, { capability: "with", timeout: 35_000 });
+    assert.ifError(run.error);
+    assert.equal(run.byteObserver, false);
+    assert.equal(run.mallocConf, "background_thread:false,tcache_max:524288,dirty_decay_ms:-1,muzzy_decay_ms:-1");
+    assert.equal(run.status, 0, run.stderr);
+    const receipt = JSON.parse(run.stdout);
+    const window = options[0] === "--allocations" ? receipt : receipt.windows[0];
+    assert.equal(receipt.case, "body-reset-own");
+    assert.equal(receipt.requests, 1000);
+    assert.deepEqual(window.resetReads, { case: "body-reset-own", port: run.port,
+      ...resetPlan(run.port), connections: WARM + receipt.requests });
+    assert.deepEqual(window.watchFrees, { warm: WARM, counted: receipt.requests });
+    assert.ok(!Object.hasOwn(window, "requestedBytes"));
+  }
+});
+
 test("turnover counts one opened and closed connection per request and keeps warm-up outside the window", { skip }, async () => {
   const { window, started, parts, waits, connections } = await counting("switch-own", 1);
   assert.equal(started.configuration, "switch");
@@ -576,13 +597,15 @@ test("separate byte windows read the probe's counter file; their failure leaves 
   assert.ok(seconds > 0);
 });
 
-test("the byte deadline kills a TERM-resistant helper when its window stalls", { skip }, async t => {
+/** @param {import("node:test").TestContext} t */
+function stalledByteWindow(t) {
   const stand = standIns();
   t.after(stand.remove);
   writeFileSync(`${stand.probe}.own-http1`, "with\n");
   // Stall only the first window. The helper ignores TERM, but has its own bound if the test fails.
   writeFileSync(join(stand.directory, "taskset"), `#!/bin/sh
-if mkdir "$STAND_IN/first" 2>/dev/null; then
+if [ ! -e "$STAND_IN/first" ]; then
+  : > "$STAND_IN/first"
   exec "$FIXTURE_NODE" "$STAND_IN/term-resistant.mjs"
 fi
 shift 2
@@ -594,21 +617,59 @@ process.on("SIGTERM", () => {});
 setTimeout(() => process.exit(0), 30_000);
 writeFileSync(process.env.STAND_IN + "/helper-pid", String(process.pid));
 `);
+  return { ...stand, env: { ...stand.env, FIXTURE_NODE: process.execPath }, helperPid: join(stand.directory, "helper-pid") };
+}
+
+/** @param {string} file */
+async function assertHelperStopped(file) {
+  const pid = readFileSync(file, "utf8");
+  assert.match(pid, /^[1-9]\d*$/);
+  // An orphan may still be visible as a zombie while the OS reaps it.
+  const limit = performance.now() + 1000;
+  do {
+    try {
+      if (/^\d+ \(.*\) [ZX] /.test(readFileSync(`/proc/${pid}/stat`, "utf8"))) return;
+    } catch (error) {
+      if ((/** @type {NodeJS.ErrnoException} */ (error)).code === "ENOENT") return;
+      throw error;
+    }
+    await sleep(10);
+  } while (performance.now() < limit);
+  assert.fail("the helper survived its byte window");
+}
+
+test("the byte deadline kills a TERM-resistant helper when its window stalls", { skip }, async t => {
+  const stand = stalledByteWindow(t);
   const run = spawnSync(process.execPath, [join(kit, "bytes.mjs"), stand.probe, stand.probe, "3", String(await free())], {
-    env: { ...stand.env, FIXTURE_NODE: process.execPath }, encoding: "utf8", timeout: 25_000,
+    env: stand.env, encoding: "utf8", timeout: 25_000,
   });
   assert.ifError(run.error);
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /\| `get` \| refused: window failed or timed out \|/);
   assert.match(run.stdout, /\| `post` \| 96 \|/);
-  const pid = readFileSync(join(stand.directory, "helper-pid"), "utf8");
-  assert.match(pid, /^[1-9]\d*$/);
-  // An orphan may still be visible as a zombie while the OS reaps it.
+  await assertHelperStopped(stand.helperPid);
+});
+
+test("interrupting the byte report kills the active group without starting another window", { skip }, async t => {
+  const stand = stalledByteWindow(t);
+  const run = spawn(process.execPath, [join(kit, "bytes.mjs"), stand.probe, stand.probe, "3", String(await free())], {
+    env: { ...stand.env, PATH: stand.directory, TMPDIR: stand.directory }, stdio: ["ignore", "pipe", "inherit"], timeout: 25_000,
+  });
+  const ended = once(run, "close");
+  let stdout = "";
+  run.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    assert.match(stat, /^\d+ \(.*\) [ZX] /, "the helper survived the byte window deadline");
-  } catch (error) {
-    if ((/** @type {NodeJS.ErrnoException} */ (error)).code !== "ENOENT") throw error;
+    const limit = performance.now() + 5000;
+    while (!existsSync(stand.helperPid) && performance.now() < limit) await sleep(10);
+    assert.ok(existsSync(stand.helperPid), "the first byte window did not start");
+    assert.ok(run.kill("SIGTERM"));
+    assert.deepEqual(await ended, [143, null]);
+    assert.doesNotMatch(stdout, /\| `(?:get|post)` \|/);
+    await assertHelperStopped(stand.helperPid);
+    assert.ok(!readdirSync(stand.directory).some(name => name.startsWith("request-cost-bytes-")));
+  } finally {
+    if (run.exitCode === null && run.signalCode === null) run.kill("SIGTERM");
+    await ended;
   }
 });
 
