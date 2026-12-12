@@ -12457,8 +12457,10 @@ rules something out.
     The callback's acceptance belongs to the request and must survive in the final response.
     Only the admitted request's final `2xx` hands over the socket, without HTTP content or
     framing headers. Corten proves the boundary and flushes before handing over the buffered
-    suffix and watched socket. The test reference holds hyper's upgrade until success. A `101`
-    or unadmitted success becomes a `501`; other refusal statuses stay. Every refusal closes
+    suffix and watched socket. The test reference holds hyper's upgrade until success. A `101`,
+    an unadmitted success, or a success that carries no acceptance (the handler never called
+    `upgrade::tunnel`) becomes a `501`: a `2xx` to `CONNECT` says the connection now tunnels
+    (RFC 9110 9.3.6), and with no taker none would. Other refusal statuses stay. Every refusal closes
     without processing more requests. The live judge requires zero cases of the hyper
     reference opening an unadmitted tunnel, with or without a half-close.
 
@@ -12951,6 +12953,9 @@ rules something out.
     main, passed them again with both long differentials at 257,818 streams
     ([#2667 Give a malformed head the same 400 or 431 however its bytes are read](https://github.com/corten-run/corten/issues/2667));
     2026-12-11, CONNECT callback admission and shutdown on `e1335ef610` ([Limit 13](#limit-protocol-switch));
+    2026-12-12, an admitted CONNECT's `2xx` without the handler's acceptance, against RFC 9110 9.3.6, now a
+    closing `501` on both connections
+    ([#3176 A CONNECT handler that returns a plain 2xx without accepting the tunnel tells the client a tunnel opened, then drops the connection](https://github.com/corten-run/corten/issues/3176));
     2026-12-11, `a8af721afd`: gathering's request-cost counts and the tiny-chunk
     flood's new-client wait above;
     2026-12-11, `a3784887a4` (FIN probe), Linux over TCP: a handler left waiting
@@ -13619,8 +13624,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     Only an admitted authority-form HTTP/1.1 `App::connect` request can
     open a tunnel, and only with its final `2xx`, sent without content or framing fields
     ([Choice 78](#choice-own-http1)). The app authorizes the destination and port. An app's
-    final `101` to `CONNECT` or an unadmitted `2xx` becomes a closing, empty, non-cacheable
-    `501 Not Implemented`. Other refused CONNECTs keep their status and close, as RFC 9931
+    final `101` to `CONNECT`, an unadmitted `2xx`, or a `2xx` without this request's
+    acceptance becomes a closing, empty, non-cacheable `501 Not Implemented`. Other refused CONNECTs keep their status and close, as RFC 9931
     section 8 requires. Corten flushes the refusal before closing. For a replaced `CONNECT` or invalid `101`, the access event records
     the wire status if access logging is enabled; otherwise a `corten::h1` warning gives both
     statuses. A registered CONNECT callback starts only when the final success still carries the

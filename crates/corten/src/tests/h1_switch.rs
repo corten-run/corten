@@ -1533,9 +1533,9 @@ async fn an_authority_form_tunnel_is_not_under_a_root_api() {
     for own in [false, true] {
         let app = App::new(Routes::new())
             .api::<Root>(|api| api.allow_origin("https://web.example").middleware(ApiOnly))
-            .connect(|_| async { StatusCode::NO_CONTENT });
+            .connect(|mut req| async move { crate::upgrade::tunnel(&mut req, |_, _| async {}) });
         let server = Server::start(app, own, None);
-        for (origin, status) in [("", 204), ("Origin: https://web.example\r\n", 403)] {
+        for (origin, status) in [("", 200), ("Origin: https://web.example\r\n", 403)] {
             let mut client = server.client();
             client
                 .write_all(format!("CONNECT relay.example:443 HTTP/1.1\r\nHost: relay.example\r\n{origin}\r\n").as_bytes())
@@ -1834,8 +1834,12 @@ async fn a_connect_acceptance_follows_the_body_not_the_head() {
     }
 }
 
+/// A `2xx` to CONNECT tells the client the connection now tunnels (RFC 9110 9.3.6). After
+/// admission, one that carries no acceptance (the handler never called `upgrade::tunnel`) has
+/// no tunnel behind it, so it becomes the closing `501`, whether the handler returned it or
+/// middleware turned a refusal into it, and nothing after it is read as HTTP.
 #[tokio::test]
-async fn a_final_success_after_tunnel_admission_ends_http_even_without_a_taker() {
+async fn a_success_without_this_requests_acceptance_is_refused_even_after_admission() {
     struct ReplaceRefusal;
     impl crate::Middleware for ReplaceRefusal {
         async fn call(&self, req: Request<Body>, next: impl crate::Next) -> Response {
@@ -1846,7 +1850,7 @@ async fn a_final_success_after_tunnel_admission_ends_http_even_without_a_taker()
             res
         }
     }
-    for own in [true, false] {
+    for (own, replaced) in [true, false].into_iter().flat_map(|own| [true, false].map(|replaced| (own, replaced))) {
         let dispatches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = dispatches.clone();
         let table = Table::new().route(
@@ -1857,7 +1861,13 @@ async fn a_final_success_after_tunnel_admission_ends_http_even_without_a_taker()
             }),
         );
         let app = App::new(Routes::from(table))
-            .connect(|_| async { (StatusCode::FORBIDDEN, "not tunnel bytes") })
+            .connect(move |_| async move {
+                if replaced {
+                    (StatusCode::FORBIDDEN, "not tunnel bytes").into_response()
+                } else {
+                    (StatusCode::OK, "not tunnel bytes").into_response()
+                }
+            })
             .middleware(ReplaceRefusal);
         let server = Server::start(app, own, None);
         let mut client = server.client();
@@ -1866,12 +1876,10 @@ async fn a_final_success_after_tunnel_admission_ends_http_even_without_a_taker()
             .await
             .unwrap();
         let answer = head(&mut client).await;
-        assert!(
-            answer.starts_with("HTTP/1.1 201 ") && !answer.contains("content-length:") && !answer.contains("transfer-encoding:"),
-            "own={own}: {answer}"
-        );
-        assert!(tail(&mut client).await.is_empty(), "the unclaimed socket closes after the response head");
-        assert_eq!(dispatches.load(SeqCst), 0, "own={own}");
+        let case = format!("own={own}, replaced={replaced}");
+        assert!(answer.starts_with("HTTP/1.1 501 ") && answer.contains("connection: close\r\n"), "{case}: {answer}");
+        assert!(tail(&mut client).await.is_empty(), "{case}: no content and nothing read after it");
+        assert_eq!(dispatches.load(SeqCst), 0, "{case}");
         server.stop().await;
     }
 }
@@ -2154,7 +2162,12 @@ async fn access_logging_counts_the_final_status_once() {
         .route("/committed", good())
         .route("/invalid", bad)
         .route("/tunnel", crate::router::any(|| async { StatusCode::CREATED }));
-    let server = Server::start(routes(table).connect(|_| async { StatusCode::CREATED }).access_log(true), true, None);
+    let tunnel = |mut req: Request<Body>| async move {
+        let mut res = crate::upgrade::tunnel(&mut req, |_, _| async {}).unwrap();
+        *res.status_mut() = StatusCode::CREATED;
+        res
+    };
+    let server = Server::start(routes(table).connect(tunnel).access_log(true), true, None);
     let requests = [
         ("", "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned(), 201),
         ("/unfinished", ask("/unfinished", "echo", "Content-Length: 4\r\n"), 400),
