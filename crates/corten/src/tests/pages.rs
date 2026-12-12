@@ -420,8 +420,8 @@ async fn a_page_varies_as_its_request_does_and_a_patch_as_every_patch_does() {
 }
 
 #[tokio::test]
-async fn a_bare_router_renders_the_page_s_document_without_a_policy() {
-    let (status, headers, body) = call(routes(), "GET", None).await;
+async fn the_app_renders_the_page_s_document_without_an_unused_nonce() {
+    let (status, headers, body) = call(app(routes(), None), "GET", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["vary"], "corten, accept");
     assert!(body.starts_with(r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">"#), "{body}");
@@ -429,7 +429,7 @@ async fn a_bare_router_renders_the_page_s_document_without_a_policy() {
     assert!(body.contains(&format!(r#"<script type="module" src="{}"></script>"#, runtime_path())));
     assert!(!body.contains("modulepreload"), "a page without handlers preloads no scripts");
     assert!(body.contains("<p>&lt;script&gt;</p>"), "page text is escaped");
-    assert!(!body.contains("nonce"), "no policy, no nonce");
+    assert!(!body.contains("nonce"), "the page did not ask for a nonce");
 }
 
 #[tokio::test]
@@ -1303,13 +1303,15 @@ fn a_plain_origin_is_http_off_loopback() {
 
 #[tokio::test]
 async fn an_absolute_target_chooses_the_notice_cookie_by_its_own_host() {
-    use crate::extract::FromRequestParts;
-
+    let routes =
+        Table::new().route("/", crate::router::post(|req: Req| async move { req.redirect_with_notice(&Done, "Saved.") }));
+    let router = App::new(Routes::from(routes))
+        .policy(crate::security::Policy::new().host("desk.lan").allow_origin("http://desk.lan:3002"))
+        .router();
     for (origin, cookie) in [("http://desk.lan:3001", "corten-notice"), ("http://desk.lan:3002", "__Host-corten-notice")] {
         let request = Request::post("http://desk.lan:3001/").header(header::HOST, "desk.lan:3002").header(header::ORIGIN, origin);
-        let (mut parts, _) = request.body(Body::empty()).unwrap().into_parts();
-        let req = Req::from_request_parts(&mut parts, &()).await.unwrap();
-        let res = req.redirect_with_notice(&Done, "Saved.").unwrap().into_response();
+        let res = router.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{origin}");
         assert_eq!(res.headers()[header::SET_COOKIE].to_str().unwrap().split_once('=').unwrap().0, cookie, "{origin}");
     }
 }

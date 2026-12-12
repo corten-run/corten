@@ -1460,6 +1460,7 @@ impl<T: FromJson, S: Send + Sync> FromRequest<S> for Json<T> {
     type Rejection = BodyRejection;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
+        let limit = crate::extract::body_limit(req.extensions())?;
         let kind = req.headers().get(header::CONTENT_TYPE);
         // The content type every client sends compared whole first, so most bodies skip the parse.
         if !kind.is_some_and(|kind| kind.as_bytes() == crate::api::JSON.as_bytes() || kind.to_str().is_ok_and(is_json)) {
@@ -1468,7 +1469,6 @@ impl<T: FromJson, S: Send + Sync> FromRequest<S> for Json<T> {
                 "Expected request with `Content-Type: application/json`",
             ));
         }
-        let limit = crate::extract::body_limit(req.extensions());
         let bytes = crate::extract::whole(req.into_body(), limit).await?;
         if let Some(value) = std::str::from_utf8(&bytes).ok().and_then(read::fast) {
             return Ok(Json(value));
@@ -2066,7 +2066,7 @@ mod tests {
 
     /// The extractor's answer for one request: the value, or the rejection's status and text.
     async fn read<T: FromJson + std::fmt::Debug>(ct: Option<&str>, body: &'static [u8]) -> (String, String) {
-        let mut req = Request::post("/");
+        let mut req = Request::post("/").extension(crate::Signal::with_body_limit(crate::extract::BODY_LIMIT));
         if let Some(ct) = ct {
             req = req.header(header::CONTENT_TYPE, ct);
         }

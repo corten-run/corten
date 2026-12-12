@@ -5,6 +5,130 @@ use super::views::meters_app;
 use super::*;
 
 #[tokio::test]
+async fn extractors_reject_a_router_missing_its_stages() {
+    use crate::{security::Nonce, upgrade::Upgrade, ClientIp, ClientZone, Signal, Upload};
+    use std::collections::BTreeMap;
+
+    let routes = Table::new()
+        .route("/signal", get(|_: Signal| async { "handler ran" }))
+        .route("/page", get(|_: Req| async { "handler ran" }))
+        .route("/nonce", get(|_: Nonce| async { "handler ran" }))
+        .route("/bytes", get(|_: crate::http::Bytes| async { "handler ran" }))
+        .route("/string", get(|_: String| async { "handler ran" }))
+        .route("/body", get(|_: Body| async { "handler ran" }))
+        .route("/form", crate::router::post(|_: Form<BTreeMap<String, String>>| async { "handler ran" }))
+        .route("/upload", crate::router::post(|_: Upload<()>| async { "handler ran" }))
+        .route("/ip", get(|_: ClientIp| async { "handler ran" }))
+        .route("/optional-ip", get(|_: Option<ClientIp>| async { "handler ran" }))
+        .route("/zone", get(|_: Option<ClientZone>| async { "handler ran" }))
+        .route("/upgrade", get(|_: Upgrade| async { "handler ran" }))
+        .route("/optional-upgrade", get(|switch: Option<Upgrade>| async move { switch.is_none().to_string() }));
+    #[cfg(feature = "json")]
+    let routes = routes
+        .route("/json", crate::router::post(|_: Json<i32>| async { "handler ran" }))
+        .route("/violations", crate::router::post(|_: crate::security::Violations| async { "handler ran" }));
+    #[cfg(feature = "agent")]
+    let routes = routes.route("/mcp", crate::agent::Tools::new("test", "1.0").route().0);
+    let router = Router::from(routes);
+
+    let cases = [
+        ("/signal", "GET", "", "", "deadline stage"),
+        ("/page", "GET", "", "", "page context"),
+        ("/nonce", "GET", "", "", "nonce slot"),
+        ("/bytes", "GET", "", "", "body limit"),
+        ("/string", "GET", "", "", "body limit"),
+        ("/body", "GET", "", "", "deadline stage"),
+        ("/form", "POST", "application/x-www-form-urlencoded", "name=test", "body limit"),
+        ("/upload", "POST", "multipart/form-data; boundary=test", "--test--\r\n", "body limit"),
+        ("/ip", "GET", "", "", "trusted proxies"),
+        ("/optional-ip", "GET", "", "", "trusted proxies"),
+        ("/zone", "GET", "", "", "client zone settings"),
+        ("/upgrade", "GET", "", "", "allowed origins and HTTPS setting"),
+        ("/optional-upgrade", "GET", "", "", "allowed origins and HTTPS setting"),
+        #[cfg(feature = "json")]
+        ("/json", "POST", "application/json", "42", "body limit"),
+        #[cfg(feature = "json")]
+        ("/violations", "POST", "application/reports+json", "[]", "deadline stage"),
+        #[cfg(feature = "agent")]
+        ("/mcp", "POST", "application/json", r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, "body limit"),
+    ];
+    let mut wrong = Vec::new();
+    for signal in [None, Some(Signal::default())] {
+        for (path, method, kind, body, reason) in cases {
+            #[cfg(feature = "log")]
+            let lines = Lines(Arc::default());
+            #[cfg(feature = "log")]
+            let _logs = log_to(&lines);
+            let mut request = Request::builder().uri(path).method(method);
+            if !kind.is_empty() {
+                request = request.header(header::CONTENT_TYPE, kind);
+            }
+            if path.ends_with("upgrade") {
+                request = request.header(header::CONNECTION, "upgrade").header(header::UPGRADE, "websocket");
+            }
+            let mut request = request.body(Body::from(body)).unwrap();
+            // Giving the router a real peer does not give it a policy for forwarded addresses.
+            request.extensions_mut().insert(crate::PeerAddr(([192, 0, 2, 7], 4000).into()));
+            if let Some(signal) = &signal {
+                request.extensions_mut().insert(signal.clone());
+            }
+            let response = router.clone().oneshot(request).await.unwrap();
+            if response.status() != StatusCode::INTERNAL_SERVER_ERROR {
+                wrong.push(format!("{path}: {} instead of 500", response.status()));
+            } else if response.extensions().get::<crate::cache::Unshared>().is_none() {
+                wrong.push(format!("{path}: missing the unshared mark"));
+            }
+            #[cfg(feature = "log")]
+            {
+                let log = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+                if !log.contains(reason) {
+                    wrong.push(format!("{path}: expected {reason:?} in {log:?}"));
+                }
+            }
+            #[cfg(not(feature = "log"))]
+            let _ = reason;
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    let (status, _, body) = call_with(router, "GET", "/optional-upgrade", None, None).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "true"), "no switch offer needs no policy");
+}
+
+#[tokio::test]
+async fn an_api_has_no_nonce_slot_for_its_extractors() {
+    let router = App::new(Routes::new())
+        .api::<ApiRoot>(|api| {
+            api.route::<ApiSlow>(crate::Methods::reads(get(|_: crate::security::Nonce| async { "handler ran" })))
+        })
+        .router();
+    let request = Request::get(ApiSlow::PATH).body(Body::empty()).unwrap();
+    let answer = router.oneshot(request).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(answer.headers()[header::CONTENT_TYPE], "application/problem+json");
+}
+
+#[tokio::test]
+async fn missing_context_is_unshared_before_a_handler_turns_it_into_a_response() {
+    use crate::extract::{FromRequest, FromRequestParts};
+    use crate::response::IntoResponse;
+
+    let signal = crate::Signal::default();
+    let mut request = Request::new(Body::empty());
+    request.extensions_mut().insert(signal.clone());
+    let (mut parts, _) = request.into_parts();
+    let rejected = crate::Signal::from_request_parts(&mut parts, &()).await.unwrap_err();
+    assert_eq!(rejected.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(rejected.extensions().get::<crate::cache::Unshared>().is_some());
+
+    let mut request = Request::new(Body::from("text"));
+    request.extensions_mut().insert(signal);
+    let rejected = String::from_request(request, &()).await.unwrap_err().into_response();
+    assert_eq!(rejected.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(rejected.extensions().get::<crate::cache::Unshared>().is_some());
+}
+
+#[tokio::test]
 async fn health_reports_liveness_and_readiness() {
     let router = App::new(Routes::new()).ready(|| async { false }).router();
     let get = |uri: &'static str| router.clone().oneshot(Request::get(uri).body(Body::empty()).unwrap());
@@ -443,7 +567,10 @@ async fn a_middleware_reads_the_client_address() {
     struct Seen;
     impl crate::Middleware for Seen {
         async fn call(&self, mut req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
-            let ip = crate::ClientIp::of(&mut req).map_or("none".to_string(), |crate::ClientIp(ip)| ip.to_string());
+            let ip = match crate::ClientIp::of(&mut req) {
+                Ok(ip) => ip.map_or("none".to_string(), |crate::ClientIp(ip)| ip.to_string()),
+                Err(error) => return crate::response::IntoResponse::into_response(error),
+            };
             req.headers_mut().insert("x-ip", ip.parse().unwrap());
             next.run(req).await
         }
@@ -458,11 +585,43 @@ async fn a_middleware_reads_the_client_address() {
             )
         }),
     );
-    let router =
-        App::new(Routes::from(routes)).middleware(Seen).router().layer(peer(std::net::SocketAddr::from(([203, 0, 113, 8], 1))));
-    let (status, headers, body) = call_with(router, "GET", "/", None, Some("text/html")).await;
+    let app = || App::new(Routes::from(routes.clone()));
+    let router = app().middleware(Seen).router();
+    let (status, _, body) = call_with(router.clone(), "GET", "/", None, Some("text/html")).await;
+    assert_eq!((status, &body[..]), (StatusCode::OK, "none none"), "valid settings with no peer");
+
+    let address = std::net::SocketAddr::from(([203, 0, 113, 8], 1));
+    let (status, headers, body) = call_with(router.layer(peer(address)), "GET", "/", None, Some("text/html")).await;
     assert_eq!((status, &body[..]), (StatusCode::OK, "203.0.113.8 203.0.113.8"), "the same address both ways");
     assert_eq!(headers["cache-control"], "private, no-cache", "an answer for one address is private");
+
+    struct DiscardContext;
+    impl crate::Middleware for DiscardContext {
+        async fn call(&self, mut req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            assert!(crate::ClientIp::of(&mut req).unwrap().is_some(), "cache the address before dropping the policy");
+            req.extensions_mut().remove::<crate::Signal>();
+            next.run(req).await
+        }
+    }
+    let router = app().middleware((DiscardContext, Seen)).router().layer(peer(address));
+    let (status, _, _) = call_with(router, "GET", "/", None, Some("text/html")).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "even a cached address cannot stand in for missing policy");
+}
+
+#[cfg(feature = "log")]
+#[test]
+fn client_ip_logs_missing_context_even_when_the_error_is_discarded() {
+    let lines = Lines(Arc::default());
+    let _logs = log_to(&lines);
+    let mut request = Request::new(Body::empty());
+    request.extensions_mut().insert(crate::Signal::with_body_limit(1024));
+    assert!(matches!(crate::ClientIp::of(&mut request), Ok(None)), "valid settings with no peer");
+    assert!(lines.0.lock().unwrap().is_empty(), "no peer is not an error");
+
+    request.extensions_mut().remove::<crate::Signal>();
+    assert!(crate::ClientIp::of(&mut request).ok().flatten().is_none());
+    let log = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("corten::ClientIp: missing the deadline stage's trusted proxies"), "{log}");
 }
 
 /// `App::layer` is made once, around the whole app; it sees the request before its route is

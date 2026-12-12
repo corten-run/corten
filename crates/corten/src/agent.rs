@@ -724,6 +724,10 @@ impl<A: Send + 'static> Tools<A> {
                     let mut parts = parts;
                     (crate::extract::body_limit(&parts.extensions), std::mem::take(&mut parts.headers))
                 };
+                let limit = match limit {
+                    Ok(limit) => limit,
+                    Err(error) => return error.into_response(),
+                };
                 match crate::extract::whole(body, limit).await {
                     Ok(body) => tools.handle(headers, &body).await,
                     Err(error) => error.into_response(),
@@ -1133,7 +1137,7 @@ mod tests {
                 Ok(Adjusted { id: input.id, quantity: 10 + input.delta })
             })
             .read_tool("ping", "Answers pong", |_: Agent, _: Nothing| async { Ok(Pong { pong: true }) });
-        Router::from(Table::new().route("/mcp", tools.route().0))
+        crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route().0))).router()
     }
 
     async fn rpc(body: Value, auth: bool) -> (StatusCode, Value) {
@@ -2190,7 +2194,7 @@ mod tests {
                 Ok(Placed { key: order.submit.map_or(order.sku, |key| key.as_str().to_string()) })
             })
             .idempotent_tool("stock.set", "Set the quantity", |(), _: Nothing| async { Ok(Pong { pong: true }) });
-        let app = Router::from(Table::new().route("/mcp", tools.route().0));
+        let app = crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route().0))).router();
         let rpc = |body: Value| {
             let app = app.clone();
             async move {

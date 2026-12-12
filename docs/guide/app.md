@@ -1079,6 +1079,13 @@ end, so a test of one sends its request through `app().router()` and reads the s
 (with `tower = { version = "0.5", features = ["util"] }` for `ServiceExt` and `http-body-util` as
 dev-dependencies: the one test that needs them).
 Neither starts the app's tasks, so a test of a task runs its function itself with `Signal::task()`.
+Test handlers through the app so their extractors get the same context as in production.
+`Signal`, `Req`, `Nonce`, body extractors, `ClientIp` (including `Option<ClientIp>`),
+`Option<ClientZone>`, and a requested `Upgrade` answer 500 and log what is missing if the request
+skips the stages that supply their context. The 2 MiB body limit is an app default, not a
+fallback for a request with no staged signal. `Nonce` also rejects under `App::api`, where
+there is no CSP nonce slot. [Middleware that edits a request](#middleware) should preserve its
+extensions; rebuilding it without them can lose this context.
 `corten check` runs `cargo test`, so it runs every test that is not `#[ignore]`d. A test is a
 debug build, so a page it asks for that renders a component its area does not get, or one the
 app does not list, answers 500 with why in the error page's `failure.detail()`, which the error
@@ -1694,8 +1701,11 @@ headers and `Cache-Control`. One that turns a request away answers with a `Refus
 mode as a `Caller`'s refusal is: the error page for a browser, JSON for an API or a data client.
 A middleware can
 read a `Caller` the same way a handler does (`Caller::<Viewer>::from_request_parts`), and the
-handler then reuses that lookup; `ClientIp::of(&mut req)` gives the client's address, as a
-handler's `Option<ClientIp>` does. The tuple is resolved when the crate compiles, so nothing is
+handler then reuses that lookup. `ClientIp::of(&mut req)` returns `Ok(Some(ip))` for a known
+address and `Ok(None)` when there is no address. If the trusted proxy settings are missing, it
+returns `Err(error)` instead; a rate limiter should return `error.into_response()` so the request
+gets a 500 rather than passing uncounted. Use it in `App::middleware`, not an outer `App::layer`
+that runs before the request has those settings. The tuple is resolved when the crate compiles, so nothing is
 boxed: a middleware that only passes the request on costs about 230 instructions (its `async fn`
 moves the request into its future), where axum's `from_fn` boxes the rest of the stack again
 for every request (about 700).
@@ -1705,10 +1715,9 @@ When forwarding the same request, edit its headers with `req.headers_mut()` or i
 the request with `req.into_parts()` and pass `Request::from_parts(parts, body)` to `next.run`,
 as [the auction's bid limit](../../examples/auction-room/src/app.rs) does. The original parts
 carry the request's extensions, including its cancellation signal and any caller lookup already
-made. Copying just the method, URI and headers into a new request does not carry those across.
-When that new request has no extensions, the selected handler is a plain zero-argument handler,
-and the app has no layout reads, Corten can skip preparing a replacement signal. This saves
-work on a rebuilt request; it does not restore the original extensions.
+made. Copying just the method, URI and headers into a new request drops that context, so a
+handler that takes `Req`, `Signal`, a body reader, `ClientIp` or `ClientZone` then rejects with
+500 instead of falling back.
 
 Middleware that belongs to part of the app is given to that part, an area or an API, and runs for
 every request at its prefix, never by a path the middleware compares. A request anywhere else
@@ -2158,10 +2167,11 @@ So is the handler of a page or a JSON answer (`HtmlResult`, `PageOr`, `JsonRespo
 put a `Public` answer it converted in its place (`*page = Public::new(..).into_response()`). The
 stages keep the mark past the app's middleware for an answer that comes back through the `next`
 of the request they gave it: a middleware that makes a new response of that answer does not take
-the mark away, nor one that also gives `next` a request rebuilt without the first one's
-extensions or with a signal of its own (a key `req.rendered` drew into text or `Json<T>`
-included), on whatever thread it calls or polls `next`. A middleware that asks another router
-for an answer of its own (a router it holds, called on its own) and makes a new response of that
+the mark away, nor one that also gives `next` a rebuilt request, on whatever thread it calls or
+polls `next`. This includes keys `req.rendered` drew into text or `Json<T>` when the rebuilt
+request kept its page context; without that context, `Req` fails instead of rendering. A
+middleware that asks another router for an answer of its own (a router it holds, called on its own)
+and makes a new response of that
 one must keep the response's extensions (`Response::from_parts` with the parts it was given):
 without them this app may tag that answer, keep it, or keep a lifetime a middleware gives it. The watch
 sees what the handler draws itself, before it returns: a key a bare render (`to_html()`) draws in
@@ -2172,22 +2182,25 @@ answer itself (a page's, a patch's, one made with `req.rendered`) does not rely 
 seen on whatever thread it runs. On a staged route, whatever the answer's type, a key drawn while
 the route's extractors and handler run is also seen however it was drawn (a bare `to_html()` in
 text or `Json<T>` included), and so are a caller read and a locale negotiated from
-`Accept-Language`, even through a `Req` whose signal an extractor of the app's own replaced or
-took away, or one a handler made itself from the whole request: Corten notes each on the thread
-the route's work runs on and gives it to the request's own signal. A fragment rendered elsewhere
-(`Rendered`) that holds a key is seen where it is placed, and a caller, `ClientIp`, `ClientZone`
-or `ConnectionInfo` read after an extractor took the signal away still makes the answer private.
+`Accept-Language`, even through a `Req` whose signal an extractor of the app's own replaced with
+one that carries the page context, or one a handler made itself from the whole request: Corten
+notes each on the thread the route's work runs on and gives it to the request's own signal. A
+fragment rendered elsewhere (`Rendered`) that holds a key is seen where it is placed. A caller or
+`ConnectionInfo` read after an extractor took the signal away still makes the answer private;
+`ClientIp` and `ClientZone` fail if they cannot read the scope's settings.
 A `Req` the handler takes, or makes itself while it runs, can be moved to a task it spawns and
 awaits, a blocking task or a thread of its own: what it marks there is seen too, whatever its
-signal. So can the request or its parts as the handler was given them (also behind a middleware
-that rebuilt the request), or given a signal made with `Signal::default()` while the route's
-extractors and handler run: a `Req` made of them there, or a caller read there, is seen. Not
-seen: a bare `to_html()` in such a task, whose text carries no mark (render with the moved `Req`,
-`req.rendered`, and place what it gives), and a `Req` made or a caller read there from a request
-or parts with no signal, or with one made in that task or earlier; make the `Req` and read the
-caller in the handler and move those instead. The app's error page is watched as a route is: a
-key drawn or a caller read there through a signal one of its extractors replaced or took away
-keeps it from shared caches. So a `Public` handler
+signal. A caller read in such a task also marks the answer when the handler moves the request
+or its parts as given (even if middleware rebuilt it), or gives it a `Signal::default()` made
+while the route's extractors and handler run. A `Req` still needs the page context; neither a
+missing signal nor `Signal::default()` can supply it. Not seen: a bare `to_html()` in such a task,
+whose text carries no mark (render with the moved `Req`, `req.rendered`, and place what it gives);
+or a caller or `ConnectionInfo` read there with neither a signal nor the rebuilt request's mark
+carrier, or with a signal neither tied to the request nor carried by middleware (such as one
+made in the task). If you are changing the request's extensions, make the `Req` and read the
+caller or connection value in the handler before moving them. The app's error page is watched as a
+route is: a key drawn with a replacement carrying page context, or a caller read after an
+extractor replaced or removed the signal, keeps it from shared caches. So a `Public` handler
 draws its forms itself, an answer whose body may draw a key later is not `Public`, says
 `Cache-Control: private` itself and carries none of those headers ([live data](live-data.md)),
 and a per-visitor key never goes in a feed's rows, snapshot or replay.

@@ -2693,8 +2693,16 @@ rules something out.
     change them ([Choice 21](#choice-own-extractors)). Keeping those two views separate is what
     lets a handler see an edit without letting it change the outer cache or same-origin decision.
     `MatchedPath` and `Signal` remain independently available in the request's extensions;
-    the nonce slot is independent of either. The debug-only form redirect check is held by the
-    stages, not put in the request's extensions.
+    the nonce slot is independent of either. A reader whose stage context is absent answers `500`
+    and logs what is missing: the deadline stage's `Signal` with scope settings (including for a
+    body reader), the page context for `Req`, the nonce slot for `Nonce`, the trusted proxies for
+    `ClientIp`, the time zone settings for `ClientZone`, or the allowed origins and HTTPS setting
+    for a requested `Upgrade`. The 2 MiB body limit is the scope's default, not a substitute for
+    a missing signal or one with no scope settings. A request with no client address and one
+    that does not request a switch are still valid absences for the optional extractors.
+    `ClientIp::of` distinguishes a missing address from missing trusted proxy settings so a
+    middleware can refuse the latter rather than skipping a rate limit.
+    The debug-only form redirect check is held by the stages, not put in the request's extensions.
     An area's or an API's own steps (`Area::middleware`, `Api::middleware`) run right after the
     app's, for the requests at its prefix; they are boxed, since which run depends on the route, and
     an app with none pays nothing for them. What an area or API sets (its deadline, body limit, policy and middleware,
@@ -2764,8 +2772,8 @@ rules something out.
     Nor presets or flags that keep some stages and drop others, each another path to
     read and test. How a route might name the stages it goes without, as a subset of this
     one order, is designed ahead of its code in
-    [Router layers](router-layers.md); none of it is built, and this Choice
-    describes Corten until a pull request lands a step of it and rewrites this.
+    [Router layers](router-layers.md). Missing stage context now fails as described above;
+    naming a subset of the stages is not built.
     The lean catalog page met the old Revisit-when in letter: it needed the host
     check and the document's headers, but not a tag or a cache rule that looks for a caller's
     credentials. Nearly all the cost of the work it did not need was the tag. The tag is now
@@ -3111,8 +3119,12 @@ rules something out.
     to the request path, also measure cycles under load as
     [CONTRIBUTING](../CONTRIBUTING.md#pull-requests) describes.
 
-    Stands on: reasoned (the JSON read plan uses the handler's concrete reader and return
-    types, the existing route-to-scope resolution and an uninterrupted path to the native
+    Stands on: reasoned (a reader cannot supply a setting its stage did not install.
+    `extractors_reject_a_router_missing_its_stages` drives a bare router with no signal and
+    with a signal without scope settings. It checks that readers that need missing context log
+    the reason and return an unshared 500, and that an optional upgrade still accepts a request
+    that offers no switch); reasoned (the JSON read plan uses the handler's concrete reader and
+    return types, the existing route-to-scope resolution and an uninterrupted path to the native
     writer); measured (against `ba8aeb9643`, `29c84c5a16` took 11,763 instead of 17,119
     instructions per request at depth 1 and 8,998 instead of 14,385 at depth 16 for a 202-byte
     JSON answer. Both depths took 9 allocations instead of 14. Callgrind, one kept connection,
@@ -3461,7 +3473,9 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-11, reopened because a generated tag now distinguishes an answer
+    Last checked: 2026-12-11, `extractors_reject_a_router_missing_its_stages` at `ba07544736`
+    covered the missing-context rule, including both forms of a missing deadline context;
+    2026-12-11, reopened because a generated tag now distinguishes an answer
     with `no-transform` from one without it. Keep the startup check:
     `a_tag_cannot_validate_across_a_change_to_the_compression_policy` compares the known
     scope and final-header paths for the same policy and for both changes of policy.
@@ -9179,13 +9193,11 @@ rules something out.
     (`middleware::Keyed`) and, when it has the mark, whoever put it on, marks the stages' own
     signal before any middleware sees the answer. A render made with `req.rendered` and placed
     in an answer no watch is around (text, `Json<T>`) marks only the signal of the `Req` it is
-    called on, so for a request that does not carry the stages' signal `handle` takes the one it
-    carries, or makes one for a request with none, which each of its `Req`s shares
-    (`signal::Detached`, beside the request's extensions, so what reads a `Signal` still finds
-    none). It skips that work only with no layout reads, no extensions on the rebuilt request,
-    and a selected handler known to discard it without extraction. The handler watch and
-    `Keyed` still mark what comes back. Otherwise `handle` marks the answer from the signal
-    as it comes back, in a box of its own (the box a layout read's
+    called on, so for a rebuilt request with a different signal `handle` checks that signal. A
+    request with no signal does not get substitute context: `Req` needs the context carried by its
+    stage ([Choice 28](#choice-fixed-stages)). It can still carry privacy marks separately (below),
+    and the handler watch and `Keyed` still mark what comes back. `handle` carries marks back
+    in a box of its own (the box a layout read's
     fill takes holds no signal): every staged request pays a look for its signal in its
     extensions, compared by pointer, and looks for a layout read's fill only in an app with layout
     reads, the one place the stages start it, and the route's future is the size it was (costs
@@ -9209,9 +9221,9 @@ rules something out.
     A route's own extractors and handler can do the same to the request they are given. An
     extractor of the app's own receives its parts or the whole of it
     ([Choice 21](#choice-own-extractors)) and can put another signal in its extensions or take the
-    stages' out, and a handler that takes the whole request can make a `Req` of it with another; a
-    render through such a `Req` into text or `Json<T>` then marks a signal nobody reads, and so do
-    a caller read and a locale negotiated through it
+    stages' out, and a handler that takes the whole request can make a `Req` of it with another
+    that carries the page context; a render through such a `Req` into text or `Json<T>` then marks
+    a signal the stages do not read directly, as do a caller read and a locale negotiated through it
     ([#2205 An extractor that replaces the request's submit-key signal after dispatch reads it lets a keyed text or Json answer stay shareable](https://github.com/corten-run/corten/issues/2205)).
     No place in the request's extensions is out of an extractor's reach, so the stages' signal is
     not only carried there: the end of the chain (`middleware::Keyed`), which holds it by
@@ -9219,8 +9231,8 @@ rules something out.
     decides how an answer is cached also notes a mark of the thread's: a form's new submit key
     drawn (`SubmitField`'s render, with any request's signal or none, so a field's `to_html` in
     text too, and a `Rendered` that holds one as it is placed, wherever it was rendered), a caller
-    read (`Signal::mark_personal`, `Signal::mark_caller`, and a read of `Caller`, `ClientIp`,
-    `ClientZone` or `ConnectionInfo` that finds no signal to mark at all) and a locale negotiated
+    read (`Signal::mark_personal`, `Signal::mark_caller`, and a read of `Caller` or
+    `ConnectionInfo` that finds no signal to mark at all) and a locale negotiated
     from `Accept-Language` (`Signal::ask_language`). `Keyed` clears that mark before it
     polls the route and gives the stages' signal what it finds after. A poll runs on one thread
     from start to end, so it does not matter which signal a mark went to, nor which thread a
@@ -9231,8 +9243,8 @@ rules something out.
     Work the handler moves elsewhere (a task it spawns and awaits, `spawn_blocking`, a thread of
     its own) marks off the poll, where the thread's mark is not read. A `Req` that keeps the
     request's signal marks it wherever it is used. One made in a poll with another signal (by an
-    extractor of the app's own that replaced or took the request's, or by a handler of the whole
-    request) is tied to the stages' signal: `Req`'s extractor compares its signal with the stages'
+    extractor of the app's own that replaced the request's with one carrying page context, or by
+    a handler of the whole request) is tied to the stages' signal: `Req`'s extractor compares its signal with the stages'
     address, which `Custody` leaves on the thread for the poll (an address, never read through),
     and one that differs is kept on the thread until the poll ends, when it is kept on the stages'
     signal (in its `found` list, with a bit of `drawn` saying so, so the signal is no larger). The
@@ -9241,30 +9253,29 @@ rules something out.
     returned reaches the answer, as one through the request's own signal does. A signal made in
     a poll (`Signal::default()`: an extractor of the app's own that puts it in the request, a
     handler that gives it to the whole request or its parts) is tied the same way when it is
-    made (`Signal::default` takes it as `Req`'s extractor takes its signal), so a request or
-    parts the handler gives it and moves to a task still mark the answer through a `Req` made, or
-    a caller read, there
+    made (`Signal::default` takes it as `Req`'s extractor takes its signal), so a caller read
+    from those parts in a task still marks the answer
     ([#3106 Marks made in a task from a request or parts the handler moved there with another signal stay out of the answer's caching](https://github.com/corten-run/corten/issues/3106)).
-    Corten's own signals (a write's `finish`, an upgraded connection's work, the one made for a
-    rebuilt request, a task's) are made untied (`Signal::untied`), and the usual request makes
-    none in its polls, so it pays nothing for this; the `Signal` extractor's own, for a request
-    whose signal was taken away, is made with `Default` and tied. A signal made in a poll for work
-    that answers no request is tied as well, and its marks, if that work makes any before the
-    answer is settled, make the answer private: never the other way round. A request a middleware
-    rebuilt carries a signal the stages do not hold (the middleware's, or the one made for it,
-    `signal::Detached`), which the end of the chain already read for a key; it now also gives the
-    stages that signal's caller and locale marks as the route's answer comes back, in the poll in
-    custody (`Signal::carry`; a middleware that gives every request one signal it keeps would
-    carry one request's marks into later answers, which only makes them private), and a caller,
-    address, zone or connection value read with no
-    signal marks the made one if the request has it. So the request as the handler was given it,
-    moved to a task, marks the answer from there however a middleware rebuilt it. What stays
-    unseen has no link to the route, and is described here rather than refused: a bare render (`to_html()`) in a moved task, whose
-    text is placed, as the handler's watch does not see it either (above), since the text is a
-    `String`, which carries no mark, and the task's thread is not the route's poll (a `Rendered`
-    made there and placed, or `req.rendered` through a moved `Req`, carries it); and a `Req` made,
-    or a caller, address, zone or connection value read, in a moved task from a request or parts
-    with no signal, or with one made outside the route's polls (in that task, or before them).
+    A default signal is not stage context for `Req` or `Signal` ([Choice 28](#choice-fixed-stages)).
+    Corten's own signals (a write's `finish`, an upgraded connection's work, a rebuilt request's
+    privacy carrier, a task's) are made untied (`Signal::untied`), and the usual request makes
+    none in its polls, so it pays nothing for this. A signal made in a poll for work that answers
+    no request is tied as well, and its marks, if that work makes any before the answer is
+    settled, make the answer private: never the other way round. When middleware replaces the
+    request's signal, the end of the chain carries its key, caller and locale marks back to the
+    stages in the poll in custody (`Signal::carry`; a middleware that gives every request one
+    signal it keeps would carry one request's marks into later answers, which only makes them
+    private). When middleware rebuilds a request without a signal, a caller or connection value
+    read can instead mark `signal::Detached`, which carries privacy marks but supplies no stage
+    context. As before, no carrier is made for an empty set of extensions, in an app with no
+    layout reads, when the selected handler discards the request without extraction. These marks
+    reach the answer even if a handler moves the request it was given to a task. What stays
+    unseen has no link to the route: a bare render (`to_html()`) in a moved task, whose text is
+    placed, as the handler's watch does not see it either (above), since the text is a `String`,
+    which carries no mark, and the task's thread is not the route's poll (a `Rendered` made there
+    and placed, or `req.rendered` through a moved `Req`, carries it); and a caller or connection
+    read in a moved task from parts with neither a signal nor the separate carrier, or a read
+    through a replacement signal not tied to the request or carried by middleware.
     Seeing those would take a link
     Corten does not have: a second copy of the stages' signal in the request's extensions, under a
     type of Corten's own an app cannot name (one allocation more on every staged request, and
@@ -9292,8 +9303,10 @@ rules something out.
     (`tests::cache::marks_an_error_page_made_through_a_replaced_signal_reach_the_answer` fails at
     `49712a33d` for a caller read through a replaced or removed signal, which went out
     `public, max-age=60` with the CDN headers, and shows a page that reads nothing kept shared
-    there and here; its rows for a key pass at both; it also fails there for a locale negotiated
-    in a task through a signal made in the error page's poll, behind a route and behind a write
+    there and here; its rows for a key passed at both before `Req` required stage context. An
+    error page that removes the context before taking `Req` now uses the unshared fallback.
+    The test also fails there for a locale negotiated in a task through a signal made in the
+    error page's poll, behind a route and behind a write
     refused as cross-site, whose refusal reads the marks itself). Its work is polled in
     custody of the request's signal too, by a future that wraps it in its box
     (`signal::InCustody`, made in `page::error_page_fn` with the request's signal from its
@@ -9348,9 +9361,8 @@ rules something out.
     ends or longer while the app holds a clone of it. The 26 instructions more
     on every staged request than the custody alone are the stages' address left on the thread
     for each poll and compared by each `Req`, and the look for tied signals before the answer is
-    settled. A request a middleware rebuilt without the stages' signal, to a handler that takes
-    a `Req`, ties the signal made for it (`signal::Detached`) the same way; that case was not
-    counted.
+    settled. A request rebuilt without the page context now fails to extract `Req`, rather than
+    tying a synthetic signal. That missing-context path was not counted.
 
     Tying a signal made in a poll and keeping the error page in custody (above, #3106) were
     counted on 2026-12-11 with `crates/corten/tests/router_cost.rs`
@@ -9791,13 +9803,15 @@ rules something out.
     of counts above, and the same test's rows for a key in a placed fragment, a `Req` moved to a
     spawned or blocking task, reads of a caller, `ClientIp`, `ClientZone` and `ConnectionInfo`
     with the signal taken away, and a locale negotiated in a spawned task, which fail at
-    `98713f30c` and pass at `116063087`; 2026-12-11 for a request moved to a task and the error
-    page: the third set of counts above, the same test's rows for a request or parts moved to a
-    spawned or blocking task with a signal made in the poll, and for a rebuilt request's caller
-    and locale read in a task, and
+    `98713f30c` and pass at `116063087`, before `ClientIp` and `ClientZone` required the scope's
+    context; 2026-12-11 for a request moved to a task and the error page: the third set of counts
+    above, the same test's rows for a request or parts moved to a spawned or blocking task with
+    a signal made in the poll, and for a rebuilt request's caller and locale read in a task, and
     `tests::cache::marks_an_error_page_made_through_a_replaced_signal_reach_the_answer`, which
-    fail at `49712a33d` and pass at `445befaa8`; 2026-12-11 for preparing the error page's head,
-    the two-round comparison above at `64215f507`; 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    fail at `49712a33d` and pass at `445befaa8`. In the current tests, the moved-task rows that
+    tie a replacement signal by hand exercise the tie machinery only, not automatic tying;
+    2026-12-11 for preparing the error page's head, the two-round comparison above at
+    `64215f507`; 2026-12-02 for the earlier rebuilt-request signal skip, main `8c9f4e93e7` against
     `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
     before counting, then two opposite-order rounds of 1,000 requests per case and build. A
     rebuilt request to a handler with no arguments saved five allocations and about 958
@@ -13672,8 +13686,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     no step for one route, whose needs are its handler's arguments and return type. A route
     takes every stage or, with `unstaged`, none. Planning a buffered JSON read changes where
     the fixed work runs, not what a route may omit. [Router layers](router-layers.md)
-    designs how a route might name the stages it goes without; none of it is built, and this
-    limit holds until a pull request lands a step of it. An unstaged route has
+    designs how a route might name the stages it goes without. Missing context now fails
+    ([Choice 28](#choice-fixed-stages)), but it does not change which stages a route takes.
+    An unstaged route has
     no same-origin check, deadline, middleware,
     error page, security headers but `nosniff` and `sandbox`, cache rule but `private` on a
     cookie, or allowed origins, which its handler gives itself if it needs them; the host check

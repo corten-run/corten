@@ -273,19 +273,18 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
     // (`page::render_errors`): in any other app, the look it saves pays for the signal's below.
     let has_layout_reads = ends.signal.shared().is_some_and(|shared| !shared.layout_reads.is_empty());
     let here = if has_layout_reads { req.extensions().get::<crate::layout::StartHere>().cloned() } else { None };
-    // A request a middleware rebuilt, with a signal of its own or none: the signal its `Req`s
-    // mark (`Req::rendered`), read as the answer comes back. The usual request carries the
-    // stages' own, which `Keyed` marks.
-    let theirs = if req.extensions().get::<crate::Signal>().is_some_and(|signal| signal.is(ends.signal)) {
-        None
-    } else if has_layout_reads
-        || !req.extensions().is_empty()
-        || !ends.route.as_ref().is_some_and(|route| route.discards_bare_request())
-    {
-        Some(rebuilt(&mut req))
-    } else {
-        // No extractor can read this request's signal. Keyed still watches the answer.
-        None
+    // The usual signal is already read by Keyed. A replacement can receive marks, or, with no
+    // signal, a private mark from a moved caller or connection read goes on a separate carrier.
+    let theirs = match req.extensions().get::<crate::Signal>() {
+        Some(signal) if signal.is(ends.signal) => None,
+        Some(signal) => Some(signal.clone()),
+        None if !has_layout_reads
+            && req.extensions().is_empty()
+            && ends.route.as_ref().is_some_and(|route| route.discards_bare_request()) =>
+        {
+            None
+        }
+        None => Some(rebuilt(&mut req)),
     };
     let answer = match &ends.route {
         Some(route) => Either::Left(route.call_with_accept(req, ends.accepted_data)),
@@ -322,15 +321,10 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
     Keyed { answer, ends }
 }
 
-/// The signal of a request a middleware rebuilt: the one it gave the request, or, for one it gave
-/// none, one made here for the request's `Req`s to share ([`crate::signal::Detached`]), leaving
-/// it without a `Signal` for what reads that.
+/// Give a rebuilt request a carrier for privacy marks, not a signal an extractor can take.
 #[cold]
 #[inline(never)]
 fn rebuilt(req: &mut Request) -> crate::Signal {
-    if let Some(theirs) = req.extensions().get::<crate::Signal>() {
-        return theirs.clone();
-    }
     let made = crate::Signal::untied();
     req.extensions_mut().insert(crate::signal::Detached(made.clone()));
     made

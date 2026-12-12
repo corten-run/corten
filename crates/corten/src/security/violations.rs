@@ -241,6 +241,7 @@ impl<S: Send + Sync> FromRequest<S> for Violations {
     type Rejection = Response;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, Self::Rejection> {
+        crate::extract::body_signal(req.extensions()).map_err(IntoResponse::into_response)?;
         let refused = |answer: (StatusCode, &'static str)| crate::cache::unshared(answer.into_response());
         let content_type = req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let length = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
@@ -357,7 +358,9 @@ mod tests {
     #[tokio::test]
     async fn the_extractor_refuses_a_body_over_the_limit_or_of_another_type() {
         let post = |kind: &'static str, length: Option<usize>, body: Vec<u8>| {
-            let mut req = http::Request::post("/csp-reports").header(header::CONTENT_TYPE, kind);
+            let mut req = http::Request::post("/csp-reports")
+                .extension(crate::Signal::with_body_limit(crate::extract::BODY_LIMIT))
+                .header(header::CONTENT_TYPE, kind);
             if let Some(length) = length {
                 req = req.header(header::CONTENT_LENGTH, length);
             }
