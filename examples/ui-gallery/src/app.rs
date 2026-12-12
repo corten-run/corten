@@ -105,6 +105,16 @@ pub mod url {
         pub step: &'a str,
     }
 
+    #[route(
+        "/integer-grid/{min}/{max}/{step}",
+        get = crate::integer_steps::integer_grid, post = crate::integer_steps::submit_integer_grid
+    )]
+    pub struct IntegerGrid<'a> {
+        pub min: &'a str,
+        pub max: &'a str,
+        pub step: &'a str,
+    }
+
     #[route("/number-prefills", get = crate::number_prefills::page, post = crate::number_prefills::submit)]
     pub struct NumberPrefills;
 }

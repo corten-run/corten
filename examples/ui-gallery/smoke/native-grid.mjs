@@ -3,23 +3,67 @@
 // for its native editing, event order and validity; never copy the widget's hints.
 import { base, check } from "./helpers.mjs";
 
+/** The binary64 next to `x` (`by` is 1n or -1n), in full as the server draws a bound. */
+function adjacent(x, by) {
+  const bits = new BigInt64Array(new Float64Array([x]).buffer);
+  bits[0] += by;
+  const [mantissa, power = "0"] = String(new Float64Array(bits.buffer)[0]).split(/e\+?/);
+  const [whole, fraction = ""] = mantissa.split(".");
+  const shift = Number(power) - fraction.length;
+  return shift >= 0 ? whole + fraction + "0".repeat(shift) : mantissa;
+}
+
+/** `n + 0.5` for a whole `n`, exactly. */
+const half = n => (n < 0n ? "-" + (-n - 1n) : String(n)) + ".5";
+
+/** A whole grid with drafts between its points: near 2^53 a binary64 reading rounds them. */
+function whole(route, min, max, step) {
+  const [lo, hi, stride] = [min, max, step].map(BigInt);
+  const last = hi - (hi - lo) % stride;
+  const drafts = new Set([half(lo), half(last - stride), half(last - 1n), half(last - 2n)]);
+  if (last < hi) drafts.add(half(last));
+  return [route, min, max, step, String(last), ...drafts];
+}
+
 function* grids() {
-  // min, cap, step, last selectable point (fixed grid spelling), interior draft.
-  yield ["11", "999", "1", "999", "112"];
-  yield ["-19", "5", "3", "5", "-7"];
-  yield ["-1.20", "0.58", "0.01", "0.58", "-0.60"];
-  yield ["0.25", "0.9", "0.5", "0.75", "0.5"];
-  yield ["-1.25", "1.12", "0.25", "1.00", "-0.25"];
+  // Route, min, cap, step, last selectable point (fixed grid spelling), then drafts.
+  const float = (...grid) => ["number-grid", ...grid];
+  yield float("11", "999", "1", "999", "112");
+  yield float("-19", "5", "3", "5", "-7");
+  yield float("-1.20", "0.58", "0.01", "0.58", "-0.60");
+  yield float("0.25", "0.9", "0.5", "0.75", "0.5");
+  yield float("-1.25", "1.12", "0.25", "1.00", "-0.25");
   for (const exponent of [3, 12, 18, 21]) {
     const unit = "1" + "0".repeat(exponent);
-    yield ["-" + unit, "2" + "0".repeat(exponent), unit, "2" + "0".repeat(exponent), "0"];
+    yield float("-" + unit, "2" + "0".repeat(exponent), unit, "2" + "0".repeat(exponent), "0");
   }
-  yield ["0", "1" + "0".repeat(21), "1" + "0".repeat(21), "1" + "0".repeat(21), "5e20"];
+  yield float("0", "1" + "0".repeat(21), "1" + "0".repeat(21), "1" + "0".repeat(21), "5e20");
+  // A cap's own digits don't refine a coarse grid: neighbors of aligned caps.
+  for (const exponent of [15, 18, 21]) {
+    const unit = 10n ** BigInt(exponent), x = Number(unit), [one, two] = [unit, 2n * unit].map(String);
+    yield float("0", adjacent(x, 1n), one, one, String(unit / 2n));
+    yield float("-" + one, adjacent(2 * x, 1n), one, two, "0", String(unit + unit / 2n));
+    yield float("0", adjacent(2 * x, -1n), one, one, String(unit + unit / 2n));
+  }
+  yield float("0", "0.00000000000000000015", "1", "0", "0.0000000000000000001");
+  const top = String(2n ** 53n - 1n);
+  yield whole("number-grid", "0", top, "1");
+  yield whole("integer-grid", "0", top, "1");
+  yield whole("integer-grid", "-" + top, top, "1");
+  yield whole("integer-grid", "9007199254740000", top, "7");
+  yield whole("integer-grid", "0", top, "1000");
 }
 
 // This control encodes main's handler, not the candidate's JS. For these known
 // grids End's exact answer is fixture data, so no second decimal stepper is needed.
-function reference([min, max, step, last]) {
+function reference([, min, max, step, last]) {
+  // Main's End compares the draft's exact decimal with its target, not a binary64 reading.
+  const exact = text => {
+    const m = /^(-?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);
+    if (!m || !(m[2] || m[3])) return text;
+    const fraction = m[3] ?? "", digits = (m[2] + fraction).replace(/^0+/, ""), trimmed = digits.replace(/0+$/, "");
+    return trimmed ? m[1] + trimmed + "e" + (Number(m[4] ?? 0) - fraction.length + digits.length - trimmed.length) : "0";
+  };
   const i = document.createElement("input");
   Object.assign(i, {type: "number", name: "value", required: true, min, max, step, defaultValue: min});
   document.querySelector("input[type=number]").replaceWith(i);
@@ -29,7 +73,7 @@ function reference([min, max, step, last]) {
     else if (event.key === "PageDown") i.stepDown(10);
     else if (event.key === "Home") i.value = min;
     else if (event.key === "End") {
-      if (!before || Number(before) !== Number(last)) i.value = last;
+      if (exact(before) !== exact(last)) i.value = last;
     } else return;
     if (event.key !== "End" && i.value && step.includes(".") && !/e/i.test(i.value)) {
       const [whole, fraction = ""] = i.value.split(".");
@@ -73,29 +117,35 @@ export async function nativeGridSweep(browser) {
   const widget = await browser.newPage(), oracle = await browser.newPage();
   const bare = await browser.newPage({javaScriptEnabled: false});
   try {
-    const coarse = base + "/number-grid/0/1e21/1e21";
-    await bare.goto(coarse);
-    await bare.locator("input[type=number]").press("ArrowUp");
-    const [posted] = await Promise.all([
-      bare.waitForResponse(r => r.request().method() === "POST" && r.url() === coarse),
-      bare.getByRole("button", {name: "Submit"}).click(),
-    ]);
-    const sent = new URLSearchParams(posted.request().postData()).get("value");
-    check("Coarse two-point grid steps natively without script", sent === "1e+21" && posted.status() === 200,
-      sent + ", HTTP " + posted.status());
+    for (const cap of ["1e21", "1.0000000000000001e21"]) {
+      const coarse = base + "/number-grid/0/" + cap + "/1e21";
+      await bare.goto(coarse);
+      await bare.locator("input[type=number]").press("ArrowUp");
+      const [posted] = await Promise.all([
+        bare.waitForResponse(r => r.request().method() === "POST" && r.url() === coarse),
+        bare.getByRole("button", {name: "Submit"}).click(),
+      ]);
+      const sent = new URLSearchParams(posted.request().postData()).get("value");
+      check("Coarse two-point grid to " + cap + " steps natively without script", sent === "1e+21" && posted.status() === 200,
+        sent + ", HTTP " + posted.status());
+    }
+    let cases = 0;
     for (const grid of grids()) {
-      const [min, max, step, last, interior] = grid;
-      const url = base + "/number-grid/" + [min, max, step].join("/");
+      const [route, min, max, step, last, ...drafts] = grid;
+      const url = base + "/" + route + "/" + [min, max, step].join("/");
+      const starts = [[min, ""], [max, ""], ...drafts.map(draft => [draft, ""]), ["", ""], [min, "ArrowRight"], [last, "ArrowLeft"]];
       for (const key of ["Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown"]) {
-        for (const [draft, caret] of [[min, ""], [max, ""], [interior, ""], ["", ""], [min, "ArrowRight"], [last, "ArrowLeft"]]) {
+        for (const [draft, caret] of starts) {
           const [expected, actual] = await Promise.all([oracle, widget].map((page, n) =>
             sample(page, url, grid, key, draft, caret, n === 0)));
           const a = JSON.stringify(actual), e = JSON.stringify(expected);
-          check(grid.slice(0, 3).join("/") + " " + key + " from " + JSON.stringify(draft) + " " + caret,
+          cases++;
+          check(route + " " + [min, max, step].join("/") + " " + key + " from " + JSON.stringify(draft) + " " + caret,
             a === e, a === e ? "" : a + " expected " + e);
         }
       }
     }
+    check("Native-grid differential covers " + cases + " paired cases", cases > 0);
   } finally {
     await bare.close();
     await oracle.close();
