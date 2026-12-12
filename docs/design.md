@@ -3501,7 +3501,17 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-12, fixed text at `8b83b996a`: the hosted counts above and
+    Last checked: 2026-12-12, compressed planned reads merged onto the shared text and JSON plan:
+    at `f658e525b7` against `507faeb654`, `bench/request-cost` (Callgrind 3.24.0, rustc 1.100.1,
+    jemalloc, native HTTP/1.1, depth 1) took 178,997 to 174,544 instructions a request on
+    `json-compressed-own` (three windows of 1,000, ranges 178,997 to 179,000 and 174,544 to
+    174,547) and 19 to 14 allocations a request (one window per side), with the same 184-byte
+    Brotli answer on both, `Date` masked. The planned read layout test (x86-64 Linux, all
+    features) read 1,736 bytes for the stage future, 128 for the handler's, 56 for the plan and
+    40 for the body box payload, including 8 for its compiled-fields pointer, on both commits
+    in debug and release. `planned_json_compression_matches_the_layered_service` now also
+    compares a text route;
+    2026-12-12, fixed text at `8b83b996a`: the hosted counts above and
     `planned_text_matches_staged_wire_answers` (all features and no default features), which
     compares the responses with the ordinary stages and masks only `Date`;
     2026-12-11, at `7d8a4830db` against `7205a01c34`, the planned JSON layout
