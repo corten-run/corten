@@ -1585,7 +1585,8 @@ before it (a route that says `unstaged` goes through none;
    weight-like text inside that value is not a repeated weight. If the quote never closes, that
    item is ignored and the remaining text is split on commas to recover other codings.
    Only space and tab may surround the weight's `;`, and no whitespace may touch its `=`.
-   A coding with no weight still has weight 1.
+   A coding with no weight still has weight 1. Corten does not recode a response with a
+   `Content-Digest` or `Repr-Digest` header: the digest would not describe the new bytes.
 2. A write another site sent is refused (`Failure::CrossSite`). A browser's gets the error page,
    with the request's `Signal` made for it as in stage 3; its layout reads are not started.
 3. The request gets its `Signal`, its nonce and the app.
@@ -2973,6 +2974,7 @@ sent with `Media::new` as written, send a nonempty body with a `Content-Type` ot
 empty errors and plain-text errors held in memory without `Content-Encoding` or `Transfer-Encoding`
 in its own format. The media type is case-insensitive, and parameters do not change the match.
 The charset controls only whether Corten can use the detail, as on an [error page](#error-pages).
+A plain-text failure with repeated `Content-Type` fields gets the generic error without detail.
 
 ```rust
 # #[tokio::main(flavor = "current_thread")]
@@ -4174,11 +4176,13 @@ for `Content-Type: text/plain` held in memory, regardless of case or parameters.
 leaves a streaming body, a body with `Content-Encoding` or `Transfer-Encoding`, or a different media
 type such as `text/plain-example` alone. Corten uses the detail only when it can read it as UTF-8
 (the default for Corten's error text) or explicitly declared US-ASCII, up to 16 KiB. An unsupported
-charset, malformed parameters, or invalid bytes give the same error without a detail. The browser only gets
+charset, repeated `Content-Type` fields, malformed parameters, or invalid bytes give the same error
+without a detail. The browser only gets
 the detail in dev mode, and a JSON client does not get a 5xx detail in production. When the error
 filter replaces a body, it drops the original transfer coding and trailer declaration as well as
 digests and validators (`Content-Digest`, `Repr-Digest`,
-`ETag`, and `Last-Modified`). On a 416, it keeps `Content-Range`, which describes the requested
+`ETag`, and `Last-Modified`). A `HEAD` has no body and carries the replacement `GET` length, not
+the original `Content-Length`. On a 416, it keeps `Content-Range`, which describes the requested
 representation, not the error body. A streaming body can still send trailers after zero data bytes, so
 the error filter does not treat a zero byte count alone as an empty body.
 
