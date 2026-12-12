@@ -4018,6 +4018,10 @@ trait Offered {
     fn read(req: &Request) -> Self::Held;
     /// The coding the planned writer applies, decided only once the plan admits the read.
     fn planned(held: Self::Held) -> ReadOffer;
+    /// Whether a request that offers a coding also carries a credential the plan refuses.
+    /// Two lookups decline it before the plan reads every name, as a coded offer once declined
+    /// it unread; a request with no coding offered, as from curl, pays neither.
+    fn declined(held: Self::Held, req: &Request) -> bool;
     /// The offer the ordinary stages answer with.
     #[cfg(feature = "compress")]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts;
@@ -4030,6 +4034,10 @@ impl Offered for Offer<false> {
     #[inline(always)]
     fn planned((): ()) -> ReadOffer {
         ReadOffer::default()
+    }
+    #[inline(always)]
+    fn declined((): (), _: &Request) -> bool {
+        false
     }
     #[cfg(feature = "compress")]
     #[inline(always)]
@@ -4050,6 +4058,13 @@ impl Offered for Offer<true> {
         held.and_then(crate::compress::Accepts::now)
     }
     #[inline(always)]
+    fn declined(held: Self::Held, req: &Request) -> bool {
+        held.is_some_and(crate::compress::Accepts::any) && {
+            let headers = req.headers();
+            headers.contains_key(header::COOKIE) || headers.contains_key(header::AUTHORIZATION)
+        }
+    }
+    #[inline(always)]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts {
         held.unwrap_or_else(|| crate::compress::negotiate(req.headers()))
     }
@@ -4065,6 +4080,10 @@ impl Offered for Offer<true> {
     fn planned((): ()) -> ReadOffer {
         None
     }
+    #[inline(always)]
+    fn declined((): (), _: &Request) -> bool {
+        false
+    }
 }
 
 /// The stages around each staged route, as the router runs them: one boxed future per request,
@@ -4079,7 +4098,7 @@ where
         // the winning coding, and the ordinary stages reuse the offer.
         let offered = <Offer<PLANNED> as Offered>::read(&req);
         let route = if PLANNED {
-            match route.planned(&req) {
+            match route.planned(&req, <Offer<PLANNED> as Offered>::declined(offered, &req)) {
                 Ok(answer) => return answer(req, <Offer<PLANNED> as Offered>::planned(offered)),
                 // Use this same stage Arc on a declined read, not a second Arc around it.
                 Err(ordinary) => ordinary.unwrap_or(route),
