@@ -1619,7 +1619,9 @@ impl<M: Middleware> App<M> {
     /// which reads answers as they come reaches; with [`App::header_timeout`] also `None`, the
     /// clock and its per-request work are gone. The send timeout also bounds
     /// a quiet wait for the handler or response body after a clean read-side EOF (a client
-    /// that closed its sending side) or after the server reaches its discard limit on an
+    /// that closed its sending side, or one that closed its socket where no reset to the
+    /// interim `100` Corten sends on plain TCP on Linux showed it gone, as
+    /// [`crate::Abort::Disconnected`] describes) or after the server reaches its discard limit on an
     /// abandoned upload. A started live feed subscription is cut on EOF once its producer
     /// waits and its output has flushed. Unread bytes can hide EOF, but do not otherwise
     /// start the timer. When
@@ -1713,7 +1715,9 @@ impl<M: Middleware> App<M> {
     /// Without strict ordering, handlers in a pipeline can run before earlier answers flush,
     /// even for a client that reads nothing. Strict ordering is not a limit on how much work a
     /// client can request. Even a single complete request can run after the client's clean TCP
-    /// half-close (FIN). Bound costly or state-changing work per client or by concurrency.
+    /// half-close (FIN), and a client that closed its socket is seen only by a reset (on Linux,
+    /// the one an interim `100` draws). Bound costly or state-changing work per client or by
+    /// concurrency.
     /// A successful flush does not mean the client read the answer. This is not a guarantee
     /// that a retried request runs only once.
     pub fn strict_pipelining(mut self, enabled: bool) -> Self {
@@ -2189,9 +2193,10 @@ pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
 /// `port` when `PORT` is not set (`serve` passes 3000). For an app that serves HTTPS on them
 /// ([`serve_wrapped`]), or whose own default port is not 3000
 /// (`corten::serve_on(corten::listeners(8320).await?, app)`, with no `PORT` to set from the
-/// program). Each asks the system to hold 511 connections it has finished and the app not yet
-/// accepted, where `TcpListener::bind` asks for 128. The system may hold fewer: Linux caps it at
-/// `net.core.somaxconn`, macOS at `kern.ipc.somaxconn` (128 by default), and Windows 11 held 200.
+/// program). Each asks the system to queue 1,024 connections that have finished their TCP
+/// handshake but have not been accepted, where `TcpListener::bind` asks for 128. The system may
+/// hold fewer: Linux caps it at `net.core.somaxconn`, and macOS at `kern.ipc.somaxconn` (128 by
+/// default). Windows 11 held 200 in an earlier loopback test that asked for 511.
 pub async fn listeners(port: u16) -> std::io::Result<Vec<tokio::net::TcpListener>> {
     let host = std::env::var("HOST").ok();
     let port: u16 = match std::env::var("PORT") {
@@ -2405,20 +2410,11 @@ pub(crate) async fn bind(host: Option<&str>, port: u16) -> std::io::Result<Vec<t
     }
 }
 
-/// How many connections the kernel holds finished (handshake done) for the server to accept.
-/// `TcpListener::bind` asks for 128 (mio's, the standard library's number), which overflows when
-/// clients connect faster than the server accepts them: with 1,024 k6 clients starting at once
-/// against a page on one CPU (Docker Desktop's Linux 6.18 VM, 2026-11-08), the kernel counted 142
-/// and 485 listen-queue overflows (two runs) and the slowest connect took 1.27 and 2.08 s (a SYN
-/// resent after about a second, and the load generator's own delay); with 511, none and 0.28 and
-/// 0.24 s (4096 overflowed none either). 511 is Node's default and nginx's on Linux
-/// (`docs/design.md#choice-listen-backlog`). The system caps it: Linux at
-/// `net.core.somaxconn` (4096 since 5.4, 128 before), macOS at `kern.ipc.somaxconn` (128 by
-/// default), Windows 11 at 200 (one run on loopback), where a connection past it is refused. Past
-/// [`App::max_connections`] connections wait in this queue for as long as the cap holds, each with
-/// what it has sent so far in kernel memory (reasoned, not measured), so the queue is kept no
-/// deeper than the burst needs.
-const BACKLOG: u32 = 511;
+/// Requested kernel queue depth for completed TCP handshakes waiting to be accepted.
+/// 1,024 was the smallest tested depth that avoided retransmits in a 1,024-client burst on
+/// Linux. A deeper queue can use more kernel memory when [`App::max_connections`] holds off
+/// accepts (`docs/design.md#choice-listen-backlog`).
+const BACKLOG: u32 = 1024;
 
 /// A listener on `addr` with [`BACKLOG`], otherwise as `TcpListener::bind` makes it
 /// (`SO_REUSEADDR` on Unix, so a restarted server binds a port its last connections still hold

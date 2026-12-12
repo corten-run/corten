@@ -108,9 +108,9 @@ async function prepareWatchlist(browser, page, bug) {
   });
   page.on("pageerror", (e) => errors.push(e.message));
   // Every EventSource the page opens, to see which are still open, with when it opened and when
-  // an error closed it for good, on the page's own clock (`openedAt`, `closedAt`), and each timer
-  // of half a second or more the page sets, so a wait the runtime asks for is read as asked, not
-  // only as a loaded browser ran it: `nextTimer` is the index of the first one set after the close.
+  // an error came in, on the page's own clock (`openedAt`, `closedAt`), and each timer with a
+  // delay, so a wait the runtime asks for is read as asked, not only as a loaded browser ran it.
+  // `nextTimer` is the index of the first one set after the error.
   await driverStep("Watchlist startup: install stream and timer init script", page.addInitScript(() => {
     const w = /** @type {any} */ (window);
     const timers = (w.__timers = /** @type {number[]} */ ([]));
@@ -121,7 +121,7 @@ async function prepareWatchlist(browser, page, bug) {
     const setTimer = window.setTimeout;
     window.setTimeout = /** @type {typeof setTimeout} */ (
       (/** @type {TimerHandler} */ handler, /** @type {number | undefined} */ delay, /** @type {unknown[]} */ ...rest) => {
-        if ((delay ?? 0) < 500 || typeof handler !== "function") return setTimer.call(window, handler, delay, ...rest);
+        if (delay === undefined || typeof handler !== "function") return setTimer.call(window, handler, delay, ...rest);
         const index = timers.push(delay ?? 0) - 1;
         const fire = (/** @type {unknown[]} */ ...args) => {
           const outer = running;
@@ -144,8 +144,13 @@ async function prepareWatchlist(browser, page, bug) {
         const self = /** @type {any} */ (this);
         self.openedAt = performance.now();
         self.openedBy = running;
+        this.addEventListener("sync", () => {
+          w.__syncSource = this;
+          // Leave the marker set for the runtime's listener, but not a later task it might queue.
+          setTimer.call(window, () => { if (w.__syncSource === this) w.__syncSource = undefined; }, 0);
+        });
         this.addEventListener("error", () => {
-          if (this.readyState !== EventSource.CLOSED || self.closedAt !== undefined) return;
+          if (self.closedAt !== undefined) return;
           self.closedAt = performance.now();
           self.nextTimer = timers.length;
         });

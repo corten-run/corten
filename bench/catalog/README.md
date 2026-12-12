@@ -38,7 +38,7 @@ closes at 5 s; it is not a diagnosis of the saved r21 catalog or r27 marketplace
 cause remains unattributed. The Corten app and every fullstack app whose client would keep idle
 connections longer (reqwest's default is 90 s) are configured not to reuse a connection idle 4 s,
 a second under what the upstream advertises. Spring is the exception at 1 s, since the JDK client
-drops an expired connection late, and Drogon and Django check the idle time when they take a
+drops an expired connection late, and Drogon, Django and the Corten, axum + Maud and ntex native JSON clients check idle age when they take a
 connection from the pool, so an expired one is skipped at checkout rather than closed at 4 s. The
 full-stack [Caveats](../fullstack/README.md#caveats), item 5, list each client's setting.
 `bench/fullstack/idle-close.mjs` checks that an image had dropped them when its probe requests

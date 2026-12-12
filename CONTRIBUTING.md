@@ -641,6 +641,12 @@ The failover benchmark is `node examples/listings-feed/bench/run.mjs`; see its h
 
 ## Benchmark results
 
+For fresh runs from the simple remote runner, follow the [group results publication guide](bench/results/README.md).
+Commit the report, measured commit, host size/date and small inputs needed to regenerate it. Keep
+raw results local. Review the tables against the source output, including failures and limits, and
+check that no logs, private host identifiers or other raw evidence enter Git. The older publication
+routes below apply to legacy results, not these new group reports.
+
 A normal full clone fetches every version of a committed file still reachable in history, even
 after a later commit deletes it, so a benchmark commits its evidence, not its raw data. Committed evidence is the report, the provenance
 and, where it is small and approved for public disclosure, the summary: small enough to diff and
@@ -764,10 +770,13 @@ establish a general ranking.
       fixture's 500 item API responses once each, and its doc comment gives the command.
 
       Work around the handler (routing, middleware and other stages, headers read or
-      written, future sizes, allocations or copies per request) is counted, unless it is one of
-      the kinds below, which are measured; `main` is to be read for what adds up (Trend)
-      ([design Choice 76](docs/design.md#choice-counted-or-measured)). The description says
-      which on a line of its own, `Request path: counted` or `Request path: measured`.
+      written, future sizes, allocations or copies per request) is counted by default. Use
+      the measured way for the kinds below, and read `main` for what adds up (Trend;
+      [design Choice 76](docs/design.md#choice-counted-or-measured)). The description says
+      which on a line of its own, `Request path: counted` or `Request path: measured`. A plan
+      or reading declared before this policy reaches `main` finishes and is read under the
+      rules it was declared under. Keep it with the description; do not redeclare it or use
+      a later count to erase its verdict.
 
       A change is measured when it is any of these, which a count cannot judge:
 
@@ -793,8 +802,19 @@ establish a general ranking.
          switch exception ended with the native default ([Choice 76](docs/design.md#choice-counted-or-measured)).
          The historical waivers ([Choice 78](docs/design.md#choice-own-http1)) do not change
          which later changes are measured or how they are read.
-      6. A count over the budget, allocations or idle memory that rise, or a case the kit
-         cannot count (Counted, below).
+      6. A count over budget, a rise in allocations or idle memory, or a case the kit cannot
+         count (below). Keep the counted result and investigate it in the measured way. A counted
+         miss is decided by a new head within budget or the maintainer's recorded decision, not
+         by a placement pass or a green hosted job under `measured`. The only prospective
+         exception is an instruction
+         movement within base's three-window span on a case the change cannot reach. To use it,
+         the kit must print a reach map from both builds' counted windows, matching function
+         machine bytes, and show that no function with changed, added, removed or unmatched bytes
+         has instructions in that case on either build. Show the case, both medians and base's
+         windows; an independent reviewer verifies the map, the threshold and that the change's
+         affected paths are otherwise covered. A missing figure, answer, allocation or idle-memory
+         miss is not excused. **The kit does not yet print this map, so no case can use the
+         exception.** A source diff or flat instructions is not proof.
       7. A change whose reason is a win in cycles, time or requests a second. A performance-only
          change that claims only fewer instructions a request, as the kit counts them, is not
          this kind: it is counted when it is none of the others, and claims its saving in
@@ -836,7 +856,10 @@ establish a general ranking.
       For `body-reset-own`, if either build's instruction windows span more than the
       same +0.5% budget against the base median, the row is inconclusive: it cannot pass as
       counted even when the medians are close. Keep the figures and take the measured way,
-      not another collection to find a favorable spread.
+      not another collection to find a favorable spread. Until the fix for
+      [#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097)
+      lands, measured cycles decide this inconclusive instruction row as before. This is not a
+      waiver for a decided counted miss.
       Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
       never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:
@@ -861,15 +884,52 @@ establish a general ranking.
       it may be taken again, and the description gives the refusal and the kit's reason for
       it; a case that still cannot be counted sends the change to measured. A cost inside the
       budget is weighed in review against what the change is for. A saving is claimed in
-      instructions, not as a CPU-cost win. This is all point 2.1 asks of a counted change: no
-      cycles and no plan. Points 2.2 to 2.4 ask of it what they ask of any change.
+      instructions, not as a CPU-cost win. A change that stays counted under point 2.1 needs no
+      cycle reading or plan. Points 2.2 to 2.4 still apply.
 
-      **Measured.** Give the instruction count **and** cycles per request under equivalent load
-      on a quiet Linux bench host, as the rest of this point says. A pull request's plans, their
-      addenda and their notes belong to this way alone (the trend's standing plan, below, is
-      not one of them). A count that sends a change here stays in the
-      description. A pull request that declares a plan once this paragraph is on `main` is
-      measured and stays so: it does not go from measured to counted.
+      **Measured.** Give the counted figures alongside user and kernel cycles per request under
+      equivalent load on a quiet Linux bench host. Name the affected workloads, including any
+      uncovered path that sent the change here; a nearby unaffected route does not count. Give
+      base and head, answers and their intentional differences, failed requests, the cycle split
+      and per-pair results as below. The plan, its addenda and its notes belong to this way
+      alone; the trend's standing plan is separate. Once declared, a plan stays measured.
+
+      <a id="fixed-placement-gates"></a>**New measured plans.** Unless the temporary +1%
+      fallback below is in effect, declare the fixed PR class for each affected workload from
+      [Choice 72](docs/design.md#choice-placement-runs) before any
+      turns. State why the actual request and server work fit the class. The
+      [placement kit](bench/placement/README.md#fixed-pr-classes) resolves K from the class;
+      there is no separate pilot or earlier sizing result. Use four recorded pairs, three-second
+      turns and the same-run A/A in both directions. Record the CPU model drawn; do not choose
+      hosts by their model or by a reading. The plan still verifies answers, pins separate CPUs,
+      and records and checks all scheduled placements and counters as below. If no class fits,
+      the current rule has no placement reading for that workload: report it and take it to the
+      maintainer, not to a smaller or unrelated class.
+
+      The margin is **+2% in user plus kernel cycles per request**. Both A/A upper bounds and
+      the change's one-sided 95% upper bound must be strictly below +2%; equality does not
+      pass. A missing bound or unresolved A/A is not a pass. The report also gives +2% of total
+      cycles as a fraction of base's user cycles, assuming unchanged kernel cycles; it is not
+      a second threshold. A CPU-cost win still requires the predeclared worthwhile reduction,
+      the change's bound at or below its negative, and both same-run A/A lower bounds above
+      that negative. Retain all figures. For a fixed class, at most one retry is allowed. Declare
+      the retry before the first plan's first turn. Run it only when the first run is complete
+      and its A/A reads `not resolved`; an incomplete run goes to the maintainer. Use the same
+      plan with `retry: true` on the affected workload (1.5 times its class K, rounded up) and
+      resolve it with `--retry-from` to bind the first report's digest. Keep both reports. An
+      unresolved reading without this retry needs the maintainer's recorded decision, not a
+      counted pass.
+      The [correctness-cost policy](#accepting-a-correctness-cost) is unchanged.
+
+      For a new plan, the placement comparison reads the affected path directly; a single-build
+      layout floor or default band cannot clear it. Keep applicable catalog comparisons and
+      their own A/A as below. Where a catalog target has a predeclared matching workload, its
+      +2% placement pass may stand in for a catalog result inside the band or with an unresolved
+      but complete A/A; the catalog's +1% threshold and outside-band miss still bind, and a
+      missing bound is still a failure. Report the affected-route, memory and waiting readings
+      as applicable. The older single-build and pilot rules below are retained for already
+      declared readings, the standing trend and the temporary +1% fallback below; they do not
+      size a fixed-class gate.
 
       <a id="accepting-a-correctness-cost"></a>**Accepting a correctness cost.** Correctness,
       security, privacy and reliability come before performance. Under item 2, a necessary fix
@@ -903,25 +963,33 @@ establish a general ranking.
       still apply. For an embargoed fix, record the decision, evidence and follow-up privately
       as described in [Urgent patches](RELEASING.md#urgent-patches).
 
-      **Trend.** `main` is to be read across placements against the last release, weekly and
-      before each release, so that costs that each passed do not add up unseen
-      ([#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113)).
-      One command of [`bench/placement`](bench/placement/README.md#the-trend) makes the run on
-      a quiet host and adds a row to [the trend's page](bench/placement/trend/README.md). A row
-      gates no pull request and no release. A run is past the threshold when the lower bound of
-      a workload's change, `main` against the release, is at or above +2%, the figure the
-      maintainer settled on 2026-11-27, to be read again once four weekly rows are in the table
-      ([design Choice 76](docs/design.md#choice-counted-or-measured) says what it rests on); the
-      command then drafts an issue for whoever made the run, naming the pull requests merged
-      since the row before when the run's head descends from that row's commit, and since the
-      release otherwise, and opens nothing. A run that is not past it has not shown the cost
-      to be under +2%. A row reads the one commit of `main` it names against the release it
-      names and no change merged after that commit. The 2026-11-26 row reads both workloads at
-      `056aba61c` against `v0.2.0`. The 2026-12-03 row reads only `unstaged` at `380ead3e1`
-      against `v0.3.1` and says nothing about the cost of `plain`. A release takes the kit's
-      counts of its candidate against the last release whenever no row reads that candidate
-      with every workload read ([RELEASING.md](RELEASING.md#readiness-checkpoints) gives the
-      full rule).
+      **Trend.** The maintainers own the weekly run; the coordinator runs it and handles
+      investigation with them. Read `main` across placements against the last release weekly
+      ([the standing plan and command](bench/placement/README.md#the-trend),
+      [saved rows](bench/placement/trend/README.md)). A workload is flagged when its lower bound
+      is at or above +2%. A pass says no such rise was shown; it does not establish that the cost
+      is under +2%. An unread workload is not a pass. The row gates no PR; only a release
+      candidate from `main` needs release evidence, under
+      [Release readiness](RELEASING.md#readiness-checkpoints). No row reads an untested commit
+      or a workload outside its plan.
+
+      The current release-relative run can miss a step after earlier savings and cannot separate
+      one merge from another. The prospective backstop adds a matched comparison against the
+      previous row's `main` head in the same run, on JSON, POST, pipelined, compressed and
+      multi-worker workloads as well as the existing cases. Once the runner implements that
+      comparison, a lower bound strictly above +0.5% flags the row and blocks a release from
+      `main`. Do not subtract two release-relative rows or call an unavailable comparison clear.
+      The maintainer investigates a flagged step; when its row-over-row lower bound is at
+      least +1%, bisect the first-parent merges between the two exact heads with the same
+      workload and a resolved A/A at each measured midpoint. Keep the run records, confirm the
+      smallest narrowed interval with a direct comparison, and do not classify an unresolved
+      midpoint. For smaller or diffuse drift, triage counted deltas and affected paths across
+      the period instead of attributing the sum to one merge. The additional comparison and
+      automated bisect are not in the standing runner yet. If the previous-head comparison is
+      not running by the fourth weekly row or 35 days after this policy merges, whichever comes
+      first, new measured plans use the pilot-sized +1% mode until it is running: declare
+      `K: "pilot"` and use this plan's pilot to size K under the existing rules below. Do not
+      change a plan already declared.
 
       A reading published under the rule as it stood before this paragraph was on `main` stays
       published, is never withdrawn and is read by the rule it was made under. One that was not

@@ -22,7 +22,7 @@ import { assembleShards, buildSeconds, compilerVersion, restoreProbes, sealShard
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
-import { resetPlan } from "./body-reset.mjs";
+import { checkBodyResets, resetPlan } from "./body-reset.mjs";
 import { answer } from "./test-answer.mjs";
 
 const CASES = Object.keys(cases).length;
@@ -2419,6 +2419,30 @@ test("hosted assembly cannot turn a reading absent at collection time into a cou
   const result = compare(join(out, "base"), join(out, "head"), { description: counting, collection });
   assert.equal(result.status, 1);
   assert.match(verdict(result.markdown), /quiet-timeout-own.*allocations has no figure on head/);
+});
+
+test("a body-reset syscall refusal survives hosted evidence sealing and leaves no figure", async (t) => {
+  const { at, root, id, out, artifacts, collection, seal } = hostedPair(t);
+  const file = "count-body-reset-own.json";
+  const refused = `${file}.refused`;
+  const reason = "body reset trace has an unsupported syscall at warmup entry 1: sys_accept4 (43), args [dec:1, hex:10, hex:1, dec:6]; expected accept4";
+  const row = "SYSCALL[7,1](43) sys_accept4 ( 3, 0x1ffefeddb0, 0x0, 526336 ) [sync] --> Success(0x4)";
+  await assert.rejects(checkBodyResets([row], { head: 37, first: 1, connections: 1 }), error => {
+    assert.ok(error instanceof Error);
+    assert.equal(error.message, reason);
+    // job.sh saves the first Error: line and discards the failed reading.
+    writeFileSync(join(at.head, refused), `${error}\n`);
+    unlinkSync(join(at.head, file));
+    return true;
+  });
+  seal();
+  assert.equal(readFileSync(join(artifacts.turnover, "head", refused), "utf8"), `Error: ${reason}\n`);
+  assembleShards(root, artifacts, out, id);
+  const result = compare(join(out, "base"), join(out, "head"), { description: counting, collection });
+  assert.deepEqual([result.status, result.holds], [1, false]);
+  assert.match(verdict(result.markdown), /body-reset-own.*instructions has no figure on head/);
+  assert.ok(result.markdown.includes(`- \`${file}\` on head: \`${reason}\`\n`));
+  assert.doesNotMatch(result.markdown, /1ffefeddb0/);
 });
 
 test("hosted restoration and sealing require the exact probe bytes and the requested plan", (t) => {
