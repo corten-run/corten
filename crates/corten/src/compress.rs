@@ -616,6 +616,7 @@ pub(crate) fn finish(
     let coding = if accepts.any()
         && res.body_mut().held_mut().is_some_and(|bytes| bytes.len() as u64 >= MIN_SIZE)
         && !crate::http::transfer_coded(res.headers())
+        && !has_digest(res.headers())
     {
         accepts.now()
     } else {
@@ -635,6 +636,11 @@ pub(crate) fn finish(
     parts.headers.remove(header::ACCEPT_RANGES);
     weaken_etag(&mut parts.headers);
     Response::from_parts(parts, body)
+}
+
+/// These fields describe the original content or representation data, not a new coding (RFC 9530).
+fn has_digest(headers: &HeaderMap) -> bool {
+    headers.contains_key("content-digest") || headers.contains_key("repr-digest")
 }
 
 fn finish_unencoded(mut res: Response, pending: Option<&PendingMatch>) -> Response {
@@ -688,7 +694,7 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
     if crate::http::transfer_coded(res.headers()) || (state == crate::body::StreamState::Sized && res.body().held().is_none()) {
         return finish_unencoded(res, pending);
     }
-    let Some(coder) = coding.and_then(StreamCoder::new) else {
+    let Some(coder) = coding.filter(|_| !has_digest(res.headers())).and_then(StreamCoder::new) else {
         return finish_unencoded(res, pending);
     };
     // Budget refusal leaves the stream unencoded. Once a coder is available, settle the

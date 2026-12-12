@@ -752,12 +752,10 @@ pub(crate) fn media_type(value: &str) -> &str {
 /// an opaque (streamed, encoded, or another media type) body is not ours to read.
 pub(crate) fn plain_failure_text(res: &Response) -> Option<&str> {
     let bytes = res.body().held()?;
-    let params = plain_failure_parameters(res.headers())?;
-    Some(failure_detail(bytes, params).unwrap_or(""))
-}
-
-fn plain_failure_parameters(headers: &HeaderMap) -> Option<&[u8]> {
-    let value = headers.get(header::CONTENT_TYPE)?.as_bytes();
+    let headers = res.headers();
+    let types = headers.get_all(header::CONTENT_TYPE);
+    let mut types = types.iter();
+    let value = types.next()?.as_bytes();
     let end = value.iter().position(|&b| b == b';').unwrap_or(value.len());
     if !value[..end].trim_ascii().eq_ignore_ascii_case(b"text/plain")
         || (headers.keys_len() > 1
@@ -765,7 +763,13 @@ fn plain_failure_parameters(headers: &HeaderMap) -> Option<&[u8]> {
     {
         return None;
     }
-    Some(value.get(end + 1..).unwrap_or_default())
+    // Content-Type is a singleton (RFC 9110 §8.3). Render the generic error instead of trusting
+    // any of the parameters when the plain-text failure carries more than one field.
+    if types.next().is_some() {
+        return Some("");
+    }
+    let params = value.get(end + 1..).unwrap_or_default();
+    Some(failure_detail(bytes, params).unwrap_or(""))
 }
 
 /// Read only known encodings and never turn undecodable bytes into a detail. An absent charset
@@ -842,8 +846,8 @@ mod tests {
 
     #[test]
     fn failure_media_type_matches_plain_text_without_its_parameters() {
-        let mut headers = HeaderMap::new();
-        assert!(plain_failure_parameters(&headers).is_none());
+        let mut res = Response::new(Body::from("detail"));
+        assert!(plain_failure_text(&res).is_none());
         for (value, plain) in [
             ("text/plain", true),
             ("Text/Plain; charset=utf-8", true),
@@ -852,11 +856,11 @@ mod tests {
             ("text/plain-x", false),
             ("application/example; note=text/plain", false),
         ] {
-            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(value));
-            assert_eq!(plain_failure_parameters(&headers).is_some(), plain, "{value}");
+            res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(value));
+            assert_eq!(plain_failure_text(&res).is_some(), plain, "{value}");
         }
-        headers.insert(header::CONTENT_TYPE, HeaderValue::from_bytes(b"Text/Plain; note=\"\xe9\"").unwrap());
-        assert!(plain_failure_parameters(&headers).is_some(), "opaque bytes in parameters do not change the type");
+        res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_bytes(b"Text/Plain; note=\"\xe9\"").unwrap());
+        assert_eq!(plain_failure_text(&res), Some("detail"), "opaque bytes in parameters do not change the type");
     }
 
     #[test]
