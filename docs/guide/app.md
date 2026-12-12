@@ -1836,8 +1836,8 @@ theirs, and an API's allowed origins are not sent: a partner's page reads it onl
 sends `Access-Control-Allow-Origin` itself, and only with a request that needs no preflight (a
 preflight's `OPTIONS` gets the route's 405). A handler that panics is logged and answered `500`
 (plain, or the API's JSON under an API's prefix). A 5xx it answers is logged when it is a
-`corten::Error`, which logs itself, and under an API's prefix when it is plain text, which the
-API's JSON reads and logs as it does for any route there. Under an
+`corten::Error`, which logs itself, or under an API's prefix when Corten can decode held plain text.
+Under an
 API's prefix a failure (the handler's, a path that does not parse, a method it has no handler for)
 is the API's Problem Details document, or its `Api::errors` shape, as every failure there is;
 anywhere else a failure is sent as the handler made it: a `JsonResult`'s `Err` is the status's
@@ -2973,6 +2973,7 @@ sent with `Media::new` as written, send a nonempty body with a `Content-Type` ot
 `text/plain`, a `Content-Encoding` that describes its bytes, or a streaming body. The API renders
 empty errors and plain-text errors held in memory without `Content-Encoding` or `Transfer-Encoding`
 in its own format. The media type is case-insensitive, and parameters do not change the match.
+The charset controls only whether Corten can use the detail, as on an [error page](#error-pages).
 
 ```rust
 # #[tokio::main(flavor = "current_thread")]
@@ -4172,8 +4173,12 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 When a handler or middleware sends its own nonempty error body, a browser gets the error page
 for `Content-Type: text/plain` held in memory, regardless of case or parameters. The error filter
 leaves a streaming body, a body with `Content-Encoding` or `Transfer-Encoding`, or a different media
-type such as `text/plain-example` alone. When it replaces a body, it drops the original transfer
-coding and trailer declaration as well as digests and validators (`Content-Digest`, `Repr-Digest`,
+type such as `text/plain-example` alone. Corten uses the detail only when it can read it as UTF-8
+(the default for Corten's error text) or explicitly declared US-ASCII, up to 16 KiB. An unsupported
+charset, malformed parameters, or invalid bytes give the same error without a detail. The browser only gets
+the detail in dev mode, and a JSON client does not get a 5xx detail in production. When the error
+filter replaces a body, it drops the original transfer coding and trailer declaration as well as
+digests and validators (`Content-Digest`, `Repr-Digest`,
 `ETag`, and `Last-Modified`). On a 416, it keeps `Content-Range`, which describes the requested
 representation, not the error body. A streaming body can still send trailers after zero data bytes, so
 the error filter does not treat a zero byte count alone as an empty body.

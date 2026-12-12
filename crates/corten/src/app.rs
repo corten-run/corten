@@ -3718,7 +3718,7 @@ impl JsonRead {
                 let (layer, scope) = (layer.clone(), scope.clone());
                 Box::pin(async move {
                     let shape = scope.mount.as_ref().and_then(|mount| mount.errors.as_ref());
-                    let mut res = crate::api::json_failure(res, false, shape).await;
+                    let mut res = crate::api::json_failure(res, false, shape);
                     layer.policy.headers(&mut res, None, &scope.csp, false);
                     cache::settle_refused(&mut res);
                     #[cfg(feature = "compress")]
@@ -4037,7 +4037,7 @@ impl<S: Steps> Layer<S> {
         if let Some(refused) = self.policy.refuse(req, &mut origin, cors.is_some() && !credentials.has_cookie()) {
             let (mut refused, vary) = match mount {
                 Some(mount) => {
-                    let refused = crate::api::json_failure(refused, false, mount.errors.as_ref()).await;
+                    let refused = crate::api::json_failure(refused, false, mount.errors.as_ref());
                     let vary = refused.headers().contains_key(header::VARY);
                     (refused, vary)
                 }

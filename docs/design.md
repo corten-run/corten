@@ -1785,9 +1785,12 @@ rules something out.
        middleware that turned it into another status, or gave it a body of its own that is not
        unencoded plain text held in memory, keeps what it wrote on the error page's path, as it
        does on an API's; unencoded plain text held in memory is `Failure::Rejected { status: 501 }`
-       for a browser and JSON for an API's client, as a handler's same `501` is; and a body not
-       known to be empty is sent as a bare `501` with no error page, as the router's `404` and
-       `405` are then. An origin-form `CONNECT` that reaches this router
+       for a browser and JSON for an API's client, as a handler's same `501` is. The full type
+       and subtype match ignoring ASCII case ([RFC 9110 §8.3.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.3.1));
+       parameters affect only the detail: Corten uses valid UTF-8 or explicitly declared US-ASCII
+       within its 16 KiB limit, and omits the detail if it cannot decode it. An empty stream
+       not yet known to have ended is sent as a bare `501` with no error page, as the router's
+       `404` and `405` are then. An origin-form `CONNECT` that reaches this router
        rule is from a request constructed in process or rewritten by the app. On the wire it
        is a `400` at admission. The authority form (`CONNECT host:443`) names no path; its
        opt-in endpoint is described in [Choice 78](#choice-own-http1).
@@ -2259,7 +2262,10 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-10, standalone loopback tests (including `BoxCloneService`), and
+    Last checked: 2026-12-11, API and page error-media tests cover case, charset, lookalike
+    subtypes and pending trailers; the HTTP/1 loopback with gzip negotiation preserves an app's
+    transfer coding on both adapters in [#2556 Match failure media types by their full type](https://github.com/corten-run/corten/pull/2556);
+    2026-12-10, standalone loopback tests (including `BoxCloneService`), and
     App's release parser, concrete router call and shared shutdown wait, at `08409a5f7`;
     2026-12-10, the code and tests at `1660a54193` in the final head of
     [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049/commits):

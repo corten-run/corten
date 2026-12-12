@@ -677,7 +677,7 @@ pub(crate) fn shown(status: StatusCode, detail: Option<&str>, dev: bool) -> &str
 
 /// `res` with its failure as the JSON error body (in `shape`, when the API gave one); a success,
 /// or a failure with a streamed, encoded or non-plain-text body of the handler's own, is returned unchanged.
-pub(crate) async fn json_failure(res: Response, dev: bool, shape: Option<&ErrorShape>) -> Response {
+pub(crate) fn json_failure(res: Response, dev: bool, shape: Option<&ErrorShape>) -> Response {
     let status = res.status();
     if !(status.is_client_error() || status.is_server_error())
         || res.extensions().get::<crate::answer::Relayed>().is_some()
@@ -685,33 +685,30 @@ pub(crate) async fn json_failure(res: Response, dev: bool, shape: Option<&ErrorS
     {
         return res;
     }
-    let failed = res.extensions().get::<crate::Failed>().map(|f| f.0.clone());
-    // The error filter only uses rejection details held in memory; it does not collect streams.
-    let text = failed.is_none() && is_unencoded_plain_text(res.headers()) && res.body().held().is_some();
-    if failed.is_none() && !text && !res.body().is_known_empty() {
+    let failed = res.extensions().get::<crate::Failed>().map(|f| f.0.as_ref());
+    let detail = failed.or_else(|| plain_failure_text(&res));
+    if detail.is_none() && !res.body().is_known_empty() {
         return res;
     }
-    let (mut parts, body) = res.into_parts();
-    let detail = match failed {
-        Some(message) => Some(message.to_string()),
-        None if text => {
-            let bytes = crate::body::to_bytes(body, 16 * 1024).await.unwrap_or_default();
-            let text = String::from_utf8_lossy(&bytes).trim().to_string();
+    let detail = if failed.is_none() {
+        if let Some(text) = detail {
             if status.is_server_error() {
                 tracing::error!(status = status.as_u16(), "corten: request failed: {text}");
             } else {
                 tracing::debug!(status = status.as_u16(), "corten: request rejected: {text}");
             }
-            Some(text).filter(|t| !t.is_empty())
         }
-        None => None,
+        detail.filter(|text| !text.is_empty())
+    } else {
+        detail
     };
-    let shown = shown(status, detail.as_deref(), dev);
+    let shown = shown(status, detail, dev);
     let body = match shape {
         Some(ErrorShape(write)) => write(status, shown),
         // Only a detail the client may see: a hidden 5xx's message is not replaced by a stand-in.
-        None => problem(status, detail.as_deref().filter(|_| dev || !status.is_server_error()).unwrap_or(""), "").into_bytes(),
+        None => problem(status, detail.filter(|_| dev || !status.is_server_error()).unwrap_or(""), "").into_bytes(),
     };
+    let (mut parts, _) = res.into_parts();
     parts.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(if shape.is_some() { JSON } else { PROBLEM }));
     // A header map with just one name at this point only has the Content-Type we wrote.
     if parts.headers.keys_len() > 1 {
@@ -743,13 +740,92 @@ pub(crate) fn media_type(value: &str) -> &str {
     value[..end].trim_ascii()
 }
 
-pub(crate) fn is_unencoded_plain_text(headers: &HeaderMap) -> bool {
-    headers.get(header::CONTENT_TYPE).is_some_and(|v| {
-        let value = v.as_bytes();
-        let end = value.iter().position(|&b| b == b';').unwrap_or(value.len());
-        value[..end].trim_ascii().eq_ignore_ascii_case(b"text/plain")
-    }) && (headers.keys_len() == 1
-        || (!headers.contains_key(header::CONTENT_ENCODING) && !headers.contains_key(header::TRANSFER_ENCODING)))
+/// A held plain-text failure is ours to render. An empty detail still asks for the generic error;
+/// an opaque (streamed, encoded, or another media type) body is not ours to read.
+pub(crate) fn plain_failure_text(res: &Response) -> Option<&str> {
+    let bytes = res.body().held()?;
+    let params = plain_failure_parameters(res.headers())?;
+    Some(failure_detail(bytes, params).unwrap_or(""))
+}
+
+fn plain_failure_parameters(headers: &HeaderMap) -> Option<&[u8]> {
+    let value = headers.get(header::CONTENT_TYPE)?.as_bytes();
+    let end = value.iter().position(|&b| b == b';').unwrap_or(value.len());
+    if !value[..end].trim_ascii().eq_ignore_ascii_case(b"text/plain")
+        || (headers.keys_len() > 1
+            && (headers.contains_key(header::CONTENT_ENCODING) || headers.contains_key(header::TRANSFER_ENCODING)))
+    {
+        return None;
+    }
+    Some(value.get(end + 1..).unwrap_or_default())
+}
+
+/// Read only known encodings and never turn undecodable bytes into a detail. An absent charset
+/// uses UTF-8 for Corten's text; an explicit US-ASCII declaration must contain only ASCII.
+fn failure_detail<'a>(bytes: &'a [u8], params: &[u8]) -> Option<&'a str> {
+    if bytes.len() > 16 * 1024 {
+        return None;
+    }
+    let params = params.trim_ascii();
+    if !params.is_empty() && !params.eq_ignore_ascii_case(b"charset=utf-8") {
+        let mut ascii = None;
+        for param in crate::cache::split_unquoted(params, b';') {
+            let param = param.trim_ascii();
+            if param.is_empty() {
+                continue;
+            }
+            let mut pair = param.splitn(2, |&byte| byte == b'=');
+            let name = pair.next().filter(|name| crate::http::is_token(name))?;
+            let value = pair.next()?;
+            if name.eq_ignore_ascii_case(b"charset") {
+                if ascii.is_some() {
+                    return None;
+                }
+                let mut charset = [0; 8];
+                let mut len = 0;
+                parameter_bytes(value, |byte| {
+                    if let Some(slot) = charset.get_mut(len) {
+                        *slot = byte;
+                    }
+                    len += 1;
+                })?;
+                let charset = charset.get(..len)?;
+                ascii = if charset.eq_ignore_ascii_case(b"utf-8") {
+                    Some(false)
+                } else if charset.eq_ignore_ascii_case(b"us-ascii") {
+                    Some(true)
+                } else {
+                    return None;
+                };
+            } else {
+                parameter_bytes(value, |_| {})?;
+            }
+        }
+        if ascii == Some(true) && !bytes.is_ascii() {
+            return None;
+        }
+    }
+    std::str::from_utf8(bytes).ok().map(str::trim)
+}
+
+/// The bytes of a token or quoted string. A backslash inside a quoted string quotes one byte.
+fn parameter_bytes(value: &[u8], mut emit: impl FnMut(u8)) -> Option<()> {
+    let Some(quoted) = value.strip_prefix(b"\"") else {
+        if !crate::http::is_token(value) {
+            return None;
+        }
+        value.iter().copied().for_each(emit);
+        return Some(());
+    };
+    let mut bytes = quoted.iter().copied();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'"' => return bytes.next().is_none().then_some(()),
+            b'\\' => emit(bytes.next()?),
+            _ => emit(byte),
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -759,7 +835,7 @@ mod tests {
     #[test]
     fn failure_media_type_matches_plain_text_without_its_parameters() {
         let mut headers = HeaderMap::new();
-        assert!(!is_unencoded_plain_text(&headers));
+        assert!(plain_failure_parameters(&headers).is_none());
         for (value, plain) in [
             ("text/plain", true),
             ("Text/Plain; charset=utf-8", true),
@@ -769,21 +845,21 @@ mod tests {
             ("application/example; note=text/plain", false),
         ] {
             headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(value));
-            assert_eq!(is_unencoded_plain_text(&headers), plain, "{value}");
+            assert_eq!(plain_failure_parameters(&headers).is_some(), plain, "{value}");
         }
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_bytes(b"Text/Plain; note=\"\xe9\"").unwrap());
-        assert!(is_unencoded_plain_text(&headers), "opaque bytes in parameters do not change the type");
+        assert!(plain_failure_parameters(&headers).is_some(), "opaque bytes in parameters do not change the type");
     }
 
-    #[tokio::test]
-    async fn replacing_an_empty_failure_removes_its_content_encoding() {
+    #[test]
+    fn replacing_an_empty_failure_removes_its_content_encoding() {
         let res = Response::builder()
             .status(StatusCode::BAD_REQUEST)
             .header(header::CONTENT_TYPE, "text/plain")
             .header(header::CONTENT_ENCODING, "gzip")
             .body(Body::empty())
             .unwrap();
-        let res = json_failure(res, false, None).await;
+        let res = json_failure(res, false, None);
         assert_eq!(res.headers()[header::CONTENT_TYPE], PROBLEM);
         assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
     }

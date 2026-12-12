@@ -4213,7 +4213,7 @@ async fn errors_rendered<S: crate::app::Steps>(
     let dispatch = |pending| within_deadline(pending, next, deadline);
     if json {
         let shape = api.and_then(|mount| mount.errors.as_ref());
-        return crate::api::json_failure(run(pending, dispatch, deadline, Some(signal)).await, shared.dev, shape).await;
+        return crate::api::json_failure(run(pending, dispatch, deadline, Some(signal)).await, shared.dev, shape);
     }
     if shared.layout_reads.is_empty() || mode.swaps() {
         return page_or_error(shared, pending, dispatch, deadline, signal, page).await;
@@ -4298,9 +4298,8 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     }
     // A JSON route answers every failure as JSON, a path that did not parse included.
     if res.extensions().get::<crate::answer::Answered>().is_some() {
-        // Not kept across the await, so the request's future stays as small as it was.
         drop(asked);
-        return crate::api::json_failure(res, shared.dev, None).await;
+        return crate::api::json_failure(res, shared.dev, None);
     }
     // A `NoStore` answer: the page that replaces it is one too; and one that is no handler's own (a
     // refusal, the router's own failure, a panic, the deadline), which the page in its place is too.
@@ -4325,9 +4324,7 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
         let failure = if shared.dev { failure } else { failure.without_detail() };
         return carried(kept, marks, error_page(shared, asked, failure).await);
     }
-    let mut failed = res.extensions().get::<crate::Failed>().cloned();
-    // Read here, before the answer's body is taken; not in a release build, where it would be one
-    // more value every request's future holds across the await below.
+    let failed = res.extensions().get::<crate::Failed>().cloned();
     #[cfg(debug_assertions)]
     let keeps_detail = res.extensions().get::<KeepsDetail>().is_some();
     let empty_error = res.body().is_known_empty();
@@ -4343,40 +4340,39 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     // An extractor's rejection (a form field missing, a path segment that does not parse) is
     // plain text written for a developer. A browser gets the error page instead, with the text
     // under it in dev mode; any other client (probes, webhooks) still gets the text.
-    let rejection = failed.is_none()
-        && cause.is_none()
-        && browser
-        && crate::api::is_unencoded_plain_text(res.headers())
-        && res.body().held().is_some();
-    if failed.is_none() && cause.is_none() && !empty_error && !rejection {
+    let rejection = if failed.is_none() && cause.is_none() && browser { crate::api::plain_failure_text(&res) } else { None };
+    if failed.is_none() && cause.is_none() && !empty_error && rejection.is_none() {
         // A failure sent as it is: to a client that does not ask for HTML, or with a body that is
         // streamed, encoded or not plain text. Its marks go out with it.
         return res;
     }
+    let rejected = rejection.is_some();
+    let detail = if let Some(text) = rejection.filter(|text| !text.is_empty()) {
+        tracing::debug!(status = status.as_u16(), "corten: request rejected: {text}");
+        Some(Arc::from(text))
+    } else {
+        failed.map(|crate::Failed(message)| message)
+    };
+    if rejected {
+        // Only the extensions need to survive the error page's reads.
+        *res.body_mut() = Body::empty();
+    }
     // What the handler and the app's middleware said besides the body (a request id,
     // `Retry-After`, `WWW-Authenticate`, `Allow`) goes out with the error page.
     let kept = std::mem::take(res.headers_mut());
-    if rejection {
-        // The body alone: the answer's extensions are read again once the page is drawn.
-        let text = crate::body::to_bytes(std::mem::take(res.body_mut()), 16 * 1024).await.unwrap_or_default();
-        let text = String::from_utf8_lossy(&text);
-        tracing::debug!(status = status.as_u16(), "corten: request rejected: {text}");
-        failed = Some(crate::Failed(Arc::from(text.trim())));
-    }
     if offline && status == StatusCode::NOT_FOUND {
         // The PWA's offline page, which the service worker keeps: a 200. It is the app's error page
         // in place of the router's `404`, so it is settled as one too; the worker's own cache keeps
         // it whatever its `Cache-Control` says.
         return carried_from(kept, marks, error_page(shared, asked, Failure::Offline).await, res.extensions_mut());
     }
-    let detail = failed.map(|crate::Failed(message)| message);
     let failure = match cause {
         Some(Cause::Panicked) => Failure::Panicked { detail },
         Some(Cause::TimedOut) => Failure::TimedOut,
         Some(Cause::Refused) => Failure::Refused { status },
         Some(Cause::Unidentified) => Failure::Unidentified { detail },
         Some(Cause::UnknownMethod) => Failure::UnknownMethod,
-        None if rejection => Failure::Rejected { status, detail },
+        None if rejected => Failure::Rejected { status, detail },
         // Nothing is here, whether no route has the URL or the handler found nothing.
         None if status == StatusCode::NOT_FOUND => Failure::NotFound,
         None if detail.is_some() => Failure::Failed { status, detail },

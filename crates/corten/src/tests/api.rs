@@ -980,16 +980,27 @@ async fn failure_media_type_respects_transfer_coding_on_http1() {
     let failure = |body| {
         Response::builder()
             .status(StatusCode::BAD_REQUEST)
-            .header("content-type", "Text/Plain")
+            .header("content-type", "text/plain")
             .header("transfer-encoding", "gzip, chunked")
             .header("trailer", "x-status")
             .body(body)
             .unwrap()
     };
-    let coded = move || async move { failure(Body::from(GZIP_BAD_INPUT)) };
+    // Concatenated gzip members are valid, and this body is large enough to exercise
+    // the app's compression stage rather than passing only because it is too small.
+    let encoded = http::Bytes::from(GZIP_BAD_INPUT.repeat(80));
+    #[cfg(feature = "compress")]
+    assert!(encoded.len() as u64 >= crate::compress::MIN_SIZE);
     let empty = move || async move { failure(Body::empty()) };
     for own in [false, true] {
-        let routes = Table::new().route("/failure", get(coded)).route("/empty", get(empty));
+        let coded = {
+            let encoded = encoded.clone();
+            move || {
+                let body = Body::from(encoded.clone());
+                async move { failure(body) }
+            }
+        };
+        let routes = Table::new().route("/failure", get(coded.clone())).route("/empty", get(empty));
         let app = App::new(Routes::from(routes))
             .error_page(test_error_page, ())
             .api::<ApiRoot>(|api| {
@@ -1011,7 +1022,7 @@ async fn failure_media_type_respects_transfer_coding_on_http1() {
         ] {
             let mut socket = TcpStream::connect(addr).await.unwrap();
             let req = format!(
-                "GET {uri} HTTP/1.1\r\nHost: {addr}\r\nAccept: text/html\r\nTE: gzip, trailers\r\nConnection: close, TE\r\n\r\n"
+                "GET {uri} HTTP/1.1\r\nHost: {addr}\r\nAccept: text/html\r\nAccept-Encoding: gzip\r\nTE: gzip, trailers\r\nConnection: close, TE\r\n\r\n"
             );
             socket.write_all(req.as_bytes()).await.unwrap();
             let mut wire = Vec::new();
@@ -1022,7 +1033,8 @@ async fn failure_media_type_respects_transfer_coding_on_http1() {
             assert!(head.contains(&format!("content-type: {expected_type}")), "own={own}, {uri}: {head}");
             if coded {
                 assert!(head.contains("transfer-encoding: gzip, chunked"), "own={own}, {uri}: {head}");
-                assert!(wire[end + 4..].windows(GZIP_BAD_INPUT.len()).any(|part| part == GZIP_BAD_INPUT), "{uri}");
+                assert!(!head.contains("content-encoding:"), "own={own}, {uri}: {head}");
+                assert!(wire[end + 4..].windows(encoded.len()).any(|part| part == encoded.as_ref()), "{uri}");
             } else {
                 assert!(!head.contains("transfer-encoding:") && !head.contains("trailer:"), "own={own}, {uri}: {head}");
             }
