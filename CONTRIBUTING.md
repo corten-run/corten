@@ -300,9 +300,9 @@ pass the tip check described above. Later runs cover outstanding changes, not th
 commit itself. To check that exact commit, rerun its workflow. Jobs run side by side on
 their own runners: the release tests apart from the other Rust checks, and the
 browser smokes in three groups, one engine of the watchlist's smoke in each. The Rust jobs
-restore `main`'s build cache, and only `main` saves one: a pull request's own would be readable
-by that pull request alone and would push `main`'s out of the repository's cache. The required checks
-`rust` and `browser` normally pass only when every job under them ran and passed. For a pull
+restore `main`'s build cache for their toolchain when it has one, and only `main` saves one: a
+pull request's own would be readable by that pull request alone and would push `main`'s out of
+the repository's cache. The required checks `rust` and `browser` normally pass only when every job under them ran and passed. For a pull
 request into `main` that only edits the [multicore guide](bench/workloads/multicore/README.md)
 plus optional changelog fragments, use a `codex/prose-` branch to ask CI to reuse Rust coverage.
 A `codex/bench-input-` branch can do the same for edits to existing regular dependency files
