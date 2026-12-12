@@ -4196,6 +4196,160 @@ async fn a_connection_that_waits_for_a_request_holds_buffers_of_a_bounded_room()
     own.stop().await;
 }
 
+/// A client whose heads are a few KiB, longer than a connection's first read and shorter than
+/// hyper's, sends them one at a time: after the first, each is read and parsed once, in a read
+/// buffer that is not moved for it, as hyper reads one. (From a first read's room each took three
+/// reads, two moves and three parses from its first byte.)
+#[tokio::test]
+async fn heads_longer_than_a_first_read_are_each_parsed_once_after_the_first() {
+    use crate::h1::{FIRST, HELD, KEPT_READ, MOVED, PARSED};
+    let own = Served::start(App::new(Routes::from(Table::new().route("/", get(|| async { "hi" })))), true).await;
+    let mut client = TcpStream::connect(own.addr).await.unwrap();
+    let long = format!("GET / HTTP/1.1\r\n{HOST}cookie: {}\r\n\r\n", "a=1; ".repeat(1_300));
+    assert!((FIRST..KEPT_READ).contains(&long.len()), "{}", long.len());
+    HELD.set(0);
+    client.write_all(long.as_bytes()).await.unwrap();
+    assert_eq!(statuses(&one(&mut client).await), [200]);
+    // The first grew the read buffer past what a waiting connection keeps.
+    assert!(HELD.get() > KEPT_READ, "the read buffer grew to {}", HELD.get());
+    PARSED.set(0);
+    MOVED.set((0, 0));
+    for _ in 0..8 {
+        client.write_all(long.as_bytes()).await.unwrap();
+        assert_eq!(statuses(&one(&mut client).await), [200]);
+    }
+    assert_eq!((PARSED.get(), MOVED.get()), (8, (0, 0)), "parses, and moves with the bytes moved");
+    own.stop().await;
+}
+
+/// The room a long head's next read is offered lasts while the heads stay long: through a
+/// pipeline of them and a body that grew the buffer. Its allocation is given up whenever the
+/// connection waits, as a grown one is, so a waiting connection holds none; and after a head that
+/// fits a first read, the next read is a first read again, as for a connection that never sent a
+/// long head.
+#[tokio::test]
+async fn the_read_room_after_a_long_head_lasts_while_the_heads_stay_long() {
+    use crate::h1::{Inbox, FIRST};
+    /// Reads `sent` into `inbox` until it holds `length` bytes, the size of each read.
+    async fn fill(inbox: &mut Inbox, sent: &mut &[u8], length: usize) -> Vec<usize> {
+        let mut reads = Vec::new();
+        while inbox.len() < length {
+            reads.push(std::future::poll_fn(|cx| inbox.poll_fill(sent, cx, usize::MAX)).await.unwrap());
+        }
+        reads
+    }
+    /// Takes heads of these lengths, each dropped as a request's are when it is answered, and
+    /// waits for the next request.
+    fn answer(inbox: &mut Inbox, heads: &[usize]) {
+        for &length in heads {
+            drop(inbox.take_head(length));
+        }
+        inbox.settle();
+    }
+    /// Takes the body `sent` behind a head, in the pieces it is read in.
+    async fn body(inbox: &mut Inbox, mut sent: &[u8]) {
+        while !sent.is_empty() {
+            fill(inbox, &mut sent, 1).await;
+            drop(inbox.take(inbox.len()));
+        }
+    }
+    let (long, short) = (6_500, 300);
+    let (bytes, payload) = (vec![b'h'; 4 * long], vec![b'b'; 100_000]);
+    // A connection's first long head grows the buffer past what a waiting connection keeps, which
+    // is given up when it waits.
+    let mut inbox = Inbox::new();
+    assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await, [FIRST, 3_328, 612]);
+    answer(&mut inbox, &[long]);
+    assert_eq!(inbox.room(), 0, "given up");
+    // The next long head is read whole, and its allocation is given up when the connection waits.
+    for _ in 0..3 {
+        assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await, [long]);
+        answer(&mut inbox, &[long]);
+        assert_eq!(inbox.room(), 0, "given up after a long head");
+    }
+    // A short head is offered that room too; the next read after it is a first read's.
+    assert_eq!(fill(&mut inbox, &mut &bytes[..short], short).await, [short]);
+    answer(&mut inbox, &[short]);
+    assert_eq!(inbox.room(), 0, "given up after a short head");
+    assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await[0], FIRST);
+    answer(&mut inbox, &[long]);
+    // A pipeline of long heads keeps the room while it ends with one, and gives it up when it ends
+    // with a short one.
+    for (heads, raised) in [(&[long, long][..], true), (&[long, long, short][..], false), (&[long, short, long][..], true)] {
+        // From the room a long head leaves.
+        fill(&mut inbox, &mut &bytes[..long], long).await;
+        answer(&mut inbox, &[long]);
+        let total = heads.iter().sum();
+        fill(&mut inbox, &mut &bytes[..total], total).await;
+        answer(&mut inbox, heads);
+        let first = fill(&mut inbox, &mut &bytes[..long], long).await[0];
+        assert_eq!(first, if raised { long } else { FIRST }, "{heads:?}");
+        answer(&mut inbox, &[long]);
+    }
+    // A body that grows the buffer behind a head: the room follows the head it came behind.
+    for (head, raised) in [(long, true), (short, false)] {
+        fill(&mut inbox, &mut &bytes[..head], head).await;
+        drop(inbox.take_head(head));
+        body(&mut inbox, &payload).await;
+        inbox.settle();
+        assert_eq!(inbox.room(), 0, "a grown buffer is given up behind a {head}-byte head");
+        let first = fill(&mut inbox, &mut &bytes[..long], long).await[0];
+        assert_eq!(first, if raised { long } else { FIRST }, "behind a {head}-byte head");
+        answer(&mut inbox, &[long]);
+    }
+}
+
+/// A connection whose heads are longer than a first read answers as hyper's does whatever comes
+/// after them: pipelines of long heads and short ones, a body that grows the read buffer behind a
+/// long head and behind a short one, short heads again, and last a long head with a byte no value
+/// may have past a first read's room and inside hyper's first read, which both refuse alike and
+/// close on. Each write waits for the answers to the one before it.
+#[tokio::test]
+async fn a_connection_after_long_heads_answers_as_hypers() {
+    use crate::h1::{FIRST, KEPT_READ};
+    let cookie = format!("cookie: {}\r\n", "a=1; ".repeat(1_300));
+    let long = |path: &str| format!("GET {path} HTTP/1.1\r\n{HOST}{cookie}\r\n");
+    let short = |path: &str| format!("GET {path} HTTP/1.1\r\n{HOST}\r\n");
+    let post = |extra: &str| format!("POST /read HTTP/1.1\r\n{HOST}{extra}content-length: 100000\r\n\r\n{}", "b".repeat(100_000));
+    let steps = [
+        (long("/"), 1),
+        (long("/json") + &long("/") + &short("/json"), 3),
+        (long("/"), 1),
+        (long("/") + &long("/json"), 2),
+        (short("/") + &long("/json"), 2),
+        (post(&cookie), 1),
+        (long("/"), 1),
+        (post(""), 1),
+        (long("/"), 1),
+        (short("/json"), 1),
+        (long("/"), 1),
+    ];
+    let mut refused = long("/").into_bytes();
+    let at = 4_000;
+    assert!(refused[at - 8..at + 8].iter().all(|byte| b"a=1; ".contains(byte)), "inside the cookie's value");
+    assert!(FIRST < at && at < KEPT_READ);
+    refused[at] = 0;
+    let mut answers = Vec::new();
+    for own in BOTH {
+        let served = Served::start(App::new(routes()), own).await;
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        let mut got = Vec::new();
+        for (step, count) in &steps {
+            client.write_all(step.as_bytes()).await.unwrap();
+            let answer = several(&mut client, *count).await;
+            assert_eq!(statuses(&answer), vec![200; *count], "own: {own}: {step:.40}");
+            got.push(dateless(&answer));
+        }
+        client.write_all(&refused).await.unwrap();
+        let (answer, closed) = read(&mut client, SOON).await;
+        assert!(closed && statuses(&answer) == [400], "own: {own}: {answer}");
+        got.push(dateless(&answer));
+        answers.push(got);
+        served.stop().await;
+    }
+    assert_eq!(answers[0], answers[1]);
+}
+
 /// A read buffer that grew is freed when its connection waits for a request, however little of
 /// its room is left behind what was taken of it: a waiting connection keeps none whose
 /// allocation is larger than the bound. Input of every length up to 1.3 MB, read as fast as the
