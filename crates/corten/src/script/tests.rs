@@ -362,35 +362,26 @@ fn a_parent_passes_a_handler_and_its_refs_resolve_in_its_scope() {
     );
 }
 
-// The click cases pin the original scanner's output. Only the event name changes for
-// the other spellings, even when the scanner can't determine the resulting handler.
 #[test]
-fn a_tool_attribute_does_not_hide_a_helpers_click() {
-    #[component]
-    fn Outer() -> impl Render {
-        #[rustfmt::component]
-        fn button() -> impl Render {
-            html! { <button on:click={shared::run(scope)}></button> }
-        }
-        html! { <section>{button()}</section> }
+fn a_tool_attribute_does_not_hide_a_helpers_handlers() {
+    // rustc accepts the tool attribute but rustfmt rejects it in unexpanded source.
+    macro_rules! render {
+        ($tool:ident, $markup:expr) => {{
+            #[component]
+            fn Outer() -> impl Render {
+                #[$tool::component]
+                fn button() -> impl Render {
+                    $markup
+                }
+                html! { <section>{button()}</section> }
+            }
+            Outer {}.to_html()
+        }};
     }
-    assert_eq!(Outer {}.to_html(), r#"<section data-scope="outer"><button data-on='click:shared.run($c)'></button></section>"#);
-}
-
-#[test]
-fn a_tool_attribute_does_not_hide_a_helpers_document_handler() {
-    #[component]
-    fn Outer() -> impl Render {
-        #[rustfmt::component]
-        fn button() -> impl Render {
-            html! { <button on:document:keydown={shared::run(scope)}></button> }
-        }
-        html! { <section>{button()}</section> }
-    }
-    assert_eq!(
-        Outer {}.to_html(),
-        r#"<section data-scope="outer"><button data-on='document.keydown:shared.run($c)'></button></section>"#
-    );
+    let click = render!(rustfmt, html! { <button on:click={shared::run(scope)}></button> });
+    let document = render!(rustfmt, html! { <button on:document:keydown={shared::run(scope)}></button> });
+    assert_eq!(click, r#"<section data-scope="outer"><button data-on='click:shared.run($c)'></button></section>"#);
+    assert_eq!(document, click.replace("click:", "document.keydown:"));
 }
 
 #[test]
@@ -412,10 +403,7 @@ fn cfg_attr_counts_toward_the_parent_like_a_click() {
         html! { <section><Child /></section> }
     }
     let click = Outer {}.to_html();
-    assert_eq!(
-        click,
-        r#"<section data-scope="outer"><div data-scope="child" data-on='click:shared.run($c)'></div></section>"#
-    );
+    assert_eq!(click, r#"<section data-scope="outer"><div data-scope="child" data-on='click:shared.run($c)'></div></section>"#);
     assert_eq!(Other {}.to_html(), click.replace("outer", "other").replace("click:", "x-y:"));
 }
 
