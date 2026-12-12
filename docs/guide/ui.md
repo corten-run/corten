@@ -63,12 +63,23 @@ For example, with a minimum of 0.25, a maximum of 0.9 and a step of 0.5, it goes
 0.75, not 0.9. If native validation refuses that step, End leaves the entry alone.
 The Increase button can still look enabled there: on a decimal grid it follows
 the drawn maximum, and a click does nothing when no higher native step fits.
-For a stepped `f64` grid with a step below one, the input advertises `step="any"`
-only when the widget finds a legal fractional point native stepping loses. It
-checks the first two steps and the last two at or below the decimal cap, using
-the next float if a step still reads as the minimum. For example, stepping
-from `-2.9e-18` through zero to `2.9e-18` needs 19 decimal places even though
-zero itself is easy to draw. A tiny step alone is not enough:
+For a stepped `f64` field, whole grids have no fractional output limit. The
+widget chooses the hints for decimal grids on the server:
+
+1. Keep the ordinary native input if the minimum and step fit a common scale
+   of at most 18 decimal places and the larger absolute bound fits 15 digits
+   at that scale. The maximum's own decimal places do not refine the step.
+2. Otherwise, for up to 64 points including the minimum, check every point.
+   Keep native stepping if the fixed minimum and all stepped results read
+   as the same `f64`s as the exact decimal grid. The native step can be shorter:
+   on `10 .. 10.45` by `0.10000000000000002`, `0.1` gives the same five readings.
+   If a point is lost, use the fallback.
+3. For a larger decimal grid that failed the first check, use the fallback
+   rather than sampling a few steps. This bounds the work to render the field.
+
+The fallback draws `step="any"` and keeps the original bounds and step for
+the script. For example, stepping from `-2.9e-18` through zero to `2.9e-18`
+needs 19 decimal places even though zero itself is easy to draw. A tiny step alone is not enough:
 `0 .. 9e-17` by `1e-18` works natively. With `0 .. 1e-9` by `2.9e-18`, Chromium
 and WebKit read the fixed step as `2e-18` and can reject a valid endpoint
 depending on its decimal spelling. The advisory range hints allow for rounding to the

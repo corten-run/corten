@@ -153,6 +153,35 @@ export async function nativeGridSweep(browser) {
   const widget = await browser.newPage(), oracle = await browser.newPage();
   const bare = await browser.newPage({javaScriptEnabled: false});
   try {
+    // These exact strides round to tenths at every index. Firefox cannot advance
+    // past the first point with the longer hint. Compare to an independent native
+    // input with the equivalent stride, then walk both ways without resetting it.
+    for (const [min, max, count] of [[10, "10.45", 5], [1000, "1006.35", 64]]) {
+      const url = base + "/number-grid/" + min + "/" + max + "/0.10000000000000002";
+      for (const page of [widget, bare]) {
+        await page.goto(url);
+        const field = page.locator("input[type=number]");
+        check(url + " keeps native validation", await field.getAttribute("step") === "0.1");
+        for (const direction of [1, -1]) {
+          for (let i = 1; i < count; i++) {
+            const k = direction > 0 ? i : count - 1 - i;
+            const expected = String((min * 10 + k) / 10);
+            await field.press(direction > 0 ? "ArrowUp" : "ArrowDown");
+            const sent = await field.inputValue();
+            const reply = await page.request.post(url, {headers: {origin: base}, form: {value: sent}});
+            check(url + " native " + direction + " reaches " + expected + (page === bare ? " without script" : ""),
+              sent === expected && await field.evaluate(i => i.validity.valid) &&
+              reply.status() === 200 && Number(await reply.text()) === Number(expected), sent);
+          }
+        }
+      }
+      const hints = [String(min), max, "0.1", String((min * 10 + count - 1) / 10)];
+      for (const key of ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]) {
+        const [expected, actual] = await Promise.all([oracle, widget].map((page, n) =>
+          sample(page, url, hints, key, String(min + 0.2), "", n === 0)));
+        check(url + " native " + key, JSON.stringify(actual) === JSON.stringify(expected), JSON.stringify(actual));
+      }
+    }
     for (const [cap, step] of coarsePairs) {
       const coarse = base + "/number-grid/0/" + cap + "/" + step;
       await bare.goto(coarse);

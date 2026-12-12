@@ -8038,25 +8038,32 @@ rules something out.
     the cap. Use that spelling for both the native maximum and a prefilled cap. The
     logical bound and submitted text stay unchanged.
 
-    A stepped `f64` `NumberField` changes the native hints only with a witness: a distinct
-    fractional point the typed bounds accept but native stepping from the fixed minimum
-    cannot produce. [Blink](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/platform/wtf/decimal.cc)
+    A stepped `f64` `NumberField` decides once, when drawing the input, whether
+    to use native decimal stepping. [Blink](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/platform/wtf/decimal.cc)
     and [WebKit](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/platform/Decimal.cpp)
     keep at most 18 fractional places on fixed input and write fractional step results
     with at most 15 significant digits. Thus neither the first step `2.9e-18` from
     zero (the fixed stride reads as `2e-18`) nor the last step below `0.01` by
-    `2.9e-17` (written as `0.00999999999999998`) survives. Test the shortest
-    decimal of the point's binary64 reading, not the width of the range or cap.
+    `2.9e-17` (written as `0.00999999999999998`) survives. Whole grids do not
+    have the fractional output limit. For decimal grids:
 
-    On a grid with a positive step below one, check the first two steps and the
-    last two at or below the decimal cap. A point can shed trailing zeroes or
-    cancel the origin: from `-2.9e-18` by `2.9e-18` up to `3e-17`, both zero and
-    the last point `2.9e-17` fit, but the second step needs 19 places. If a step
-    still reads as the minimum, check the next distinct float instead. In each
-    case require `Bounds::holds`. Skip the search when the origin and step fit
-    a common scale of at most 18 places with at most 15 digits across the range.
-    This is sufficient evidence to fall back, not a test for every native defect.
-    No witness, no change to the hints: even `0 .. 1e38` by `1e38` keeps its step.
+    1. Keep the ordinary input unchanged if the minimum and step fit a common
+       scale of at most 18 fractional places and the larger absolute bound at
+       that scale fits 15 digits. Every point then fits. The cap limits the
+       magnitude, not the scale.
+    2. Otherwise, for at most 64 points including the minimum, check the fixed
+       origin and every step. Form the exact decimal points with integers and
+       compare their binary64 readings with those of native-precision output.
+       Keep native stepping only if none is lost. Firefox can reject its own
+       `10.1` on `10 .. 10.45` by `0.10000000000000002`. Use the shorter native
+       stride `0.1` only after checking the step count and every reading. A
+       whole two-point field such as `0 .. 1e38` by `1e38` keeps its original step.
+    3. Otherwise use the fallback. The limit bounds render work, not the number
+       of steps the handler accepts. Never infer safety from samples: on
+       `-0.013 .. 0.0075` by `0.0010000000000000005` the third step is lost,
+       though the outer pairs fit. On `0 .. 1` by `3e-18` the last two can
+       both read as the cap.
+
     A long fixed cap can truncate toward zero **past** a legal point. For example,
     on `-0.01 .. -0.0010000000000000002` by `0.001`, End selects `-0.002` but
     a native increase can submit `-0.001` (422). This is a cap problem, not lost
@@ -8066,10 +8073,10 @@ rules something out.
     on the native grid starting at `1e-18` by `2e-18`, Chromium and WebKit report
     underflow and can step backward on Arrow Up. That spelling alone is not a
     lost grid point: the same browsers can step from `3e-18`. Without the
-    server's witness, do not retry from a different spelling. Even an equivalent
+    fallback, do not retry from a different spelling. Even an equivalent
     spelling can change the step, event order and whether the form submits.
 
-    With a lost grid point use `step="any"` and give the script the three logical operands separately.
+    For the fallback use `step="any"` and give the script the three logical operands separately.
     For the native range hints, bracket the midpoint to the adjacent binary64 value in
     exponent notation. Prefer the inside bracket when both have the same native decimal
     coefficient. There is no largest decimal strictly below an exclusive midpoint.
@@ -8123,7 +8130,10 @@ rules something out.
     or more start and caret states with main's rule, including non-power-of-ten strides,
     coarse two-point grids, negative caps, leading fractional zeroes, drafts with over
     1,000 decimal places and fractional drafts on `i64` and `f64` fields just below 2^53.
-    The typed sweep also crosses zero with steps from `2.9e-15` to `2.91e-20`.
+    The typed sweep also crosses zero with steps from `2.9e-15` to `2.91e-20`,
+    posts both interior Page Up controls above and checks the untouched `1e-19`
+    minimum by `0.1`. The native sweep walks all five and all 64 points on the
+    equivalent-tenths grids in both directions, with and without script.
     2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
     JavaScript in Chromium, Firefox and WebKit: each submitted the signed maximum for raw and
     widget fields and refused the next grid point; 2026-12-03, Chromium, Firefox and WebKit

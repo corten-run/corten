@@ -573,16 +573,23 @@ impl sealed::Sealed for f64 {
     #[inline]
     fn write_widget_bounds(bounds: &Bounds<Self>, entry: &super::Entry<Self>, out: &mut String) {
         let Bounds { min, max, step } = *bounds;
-        if step > 0.0 && step < 1.0 && min < max && !fits_native_grid(min, max, step) && loses_widget_point(bounds) {
+        if let Some(step) = native_widget_step(min, max, step) {
+            Bounds::new(min, max).step(step).input_value(entry).write_attr(" value", out);
+            max.write_bounds(min, step, out);
+        } else {
             if let Some(text) = entry.text() {
                 text.write_attr(" value", out);
             } else if let Some(value) = entry.value() {
-                number_attr(" value", value, out);
+                // Keep short fixed prefills even when a distant point needs the fallback.
+                if (1e-18..0.1).contains(&value.abs())
+                    && Decimal::of(value).is_some_and(|d| d.exponent >= -(NATIVE_DECIMAL_PLACES as i32))
+                {
+                    quoted(" value", &value, out);
+                } else {
+                    number_attr(" value", value, out);
+                }
             }
             write_fine_widget_bounds(min, max, step, out);
-        } else {
-            bounds.input_value(entry).write_attr(" value", out);
-            max.write_bounds(min, step, out);
         }
     }
 }
@@ -592,51 +599,86 @@ impl sealed::Sealed for f64 {
 // stride round-trip at the resulting scale, every point fits. The cap
 // bounds the magnitude; its own fractional places don't refine the grid.
 #[inline]
-fn fits_native_grid(min: f64, max: f64, step: f64) -> bool {
+fn native_widget_step(min: f64, max: f64, step: f64) -> Option<f64> {
+    if !(min < max && step > 0.0 && min.is_finite() && max.is_finite() && step.is_finite()) {
+        return Some(step);
+    }
     let reach = min.abs().max(max.abs());
     let digits = ((reach * 1000.0) as u64).checked_ilog10().map_or(0, |n| n as usize + 1);
     let scale = NATIVE_SCALES[NATIVE_DECIMAL_PLACES.saturating_sub(digits)] as f64;
     let fits = |n: f64| ((n.abs() * scale + 0.5) as i64) as f64 / scale == n.abs();
-    fits(step) && fits(min)
+    if reach < 1e15 && fits(step) && fits(min) {
+        return Some(step);
+    }
+    checked_widget_step(min, max, step)
 }
 
-// A witness, not an estimate from the width of the range. From the fixed
-// minimum, Blink and WebKit step in multiples of 10^-18 at best, and write
-// fractional results with at most 15 significant digits. If even the shortest
-// spelling of a readable point needs more, native stepping cannot produce it.
+// Count the minimum too. Never sample a longer fractional grid: the only
+// lost reading can be in the middle, even when both ends look harmless.
+const WIDGET_POINT_LIMIT: i128 = 64;
+
 #[cold]
-fn loses_widget_point(bounds: &Bounds<f64>) -> bool {
-    use std::fmt::Write;
-    let Bounds { min, max, step } = *bounds;
-    let (Some(origin), Some(gap)) = (Decimal::of(min), Decimal::of(step)) else {
-        return false;
-    };
-    let lost = |index| {
-        let Some((digits, exponent)) = origin.plus_steps(gap, index) else { return false };
-        let mut text = Buf::<64> { bytes: [0; 64], len: 0 };
-        write!(text, "{digits}e{exponent}").unwrap();
-        let Ok(point) = text.text().parse::<f64>() else { return false };
-        // Several steps may read as the origin. Only the handler can say
-        // whether the next distinct reading is itself on this grid.
-        let point = point.max(min.next_up());
-        point <= max
-            && point.fract() != 0.0
-            && Decimal::of(point)
-                .is_some_and(|d| d.exponent < -(NATIVE_DECIMAL_PLACES as i32) || d.digits.unsigned_abs() >= 1_000_000_000_000_000)
-            && bounds.holds(point)
-    };
-    // Check adjacent pairs at both ends. A step can cancel the origin
-    // or end in zeroes that hide the precision its neighbor needs.
-    if lost(1) {
-        return true;
+fn checked_widget_step(min: f64, max: f64, step: f64) -> Option<f64> {
+    let origin = Decimal::of(min)?;
+    let gap = Decimal::of(step)?;
+    let exponent = if min == 0.0 { gap.exponent } else { origin.exponent.min(gap.exponent) };
+    // Whole steps from a whole origin have no fractional output limit.
+    // Keep even the large whole grids around 2^53 on the native path.
+    let lo = origin.at(exponent)?;
+    let stride = gap.at(exponent)?;
+    let span = Decimal::of(max)?.floor_at(exponent)?.checked_sub(lo)?;
+    let last = span / stride;
+    if origin.exponent < -(NATIVE_DECIMAL_PLACES as i32) {
+        return None; // the fixed minimum itself would be truncated
     }
-    let scale = origin.exponent.min(gap.exponent);
-    let last = || {
-        let hi = Decimal::of(max)?.floor_at(scale)?;
-        Some(hi.checked_sub(origin.at(scale)?)? / gap.at(scale)?)
-    };
-    let Some(last) = last() else { return lost(2) };
-    (last >= 2 && lost(last)) || (last > 2 && lost(2)) || (last > 3 && lost(last - 1))
+    if last == 0 || (exponent >= 0 && last >= WIDGET_POINT_LIMIT) {
+        return Some(step);
+    }
+    if last >= WIDGET_POINT_LIMIT {
+        return None;
+    }
+
+    // Firefox can reject even its own first step (10.1 from 10 by
+    // 0.10000000000000002). Try the native-precision stride, but only
+    // draw it if every reading and the number of steps are unchanged.
+    let native = native_coefficient(stride, exponent)?;
+    if native == 0 || span / native != last {
+        return None;
+    }
+    for index in 1..=last {
+        let exact = lo + index * stride;
+        let drawn = lo + index * native;
+        let output = native_coefficient(drawn, exponent)?;
+        if exact != output && grid_reading(exact, exponent)? != grid_reading(output, exponent)? {
+            return None;
+        }
+    }
+    if native == stride { Some(step) } else { grid_reading(native, exponent) }
+}
+
+// Fixed input has at most 18 places; fractional stepping writes at most
+// 15 significant digits. Keep the integer part, including coarse pairs
+// such as 0 and 1.0000000000000001e21. Work at the grid's original scale.
+fn native_coefficient(digits: i128, exponent: i32) -> Option<i128> {
+    if exponent >= 0 || digits == 0 {
+        return Some(digits);
+    }
+    let places = exponent.unsigned_abs();
+    let width = digits.unsigned_abs().ilog10() + 1;
+    let cut = width.saturating_sub(f64::DIGITS).min(places).max(places.saturating_sub(NATIVE_DECIMAL_PLACES as u32));
+    if cut == 0 {
+        return Some(digits);
+    }
+    let unit = 10_i128.checked_pow(cut)?;
+    let rounded = digits.checked_add(digits.signum() * (unit / 2))? / unit;
+    rounded.checked_mul(unit)
+}
+
+fn grid_reading(digits: i128, exponent: i32) -> Option<f64> {
+    use std::fmt::Write;
+    let mut text = Buf::<64> { bytes: [0; 64], len: 0 };
+    write!(text, "{digits}e{exponent}").ok()?;
+    text.text().parse().ok()
 }
 
 #[cold]
@@ -1332,7 +1374,7 @@ mod tests {
     use crate::form::Entry;
 
     #[test]
-    fn f64_widget_needs_a_readable_point_native_stepping_cannot_write() {
+    fn f64_widget_checks_the_grid_not_a_sample_of_its_ends() {
         for (min, max, step) in [
             (0.0, 0.01, 2.9e-17), // The last point needs 16 significant digits.
             (-0.001, 0.01, 2.9e-17),
@@ -1342,8 +1384,11 @@ mod tests {
             (-2.91e-17, 3e-16, 2.91e-17),
             (0.0, 0.01, 2e-18), // The last point fits, but not the penultimate one.
             (1.0, 2.0, 1e-22),  // The first distinct reading needs 17 digits.
+            (-0.013, 0.0075, 0.0010000000000000005), // The third step is lost.
+            (0.0, 1.0, 3e-18), // Both upper samples used to read as the cap.
+            (1e-19, 0.9, 0.1), // The untouched minimum needs 19 places.
         ] {
-            assert!(loses_widget_point(&Bounds::new(min, max).step(step)), "{min:e}..{max:e} by {step:e}");
+            assert_eq!(native_widget_step(min, max, step), None, "{min:e}..{max:e} by {step:e}");
         }
         for (min, max, step) in [
             (0.0, 9e-17, 1e-18),
@@ -1374,6 +1419,26 @@ mod tests {
             bounds.number_field_attrs(&entry).render_attrs(&mut widget);
             assert_eq!(widget, ordinary, "{min:e}..{max:e} by {step:e}");
         }
+    }
+
+    #[test]
+    fn a_shorter_native_stride_must_preserve_every_reading_and_the_step_count() {
+        let step = 0.10000000000000002;
+        for (min, max, count) in [(10.0, 10.45, 5), (1000.0, 1006.35, 64)] {
+            assert_eq!(native_widget_step(min, max, step), Some(0.1));
+            let bounds = Bounds::new(min, max).step(step);
+            for k in 0..count {
+                let expected = (min * 10.0 + f64::from(k)) / 10.0;
+                assert!(bounds.holds(expected));
+                let mut widget = String::new();
+                bounds.number_field_attrs(&Entry::from(expected)).render_attrs(&mut widget);
+                assert!(widget.contains(&format!(r#"value="{expected:.1}""#)) && widget.ends_with(r#"step="0.1""#), "{widget}");
+            }
+        }
+        // A 65th point exceeds the budget. Do not sample it, even on this regular grid.
+        assert_eq!(native_widget_step(1000.0, 1006.45, step), None);
+        assert_eq!(native_widget_step(0.0, 0.45, step), None); // 0.1 is not the first reading.
+        assert_eq!(native_widget_step(10.0, 10.4, step), None); // Shortening adds a step.
     }
 
     #[test]

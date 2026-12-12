@@ -216,7 +216,10 @@ function fineStep(input, by) {
   const n = Number(point(target, grid));
   const delta = n - v;
   if (before && (!delta || (Number.isFinite(by) && by * delta < 0))) return false;
-  return select(input, before, String(n));
+  // Prefer the exact decimal when it fits fixed input. A shorter decimal
+  // can have the same binary64 reading but no longer be a multiple of the step.
+  const value = grid.places <= 18 ? point(target, { places: grid.places, fine: false }) : String(n);
+  return select(input, before, value);
 }
 
 /** @param {bigint} target @param {{places: number, fine: boolean}} grid */

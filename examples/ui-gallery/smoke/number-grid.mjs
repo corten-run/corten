@@ -33,6 +33,8 @@ function* cases() {
   yield ["0", "0.01", "2.9e-17"];
   yield ["0", "0.01", "2e-18"]; // The penultimate point needs 16 digits.
   yield ["0", "1e-8", "2.91e-17"];
+  yield ["-0.013", "0.0075", "0.0010000000000000005"];
+  yield ["1e-19", "0.9", "0.1"];
   yield ["0", "2.0000000000000005e-18", "1.0000000000000003e-18"];
   // The first step cancels the minimum. The last step can also shed
   // digits that an adjacent point needs. Include both sides of 18 places.
@@ -126,11 +128,43 @@ export async function numberGridSweep(browser) {
       }
     }
     await gridSpelling(js, bare);
+    await interiorSteps(js, bare);
     await nativeKeys(js, bare);
     await fallbackSweep(js, bare);
   } finally {
     await js.close();
     await bare.close();
+  }
+}
+
+/** Exact decimal fixtures, independent of the rendered hints. Compare the actual
+ * form bodies as well as the binary64 readings returned by the typed handler.
+ * @param {import("playwright").Page} js @param {import("playwright").Page} bare */
+async function interiorSteps(js, bare) {
+  for (const [grid, start, expected] of [
+    ["-0.013/0.0075/0.0010000000000000005", "0.00600000000000001", "0.00700000000000001"],
+    ["0/1/3e-18", "0.009999999999999999", "0.010000000000000029"],
+  ]) {
+    const url = base + "/number-grid/" + grid;
+    for (const page of [js, bare]) {
+      await page.goto(url);
+      const field = page.getByLabel("Grid value", {exact: true});
+      await field.fill(page === js ? start : expected);
+      if (page === js) await field.press("PageUp");
+      const label = grid + (page === js ? " PageUp from " + start : " without script");
+      if (!await field.evaluate(i => i.form.checkValidity())) {
+        check(label + " is submittable", false, await field.inputValue());
+        continue;
+      }
+      const [reply] = await Promise.all([
+        page.waitForResponse(r => r.request().method() === "POST" && r.url() === url),
+        page.getByRole("button", {name: "Submit"}).click(),
+      ]);
+      const sent = new URLSearchParams(reply.request().postData() ?? "").get("value");
+      check(label + " submits " + expected,
+        sent === expected && reply.status() === 200 && Number(await reply.text()) === Number(expected),
+        sent + ", HTTP " + reply.status());
+    }
   }
 }
 
