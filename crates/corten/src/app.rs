@@ -795,7 +795,9 @@ impl Server {
     {
         self.serve_wrapped_impl(
             listeners,
-            move |io| futures_util::FutureExt::map(wrap(io), no_value),
+            // A combinator, not an `async` block: a block awaiting the step it captured keeps room
+            // for that step twice in each connection's task.
+            move |io| futures_util::FutureExt::map(wrap(io), |stepped| stepped.map(|io| (io, ()))),
             service,
             stop,
         )
@@ -825,7 +827,11 @@ impl Server {
     {
         self.serve_wrapped_impl(
             listeners,
-            move |io| futures_util::FutureExt::map(wrap(io), with_value),
+            // A combinator, not an `async` block: a block awaiting the step it captured keeps room
+            // for that step twice in each connection's task.
+            move |io| {
+                futures_util::FutureExt::map(wrap(io), |stepped| stepped.map(|(io, info)| (io, crate::ConnectionInfo(info))))
+            },
             service,
             stop,
         )
@@ -2261,7 +2267,9 @@ where
     }
     run(
         listeners,
-        move |io| futures_util::FutureExt::map(wrap(io), no_value),
+        // A combinator, not an `async` block: a block awaiting the step it captured keeps room
+        // for that step twice in each connection's task.
+        move |io| futures_util::FutureExt::map(wrap(io), |stepped| stepped.map(|io| (io, ()))),
         app,
         crate::shutdown_signal(),
     )
@@ -2294,24 +2302,13 @@ where
     }
     run(
         listeners,
-        move |io| futures_util::FutureExt::map(wrap(io), with_value),
+        // A combinator, not an `async` block: a block awaiting the step it captured keeps room
+        // for that step twice in each connection's task.
+        move |io| futures_util::FutureExt::map(wrap(io), |stepped| stepped.map(|(io, info)| (io, crate::ConnectionInfo(info)))),
         app,
         crate::shutdown_signal(),
     )
     .await
-}
-
-/// [`serve_wrapped`]'s step as the connection's task takes it: the IO `wrap` gives, with no
-/// value. The adapters map the step's output with a combinator: an `async` block that awaited the
-/// step it captured would keep room for it twice, the captured step's and the awaited one's, so a
-/// TLS handshake's state would take that room twice in every wrapped connection's task.
-pub(crate) fn no_value<Io, E>(stepped: Result<Io, E>) -> Result<(Io, ()), E> {
-    stepped.map(|io| (io, ()))
-}
-
-/// [`serve_wrapped_with`]'s step as the connection's task takes it, as [`no_value`].
-fn with_value<Io, T, E>(stepped: Result<(Io, T), E>) -> Result<(Io, crate::ConnectionInfo<T>), E> {
-    stepped.map(|(io, info)| (io, crate::ConnectionInfo(info)))
 }
 
 /// The step on a connection that has none: the listener's IO itself.

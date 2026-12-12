@@ -4628,8 +4628,8 @@ where
 #[tokio::test]
 async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
     let plain = task_size(crate::app::plain).await;
-    // As `serve_wrapped` adapts the app's step.
-    let wrapped = task_size(move |io| futures_util::FutureExt::map(widen(io), crate::app::no_value)).await;
+    // Adapted as `serve_wrapped` adapts the app's step.
+    let wrapped = task_size(move |io| futures_util::FutureExt::map(widen(io), |stepped| stepped.map(|io| (io, ())))).await;
     let wider = std::mem::size_of::<Wide>() - std::mem::size_of::<TcpStream>();
     eprintln!("connection task: {plain} bytes over TCP, {wrapped} over a stream {wider} bytes wider");
     assert!(wrapped > plain && wrapped - plain <= wider + 64, "{plain} bytes over TCP, {wrapped} wrapped");
