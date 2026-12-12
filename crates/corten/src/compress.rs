@@ -3,14 +3,19 @@
 //! Pages, patches and JSON are generated per request, so they are compressed per request at the
 //! fastest level that still pays: zstd 1 for clients that accept it (current Chrome, Edge and
 //! Firefox, and Safari over HTTPS from 26.3 as caniuse lists it; Playwright's WebKit does not
-//! send it), otherwise brotli 1, otherwise gzip 1. On
+//! send it), otherwise gzip 1 for a body up to 16 KiB and brotli 1 past it where the client
+//! takes both at one weight. On
 //! card-market's item page (8.8 KB on average; instructions by callgrind in process, bytes the
 //! average `render_cost` reports) zstd 1 adds about 230,000 user instructions to the request and
-//! sends 2,178 bytes; brotli 1 adds about 690,000 for 2,358 bytes. brotli's other fast levels cost
-//! more: 2 adds 1.22 million for 2,142 bytes, and 0 (with its window sized to the body) adds
-//! 745,000 for 2,492. The runtime and [`crate::assets`] files never change, so they are compressed
-//! once, at brotli 11 and gzip 9, the first time a client asks for them (in a background thread, so
-//! startup is not delayed; until then they go out as dynamic responses).
+//! sends 2,178 bytes; brotli 1 adds about 690,000 for 2,358 bytes. Corten's own gzip 1
+//! (`compress/deflate.rs`, libdeflate's level 1 in safe Rust) is both smaller and cheaper than
+//! brotli 1 up to 16 KiB (2,310 bytes in 12.5 µs against 2,473 in 20.2 on a 9,804-byte item page,
+//! one thread's CPU time), and brotli's longer window wins on longer bodies that repeat
+//! (`docs/design.md#choice-request-gzip-first`). brotli's other fast levels cost more: 2 adds
+//! 1.22 million for 2,142 bytes, and 0 (with its window sized to the body) adds 745,000 for 2,492.
+//! The runtime and [`crate::assets`] files never change, so they are compressed once, at brotli 11
+//! and gzip 9, the first time a client asks for them (in a background thread, so startup is not
+//! delayed; until then they go out as dynamic responses).
 //! JSON the app holds as bytes and sends again ([`crate::json::Raw`]) is compressed once too, the
 //! second time it is sent, at brotli 9 and gzip 9, by one background thread that takes them in
 //! turn from a bounded queue: on a 79 KB JSON document that takes 17 ms once, where compressing
@@ -46,13 +51,17 @@ use http::{header, HeaderMap, HeaderValue, StatusCode};
 
 use crate::{assets::PendingMatch, body::Body, response::Response};
 
+mod deflate;
+
 /// Bodies smaller than this are sent as they are: compression would not save a packet.
 pub(crate) const MIN_SIZE: u64 = 1024;
+/// A body compressed per request up to this length is gzip rather than brotli where the client
+/// ranks the two the same; a longer one is brotli, whose larger window gains on a long body that
+/// repeats (`docs/design.md#choice-request-gzip-first`).
+const GZIP_FIRST_MAX: usize = 16 << 10;
 const ZSTD_LEVEL: i32 = 1;
 const BROTLI_LEVEL: u32 = 1;
 const GZIP_LEVEL: u32 = 1;
-mod deflate;
-
 /// A stream's gzip level: deflate (miniz_oxide) at 1 finds few of an earlier event's matches, so a
 /// 2.7 KB redraw of one changed row costs 129 to 453 bytes a time; at 3 it costs 60 to 69
 /// (`what_a_redraw_sends`). An event made and sent through `apply` then takes about 286,650
@@ -201,15 +210,6 @@ fn precompressible(essence: &str) -> bool {
 thread_local! {
     static ZSTD: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
 }
-
-/// One cached allocation per quality-1 scratch type, not a dictionary or a stream. A new encoder
-/// starts every response. Only threads that compress a small body retain the buffers.
-mod small_brotli {
-    use super::*;
-    use brotli::enc::{
-        encode::{BrotliEncoderDestroyInstance, BrotliEncoderOperation, BrotliEncoderParameter, BrotliEncoderStateStruct},
-        Allocator, BrotliAlloc, CombiningAllocator, SliceWrapper, SliceWrapperMut, StandardAlloc,
-    };
 
 /// gzip for a body compressed per request: Corten's own deflate at one fast level ([`deflate`],
 /// libdeflate's level 1 in safe Rust, the same bytes), one coder per thread that gzips, kept for
@@ -392,6 +392,15 @@ mod fast_gzip {
         }
     }
 }
+
+/// One cached allocation per quality-1 scratch type, not a dictionary or a stream. A new encoder
+/// starts every response. Only threads that compress a small body retain the buffers.
+mod small_brotli {
+    use super::*;
+    use brotli::enc::{
+        encode::{BrotliEncoderDestroyInstance, BrotliEncoderOperation, BrotliEncoderParameter, BrotliEncoderStateStruct},
+        Allocator, BrotliAlloc, CombiningAllocator, SliceWrapper, SliceWrapperMut, StandardAlloc,
+    };
 
     pub(super) const LIMIT: usize = 16 << 10;
     #[derive(Default)]
@@ -689,6 +698,11 @@ pub(crate) fn encode(coding: Coding, data: &[u8], level: Level) -> Vec<u8> {
             out
         }
         Coding::Gzip => {
+            if level == Level::Fast {
+                if let Some(out) = fast_gzip::encode(data) {
+                    return out;
+                }
+            }
             let level = if level == Level::Fast { GZIP_LEVEL } else { 9 };
             let mut writer = flate2::write::GzEncoder::new(Vec::with_capacity(data.len() / 3), flate2::Compression::new(level));
             writer.write_all(data).expect("gzip writes to memory");
@@ -698,12 +712,7 @@ pub(crate) fn encode(coding: Coding, data: &[u8], level: Level) -> Vec<u8> {
 }
 
 /// What a request accepts, read before it moves on: each coding's q-value (in thousandths, `0`:
-            if level == Level::Fast {
-                if let Some(out) = fast_gzip::encode(data) {
-                    return out;
-                }
-            }
-/// not accepted), in the server's order of preference, zstd, brotli, gzip.
+/// not accepted), indexed by [`Coding`]: zstd, brotli, gzip.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Accepts([u16; 3]);
 
@@ -713,9 +722,15 @@ impl Accepts {
         self.0 != [0; 3]
     }
 
-    /// The coding for a body compressed as it is sent: the highest q-value, then the server's order.
-    fn now(self) -> Option<Coding> {
-        self.best(&[Coding::Zstd, Coding::Brotli, Coding::Gzip])
+    /// The coding for a body of `len` bytes compressed as it is sent: the highest q-value, then
+    /// the server's order, zstd, gzip, brotli up to [`GZIP_FIRST_MAX`] (gzip 1 is smaller and
+    /// cheaper than brotli 1 there; see the module's doc), and zstd, brotli, gzip past it.
+    fn now(self, len: usize) -> Option<Coding> {
+        if len <= GZIP_FIRST_MAX {
+            self.best(&[Coding::Zstd, Coding::Gzip, Coding::Brotli])
+        } else {
+            self.best(&[Coding::Zstd, Coding::Brotli, Coding::Gzip])
+        }
     }
 
     /// The coding for a body compressed as it is sent and flushed a chunk at a time (an event
@@ -807,14 +822,12 @@ pub(crate) fn finish(
     // A size hint promises neither held bytes nor the absence of trailers. Choose the actual
     // representation before settling the asset condition, not just what the client accepts.
     // An app's bare `chunked` is framing alone; any other transfer coding is kept outermost.
-    let coding = if accepts.any()
-        && res.body_mut().held_mut().is_some_and(|bytes| bytes.len() as u64 >= MIN_SIZE)
-        && !crate::http::transfer_coded(res.headers())
-        && !has_digest(res.headers())
-    {
-        accepts.now()
-    } else {
-        None
+    let held = if accepts.any() { res.body_mut().held_mut().map(|bytes| bytes.len()) } else { None };
+    let coding = match held {
+        Some(len) if len as u64 >= MIN_SIZE && !crate::http::transfer_coded(res.headers()) && !has_digest(res.headers()) => {
+            accepts.now(len)
+        }
+        _ => None,
     };
     if pending.is_some_and(|pending| crate::assets::finish_match(&pending, &mut res, coding.is_some())) {
         return res;
@@ -1829,6 +1842,7 @@ mod tests {
         apply(
             Table::new()
                 .route("/page", get(move || async move { ([HTML], page) }))
+                .route("/long", get(|| async { ([HTML], long_page()) }))
                 .route("/small", get(|| async { ([HTML], "<p>small</p>") }))
                 .route("/png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], vec![0u8; 4096]) }))
                 .route("/relay", get(|| async { relayed("text/html; charset=utf-8", Body::from("<p>corten</p>".repeat(200))) }))
@@ -1958,9 +1972,22 @@ mod tests {
     fn one_pass_finds_the_coding_for_now_and_for_a_stored_form() {
         let at = |value: &str| {
             let a = negotiate(&accept(value));
-            (a.now(), a.stored())
+            (a.now(GZIP_FIRST_MAX), a.stored())
         };
         assert_eq!(at("gzip, deflate, br, zstd"), (Some(Coding::Zstd), Some(Coding::Brotli)));
+        // Per request gzip 1 is smaller and cheaper than brotli 1 up to 16 KiB, so there it takes
+        // a tie, wherever the client lists it; a stored form is brotli 11 or 9
+        // (docs/design.md#choice-request-gzip-first).
+        assert_eq!(at("gzip, deflate, br"), (Some(Coding::Gzip), Some(Coding::Brotli)));
+        assert_eq!(at("gzip, br"), (Some(Coding::Gzip), Some(Coding::Brotli)));
+        assert_eq!(at("br,gzip"), (Some(Coding::Gzip), Some(Coding::Brotli)), "as CloudFront sends it");
+        assert_eq!(at("br;q=0.5, gzip;q=0.5"), (Some(Coding::Gzip), Some(Coding::Brotli)));
+        assert_eq!(at("gzip, br, zstd;q=0.5"), (Some(Coding::Gzip), Some(Coding::Brotli)));
+        // The client's ranking comes first, and a client that takes one of the two gets that one.
+        assert_eq!(at("br, gzip;q=0.9"), (Some(Coding::Brotli), Some(Coding::Brotli)));
+        assert_eq!(at("gzip, br, zstd;q=1"), (Some(Coding::Zstd), Some(Coding::Brotli)));
+        assert_eq!(at("br"), (Some(Coding::Brotli), Some(Coding::Brotli)));
+        assert_eq!(at("gzip"), (Some(Coding::Gzip), Some(Coding::Gzip)));
         assert_eq!(at("zstd"), (Some(Coding::Zstd), None));
         assert_eq!(at("zstd, gzip"), (Some(Coding::Zstd), Some(Coding::Gzip)));
         assert_eq!(at("br;q=0.5, gzip"), (Some(Coding::Gzip), Some(Coding::Gzip)));
@@ -1969,6 +1996,23 @@ mod tests {
         assert_eq!(at("ZSTD;Q=0.2, Br;q=0.2"), (Some(Coding::Zstd), Some(Coding::Brotli)));
         assert_eq!(at("x-gzip;q=bad, br;q=0"), (None, None), "an invalid weight skips that coding");
         assert_eq!(negotiate(&HeaderMap::new()), Accepts::default());
+    }
+
+    /// Past 16 KiB a body compressed per request takes brotli on a tie, as before gzip went
+    /// first; the client's ranking still comes first, and zstd still leads.
+    #[test]
+    fn past_16_kib_brotli_takes_the_tie_again() {
+        let now = |value: &str, len: usize| negotiate(&accept(value)).now(len);
+        for value in ["gzip, deflate, br", "br,gzip", "br;q=0.5, gzip;q=0.5"] {
+            assert_eq!(now(value, 1024), Some(Coding::Gzip), "{value}");
+            assert_eq!(now(value, 16 << 10), Some(Coding::Gzip), "{value}");
+            assert_eq!(now(value, (16 << 10) + 1), Some(Coding::Brotli), "{value}");
+            assert_eq!(now(value, 1 << 20), Some(Coding::Brotli), "{value}");
+        }
+        assert_eq!(now("gzip, br;q=0.5", 1 << 20), Some(Coding::Gzip));
+        assert_eq!(now("gzip", 1 << 20), Some(Coding::Gzip));
+        assert_eq!(now("gzip, deflate, br, zstd", 1 << 20), Some(Coding::Zstd));
+        assert_eq!(now("br;q=0.5, gzip", (16 << 10) + 1), Some(Coding::Gzip));
     }
 
     /// A stream takes zstd, else gzip, by the client's ranking as a page does, and never brotli,
@@ -2067,7 +2111,14 @@ mod tests {
         assert_eq!(headers["content-encoding"], "zstd");
         assert_eq!(headers["vary"], "accept-encoding");
         assert_eq!(zstd::bulk::decompress(&body, 1 << 20).unwrap(), original.as_bytes());
+        // gzip 1 is smaller and cheaper than brotli 1, so it wins a tie; a client that ranks brotli
+        // higher still gets it.
         let (headers, body) = get_with("/page", "gzip, br").await;
+        assert_eq!(headers["content-encoding"], "gzip");
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&body[..]), &mut out).unwrap();
+        assert_eq!(out, original);
+        let (headers, body) = get_with("/page", "gzip;q=0.9, br").await;
         assert_eq!(headers["content-encoding"], "br");
         let mut out = Vec::new();
         brotli::BrotliDecompress(&mut &body[..], &mut out).unwrap();
@@ -2081,6 +2132,23 @@ mod tests {
         assert!(!headers.contains_key("content-encoding"));
         assert_eq!(headers["vary"], "accept-encoding", "caches must still key on the coding");
         assert_eq!(body, original.as_bytes());
+        // Past 16 KiB brotli takes the tie, and gzip goes to a client that ranks it higher.
+        let long = long_page();
+        assert!(long.len() > 16 << 10);
+        let (headers, body) = get_with("/long", "gzip, br").await;
+        assert_eq!(headers["content-encoding"], "br");
+        let mut out = Vec::new();
+        brotli::BrotliDecompress(&mut &body[..], &mut out).unwrap();
+        assert_eq!(out, long.as_bytes());
+        let (headers, body) = get_with("/long", "gzip, br;q=0.9").await;
+        assert_eq!(headers["content-encoding"], "gzip");
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&body[..]), &mut out).unwrap();
+        assert_eq!(out, long);
+    }
+
+    fn long_page() -> String {
+        (0..600).map(|i| format!("<li id=\"row-{i}\">Item {i}</li>")).collect()
     }
 
     #[tokio::test]
