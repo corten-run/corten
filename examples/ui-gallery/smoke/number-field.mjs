@@ -219,6 +219,7 @@ export async function fineSteps(browser) {
         if (!valid) return;
         const [answer] = await Promise.all([
           page.waitForResponse(r => r.request().method() === "POST" && r.url() === url),
+          page.waitForEvent("load"),
           page.getByRole("button", { name: "Submit" }).click(),
         ]);
         const posted = new URLSearchParams(answer.request().postData() ?? "").get("fine");
