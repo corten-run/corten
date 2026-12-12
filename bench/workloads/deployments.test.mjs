@@ -119,8 +119,8 @@ test("actual launch topologies stay distinct, without a framework replacement or
 
 test("server deployment descriptions match the refreshed production runtimes", () => {
   for (const [group, app, runtime] of [
-    ["catalog-page", "fastapi", "CPython 3.15.2"],
-    ["localized-marketplace", "django", "CPython 3.15.2"],
+    ["catalog-page", "fastapi", "CPython 3.15.3"],
+    ["localized-marketplace", "django", "CPython 3.15.3"],
     ["json-api", "spring", "Temurin 27.0.1.1+4 JRE"],
     ["fullstack-browser", "rails", "CRuby 4.0.10"],
     ["fullstack-browser", "laravel", "PHP 8.6.0 ZTS"],
