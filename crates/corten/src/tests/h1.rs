@@ -4202,13 +4202,16 @@ async fn a_connection_that_waits_for_a_request_holds_buffers_of_a_bounded_room()
 /// reads, two moves and three parses from its first byte.)
 #[tokio::test]
 async fn heads_longer_than_a_first_read_are_each_parsed_once_after_the_first() {
-    use crate::h1::{FIRST, KEPT_READ, MOVED, PARSED};
+    use crate::h1::{FIRST, HELD, KEPT_READ, MOVED, PARSED};
     let own = Served::start(App::new(Routes::from(Table::new().route("/", get(|| async { "hi" })))), true).await;
     let mut client = TcpStream::connect(own.addr).await.unwrap();
     let long = format!("GET / HTTP/1.1\r\n{HOST}cookie: {}\r\n\r\n", "a=1; ".repeat(1_300));
-    assert!((3 * FIRST..KEPT_READ).contains(&long.len()), "{}", long.len());
+    assert!((FIRST..KEPT_READ).contains(&long.len()), "{}", long.len());
+    HELD.set(0);
     client.write_all(long.as_bytes()).await.unwrap();
     assert_eq!(statuses(&one(&mut client).await), [200]);
+    // The first grew the read buffer past what a waiting connection keeps.
+    assert!(HELD.get() > KEPT_READ, "the read buffer grew to {}", HELD.get());
     PARSED.set(0);
     MOVED.set((0, 0));
     for _ in 0..8 {
