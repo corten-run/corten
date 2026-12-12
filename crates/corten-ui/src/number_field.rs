@@ -3,6 +3,7 @@ use corten::{
     prelude::*,
     view::{Attrs, Id},
 };
+use std::borrow::Cow;
 
 /// A number field's input and buttons, for a field the user types (`qty: Entry<u32>`). Start from
 /// [`Number::new`] with the field's [`Bounds`], the constant its handler checks
@@ -171,7 +172,10 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
     let max = S::input_max(&f.bounds);
     let at_max = stepless || number.is_some_and(|v| v >= max);
     let (fine, hints) = f.bounds.number_field_hints();
-    let grid = fine.as_deref().unwrap_or_else(|| if S::wide_integer_grid(&f.bounds, max) { "wide" } else { "" });
+    let grid = match fine {
+        Some(step) => Cow::Owned(step),
+        None => Cow::Borrowed(if S::wide_integer_grid(&f.bounds, max) { "wide" } else { "" }),
+    };
     let shown = f.bounds.input_value(&f.value);
     html! {
         <div on:connect={js::connect(decrease, input, increase, signal)}>
