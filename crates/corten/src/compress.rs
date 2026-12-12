@@ -1967,7 +1967,14 @@ mod tests {
         assert_eq!(headers["content-encoding"], "zstd");
         assert_eq!(headers["vary"], "accept-encoding");
         assert_eq!(zstd::bulk::decompress(&body, 1 << 20).unwrap(), original.as_bytes());
+        // gzip 1 is smaller and cheaper than brotli 1, so it wins a tie; a client that ranks brotli
+        // higher still gets it.
         let (headers, body) = get_with("/page", "gzip, br").await;
+        assert_eq!(headers["content-encoding"], "gzip");
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&body[..]), &mut out).unwrap();
+        assert_eq!(out, original);
+        let (headers, body) = get_with("/page", "gzip;q=0.9, br").await;
         assert_eq!(headers["content-encoding"], "br");
         let mut out = Vec::new();
         brotli::BrotliDecompress(&mut &body[..], &mut out).unwrap();
