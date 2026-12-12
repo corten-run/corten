@@ -138,12 +138,24 @@ async fn a_range_through_the_app_is_answered_as_the_file_server_answers_it() {
 
 #[tokio::test]
 async fn a_versioned_asset_resolves_plain_and_percent_encoded_parameters_the_same_way() {
-    let router = App::new(Routes::new()).assets(RefusedStatic).router();
+    let routes = Table::new().route("/", get(|req: Req| async move { req.asset(RefusedStatic::STYLE_CSS).to_string() }));
+    let router = App::new(Routes::from(routes)).assets(RefusedStatic).router();
+    let (status, _, current) = call_with(router.clone(), "GET", "/", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let version_and_path = current.strip_prefix("/assets/").unwrap();
+    let escaped = format!("/assets/%{:02x}{}", version_and_path.as_bytes()[0], &version_and_path[1..]);
+
     let mut tag = None;
-    for path in ["/assets/000000000000/style.css", "/assets/%3000000000000/%73tyle.css?ignored=1"] {
+    let immutable = "public, max-age=31536000, immutable";
+    for (path, cache) in [
+        ("/assets/000000000000/style.css", "no-cache"),
+        ("/assets/%3000000000000/%73tyle.css?ignored=1", "no-cache"),
+        (current.as_str(), immutable),
+        (escaped.as_str(), immutable),
+    ] {
         let res = router.clone().oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK, "{path}");
-        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
+        assert_eq!(res.headers()[header::CACHE_CONTROL], cache, "{path}");
         let etag = res.headers()[header::ETAG].clone();
         assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), &include_bytes!("../assets/fixture/style.css")[..]);
         if let Some(previous) = &tag {
